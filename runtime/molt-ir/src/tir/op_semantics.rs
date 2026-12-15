@@ -26,6 +26,23 @@ use super::ops::{OpCode, TirOp};
 use super::types::TirType;
 use super::values::ValueId;
 
+impl super::op_kinds_generated::WordOperation {
+    /// These tests cannot succeed for a heap reference.
+    pub fn tests_immediate(self) -> bool {
+        matches!(self, Self::TestInt | Self::TestBool | Self::TestFloat)
+    }
+
+    pub fn takes_integer(self) -> bool {
+        matches!(self, Self::BoxInt | Self::IntToFloat)
+    }
+}
+
+impl OpCode {
+    pub fn word_operation(self) -> super::op_kinds_generated::WordOperation {
+        super::op_kinds_generated::opcode_word_operation_table(self)
+    }
+}
+
 impl crate::OpKind {
     pub fn rich_comparison(self) -> Option<RichCompareOp> {
         match self {

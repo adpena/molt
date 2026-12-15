@@ -113,18 +113,20 @@ pub enum Mutates {
 /// Stable within a constructed pass sequence. A pass may occur twice with
 /// the same name and snapshot restoration is conditional on reported deltas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PassBoundary {
-    Applied(usize),
+pub enum PassBoundary {
+    Applied { position: usize, pass: PassId },
     Restored,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LoweringBoundary {
-    Native,
-    Identity,
-    Expanded,
-    Placed,
-    Calls,
+pub enum LoweringBoundary {
+    GlobalSlotSites,
+    GlobalCleanup(PassBoundary),
+    NativeCallExpansion,
+    ForwardedIdentity,
+    FastPathExpansion,
+    IteratorPlacement,
+    PositionalRuntimeCalls,
     ScalarEdges,
     Cleanup(PassBoundary),
 }
@@ -228,32 +230,30 @@ impl PassManager {
     /// dump pre/post TIR when requested, and panic if post-pipeline
     /// verification fails.
     pub fn run(&self, environment: &BackendEnvironment, func: &mut TirFunction) -> Vec<PassRun> {
-        let verify_analysis = environment.enabled(BackendEnv::MOLT_VERIFY_ANALYSIS);
-        self.run_inner(environment, func, verify_analysis)
+        self.run_observed(environment, func, |_, _| {})
     }
 
-    /// Run the pipeline with the `molt-check` TIR translation validator forced
-    /// on, independent of process-global env. Fuzzers and tests use this path
-    /// to exercise the same pass-seam invariant that the JSONL validation lane
-    /// consumes.
-    pub fn run_with_translation_validation(
+    pub(super) fn run_observed(
         &self,
         environment: &BackendEnvironment,
         func: &mut TirFunction,
+        observe: impl FnMut(PassBoundary, &TirFunction),
     ) -> Vec<PassRun> {
-        self.run_inner_with_options(environment, func, false, true, |_, _, _| {})
+        let verify_analysis = environment.enabled(BackendEnv::MOLT_VERIFY_ANALYSIS);
+        self.run_inner_with_options(environment, func, verify_analysis, false, observe)
     }
 
     /// Pipeline body with the per-pass analysis self-check explicitly
     /// controlled (rather than read from the process-global env), so tests can
     /// force it on deterministically without racing other parallel tests.
+    #[cfg(test)]
     fn run_inner(
         &self,
         environment: &BackendEnvironment,
         func: &mut TirFunction,
         verify_analysis: bool,
     ) -> Vec<PassRun> {
-        self.run_inner_with_options(environment, func, verify_analysis, false, |_, _, _| {})
+        self.run_inner_with_options(environment, func, verify_analysis, false, |_, _| {})
     }
 
     // A zero-sized observer in product builds. Tests observe the actual
@@ -264,7 +264,7 @@ impl PassManager {
         func: &mut TirFunction,
         verify_analysis: bool,
         force_translation_validation: bool,
-        mut observe: impl FnMut(PassBoundary, &'static str, &TirFunction),
+        mut observe: impl FnMut(PassBoundary, &TirFunction),
     ) -> Vec<PassRun> {
         // Snapshot BEFORE any mutation so unchanged pipelines lower the
         // original IR structurally without pass-induced metadata drift.
@@ -287,14 +287,16 @@ impl PassManager {
             capture_pass_facts.then(|| super::pass_delta::FactProfile::capture(func));
 
         let mut am = AnalysisManager::with_environment(environment);
-        // `None` in release builds; in debug builds, which post-pipeline
-        // contracts the IR met before the next pass. A contract the pipeline
-        // has not yet established blames no pass.
-        let mut held = cfg!(debug_assertions).then(|| {
-            self.contracts
+        // A contract is a function of the typed body under this pipeline's
+        // fixed environment and target. Start with the rollback snapshot.
+        // Keep only the last distinct body and its contract results.
+        let mut checked = cfg!(debug_assertions).then(|| {
+            let held = self
+                .contracts
                 .iter()
                 .map(|c| c.violation(environment, func, &self.target_info).is_none())
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (std::borrow::Cow::Borrowed(&snapshot), held)
         });
 
         for (position, p) in self.passes.iter().enumerate() {
@@ -312,7 +314,13 @@ impl PassManager {
             let started = std::time::Instant::now();
             let mut stat = p.run(environment, func, &mut am, &self.target_info);
             stat.elapsed = started.elapsed();
-            observe(PassBoundary::Applied(position), p.id().as_str(), func);
+            observe(
+                PassBoundary::Applied {
+                    position,
+                    pass: p.id(),
+                },
+                func,
+            );
             if trace_this {
                 eprintln!(
                     "[TIR-PASS] {} after {}: blocks={} ops={} changed={} removed={} added={} facts={} elapsed={:.2?}",
@@ -348,12 +356,10 @@ impl PassManager {
                 assert_analyses_fresh(func, &mut am, p.id());
             }
 
-            // Debug builds (the dev backend daemon and `cargo test`) check
-            // the IR contracts after every pass that may mutate: once the IR
-            // verifies, a pass that breaks it fails under its own name.
-            // Release builds keep the single post-pipeline check below.
-            if let Some(held) = held.as_mut()
-                && mutation_class != Mutates::ReadOnly
+            // A pass can misreport both its mutation class and its counts.
+            // Reuse the check only on equality of the actual contract input.
+            if let Some((previous, held)) = checked.as_mut()
+                && previous.as_ref() != func
             {
                 for (contract, held) in self.contracts.iter().zip(held.iter_mut()) {
                     match contract.violation(environment, func, &self.target_info) {
@@ -366,6 +372,7 @@ impl PassManager {
                         violation => *held = violation.is_none(),
                     }
                 }
+                *previous = std::borrow::Cow::Owned(func.clone());
                 if trace_this {
                     let held: Vec<_> = self.contracts.iter().zip(held.iter()).collect();
                     eprintln!("[TIR-CONTRACT] {} after {}: {held:?}", func.name, p.id());
@@ -410,7 +417,7 @@ impl PassManager {
         let total_changes: usize = stats.iter().map(|run| run.stats.total_changes()).sum();
         if total_changes == 0 {
             *func = snapshot;
-            observe(PassBoundary::Restored, "restore", func);
+            observe(PassBoundary::Restored, func);
         }
 
         if has_loop_role && dump_tir {
@@ -725,8 +732,19 @@ pub fn run_global_slot_sites(
     func: &mut TirFunction,
     target_info: &TargetInfo,
 ) -> bool {
+    global_sites_observed(environment, func, target_info, |_, _| {})
+}
+
+pub(super) fn global_sites_observed(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    target_info: &TargetInfo,
+    mut observe: impl FnMut(LoweringBoundary, &TirFunction),
+) -> bool {
     use Mutates::*;
-    if passes::global_slot_sites::run(func).total_changes() == 0 {
+    let changed = passes::global_slot_sites::run(func).total_changes() > 0;
+    observe(LoweringBoundary::GlobalSlotSites, func);
+    if !changed {
         return false;
     }
     let cleanup: Vec<Box<dyn TirPass>> = vec![
@@ -740,7 +758,9 @@ pub fn run_global_slot_sites(
             passes::dce::run(f)
         }),
     ];
-    PassManager::new(cleanup, target_info.clone()).run(environment, func);
+    PassManager::new(cleanup, target_info.clone()).run_observed(environment, func, |phase, f| {
+        observe(LoweringBoundary::GlobalCleanup(phase), f)
+    });
     true
 }
 
@@ -766,7 +786,7 @@ pub(crate) fn run_late_lowering_with_targets(
     target_info: &TargetInfo,
     targets: &passes::fast_path_expansion::GuardedTargets,
 ) -> bool {
-    lower_observed(environment, func, target_info, targets, |_, _, _| {})
+    lower_observed(environment, func, target_info, targets, |_, _| {})
 }
 
 pub(super) fn lower_observed(
@@ -774,7 +794,7 @@ pub(super) fn lower_observed(
     func: &mut TirFunction,
     target_info: &TargetInfo,
     targets: &passes::fast_path_expansion::GuardedTargets,
-    mut observe: impl FnMut(LoweringBoundary, &'static str, &TirFunction),
+    mut observe: impl FnMut(LoweringBoundary, &TirFunction),
 ) -> bool {
     use Mutates::*;
     // The stage reads the linkage rows of this function's guarded targets, so
@@ -782,21 +802,21 @@ pub(super) fn lower_observed(
     // A native callable becomes its primitives first; it never splits a
     // block and needs no cleanup of its own.
     let native = passes::native_call_expansion::run(func).total_changes();
-    observe(LoweringBoundary::Native, "native", func);
+    observe(LoweringBoundary::NativeCallExpansion, func);
     let identity = passes::value_identity::fold_forwarded_identity(func);
-    observe(LoweringBoundary::Identity, "identity", func);
+    observe(LoweringBoundary::ForwardedIdentity, func);
     let expanded = passes::fast_path_expansion::run(environment, func, targets).total_changes();
-    observe(LoweringBoundary::Expanded, "expanded", func);
+    observe(LoweringBoundary::FastPathExpansion, func);
     let placed = passes::fast_path_expansion::mark_iter_steps(environment, func).total_changes();
-    observe(LoweringBoundary::Placed, "placed", func);
+    observe(LoweringBoundary::IteratorPlacement, func);
     // Iterator placement diagnostics follow GetIter back to its producer.
     let calls = passes::native_call_expansion::lower_positional_runtime_calls(func);
-    observe(LoweringBoundary::Calls, "calls", func);
+    observe(LoweringBoundary::PositionalRuntimeCalls, func);
     if expanded == 0 && !func.code_temperature.inline_fast_paths() {
         return native != 0 || identity || placed != 0 || calls;
     }
     let scalar_edges = passes::fast_path_expansion::prepare_scalar_edges(func);
-    observe(LoweringBoundary::ScalarEdges, "scalar_edges", func);
+    observe(LoweringBoundary::ScalarEdges, func);
     if expanded == 0 {
         return native != 0 || identity || placed != 0 || scalar_edges != 0 || calls;
     }
@@ -819,7 +839,7 @@ pub(super) fn lower_observed(
         func,
         environment.enabled(BackendEnv::MOLT_VERIFY_ANALYSIS),
         false,
-        |boundary, name, f| observe(LoweringBoundary::Cleanup(boundary), name, f),
+        |boundary, f| observe(LoweringBoundary::Cleanup(boundary), f),
     );
     true
 }
@@ -1083,9 +1103,8 @@ fn assert_analyses_fresh(func: &TirFunction, am: &mut AnalysisManager, after_pas
 // TIR dump artifact (moved verbatim from the legacy run_pipeline)
 // ---------------------------------------------------------------------------
 
-/// A post-pipeline contract that debug builds check after every pass that
-/// may mutate. Each is tracked on its own, so a contract the pipeline
-/// establishes late blames no earlier pass.
+/// Debug builds check each contract independently on changed bodies.
+/// A contract established late in the pipeline blames no earlier pass.
 #[derive(Clone, Copy, Debug)]
 enum Contract {
     /// `verify_function` and the exception-region verifier.
@@ -1643,7 +1662,9 @@ mod tests {
                 .iter()
                 .all(|c| c.violation(&Default::default(), &func, &tti).is_none())
         );
-        let breaks = pass(PassId::Dce, Mutates::OpsOnly, |_, func, _, _| {
+        // Both mutation metadata and counters lie. The actual body must
+        // still identify DCE after the unchanged GVN input.
+        let breaks = pass(PassId::Dce, Mutates::ReadOnly, |_, func, _, _| {
             let entry = func.entry_block;
             func.block_mut(entry).terminator = Terminator::Return {
                 values: vec![ValueId(9_999)],

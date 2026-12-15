@@ -2508,7 +2508,7 @@ fn program_slot_objects_import_stable_symbols_and_bind_program_owned_dense_value
                 },
             ),
         ] {
-            let mut application = SimpleBackend::new(None, Default::default());
+            let mut application = super::trace_probe_backend();
             application.code_slots = Some(CodeSlotBindings::default());
             let Err(error) = compile(application, ir, kind) else {
                 panic!("{kind:?}: invalid {op_kind} bindings emitted an object");
@@ -2539,17 +2539,13 @@ fn program_slot_objects_import_stable_symbols_and_bind_program_owned_dense_value
         ];
         // An ordinary direct application API never treats missing registry
         // metadata as permission to leave a module binding unresolved.
-        let Err(error) = compile(
-            SimpleBackend::new(None, Default::default()),
-            module_ir.clone(),
-            kind,
-        ) else {
+        let Err(error) = compile(super::trace_probe_backend(), module_ir.clone(), kind) else {
             panic!("a final application requires module bindings");
         };
         assert_eq!(error.shape.violation, OpShapeViolation::UnboundModuleSlot);
 
         // This reusable object has no final program binding values.
-        let mut common_backend = SimpleBackend::new(None, Default::default());
+        let mut common_backend = super::trace_probe_backend();
         common_backend.emit_app_callable_resolver = false;
         assert!(common_backend.code_slots.is_none());
         let mut common_ir = trace_probe_ir(crate::ir::ExecutionContextPolicy::Local);
@@ -2636,7 +2632,7 @@ fn program_slot_objects_import_stable_symbols_and_bind_program_owned_dense_value
                 ("added_module".into(), 1 - slot),
             ]))
             .unwrap();
-            let mut application = SimpleBackend::new(None, Default::default());
+            let mut application = super::trace_probe_backend();
             application.code_slots = Some(bindings);
             let mut names = vec!["molt_main", if slot == 0 { "z_added" } else { "a_added" }];
             names.sort();

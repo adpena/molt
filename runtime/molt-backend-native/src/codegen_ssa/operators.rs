@@ -170,7 +170,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// committed machine 1 is true, for `is not` too.
     pub(crate) fn identity_op(&mut self, b: &mut B, op: &TirOp) {
         let result = op.results[0];
-        let invert = op.opcode == OpCode::IsNot;
+        let (_, invert) = crate::tir::passes::value_identity::canonical_predicate(op.opcode);
         let word = self
             .operands()
             .with_words(b, &op.operands, "identity", |b, words, name| {
@@ -199,7 +199,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             RuntimeArg::Operand(op.operands[1]),
         ];
         let custody = ResultCustody::canonical(RuntimeFn::Contains, 2);
-        if op.opcode != OpCode::NotIn {
+        if !crate::tir::passes::value_identity::canonical_predicate(op.opcode).1 {
             self.runtime_call(
                 b,
                 op,
@@ -239,24 +239,20 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// otherwise each edge materializes only its own operand, so a scalar is
     /// boxed once, only when selected, and a minted heap int is the owner.
     pub(crate) fn boolean_selection_op(&mut self, b: &mut B, op: &TirOp) {
-        assert!(
-            crate::tir::op_kinds_generated::opcode_result_mints_owned_selected_operand_table(
-                op.opcode
-            ),
-            "{:?} must mint an owned selected operand",
-            op.opcode
-        );
+        let [when_true, when_false] =
+            crate::tir::op_kinds_generated::opcode_truth_selection_table(op.opcode)
+                .expect("binary selection must mint an owned selected operand")
+                .map(|index| op.operands[index]);
         let result = op.results[0];
         let operands = self.operands();
         let condition = {
             let value = operands.resolve(b, op.operands[0]);
             scalar::value_truth(b, self.values, op.operands[0], value)
         };
-        // `a and b` is `b` when `a` is truthy; `a or b` is `a`.
-        let (name, when_true, when_false) = if op.opcode == OpCode::And {
-            ("bool_and", op.operands[1], op.operands[0])
+        let name = if op.opcode == OpCode::And {
+            "bool_and"
         } else {
-            ("bool_or", op.operands[0], op.operands[1])
+            "bool_or"
         };
         let object = |id: ValueId| {
             !matches!(
@@ -320,15 +316,18 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// tag away; a raw integer is answered from its carrier, since boxing it
     /// may mint a heap owner.
     pub(crate) fn word_primitive_op(&mut self, b: &mut B, op: &TirOp) {
-        use nanbox::boxed_word::{self as word, BoxTag};
+        use super::word::{WordResult, generate_word};
+        use crate::tir::op_kinds_generated::WordOperation as Op;
+        use nanbox::boxed_word as word;
+        let action = op.opcode.word_operation();
         let operand = op.operands[0];
         let held = self.operands().held(operand);
         let value = self.operands().resolve(b, operand);
         let raw = scalar::word_of(b, value);
-        let reads_word = !matches!(op.opcode, OpCode::IntToFloat | OpCode::BoxInlineInt);
+        let reads_word = !action.takes_integer();
         if reads_word && held == HeldCarrier::RawI64 {
-            let (value, carrier) = match op.opcode {
-                OpCode::IsInlineInt => {
+            let (value, carrier) = match action {
+                Op::TestInt => {
                     let bit = if self.plan.is_inline_safe_int(operand) {
                         b.bit_constant(true)
                     } else {
@@ -336,14 +335,14 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                     };
                     (b.bit_value(bit), HeldCarrier::RawBool)
                 }
-                OpCode::UnboxInlineInt => (b.word_value(raw), HeldCarrier::RawI64),
-                OpCode::IsFloatWord | OpCode::IsBoolWord => {
+                Op::ReadInt => (b.word_value(raw), HeldCarrier::RawI64),
+                Op::TestFloat | Op::TestBool => {
                     let bit = b.bit_constant(false);
                     (b.bit_value(bit), HeldCarrier::RawBool)
                 }
                 // Only reachable under a test above that is false for an int.
-                OpCode::UnboxFloatWord => (b.int_to_float(raw), HeldCarrier::RawF64),
-                OpCode::UnboxBoolWord => {
+                Op::ReadFloat => (b.int_to_float(raw), HeldCarrier::RawF64),
+                Op::ReadBool => {
                     let bit = b.low_bit(raw);
                     (b.bit_value(bit), HeldCarrier::RawBool)
                 }
@@ -357,34 +356,12 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         } else {
             raw
         };
-        let (value, carrier) = match op.opcode {
-            OpCode::IsInlineInt => {
-                let bit = word::generate_has_tag(b, input, BoxTag::Int);
-                (b.bit_value(bit), HeldCarrier::RawBool)
-            }
-            OpCode::UnboxInlineInt => {
-                let raw = word::generate_unbox_inline_int(b, input);
-                (b.word_value(raw), HeldCarrier::RawI64)
-            }
-            OpCode::IsFloatWord => {
-                let bit = word::generate_is_float(b, input);
-                (b.bit_value(bit), HeldCarrier::RawBool)
-            }
-            OpCode::UnboxFloatWord => (b.bits_to_float(input), HeldCarrier::RawF64),
-            OpCode::IntToFloat => (b.int_to_float(input), HeldCarrier::RawF64),
-            OpCode::IsBoolWord => {
-                let bit = word::generate_has_tag(b, input, BoxTag::Bool);
-                (b.bit_value(bit), HeldCarrier::RawBool)
-            }
-            OpCode::UnboxBoolWord => {
-                let bit = word::generate_unbox_bool(b, input);
-                (b.bit_value(bit), HeldCarrier::RawBool)
-            }
-            OpCode::BoxInlineInt => {
-                let boxed = word::generate_box_inline_int(b, input);
-                (b.word_value(boxed), HeldCarrier::Boxed)
-            }
-            other => unreachable!("{other:?} is not a word primitive"),
+        let (value, carrier) = match generate_word(b, action, input) {
+            WordResult::Predicate(bit) => (b.bit_value(bit), HeldCarrier::RawBool),
+            WordResult::Integer(raw) => (b.word_value(raw), HeldCarrier::RawI64),
+            WordResult::Boxed(bits) => (b.word_value(bits), HeldCarrier::Boxed),
+            WordResult::FloatBits(bits) => (b.bits_to_float(bits), HeldCarrier::RawF64),
+            WordResult::IntToFloat(raw) => (b.int_to_float(raw), HeldCarrier::RawF64),
         };
         self.bind(op.results[0], value, carrier);
     }

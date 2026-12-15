@@ -1445,11 +1445,7 @@ pub(crate) fn molt_dec_ref_obj_attached_body(_py: &crate::PyToken<'_>, bits: u64
                             ptr as usize, bits, type_id
                         );
                     }
-                    if runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_INVALID_DECREF) {
-                        let bt = std::backtrace::Backtrace::force_capture();
-                        eprintln!("molt invalid dec_ref backtrace:\n{bt}");
-                    }
-                    std::process::abort();
+                    crate::object::stop_invalid_decref();
                 }
                 crate::object::dec_ref_ptr_validated(_py, ptr, type_id);
             };

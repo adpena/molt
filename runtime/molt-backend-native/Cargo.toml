@@ -6,6 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license = "Apache-2.0"
 
+[package.metadata.molt]
+build-inputs = [
+    "../molt-passes/src/tir/semantics/abi/bindings.rs",
+    "../molt-passes/src/tir/semantics/abi/word.rs",
+]
+
 [dependencies]
 molt-llvm-link = { path = "../molt-llvm-link", optional = true }
 molt-ir = { path = "../molt-ir" }

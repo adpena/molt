@@ -90,8 +90,8 @@ def test_shrinking_keeps_the_statement_that_still_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The shrinker reruns each candidate through the one evaluator and keeps
-    the smallest program that fails the same way; its result carries the
-    original's outputs."""
+    the smallest program with the same observations. Removing x changes
+    the wrong answer while preserving the mismatch category."""
     import tools.fuzz_compiler_shrink as shrink
 
     def evaluate(**kwargs: object) -> FuzzResult:
@@ -102,6 +102,8 @@ def test_shrinking_keeps_the_statement_that_still_fails(
             seed=int(str(kwargs["seed"])),
             source=source,
             status=status,
+            cpython_stdout="2\n",
+            molt_stdout="3\n" if "x = 1" in source else "4\n",
         )
 
     monkeypatch.setattr(shrink, "evaluate_safe_source", evaluate)
@@ -114,9 +116,14 @@ def test_shrinking_keeps_the_statement_that_still_fails(
         molt_stdout="3\n",
     )
     shrunk = shrink._shrink_program(
-        result=original, profile="dev", timeout=1.0, env={}, tmpdir=str(tmp_path)
+        oracle=("unused",),
+        result=original,
+        profile="dev",
+        timeout=1.0,
+        env={},
+        tmpdir=str(tmp_path),
     )
-    assert shrunk.source == "if x:\n    bad()\n"
+    assert shrunk.source == "x = 1\nif x:\n    bad()\n"
     assert (shrunk.status, shrunk.cpython_stdout, shrunk.molt_stdout) == (
         "mismatch",
         "2\n",

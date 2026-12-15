@@ -19,7 +19,7 @@ import pytest
 
 from molt.cargo_execution_policy import default_nested_process_timeout_seconds
 from tests.native_process_guard import run_native_test_process
-from tools.fuzz_compiler_execution import compile_molt, fuzz_build_env, run_molt_binary
+from tools.fuzz_compiler_execution import compile_molt, fuzz_build_env, run_guest
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -55,7 +55,7 @@ def _run_molt(source: str, tmp_path: Path, tag: str) -> tuple[str | None, str]:
     )
     if binary is None:
         return None, error
-    stdout, stderr, returncode = run_molt_binary(binary, _RUN_TIMEOUT_SECONDS, env)
+    stdout, stderr, returncode = run_guest([binary], _RUN_TIMEOUT_SECONDS, env)
     if returncode != 0:
         return None, f"Molt binary exited {returncode}: {stderr[:300]}"
     return stdout, ""

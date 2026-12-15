@@ -770,6 +770,73 @@ def render_runtime_fn_rs(data: dict) -> str:
             "}\n",
         ]
     )
+    # The first operand of these helpers is a program coordinate. A
+    # machine word here never grants the Python positional-call contract.
+    lines.extend(
+        [
+            "/// The code-slot operand preceding a helper's borrowed objects.\n",
+            "pub const fn code_slot_prefix(kind: molt_ir::OpKind) -> Option<crate::code_slots::CodeSlotPrefix> {\n",
+            "    match kind {\n",
+        ]
+    )
+    prefix_width = 0
+    by_name = {row["runtime_name"]: row for row in specs}
+    for entry in data["runtime_import"]:
+        if "code_slot_prefix" not in entry:
+            continue
+        role = entry["code_slot_prefix"]
+        symbol = _runtime_export_name(entry)
+        spec = by_name[symbol]
+        if (
+            role not in {"slot", "count"}
+            or spec["form"] != "helper"
+            or spec["result"] != "owned_object"
+            or execution[symbol]["context"] != "Attached"
+            or not spec["params"]
+            or spec["machine_params"] != ["i64"] * spec["params"]
+            or (role == "count" and spec["params"] != 1)
+        ):
+            raise ValueError(f"{symbol}: incompatible code-slot helper")
+        prefix_width = max(prefix_width, spec["params"])
+        lines.append(
+            f"        {_rust_op_kind(entry['name'])} => Some(crate::code_slots::CodeSlotPrefix::{role.title()}),\n"
+        )
+    lines.extend(["        _ => None,\n", "    }\n", "}\n\n"])
+    lines.append(f"pub const CODE_SLOT_MAX_WORDS: usize = {prefix_width};\n\n")
+    # A fixed sequence takes a borrowed range, not positional objects.
+    # Carry preserved and first-class constructors on the same import.
+    constructors: dict[str, str] = {}
+    for entry in data["runtime_import"]:
+        if "fixed_sequence_kinds" not in entry:
+            continue
+        symbol = _runtime_export_name(entry)
+        spec = by_name[symbol]
+        kinds = entry["fixed_sequence_kinds"]
+        if (
+            not isinstance(kinds, list)
+            or not kinds
+            or spec["machine_params"] != ["i64", "i64"]
+            or spec["form"] != "helper"
+            or spec["result"] != "owned_object"
+            or execution[symbol]["context"] != "Attached"
+        ):
+            raise ValueError(f"{symbol}: invalid borrowed sequence ABI")
+        for kind in kinds:
+            if kind in constructors:
+                raise ValueError(f"ambiguous sequence constructor for {kind}")
+            constructors[kind] = _wire_kind_variant(symbol.removeprefix("molt_"))
+    lines.extend(
+        [
+            "/// Fixed sequence constructors take a borrowed word range.\n",
+            "pub const fn fixed_sequence_constructor(kind: molt_ir::OpKind) -> Option<RuntimeFn> {\n",
+            "    match kind {\n",
+            *(
+                f"        {_rust_op_kind(kind)} => Some(RuntimeFn::{target}),\n"
+                for kind, target in sorted(constructors.items())
+            ),
+            "        _ => None,\n    }\n}\n",
+        ]
+    )
     shared = runtime_boxed_op_specs(data)
     boxed = {spec["runtime_name"] for spec in specs if spec["form"] == "boxed"}
     lines.append(
@@ -816,6 +883,7 @@ def render_runtime_fn_rs(data: dict) -> str:
         )
     lines.extend(["        _ => None,\n", "    }\n", "}\n"])
     from tools.op_kinds.registration import registered_simpleir_kinds
+    from tools.op_kinds.runtime_calls import runtime_call_rows, runtime_call_wire_kinds
     from tools.wasm_abi_gen.paths import OP_KINDS_TABLE
 
     op_data = tomllib.loads(OP_KINDS_TABLE.read_text(encoding="utf-8"))
@@ -828,7 +896,14 @@ def render_runtime_fn_rs(data: dict) -> str:
             "    match kind {\n",
         ]
     )
-    for kind in sorted(registered_simpleir_kinds(op_data)):
+    # A named runtime contract already supplies both the function and
+    # argument custody. A same-spelling export may be a different helper.
+    contracted = {
+        kind
+        for row in runtime_call_rows(op_data)
+        for kind in runtime_call_wire_kinds(op_data, row)
+    }
+    for kind in sorted(set(registered_simpleir_kinds(op_data)) - contracted):
         symbol = f"molt_{kind}"
         if symbol in entries:
             variant = _wire_kind_variant(symbol.removeprefix("molt_"))
@@ -1349,6 +1424,76 @@ def _builtin_binding_policy_rs() -> list[str]:
     return lines
 
 
+def _attached_boxed_invocations(data: dict) -> list[str]:
+    """Link boxed calls and typed machine helpers in the test image."""
+    frame_polls = set(_runtime_poll_imports(data))
+    helpers = {
+        _runtime_export_name(row): row
+        for row in data["runtime_import"]
+        if "word_params" in row
+    }
+    execution = {row["symbol"]: row for row in runtime_execution_specs(data)}
+    prefixed = {
+        _runtime_export_name(row)
+        for row in data["runtime_import"]
+        if "code_slot_prefix" in row
+    }
+    cfgs = {
+        _runtime_export_name(row): row.get("runtime_cfg")
+        for row in data["runtime_import"]
+    }
+    lines = [
+        "/// Only object arguments and typed code-slot prefixes enter these calls.\n",
+        "/// A task poll takes a frame address. A boxed call may return pending.\n",
+        "#[cfg(test)]\n",
+        "macro_rules! attached_word_targets {\n",
+        "    ($visit:ident) => { $visit! {\n",
+    ]
+    for spec in runtime_fn_specs(data):
+        name = spec["runtime_name"]
+        entry = execution[name]
+        if (
+            (spec["form"] != "boxed" and name not in prefixed)
+            or name in frame_polls
+            or entry["context"] != "Attached"
+        ):
+            continue
+        result = "()" if spec["result"] == "void" else "u64"
+        if spec["machine_params"] != ["i64"] * spec["params"] or spec[
+            "machine_result"
+        ] != (None if result == "()" else "i64"):
+            raise ValueError(f"{name} has a non-word boxed ABI")
+        if cfg := cfgs.get(name):
+            lines.append(f"        #[cfg({cfg})]\n")
+        variant = _wire_kind_variant(name.removeprefix("molt_"))
+        args = ", ".join(f"a{i}" for i in range(spec["params"]))
+        symbol = entry["physical_symbol"]
+        lines.append(f'        {variant}({args}) -> {result} = "{symbol}",\n')
+    lines.append("        ; helpers {\n")
+    for name, row in sorted(helpers.items()):
+        operands = row["word_params"]
+        contract = row.get("raw_result", row["return_contract"])
+        entry = execution[name]
+        if entry["context"] != "Attached":
+            raise ValueError(f"{name} needs attached execution for a word helper")
+        if cfg := cfgs.get(name):
+            lines.append(f"            #[cfg({cfg})]\n")
+        variant = _wire_kind_variant(name.removeprefix("molt_"))
+        args = ", ".join(f"a{i}: {kind}" for i, kind in enumerate(operands))
+        symbol = entry["physical_symbol"]
+        lines.append(f'            {variant}({args}) -> {contract} = "{symbol}",\n')
+    lines.append("        }\n")
+    lines.extend(
+        [
+            "    } };\n",
+            "}\n",
+            "#[cfg(test)]\n",
+            "pub(crate) use attached_word_targets;\n\n",
+        ]
+    )
+    return lines
+
+
 def render_runtime_callables_rs(data: dict) -> str:
     """molt-runtime's projection of the runtime callable catalog (HF-881).
 
@@ -1382,6 +1527,7 @@ def render_runtime_callables_rs(data: dict) -> str:
     lines.extend(
         [
             "}\n\n",
+            *_attached_boxed_invocations(data),
             "/// The one key table of runtime polls: every target resolves a poll\n",
             "/// key here (HF-699 K1, K4).\n",
             "#[inline]\n",

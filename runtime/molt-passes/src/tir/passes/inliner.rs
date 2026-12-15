@@ -10,6 +10,7 @@ mod call_sites;
 mod checked_scalar;
 mod clone_body;
 mod driver;
+pub(in crate::tir) use self::driver::run_observed;
 mod eligibility;
 mod observable_splice;
 mod packed_read;

@@ -580,25 +580,30 @@ pub(crate) fn release_method_site_records(py: &PyToken<'_>, state: &crate::Runti
 
 /// A site record in test memory, as a program image holds one.
 #[cfg(test)]
-pub(super) struct TestSite {
-    words: Box<[u64]>,
+pub(crate) struct TestSite {
+    // Runtime fills are visible to reentrant lookups of the same site.
+    words: Box<[std::cell::UnsafeCell<u64>]>,
 }
 
 #[cfg(test)]
 impl TestSite {
     pub(super) fn new(name: &[u8]) -> Self {
+        Self::with_lookup(name, MethodSiteLookup::Ordinary)
+    }
+
+    pub(crate) fn address(&self) -> u64 {
+        crate::provenance::abi::expose_address(self.words.as_ptr())
+    }
+
+    pub(crate) fn with_lookup(name: &[u8], lookup: MethodSiteLookup) -> Self {
         let size = molt_codegen_abi::method_site::method_site_record_size(name.len());
         let mut image = vec![0u8; size];
-        molt_codegen_abi::method_site::write_method_site_record_image(
-            name,
-            molt_codegen_abi::method_site::MethodSiteLookup::Ordinary,
-            &mut image,
-        );
+        molt_codegen_abi::method_site::write_method_site_record_image(name, lookup, &mut image);
         let words = image
             .as_chunks::<8>()
             .0
             .iter()
-            .map(|word| u64::from_le_bytes(*word))
+            .map(|word| std::cell::UnsafeCell::new(u64::from_le_bytes(*word)))
             .collect();
         Self { words }
     }

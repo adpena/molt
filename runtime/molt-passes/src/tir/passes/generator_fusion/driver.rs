@@ -14,6 +14,17 @@ pub fn run_generator_fusion(
     call_graph: &CallGraph,
     tti: &TargetInfo,
 ) -> FusionStats {
+    run_observed(environment, module, call_graph, tti, &mut |_| {})
+}
+
+pub(in crate::tir) fn run_observed(
+    environment: &BackendEnvironment,
+    module: &mut TirModule,
+    call_graph: &CallGraph,
+    tti: &TargetInfo,
+    observe: &mut impl FnMut(crate::tir::module_phase::ModuleStep<'_>),
+) -> FusionStats {
+    use crate::tir::module_phase::{Candidate, ModuleBoundary, ModuleStep};
     let mut stats = FusionStats::default();
 
     // Snapshot every fusable poll body up front (owned clones), keyed by name —
@@ -73,7 +84,14 @@ pub fn run_generator_fusion(
         // carried values, is gone before recognition.
         if super::decline::decline_reduction_kernels(&mut module.functions[caller_idx]) {
             stats.changed_functions.push(caller_id);
-            let _ = super::super::reoptimize(environment, &mut module.functions[caller_idx], tti);
+            super::super::reoptimize_row(
+                environment,
+                module,
+                caller_idx,
+                tti,
+                ModuleBoundary::GeneratorFusion,
+                observe,
+            );
         }
         // Collect candidates over the current caller body, then splice them one
         // at a time (re-collecting after each splice — a successful splice
@@ -124,29 +142,57 @@ pub fn run_generator_fusion(
                 tti.supports_pending_call_eval_breaker_poll(),
             );
             if spliced {
+                observe(ModuleStep::Candidate(Candidate::Begin));
                 // Re-optimize the merged caller jointly (SCCP folds the dead
                 // throw-check, LICM/escape/BCE clean up the fused loop)
                 // through the module phase's one re-entry contract. The
                 // consumer's latch poll stays the fused loop's poll, so
                 // placement does not run again.
-                let _ = super::super::reoptimize(environment, caller, tti);
+                super::super::reoptimize_row(
+                    environment,
+                    module,
+                    caller_idx,
+                    tti,
+                    ModuleBoundary::GeneratorFusion,
+                    observe,
+                );
                 // The merged caller's facts may prove a bracketed operation
                 // callback-free (the generator's multiply once its operand is
                 // the loop counter): its frame publication goes, and the loop
                 // is optimized again without it (spliced_frames.md 4.4).
-                if super::super::spliced_frame::prune_brackets(caller) != 0 {
-                    let _ = super::super::reoptimize(environment, caller, tti);
+                if super::super::spliced_frame::prune_brackets(&mut module.functions[caller_idx])
+                    != 0
+                {
+                    super::super::reoptimize_row(
+                        environment,
+                        module,
+                        caller_idx,
+                        tti,
+                        ModuleBoundary::GeneratorFusion,
+                        observe,
+                    );
                 }
                 // The consumer's latch poll now sits inside the generator's
                 // loops, which poll at their own back edges.
                 if tti.supports_pending_call_eval_breaker_poll()
-                    && super::super::async_work_poll::retire_spliced_polls(environment, caller) != 0
+                    && super::super::async_work_poll::retire_spliced_polls(
+                        environment,
+                        &mut module.functions[caller_idx],
+                    ) != 0
                 {
-                    let _ = super::super::reoptimize(environment, caller, tti);
+                    super::super::reoptimize_row(
+                        environment,
+                        module,
+                        caller_idx,
+                        tti,
+                        ModuleBoundary::GeneratorFusion,
+                        observe,
+                    );
                 }
                 // An observer may write through the locals proxy (3.13+) or
                 // clear the escaped frame to close its suspended generator
                 // (before 3.13). Both need the ordinary activation (5.1).
+                let caller = &mut module.functions[caller_idx];
                 let refusal = if poll_owned.frame_locals_exposed()
                     && super::super::spliced_frame::observer_bracket(caller, unfused.next_value)
                         .is_some()
@@ -169,12 +215,14 @@ pub fn run_generator_fusion(
                     None
                 };
                 if let Some(refusal) = refusal {
+                    observe(ModuleStep::Candidate(Candidate::Discard));
                     *caller = unfused;
                     stats = unfused_stats;
                     stats.refused_polls.push((poll_owned.name.clone(), refusal));
                     declined.insert(candidate.alloc_val);
                     continue;
                 }
+                observe(ModuleStep::Candidate(Candidate::Commit));
                 if !stats.changed_functions.contains(&caller_id) {
                     stats.changed_functions.push(caller_id);
                 }

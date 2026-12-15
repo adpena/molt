@@ -20,11 +20,15 @@ use super::PassStats;
 use crate::tir::function::TirFunction;
 use crate::tir::ops::OpCode;
 use crate::tir::values::ValueId;
+use molt_ir::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
 
 /// The loads a method site serves: ordinary lookup, and the type-only
 /// lookup of a special method (the site's record carries which).
 fn is_site_load(opcode: OpCode) -> bool {
-    matches!(opcode, OpCode::LoadMethod | OpCode::LoadSpecialMethod)
+    matches!(
+        opcode_method_lookup_rule_table(opcode),
+        MethodLookupRule::Own | MethodLookupRule::Special
+    )
 }
 
 /// Number `func`'s method sites. Requires: the module phase is done and

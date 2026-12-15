@@ -55,7 +55,7 @@ fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission()
         kind_consumed_operand_table,
     };
     use crate::tir::passes::value_identity::{
-        ScalarFacts, copy_value_source, forwarded_python_value_source, no_heap_alias_source,
+        ScalarFacts, forwarded_python_value_source, no_heap_alias_source,
     };
 
     for publication in [
@@ -84,7 +84,7 @@ fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission()
                 let malformed = publish(vec![ValueId(0); operands], vec![ValueId(1); results]);
                 assert_eq!(forwarded_python_value_source(&malformed), None);
             }
-            assert_eq!(copy_value_source(&store), None);
+            assert_eq!(store.copy_value_source(), None);
             assert_eq!(no_heap_alias_source(&store), None);
             assert!(!store.opcode.definition().effects.effect_free);
             assert_eq!(

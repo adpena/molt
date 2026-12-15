@@ -11,7 +11,7 @@ use crate::tir::call_targets::static_call;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use crate::tir::ops::{OpCode, TirOp};
-use crate::tir::passes::{frame_location_placement, value_identity};
+use crate::tir::passes::frame_location_placement;
 use crate::tir::type_refine::ExactScalarPlan;
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
@@ -173,7 +173,7 @@ impl CheckedScalar {
                             return None;
                         }
                     } else if op.origin != Some(OpKind::BindingAlias)
-                        && value_identity::copy_value_source(op) != Some(*from)
+                        && op.copy_value_source() != Some(*from)
                     {
                         return None;
                     }

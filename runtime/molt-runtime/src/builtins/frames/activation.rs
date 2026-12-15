@@ -37,7 +37,7 @@ use crate::object::code_layout::{
 };
 use crate::object::payload_refs::exchange_owned;
 use crate::state::runtime_state::{
-    StatefulCodeSlotMap, StatefulLocalSlot, StatefulLocalsLayout, StatefulLocalsLease,
+    PollOwner, StatefulCodeSlotMap, StatefulLocalSlot, StatefulLocalsLayout, StatefulLocalsLease,
     release_stateful_locals_layout,
 };
 use crate::{
@@ -235,24 +235,33 @@ pub(crate) fn molt_stateful_locals_register_attached_body(
         if fn_ptr == 0 {
             return MoltObject::none().bits();
         }
-        let Some(layout) = parse_layout(py, names_bits, layout_bits) else {
-            return MoltObject::none().bits();
-        };
-        for bits in layout.name_bits() {
-            inc_ref_bits(py, bits);
-        }
-        let previous = runtime_state(py)
-            .stateful_locals
-            .lock()
-            .unwrap()
-            .insert(fn_ptr, std::sync::Arc::new(layout));
-        // Release displaced names outside the registry lock: a finalizer may
-        // define another stateful function and re-enter registration.
-        if let Some(previous) = previous {
-            release_stateful_locals_layout(py, previous);
-        }
-        MoltObject::none().bits()
+        register_stateful_locals(py, PollOwner::Compiled(fn_ptr), names_bits, layout_bits)
     })
+}
+
+pub(crate) fn register_stateful_locals(
+    py: &PyToken<'_>,
+    owner: PollOwner,
+    names_bits: u64,
+    layout_bits: u64,
+) -> u64 {
+    let Some(layout) = parse_layout(py, names_bits, layout_bits) else {
+        return MoltObject::none().bits();
+    };
+    for bits in layout.name_bits() {
+        inc_ref_bits(py, bits);
+    }
+    let previous = runtime_state(py)
+        .stateful_locals
+        .lock()
+        .unwrap()
+        .insert(owner, std::sync::Arc::new(layout));
+    // Release displaced names outside the registry lock: a finalizer may
+    // define another stateful function and re-enter registration.
+    if let Some(previous) = previous {
+        release_stateful_locals_layout(py, previous);
+    }
+    MoltObject::none().bits()
 }
 
 unsafe fn activation_terminal(ptr: *mut u8) -> bool {
@@ -364,7 +373,14 @@ fn activation_layout<'a, 'py>(
     py: &'a PyToken<'py>,
     ptr: *mut u8,
 ) -> Option<StatefulLocalsLease<'a, 'py>> {
-    let key = crate::object::object_poll_fn(ptr);
+    let poll = crate::object::object_poll_fn(ptr);
+    let key = PollOwner::Compiled(poll);
+    #[cfg(test)]
+    let key = if crate::tir_reference::is_document_poll(poll) {
+        PollOwner::Interpreted(crate::tir_reference::task_owner(ptr)?)
+    } else {
+        key
+    };
     let registry = runtime_state(py).stateful_locals.lock().unwrap();
     registry
         .get(&key)
@@ -627,7 +643,15 @@ pub(super) fn spliced_offset_slot(
 ) -> Option<usize> {
     let offset = StatefulBindingOffset::from_bytes(offset)?;
     let code = obj_from_bits(code_bits).as_ptr()?;
-    let key = unsafe { crate::object::layout::code_callable_fn_ptr(code) };
+    let poll = unsafe { crate::object::layout::code_callable_fn_ptr(code) };
+    let key = PollOwner::Compiled(poll);
+    #[cfg(test)]
+    let key = if crate::tir_reference::is_document_poll(poll) {
+        let slot = super::compiled_slot_for_code(code_bits)?;
+        PollOwner::Interpreted(crate::tir_reference::code_owner(slot)?)
+    } else {
+        key
+    };
     let layout = runtime_state(py)
         .stateful_locals
         .lock()
@@ -1111,14 +1135,7 @@ fn active_locals_layout<'a, 'py>(
     let Some(ptr) = obj_from_bits(bits).as_ptr() else {
         return schema_error(py, "stateful locals publication has no compiled activation");
     };
-    let key = crate::object::object_poll_fn(ptr);
-    let layout = runtime_state(py)
-        .stateful_locals
-        .lock()
-        .unwrap()
-        .get(&key)
-        .map(|layout| StatefulLocalsLease::acquire(py, layout));
-    let Some(layout) = layout else {
+    let Some(layout) = activation_layout(py, ptr) else {
         return schema_error(py, "stateful locals publication has no registered layout");
     };
     Some((bits, layout))

@@ -11,6 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+molt-passes = { path = "../../molt-passes", features = ["reference"] }
 molt-backend = { path = ".." }
 molt-codegen-abi = { path = "../../molt-codegen-abi" }
 molt-ir = { path = "../../molt-ir" }

@@ -1,6 +1,6 @@
 """Purpose: differential coverage for a `for` loop's iterator custody.
 
-GET_ITER calls __iter__ on every value, an iterator included (HF-1056), and
+GET_ITER calls __iter__ on every value, an iterator included, and
 the loop holds the iterator until its exit pops it (END_FOR, or POP_TOP on
 `break`), even when the body always breaks (HF-492).
 """

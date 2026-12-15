@@ -443,11 +443,19 @@ fn callable_dispatch_retires_only_discarded_owned_results() {
         ),
         (OpCode::CallBuiltin, None, 2, "call_builtin"),
         (OpCode::CallBuiltin, None, 1, "name_result"),
-        (OpCode::CallBuiltin, Some(OpKind::RangeNew), 3, "range_new"),
+        (
+            OpCode::CallBuiltin,
+            Some(OpKind::RangeNew),
+            3,
+            "molt_range_new",
+        ),
     ] {
         for bound in [false, true] {
             let ctx = Context::create();
-            let backend = make_backend(&ctx);
+            let mut backend = make_backend(&ctx);
+            if let Some(call) = origin.and_then(molt_ir::runtime_calls::RuntimeCall::from_op) {
+                admit_runtime_entry(&mut backend, call.function().symbol());
+            }
             let mut func = TirFunction::new(
                 "call_result_owner".into(),
                 vec![],

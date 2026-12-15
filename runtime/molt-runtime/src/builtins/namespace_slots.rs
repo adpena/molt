@@ -328,12 +328,16 @@ impl NamespaceSlots {
     }
 }
 
+/// The values block never moves while the dictionary lives. Degradation
+/// clears every value and row, so bases already issued remain valid.
+#[inline]
+unsafe fn attached_table(dict: *mut u8) -> Option<&'static mut NamespaceSlots> {
+    unsafe { Some(&mut *(*dict_storage_ptr(dict)).slots.slots()?) }
+}
+
 #[inline]
 unsafe fn table_of(dict: *mut u8) -> Option<&'static mut NamespaceSlots> {
-    unsafe {
-        let table = &mut *(*dict_storage_ptr(dict)).slots.slots()?;
-        (!table.degraded).then_some(table)
-    }
+    unsafe { attached_table(dict) }.filter(|table| !table.degraded)
 }
 
 /// The live, non-degraded table of an exact dictionary.
@@ -780,6 +784,10 @@ pub(crate) fn molt_static_cells_bind_attached_body(
     };
     let names: Box<[&'static [u8]]> = registry.globals_of(id).iter().collect();
     debug_assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
+    #[cfg(test)]
+    if !crate::tir_reference::admit_cell_binding(id, base_bits, names.len(), function_cells) {
+        return none;
+    }
     let Some(words) = crate::provenance::abi::mut_ptr::<NamespaceCellWord>(
         (shifted as u64) << GLOBAL_SLOT_BASE_SHIFT,
     ) else {
@@ -799,21 +807,11 @@ pub(crate) fn molt_static_cells_bind_attached_body(
     none
 }
 
-/// The all-unbound slot words a foreign-globals activation reads: every
-/// compiled read of it takes the by-name path. Sized to the longest layout
-/// of the installed registry, so any slot index of any module is in bounds.
 fn unbound_slots() -> &'static [NamespaceValueWord] {
-    static UNBOUND_SLOTS: std::sync::OnceLock<Box<[NamespaceValueWord]>> =
-        std::sync::OnceLock::new();
-    UNBOUND_SLOTS.get_or_init(|| {
-        let longest = crate::builtins::module_table::module_registry().map_or(0, |registry| {
-            (0..registry.count())
-                .map(|id| registry.globals_of(id).iter().count())
-                .max()
-                .unwrap_or(0)
-        });
-        vec![NamespaceValueWord::UNBOUND; longest.max(1)].into_boxed_slice()
-    })
+    match crate::builtins::module_table::module_registry() {
+        Some(registry) => registry.unbound_slots(),
+        None => &[NamespaceValueWord::UNBOUND],
+    }
 }
 
 /// The slot table of the executing frame's globals when it uses `layout`.
@@ -822,7 +820,9 @@ fn active_table(py: &PyToken<'_>, layout: u32) -> Option<(*mut u8, &'static mut 
     let dict = crate::builtins::frames::globals_namespace_storage_ptr(py, globals)
         .ok()
         .flatten()?;
-    let table = unsafe { table_of(dict)? };
+    // Degraded tables keep their unbound block. Both slot reads and row
+    // replacement then miss without changing the activation's base.
+    let table = unsafe { attached_table(dict)? };
     (table.layout == layout).then_some((dict, table))
 }
 
@@ -830,6 +830,24 @@ fn module_id(bits: u64) -> Option<u32> {
     obj_from_bits(bits)
         .as_int()
         .and_then(|id| u32::try_from(id).ok())
+}
+
+/// Lend the selected table for one operation. Do not re-enter the runtime
+/// with this borrow live, including for the by-name miss.
+#[inline]
+pub(crate) fn with_global_words<T>(
+    py: &PyToken<'_>,
+    module_id_bits: u64,
+    visit: impl FnOnce(&[NamespaceValueWord]) -> T,
+) -> T {
+    // Free-threaded execution has no safe unlocked slot read yet (a reader
+    // could retain a value a concurrent store just released): every site
+    // takes its by-name path there.
+    let words = module_id(module_id_bits)
+        .filter(|_| !molt_codegen_abi::MOLT_REFCOUNT_ATOMIC)
+        .and_then(|layout| active_table(py, layout))
+        .map_or_else(|| unbound_slots(), |(_, table)| table.values.as_ref());
+    visit(words)
 }
 
 /// `GlobalSlotBase`: the slot words compiled reads of `module_id`'s globals
@@ -842,16 +860,7 @@ pub(crate) fn molt_global_slot_base_attached_body(
     _py: &crate::PyToken<'_>,
     module_id_bits: u64,
 ) -> u64 {
-    // Free-threaded execution has no safe unlocked slot read yet (a reader
-    // could retain a value a concurrent store just released): every site
-    // takes its by-name path there.
-    let words = module_id(module_id_bits)
-        .filter(|_| !molt_codegen_abi::MOLT_REFCOUNT_ATOMIC)
-        .and_then(|layout| active_table(_py, layout))
-        .map_or_else(
-            || unbound_slots().as_ptr(),
-            |(_, table)| table.values.as_ptr(),
-        );
+    let words = with_global_words(_py, module_id_bits, |words| words.as_ptr());
     let shifted = (words as usize as u64) >> GLOBAL_SLOT_BASE_SHIFT;
     MoltObject::from_int(shifted as i64).bits()
 }

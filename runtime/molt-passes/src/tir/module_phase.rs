@@ -11,7 +11,7 @@
 //! leaf set after its later lifetime and function-splitting transformations.
 
 use super::call_graph::CallGraph;
-use super::function::TirModule;
+use super::function::{TirFunction, TirModule};
 use super::passes::ip_summary::ModuleSummaries;
 use super::target_info::TargetInfo;
 use molt_ir::FunctionId;
@@ -167,6 +167,31 @@ pub fn bind_module_calls(
     binding
 }
 
+/// Boundaries that can change execution, in contrast to analysis-only
+/// milestones such as building the call graph. A repeated optimization
+/// is identified by the document row it changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleBoundary {
+    Input,
+    CallBinding,
+    TypeFlow,
+    ReleaseObservability,
+    TeeReaders,
+    FrameElision,
+    Inliner,
+    GeneratorFusion,
+    ModuleSlotPromotion,
+    ReadyAwait,
+    FinalizeDrops,
+}
+
+pub(super) struct ModuleInputs<'a> {
+    pub environment: &'a BackendEnvironment,
+    pub tti: &'a TargetInfo,
+    pub non_inlinable: &'a molt_ir::deterministic_hash::HashSet<String>,
+    pub linkage: Option<&'a molt_ir::linkage_abi::FunctionSignatures>,
+}
+
 /// Transform `module`; return what changed and the rows it appended.
 ///
 /// `tti` is the unified cost model (Tier-0 S2): the single source of truth for
@@ -184,9 +209,92 @@ pub fn run_module_pipeline(
     tti: &TargetInfo,
     non_inlinable: &molt_ir::deterministic_hash::HashSet<String>,
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
+    cell_registry: Option<&mut molt_ir::ModuleRegistryIR>,
+    finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
+) -> ModulePhaseOutcome {
+    run_module_observed(
+        ModuleInputs {
+            environment,
+            tti,
+            non_inlinable,
+            linkage,
+        },
+        module,
+        cell_registry,
+        finalization_cache,
+        |_| {},
+    )
+}
+
+/// Ordered body slices while a pass has exclusive access to one row.
+/// Splitting the slice keeps recursion and references to neighbouring
+/// bodies valid without cloning a caller graph for each pass.
+#[derive(Clone, Copy)]
+pub struct ModuleRows<'a> {
+    pub table: &'a molt_ir::FunctionTable,
+    pub ids: &'a [FunctionId],
+    pub before: &'a [TirFunction],
+    pub active: Option<&'a TirFunction>,
+    pub after: &'a [TirFunction],
+}
+
+impl<'a> From<&'a TirModule> for ModuleRows<'a> {
+    fn from(module: &'a TirModule) -> Self {
+        Self {
+            table: &module.table,
+            ids: &module.ids,
+            before: &module.functions,
+            active: None,
+            after: &[],
+        }
+    }
+}
+
+/// The first observation sees the transform's output, before refinement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReentryPoint {
+    Transformed,
+    RefineInput,
+    Pass(super::pass_manager::PassBoundary),
+    RefineOutput,
+}
+
+/// Splicing can reject a caller after optimizing it. Only a committed
+/// candidate contributes a verdict to the program's history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Candidate {
+    Begin,
+    Commit,
+    Discard,
+}
+
+pub enum ModuleStep<'a> {
+    /// Type flow may publish new cell blocks alongside its rewritten reads.
+    CellLayout(&'a molt_ir::ModuleRegistryIR),
+    Candidate(Candidate),
+    Reentry(ModuleBoundary, FunctionId, ReentryPoint, ModuleRows<'a>),
+    Module(ModuleBoundary, &'a TirModule),
+    Terminal(
+        FunctionId,
+        super::drop_phase::TerminalBoundary,
+        &'a super::function::TirFunction,
+    ),
+}
+
+pub(super) fn run_module_observed(
+    inputs: ModuleInputs<'_>,
+    module: &mut TirModule,
     mut cell_registry: Option<&mut molt_ir::ModuleRegistryIR>,
     mut finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
+    mut observe: impl FnMut(ModuleStep<'_>),
 ) -> ModulePhaseOutcome {
+    let ModuleInputs {
+        environment,
+        tti,
+        non_inlinable,
+        linkage,
+    } = inputs;
+    observe(ModuleStep::Module(ModuleBoundary::Input, module));
     let audit_start = Instant::now();
     emit_module_stage_audit(
         environment,
@@ -215,18 +323,20 @@ pub fn run_module_pipeline(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "call_binding");
+    observe(ModuleStep::Module(ModuleBoundary::CallBinding, module));
 
     // Whole-program type flow (design 78, slice 3): specialize each proven
     // call's callee per exact argument context before the call graph, so the
     // inliner and every later analysis see the clones as ordinary rows.
     let report_type_flow = environment.enabled(BackendEnv::MOLT_INLINE_STATS);
-    let flow = super::passes::type_flow::run_with_registry(
+    let flow = super::passes::type_flow::run_observed(
         environment,
         module,
         tti,
         non_inlinable,
         report_type_flow,
         cell_registry.as_deref_mut(),
+        &mut observe,
     );
     emit_module_stage_audit(
         environment,
@@ -236,6 +346,10 @@ pub fn run_module_pipeline(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "type_flow");
+    if let Some(registry) = cell_registry.as_deref() {
+        observe(ModuleStep::CellLayout(registry));
+    }
+    observe(ModuleStep::Module(ModuleBoundary::TypeFlow, module));
     if report_type_flow {
         let mut text = format!(
             "[type-flow] module '{}': {} context(s), {} clone(s), {} site(s) specialized, {} result(s) typed, {} integer result(s) bounded\n",
@@ -263,6 +377,10 @@ pub fn run_module_pipeline(
         cell_registry.as_deref(),
         &flow.class_fields,
     );
+    observe(ModuleStep::Module(
+        ModuleBoundary::ReleaseObservability,
+        module,
+    ));
     if report_type_flow {
         let mut text = format!(
             "[release_observability] module '{}': {} planned allocation(s) release unobservably\n",
@@ -281,6 +399,7 @@ pub fn run_module_pipeline(
     // A `next` of a proven tee reader steps inline (call_anatomy.md 4.5a,
     // "Tee readers"); the proof reads the whole program's static cells.
     let (tee_steps, tee_written) = super::passes::tee_readers::mark(module);
+    observe(ModuleStep::Module(ModuleBoundary::TeeReaders, module));
     if report_type_flow && tee_steps > 0 {
         eprintln!(
             "[tee_readers] module '{}': {tee_steps} next site(s) step inline",
@@ -311,7 +430,7 @@ pub fn run_module_pipeline(
     // A body no observer can reach links no frame record (call_anatomy.md
     // 4.3): a clone the type flow made nothrow becomes an ordinary leaf the
     // inliner may splice.
-    let elided = super::passes::frame_elision::run_module(environment, module, tti);
+    let elided = super::passes::frame_elision::run_observed(environment, module, tti, &mut observe);
     emit_module_stage_audit(
         environment,
         "after-frame-elision",
@@ -320,6 +439,7 @@ pub fn run_module_pipeline(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "frame_elision");
+    observe(ModuleStep::Module(ModuleBoundary::FrameElision, module));
 
     let call_graph = CallGraph::build(module);
     emit_module_stage_audit(
@@ -367,13 +487,14 @@ pub fn run_module_pipeline(
     // externally (shared-stdlib-partition symbols the native/wasm driver will
     // externalize): the inliner refuses them so the app keeps the external
     // reference instead of forking a private copy of a body it does not own.
-    let inline_stats = super::passes::inliner::run_inliner(
+    let inline_stats = super::passes::inliner::run_observed(
         environment,
         module,
         &call_graph,
         &summaries,
         tti,
         non_inlinable,
+        &mut observe,
     );
     emit_module_stage_audit(
         environment,
@@ -383,6 +504,7 @@ pub fn run_module_pipeline(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "inliner");
+    observe(ModuleStep::Module(ModuleBoundary::Inliner, module));
     // Observability (mirrors TIR_OPT_STATS): the per-module inliner outcome, so
     // an unexpectedly-inert activation is visible instead of silently zero.
     if environment.enabled(BackendEnv::MOLT_INLINE_STATS) {
@@ -403,12 +525,14 @@ pub fn run_module_pipeline(
     // The pass re-runs the per-function pipeline on each fused caller itself, so
     // its changed set is folded into `changed_functions` for the native
     // back-conversion + the LLVM/WASM direct lowering.
-    let fusion_stats = super::passes::generator_fusion::run_generator_fusion(
+    let fusion_stats = super::passes::generator_fusion::run_observed(
         environment,
         module,
         &call_graph,
         tti,
+        &mut observe,
     );
+    observe(ModuleStep::Module(ModuleBoundary::GeneratorFusion, module));
     emit_module_stage_audit(
         environment,
         "after-generator-fusion",
@@ -436,6 +560,10 @@ pub fn run_module_pipeline(
     // phis and the backends receive fully-refined bodies.
     let (promo_stats, promo_changed) =
         super::passes::module_slot_promotion::run_module_slot_promotion(environment, module);
+    observe(ModuleStep::Module(
+        ModuleBoundary::ModuleSlotPromotion,
+        module,
+    ));
     emit_module_stage_audit(
         environment,
         "after-module-slot-promotion",
@@ -460,7 +588,14 @@ pub fn run_module_pipeline(
         let body_indices = module.body_index();
         for id in &promo_changed {
             let index = body_indices[id.index()].expect("promotion has a function body");
-            let _ = super::passes::reoptimize(environment, &mut module.functions[index], tti);
+            super::passes::reoptimize_row(
+                environment,
+                module,
+                index,
+                tti,
+                ModuleBoundary::ModuleSlotPromotion,
+                &mut observe,
+            );
         }
     }
     emit_module_stage_audit(
@@ -510,16 +645,20 @@ pub fn run_module_pipeline(
         audit_start.elapsed().as_millis(),
     );
     changed_functions.extend(super::passes::ready_await::run(module, non_inlinable));
+    observe(ModuleStep::Module(ModuleBoundary::ReadyAwait, module));
     if let Some(cache) = finalization_cache.as_deref_mut() {
         cache.record_preterminal_writes(changed_functions.iter().copied());
     }
-    let drop_changed = super::drop_phase::finalize_module_drops(
+    let drop_changed = super::drop_phase::finalize_document_observed(
         environment,
-        module,
+        module.ids.iter().copied().zip(module.functions.iter_mut()),
         tti,
         linkage,
+        &module.table,
         finalization_cache,
+        |id, phase, body| observe(ModuleStep::Terminal(id, phase, body)),
     );
+    observe(ModuleStep::Module(ModuleBoundary::FinalizeDrops, module));
     emit_module_stage_audit(
         environment,
         "after-drop-finalize",
@@ -725,14 +864,26 @@ mod tests {
 
         let mut m = module(vec![a, b]);
         let tti = TargetInfo::native_release_fast();
-        let changed = run_module_pipeline(
-            &Default::default(),
+        let entry = m.ids[0];
+        let changed = run_module_observed(
+            ModuleInputs {
+                environment: &Default::default(),
+                tti: &tti,
+                non_inlinable: &Default::default(),
+                linkage: None,
+            },
             &mut m,
-            &tti,
-            &molt_ir::deterministic_hash::HashSet::default(),
             None,
             None,
-            None,
+            |step| {
+                let super::ModuleStep::Module(point, current) = step else {
+                    return;
+                };
+                use crate::tir::semantics::reference::{Outcome, execute};
+                let result =
+                    execute(current, entry, &[], 4096).unwrap_or_else(|e| panic!("{point:?}: {e}"));
+                assert_eq!(result, Outcome::Return(vec![]), "{point:?}");
+            },
         )
         .changed;
         // Inlining changes a; terminal ownership markers change both a and b.

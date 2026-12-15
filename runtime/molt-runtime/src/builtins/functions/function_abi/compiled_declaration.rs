@@ -396,6 +396,20 @@ pub(super) fn initialize(
     let Some(slot) = compiled_slot(py, code_id) else {
         return none;
     };
+    // A code slot can be reused under a different globals mapping, and
+    // Python can rebind __name__ between executions of the same definition.
+    let globals = crate::builtins::frames::frame_stack_active_globals_bits();
+    let live_name;
+    let module = if globals == 0 {
+        module
+    } else {
+        let Ok(name) = crate::builtins::frames::globals_module_name(py, globals) else {
+            return none;
+        };
+        // SAFETY: globals_module_name transfers one reference.
+        live_name = unsafe { Owned::from_owned_bits(py, name) };
+        live_name.bits()
+    };
     let published = slot.acquire_code(py);
     if published != 0 {
         let published = unsafe { Owned::from_owned_bits(py, published) };

@@ -29,7 +29,7 @@ use crate::tir::op_kinds_generated::{
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 
-use super::value_identity::{canonical_predicate, copy_value_source, peel_truth_wrappers};
+use super::value_identity::{canonical_predicate, peel_truth_wrappers};
 use crate::tir::op_kinds_generated::{
     opcode_is_escape_alloc_site_table, opcode_operand_independent_result_tir_type,
 };
@@ -427,7 +427,7 @@ impl<'f> NoneTests<'f> {
             match self
                 .producers
                 .get(&value)
-                .and_then(|op| copy_value_source(op))
+                .and_then(|op| op.copy_value_source())
             {
                 Some(source) => value = source,
                 None => break,
@@ -716,7 +716,7 @@ impl<'f> Solver<'f> {
         if let Some(seed) = seed_constant_lattice_value(op) {
             return Some(seed);
         }
-        if let Some(source) = value_identity::copy_value_source(op) {
+        if let Some(source) = op.copy_value_source() {
             return self.forwarded(source, Forwarding::Value);
         }
         if let Some(source) = value_identity::forwarded_python_value_source(op) {
@@ -958,7 +958,7 @@ pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStat
 /// Which value-identity authority makes a result hold its source's value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Forwarding {
-    /// A value copy (`value_identity::copy_value_source`): any state crosses.
+    /// A value copy (`TirOp::copy_value_source`): any state crosses.
     Value,
     /// An effectful publication or a guard (`value_identity::forwarded_python_value_source`):
     /// only an immutable scalar constant crosses; anything else is Overdefined.
