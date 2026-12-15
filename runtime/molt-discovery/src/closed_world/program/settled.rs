@@ -299,7 +299,6 @@ fn same_coordinates(prior: &ProgramSource, current: &ProgramSource, local: &Loca
 pub(super) struct SettledOutputs {
     revision: Weak<()>,
     outputs: BTreeMap<Vec<ModuleId>, Arc<SettledProgram>>,
-    #[cfg(test)]
     pub(super) solves: usize,
 }
 
@@ -314,6 +313,11 @@ impl SettledOutputs {
 }
 
 impl ProgramScanCache {
+    /// Cumulative demand solves. Replaying an admissible answer does no solve.
+    pub fn demand_solves(&self) -> usize {
+        self.settled.solves
+    }
+
     fn renew_sources<'a, I: Iterator<Item = (&'a DemandOwner, &'a UnitScan)>>(
         &mut self,
         sources: &Arc<Generations>,
@@ -409,10 +413,7 @@ impl ProgramScanCache {
             self.settled.outputs.remove(&entries);
         }
         let mut catalog_reads = CatalogReads::new();
-        #[cfg(test)]
-        {
-            self.settled.solves += 1;
-        }
+        self.settled.solves += 1;
         let demand = self.solve_catalog_demands(
             catalog,
             &entries,

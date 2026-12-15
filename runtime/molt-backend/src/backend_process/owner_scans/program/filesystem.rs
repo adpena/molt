@@ -8,6 +8,7 @@ use molt_discovery::closed_world::scan::LoweringImportRequirement;
 use molt_discovery::namespace_graph::ImportRedirects;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::{
@@ -2295,11 +2296,13 @@ impl OwnerSession {
         roots: &RootTable,
         staged: StagedFilesystemRevision,
     ) -> Result<wire::ProgramRevisionResponse, String> {
+        let projection = Instant::now();
         let sources = &staged.sources;
         let plan = sources
             .lowering_projection()
             .ok_or("filesystem revision did not settle a lowering plan")?;
         let selection = sources.selection(roots, &input.selectors)?;
+        self.program.work.projection_us = projection.elapsed().as_micros() as u64;
         self.program.revision = Some(request.revision);
         self.program.target = Some((target, request.target_sys_platform.clone()));
         self.program.staged_filesystem = Some(staged);
@@ -3199,10 +3202,8 @@ pub(super) fn discover(
             support_roots.entry(role).or_default().insert(id);
         }
     }
-    #[cfg(test)]
-    let mut settling_passes = 0;
-    #[cfg(test)]
-    let mut lowering_plans = 0;
+    let mut work = super::DiscoveryWork::default();
+    let before = session.filesystem.scans.demand_solves();
     let mut reached_writes = namespace::ReachedWrites::default();
     // Provider discovery starts narrow even on edits. Reuse local answers
     // across all its catalogs, without seeding any prior reachability.
@@ -3216,13 +3217,13 @@ pub(super) fn discover(
         // solving import demands, including any newly admitted support roots.
         let scope = (stage.native_artifacts.len(), stage.sources.len());
         if scope.0 != 0 && native_premise != Some(scope) {
+            let start = Instant::now();
             namespace::close(&mut stage, &mut reached_writes, None)?;
+            work.namespace_passes += 1;
+            work.namespace_us += start.elapsed().as_micros() as u64;
             native_premise = Some(scope);
         }
-        #[cfg(test)]
-        {
-            settling_passes += 1;
-        }
+        let start = Instant::now();
         let action = stage.with_catalog(target, platform, |catalog| {
             sequence
                 .advance(
@@ -3234,6 +3235,8 @@ pub(super) fn discover(
                 )
                 .map_err(|error| format!("filesystem source demand: {error:?}"))
         })?;
+        work.settling_passes += 1;
+        work.provider_us += start.elapsed().as_micros() as u64;
         let answer = match action {
             CatalogAction::Resolve(queries) => {
                 for query in queries.pending() {
@@ -3341,8 +3344,11 @@ pub(super) fn discover(
         }
         // Closure can expose new writers. Widen the held inputs and
         // let the resident solver re-evaluate just the affected reads.
-        let Some(redirects) = namespace::close(&mut stage, &mut reached_writes, Some(&answer))?
-        else {
+        let start = Instant::now();
+        let redirects = namespace::close(&mut stage, &mut reached_writes, Some(&answer))?;
+        work.namespace_passes += 1;
+        work.namespace_us += start.elapsed().as_micros() as u64;
+        let Some(redirects) = redirects else {
             continue;
         };
         if !support.machinery.is_empty()
@@ -3370,23 +3376,23 @@ pub(super) fn discover(
             continue;
         }
         let lowering = if plan_lowering {
-            #[cfg(test)]
-            {
-                lowering_plans += 1;
-            }
+            let start = Instant::now();
             let selected = answer
                 .demand()
                 .modules
                 .iter()
                 .map(|(&id, module)| (id, module.providers()))
                 .collect();
-            Some(stage.with_catalog(target, platform, |catalog| {
+            let plan = stage.with_catalog(target, platform, |catalog| {
                 session
                     .filesystem
                     .scans
                     .plan_lowering(catalog, &selected)
                     .map_err(|error| format!("filesystem lowering schedule: {error:?}"))
-            })?)
+            })?;
+            work.lowering_plans += 1;
+            work.planning_us += start.elapsed().as_micros() as u64;
+            Some(plan)
         } else {
             None
         };
@@ -3420,6 +3426,8 @@ pub(super) fn discover(
             continue;
         }
         stage.validate_import_admission(&answer)?;
+        work.demand_solves = session.filesystem.scans.demand_solves() - before;
+        session.program.work = work;
         return Ok(DiscoveredSources {
             request: None,
             program: answer,
@@ -3445,9 +3453,9 @@ pub(super) fn discover(
             context: stage.context,
             next_slot: stage.next_slot,
             #[cfg(test)]
-            settling_passes,
+            settling_passes: work.settling_passes,
             #[cfg(test)]
-            lowering_plans,
+            lowering_plans: work.lowering_plans,
         });
     }
 }

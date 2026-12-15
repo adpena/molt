@@ -18,6 +18,13 @@ pub(super) enum HandlerName<'t> {
     Cell(&'t str),
 }
 
+/// A resume reasserts the lexical label without acquiring a second level.
+#[derive(Clone, Copy)]
+pub(super) enum HandlerLevel {
+    Lazy,
+    Pushed,
+}
+
 #[derive(Clone)]
 pub(super) enum Region<'t> {
     Finally {
@@ -35,6 +42,7 @@ pub(super) enum Region<'t> {
         outer: i64,
     },
     Try {
+        level: HandlerLevel,
         handler: i64,
         outer: i64,
     },
@@ -111,16 +119,44 @@ impl<'t> Emitter<'t> {
         self.push(start, pos);
     }
 
-    // State dispatch bypasses the lexical entries. Reconstruct the same
-    // lazy handlers, from the outermost active region to the innermost.
+    fn mark_try(&mut self, handler: i64, level: HandlerLevel, pos: Option<Position>) {
+        match level {
+            HandlerLevel::Lazy => self.start_protected(handler, pos),
+            HandlerLevel::Pushed => self.emit_label(OpKind::TryStart, handler, pos),
+        }
+    }
+
+    fn enter_try(&mut self, handler: i64, level: HandlerLevel, pos: Option<Position>) -> i64 {
+        let outer = std::mem::replace(&mut self.exception_label, handler);
+        if matches!(level, HandlerLevel::Pushed) {
+            self.push(OpIR::new(OpKind::ExceptionPush), pos);
+        }
+        self.mark_try(handler, level, pos);
+        self.regions.push(Region::Try {
+            level,
+            handler,
+            outer,
+        });
+        outer
+    }
+
+    pub(super) fn enter_lazy_try(&mut self, handler: i64, pos: Option<Position>) -> i64 {
+        self.enter_try(handler, HandlerLevel::Lazy, pos)
+    }
+
+    // State dispatch bypasses the lexical entries. Reconstruct the original
+    // handler levels from the outermost active region to the innermost.
     pub(super) fn resume_regions(&mut self, pos: Option<Position>) {
         for index in 0..self.regions.len() {
             let handler = match &self.regions[index] {
                 Region::Loop { .. } => continue,
                 Region::With(manager) => manager.handler,
+                Region::Try { handler, level, .. } => {
+                    self.mark_try(*handler, *level, pos);
+                    continue;
+                }
                 Region::Finally { handler, .. }
                 | Region::PendingReturn { handler, .. }
-                | Region::Try { handler, .. }
                 | Region::Handler { handler, .. } => *handler,
             };
             self.start_protected(handler, pos);
@@ -268,9 +304,16 @@ impl<'t> Emitter<'t> {
                     self.emit_label(OpKind::TryEnd, handler, pos);
                     self.emit_effect(OpKind::DecRef, [value], pos);
                 }
-                Region::Try { handler, outer } => {
+                Region::Try {
+                    handler,
+                    level,
+                    outer,
+                } => {
                     self.exception_label = outer;
                     self.emit_label(OpKind::TryEnd, handler, pos);
+                    if matches!(level, HandlerLevel::Pushed) {
+                        self.push(OpIR::new(OpKind::ExceptionPop), pos);
+                    }
                 }
                 Region::Handler {
                     handler,
@@ -566,9 +609,7 @@ impl<'t> Emitter<'t> {
         let pos = Some(position);
         let handler = self.label();
         let done = self.label();
-        let outer = std::mem::replace(&mut self.exception_label, handler);
-        self.start_protected(handler, pos);
-        self.regions.push(Region::Try { handler, outer });
+        let outer = self.enter_lazy_try(handler, pos);
         self.protected_homes.push(HomeJoin::default());
         let body_exit = self.branch(body, position)?;
         let exceptional = self.protected_homes.pop().expect("try predecessors");
@@ -875,9 +916,7 @@ impl<'t> Emitter<'t> {
                     let error = self.take_pending(pos);
                     self.push(OpIR::new(OpKind::ExceptionPop), pos);
 
-                    self.exception_label = cleanup;
-                    self.push(OpIR::new(OpKind::ExceptionPush), pos);
-                    self.emit_label(OpKind::TryStart, cleanup, pos);
+                    self.enter_try(cleanup, HandlerLevel::Pushed, pos);
                     self.emit_effect(OpKind::ExceptionContextSet, [error.clone()], pos);
                     let class = self.emit_value(OpKind::TypeOf, [error.clone()], pos);
                     let traceback =
@@ -888,12 +927,7 @@ impl<'t> Emitter<'t> {
                 }
                 A::AwaitExit => {
                     if let Some((cleanup, error, future)) = callback.take() {
-                        self.regions.push(Region::Try {
-                            handler: cleanup,
-                            outer: manager.outer,
-                        });
                         let result = self.await_operand(super::Operand::owned(future), pos)?;
-                        self.regions.pop();
                         callback = Some((cleanup, error, result.name));
                     } else {
                         self.await_operand(normal.take().expect("normal async exit"), pos)?;
@@ -903,6 +937,7 @@ impl<'t> Emitter<'t> {
                     let (cleanup, error, result) =
                         callback.take().expect("exceptional exit result");
                     let propagate = self.emit_value(OpKind::Not, [result], pos);
+                    self.regions.pop();
                     self.exception_label = manager.outer;
                     self.emit_label(OpKind::TryEnd, cleanup, pos);
                     self.push(OpIR::new(OpKind::ExceptionPop), pos);

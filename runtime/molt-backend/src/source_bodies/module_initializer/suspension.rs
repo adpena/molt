@@ -448,16 +448,10 @@ impl<'t> Emitter<'t> {
         iterator: &str,
         position: Position,
     ) -> Lowered<String> {
-        use crate::source_bodies::Region;
         use molt_codegen_abi::exception_layout::BuiltinExc;
         let pos = Some(position);
         let (failed, ready) = (self.label(), self.label());
-        let outer = std::mem::replace(&mut self.exception_label, failed);
-        self.start_protected(failed, pos);
-        self.regions.push(Region::Try {
-            handler: failed,
-            outer,
-        });
+        let outer = self.enter_lazy_try(failed, pos);
         let next = self.emit_value(OpKind::Anext, [iterator.to_owned()], pos);
         let value = self.await_operand(Operand::owned(next), pos)?;
         self.regions.pop();

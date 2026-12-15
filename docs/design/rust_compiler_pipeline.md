@@ -568,6 +568,20 @@ resolution and measured only 18/181 and 2/26 modules. Exclude these samples
 from allocation and layout decisions. Count the live operand and result
 buffers, boxes and their nested storage, excluding shared interners and churn.
 
+Cold measurements on molt-linux at `6f77d58139` (run `c4a9261b`) use one
+compiler process per corpus, no product cache or link. The first 2,750 of
+3,547 differential selectors took 1,712.668 s from launch to the last newline.
+They returned 2,746 partial answers, three source refusals and a compiler
+panic on nested async cleanup. Of 123,572 reached module occurrences,
+22,901 passed lift verification, including 18,854 shared imports. Discovery
+alone took 1,653.116 s (96.5% of wall, excluding the panicked row).
+SQLGlot took 178.148 s to its first row, 176.431 s in discovery. Hello
+reused three imports. These timings include lowering refusals and establish
+neither complete front-half throughput nor a cache or layout decision.
+Measure provider settling and actual demand solves separately. A replay
+still visits a catalog but avoids solving it. Namespace closure, lowering
+planning and graph projection are disjoint intervals inside discovery.
+
 Run `051ce80a` at `fd9831c185` on the same host bound fragment callees.
 The first SQLGlot row arrived after 158.804 s, including 156.225 s of discovery.
 This is time to a partial answer. Its 76/181 verified modules and hello’s 4/26
@@ -2030,6 +2044,13 @@ both key/value pairs before calling their hashes. These cases rule out a model
 that evaluates and materializes each operand in one step.
 
 ### Region transitions
+
+A suspended protected region keeps both its label and whether it has
+already pushed its exception level. Replaying a lexical marker cannot
+push again or make an existing level lazy. Either error changes which
+handler the next pop removes. See CPython 3.15.2 `Python/codegen.c`
+5289–5298 (PSF-2.0) and [pushdown exception analysis](https://arxiv.org/abs/1302.2692)
+(research only). Joining just the target labels discards stack order.
 
 A pending completion carries its value or exception identity and its typed
 destination. Synchronous edges pass live values through TIR block arguments.

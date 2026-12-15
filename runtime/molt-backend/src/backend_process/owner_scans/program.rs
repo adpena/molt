@@ -88,8 +88,23 @@ impl Input {
     }
 }
 
+/// Work done in this operation, never replayed from a prior graph.
+/// Phase intervals are disjoint subsets of the outer discovery interval.
+#[derive(Clone, Copy, Default, serde::Serialize)]
+pub(super) struct DiscoveryWork {
+    settling_passes: usize,
+    demand_solves: usize,
+    provider_us: u64,
+    namespace_passes: usize,
+    namespace_us: u64,
+    lowering_plans: usize,
+    planning_us: u64,
+    projection_us: u64,
+}
+
 #[derive(Default)]
 pub(super) struct ProgramState {
+    pub(super) work: DiscoveryWork,
     revision: Option<u64>,
     target: Option<(TargetMinor, Option<String>)>,
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]

@@ -83,6 +83,8 @@ enum Outcome {
 #[derive(Default, Serialize)]
 struct Timings {
     discovery_us: u64,
+    discovery_work: super::program::DiscoveryWork,
+    initializer_solves: u64,
     lowering_us: u64,
     tir_us: u64,
     optimization_us: u64,
@@ -207,6 +209,8 @@ impl Compiler<'_> {
         let started = Instant::now();
         let answer = self.session.settle_program(request)?;
         program.timings.discovery_us = micros(started);
+        program.timings.discovery_work = self.session.program.work;
+        program.timings.initializer_solves = self.session.evaluation.initializer_solves();
         let selection = answer.filesystem.ok_or("missing filesystem answer")?;
         if let Some(rejected) = selection.rejected_entry {
             program
