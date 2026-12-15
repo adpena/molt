@@ -1678,8 +1678,14 @@ Reuse the corpus entry, debug prefix bisect and pass deltas for routing,
 first difference and before/after comparisons. The SimpleIR solver tool
 has separate registered consumers and supplies no TIR verdict.
 
+Count a historical fault only when the unchanged source program agrees
+with pinned CPython on the control and differs after restoring the faulty
+compiler decision in isolation. Preserve identical oracle bytes and replay
+both emitted documents in the same judge. Missing executions and limits
+remain unscored. HF-875 in the findings ledger records the first such pair.
+
 Later work includes representation and exception coverage, independent
-boundary and metamorphic checks, historical mutations by family, stable
+boundary and metamorphic checks, additional historical mutations by family, stable
 site selection, ownership permissions and observable use of generated values.
 
 #### Additional prior art
