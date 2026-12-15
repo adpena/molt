@@ -9063,6 +9063,7 @@
       "dependencies": [],
       "env": {
         "MOLT_DIFF_BUILD_TIMEOUT": "900",
+        "MOLT_DIFF_MEM_PER_JOB_GB": "8",
         "MOLT_DIFF_TIMEOUT": "300"
       },
       "evidence_outputs": [

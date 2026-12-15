@@ -1648,6 +1648,17 @@ under the suite memory guard. The parent builds the reference executable
 once. Each worker owns a judge and a batch compiler for its lifetime.
 The parent checks worker closure and merges results by repository path.
 
+The scheduled native cell reserves 8 GiB per shard through the existing
+differential scheduler. On 2026-12-15 ten shards at `3e17535107` crossed
+the 37.40 GiB tree limit at 37.45 GiB. The largest process reached
+4.18 GiB. Allow that peak alongside one shard's share of the observed
+tree (3.75 GiB), rounded up. At the same budget the scheduler admits four
+shards. It can admit fewer under pressure. The stopped run retained 693
+visible observations in 78.76 slot minutes. Worker output for successes
+was suppressed, so this cannot establish a rate or an agreement count.
+The parent now publishes the typed observation at each completion before
+filtering detailed worker output. Only a closed run establishes coverage.
+
 The comparison unit is a program on one selected backend. Each stream owns
 one guarded reference process and the differential batch compiler. A
 request carries the actual backend document, target pipeline, capabilities,

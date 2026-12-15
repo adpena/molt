@@ -4460,15 +4460,7 @@ def diff_test(
                 targets, per_backend, differing_backends
             )
             record["tir"] = trace
-            routes = " ".join(
-                f"{target}={route.value}" for target, route in trace.routes
-            )
-            print(
-                f"[TIR] {file_path} {trace.observations} matching observations "
-                f"{trace.outcome.value} {routes} {trace.error or ''}".rstrip()
-            )
             if trace.difference:
-                print(f"[TIR] {file_path} first difference at {trace.difference}")
                 record["raw_status"] = record["resolved_status"] = "fail"
                 record["reason_tag"] = (
                     "tir_difference"
@@ -4695,6 +4687,28 @@ def run_diff(
     results: list[tuple[str, str]] = []
     duration_by_path: dict[str, float] = {}
     tir_by_path: dict[str, compat_backends.TirRow] = {}
+
+    def record_tir(
+        path: str, status: str, trace: object, log: io.TextIOBase | None
+    ) -> None:
+        # Workers capture stdout. Publish every completed observation from the
+        # parent, independently of guest failure logging and summary closure.
+        if tir_scope is None:
+            return
+        if not isinstance(trace, compat_backends.TirObservation):
+            trace = compat_backends.TirObservation.refused(
+                f"{status} before TIR execution"
+            )
+        tir_by_path[path] = trace.row()
+        routes = " ".join(f"{name}={route.value}" for name, route in trace.routes)
+        _emit_line(
+            f"[TIR] {path} {trace.observations} matching observations "
+            f"{trace.outcome.value} {routes} {trace.error or ''}".rstrip(),
+            log,
+        )
+        if trace.difference:
+            _emit_line(f"[TIR] {path} first difference at {trace.difference}", log)
+
     selected_targets = (target,) if isinstance(target, Path) else tuple(target)
     test_files = list(
         test_policy.collect_test_files(selected_targets, pattern=_diff_glob())
@@ -4863,10 +4877,7 @@ def run_diff(
                         path = payload["path"]
                         status = payload["status"]
                         assert isinstance(path, str) and isinstance(status, str)
-                        if isinstance(
-                            trace := payload.get("tir"), compat_backends.TirObservation
-                        ):
-                            tir_by_path[path] = trace.row()
+                        record_tir(path, status, payload.get("tir"), log_handle)
                         duration_by_path[path] = float(payload["duration_s"])
                         results.append((path, status))
                         if log_handle is not None:
@@ -4957,11 +4968,7 @@ def run_diff(
                             path = result["path"]
                             status = result["status"]
                             assert isinstance(path, str) and isinstance(status, str)
-                            if isinstance(
-                                trace := result.get("tir"),
-                                compat_backends.TirObservation,
-                            ):
-                                tir_by_path[path] = trace.row()
+                            record_tir(path, status, result.get("tir"), log_handle)
                             duration_by_path[path] = float(result["duration_s"])
                             completed += 1
                             results.append((path, status))
@@ -5108,11 +5115,6 @@ def run_diff(
             )
         ]
         if tir_scope is not None:
-            for path, status in status_by_path.items():
-                if path not in tir_by_path:
-                    tir_by_path[path] = compat_backends.TirObservation.refused(
-                        f"{status} before TIR execution"
-                    ).row()
             agreed = sum(row["agreed"] for row in tir_by_path.values())
             reached = sorted(
                 {op for row in tir_by_path.values() for op in row["opcodes"]}
