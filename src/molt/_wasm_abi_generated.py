@@ -31798,6 +31798,7 @@ RUNTIME_EXECUTION_ABIS: dict[str, RuntimeExecutionAbi] = {
     '__molt_collections_exception_pending': RuntimeExecutionAbi('Attached', '__molt_collections_exception_pending__molt_context_66fa900595616b00'),
     '__molt_collections_inc_ref_bits': RuntimeExecutionAbi('Attached', '__molt_collections_inc_ref_bits__molt_context_66fa900595616b00'),
     '__molt_collections_index_i64_with_overflow': RuntimeExecutionAbi('Attached', '__molt_collections_index_i64_with_overflow__molt_context_66fa900595616b00'),
+    '__molt_collections_index_ssize': RuntimeExecutionAbi('Attached', '__molt_collections_index_ssize__molt_context_66fa900595616b00'),
     '__molt_collections_is_truthy': RuntimeExecutionAbi('Attached', '__molt_collections_is_truthy__molt_context_66fa900595616b00'),
     '__molt_collections_object_type_id': RuntimeExecutionAbi('Boundary', '__molt_collections_object_type_id'),
     '__molt_collections_raise_exception': RuntimeExecutionAbi('Attached', '__molt_collections_raise_exception__molt_context_66fa900595616b00'),

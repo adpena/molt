@@ -12428,6 +12428,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "__molt_collections_index_i64_with_overflow__molt_context_66fa900595616b00",
         },
+        "__molt_collections_index_ssize" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "__molt_collections_index_ssize__molt_context_66fa900595616b00",
+        },
         "__molt_collections_is_truthy" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "__molt_collections_is_truthy__molt_context_66fa900595616b00",
