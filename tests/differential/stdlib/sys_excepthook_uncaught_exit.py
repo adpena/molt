@@ -1,3 +1,4 @@
+# MOLT_META: stderr=exact
 """Purpose: an exception that escapes the main module reaches sys.excepthook
 after sys.last_exc and the legacy last_* names are set, and before the
 atexit phase; the exit status is 1 (CPython's PyErr_Print)."""

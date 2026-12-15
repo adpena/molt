@@ -23,9 +23,10 @@ boundaries, nonlocal-augassign, membership variants). -->
 
 ### 1.1 Oracle machinery
 
-**`tests/molt_diff.py`** is the differential runner. It is a self-bootstrapping harness (~2900 lines) that drives CPython + molt compile + molt run, compares stdout byte-exactly, and handles the following concerns that the fuzzer must inherit:
+**`tests/molt_diff.py::diff_test`** admits one CPython observation before requesting any backend. A deadline, or runtime exit 1 with no stdout or a policy that ignores stderr (even if the diagnostic stream was empty), is uncalibrated (`no_oracle`). The exception is a test explicitly comparing an exception signature that CPython supplied. Source rejection has its own compile marker. A test of an uncaught exception must declare `stderr=exception_signature` to distinguish its observation from a broken fixture.
+Compare [LLVM lit](https://www.llvm.org/docs/CommandGuide/lit.html) (Apache-2.0 with LLVM exceptions). Equal failed launches provide no semantic evidence. Comparing two empty streams or enumerating server failures cannot establish an oracle.
 
-- **Version-gated stderr comparison**: `_stderr_matches` at molt_diff.py:377 dispatches on `exception_signature` mode to compare only exception type+message, ignoring frame formatting. This is the correct oracle for stderr — the fuzzer must use the same logic, not raw equality.
+- **Stderr comparison** uses `tools/compat/comparison.py::stderr_matches`. Signature mode compares the exception type and message independently of frame formatting.
 - **`# MOLT_META:` annotations**: `tools/compat/test_policy.py` owns strict,
   token-aware parsing and coordinate projection for the canonical keys
   `verified_subset_scope`, `expect_fail`, `expect_fail_reason`, `min_py`,
