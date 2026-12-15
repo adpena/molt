@@ -759,14 +759,28 @@ changes if its release moves.
 | Rust front `protected.rs` | return value when the final suite raises | `basic/generator_finally_return_lifetime.py` |
 | Rust front `module_initializer/suspension.rs` | awaiter after its await | `basic/await_completion_result_lifetime.py` |
 | `ssa.rs` | prior binding at a `STORE_FAST` rebinding | `basic/frame_binding_lifetime.py` |
-| inliner `activation.rs` | inlined callee's bindings at its exit | `basic/frame_elision_finalizers.py` |
-| inliner `activation_frame.rs` | value the splice holds for the activation | `basic/frame_elision_finalizers.py` |
-| inliner `splice.rs` | held callable at the activation's exit | `basic/frame_elision_finalizers.py` |
-| `megafunction_split.rs` | transferred argument in the split stub | `basic/megafunction_split_parameter_custody.py` |
+| inliner `activation.rs` | inlined callee's bindings at its exit | `basic/frame_elision_finalizers.py` (fires: 2 call sites inlined) |
+| inliner `activation_frame.rs` | value the splice holds for the activation | unwitnessed: no diagnostic shows it |
+| inliner `splice.rs` | held callable at the activation's exit | unwitnessed: the splice refuses the witness |
+| `megafunction_split.rs` | transferred argument in the split stub | unwitnessed: the pass keeps the witness whole |
 
 A pass producer's witness exercises it only when the pass fires on that
-program. The inliner rows and the split row name programs written for that
-shape, not a proof that the pass fired.
+program. `MOLT_INLINE_STATS=1` and the split pass's own line show what fired.
+Each run was a Cranelift and an LLVM build on molt-linux:
+
+- `frame_elision_finalizers.py` (`a74fbdc482`): `[E1] ... 2 call sites
+  inlined into 2 functions`, so `activation.rs` fires. The same run reports `observable
+  splice refused: a frame state stays on a callback point` for
+  `ordered_locals`. No diagnostic names `activation_frame.rs` or a splice that
+  completed, so those two rows have no witness.
+- `megafunction_split_parameter_custody.py`: `kept
+  py.megafunction_split_parameter_custody.long_body ... whole: InteriorReturn`,
+  with a value return (10239 ops, `78f960ff03`) and with none (10245 ops,
+  `a74fbdc482`). The Rust front
+  declares every function `ExecutionContextPolicy::Local`
+  (`module_initializer/declaration.rs`), and a local-context body keeps the
+  single-exit rule (`megafunction_split.rs`), so the split never forms the stub
+  custody end for a declared function's body.
 
 Regression pins:
 
