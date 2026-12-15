@@ -718,6 +718,7 @@ class GateConfig:
             mode=mode,
             recent_failures=recent_failures,
             foreign_cells=self.foreign_cells(self.selection_os),
+            controller_foreign=self.foreign_cells(),
             base=self.change_base,
             observations=(
                 ObservedTestInputs(
@@ -1976,7 +1977,7 @@ def select_landing_gates(
     diff_base: str | None = None,
     trigger_paths: list[str] | None = None,
     fail_fast: bool = True,
-    execution_os: Callable[[], HostOS] | None = None,
+    execution_os: HostOS | None = None,
 ) -> tuple[str, GateConfig, list[str], list[SelectedGate], list[GateRule]]:
     """The policy, touched paths and bound gates of ``commit`` over ``upstream``.
 
@@ -1995,8 +1996,7 @@ def select_landing_gates(
             "presubmit selection requires an upstream commit", code=EXIT_USAGE
         )
     policy, config = landing_gate_config(git, repo, commit)
-    if execution_os is not None and config.matrix_cells:
-        config.selection_os = execution_os()
+    config.selection_os = execution_os
     if trigger_paths is not None:
         touched = trigger_paths
     elif upstream is None:

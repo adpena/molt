@@ -524,6 +524,7 @@ def precheck_landing(
         extra=[],
         recent_failures=recent,
         fail_fast=not keep_going,
+        execution_os=farm_host,
     )
     # The same selection object that chose the gates (GateConfig memoizes it).
     postsubmit_only = molt_dev_policy.left_to_postsubmit(

@@ -1666,7 +1666,7 @@ def _integrate_exclusive(
         extra=list(args.extra_gate or []),
         recent_failures=recent_failures,
         fail_fast=not keep_going,
-        execution_os=(lambda platform=farm_host: platform) if farm_host else None,
+        execution_os=farm_host,
     )
     progress.source_commit = selected_commit
     progress.gate_total = len(gate_cmds)

@@ -83,6 +83,8 @@ from tools.driver_errors import (
 from tools.molt_dev_common import _COMMANDS, _fail, _ok, _step, _warn  # noqa: E402
 
 if TYPE_CHECKING:
+    from tools.cross_run import HostOS
+
     # Imported for types only: tools.molt_dev imports this module.
     from tools.molt_dev import Git
     from tools.harness_memory_guard import GuardedCompletedProcess
@@ -927,8 +929,12 @@ def _run_postsubmit_gates(
     from tools.molt_dev_policy import select_landing_gates
     from tools.molt_dev_gates import display
 
+    from tools.cross_run import FarmPurpose
+    from tools.trunk_landing import farm_platform
+
     drv = _driver()
     repo = git.repo
+    host = farm_platform(repo, FarmPurpose.POSTSUBMIT)
     policy, config, _touched, gates, _rules = select_landing_gates(
         git,
         repo,
@@ -936,11 +942,12 @@ def _run_postsubmit_gates(
         green,
         extra=[],
         mode=LandingMode.POSTSUBMIT,
+        execution_os=host,
     )
     drv._assert_integration_source(git, head)
     try:
         return _run_postsubmit_shares(
-            git, head, gates, policy, config, output, moved=moved
+            git, head, gates, policy, config, output, host=host, moved=moved
         )
     except CandidateFailure as exc:
         # The RED record names each failed gate (molt_dev_policy.MainFailure).
@@ -958,6 +965,7 @@ def _run_postsubmit_shares(
     config: GateConfig,
     output: Path,
     *,
+    host: HostOS | None,
     moved: Callable[[], bool] | None = None,
 ) -> tuple[dict, ...]:
     """Run the selection here, or split it between this host and the farm.
@@ -970,8 +978,7 @@ def _run_postsubmit_shares(
         POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
         GateCancellation,
     )
-    from tools.cross_run import FarmPurpose
-    from tools.trunk_landing import RemoteGateSuperseded, farm_platform
+    from tools.trunk_landing import RemoteGateSuperseded
 
     red: list[CandidateFailure] = []
     checked_at = 0.0  # last check of ``moved``
@@ -987,7 +994,6 @@ def _run_postsubmit_shares(
 
     run_local = partial(_run_postsubmit_local_share, superseded=superseded, failed=red)
     repo = git.repo
-    host = farm_platform(repo, FarmPurpose.POSTSUBMIT)
     if not host:
         if any(gate.native_corpus for gate in gates):
             raise DriverError("the native differential corpus requires a farm host")
