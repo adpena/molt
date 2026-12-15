@@ -1161,8 +1161,12 @@ frame's homes; its base is the homes base compiled code already addressed.
 - A **stateful activation** (generator, coroutine, async generator) keeps one persistent record
   in its task's sidecar, written once when the task is built; each resume links it and each
   suspension unlinks it inline (slice 2 below).
+- When the arena chunk fills, the runtime links the same function and code as the
+  inline push. Caller metadata such as a reassigned `__module__` remains visible.
+  A source definition captures the current `__name__` from its globals each time
+  it runs, including when its code slot already holds a code object.
 - **Every other frame** (a module or class body, a runtime-implemented Python body, an entry
-  with no handed function or no room in the chunk) is linked by the runtime
+  with no handed function) is linked by the runtime
   (`molt_frame_record_enter`) as an owned record whose namespace block sits below its header.
 - A pop enters the runtime (`molt_frame_record_exit`) only when the record's flags word is not
   zero: an observer attached a frame payload, the runtime owns the record, or it opened an arena

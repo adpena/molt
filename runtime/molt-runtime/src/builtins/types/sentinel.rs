@@ -170,21 +170,7 @@ fn caller_module(py: &PyToken<'_>) -> Result<u64, ()> {
         inc_ref_bits(py, module);
         return Ok(module);
     }
-    if globals == 0 {
-        return Ok(MoltObject::none().bits());
-    }
-    let Some(storage) = crate::builtins::frames::globals_namespace_storage_bits(py, globals)?
-    else {
-        return Ok(MoltObject::none().bits());
-    };
-    let name = NameId::DunderName.bits(py);
-    if name == 0 {
-        return Err(());
-    }
-    Ok(
-        crate::builtins::modules::lookup_namespace_item(py, storage, name)?
-            .unwrap_or_else(|| MoltObject::none().bits()),
-    )
+    crate::builtins::frames::globals_module_name(py, globals)
 }
 
 // This uses physical Unicode storage so str subclasses retain their identity

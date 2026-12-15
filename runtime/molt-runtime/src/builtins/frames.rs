@@ -49,8 +49,8 @@ pub(crate) use locals_proxy::{
 pub(crate) use namespace::{
     CodeNamespace, CompiledCodeSlot, FrameInvocationGuard, OwnedFrameNamespace,
     acquire_function_context, acquire_pending_invocation_context, compiled_slot_for_code,
-    globals_namespace_storage_bits, globals_namespace_storage_ptr, pending_invocation,
-    take_invocation_namespace,
+    globals_module_name, globals_namespace_storage_bits, globals_namespace_storage_ptr,
+    pending_invocation, take_invocation_namespace,
 };
 pub(crate) use records::{clear_frame_home_tls_storage, touch_frame_home_tls_lifetime};
 pub(crate) use spliced::{pop_spliced_frames, trace_with_spliced_frames};
@@ -439,10 +439,18 @@ pub(crate) fn frame_stack_push_owned(
 /// record instead ([`records::link_stateful`]).
 pub(crate) fn frame_stack_enter(
     py: &PyToken<'_>,
-    namespace: OwnedFrameNamespace<'_, '_>,
+    mut namespace: OwnedFrameNamespace<'_, '_>,
     plan: FramePlan,
 ) -> bool {
     crate::gil_assert();
+    if namespace.has_function() {
+        if records::push_invocation(plan.homes as usize, &mut namespace).is_some() {
+            return true;
+        }
+        let [globals, builtins, code] = namespace.into_bits();
+        frame_stack_push_owned(py, code, globals, builtins);
+        return false;
+    }
     let [globals_bits, builtins_bits, code_bits] = namespace.into_bits();
     let linked = records::push(plan.homes as usize, |base| FrameEntry {
         code_bits,

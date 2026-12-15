@@ -903,7 +903,7 @@ pub(crate) unsafe fn function_type_new_from_args(_py: &PyToken<'_>, args: &[u64]
             Ok(storage) => storage,
             Err(()) => return MoltObject::none().bits(),
         };
-        let Some(globals_ptr) = globals else {
+        let Some(_) = globals else {
             if exception_pending(_py) {
                 return MoltObject::none().bits();
             }
@@ -1075,28 +1075,20 @@ pub(crate) unsafe fn function_type_new_from_args(_py: &PyToken<'_>, args: &[u64]
             crate::call::class_init::function_set_attr_name(_py, func_ptr, name, value_bits)
         };
 
-        let module_bits = {
-            let Some(module_name_bits) = crate::NameId::DunderName.owned_bits(_py) else {
-                dec_ref_bits(_py, MoltObject::from_ptr(func_ptr).bits());
-                return MoltObject::none().bits();
-            };
-            let bits = dict_get_in_place(_py, globals_ptr, module_name_bits);
-            dec_ref_bits(_py, module_name_bits);
-            match bits {
-                Ok(bits) => bits.unwrap_or(none_bits),
-                Err(()) => {
-                    dec_ref_bits(_py, MoltObject::from_ptr(func_ptr).bits());
-                    return MoltObject::none().bits();
-                }
-            }
+        let Ok(module_bits) = crate::builtins::frames::globals_module_name(_py, args[1]) else {
+            dec_ref_bits(_py, MoltObject::from_ptr(func_ptr).bits());
+            return MoltObject::none().bits();
         };
+        // SAFETY: globals_module_name transfers one reference.
+        let module =
+            crate::object::seq_access::PinnedSequenceItem::from_owned_bits(_py, module_bits);
 
         if !set_attr(crate::NameId::DunderName, name_bits)
             || !set_attr(
                 crate::NameId::DunderQualname,
                 crate::object::layout::code_qualname_bits(code_ptr),
             )
-            || !set_attr(crate::NameId::DunderModule, module_bits)
+            || !set_attr(crate::NameId::DunderModule, module.bits())
             || !set_attr(crate::NameId::DunderDefaults, defaults_bits)
             || !set_attr(crate::NameId::DunderKwdefaults, kwdefaults_bits)
             || !set_attr(

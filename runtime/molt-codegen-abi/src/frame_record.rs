@@ -7,7 +7,8 @@
 //! `_PyInterpreterFrame` on its data stack. The runtime is called only off
 //! the fast path:
 //! * the push, when no invoker handed this code's function or the arena
-//!   chunk has no room: `FrameBuilder::enter_slow` links an owned record;
+//!   chunk has no room. `FrameBuilder::enter_slow` preserves a handed
+//!   function across chunk growth and owns a namespace when none was handed.
 //! * the pop, when the record's flags word is not zero (an observer attached
 //!   a payload, the runtime owns the record, or it opened an arena chunk):
 //!   `FrameBuilder::exit_slow`.

@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
 use crate::RuntimeName;
+#[cfg(test)]
+use crate::dict_get_in_place;
 const THIS_ENCODED: &str = concat!(
     "NoErapgvbaf sbe perngvat naq znavchyngvat P-glcr pbqrf.",
     " Gur P zbqhyr cebivqrf sbezhynf sbe qrpbqvat, rapbqvat,",
@@ -26,12 +28,11 @@ use crate::{
     TYPE_ID_STRING, TYPE_ID_TUPLE, alloc_bound_method_obj, alloc_code_obj, alloc_dict_with_pairs,
     alloc_function_obj, alloc_list_with_capacity, alloc_string, alloc_tuple,
     bound_method_func_bits, builtin_classes, call_callable1, call_callable2, dec_ref_bits,
-    dict_get_in_place, dynamic_attr_name_bits, ensure_function_code_bits, exception_pending,
-    function_globals_bits, function_set_closure_bits, function_set_globals_bits,
-    function_set_trampoline_ptr, inc_ref_bits, index_ssize_from_obj, int_bits_from_i64, is_truthy,
-    missing_bits, module_dict_bits, molt_getattr_builtin_attached_body, molt_iter_attached_body,
-    obj_from_bits, object_class_bits, object_type_id, raise_exception, string_obj_to_owned, to_i64,
-    type_name,
+    dynamic_attr_name_bits, ensure_function_code_bits, exception_pending, function_globals_bits,
+    function_set_closure_bits, function_set_globals_bits, function_set_trampoline_ptr,
+    inc_ref_bits, index_ssize_from_obj, int_bits_from_i64, is_truthy, missing_bits,
+    module_dict_bits, molt_getattr_builtin_attached_body, molt_iter_attached_body, obj_from_bits,
+    object_class_bits, object_type_id, raise_exception, string_obj_to_owned, to_i64, type_name,
 };
 mod compile_codeop;
 mod function_abi;
