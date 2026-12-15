@@ -1296,6 +1296,45 @@ receipt's evidence is censored (the budget cut the cohort at 599 s), so the
 numbers come from the measurement, not from it. A miss is reported with its
 dominant gate; there is no waiver flag (section 10).
 
+#### Proposed Mac execution tier (2026-12-15, pending owner ruling)
+
+The 18-CPU, 128 GiB Mac can take pressure off the Linux queue. Select by
+the **executables the whole action can create and launch**, including child
+processes and dynamically loaded host code. Preserve host, ABI, toolchain
+and invocation in the action key. A Mac result cannot satisfy a Linux cell.
+
+| Work | Proposed placement |
+| --- | --- |
+| Static checks, generator verification and pure Python tests using installed tools only | Mac when declared dependencies exclude fresh executable code. A test launching a compiler or writing and running a script leaves this class. |
+| Cargo check | Already allowed on the Mac. A cold check executes build scripts and loads proc macros. Count their distinct new images. |
+| Links, native differentials, Rust tests, backend processes, unknown child behaviour | Linux. Reconsider bounded batches after measuring first launches. Keep platform-specific tests on their required host. |
+
+**Cost of first use.** On macOS 26.4 a tiny fresh image took 0.126, 0.126
+and 0.131 s, a 60.5 MB image 0.536 s, and second launches 0.005 s.
+16 concurrent fresh images took 2.024 s total and 4 scripts 0.454 s.
+Budget serial work at 0.13 s per new image plus 7 ms/MB. At 1, 10 and
+70 MB this predicts 0.137, 0.200 and 0.620 s. The 60.5 MB prediction is
+0.554 s. The timing alone cannot separate signature validation from scans.
+
+A partly warm check of runtime, itertools and collections (libraries and
+tests) took 33.98 s at 13:37:10 CST. Of 20 system-wide syspolicyd scan
+pairs matched by path hash, 3 proc macro filenames matched (0.488 s).
+3 launchers and 3 build scripts matched by time and nonunique names
+(0.705 s). Together these 9 candidates covered 16,900,576 bytes and
+1.193 s of scan work. Attribution of the 6 is uncertain and overlapping
+compilation prevents subtracting that sum from wall time.
+
+**Decision requested.** Start with installed tools and existing compile
+checks. Reuse exact content and toolchain identities, prefer one test
+image per crate and an in-process driver, and bound simultaneous cold
+launches before widening eligibility. See [shared runtime](dev_shared_runtime.md)
+for the cost of smaller images. Retain FirstLaunchCheck given HF-780,
+HF-1059 and the daemon bursts in HF-1006. No exemption is assumed.
+[nextest](https://www.nexte.st/docs/installation/macos/) and
+[Nethercote](https://nnethercote.github.io/2025/09/04/faster-rust-builds-on-mac.html)
+describe signer and parent attribution. Which process macOS attributes
+through the app's disclaimer helper remains unverified.
+
 #### 4.2 Changed-crate lib tests: `tools/check_changed_crate_tests.py`
 
 A sibling of `check_changed_clippy.py`, run by the `[[rule]]
