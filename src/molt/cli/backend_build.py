@@ -45,10 +45,8 @@ _COMMAND = PREBUILD_ARGS[0]
 def _fail_prebuild(
     message: str, json_output: bool, *, data: dict[str, Any] | None = None
 ) -> int:
-    # JSON mode owns stdout framing, not error suppression: CI logs and
-    # operators still get the precise admission diagnostic on stderr.
-    if json_output:
-        print(message, file=sys.stderr)
+    # `fail` owns the stream: JSON mode carries the diagnostic in the
+    # envelope's errors and leaves stderr empty, as every other command does.
     return fail(message, json_output, command=_COMMAND, data=data)
 
 

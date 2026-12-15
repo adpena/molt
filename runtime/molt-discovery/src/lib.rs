@@ -31,6 +31,7 @@ pub mod tree;
 pub mod value;
 
 pub use module_names::{ModuleNames, module_names};
+pub use molt_obj_model::python_version::TargetPythonFeature;
 pub use molt_python_text::python_string::PythonString;
 pub use ruff_python_ast::{CmpOp, Operator, UnaryOp};
 pub use source::{ParseRefusal, ParsedModule, TargetMinor, parse_module};

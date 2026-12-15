@@ -6,7 +6,6 @@ from the last slot to the first. 3.12's `_PyFrame_ClearExceptCode` walked
 forward. Each section below ends one kind of frame and prints its label first,
 so a mismatch names the site.
 """
-# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=HF-1204 expect_molt_returncode=0 expect_molt_stdout_sha256=afbeb3c75cc53323a0eaa44e027e8b639cc50961f8e50a855979607def331e38
 
 
 class T:
@@ -513,6 +512,112 @@ def cell_and_local():
 
 
 cell_and_local()
+
+section("all-short")
+all(x.name != "b" for x in (T("a"), T("b")))
+
+section("in-genexpr")
+"b" in (x.name for x in (T("a"), T("b")))
+
+section("next-then-drop")
+drained = (x for x in (T("a"), T("b")))
+next(drained)
+next(drained)
+del drained
+
+section("for-break-genexpr")
+for kept in (x for x in (T("a"), T("b"))):
+    if kept.name == "b":
+        break
+del kept
+
+section("for-break-generator-function")
+
+
+def produce_pair():
+    for x in (T("a"), T("b")):
+        yield x
+
+
+for kept in produce_pair():
+    if kept.name == "b":
+        break
+del kept
+
+section("map-early-break")
+for label in map(lambda x: x.name, (T("a"), T("b"))):
+    if label == "b":
+        break
+
+
+class Bag:
+    def __init__(self, items):
+        self.items = items
+
+    def __iter__(self):
+        return KeepingIterator(self)
+
+
+class KeepingIterator:
+    """Unlike a tuple or list iterator, keeps its sequence when exhausted."""
+
+    def __init__(self, bag):
+        self.bag = bag
+        self.index = 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.index >= len(self.bag.items):
+            raise StopIteration
+        self.index += 1
+        return self.bag.items[self.index - 1]
+
+
+section("keeping-iterator-exhausted")
+any(x.name == "z" for x in Bag([T("a"), T("b")]))
+section("keeping-iterator-short")
+any(x.name == "b" for x in Bag([T("a"), T("b"), T("c")]))
+
+
+class Stop(Exception):
+    pass
+
+
+def stop_at_b(x):
+    if x.name == "b":
+        raise Stop
+    return x.name == "z"
+
+
+section("sum-raise")
+try:
+    sum(stop_at_b(x) for x in (T("a"), T("b")))
+except Stop:
+    print("caught")
+
+
+def fusable_pair():
+    a = T("a")
+    b = T("b")
+    yield a.name
+    yield b.name
+
+
+def consume_fused_until(stop):
+    seen = 0
+    for label in fusable_pair():
+        seen += 1
+        if label == stop:
+            break
+    return seen
+
+
+section("fused-early-exit")
+consume_fused_until("a")
+section("fused-exhausted")
+consume_fused_until("z")
 
 section("module-end")
 module_a = T("ma")

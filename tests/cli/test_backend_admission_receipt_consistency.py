@@ -63,7 +63,9 @@ def test_prewarm_lock_failure_is_structured(acquisition, tmp_path, monkeypatch, 
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert payload["status"] == "error"
-    assert "bounded lock timeout" in captured.err
+    [message] = payload["errors"]
+    assert "bounded lock timeout" in message
+    assert message not in captured.err
     if acquisition == 1:
         assert payload["data"]["failure"]["phase"] == "backend_build_lock"
     else:
@@ -82,7 +84,9 @@ def test_cargo_spawn_failure_is_structured(tmp_path, monkeypatch, capsys):
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert payload["data"]["failure"]["phase"] == "backend_cargo_build"
-    assert "cargo executable missing" in captured.err
+    [message] = payload["errors"]
+    assert "cargo executable missing" in message
+    assert message not in captured.err
     assert payload["data"]["stage_timings_ms"]["backend_binary_cargo_build"] >= 0
 
 
@@ -211,7 +215,9 @@ def test_backend_admission_preserves_lockfile_on_its_single_cargo_attempt(
         "feature-probe": (1, "feature mismatch"),
     }[failure_stage]
     assert payload["data"]["failure"]["returncode"] == expected_code
-    assert expected_message in captured.err
+    [message] = payload["errors"]
+    assert expected_message in message
+    assert message not in captured.err
     assert "receipts" not in payload["data"]
     assert len(attempts) == 1
     assert attempts[0][0].count("--locked") == 1

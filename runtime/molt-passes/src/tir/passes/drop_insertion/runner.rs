@@ -532,8 +532,9 @@ fn run_planned(
         }
         deferred = accepted;
     }
-    // Deterministic finalizer order: ValueId ascending == creation order ==
-    // CPython's observed frame-teardown DEL order (finalizer_matrix `many`).
+    // Deterministic placement order only. A frame's release order is a target
+    // fact (the version table's frame_clear_descending row), stated by the
+    // front as custody ends; ValueId order is not CPython's teardown order.
     deferred_return_placements.sort_unstable_by_key(|&(b, v)| (b.0, v.0));
     emit_drop_inner_stage_audit(
         environment,
@@ -1470,8 +1471,7 @@ fn run_planned(
     // ── 0b placements: deferred FinalizerSensitive releases at each Return ───
     // Merged AFTER §1–§5 so they always append to (never overwrite) the
     // per-block plans, and kept in the pre-sorted (BlockId, ValueId-ascending)
-    // order — ValueId order is creation order, matching CPython's observed
-    // frame-teardown `__del__` sequence for multiple finalizer-bearing locals.
+    // order, which is deterministic and not a claim about CPython's order.
     for &(ret_bid, v) in &deferred_return_placements {
         plans
             .entry(ret_bid)
@@ -1611,9 +1611,7 @@ fn run_planned(
         }
         // before_term DecRefs — the §0b deferred FinalizerSensitive releases
         // at Return boundaries (and the documented loop-carried anchor /
-        // future edge-split upgrade). Insertion order is preserved: §0b
-        // pre-sorted by ValueId so multi-instance `__del__` order matches
-        // CPython's creation-order frame teardown.
+        // future edge-split upgrade), in §0b's deterministic order.
         for v in sorted_unique_values(&plan.before_term) {
             new_ops.push(make_op(OpCode::DecRef, vec![v]));
             inserted += 1;
