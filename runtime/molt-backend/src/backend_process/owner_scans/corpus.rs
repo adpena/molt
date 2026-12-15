@@ -8,12 +8,17 @@ use crate::backend_process::{
 use molt_backend::source_bodies::{ImportHook, ModuleImportPolicy, lower_module_initializer};
 use molt_discovery::TargetMinor;
 use molt_ir::backend_environment::BackendEnvironment;
+use molt_ir::function_table::{OutsideSymbols, resolve_function_references_in};
 use molt_ir::tir::{
-    decline::Declines, footprint::OpFootprint, function::TirFunction, ops::TirOp,
+    decline::Declines,
+    footprint::OpFootprint,
+    function::{TirFunction, TirModule},
+    ops::TirOp,
     target_info::TargetInfo,
 };
 use molt_passes::tir::{
-    lower_from_simple::lower_to_tir_for_target, passes::run_pipeline, type_refine::refine_types,
+    lower_from_simple::lower_to_tir_for_target, module_phase::run_module_pipeline,
+    passes::run_pipeline, type_refine::refine_types,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,12 +47,17 @@ enum Stage {
 #[serde(rename_all = "snake_case", tag = "kind", content = "detail")]
 enum Diagnostic {
     Admission(String),
+    CompilerPanic(String),
     Rejected(Box<wire::ProgramRefusedSource>),
     NeedsAssessment(Vec<wire::ProgramUndiagnosedSource>),
-    Resolution(wire::ProgramResolutionRefusal),
+    Resolution {
+        module: Option<String>,
+        reason: wire::ProgramResolutionRefusalKind,
+        message: String,
+    },
     Provider {
         module: String,
-        diagnostic: Option<wire::ProgramSyntaxDiagnostic>,
+        diagnostic: Option<Box<wire::ProgramSyntaxDiagnostic>>,
         refusal: Option<wire::SyntaxRefusal>,
     },
     Lowering {
@@ -64,6 +74,7 @@ enum Diagnostic {
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Outcome {
+    Failed,
     Complete,
     Partial,
     Refused,
@@ -163,7 +174,14 @@ impl Program {
             index,
             selector,
             through,
-            outcome: if self.modules.is_empty() {
+            outcome: if self.diagnostics.iter().any(|d| {
+                matches!(
+                    d,
+                    Diagnostic::CompilerPanic(_) | Diagnostic::InvalidBody { .. }
+                )
+            }) {
+                Outcome::Failed
+            } else if self.modules.is_empty() {
                 Outcome::Refused
             } else if self.diagnostics.is_empty() {
                 Outcome::Complete
@@ -204,7 +222,15 @@ impl Compiler<'_> {
         }
         program
             .diagnostics
-            .extend(selection.refusals.into_iter().map(Diagnostic::Resolution));
+            .extend(selection.refusals.into_iter().map(|refusal| {
+                Diagnostic::Resolution {
+                    module: refusal
+                        .module
+                        .and_then(|id| selection.module_names.get(id as usize).cloned()),
+                    reason: refusal.kind,
+                    message: refusal.message,
+                }
+            }));
         let Some(plan) = answer.lowering.and_then(|answer| answer.plan) else {
             if program.diagnostics.is_empty() {
                 return Err("no lowering plan or diagnostic".into());
@@ -230,7 +256,7 @@ impl Compiler<'_> {
             if provider.diagnostic.is_some() || provider.codegen_refusal.is_some() {
                 program.diagnostics.push(Diagnostic::Provider {
                     module: name.to_string(),
-                    diagnostic: provider.diagnostic.clone(),
+                    diagnostic: provider.diagnostic.clone().map(Box::new),
                     refusal: provider.codegen_refusal.clone(),
                 });
             }
@@ -338,9 +364,17 @@ impl Compiler<'_> {
         };
         let bodies = lowering();
         timing.lowering_us += micros(start);
+        let mut bodies = bodies?;
+        let start = Instant::now();
+        // The source issuer returns symbolic references. Bind them in the
+        // fragment's own row order before lifting. Only the full image may
+        // publish global cell reads, since another module may still write.
+        resolve_function_references_in(&mut bodies, OutsideSymbols::Reject)
+            .map_err(|err| invalid(err.to_string()))?;
+        timing.tir_us += micros(start);
         let target = TargetInfo::native_release_fast();
-        let mut functions = Vec::new();
-        for body in bodies? {
+        let mut functions = Vec::with_capacity(bodies.len());
+        for body in bodies {
             let start = Instant::now();
             molt_ir::ir_schema::validate_function_op_shapes(&body)
                 .map_err(|err| invalid(format!("{err:?}")))?;
@@ -350,11 +384,29 @@ impl Compiler<'_> {
                 let start = Instant::now();
                 refine_types(&mut function);
                 run_pipeline(self.environment, &mut function, &target);
+                refine_types(&mut function);
                 timing.optimization_us += micros(start);
             }
-            molt_ir::tir::verify::verify_function(&function)
-                .map_err(|errors| invalid(format!("{}: {errors:?}", function.name)))?;
             functions.push(function);
+        }
+        if self.through == Stage::Optimization {
+            let start = Instant::now();
+            let mut fragment = TirModule::with_own_table(&row.name, functions);
+            run_module_pipeline(
+                self.environment,
+                &mut fragment,
+                &target,
+                &Default::default(),
+                None,
+                None,
+                None,
+            );
+            functions = fragment.functions;
+            timing.optimization_us += micros(start);
+        }
+        for function in &functions {
+            molt_ir::tir::verify::verify_function(function)
+                .map_err(|errors| invalid(format!("{}: {errors:?}", function.name)))?;
         }
         Ok(Module {
             name: row.name.clone(),
@@ -469,15 +521,29 @@ fn visit(
             .selectors;
         entries.clear();
         entries.push(selector.clone());
-        let answer = compiler
-            .compile(&revision)
-            .and_then(|program| compiler.session.publish_program_output(|| Ok(program)));
+        // As in the hosted compiler, a failed job cannot publish. Drop the
+        // entire owner on unwind before touching another program.
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            compiler
+                .compile(&revision)
+                .and_then(|program| compiler.session.publish_program_output(|| Ok(program)))
+                .map_err(Diagnostic::Admission)
+        }))
+        .unwrap_or_else(|panic| {
+            compiler.session = OwnerSession::default();
+            let detail = panic
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("non-string panic payload");
+            Err(Diagnostic::CompilerPanic(detail.into()))
+        });
         let mut program = match answer {
             Ok(program) => program,
-            Err(message) => {
+            Err(diagnostic) => {
                 compiler.shared.clear();
                 Program {
-                    diagnostics: vec![Diagnostic::Admission(message)],
+                    diagnostics: vec![diagnostic],
                     ..Program::default()
                 }
             }
@@ -494,9 +560,18 @@ pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
     let request: Request = serde_json::from_slice(&raw)?;
     let through = request.through;
     let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut failed = 0;
     visit(request, environment, |index, selector, program| {
-        serde_json::to_writer(&mut out, &program.row(index, selector, through))?;
+        let row = program.row(index, selector, through);
+        failed += usize::from(matches!(row.outcome, Outcome::Failed));
+        serde_json::to_writer(&mut out, &row)?;
         writeln!(out)?;
         out.flush()
-    })
+    })?;
+    if failed > 0 {
+        return Err(io::Error::other(format!(
+            "{failed} programs failed internal compiler checks"
+        )));
+    }
+    Ok(())
 }

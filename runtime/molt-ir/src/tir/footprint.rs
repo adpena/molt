@@ -1,12 +1,13 @@
-//! Retained inline and directly owned storage at a TIR phase boundary.
-//! No allocator hooks. Nested allocations inside a fact and allocator churn
-//! are outside the census. A cleared Vec still owns its allocation.
-use super::ops::{OpPayload, TirOp};
+//! Retained inline and owned storage at a TIR phase boundary.
+//! Count owned allocations, excluding shared interners and temporary
+//! allocator churn. A cleared Vec still owns its allocation.
+use super::ops::{OpPayload, OwnedLiteral, TirOp};
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct OpFootprint {
     pub ops: u64,
     pub direct_allocations: u64,
+    pub nested_allocations: u64,
     origin: u64,
     runtime: u64,
     callee: u64,
@@ -30,6 +31,37 @@ pub struct OpFootprint {
 impl OpFootprint {
     pub fn observe(&mut self, op: &TirOp) {
         self.ops += 1;
+        if let OpPayload::OwnedLiteral(literal) = &op.payload {
+            self.nested_allocations += u64::from(match literal.as_ref() {
+                OwnedLiteral::Text(text) => !text.is_empty(),
+                OwnedLiteral::Bytes(bytes) => !bytes.is_empty(),
+            });
+        }
+        if let Some(facts) = &op.definition_facts {
+            self.nested_allocations += u64::from(
+                facts
+                    .exact_field_slots
+                    .as_ref()
+                    .is_some_and(|v| v.capacity() != 0),
+            );
+            self.nested_allocations += u64::from(
+                facts
+                    .super_owners
+                    .as_ref()
+                    .is_some_and(|v| v.owners.capacity() != 0),
+            );
+        }
+        if let Some(routing) = &op.routing {
+            if let Some(names) = &routing.keyword_names {
+                self.nested_allocations += 1 + u64::from(names.0.capacity() != 0);
+            }
+            if let Some(sig) = &routing.python_signature {
+                self.nested_allocations += 1
+                    + u64::from(sig.positional.capacity() != 0)
+                    + u64::from(sig.keyword_only.capacity() != 0)
+                    + u64::from(sig.keyword_only_defaults.capacity() != 0);
+            }
+        }
         self.origin += u64::from(op.origin.is_some());
         self.runtime += u64::from(op.runtime.is_some());
         self.callee += u64::from(op.callee.is_some());
