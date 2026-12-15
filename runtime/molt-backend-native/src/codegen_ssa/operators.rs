@@ -239,24 +239,20 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// otherwise each edge materializes only its own operand, so a scalar is
     /// boxed once, only when selected, and a minted heap int is the owner.
     pub(crate) fn boolean_selection_op(&mut self, b: &mut B, op: &TirOp) {
-        assert!(
-            crate::tir::op_kinds_generated::opcode_result_mints_owned_selected_operand_table(
-                op.opcode
-            ),
-            "{:?} must mint an owned selected operand",
-            op.opcode
-        );
+        let [when_true, when_false] =
+            crate::tir::op_kinds_generated::opcode_truth_selection_table(op.opcode)
+                .expect("binary selection must mint an owned selected operand")
+                .map(|index| op.operands[index]);
         let result = op.results[0];
         let operands = self.operands();
         let condition = {
             let value = operands.resolve(b, op.operands[0]);
             scalar::value_truth(b, self.values, op.operands[0], value)
         };
-        // `a and b` is `b` when `a` is truthy; `a or b` is `a`.
-        let (name, when_true, when_false) = if op.opcode == OpCode::And {
-            ("bool_and", op.operands[1], op.operands[0])
+        let name = if op.opcode == OpCode::And {
+            "bool_and"
         } else {
-            ("bool_or", op.operands[0], op.operands[1])
+            "bool_or"
         };
         let object = |id: ValueId| {
             !matches!(

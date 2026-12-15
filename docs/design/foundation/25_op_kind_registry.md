@@ -1015,7 +1015,11 @@ the current code object's slot to a document function ID. A missing binding
 refuses execution. A native builtin has a different entry.
 A boxed call returning `poll_result` yields the pending immediate or an
 owned ready result. Only `runtime_poll` entries take a frame address and
-are excluded from the generated object-call targets for that reason.
+are excluded from the generated object-call targets for that reason. The
+`IsPending` primitive compares the word with the ABI sentinel. Binary owned
+selections declare `select_right_when_truthy`. Native lowering and reference
+execution use the same generated pair of operand indices. Both test operand
+zero once and retain only the selected result.
 
 Each comparison needs two fresh executions constructed from one input
 graph. Preserve shared references inside a graph, including the case

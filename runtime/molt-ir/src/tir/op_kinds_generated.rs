@@ -48813,6 +48813,16 @@ pub fn opcode_result_mints_owned_selected_operand_table(opcode: OpCode) -> bool 
     )
 }
 
+/// Operand indices on the true and false edges of a test of operand zero.
+#[inline]
+pub const fn opcode_truth_selection_table(opcode: OpCode) -> Option<[usize; 2]> {
+    match opcode {
+        OpCode::And => Some([1, 0]),
+        OpCode::Or => Some([0, 1]),
+        _ => None,
+    }
+}
+
 #[inline]
 pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> bool {
     match kind {

@@ -365,6 +365,16 @@ def load_table(table_path: Path = TABLE) -> dict:
             raise OpKindTableError(
                 f"opcode {name}: 'result_mints_owned_selected_operand' must be a bool"
             )
+        selection = "select_right_when_truthy"
+        if selected_owner and row.get("operand_arity") == 2:
+            if not isinstance(row.get(selection), bool):
+                raise OpKindTableError(
+                    f"opcode {name}: a binary selection requires a bool {selection}"
+                )
+        elif selection in row:
+            raise OpKindTableError(
+                f"opcode {name}: {selection} requires an owned binary selection"
+            )
         if selected_owner and row["result_absorbs_operands"]:
             raise OpKindTableError(
                 f"opcode {name}: selected-alias ownership and result absorption "

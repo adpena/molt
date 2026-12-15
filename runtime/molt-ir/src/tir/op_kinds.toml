@@ -3195,6 +3195,7 @@ result_absorbs_operands = false
 [[opcode]]
 name = "And"
 integer_operand_use = "always"
+select_right_when_truthy = true
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -3209,6 +3210,7 @@ result_mints_owned_selected_operand = true
 [[opcode]]
 name = "Or"
 integer_operand_use = "always"
+select_right_when_truthy = false
 may_call_python = true
 operand_arity = 2
 may_throw = true

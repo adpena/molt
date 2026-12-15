@@ -294,6 +294,20 @@ def _render_result_absorption(
         out.append("    let _ = opcode;\n    false\n")
     out.append("}\n\n")
 
+    out.append(
+        "/// Operand indices on the true and false edges of a test of operand zero.\n"
+        "#[inline]\n"
+        "pub const fn opcode_truth_selection_table(opcode: OpCode) -> Option<[usize; 2]> {\n"
+        "    match opcode {\n"
+    )
+    for row in opcodes:
+        if "select_right_when_truthy" in row:
+            right = int(row["select_right_when_truthy"])
+            out.append(
+                f"        OpCode::{row['name']} => Some([{right}, {1 - right}]),\n"
+            )
+    out.append("        _ => None,\n    }\n}\n\n")
+
     selected = {
         spelling
         for row in data.get("kind", [])

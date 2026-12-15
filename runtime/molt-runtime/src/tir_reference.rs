@@ -1667,6 +1667,17 @@ impl ExecutionHost for Invocation<'_, '_> {
         for &arg in args {
             self.validate(arg)?;
         }
+        if let Some([yes, no]) =
+            molt_ir::tir::op_kinds_generated::opcode_truth_selection_table(op.opcode)
+        {
+            let [condition, _] = args else {
+                return Err("binary selection requires two arguments".into());
+            };
+            let truth = self.predicate(condition).ok_or("invalid truth operand")?;
+            let selected = args[if truth { yes } else { no }];
+            crate::inc_ref_bits(self.py, selected.0);
+            return self.finish_call(op, selected.0);
+        }
         if op.opcode == OpCode::CallRuntime
             && let Some(function) = op.runtime
             && let Some(answer) = invoke_word_helper(self.py, function, args)?
@@ -1678,6 +1689,13 @@ impl ExecutionHost for Invocation<'_, '_> {
             };
         }
         match (op.opcode, op.origin, args) {
+            (OpCode::IsPending, _, [word]) => {
+                let pending = word.0 == MoltObject::pending().bits();
+                return Ok(Effect::One(Object(
+                    MoltObject::from_bool(pending).bits(),
+                    Source::Stable,
+                )));
+            }
             (OpCode::CodeIs, _, [callable]) => {
                 let target = op.callee.ok_or("unbound code comparison")?;
                 let ptr = MoltObject::from_bits(callable.0)
