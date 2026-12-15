@@ -1391,8 +1391,12 @@ crate as narrowed in that cell. CI still runs the source verbatim. HF-205 is rep
 The selector runs each cell as a child of its own process under the gate's
 environment, guard and Cargo target, as `check_changed_clippy` does (it also
 runs the registered `run_runtime_test_gate.py` wasi-clippy wrapper as a
-child). Both selectors declare `shared-child`. They keep shared target
-ordering and host backing protection. Cargo output admission belongs to the
+child). Both changed-package selectors declare `shared-child`. A selection
+at the checked-out tip uses the same Cargo reach as the selectors. With
+no package or project reached, the commands still run and require no
+target reservation. Other selections retain shared ordering and backing
+protection, including replay against another base and synthetic triggers.
+Landing result readers use the development tool cohort without Cargo. Cargo output admission belongs to the
 actual writer after selection and reuse. The runtime gate cell (rule 1)
 is invoked as its declared argv.
 

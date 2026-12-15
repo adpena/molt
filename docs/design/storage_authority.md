@@ -1369,6 +1369,15 @@ selector reclaimed disk before deciding whether a child was needed. The host sti
 the images are sparse. The two gates shared one 21,474,836,480-byte
 reservation. Cross-run backing reuse remains open.
 
+On 2026-12-15 precheck `ca9cd4ef` reached no Cargo package and still
+declared 21,474,836,480 bytes. A plan change selected Clippy, and a
+result reader inherited its cohort's Cargo target. The checked-out
+candidate now resolves changed-package access before placement. The
+developer tools cohort owns the landing result readers. The supervisor
+models keep the same three portability cells with Python and uv.
+Replaying the selection gives a 4,294,967,296-byte scratch reservation
+on both hosts. A reachable package still pays the build reservation.
+
 **Interim floor.** Both images per guest are still sparse. The lease
 no longer reads or records whole-device growth. At 340b4c415b a single
 42,270,760,960 B delta cost two slots 84,541,521,920 B before headroom.
