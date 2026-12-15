@@ -2894,9 +2894,10 @@ mod combinatorics;
 // without the stdlib_itertools crate re-exports this module's public items.
 use combinatorics::{
     CombinationsData, CombinationsWithReplacementData, PermutationsData, ProductData,
-    combinations_data_ptr, combinations_set_data_ptr, combinations_with_replacement_data_ptr,
-    combinations_with_replacement_set_data_ptr, permutations_data_ptr, permutations_set_data_ptr,
-    product_data_ptr, product_set_data_ptr,
+    combinations_class, combinations_data_ptr, combinations_set_data_ptr,
+    combinations_with_replacement_class, combinations_with_replacement_data_ptr,
+    combinations_with_replacement_set_data_ptr, permutations_class, permutations_data_ptr,
+    permutations_set_data_ptr, product_class, product_data_ptr, product_set_data_ptr,
 };
 pub use combinatorics::{
     molt_itertools_combinations_new, molt_itertools_combinations_with_replacement_new,

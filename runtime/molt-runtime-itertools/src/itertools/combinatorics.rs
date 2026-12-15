@@ -101,7 +101,7 @@ pub(super) struct PermutationsData {
     pub(super) result_bits: u64,
 }
 
-fn combinations_class(_py: &PyToken) -> u64 {
+pub(super) fn combinations_class(_py: &PyToken) -> u64 {
     let state = itertools_state(_py);
     itertools_class(
         _py,
@@ -114,7 +114,7 @@ fn combinations_class(_py: &PyToken) -> u64 {
     )
 }
 
-fn combinations_with_replacement_class(_py: &PyToken) -> u64 {
+pub(super) fn combinations_with_replacement_class(_py: &PyToken) -> u64 {
     let state = itertools_state(_py);
     itertools_class(
         _py,
@@ -127,7 +127,7 @@ fn combinations_with_replacement_class(_py: &PyToken) -> u64 {
     )
 }
 
-fn product_class(_py: &PyToken) -> u64 {
+pub(super) fn product_class(_py: &PyToken) -> u64 {
     let state = itertools_state(_py);
     itertools_class(
         _py,
@@ -140,7 +140,7 @@ fn product_class(_py: &PyToken) -> u64 {
     )
 }
 
-fn permutations_class(_py: &PyToken) -> u64 {
+pub(super) fn permutations_class(_py: &PyToken) -> u64 {
     let state = itertools_state(_py);
     itertools_class(
         _py,
