@@ -2850,7 +2850,6 @@ macro_rules! attached_symbol {
     ("molt_random_uniform") => { "molt_random_uniform__molt_context_66fa900595616b00" };
     ("molt_random_vonmisesvariate") => { "molt_random_vonmisesvariate__molt_context_66fa900595616b00" };
     ("molt_random_weibullvariate") => { "molt_random_weibullvariate__molt_context_66fa900595616b00" };
-    ("molt_range_builtin") => { "molt_range_builtin__molt_context_66fa900595616b00" };
     ("molt_range_count") => { "molt_range_count__molt_context_66fa900595616b00" };
     ("molt_range_index") => { "molt_range_index__molt_context_66fa900595616b00" };
     ("molt_range_new") => { "molt_range_new__molt_context_66fa900595616b00" };
@@ -3044,7 +3043,6 @@ macro_rules! attached_symbol {
     ("molt_site_quitter_call") => { "molt_site_quitter_call__molt_context_66fa900595616b00" };
     ("molt_sleep_register") => { "molt_sleep_register__molt_context_66fa900595616b00" };
     ("molt_slice") => { "molt_slice__molt_context_66fa900595616b00" };
-    ("molt_slice_builtin") => { "molt_slice_builtin__molt_context_66fa900595616b00" };
     ("molt_slice_eq") => { "molt_slice_eq__molt_context_66fa900595616b00" };
     ("molt_slice_hash") => { "molt_slice_hash__molt_context_66fa900595616b00" };
     ("molt_slice_indices") => { "molt_slice_indices__molt_context_66fa900595616b00" };

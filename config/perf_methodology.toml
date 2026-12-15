@@ -129,8 +129,8 @@ schema = "molt-perf-methodology-v1"
 # v225 rejects incomplete instruction observations instead of recording zero time
 # or empty streams. A missing RSS sample alone does not stop a closed launch.
 # v226 applies the same short-child rule to the legacy benchmark harness.
-version = 228
-content_sha256 = "4d4300a6f8ded65ef80a6fcdda13407412fbbad5781920d9e4c65626bec812fc"
+version = 230
+content_sha256 = "b0158138917e073c9c3302959c5979fd9576fdf3974614637c03385e8cf8598c"
 
 [[methodology]]
 path = "tools/safe_run.py"

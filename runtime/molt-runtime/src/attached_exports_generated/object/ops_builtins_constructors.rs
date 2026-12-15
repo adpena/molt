@@ -95,32 +95,6 @@ pub unsafe extern "C" fn molt_frozenset_builtin(__context: u64, val_bits: u64) -
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_frozenset_builtin_attached_body(_py, val_bits)
 }
-#[unsafe(export_name = "molt_range_builtin__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_range_builtin(
-    __context: u64,
-    start_bits: u64,
-    stop_bits: u64,
-    step_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_range_builtin);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_range_builtin_attached_body(_py, start_bits, stop_bits, step_bits)
-}
-#[unsafe(export_name = "molt_slice_builtin__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_slice_builtin(
-    __context: u64,
-    start_bits: u64,
-    stop_bits: u64,
-    step_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_slice_builtin);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_slice_builtin_attached_body(_py, start_bits, stop_bits, step_bits)
-}
 #[unsafe(export_name = "molt_object_builtin__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_object_builtin(__context: u64) -> u64 {

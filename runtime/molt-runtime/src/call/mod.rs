@@ -2,6 +2,7 @@ use crate::BuiltinExc;
 use crate::RuntimeName;
 pub(crate) mod bind;
 pub(crate) mod class_init;
+mod class_signatures_generated;
 pub(crate) mod dispatch;
 pub(crate) mod function;
 pub(crate) mod type_policy;

@@ -35,6 +35,7 @@ from molt.default_paths import (
     BUILD_ARTIFACTS_CACHE_DIRECTORY,
     _default_molt_bin,
     _default_molt_cache,
+    run_workspace,
 )
 from molt.process_environment import ProcessEnvironment
 from molt.backend_executable_names import CodegenBackend
@@ -256,11 +257,11 @@ def _resolve_cache_root_cached(
 def _resolve_cache_root(project_root: Path, cache_dir: str | None) -> Path:
     # A closure archive and the application that consumes it share one
     # lifetime. Explicit export directories remain owned by their caller.
-    workspace = os.environ.get("MOLT_RUN_WORKSPACE")
-    if not cache_dir and workspace:
+    workspace = None if cache_dir else run_workspace()
+    if workspace is not None:
         from tempfile import TemporaryDirectory
 
-        root = Path(workspace) / "projections"
+        root = workspace / "projections"
         scope = _BUILD_SCOPE.get()
         if scope is None:
             return root

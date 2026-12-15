@@ -517,7 +517,13 @@ class CompilerSourceGeneration:
             verify_stable_regular_file_identity(item, label="compiler build source")
 
     def cargo_inputs(
-        self, root: Path, product: HostToolProduct, executable: Path, fingerprint: str
+        self,
+        root: Path,
+        product: HostToolProduct,
+        executable: Path,
+        fingerprint: str,
+        *,
+        memo_path: Path,
     ) -> HostToolCargoInputs:
         """Bind local Cargo units without invalidating unrelated dependencies.
 
@@ -537,6 +543,10 @@ class CompilerSourceGeneration:
         variables: dict[str, str] = {}
         vendor = hashlib.sha256()
         selected_generation = hashlib.sha256(fingerprint.encode("ascii"))
+        # Two artifact roots can share Cargo outputs without sharing the
+        # admission that proves a Fresh executable. Invalidate only the
+        # selected package when the authority for those bytes changes.
+        selected_generation.update(os.fsencode(memo_path))
         # One index over the generation's already admitted files. Includes
         # can belong to more than one crate, even inside another package.
         owners: dict[Path, list[Path]] = {}

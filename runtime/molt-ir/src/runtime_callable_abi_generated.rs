@@ -24160,10 +24160,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_random_weibullvariate__molt_context_66fa900595616b00",
         },
-        "molt_range_builtin" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_range_builtin__molt_context_66fa900595616b00",
-        },
         "molt_range_count" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_range_count__molt_context_66fa900595616b00",
@@ -24995,10 +24991,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_slice" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_slice__molt_context_66fa900595616b00",
-        },
-        "molt_slice_builtin" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_slice_builtin__molt_context_66fa900595616b00",
         },
         "molt_slice_eq" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

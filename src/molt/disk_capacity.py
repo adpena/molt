@@ -777,6 +777,17 @@ def require_storage_capacity(
     )
 
 
+class BuildVolumeHeld(DiskCapacityError):
+    """Only contention for the live volume lock ends when its holder exits."""
+
+    def __init__(self, device: int, lock: Path) -> None:
+        self.lock = lock
+        super().__init__(
+            f"build volume {device} is reserved by a live Cargo build or another Lima admission",
+            {"schema": DISK_CAPACITY_DIAGNOSTIC_SCHEMA, "device": device},
+        )
+
+
 @dataclass(frozen=True, order=True, slots=True)
 class BuildVolume:
     """The filesystem or APFS container that supplies build capacity."""
@@ -922,7 +933,7 @@ class BuildVolume:
             raise ValueError("Lima backing growth cannot be negative")
         handle = _try_acquire_file_lock(self._lock)
         if handle is None:
-            raise self._busy("a live Cargo build or another Lima admission")
+            raise BuildVolumeHeld(self.device, self._lock)
         try:
             if self != BuildVolume.at(path):
                 raise self._busy("a replaced backing device")
