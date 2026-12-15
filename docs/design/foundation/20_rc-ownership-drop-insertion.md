@@ -727,9 +727,8 @@ explicit `del` and rebind boundaries and loop rebinding all read this one
 authority.
 
 **Custody ends.** A front states where Python's reference ends and never
-places a release. It emits a custody end (`CustodyEnd`) for a `del`, a
-rebinding, a loop's `END_FOR` and region exits, a protected return value at its
-region's end, an awaiter after its await and a saved comprehension cell. Drop
+places a release. It emits a custody end (`CustodyEnd`) at each producer in the
+inventory below. Drop
 insertion is the one consumer: it turns each into a `DecRef` when the root is
 pass-owned and deletes it otherwise. The reason is HF-492: a loop iterator must
 live until the loop exits even when the body always breaks, so its release
@@ -740,6 +739,34 @@ drop-complete body, and code generation runs that check at entry. Before drop
 insertion, a custody end is not a reader (`TirOp::is_custody_end`, generated
 from `custody_end_opcodes`): a value that only its custody ends name is
 unobserved, and a pass that retires the value retires them with it.
+
+The custody-end producers are this inventory, and no other list counts them.
+Each producer has a differential under `tests/differential/` whose output
+changes if its release moves.
+
+| Producer | Python boundary | Witness |
+| --- | --- | --- |
+| Python front `loop_lowering.py` | loop iterator at exit (`END_FOR`) | `basic/for_loop_iterator_custody.py` |
+| Python front `local_bindings.py` | parameter moved into its cell (`MAKE_CELL`) | `basic/parameter_cell_custody.py` |
+| Python front `statement_assignments.py` | `del` of a module global | `basic/deep_release_finalizers.py` |
+| Python front `statement_assignments.py` | `del` of a nonlocal | `basic/nonlocal_delete_custody.py` |
+| Python front `statement_assignments.py` | `del` of a local without a plain home | `basic/frame_binding_lifetime.py` |
+| Python front `async_gen.py` (`_emit_await_value`) | awaiter after its await | `basic/await_completion_result_lifetime.py` |
+| Python front `call_reductions.py` | saved cell after inline any()/all() | `basic/inline_reduction_saved_cell_custody.py` |
+| Rust front `source_bodies.rs` | loop iterator at exit (`END_FOR`) | `basic/for_loop_iterator_custody.py` |
+| Rust front `protected.rs` | pending return value at its region's end | `basic/generator_finally_return_lifetime.py` |
+| Rust front `protected.rs` | loop iterator at a `break` or `return` | `basic/for_loop_iterator_custody.py` |
+| Rust front `protected.rs` | return value when the final suite raises | `basic/generator_finally_return_lifetime.py` |
+| Rust front `module_initializer/suspension.rs` | awaiter after its await | `basic/await_completion_result_lifetime.py` |
+| `ssa.rs` | prior binding at a `STORE_FAST` rebinding | `basic/frame_binding_lifetime.py` |
+| inliner `activation.rs` | inlined callee's bindings at its exit | `basic/frame_elision_finalizers.py` |
+| inliner `activation_frame.rs` | value the splice holds for the activation | `basic/frame_elision_finalizers.py` |
+| inliner `splice.rs` | held callable at the activation's exit | `basic/frame_elision_finalizers.py` |
+| `megafunction_split.rs` | transferred argument in the split stub | `basic/megafunction_split_parameter_custody.py` |
+
+A pass producer's witness exercises it only when the pass fires on that
+program. The inliner rows and the split row name programs written for that
+shape, not a proof that the pass fired.
 
 Regression pins:
 
