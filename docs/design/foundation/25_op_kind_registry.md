@@ -1671,6 +1671,12 @@ builtin lookup. Method cache sites belong to the immutable execution
 image, so distinct cloned operations retain distinct sites. Stateful
 locals belong to a poll function, identified by its entry address in a
 compiled image and by its function slot when a trampoline is shared.
+The task kind selects one ABI layout in the shared bindings module.
+The layout sets the argument start, minimum frame size and completion
+rule. A generator returns the allocated task. A coroutine or future
+registers the current cancellation token. An async generator returns
+a wrapper and releases the constructor's reference to its inner task.
+The interpreter records the poll owner before completion can re-enter.
 On refusal unwind open class bodies before the activation that opened
 them. During exception cleanup, publication of the requested literal
 establishes success even when an earlier exception remains pending.

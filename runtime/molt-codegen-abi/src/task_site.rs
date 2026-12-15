@@ -49,6 +49,34 @@ pub enum TaskCompletion {
     WrapAsyncGen,
 }
 
+impl TaskCompletion {
+    /// Finish a successfully allocated task. Only a wrapper replaces the
+    /// result. Its constructor retains the inner task before we release it.
+    pub fn finish<C, W: Copy>(
+        self,
+        state: &mut C,
+        task: W,
+        token: impl FnOnce(&mut C) -> W,
+        register: impl FnOnce(&mut C, W, W),
+        wrap: impl FnOnce(&mut C, W) -> W,
+        release: impl FnOnce(&mut C, W),
+    ) -> Option<W> {
+        match self {
+            Self::ReturnTask => None,
+            Self::RegisterCancelToken => {
+                let current = token(state);
+                register(state, task, current);
+                None
+            }
+            Self::WrapAsyncGen => {
+                let wrapped = wrap(state, task);
+                release(state, task);
+                Some(wrapped)
+            }
+        }
+    }
+}
+
 /// The frame layout and completion of one kind of task constructor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TaskConstructorLayout {
@@ -323,17 +351,15 @@ pub fn generate_task_construction<B: TaskSiteBuilder>(
                 }
             }
         }
-        match layout.completion() {
-            TaskCompletion::ReturnTask => {}
-            TaskCompletion::RegisterCancelToken => {
-                let token = b.cancel_token_get_current();
-                b.task_register_execution(task, token);
-            }
-            TaskCompletion::WrapAsyncGen => {
-                let wrapped = b.asyncgen_new(task);
-                b.release(task);
-                b.set(result, wrapped);
-            }
+        if let Some(wrapped) = layout.completion().finish(
+            b,
+            task,
+            B::cancel_token_get_current,
+            B::task_register_execution,
+            B::asyncgen_new,
+            B::release,
+        ) {
+            b.set(result, wrapped);
         }
     });
     b.get(result)

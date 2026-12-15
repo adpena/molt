@@ -32,21 +32,6 @@ pub use molt_ir::{
 };
 pub use molt_tir::trampolines::externalize_function_with_signature;
 
-/// The task layout of the IR constructor kind
-/// (`molt_codegen_abi::task_site`).
-#[cfg(any(feature = "native-backend", feature = "llvm"))]
-pub(crate) const fn task_layout(
-    kind: molt_ir::task_kind::TaskKind,
-) -> molt_codegen_abi::task_site::TaskConstructorLayout {
-    use molt_codegen_abi::task_site::TaskConstructorLayout;
-    use molt_ir::task_kind::TaskKind;
-    match kind {
-        TaskKind::Generator => TaskConstructorLayout::generator(),
-        TaskKind::Coroutine => TaskConstructorLayout::coroutine(),
-        TaskKind::AsyncGenerator => TaskConstructorLayout::async_generator(),
-        TaskKind::Future => TaskConstructorLayout::future(),
-    }
-}
 pub use molt_tir::{passes, representation_plan, tir};
 
 pub use molt_ir::runtime_callable_symbols::RuntimeCallableSymbols;

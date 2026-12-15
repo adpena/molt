@@ -105,6 +105,12 @@ struct Credits {
 type LiteralCells = HashMap<Vec<u8>, std::rc::Rc<std::sync::atomic::AtomicU64>>;
 type Literals = RefCell<HashMap<u64, LiteralCells>>;
 
+#[derive(Clone, Copy)]
+struct TaskFrame {
+    layout: molt_codegen_abi::task_site::TaskConstructorLayout,
+    size: i64,
+}
+
 // The runtime binder owns Python argument binding. At its existing
 // trampoline boundary the pending function supplies the current code
 // object. Its slot selects a document row, even after a code replacement.
@@ -133,8 +139,8 @@ struct Image<'doc> {
     contradicted: Cell<bool>,
     // No retaining edge. Terminal release removes the address before reuse.
     observed_objects: RefCell<HashMap<*mut u8, AllocationClaims>>,
-    tasks: RefCell<HashMap<*mut u8, (molt_ir::FunctionId, usize)>>,
-    constructors: RefCell<HashMap<molt_ir::FunctionId, i64>>,
+    tasks: RefCell<HashMap<*mut u8, (molt_ir::FunctionId, TaskFrame)>>,
+    constructors: RefCell<HashMap<molt_ir::FunctionId, TaskFrame>>,
     class_slots: OnceCell<HashMap<molt_ir::ClassId, u64>>,
     failure: RefCell<Option<String>>,
 }
@@ -206,21 +212,20 @@ impl Image<'_> {
 
     /// The poll address is stable. The runtime task owns the activation,
     /// and the image associates that activation with its actual TIR body.
-    fn generator(
+    fn construct_task(
         &self,
-        py: &PyToken<'_>,
+        mut py: &PyToken<'_>,
         id: molt_ir::FunctionId,
-        size: i64,
+        task: TaskFrame,
         function: Option<u64>,
         words: &[u64],
     ) -> Result<u64, String> {
         use crate::async_rt::generators;
-        use molt_codegen_abi::task_site::TaskConstructorLayout;
-        let layout = TaskConstructorLayout::generator();
+        let TaskFrame { layout, size } = task;
         if size < layout.required_closure_size(words.len(), false)
             || self.program.body(id)?.param_types.len() != 1
         {
-            return Err("invalid generator layout or poll signature".into());
+            return Err("invalid task layout or poll signature".into());
         }
         // The typed poll publishes its final frame extent after spilling
         // live values across suspension. The constructor knows only the prefix.
@@ -255,7 +260,29 @@ impl Image<'_> {
                     );
                 }
             }
-            self.tasks.borrow_mut().insert(ptr, (id, size as usize));
+            self.tasks
+                .borrow_mut()
+                .insert(ptr, (id, TaskFrame { layout, size }));
+            // SAFETY: the attached invocation owns the newly allocated task
+            // until the shared completion rule returns or releases it.
+            let wrapped = layout.completion().finish(
+                &mut py,
+                bits,
+                |py| unsafe {
+                    crate::async_rt::cancellation::molt_cancel_token_get_current_attached_body(py)
+                },
+                |py, task, token| unsafe {
+                    generators::molt_task_register_execution_attached_body(
+                        py,
+                        task,
+                        token,
+                        MoltObject::none().bits(),
+                    );
+                },
+                |py, task| generators::molt_asyncgen_new_attached_body(py, task),
+                |py, task| dec_ref_bits(py, task),
+            );
+            return Ok(wrapped.unwrap_or(bits));
         }
         Ok(bits)
     }
@@ -317,12 +344,12 @@ impl Image<'_> {
             .get(&slot)
             .copied()
             .ok_or_else(|| format!("unlinked compiled code slot {slot}"))?;
-        let size = self.constructors.borrow().get(&id).copied();
-        if let Some(size) = size {
-            return self.generator(
+        let task = self.constructors.borrow().get(&id).copied();
+        if let Some(task) = task {
+            return self.construct_task(
                 py,
                 id,
-                size,
+                task,
                 None,
                 &inputs.iter().map(|word| word.0).collect::<Vec<_>>(),
             );
@@ -697,7 +724,10 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         use crate::builtins::functions;
         let task = match (op.task_kind(), op.routing().task_closure_size) {
             (None, None) => None,
-            (Some(molt_ir::task_kind::TaskKind::Generator), Some(size)) => Some(size),
+            (Some(kind), Some(size)) if kind.callable() => Some(TaskFrame {
+                layout: bindings::task_layout(kind),
+                size,
+            }),
             _ => return Err("unsupported task constructor layout".into()),
         };
         let custody = Image::current(|image| {
@@ -707,15 +737,13 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 .iter()
                 .map(|kind| matches!(kind, molt_ir::ir::ParameterCustody::Transferred))
                 .collect();
-            let custody = if let Some(size) = task {
+            let custody = if let Some(task) = task {
                 if function.param_types.len() != 1
-                    || size
-                        < molt_codegen_abi::task_site::TaskConstructorLayout::generator()
-                            .required_closure_size(arity, closure)
+                    || task.size < task.layout.required_closure_size(arity, closure)
                 {
-                    return Err("invalid generator signature".into());
+                    return Err("invalid task signature".into());
                 }
-                image.constructors.borrow_mut().insert(id, size);
+                image.constructors.borrow_mut().insert(id, task);
                 0
             } else {
                 molt_codegen_abi::EntryCustodyDeclaration::declare(
@@ -1665,17 +1693,18 @@ impl ExecutionHost for Invocation<'_, '_> {
                 }
                 return self.finish_call(op, MoltObject::none().bits());
             }
-            (OpCode::AllocTask, _, [_, ..])
-                if op.task_kind() == Some(molt_ir::task_kind::TaskKind::Generator) =>
-            {
+            (OpCode::AllocTask, _, [_, ..]) => {
                 let (function, words) = molt_ir::tir::ops::alloc_task_operands(args);
                 let id = op.callee.ok_or("unbound task poll")?;
                 let size = op.payload.allocation_size().ok_or("missing task size")?;
                 let bits = Image::current(|image| {
-                    image.generator(
+                    image.construct_task(
                         self.py,
                         id,
-                        size,
+                        TaskFrame {
+                            layout: bindings::allocation_layout(op),
+                            size,
+                        },
                         Some(function.0),
                         &words.iter().map(|word| word.0).collect::<Vec<_>>(),
                     )
@@ -1709,7 +1738,7 @@ impl ExecutionHost for Invocation<'_, '_> {
                     .activation_slot_offset()
                     .and_then(|n| usize::try_from(n).ok())
                     .ok_or("invalid closure offset")?;
-                let (_, size) = Image::current(|image| {
+                let (_, task) = Image::current(|image| {
                     image
                         .tasks
                         .borrow()
@@ -1717,11 +1746,12 @@ impl ExecutionHost for Invocation<'_, '_> {
                         .copied()
                         .ok_or("unknown closure layout".into())
                 })?;
+                let size = task.size as usize;
                 if !offset.is_multiple_of(size_of::<u64>())
                     || offset
                         .checked_add(size_of::<u64>())
                         .is_none_or(|end| end > size)
-                    || (offset < molt_codegen_abi::GENERATOR_CONTROL_BYTES as usize
+                    || (offset < task.layout.payload_base_offset() as usize
                         && !molt_codegen_abi::GeneratorEdgeSlot::ALL
                             .iter()
                             .any(|slot| slot.byte_offset() == offset))

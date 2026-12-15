@@ -38,3 +38,26 @@ pub fn stored_kind(kind: OpKind, raw_integer: bool) -> Option<molt_codegen_abi::
         _ => return None,
     })
 }
+
+/// The task layout of the IR constructor kind
+/// (`molt_codegen_abi::task_site`).
+pub(crate) const fn task_layout(
+    kind: molt_ir::task_kind::TaskKind,
+) -> molt_codegen_abi::task_site::TaskConstructorLayout {
+    use molt_codegen_abi::task_site::TaskConstructorLayout;
+    use molt_ir::task_kind::TaskKind;
+    match kind {
+        TaskKind::Generator => TaskConstructorLayout::generator(),
+        TaskKind::Coroutine => TaskConstructorLayout::coroutine(),
+        TaskKind::AsyncGenerator => TaskConstructorLayout::async_generator(),
+        TaskKind::Future => TaskConstructorLayout::future(),
+    }
+}
+
+/// AllocTask without callable metadata constructs a runtime future.
+pub(crate) fn allocation_layout(op: &TirOp) -> molt_codegen_abi::task_site::TaskConstructorLayout {
+    task_layout(
+        op.task_kind()
+            .unwrap_or(molt_ir::task_kind::TaskKind::Future),
+    )
+}
