@@ -12712,6 +12712,21 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
 
     floor = minimum_headroom_bytes({})
     scratch = scratch_budget_bytes({})
+    # An occupied but viable peer must win over a launch that requires
+    # hypothetical reclamation on the other guest.
+    states["a"] = replace(room, free_bytes=floor - 1)
+    states["b"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.POSTSUBMIT,))
+    with pytest.raises(trunk_landing.FarmHeld):
+        pick(cargo)
+    assert pick(python) == "a"
+    states["b"] = states["a"]
+    with pytest.raises(
+        trunk_landing.DriverError, match="guest below build floor"
+    ) as exc:
+        pick(cargo)
+    assert not isinstance(exc.value, trunk_landing.FarmHeld)
+    states["b"] = replace(room, free_bytes=floor)
+    assert pick(cargo) == "b"
     states["a"] = replace(room, free_bytes=floor + scratch - 1)
     states["b"] = replace(room, busy_slots=(0,), queued=1)
     assert pick(cargo) == "b"
