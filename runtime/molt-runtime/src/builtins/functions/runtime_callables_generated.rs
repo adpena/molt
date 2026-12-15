@@ -4650,6 +4650,13 @@ macro_rules! attached_word_targets {
         #[cfg(feature = "stdlib_zoneinfo")]
         ZoneinfoUtcoffset(a0, a1) -> u64 = "molt_zoneinfo_utcoffset__molt_context_66fa900595616b00",
         ; helpers {
+            FastDictGet(a0: object, a1: object, a2: object) -> owned_object = "molt_fast_dict_get__molt_context_66fa900595616b00",
+            FastListAppend(a0: object, a1: object) -> owned_object = "molt_fast_list_append__molt_context_66fa900595616b00",
+            FastStrJoin(a0: object, a1: object) -> owned_object = "molt_fast_str_join__molt_context_66fa900595616b00",
+            FastStrLower(a0: object) -> owned_object = "molt_fast_str_lower__molt_context_66fa900595616b00",
+            FastStrStartswith(a0: object, a1: object) -> owned_object = "molt_fast_str_startswith__molt_context_66fa900595616b00",
+            FastStrStrip(a0: object) -> owned_object = "molt_fast_str_strip__molt_context_66fa900595616b00",
+            FastStrUpper(a0: object) -> owned_object = "molt_fast_str_upper__molt_context_66fa900595616b00",
             FunctionDirectCallEligible(a0: object, a1: i64, a2: i64) -> predicate = "molt_function_direct_call_eligible__molt_context_66fa900595616b00",
             FunctionKeywordDefaultOrCallable(a0: object, a1: i64) -> owned_object = "molt_function_keyword_default_or_callable__molt_context_66fa900595616b00",
             FunctionPositionalDefaultOrCallable(a0: object, a1: i64) -> owned_object = "molt_function_positional_default_or_callable__molt_context_66fa900595616b00",

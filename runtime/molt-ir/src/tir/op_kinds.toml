@@ -3457,6 +3457,16 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "CallMethod"
+word_helper = "bound_method"
+bound_builtin_methods = [
+    { hint = "BoundMethod:list:append", function = "fast_list_append" },
+    { hint = "BoundMethod:str:join", function = "fast_str_join" },
+    { hint = "BoundMethod:dict:get", function = "fast_dict_get" },
+    { hint = "BoundMethod:str:startswith", function = "fast_str_startswith" },
+    { hint = "BoundMethod:str:upper", function = "fast_str_upper" },
+    { hint = "BoundMethod:str:lower", function = "fast_str_lower" },
+    { hint = "BoundMethod:str:strip", function = "fast_str_strip" },
+]
 integer_operand_use = "always"
 may_call_python = true
 may_throw = true
@@ -4044,6 +4054,7 @@ result_absorbs_operands = false
 # TirOp.runtime (HF-821). Produced only by the final lowering stage.
 [[opcode]]
 name = "CallRuntime"
+word_helper = "direct"
 integer_operand_use = "always"
 may_call_python = true
 may_throw = true

@@ -1014,6 +1014,22 @@ An owned result follows the normal call protocol. A raw result requires
 Only borrowed objects and exact integer words are admissible. The generated
 binding checks arity and converts a zero or one predicate to a TIR integer
 without adopting a reference. Other raw helpers remain unavailable.
+
+The `CallMethod` row owns the seven exact bound builtin method hints.
+Ingestion and wire emission read the generated mapping. Verification
+and replay use the same typed target and arity. The first word is the
+bound method object. Only the runtime helper extracts its receiver.
+The ABI manifest owns each helper's borrowed object operands and
+owned result. The judge uses the generated attached entry, so agreement
+cannot rule out a defect in the helper. A different target, arity or
+ownership contract must fail admission.
+
+At 475212f792 the first five distinct stops across the sample, full
+run and earlier replay reached list append, dictionary get and string
+prefix testing. Examples are `stdlib/copy_protocol.py`,
+`stdlib/statistics_mean_stdev_basic.py` and `basic/find_attr.py`.
+These executions do not establish behavior for all seven members.
+
 The `CodeIs` primitive reads the live function entry. Document functions
 share a trampoline, so both this comparison and callback dispatch resolve
 the current code object's slot to a document function ID. A missing binding
@@ -1692,6 +1708,22 @@ was suppressed, so this cannot establish a rate or an agreement count.
 The parent now publishes the typed observation at each completion before
 filtering detailed worker output. Only a closed run establishes coverage.
 
+At `475212f792` the development sample on molt-linux admitted three
+workers. A 3,600 s deadline reserved 1,500 s for the last oracle, build
+and guest. Admission stopped after 187 programs. The same commit ran
+only the 13 unstarted programs in a second batch. The two receipts
+record 2,131.79 and 162.92 seconds respectively, excluding queue time.
+This is 5.23 programs per minute or 4.68 completed comparisons per
+minute. Of 200 selections, 136 agreed, 43 differed, 15 refused and
+six reached limits. The runs reached 97 late opcodes. Of the refusals,
+14 needed callbacks on other runtime threads and one needed a bound
+dictionary method. Of the differences, 42 also matched native. The
+remaining program declared a time zone missing from its replay inputs.
+Both scheduled cells now use the same 8,400 s deadline inside the
+9,000 s shipping budget. This preserves every per-item reservation.
+The two receipts establish coverage only for their combined selection.
+A fresh single run is needed to check admission under the revised budget.
+
 The comparison unit is a program on one selected backend. Each stream owns
 one guarded reference process and the differential batch compiler. A
 request carries the actual backend document, target pipeline, capabilities,
@@ -1820,13 +1852,21 @@ resume the poll and a resurrected object still owns its original frame.
 The `activation_slot` rows define reservation and observation of a
 spliced frame identity. The verifier and judge read the same generated
 roles. The activation owns a stable word per reservation. Registers carry
-its SSA identity. Only the runtime link borrows the address. On capture
+its SSA identity. Link, occupancy and finish borrow that place. The
+verifier rejects any other operand use, including an argument on a
+control-flow edge or a return. Neither a replacement nor terminal drop
+insertion can owe a reference for the place. The generated reservation
+role establishes this independently of any Python integer range proof.
+The object stored there has its own lifetime (HF-1216). On capture
 or pop, retire exactly the linked suffix. Finish clears the word before
 releasing its payload. A refusal unwinds links before freeing storage.
 This lets the judge follow [spliced frames](spliced_frames.md) without
 using a native stack address as a Python integer. Ten observed programs
-stopped at reservation, including `basic/tuple_loop_unroll.py`. Replay
-must check whether each reaches its next observation.
+stopped at reservation, including `basic/tuple_loop_unroll.py`. On
+9dc900f2e6 one of those ten agreed with CPython on final replay, one
+reached the step limit and eight reached a release of the place itself.
+The same run cleared all ten prior static cell binding refusals on final
+replay. This does not establish agreement at intermediate boundaries.
 
 On refusal unwind open class bodies before the activation that opened
 them. During exception cleanup, publication of the requested literal
