@@ -9,6 +9,8 @@ import threading
 ready = threading.Event()
 port_holder: list[int] = []
 body_seen: list[str] = []
+payload = [b"Wiki", b"pedia"]
+payload_size = len(b"".join(payload))
 
 
 def server() -> None:
@@ -31,7 +33,12 @@ def server() -> None:
         if not part:
             break
         chunks.append(part)
-        if b"\r\n0\r\n\r\n" in part:
+        # The caller supplies Transfer-Encoding without encode_chunked.
+        # There is no terminator. Read the complete application payload
+        # across packet boundaries before the client and server time out.
+        wire = b"".join(chunks)
+        boundary = wire.find(b"\r\n\r\n")
+        if boundary >= 0 and len(wire) >= boundary + 4 + payload_size:
             break
     data = b"".join(chunks).decode("latin-1")
     parts = data.split("\r\n\r\n", 1)
@@ -42,17 +49,13 @@ def server() -> None:
     srv.close()
 
 
-def gen() -> list[bytes]:
-    return [b"Wiki", b"pedia"]
-
-
 t = threading.Thread(target=server)
 t.start()
 if not ready.wait(timeout=5.0):
     raise TimeoutError("listener did not start")
 
 conn = http.client.HTTPConnection("127.0.0.1", port_holder[0], timeout=1.0)
-conn.request("POST", "/", body=gen(), headers={"Transfer-Encoding": "chunked"})
+conn.request("POST", "/", body=payload, headers={"Transfer-Encoding": "chunked"})
 resp = conn.getresponse()
 resp.read()
 conn.close()
@@ -61,3 +64,17 @@ t.join()
 
 body = body_seen[0].strip().replace("\r\n", "|")
 print("body", body)
+
+
+# Count bytes on the wire, not elements of a sized iterable. Exercise
+# automatic framing separately from caller-supplied framing above.
+class Capture(http.client.HTTPConnection):
+    def send(self, data):
+        sent.append(bytes(data))
+
+
+sent: list[bytes] = []
+capture = Capture("localhost")
+capture.request("POST", "/", body=[b"abc", b"", b"de"])
+print(b"".join(sent))
+capture.close()
