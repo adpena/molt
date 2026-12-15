@@ -349,6 +349,14 @@ payload to their current homes, and unlink freezes the location and bindings. Th
 transfers the word to the runtime when the activation ends, so a repeated invocation of
 the same splice site starts with its own identity. HF-905 records backend qualification.
 
+### Activation identity across cloning (HF-1191)
+
+The stack word is a place even when its carrier is an i64. Its defining activation must dominate each borrow. The inliner and generator splice create these places. Checked integer loop versioning, tuple unrolling, generator fusion and packed regions share SSA repair. A place may have distinct definitions in disjoint copies. The live iterated dominance frontier must be empty for that place, including exception edges. Refuse a speculative transform before building a joining parameter if it is not empty. Verify the rule even when a later pass discards all borrows of that parameter.
+
+A fresh slot in each complete clone is sound. A mid-activation overflow transfer can reach the slow continuation after an observer published bindings. Rematerializing a zero word loses that identity, copying the pointer creates two owners, and moving it requires proving exactly one finish along ordinary and unwind exits. Keep the original loop for that transfer until the continuations can be kept disjoint through finish. Hoisting also changes lifetime. Method pairs can join in lockstep and checked invocations need their physical call result locally. Neither has this ownership rule.
+
+Compare [SSA data dependencies](https://arxiv.org/abs/2604.09961) and [LLVM stack scope](https://lists.llvm.org/pipermail/flang-commits/2026-March/072266.html) (Apache-2.0 with LLVM exceptions). The frontier restriction follows from observable frame identity.
+
 ## 6. Alternatives rejected
 
 1. **Keep one frame record linked around the spliced body** (the step-B sketch in the

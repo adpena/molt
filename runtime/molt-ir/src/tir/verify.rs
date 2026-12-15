@@ -184,7 +184,8 @@ fn verify_no_duplicate_values(func: &TirFunction, errors: &mut Vec<VerifyError>)
 /// output module. No whole-function SSA or program-closure assumptions apply.
 pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError>> {
     let mut errors = Vec::new();
-    let mut identity_places = None;
+    let mut identity_places = HashSet::default();
+    let mut borrows = Vec::new();
     for (bid, block) in &func.blocks {
         for (op_index, op) in block.ops.iter().enumerate() {
             if op.name_id().is_some() && !super::ops::operation_carries_name(op.opcode, op.origin) {
@@ -230,23 +231,11 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 ));
                 continue;
             }
+            if !super::values::ValueKind::of_definition(op).can_join() {
+                identity_places.extend(op.results.iter().copied());
+            }
             if let Some(index) = op.spliced_frame_identity_operand() {
-                let places = identity_places.get_or_insert_with(|| {
-                    func.blocks
-                        .values()
-                        .flat_map(|block| &block.ops)
-                        .filter(|op| op.opcode == OpCode::SplicedFrameSlot)
-                        .flat_map(|op| op.results.iter().copied())
-                        .collect::<HashSet<_>>()
-                });
-                if !op.operands.get(index).is_some_and(|id| places.contains(id)) {
-                    errors.push(VerifyError::op(
-                        *bid,
-                        op_index,
-                        "spliced frame identity must borrow its activation's stack place",
-                    ));
-                    continue;
-                }
+                borrows.push((*bid, op_index, op.operands.get(index)));
             }
 
             let facts = op.definition_facts();
@@ -408,6 +397,32 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                     op_index,
                     "unpack_star requires a star that fits its results",
                 ));
+            }
+        }
+    }
+    // Definitions can follow their borrowers in block storage order.
+    for (bid, index, operand) in borrows {
+        if !operand.is_some_and(|id| identity_places.contains(id)) {
+            errors.push(VerifyError::op(
+                bid,
+                index,
+                "spliced frame identity must borrow its activation's stack place",
+            ));
+        }
+    }
+    if !identity_places.is_empty() {
+        for block in func.blocks() {
+            let mut check = |target: BlockId, args: &[ValueId]| {
+                if args.iter().any(|id| identity_places.contains(id)) {
+                    errors.push(VerifyError::block(
+                        target,
+                        "an activation place cannot be a block argument",
+                    ));
+                }
+            };
+            block.terminator.for_each_edge(&mut check);
+            for op in &block.ops {
+                check(block.id, op.exception_payload());
             }
         }
     }

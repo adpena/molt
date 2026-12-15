@@ -106,6 +106,16 @@ fn print_decline(decline: &super::decline::Decline) -> String {
             bind.callee.name(),
             bind.reason
         ),
+        Decline::CheckedIntLoop {
+            site: origin,
+            header,
+            reason,
+        } => {
+            format!(
+                "decline checked_int_loop ^{header} @{} {reason:?}",
+                site(origin)
+            )
+        }
         Decline::RangeLoop(range) => {
             format!(
                 "decline range_loop @{} {:?}",

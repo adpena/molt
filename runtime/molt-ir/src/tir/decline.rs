@@ -74,6 +74,17 @@ pub enum Decline {
     Bind(BindDecline),
     /// Range loop devirtualization (`range_devirt`).
     RangeLoop(RangeLoopDecline),
+    CheckedIntLoop {
+        site: DeclineSite,
+        /// Distinct natural loops can share a source expression.
+        header: super::blocks::BlockId,
+        reason: CheckedIntLoopRefusal,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CheckedIntLoopRefusal {
+    JoinOfActivationPlaces,
 }
 
 /// A call through a proven builtin load that the binder left generic.

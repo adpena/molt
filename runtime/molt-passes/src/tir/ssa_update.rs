@@ -50,6 +50,8 @@ pub enum RepairRefusal {
     /// The caller has not authorized a new payload, or a region registration
     /// blocks the required handler argument.
     JoinAtExceptionTarget,
+    /// A stack place has no ordinary block-argument representation.
+    JoinOfActivationPlaces,
     /// A path reaches a use, or a needed merge, with no definition.
     UndefinedUse,
     /// An exception edge carries a definition other than the one its target
@@ -302,6 +304,23 @@ impl RenamePlan {
                 live_in.contains(block) && !matches!(first_defs.get(block), Some(DefPos::Arg))
             })
             .collect();
+        // Observing, linking and finishing a spliced activation borrow the
+        // defining slot itself. Merging two raw addresses as an i64 loses
+        // that ownership proof. Clones with no live join remain admissible.
+        if !joins.is_empty()
+            && variable.names.iter().any(|name| {
+                let (block, pos) = cfg.defs[name];
+                match pos {
+                    DefPos::Arg => false,
+                    DefPos::Op(i) => {
+                        !molt_ir::tir::values::ValueKind::of_definition(&func.block(block).ops[i])
+                            .can_join()
+                    }
+                }
+            })
+        {
+            return Err(RepairRefusal::JoinOfActivationPlaces);
+        }
         for &block in &joins {
             if cfg.registrations.contains(&block)
                 || (!carry_exception_payloads && cfg.exception_preds.contains_key(&block))

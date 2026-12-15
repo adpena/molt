@@ -198,6 +198,20 @@ pub fn run(
             break;
         };
         let outcome = rewrite.apply(func, body);
+        if let Err(Refusal::Repair(RepairRefusal::JoinOfActivationPlaces)) = outcome {
+            use molt_ir::tir::decline::{CheckedIntLoopRefusal, Decline, DeclineSite};
+            let site = func
+                .block(header)
+                .ops
+                .iter()
+                .find(|op| op.source_site().is_some())
+                .map_or(DeclineSite::FunctionDeclaration, DeclineSite::of);
+            func.declines.record(Decline::CheckedIntLoop {
+                site,
+                header,
+                reason: CheckedIntLoopRefusal::JoinOfActivationPlaces,
+            });
+        }
         if let Ok(added) = outcome {
             stats.ops_added += added;
             // An exact proof alone adds no op: the attribute is the change.
