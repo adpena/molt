@@ -1649,6 +1649,11 @@ Use the same differential entry for three questions on a file list.
   The comparison cannot see the order between stdout and stderr or an
   unprinted finalizer.
 
+Deadline rows name the phase that stopped. A compiler deadline can
+prevent TIR execution entirely. A compiled program deadline preserves
+any TIR observations already made. Neither provides a backend verdict.
+The judge reports its own step and callback budgets separately.
+
 One serial stream is the default. With an explicit `--jobs N` the
 differential pool schedules the selected paths across up to N workers
 under the suite memory guard. The parent builds the reference executable

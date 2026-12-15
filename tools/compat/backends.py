@@ -206,13 +206,19 @@ class TirObservation:
         checks = unchecked = 0
         for name in targets:
             result = results.get(name)
-            if result is not None and result.timed_out:
-                limited = True
-            if result is None or result.tir is None:
-                reasons.append(f"{name}: missing TIR execution")
+            if result is None:
+                reasons.append(f"{name}: missing backend result")
                 continue
-            if result.stdout is None or result.build_failed or result.timed_out:
+            if result.timed_out:
+                limited = True
+                phase = "compiler" if result.build_failed else "compiled program"
+                reasons.append(f"{name}: {phase} deadline exceeded")
+            elif result.tir is None:
+                reasons.append(f"{name}: missing TIR execution")
+            elif result.stdout is None or result.build_failed:
                 reasons.append(f"{name}: missing compiled execution")
+            if result.tir is None:
+                continue
             trace = result.tir
             if (
                 not result.build_failed
