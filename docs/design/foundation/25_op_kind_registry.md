@@ -1708,6 +1708,22 @@ was suppressed, so this cannot establish a rate or an agreement count.
 The parent now publishes the typed observation at each completion before
 filtering detailed worker output. Only a closed run establishes coverage.
 
+At `475212f792` the development sample on molt-linux admitted three
+workers. A 3,600 s deadline reserved 1,500 s for the last oracle, build
+and guest. Admission stopped after 187 programs. The same commit ran
+only the 13 unstarted programs in a second batch. The two receipts
+record 2,131.79 and 162.92 seconds respectively, excluding queue time.
+This is 5.23 programs per minute or 4.68 completed comparisons per
+minute. Of 200 selections, 136 agreed, 43 differed, 15 refused and
+six reached limits. The runs reached 97 late opcodes. Of the refusals,
+14 needed callbacks on other runtime threads and one needed a bound
+dictionary method. Of the differences, 42 also matched native. The
+remaining program declared a time zone missing from its replay inputs.
+Both scheduled cells now use the same 8,400 s deadline inside the
+9,000 s shipping budget. This preserves every per-item reservation.
+The two receipts establish coverage only for their combined selection.
+A fresh single run is needed to check admission under the revised budget.
+
 The comparison unit is a program on one selected backend. Each stream owns
 one guarded reference process and the differential batch compiler. A
 request carries the actual backend document, target pipeline, capabilities,
