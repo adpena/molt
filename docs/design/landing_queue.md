@@ -1216,8 +1216,10 @@ Steps:
    every selected gate with `gate.precheck`: the static gates, and the try run
    (direct-reader pytest cohorts and `precheck = true` rule gates, which now
    include `rust-test-changed` and `runtime-lib`, 4.2). Every other selected
-   gate is **waived** to postsubmit and named in the receipt and the commit
-   message: a fast landing pushes directly, so no queue batch runs it. Before
+   gate is **deferred to postsubmit**. The receipt and commit list those
+   commands separately from portability deferrals and postsubmit-only data
+   readers. A fast landing has no queue batch. Postsubmit makes its own
+   selection, so only its result proves execution. Before
    HF-937 the commit message said "Waived to the queue batch", and
    `runtime-lib` was waived that way, so no molt-runtime lib test ran on any
    path to main. A rule with `modes = ["postsubmit"]` is not selected at
@@ -1282,7 +1284,7 @@ Steps:
 Idempotence: a re-run whose `HEAD` is a commit listed by the receipt for
 `(T, B)` with `B` still current goes straight to step 10. Same tree and same
 base, so no result crosses inputs. `--dry-run` fetches, prints the merge it
-would make and the affected and waived sets, and changes nothing.
+would make and the affected and deferred sets, and changes nothing.
 
 Lane retirement after a fast landing stays the integrator's `lane retire
 <slug>` (the lane is landed by ancestry); `land --fast` prints the command.
@@ -1459,20 +1461,21 @@ the push check.
 - **Schema** `molt.landing-receipt.v1`: `{schema, status: "passed", mode:
   "fast"|"queue", base, tree, tested_commit, commits, controller,
   started_at, finished_at, selection_sha256, gates: [{phase, command, backend_profile?, seconds,
-  counts, log}], waived: [command], unverified: [text], narrowed: [text]}`.
+  counts, log}], deferred_to_postsubmit: [command], deferred: [text], postsubmit_only: [file]}`.
   The pinned trunk writer and candidate hook share the push envelope. The hook
   requires a passed receipt naming the exact tree, base and commit. Reuse also
   requires a matching `selection_sha256` over command and backend Cargo profile
-  pairs, waivers and postsubmit files. A command-only digest cannot carry gates. `counts` is `{passed, failed,
+  pairs, deferred commands and postsubmit files. Earlier selections lack the
+  deferred command field and cannot supply replay evidence. `counts` is `{passed, failed,
   ignored}` or null.
 - **Counts** come from each gate's `gate-NNN.stdout.log`: libtest `test
   result:` lines summed, or the pytest terminal summary (`N passed, M skipped
   …`); null when neither appears (static gates) or when gates ran on the farm
   (no local logs).
-- Written only after every selected gate passed.
+- A passed receipt requires every gate in the executing selection to pass.
 - **Writers:** `land --fast` (mode `fast`) and `integrate` (mode `queue`,
   `base` = its captured upstream, `commits` = its selected commit, written
-  after gates and before its push; it runs every selected gate, so `waived` is
+  after gates and before its push; it runs every selected gate, so `deferred_to_postsubmit` is
   empty). `integrate` keeps its plain fast-forward push; the hook checks the
   remote value it replaces.
 - **Trust:** a receipt is an unsigned local file. It guards against mistakes,
@@ -1488,7 +1491,7 @@ Landed by molt_dev.py land --fast: tree <T> passed on base <B> (tested commit <H
 Static gates: <n> passed.
 Python readers: <k> pytest cohorts, <p> passed, <s> skipped.        (omitted when k = 0)
 Rust lib tests: <crate> [<cell>]: <p> passed; ...                   (omitted when none)
-Waived to postsubmit: <command>; ...                                ("none" when empty)
+Deferred to postsubmit: <command>; ...                                ("none" when empty)
 Unverified here: <text>; ...                                        (omitted when empty)
 Receipt: landing-receipts/<T>.<B>.json
 ```
@@ -1552,7 +1555,7 @@ and `lane start` provisions it for every later lane.
 - **I5.** `land --fast` pushes with `--force-with-lease=refs/heads/main:B`
   under the integration lock; a moved main is re-merged and re-tested; a
   published `L` is never reset.
-- **I6.** A landing commit's verification and waiver text is a projection of
+- **I6.** A landing commit's verification and deferral text is a projection of
   its receipt; only the `Change-Id` trailer follows it.
 
 ### 6. Consumers changed

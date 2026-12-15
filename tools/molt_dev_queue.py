@@ -3158,7 +3158,7 @@ def add_queue_arguments(
     p_land.add_argument(
         "--dry-run",
         action="store_true",
-        help="land --fast: print the merge and the static, try-run and waived "
+        help="land --fast: print the merge and the static, try-run and deferred "
         "gates; land --direct: everything before the push",
     )
     add_pinned_controller_arguments(p_land)

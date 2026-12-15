@@ -6737,7 +6737,7 @@ def test_integrate_full_push_and_confirm(
         base=upstream,
     )
     assert receipt is not None and receipt["mode"] == "queue"
-    assert receipt["commits"] == [tip] and receipt["waived"] == []
+    assert receipt["commits"] == [tip] and receipt["deferred_to_postsubmit"] == []
 
 
 @pytest.mark.parametrize("needs_rebase", [False, True])
@@ -9292,7 +9292,7 @@ def test_land_precheck_runs_precheck_rules_in_the_lane_and_leaves_builds(
 def test_land_static_only_runs_static_gates_and_skips_the_try_run(
     drv, origin_and_clone, tmp_path, monkeypatch
 ):
-    """The fast path's never-waived tier: static gates only, nothing queued."""
+    """The fast path's mandatory tier: static gates only, nothing queued."""
     from tools import molt_dev_queue as queue
 
     _, work = origin_and_clone
@@ -9437,12 +9437,12 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     assert [gate["phase"] for gate in receipt["gates"]] == ["static"] + ["try-run"] * (
         2 if red_main else 1
     )
-    assert receipt["waived"] == (
+    assert receipt["deferred_to_postsubmit"] == (
         [] if red_main else [f"echo batch >> {shlex.quote(str(counter))}"]
     )
     message = _git(work, "log", "-1", "--format=%B", landed).stdout
     assert message.startswith("Land the fast lane\n\nLanded by molt_dev.py land --fast")
-    assert ("Waived to postsubmit: echo batch >>" in message) is not red_main
+    assert ("Deferred to postsubmit: echo batch >>" in message) is not red_main
     assert message.rstrip().endswith(
         f"Receipt: landing-receipts/{receipt['tree']}.{late}.json"
     )
@@ -9708,7 +9708,7 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(
             GateRun("try-run", tmp_path / "t", (crates, readers)),
         ),
         (("python -m ruff check .", 1.5),),
-        waived=(batch,),
+        outside_precheck=(batch,),
     )
     receipt = _receipt_for(
         precheck,
@@ -9728,7 +9728,7 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(
     assert [(g["phase"], g["counts"]) for g in receipt["gates"]] == expected
     assert receipt["status"] == ("failed" if collection_failed else "passed")
     assert receipt["gates"][0]["seconds"] == 1.5
-    assert receipt["waived"] == ["cargo test -p a"]
+    assert receipt["deferred_to_postsubmit"] == ["cargo test -p a"]
 
 
 @pytest.mark.parametrize("red_main", [False, True])
