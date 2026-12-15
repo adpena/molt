@@ -1308,7 +1308,14 @@ tree even though it selects over a different range. It checks every cell
 independently and runs missing cells. See “Gate keys” in
 `presubmit_test_strategy.md` for the inputs and measurements.
 
-**Reach.** `paths = check_changed_clippy.changed_paths(base)`;
+**Reach (2026-12-15).** Both changed-crate rules use `paths_from` for
+the same manifest inputs that key a cell. A file may feed several crates.
+Follow each input to its member consumers, through excluded dependencies,
+then take the reverse closure. At `66a15a73e1`, `include/molt/Python.h`
+and `LICENSE` each reached 0 crates. Their declared closures contain 9
+and 2 respectively. The unrelated path `LICENSE.other` reaches 0.
+
+`paths = check_changed_clippy.changed_paths(base)` supplies the paths to
 `reach = dependency_reach(Workspace.load(ROOT), paths, read_base)` with
 `read_base` reading `git show <merge-base>:<path>`, exactly as
 `check_changed_clippy.main` does. `reach.packages` are the reached members

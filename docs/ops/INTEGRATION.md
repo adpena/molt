@@ -654,9 +654,10 @@ The rest of this section describes the queue that runs today.
 Before each commit, `tools/consumer_gate.py run -- PATHS` selects the plan's
 `commit = true` gates. These include reached Rust library tests
 (`rust-test-changed`) alongside Clippy and the separate runtime gate. A matching
-gate key permits reuse. The consumer receipt itself cannot prove a commit gate.
-A full landing runs missing selected gates and postsubmit runs the library
-tests again. A test deferred to another execution cell remains owed at landing
+gate key permits reuse. Both selectors follow the build inputs declared
+by every local crate, including dependencies outside workspace membership.
+The consumer receipt itself cannot prove a commit gate. Postsubmit selects
+again over its own range and checks the execution tree of each reused cell. A test deferred to another execution cell remains owed at landing
 and cannot prove a cohort containing it. The change's own tests (changed tests
 and tests that name a changed script) run first, then the importers, both
 without `slow` cases. Selected reader gates, which build at landing scale,

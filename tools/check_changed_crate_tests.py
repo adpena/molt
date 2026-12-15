@@ -1098,17 +1098,18 @@ class CellPassKey:
 
 def cargo_cell_surface(root: Path) -> tuple[str, ...]:
     """Keep one Git tree id for each independent root the workspace can read."""
-    from molt.cargo_workspace import crate_build_inputs, workspace_manifest_facts
+    from molt.cargo_workspace import workspace_manifest_facts
     from tools.gate_result_cache import CARGO_CELL_SURFACE
 
     paths = set(map(PurePosixPath, CARGO_CELL_SURFACE))
-    for manifest in workspace_manifest_facts(root).input_manifests:
-        with manifest.open("rb") as stream:
-            document = tomllib.load(stream)
+    facts = workspace_manifest_facts(root)
+    for manifest in facts.input_manifests:
         if manifest.parent != root:
             paths.add(PurePosixPath(manifest.parent.relative_to(root)))
-        for path in crate_build_inputs(manifest.parent, document, root):
-            paths.add(PurePosixPath(path.relative_to(root)))
+    for inputs in facts.build_inputs(
+        root, lambda path: (root / path).read_bytes()
+    ).values():
+        paths.update(PurePosixPath(path.relative_to(root)) for path in inputs)
     return tuple(sorted(p.as_posix() for p in paths if paths.isdisjoint(p.parents)))
 
 
