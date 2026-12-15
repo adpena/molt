@@ -1302,7 +1302,11 @@ postsubmit on 2026-12-07 after it caught no defects in 148 presubmit runs
 (20.8 gate-hours, 506 s a run). Its five candidate failures were build capacity
 refusals. On 2026-12-10 that let the typed-callee and typed-payload chains
 (c841d407e9, 4cabf01713) land with 67 red lib tests, so it runs again before
-each commit and at landing, where a keyed pass of the exact tree is reused.
+each commit and at landing. As of 2026-12-15 the cell records the tree it
+actually ran against. Postsubmit can reuse a landing execution at the same
+tree even though it selects over a different range. It checks every cell
+independently and runs missing cells. See “Gate keys” in
+`presubmit_test_strategy.md` for the inputs and measurements.
 
 **Reach.** `paths = check_changed_clippy.changed_paths(base)`;
 `reach = dependency_reach(Workspace.load(ROOT), paths, read_base)` with

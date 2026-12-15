@@ -1032,7 +1032,12 @@ unit of work should cost.
    distinct profile, feature set, target and flag set forks the dependency
    graph under it. The set of variants we build is one declared table; a
    variant without a gate or product that asks for it is deleted. Cells
-   whose feature sets only add to each other share one build.
+   whose feature sets only add to each other share one build when the
+   consumer accepts the wider feature set. On 2026-12-15 changed-crate
+   cells began sharing exact executions across landing and postsubmit
+   (landing queue §9.4.2). The assertion-on dev-fast and optimized
+   release-fast consumers keep distinct keys. Artifact reuse for a
+   different invocation and reservation before placement remain open.
 5. *Debug information is a measured choice.* Each profile states its debug
    level and split setting with the bytes it costs and the consumer that
    needs it.
