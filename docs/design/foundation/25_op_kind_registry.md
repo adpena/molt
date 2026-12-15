@@ -1696,6 +1696,14 @@ differential pool schedules the selected paths across up to N workers
 under the suite memory guard. The parent builds the reference executable
 once. Each worker owns a judge and a batch compiler for its lifetime.
 The parent checks worker closure and merges results by repository path.
+If a stream closes before a reply, stop admission, drain other workers
+and report the affected request as a refusal with its row and child exit
+status. Unstarted paths remain `not_run`. Never reuse a broken channel.
+A failed custody check remains an infrastructure failure. At `475212f792`
+the Linux full run lost the stream during
+`stdlib/signal_dispatch_safepoints.py`. The prior exception path bypassed
+publication after 408 visible observations. The closed channel alone
+does not identify a signal or attribute a defect to the program.
 
 The scheduled native cell reserves 8 GiB per shard through the existing
 differential scheduler. On 2026-12-15 ten shards at `3e17535107` crossed
