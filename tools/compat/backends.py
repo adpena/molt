@@ -38,6 +38,7 @@ law or the real backends' codegen.
 from __future__ import annotations
 
 import json
+from enum import StrEnum
 import os
 import math
 import time
@@ -51,7 +52,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tools.memory_guard_core import harness_outcomes
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Callable, Literal, Protocol
+from typing import TYPE_CHECKING, Callable, Literal, Protocol, TypedDict
 
 if TYPE_CHECKING:
     import ctypes
@@ -115,6 +116,24 @@ _ALLOCATION_FAILURE_LINE = re.compile(
 TIR_PIPELINES = {"native": "native", "llvm": "llvm", "wasm": "llvm"}
 
 
+class TirOutcome(StrEnum):
+    AGREED = "agreed"
+    DIFFERENCE = "difference"
+    REFUSED = "refused"
+    LIMIT = "limit"
+
+
+class TirRow(TypedDict):
+    outcome: str
+    checks: int
+    unchecked: int
+    agreed: bool
+    first_difference: str | None
+    observations: int
+    opcodes: tuple[str, ...]
+    error: str | None
+
+
 @dataclass(frozen=True, slots=True)
 class TirObservation:
     """A refusal cannot identify a wrong pass or establish agreement."""
@@ -123,6 +142,32 @@ class TirObservation:
     opcodes: tuple[str, ...]
     difference: str | None
     error: str | None
+
+    limited: bool = False
+    checks: int = 0
+    unchecked: int = 0
+
+    @property
+    def outcome(self) -> TirOutcome:
+        if self.difference is not None:
+            return TirOutcome.DIFFERENCE
+        if self.limited:
+            return TirOutcome.LIMIT
+        if self.error is not None or not self.observations:
+            return TirOutcome.REFUSED
+        return TirOutcome.AGREED
+
+    def row(self) -> TirRow:
+        return {
+            "outcome": self.outcome.value,
+            "checks": self.checks,
+            "unchecked": self.unchecked,
+            "agreed": self.outcome is TirOutcome.AGREED,
+            "first_difference": self.difference,
+            "observations": self.observations,
+            "opcodes": self.opcodes,
+            "error": self.error,
+        }
 
     @classmethod
     def compare_targets(
@@ -136,12 +181,21 @@ class TirObservation:
         reasons: list[str] = []
         reached: set[str] = set()
         count = 0
+        limited = False
+        checks = unchecked = 0
         for name in targets:
             result = results.get(name)
+            if result is not None and result.timed_out:
+                limited = True
             if result is None or result.tir is None:
                 reasons.append(f"{name}: missing TIR execution")
                 continue
+            if result.stdout is None or result.build_failed or result.timed_out:
+                reasons.append(f"{name}: missing compiled execution")
             trace = result.tir
+            limited |= trace.limited
+            checks += trace.checks
+            unchecked += trace.unchecked
             reached.update(trace.opcodes)
             count += trace.observations
             if trace.error is not None:
@@ -162,6 +216,9 @@ class TirObservation:
             tuple(sorted(reached)),
             ", ".join(stages) or None,
             "\n".join(reasons) or None,
+            limited,
+            checks,
+            unchecked,
         )
 
     @classmethod
@@ -495,6 +552,11 @@ class CompilerFrontend:
 
 
 @dataclass(frozen=True, slots=True)
+class TirCorpus:
+    exchange: Callable[[bytes, float | None], dict[str, object]]
+
+
+@dataclass(frozen=True, slots=True)
 class BackendExecutionContext:
     """One immutable compiler/runtime policy shared by every backend."""
 
@@ -505,8 +567,15 @@ class BackendExecutionContext:
     environment: Mapping[str, str]
     budget: ItemBudget
     compiler_environment_root: Path | None = None
-    reference: tuple[Path, Outputs] | None = None
+    reference: tuple[TirCorpus, Outputs] | None = None
     tir_input: Path | None = None
+    batch_build: (
+        Callable[
+            [str, str, Path, Path | None, BackendExecutionContext, dict[str, str]],
+            BackendResult,
+        ]
+        | None
+    ) = None
     stdlib_profile: Literal["micro", "full"] | None = field(init=False)
 
     def runtime_grants(self) -> str:
@@ -867,8 +936,6 @@ def _build_cmd(
         "--out-dir",
         str(out_dir),
     ]
-    if context.tir_input is not None:
-        cmd.extend(["--emit-ir", str(context.tir_input)])
     if context.capabilities:
         cmd.extend(["--capabilities", context.capabilities])
     if context.stdlib_profile is not None:
@@ -1023,22 +1090,32 @@ class WasmAdapter:
         env = _cross_build_env(context)
         # Build a linked module so the canonical node shim can run it directly.
         env.setdefault("MOLT_WASM_LINKED", "1")
-        cmd = _build_cmd(
-            file_path,
-            "wasm",
-            out_dir,
-            context,
-            extra_build_args=["--linked", "--require-linked"],
-        )
-        build = _guarded_run(
-            cmd,
-            prefix="MOLT_COMPAT_WASM_BUILD",
-            env=compiler_environment(context, env),
-            budget=context.budget,
-            backend=self.name,
-            phase="build",
-            cwd=str(_REPO_ROOT),
-        )
+        if context.batch_build is not None:
+            build = context.batch_build(
+                self.name,
+                file_path,
+                out_dir,
+                None,
+                context,
+                compiler_environment(context, env),
+            )
+        else:
+            cmd = _build_cmd(
+                file_path,
+                "wasm",
+                out_dir,
+                context,
+                extra_build_args=["--linked", "--require-linked"],
+            )
+            build = _guarded_run(
+                cmd,
+                prefix="MOLT_COMPAT_WASM_BUILD",
+                env=compiler_environment(context, env),
+                budget=context.budget,
+                backend=self.name,
+                phase="build",
+                cwd=str(_REPO_ROOT),
+            )
         linked = out_dir / "output_linked.wasm"
         if not linked.exists():
             linked = out_dir / "output.wasm"
@@ -1148,22 +1225,32 @@ class LlvmAdapter:
 
         stem = Path(file_path).stem
         output_binary = out_dir / f"{stem}_molt"
-        cmd = _build_cmd(
-            file_path,
-            "llvm",
-            out_dir,
-            context,
-            extra_build_args=["--emit", "bin", "--output", str(output_binary)],
-        )
-        build = _guarded_run(
-            cmd,
-            prefix="MOLT_COMPAT_LLVM_BUILD",
-            env=compiler_environment(context, env),
-            budget=context.budget,
-            backend=self.name,
-            phase="build",
-            cwd=str(_REPO_ROOT),
-        )
+        if context.batch_build is not None:
+            build = context.batch_build(
+                self.name,
+                file_path,
+                out_dir,
+                output_binary,
+                context,
+                compiler_environment(context, env),
+            )
+        else:
+            cmd = _build_cmd(
+                file_path,
+                "llvm",
+                out_dir,
+                context,
+                extra_build_args=["--emit", "bin", "--output", str(output_binary)],
+            )
+            build = _guarded_run(
+                cmd,
+                prefix="MOLT_COMPAT_LLVM_BUILD",
+                env=compiler_environment(context, env),
+                budget=context.budget,
+                backend=self.name,
+                phase="build",
+                cwd=str(_REPO_ROOT),
+            )
         binary = output_binary
         if not binary.exists() and (out_dir / f"{stem}_molt.exe").exists():
             binary = out_dir / f"{stem}_molt.exe"

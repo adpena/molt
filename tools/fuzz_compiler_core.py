@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tools.compat.backends import TirCorpus
+
 import os
 import time
 from pathlib import Path
@@ -28,7 +30,7 @@ def fuzz_one_safe(
     env: dict[str, str],
     verbose: bool,
     tmpdir: str,
-    tir_reference: Path | None = None,
+    tir_reference: TirCorpus | None = None,
 ) -> FuzzResult:
     return evaluate_safe_source(
         oracle=oracle,
@@ -56,7 +58,7 @@ def evaluate_safe_source(
     env: dict[str, str],
     verbose: bool,
     tmpdir: str,
-    tir_reference: Path | None = None,
+    tir_reference: TirCorpus | None = None,
 ) -> FuzzResult:
     """Run *source* under CPython and Molt and classify the outcome.
 
@@ -126,6 +128,7 @@ def evaluate_safe_source(
                 differences.append(
                     f"{name}: {verdict.detail} (exit {actual.returncode})"
                 )
+        trace = None
         if tir_reference is not None:
             trace = TirObservation.compare_targets(targets, results, differing_backends)
             if trace.difference:
@@ -155,6 +158,7 @@ def evaluate_safe_source(
             molt_stdout=(displayed.stdout or "") if displayed else "",
             molt_stderr=displayed.stderr if displayed else "",
             observations=tuple(observations),
+            tir=trace,
             cpython_returncode=cp_rc,
             error_detail="\n".join(differences + incomplete),
             elapsed_sec=time.monotonic() - t0,

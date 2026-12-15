@@ -18,6 +18,7 @@ use molt_codegen_abi::{
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 use molt_ir::tir::call_targets::direct_boxed_runtime;
+use molt_ir::tir::op_kinds_generated::ProofKind;
 use molt_ir::tir::ops::{OpPayload, Unpack};
 use molt_obj_model::MoltObject;
 use molt_passes::tir::Program;
@@ -122,6 +123,17 @@ struct Image<'doc> {
     functions: RefCell<HashMap<u64, molt_ir::FunctionId>>,
     reached: RefCell<molt_ir::deterministic_hash::HashSet<OpCode>>,
     fuel: Cell<usize>,
+    exhausted: Cell<bool>,
+    entries: Cell<u64>,
+    checks: Cell<usize>,
+    unchecked: Cell<usize>,
+    contradicted: Cell<bool>,
+    // No retaining edge. Terminal release removes the address before reuse.
+    observed_objects: RefCell<HashMap<*mut u8, AllocationClaims>>,
+    tasks: RefCell<HashMap<*mut u8, (molt_ir::FunctionId, usize)>>,
+    constructors: RefCell<HashMap<molt_ir::FunctionId, i64>>,
+    locals_owner: OnceCell<molt_ir::FunctionId>,
+    class_slots: OnceCell<HashMap<molt_ir::ClassId, u64>>,
     failure: RefCell<Option<String>>,
 }
 
@@ -190,6 +202,62 @@ impl Image<'_> {
         visit(unsafe { &*ptr.cast::<Image<'_>>() })
     }
 
+    /// The poll address is stable. The runtime task owns the activation,
+    /// and the image associates that activation with its actual TIR body.
+    fn generator(
+        &self,
+        py: &PyToken<'_>,
+        id: molt_ir::FunctionId,
+        size: i64,
+        function: Option<u64>,
+        words: &[u64],
+    ) -> Result<u64, String> {
+        use crate::async_rt::generators;
+        use molt_codegen_abi::task_site::TaskConstructorLayout;
+        let layout = TaskConstructorLayout::generator();
+        if size < layout.required_closure_size(words.len(), false)
+            || self.program.body(id)?.param_types.len() != 1
+        {
+            return Err("invalid generator layout or poll signature".into());
+        }
+        // The typed poll publishes its final frame extent after spilling
+        // live values across suspension. The constructor knows only the prefix.
+        let frame = self
+            .program
+            .body(id)?
+            .stateful_frame_layout
+            .ok_or("missing poll layout")?;
+        if frame.spill_base < size || frame.frame_size < frame.spill_base {
+            return Err(format!("invalid poll extent {frame:?} for {size} bytes"));
+        }
+        let size = frame.frame_size;
+        let kind = layout.runtime_kind().bits();
+        let address = poll_address();
+        let bits = if let Some(owner) = function {
+            generators::molt_task_new_attached_body(py, address, size as u64, kind, owner)
+        } else {
+            generators::task_new_for_pending_invocation(py, address, size as u64, kind)
+        };
+        if let Some(ptr) = MoltObject::from_bits(bits).as_ptr() {
+            let base = layout.payload_base_offset() as usize;
+            for (index, &word) in words.iter().enumerate() {
+                // SAFETY: layout admission checked the complete payload.
+                // The new task owns each retained argument until retirement.
+                let offset = base + index * size_of::<u64>();
+                unsafe {
+                    crate::builtins::functions::molt_closure_store_attached_body(
+                        py,
+                        crate::provenance::abi::expose_address(ptr),
+                        offset as u64,
+                        word,
+                    );
+                }
+            }
+            self.tasks.borrow_mut().insert(ptr, (id, size as usize));
+        }
+        Ok(bits)
+    }
+
     fn invoke(
         &self,
         host: &mut Invocation<'_, '_>,
@@ -247,6 +315,16 @@ impl Image<'_> {
             .get(&slot)
             .copied()
             .ok_or_else(|| format!("unlinked compiled code slot {slot}"))?;
+        let size = self.constructors.borrow().get(&id).copied();
+        if let Some(size) = size {
+            return self.generator(
+                py,
+                id,
+                size,
+                None,
+                &inputs.iter().map(|word| word.0).collect::<Vec<_>>(),
+            );
+        }
         self.invoke(&mut host, id, &inputs)
     }
 }
@@ -294,6 +372,32 @@ pub(crate) fn module_body(py: &PyToken<'_>, id: u32, args: &[u64]) -> u64 {
             .collect();
         image.invoke(&mut host, body, &words)
     })
+}
+
+fn poll_address() -> u64 {
+    crate::provenance::abi::expose_function_address(poll_tir as *const ())
+}
+
+extern "C" fn poll_tir(context: u64, address: u64) -> i64 {
+    // SAFETY: the attached runtime lends the token and pins the raw
+    // task for the entire invocation, including nested calls.
+    let py = unsafe { PyToken::from_attached_context(context) };
+    callback_result(py, |image| {
+        let ptr = crate::provenance::abi::mut_ptr::<u8>(address).ok_or("invalid poll frame")?;
+        let (id, _) = image
+            .tasks
+            .borrow()
+            .get(&ptr)
+            .copied()
+            .ok_or("unlinked task")?;
+        let mut host = Invocation::new(py, image.slots, &image.cells);
+        host.poll = Some(address);
+        image.invoke(
+            &mut host,
+            id,
+            &[Object(MoltObject::from_ptr(ptr).bits(), Source::Stable)],
+        )
+    }) as i64
 }
 
 extern "C" fn enter_tir(context: u64, closure: u64, address: u64, count: u64) -> i64 {
@@ -462,6 +566,7 @@ where
 
 struct Activation<'py, 'scope> {
     linked: bool,
+    charge: Option<crate::state::recursion::RecursionGuard<'py>>,
     publications: HashMap<u64, usize>,
     _publication: Option<crate::builtins::frames::FrameInvocationGuard<'py, 'scope>>,
 }
@@ -469,6 +574,7 @@ struct Activation<'py, 'scope> {
 struct Invocation<'py, 'scope> {
     py: &'py PyToken<'scope>,
     slots: &'py molt_ir::code_slots::CodeSlotBindings,
+    poll: Option<u64>,
     next_publication: usize,
     owned: Vec<Object>,
     credits: HashMap<u64, Credits>,
@@ -501,6 +607,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         Self {
             py,
             slots,
+            poll: None,
             next_publication: 0,
             owned: Vec::new(),
             credits: HashMap::default(),
@@ -519,9 +626,11 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         closure: bool,
     ) -> Result<Effect<Object, ()>, String> {
         use crate::builtins::functions;
-        if op.task_kind().is_some() {
-            return Err("task constructor requires a poll trampoline".into());
-        }
+        let task = match (op.task_kind(), op.routing().task_closure_size) {
+            (None, None) => None,
+            (Some(molt_ir::task_kind::TaskKind::Generator), Some(size)) => Some(size),
+            _ => return Err("unsupported task constructor layout".into()),
+        };
         let custody = Image::current(|image| {
             let function = image.program.body(id)?;
             let transferred: Vec<_> = function
@@ -529,13 +638,25 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 .iter()
                 .map(|kind| matches!(kind, molt_ir::ir::ParameterCustody::Transferred))
                 .collect();
-            let custody = molt_codegen_abi::EntryCustodyDeclaration::declare(
-                function.has_closure_parameter(),
-                function.param_types.len(),
-                &transferred,
-            )
-            .encode(closure, arity)
-            .map_err(|e| format!("invalid entry custody for {id:?}: {e:?}"))?;
+            let custody = if let Some(size) = task {
+                if function.param_types.len() != 1
+                    || size
+                        < molt_codegen_abi::task_site::TaskConstructorLayout::generator()
+                            .required_closure_size(arity, closure)
+                {
+                    return Err("invalid generator signature".into());
+                }
+                image.constructors.borrow_mut().insert(id, size);
+                0
+            } else {
+                molt_codegen_abi::EntryCustodyDeclaration::declare(
+                    function.has_closure_parameter(),
+                    function.param_types.len(),
+                    &transferred,
+                )
+                .encode(closure, arity)
+                .map_err(|e| format!("invalid entry custody for {id:?}: {e:?}"))?
+            };
             let slot = image.slots.resolve(&function.name)?;
             let mut functions = image.functions.borrow_mut();
             if *functions.entry(slot).or_insert(id) != id {
@@ -544,13 +665,18 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
             Ok(custody)
         })?;
         let entry = crate::provenance::abi::expose_function_address(enter_tir as *const ());
+        let code = if task.is_some() {
+            poll_address()
+        } else {
+            entry
+        };
         let bits = match (closure, args) {
             (false, []) => {
-                functions::molt_func_new_attached_body(self.py, entry, entry, arity as u64, custody)
+                functions::molt_func_new_attached_body(self.py, code, entry, arity as u64, custody)
             }
             (true, [env]) => functions::molt_func_new_closure_attached_body(
                 self.py,
-                entry,
+                code,
                 entry,
                 arity as u64,
                 env.0,
@@ -753,7 +879,25 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         let replacement = match (tag, args) {
             (FrameHomeKind::Unbound, []) => FrameBindingHome::UNBOUND,
             (_, [input]) if tag.holds_reference() => {
-                self.transfer(body, std::slice::from_ref(input))?;
+                self.transfer(body, std::slice::from_ref(input))
+                    .map_err(|error| {
+                        let source = match input.1 {
+                            Source::Home { .. } => "binding",
+                            Source::StaticCell { .. } => "cell",
+                            Source::Credit(_) => "owned",
+                            Source::Stable => "stable",
+                        };
+                        let parameter = body
+                            .block(body.entry_block)
+                            .args
+                            .iter()
+                            .position(|arg| arg.id == op.operands[0])
+                            .map(|pos| (pos, body.parameter_custody(pos)));
+                        format!(
+                            "{error} at home {index} from {source} {:?}, parameter {parameter:?}",
+                            op.operands
+                        )
+                    })?;
                 FrameBindingHome::new(tag, input.0)
             }
             _ => return Err("invalid frame write operands".into()),
@@ -872,9 +1016,303 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct AllocationClaims {
+    stable: Option<molt_ir::ClassId>,
+    release: bool,
+    producer: OpCode,
+}
+
+impl Image<'_> {
+    // SAFETY: the caller pins the instance and its class under the runtime token.
+    unsafe fn matches_class(&self, ptr: *mut u8, id: molt_ir::ClassId) -> Result<bool, String> {
+        use crate::object::layout::{ClassDefinition, class_definition};
+        let slots = self.class_slots.get_or_init(|| {
+            self.slots
+                .iter()
+                .map(|(owner, slot)| (molt_ir::ClassId::of_definition(owner), slot))
+                .collect()
+        });
+        let slot = *slots
+            .get(&id)
+            .ok_or_else(|| format!("no program slot for {id:?}"))?;
+        let expected = ClassDefinition::from_program_slot(slot).ok_or("invalid class slot")?;
+        let class = unsafe { crate::object::object_class_bits(ptr) };
+        let Some(owner) = MoltObject::from_bits(class).as_ptr() else {
+            return Ok(false);
+        };
+        Ok(unsafe {
+            crate::object_type_id(owner) == crate::TYPE_ID_TYPE
+                && class_definition(owner) == Some(expected)
+        })
+    }
+
+    fn check_class(&self, ptr: *mut u8, claim: AllocationClaims) -> Result<(), String> {
+        if let Some(id) = claim.stable {
+            // Called while the input is pinned, including the terminal release.
+            if !unsafe { self.matches_class(ptr, id) }? {
+                self.contradicted.set(true);
+                return Err(format!(
+                    "false stable allocation class {id:?} on {:?}",
+                    claim.producer
+                ));
+            }
+            self.checks.set(self.checks.get() + 1);
+        }
+        Ok(())
+    }
+}
+
+/// Test-only observation before either the inline leaf free or the general
+/// terminal release. No guest call, new reference or class lookup by name.
+/// SAFETY: the runtime holds the terminal storage and class edges.
+pub(crate) unsafe fn observe_death(py: &PyToken<'_>, ptr: *mut u8, flags: u32) {
+    if CURRENT.get().is_null() {
+        return;
+    }
+    Image::current(|image| {
+        image.tasks.borrow_mut().remove(&ptr);
+        let Some(claim) = image.observed_objects.borrow_mut().remove(&ptr) else {
+            return Ok(());
+        };
+        let mut reason = image.check_class(ptr, claim).err();
+        if claim.release {
+            let registered = flags & crate::object::HEADER_FLAG_HAS_WEAKREF != 0
+                && crate::object::weakref::live_registration_count(py, ptr) != 0;
+            if registered || unsafe { crate::object::object_has_finalizer(py, ptr) } {
+                image.contradicted.set(true);
+                reason = Some(format!(
+                    "false {:?} on {:?} (live weak reference: {registered})",
+                    ProofKind::ReleaseUnobservable,
+                    claim.producer
+                ));
+            } else {
+                image.checks.set(image.checks.get() + 1);
+            }
+        }
+        if let Some(reason) = reason {
+            image.failure.borrow_mut().get_or_insert(reason);
+        }
+        Ok(())
+    })
+    .expect("active document");
+}
+
+struct BeforeStep {
+    pending: bool,
+    entries: u64,
+}
+
+impl Image<'_> {
+    fn witness(&self, op: &TirOp, proof: ProofKind, holds: bool) -> Result<(), String> {
+        if !holds {
+            self.contradicted.set(true);
+            return Err(format!(
+                "false {proof:?} on {:?} at {:?}",
+                op.opcode, op.source_span
+            ));
+        }
+        self.checks.set(self.checks.get() + 1);
+        Ok(())
+    }
+}
+
+impl Invocation<'_, '_> {
+    fn scalar(&self, word: Object) -> Result<(TirType, Option<i64>), String> {
+        self.validate(word)?;
+        let value = MoltObject::from_bits(word.0);
+        let fact = if let Some(n) = value.as_int() {
+            (TirType::I64, Some(n))
+        } else if value.is_bool() {
+            (TirType::Bool, None)
+        } else if value.is_float() {
+            (TirType::F64, None)
+        } else if value.is_none() {
+            (TirType::None, None)
+        } else if let Some(ptr) = value.as_ptr() {
+            // The live invocation credit pins this object through the read.
+            match unsafe { crate::object_type_id(ptr) } {
+                crate::TYPE_ID_STRING => (TirType::Str, None),
+                crate::TYPE_ID_BIGINT => match crate::to_i64(value) {
+                    Some(n) => (TirType::I64, Some(n)),
+                    None => (TirType::BigInt, None),
+                },
+                _ => (TirType::DynBox, None),
+            }
+        } else {
+            return Err("invalid result word".into());
+        };
+        Ok(fact)
+    }
+}
+
 impl ExecutionHost for Invocation<'_, '_> {
     type Word = Object;
     type Exception = ();
+
+    type Witness = Option<BeforeStep>;
+
+    fn begin_step(&self, op: &TirOp, args: &[Object]) -> Result<Self::Witness, String> {
+        if CURRENT.get().is_null()
+            || (op.flags().is_empty()
+                && op.exact_result_proof().is_none()
+                && !op.definition_facts().stable_instance_class)
+        {
+            return Ok(None);
+        }
+        Image::current(|image| {
+            if op.has_proof(ProofKind::I64Exact) {
+                for &arg in args {
+                    self.validate(arg)?;
+                }
+                let checked =
+                    molt_passes::tir::check_arithmetic(op, args, |arg| self.scalar(*arg).ok()?.1);
+                match checked {
+                    Ok(true) => image.checks.set(image.checks.get() + 1),
+                    Ok(false) => image.unchecked.set(image.unchecked.get() + 1),
+                    Err(reason) => {
+                        image.contradicted.set(true);
+                        return Err(reason);
+                    }
+                }
+            }
+            if op.has_proof(ProofKind::BoundsChecked) {
+                let [base, index, ..] = args else {
+                    return Err("missing checked index operands".into());
+                };
+                self.validate(*base)?;
+                let index = self.scalar(*index)?.1;
+                let len = MoltObject::from_bits(base.0).as_ptr().and_then(|ptr| {
+                    // Inspect storage before a store can release its old element.
+                    // Calling Python len here would introduce another effect.
+                    unsafe {
+                        match crate::object_type_id(ptr) {
+                            crate::TYPE_ID_LIST
+                            | crate::TYPE_ID_LIST_INT
+                            | crate::TYPE_ID_LIST_BOOL => {
+                                Some(crate::builtins::containers::list_len(ptr))
+                            }
+                            crate::TYPE_ID_TUPLE => {
+                                Some(crate::builtins::containers::tuple_len(ptr))
+                            }
+                            _ => None,
+                        }
+                    }
+                });
+                if let Some(len) = len {
+                    image.witness(
+                        op,
+                        ProofKind::BoundsChecked,
+                        index
+                            .and_then(|i| usize::try_from(i).ok())
+                            .is_some_and(|i| i < len),
+                    )?;
+                } else {
+                    image.unchecked.set(image.unchecked.get() + 1);
+                }
+            }
+            Ok(Some(BeforeStep {
+                pending: exception_pending(self.py),
+                entries: image.entries.get(),
+            }))
+        })
+    }
+
+    fn finish_step(
+        &self,
+        op: &TirOp,
+        witness: Self::Witness,
+        result: Option<&Object>,
+        raised: bool,
+    ) -> Result<(), String> {
+        let Some(before) = witness else { return Ok(()) };
+        Image::current(|image| {
+            let pending = raised || exception_pending(self.py);
+            if op.has_proof(ProofKind::Nothrow) {
+                if before.pending {
+                    image.unchecked.set(image.unchecked.get() + 1);
+                } else {
+                    image.witness(op, ProofKind::Nothrow, !pending)?;
+                }
+            }
+            if op.has_proof(ProofKind::CallbackFree) {
+                image.witness(
+                    op,
+                    ProofKind::CallbackFree,
+                    image.entries.get() == before.entries,
+                )?;
+            }
+            if pending {
+                return Ok(());
+            }
+            let release = op.has_proof(ProofKind::ReleaseUnobservable);
+            let stable = molt_ir::class_identity::stable_allocation_class(op);
+            if release || stable.is_some() {
+                let &word = result.ok_or("missing allocation result")?;
+                self.validate(word)?;
+                let ptr = MoltObject::from_bits(word.0)
+                    .as_ptr()
+                    .ok_or("expected instance")?;
+                let claim = AllocationClaims {
+                    stable,
+                    release,
+                    producer: op.opcode,
+                };
+                image.check_class(ptr, claim)?;
+                if image
+                    .observed_objects
+                    .borrow_mut()
+                    .insert(ptr, claim)
+                    .is_some()
+                {
+                    return Err("allocation address already under observation".into());
+                }
+            }
+            let exact = op.exact_result_proof();
+            if exact.is_some() || op.has_proof(ProofKind::InlineInt) {
+                if let (Some(TirType::Class(id)), Some(&word)) = (&exact, result) {
+                    self.validate(word)?;
+                    let holds = match MoltObject::from_bits(word.0).as_ptr() {
+                        Some(ptr) => unsafe { image.matches_class(ptr, *id) }?,
+                        None => false,
+                    };
+                    return image.witness(op, ProofKind::ExactResult, holds);
+                }
+                if op.results.len() != 1 || result.is_none() {
+                    image.unchecked.set(image.unchecked.get() + 1);
+                    return Ok(());
+                }
+                let (ty, integer) = self.scalar(*result.expect("one result"))?;
+                match molt_passes::tir::check_scalar_result(op, &ty, integer) {
+                    Ok(count) => image.checks.set(image.checks.get() + count),
+                    Err(reason) => {
+                        image.contradicted.set(true);
+                        return Err(reason);
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn resume_state(&self) -> Result<i64, String> {
+        Ok(crate::object::molt_obj_get_state_attached_body(
+            self.py,
+            self.poll.ok_or("no active poll")?,
+        ))
+    }
+
+    fn fuel_exhausted(&mut self) {
+        CURRENT.with(|slot| {
+            if !slot.get().is_null() {
+                Image::current(|image| {
+                    image.exhausted.set(true);
+                    Ok(())
+                })
+                .expect("attached reference image");
+            }
+        });
+    }
 
     fn copy_value(&mut self, op: &TirOp, value: &Object) -> Result<Object, String> {
         use molt_ir::tir::op_kinds_generated::RefcountBalanceRole;
@@ -904,6 +1342,24 @@ impl ExecutionHost for Invocation<'_, '_> {
         Ok(self.adopt(bits))
     }
 
+    fn prepare_call(
+        &mut self,
+        caller: &TirFunction,
+        callee: &TirFunction,
+        incoming: &mut [Object],
+    ) -> Result<(), String> {
+        use molt_ir::ir::ParameterCustody;
+        if !caller.drop_placement.complete && callee.drop_placement.complete {
+            for (position, word) in incoming.iter_mut().enumerate() {
+                if callee.parameter_custody(position) == ParameterCustody::Transferred {
+                    self.validate(*word)?;
+                    *word = self.retain(*word);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn enter_activation(
         &mut self,
         callable: Option<&Object>,
@@ -912,11 +1368,18 @@ impl ExecutionHost for Invocation<'_, '_> {
         for &word in callable.into_iter().chain(inputs) {
             self.validate(word)?;
         }
+        if !CURRENT.get().is_null() {
+            Image::current(|image| {
+                image.entries.set(image.entries.get() + 1);
+                Ok(())
+            })?;
+        }
         let publication = callable.map(|word| {
             crate::builtins::frames::FrameInvocationGuard::for_callable(self.py, word.0)
         });
         self.frames.push(Activation {
             linked: false,
+            charge: None,
             publications: Default::default(),
             _publication: publication,
         });
@@ -924,6 +1387,9 @@ impl ExecutionHost for Invocation<'_, '_> {
     }
 
     fn export_results(&mut self, body: &TirFunction, words: &mut [Object]) -> Result<(), String> {
+        if self.frames.last().is_some_and(|f| f.charge.is_some()) {
+            return Err("return with outstanding recursion charge".into());
+        }
         for word in words {
             self.validate(*word)?;
             if matches!(word.1, Source::Home { .. } | Source::StaticCell { .. }) {
@@ -938,6 +1404,12 @@ impl ExecutionHost for Invocation<'_, '_> {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn discard_result(&mut self, word: Object) -> Result<(), String> {
+        self.withdraw(word)?;
+        dec_ref_bits(self.py, word.0);
         Ok(())
     }
 
@@ -994,6 +1466,269 @@ impl ExecutionHost for Invocation<'_, '_> {
         use molt_ir::{OpKind, frame_entry::FrameEntryKind};
         for &arg in args {
             self.validate(arg)?;
+        }
+        match (op.opcode, op.origin, args) {
+            (OpCode::FunctionClosure, _, [callable]) => {
+                return self.closure(callable).map(Effect::One);
+            }
+            (OpCode::RecursionAdmits, _, []) => {
+                use crate::state::recursion::{recursion_depth, recursion_limit_get};
+                let admitted = recursion_depth(self.py) < recursion_limit_get(self.py);
+                return Ok(Effect::One(Object(
+                    MoltObject::from_bool(admitted).bits(),
+                    Source::Stable,
+                )));
+            }
+            (OpCode::RecursionCount, _, []) => {
+                let frame = self.frames.last_mut().ok_or("missing recursion frame")?;
+                if frame.charge.is_some() {
+                    return Err("duplicate recursion charge".into());
+                }
+                frame.charge = Some(
+                    crate::state::recursion::RecursionGuard::enter(self.py)
+                        .ok_or("recursion charge without admission")?,
+                );
+                return Ok(Effect::Done);
+            }
+            (OpCode::RecursionRelease, _, []) => {
+                self.frames
+                    .last_mut()
+                    .and_then(|frame| frame.charge.take())
+                    .ok_or("missing recursion charge")?;
+                return Ok(Effect::Done);
+            }
+            (OpCode::Copy, Some(OpKind::ExceptionMatchBuiltin), [exception]) => {
+                let tag = op
+                    .payload
+                    .builtin_exception_tag()
+                    .ok_or("missing builtin exception tag")?;
+                let bits = exceptions::molt_exception_match_builtin_attached_body(
+                    self.py,
+                    exception.0,
+                    tag as u64,
+                );
+                return self.finish_call(op, bits);
+            }
+            (OpCode::Copy, Some(OpKind::ExceptionPush | OpKind::ExceptionPop), []) => {
+                if op.origin == Some(OpKind::ExceptionPush) {
+                    exceptions::exception_stack_push_in(self.py);
+                } else {
+                    exceptions::exception_stack_pop(self.py);
+                }
+                return self.finish_call(op, MoltObject::none().bits());
+            }
+            (OpCode::AllocTask, _, [_, ..])
+                if op.task_kind() == Some(molt_ir::task_kind::TaskKind::Generator) =>
+            {
+                let (function, words) = molt_ir::tir::ops::alloc_task_operands(args);
+                let id = op.callee.ok_or("unbound task poll")?;
+                let size = op.payload.allocation_size().ok_or("missing task size")?;
+                let bits = Image::current(|image| {
+                    image.generator(
+                        self.py,
+                        id,
+                        size,
+                        Some(function.0),
+                        &words.iter().map(|word| word.0).collect::<Vec<_>>(),
+                    )
+                })?;
+                return self.finish_call(op, bits);
+            }
+            (OpCode::StateSet | OpCode::StateYield, _, _) => {
+                crate::object::molt_obj_set_state_attached_body(
+                    self.py,
+                    self.poll.ok_or("no active poll")?,
+                    op.resume_state().ok_or("no resume state")?,
+                );
+                return Ok(Effect::Done);
+            }
+            (OpCode::Copy, Some(OpKind::StatefulLocalsRegister), [names, layout]) => {
+                let id = op.callee.ok_or("missing layout owner")?;
+                Image::current(|image| {
+                    if *image.locals_owner.get_or_init(|| id) == id {
+                        Ok(())
+                    } else {
+                        Err("multiple stateful layouts share a poll address".into())
+                    }
+                })?;
+                let bits = frames::molt_stateful_locals_register_attached_body(
+                    self.py,
+                    poll_address(),
+                    names.0,
+                    layout.0,
+                );
+                return self.finish_call(op, bits);
+            }
+            (OpCode::ClosureLoad | OpCode::ClosureStore, _, [object, tail @ ..]) => {
+                use crate::builtins::functions;
+                let ptr = MoltObject::from_bits(object.0)
+                    .as_ptr()
+                    .ok_or("missing closure owner")?;
+                let offset = op
+                    .activation_slot_offset()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or("invalid closure offset")?;
+                let (_, size) = Image::current(|image| {
+                    image
+                        .tasks
+                        .borrow()
+                        .get(&ptr)
+                        .copied()
+                        .ok_or("unknown closure layout".into())
+                })?;
+                if !offset.is_multiple_of(size_of::<u64>())
+                    || offset
+                        .checked_add(size_of::<u64>())
+                        .is_none_or(|end| end > size)
+                    || (offset < molt_codegen_abi::GENERATOR_CONTROL_BYTES as usize
+                        && !molt_codegen_abi::GeneratorEdgeSlot::ALL
+                            .iter()
+                            .any(|slot| slot.byte_offset() == offset))
+                {
+                    return Err(format!(
+                        "invalid task payload access at {offset} of {size} bytes"
+                    ));
+                }
+                let address = crate::provenance::abi::expose_address(ptr);
+                // SAFETY: the task is pinned, and the byte range is an
+                // admitted owning slot, never the raw state word.
+                let bits = unsafe {
+                    match (op.opcode, tail) {
+                        (OpCode::ClosureLoad, []) => functions::molt_closure_load_attached_body(
+                            self.py,
+                            address,
+                            offset as u64,
+                        ),
+                        (OpCode::ClosureStore, [value]) => {
+                            functions::molt_closure_store_attached_body(
+                                self.py,
+                                address,
+                                offset as u64,
+                                value.0,
+                            )
+                        }
+                        _ => return Err("invalid closure operation".into()),
+                    }
+                };
+                return self.finish_call(op, bits);
+            }
+            (OpCode::IterNext | OpCode::ForIter, _, [iterator]) => {
+                let value =
+                    crate::object::ops_iter::molt_iter_next_attached_body(self.py, iterator.0);
+                return self.finish_call(op, value);
+            }
+            (OpCode::IterNextUnboxed | OpCode::IterNextUnpack2, _, [iterator])
+            | (OpCode::Copy, Some(OpKind::IterNextUnboxed), [iterator]) => {
+                use crate::object::ops_iter;
+                let pair = op.opcode == OpCode::IterNextUnpack2;
+                let mut output = [MoltObject::none().bits(); 2];
+                let address = crate::provenance::abi::expose_address(output.as_mut_ptr());
+                // SAFETY: both entries write at most two owned words into
+                // this exclusive live array and return a boxed done flag.
+                let done = unsafe {
+                    if pair {
+                        ops_iter::molt_iter_next_unpack2_attached_body(self.py, iterator.0, address)
+                    } else {
+                        ops_iter::molt_iter_next_unboxed_attached_body(self.py, iterator.0, address)
+                    }
+                };
+                let mut results = Vec::with_capacity(op.results.len());
+                for bits in output.into_iter().take(1 + usize::from(pair)).chain([done]) {
+                    if results.len() < op.results.len() {
+                        results.push(self.adopt(bits));
+                    } else {
+                        dec_ref_bits(self.py, bits);
+                    }
+                }
+                return Ok(Effect::Many(results));
+            }
+            (OpCode::LoadAttr, Some(OpKind::Load | OpKind::GuardedLoad), [object, ..])
+            | (OpCode::StoreAttr, Some(OpKind::Store), [object, _, ..]) => {
+                use crate::object::{accessors, native_instance};
+                let ptr = MoltObject::from_bits(object.0)
+                    .as_ptr()
+                    .ok_or("field access needs an instance")?;
+                let offset = op
+                    .field_offset()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or("invalid field offset")?;
+                // SAFETY: all operands are pinned. Prove the raw access fits
+                // the instance, excluding its trailing namespace word.
+                let bits = unsafe {
+                    if !(crate::object_type_id(ptr) == crate::TYPE_ID_OBJECT
+                        || native_instance::has_fields(ptr))
+                        || !offset.is_multiple_of(size_of::<u64>())
+                        || offset
+                            .checked_add(2 * size_of::<u64>())
+                            .is_none_or(|end| end > native_instance::field_payload_size(ptr))
+                    {
+                        return Err(format!("field offset {offset} outside instance payload"));
+                    }
+                    if op.opcode == OpCode::StoreAttr {
+                        accessors::molt_object_field_set_attached_body(
+                            self.py,
+                            object.0,
+                            offset as u64,
+                            args[1].0,
+                        )
+                    } else {
+                        accessors::molt_object_field_get_attached_body(
+                            self.py,
+                            object.0,
+                            offset as u64,
+                        )
+                    }
+                };
+                return self.finish_call(op, bits);
+            }
+            (OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned, _, [class, ..]) => {
+                // Use the actual class, never a release plan being checked.
+                let bits =
+                    crate::builtins::types::molt_object_new_bound_attached_body(self.py, class.0);
+                return self.finish_call(op, bits);
+            }
+            (OpCode::Copy, Some(OpKind::ObjectNew), []) => {
+                return self.finish_call(
+                    op,
+                    crate::builtins::types::molt_object_new_attached_body(self.py),
+                );
+            }
+            (
+                _,
+                Some(OpKind::GuardedFieldGet | OpKind::GuardedFieldSet),
+                [object, version, rest @ ..],
+            ) => {
+                use crate::object::accessors;
+                let definition = op
+                    .routing()
+                    .class_definition
+                    .as_ref()
+                    .ok_or("missing field owner")?;
+                let slot = self.slots.resolve(definition.symbol(body.names()))?;
+                let name = op.name(body.names()).ok_or("missing guarded field name")?;
+                let pointer = crate::provenance::abi::expose_address(name.as_ptr());
+                let size = name.len() as u64;
+                let offset = op.field_offset().ok_or("missing field offset")? as u64;
+                // SAFETY: the name is borrowed from the frozen body and
+                // the caller holds all object credits across this access.
+                let bits = unsafe {
+                    match (op.origin, rest) {
+                        (Some(OpKind::GuardedFieldGet), []) => {
+                            accessors::molt_guarded_field_get_attached_body(
+                                self.py, object.0, slot, version.0, offset, pointer, size,
+                            )
+                        }
+                        (Some(OpKind::GuardedFieldSet), [value]) => {
+                            accessors::molt_guarded_field_set_attached_body(
+                                self.py, object.0, slot, version.0, offset, value.0, pointer, size,
+                            )
+                        }
+                        _ => return Err("invalid guarded field arguments".into()),
+                    }
+                };
+                return self.finish_call(op, bits);
+            }
+            _ => {}
         }
         let action = op.opcode.word_operation();
         if action != molt_ir::tir::op_kinds_generated::WordOperation::None {
@@ -1196,6 +1931,19 @@ impl ExecutionHost for Invocation<'_, '_> {
                 self.finish_call(op, MoltObject::none().bits())
             });
         }
+        if matches!(op.opcode, OpCode::BoxVal | OpCode::UnboxVal) {
+            // Every reference value already has its full runtime word.
+            // A boxed result needs its own credit, independent of the source.
+            let [input] = args else {
+                return Err("invalid carrier conversion".into());
+            };
+            self.validate(*input)?;
+            return Ok(if op.results.is_empty() {
+                Effect::Done
+            } else {
+                Effect::One(self.retain(*input))
+            });
+        }
         if op.opcode == OpCode::ModuleImportClosed {
             use crate::builtins::module_table;
             let [id] = args else {
@@ -1233,15 +1981,20 @@ impl ExecutionHost for Invocation<'_, '_> {
                 if active.linked {
                     return Err("frame already linked in this activation".into());
                 }
-                if op.frame_entry_value().map(FrameEntryKind::from_entry_value)
-                    == Some(FrameEntryKind::Stateful)
-                {
-                    return Err("stateful entry needs a suspended frame".into());
-                }
                 let slot = self
                     .slots
                     .resolve(op.name(body.names()).ok_or("missing frame owner")?)?;
-                frames::compiled_entry::enter(self.py, slot);
+                if op.frame_entry_value().map(FrameEntryKind::from_entry_value)
+                    == Some(FrameEntryKind::Stateful)
+                {
+                    let task = self
+                        .poll
+                        .and_then(crate::provenance::abi::mut_ptr::<u8>)
+                        .ok_or("stateful entry outside poll")?;
+                    frames::compiled_entry::resume(self.py, slot, task);
+                } else {
+                    frames::compiled_entry::enter(self.py, slot);
+                }
                 active.linked = true;
                 if exception_pending(self.py) {
                     return Err("failed to link compiled frame".into());
@@ -1390,6 +2143,96 @@ impl ExecutionHost for Invocation<'_, '_> {
             });
         }
         self.operands.extend(args.iter().map(|word| word.0));
+        if op.opcode == OpCode::Copy {
+            use crate::builtins::types;
+            match (op.origin, args) {
+                (
+                    Some(
+                        kind @ (OpKind::ConstEllipsis
+                        | OpKind::ConstNotImplemented
+                        | OpKind::Missing),
+                    ),
+                    [],
+                ) => {
+                    use crate::object::ops_sys;
+                    let bits = match kind {
+                        OpKind::ConstEllipsis => ops_sys::molt_ellipsis_attached_body(self.py),
+                        OpKind::ConstNotImplemented => {
+                            ops_sys::molt_not_implemented_attached_body(self.py)
+                        }
+                        OpKind::Missing => ops_sys::molt_missing_attached_body(self.py),
+                        _ => unreachable!(),
+                    };
+                    // The runtime owns the immortal singleton.
+                    return Ok(if op.results.is_empty() {
+                        Effect::Done
+                    } else {
+                        Effect::One(Object(bits, Source::Stable))
+                    });
+                }
+                (Some(OpKind::TypeOf), [value]) => {
+                    return self
+                        .finish_call(op, types::molt_type_of_attached_body(self.py, value.0));
+                }
+                (Some(OpKind::BuiltinType), [tag]) => {
+                    return self
+                        .finish_call(op, types::molt_builtin_type_attached_body(self.py, tag.0));
+                }
+                (Some(OpKind::ClassSetDefinition | OpKind::GuardLayout), [object, tail @ ..]) => {
+                    let definition = op
+                        .routing()
+                        .class_definition
+                        .as_ref()
+                        .ok_or("missing class definition")?;
+                    let slot = self.slots.resolve(definition.symbol(body.names()))?;
+                    let bits = match (op.origin, tail) {
+                        (Some(OpKind::ClassSetDefinition), []) => {
+                            types::molt_class_set_definition_attached_body(self.py, object.0, slot)
+                        }
+                        // SAFETY: object and version are validated live words.
+                        (Some(OpKind::GuardLayout), [version]) => unsafe {
+                            crate::object::accessors::molt_guard_layout_attached_body(
+                                self.py, object.0, slot, version.0,
+                            )
+                        },
+                        _ => return Err("invalid class statement operands".into()),
+                    };
+                    return self.finish_call(op, bits);
+                }
+                (Some(OpKind::ClassDef), _) => {
+                    let OpPayload::ClassLayout(layout) = &op.payload else {
+                        return Err("missing class layout".into());
+                    };
+                    if layout.operand_count() != Some(args.len()) {
+                        return Err("invalid class operand count".into());
+                    }
+                    let (bases, attrs) = self.operands[1..].split_at(layout.bases);
+                    let address = |words: &[u64]| {
+                        if words.is_empty() {
+                            0
+                        } else {
+                            crate::provenance::abi::expose_address(words.as_ptr())
+                        }
+                    };
+                    // SAFETY: checked layout partitions the pinned, borrowed word array.
+                    let bits = unsafe {
+                        crate::object::ops::molt_guarded_class_def_attached_body(
+                            self.py,
+                            args[0].0,
+                            address(bases),
+                            layout.bases as u64,
+                            address(attrs),
+                            layout.attributes as u64,
+                            layout.size,
+                            layout.version,
+                            layout.flags as u64,
+                        )
+                    };
+                    return self.finish_call(op, bits);
+                }
+                _ => {}
+            }
+        }
         let attribute = op.named_attribute(body.names());
         if let Some((entry, name)) = attribute {
             use crate::builtins::attributes;
@@ -1502,6 +2345,62 @@ impl ExecutionHost for Invocation<'_, '_> {
                 unsafe { bind::call_bind_borrowed(self.py, callable, None, positional, &[], &[]) }
             };
             return self.finish_call(op, bits);
+        }
+        match (op.opcode, op.origin) {
+            (OpCode::BuildDict, _) | (OpCode::Copy, Some(OpKind::DictNew)) => {
+                let (pairs, tail) = self.operands.as_chunks::<2>();
+                if !tail.is_empty() {
+                    return Err("dictionary needs complete pairs".into());
+                }
+                let (keys, values): (Vec<_>, Vec<_>) = pairs
+                    .iter()
+                    .copied()
+                    .map(|[key, value]| (key, value))
+                    .unzip();
+                // SAFETY: both arrays have the same length and borrow live credits.
+                let bits = unsafe {
+                    crate::c_api::molt_api::molt_dict_from_pairs_attached_body(
+                        self.py,
+                        keys.as_ptr(),
+                        values.as_ptr(),
+                        keys.len() as u64,
+                    )
+                };
+                return self.finish_call(op, bits);
+            }
+            (OpCode::BuildSet, _) | (OpCode::Copy, Some(OpKind::SetNew | OpKind::FrozensetNew)) => {
+                use crate::builtins::containers_alloc;
+                let frozen = op.origin == Some(OpKind::FrozensetNew);
+                let new = if frozen {
+                    containers_alloc::molt_frozenset_new_attached_body
+                } else {
+                    containers_alloc::molt_set_new_attached_body
+                };
+                let insert = if frozen {
+                    crate::object::ops_set::molt_frozenset_add_attached_body
+                } else {
+                    crate::object::ops_set::molt_set_add_attached_body
+                };
+                let set = new(self.py, args.len() as u64);
+                for value in args {
+                    if exception_pending(self.py) {
+                        break;
+                    }
+                    let status = insert(self.py, set, value.0);
+                    dec_ref_bits(self.py, status);
+                }
+                return self.finish_call(op, set);
+            }
+            (OpCode::Copy, Some(OpKind::Len)) => {
+                let [value] = args else {
+                    return Err("invalid length operands".into());
+                };
+                return self.finish_call(
+                    op,
+                    crate::object::ops_sys::molt_len_attached_body(self.py, value.0),
+                );
+            }
+            _ => {}
         }
         if let Some(constructor) = op.fixed_sequence_constructor() {
             use crate::object::builders::{
@@ -1745,106 +2644,189 @@ fn guest_output_survives_optimization() -> Result<(), String> {
         Ok(None)
     }
 
-    let mut stream = io::stdin().lock();
-    let mut header = String::new();
-    if stream.read_line(&mut header).map_err(|e| e.to_string())? == 0 {
-        // The isolated semantic gate has no differential input. Exercise
-        // the in-memory writer witness in its own fresh runtime.
+    use std::os::unix::net::UnixStream;
+    // Keep the response channel separate from byte-exact guest output.
+    let mut endpoint = String::new();
+    if io::stdin()
+        .read_line(&mut endpoint)
+        .map_err(|e| e.to_string())?
+        == 0
+    {
         length_after_alias_append_observes_the_writer();
         return Ok(());
     }
-    let (path, pipeline, grants, exit, stdout_len): (String, String, String, i32, usize) =
-        serde_json::from_str(&header).map_err(|e| e.to_string())?;
-    let target = [
-        TargetInfo::native_release_fast(),
-        TargetInfo::llvm_release_fast(),
-    ]
-    .into_iter()
-    .find(|info| info.target.as_str() == pipeline)
-    .ok_or("unknown target pipeline")?;
-    let mut expected = Vec::new();
-    stream
-        .read_to_end(&mut expected)
-        .map_err(|e| e.to_string())?;
-    drop(stream);
-    let (stdout, stderr) = expected
-        .split_at_checked(stdout_len)
-        .ok_or("truncated expected output")?;
-    let input = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let document = molt_ir::BackendIrDocument::from_json_str(&input)?;
-    drop(input);
-    let initializers = crate::builtins::module_table::install_document(&document)?;
-    let mut reached = std::collections::HashSet::new();
-    let mut observations = 0usize;
-    let mut difference = None;
-    let mut reads = molt_ir::deterministic_hash::HashSet::default();
-    let verdict = replay_document(document, &target, |stage, program, slots, layout| {
-        if program.changed_row().is_some_and(|id| !reads.contains(&id)) {
-            // Until a previously read row changes, execution makes the
-            // same selections. Keep the last real observation's read set.
+    let channel = UnixStream::connect(endpoint.trim_end()).map_err(|e| e.to_string())?;
+    let mut stream = io::BufReader::new(channel);
+    let mut row = 0usize;
+    loop {
+        let mut header = String::new();
+        if stream.read_line(&mut header).map_err(|e| e.to_string())? == 0 {
             return Ok(());
         }
-        // A previous failed comparison may belong to a splice the driver
-        // discarded. An accepted difference stops the observer immediately.
-        difference = None;
-        let out = mark(&mut io::stdout()).map_err(|e| e.to_string())?;
-        let err = mark(&mut io::stderr()).map_err(|e| e.to_string())?;
-        let mut result = Err("runtime transaction did not execute".to_string());
-        let image = Image {
-            program: Program::new(program)?,
-            initializers: &initializers,
-            layout,
-            blocks: (0..layout.len()).map(|_| OnceCell::new()).collect(),
-            slots,
-            cells: Default::default(),
-            methods: RefCell::default(),
-            functions: RefCell::default(),
-            reached: RefCell::default(),
-            fuel: Cell::new(1_000_000),
-            failure: RefCell::default(),
-        };
-        image.install(|| {
-            RuntimeTestTransaction::with_explicit_capabilities(&grants, |py| {
-                result = (|| {
-                    let mut host = Invocation::new(py, slots, &image.cells);
-                    let returned = image.invoke(&mut host, image.program.entry(), &[])?;
-                    dec_ref_bits(py, returned);
-                    drop(host);
-                    let status = crate::builtins::exceptions::molt_main_exit_status();
-                    Ok(status as u8 as i32)
-                })();
-            });
-        });
-        crate::builtins::module_table::check_document_retired()?;
-        image.check_retired()?;
-        reads.clear();
-        reads.extend(image.program.into_reads());
-        reached.extend(image.reached.into_inner());
-        if let Some(reason) = image.failure.into_inner() {
-            return Err(reason);
-        }
-        let actual_exit = result?;
-        // Include writes from finalizers and the runtime's atexit phase.
-        io::stdout().flush().map_err(|e| e.to_string())?;
-        io::stderr().flush().map_err(|e| e.to_string())?;
-        if let Some(reason) = compare(out, stdout, "stdout")?
-            .or(compare(err, stderr, "stderr")?)
-            .or_else(|| {
-                (exit != actual_exit).then(|| format!("expected exit {exit}, got {actual_exit}"))
+        let (path, pipeline, grants, exit, stdout_len, stderr_len): (
+            String,
+            String,
+            String,
+            i32,
+            usize,
+            usize,
+        ) = serde_json::from_str(&header).map_err(|e| e.to_string())?;
+        let mut expected = vec![
+            0;
+            stdout_len
+                .checked_add(stderr_len)
+                .ok_or("output length overflow")?
+        ];
+        stream
+            .read_exact(&mut expected)
+            .map_err(|e| e.to_string())?;
+        let (stdout, stderr) = expected.split_at(stdout_len);
+        let mut reached = std::collections::HashSet::new();
+        let mut observations = 0usize;
+        let mut difference = None;
+        let mut limited = false;
+        let mut checks = 0usize;
+        let mut unchecked = 0usize;
+        let verdict = (|| -> Result<(), String> {
+            let target = [
+                TargetInfo::native_release_fast(),
+                TargetInfo::llvm_release_fast(),
+            ]
+            .into_iter()
+            .find(|info| info.target.as_str() == pipeline)
+            .ok_or("unknown target pipeline")?;
+            let input = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+            let mut decoder = serde_json::Deserializer::from_str(&input);
+            let mut document = molt_ir::BackendIrDocument::deserialize_with_registry::<
+                molt_backend::module_registry::ApplicationRegistryPacker,
+                _,
+            >(&mut decoder)
+            .map_err(|error| error.to_string())?;
+            decoder.end().map_err(|error| error.to_string())?;
+            drop(input);
+            // The backend resolves structured merge operands on their
+            // incoming edges before constructing SSA. An uninterpreted Phi
+            // cannot be forwarded as a Copy of its first input.
+            let environment = molt_ir::backend_environment::BackendEnvironment::default();
+            for function in &mut document.ir.functions {
+                let mut input = std::borrow::Cow::Owned(std::mem::take(function));
+                molt_backend::tir::pipeline_cache::preprocess_native_tir_input(
+                    &environment,
+                    &mut input,
+                );
+                *function = input.into_owned();
+            }
+            let initializers = crate::builtins::module_table::install_document(&document)?;
+            let mut reads = molt_ir::deterministic_hash::HashSet::default();
+            replay_document(document, &target, |stage, program, slots, layout| {
+                if program.changed_row().is_some_and(|id| !reads.contains(&id)) {
+                    // Until a previously read row changes, execution makes the
+                    // same selections. Keep the last real observation's read set.
+                    return Ok(());
+                }
+                // A previous failed comparison may belong to a splice the driver
+                // discarded. An accepted difference stops the observer immediately.
+                difference = None;
+                limited = false;
+                let out = mark(&mut io::stdout()).map_err(|e| e.to_string())?;
+                let err = mark(&mut io::stderr()).map_err(|e| e.to_string())?;
+                let mut result = Err("runtime transaction did not execute".to_string());
+                let image = Image {
+                    program: Program::new(program)?,
+                    initializers: &initializers,
+                    layout,
+                    blocks: (0..layout.len()).map(|_| OnceCell::new()).collect(),
+                    slots,
+                    cells: Default::default(),
+                    methods: RefCell::default(),
+                    functions: RefCell::default(),
+                    reached: RefCell::default(),
+                    fuel: Cell::new(1_000_000),
+                    exhausted: Cell::new(false),
+                    entries: Cell::new(0),
+                    checks: Cell::new(0),
+                    unchecked: Cell::new(0),
+                    contradicted: Cell::new(false),
+                    observed_objects: RefCell::default(),
+                    tasks: Default::default(),
+                    constructors: Default::default(),
+                    locals_owner: OnceCell::new(),
+                    class_slots: OnceCell::new(),
+                    failure: RefCell::default(),
+                };
+                image.install(|| {
+                    RuntimeTestTransaction::with_explicit_capabilities(&grants, |py| {
+                        result = (|| {
+                            let mut host = Invocation::new(py, slots, &image.cells);
+                            let returned = image.invoke(&mut host, image.program.entry(), &[])?;
+                            dec_ref_bits(py, returned);
+                            drop(host);
+                            let status = crate::builtins::exceptions::molt_main_exit_status();
+                            Ok(status as u8 as i32)
+                        })();
+                    });
+                });
+                let retirement = crate::builtins::module_table::check_document_retired()
+                    .and_then(|()| image.check_retired());
+                if let Err(retirement) = retirement {
+                    let failure = image.failure.borrow();
+                    return Err(match failure.as_ref().or(result.as_ref().err()) {
+                        Some(reason) => format!("{reason} (retirement: {retirement})"),
+                        None => retirement,
+                    });
+                }
+                reads.clear();
+                reads.extend(image.program.into_reads());
+                if matches!(
+                    stage,
+                    molt_passes::tir::ProgramStage::Module(
+                        molt_passes::tir::module_phase::ModuleBoundary::FinalizeDrops
+                    )
+                ) {
+                    reached.extend(image.reached.into_inner());
+                }
+                limited = image.exhausted.get();
+                checks += image.checks.get();
+                unchecked += image.unchecked.get()
+                    + image
+                        .observed_objects
+                        .borrow()
+                        .values()
+                        .map(|claim| {
+                            usize::from(claim.release) + usize::from(claim.stable.is_some())
+                        })
+                        .sum::<usize>();
+                if image.contradicted.get() {
+                    difference = Some(format!("{stage:?}"));
+                }
+                if let Some(reason) = image.failure.into_inner() {
+                    return Err(reason);
+                }
+                let actual_exit = result?;
+                // Include writes from finalizers and the runtime's atexit phase.
+                io::stdout().flush().map_err(|e| e.to_string())?;
+                io::stderr().flush().map_err(|e| e.to_string())?;
+                if let Some(reason) = compare(out, stdout, "stdout")?
+                    .or(compare(err, stderr, "stderr")?)
+                    .or_else(|| {
+                        (exit != actual_exit)
+                            .then(|| format!("expected exit {exit}, got {actual_exit}"))
+                    })
+                {
+                    difference = Some(format!("{stage:?}"));
+                    return Err(reason);
+                }
+                observations += 1;
+                Ok(())
             })
-        {
-            difference = Some(format!("{stage:?}"));
-            return Err(reason);
-        }
-        observations += 1;
-        Ok(())
-    });
-    let mut opcodes: Vec<_> = reached.iter().map(|op| format!("{op:?}")).collect();
-    opcodes.sort_unstable();
-    let report = serde_json::json!({
-        "observations": observations, "opcodes": opcodes,
-        "difference": difference, "error": verdict.as_ref().err(),
-    });
-    eprintln!("\nTIR {report}");
-    verdict
+        })();
+        let mut opcodes: Vec<_> = reached.iter().map(|op| format!("{op:?}")).collect();
+        opcodes.sort_unstable();
+        let report = serde_json::json!({
+            "row": row, "limited": limited, "checks": checks, "unchecked": unchecked, "observations": observations, "opcodes": opcodes,
+            "difference": difference, "error": verdict.as_ref().err(),
+        });
+        writeln!(stream.get_mut(), "{report}").map_err(|e| e.to_string())?;
+        row += 1;
+    }
 }

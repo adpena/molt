@@ -60,9 +60,36 @@ pub(in crate::tir) type Outcome = Completion<Value, NumericFault>;
 pub trait ExecutionHost {
     type Word: Clone;
     type Exception;
+    type Witness;
+
+    /// Capture dynamic facts before an instruction can consume its inputs.
+    /// Nested calls retain this witness with their suspended caller.
+    fn begin_step(&self, op: &TirOp, args: &[Self::Word]) -> Result<Self::Witness, String>;
+    fn finish_step(
+        &self,
+        op: &TirOp,
+        witness: Self::Witness,
+        result: Option<&Self::Word>,
+        raised: bool,
+    ) -> Result<(), String>;
+
+    fn fuel_exhausted(&mut self) {}
+    fn resume_state(&self) -> Result<i64, String> {
+        Err("no suspended task".into())
+    }
 
     /// The dynamic extent of an activation includes its nested calls.
     /// On refusal the host retires any outstanding activations on drop.
+    /// Before drop placement, the caller has no explicit transfers.
+    /// An already finalized callee still takes its declared owners.
+    fn prepare_call(
+        &mut self,
+        _caller: &TirFunction,
+        _callee: &TirFunction,
+        _incoming: &mut [Self::Word],
+    ) -> Result<(), String> {
+        Ok(())
+    }
     fn enter_activation(
         &mut self,
         _callable: Option<&Self::Word>,
@@ -86,6 +113,9 @@ pub trait ExecutionHost {
         Ok(())
     }
     fn return_activation(&mut self) {}
+    fn discard_result(&mut self, _word: Self::Word) -> Result<(), String> {
+        Ok(())
+    }
 
     /// On an unwind the physical result is not the logical result. The
     /// caller can inspect it only at the checked invocation boundary.
@@ -119,14 +149,136 @@ pub enum Effect<W, E> {
     Taken(W),
 }
 
+/// Check actual operands independently of the optimizer's interval transfer.
+/// An absent proof contributes no observation.
+pub fn check_arithmetic<W>(
+    op: &TirOp,
+    args: &[W],
+    integer: impl Fn(&W) -> Option<i64>,
+) -> Result<bool, String> {
+    use crate::tir::op_kinds_generated::ProofKind;
+    use crate::tir::op_semantics::Arithmetic;
+    if !op.has_proof(ProofKind::I64Exact) || op.opcode.arithmetic().is_none() {
+        return Ok(false);
+    }
+    let [a, b] = args else {
+        return Err(format!("invalid I64Exact arity on {:?}", op.opcode));
+    };
+    let (Some(a), Some(b)) = (integer(a), integer(b)) else {
+        return Err(format!(
+            "I64Exact lacks machine operands on {:?}",
+            op.opcode
+        ));
+    };
+    let wide = match op.opcode.arithmetic() {
+        Some(Arithmetic::Add) => i128::from(a) + i128::from(b),
+        Some(Arithmetic::Sub) => i128::from(a) - i128::from(b),
+        Some(Arithmetic::Mul) => i128::from(a) * i128::from(b),
+        None => return Err(format!("unsupported I64Exact operation {:?}", op.opcode)),
+    };
+    if i64::try_from(wide).is_err() {
+        return Err(format!(
+            "false {:?} on {:?}({a}, {b}): {wide}",
+            ProofKind::I64Exact,
+            op.opcode
+        ));
+    }
+    Ok(true)
+}
+
+/// The host supplies the runtime tag and the lossless signed projection.
+/// A heap integer can be an exact Python integer outside machine range.
+pub fn check_scalar_result(
+    op: &TirOp,
+    actual: &TirType,
+    integer: Option<i64>,
+) -> Result<usize, String> {
+    use crate::tir::IntRange;
+    use crate::tir::op_kinds_generated::ProofKind;
+    let mut checks = 0;
+    if let Some(expected) = op.exact_result_proof() {
+        if expected != *actual {
+            return Err(format!(
+                "false {:?} on {:?}: expected {expected:?}, got {actual:?}",
+                ProofKind::ExactResult,
+                op.opcode
+            ));
+        }
+        checks += 1;
+    }
+    for (kind, range) in [
+        (ProofKind::ExactResultRange, op.exact_result_range()),
+        (
+            ProofKind::InlineInt,
+            op.has_proof(ProofKind::InlineInt)
+                .then_some(IntRange::INLINE),
+        ),
+    ] {
+        if let Some(bounds) = range {
+            if !integer.is_some_and(|n| (bounds.lo..=bounds.hi).contains(&n)) {
+                return Err(format!(
+                    "false {kind:?} on {:?}: {integer:?} outside {bounds:?}",
+                    op.opcode
+                ));
+            }
+            checks += 1;
+        }
+    }
+    Ok(checks)
+}
+
 // Only consumers with the physical word ABI can supply this evaluator.
 // The immutable lattice and the optimizer remain independent of its layout.
 type WordEvaluator = fn(OpCode, &Value) -> Option<Value>;
-struct Immutable(WordEvaluator);
+struct Immutable(WordEvaluator, std::cell::Cell<bool>);
+
+impl Immutable {
+    fn checked<T>(&self, observation: Result<T, String>) -> Result<T, String> {
+        observation.inspect_err(|_| self.1.set(true))
+    }
+}
 
 impl ExecutionHost for Immutable {
     type Word = Value;
     type Exception = NumericFault;
+    type Witness = ();
+
+    fn begin_step(&self, op: &TirOp, args: &[Value]) -> Result<(), String> {
+        self.checked(check_arithmetic(op, args, |word| match word {
+            Value::Int(n) => Some(*n),
+            _ => None,
+        }))
+        .map(|_| ())
+    }
+
+    fn finish_step(
+        &self,
+        op: &TirOp,
+        (): (),
+        result: Option<&Value>,
+        raised: bool,
+    ) -> Result<(), String> {
+        use crate::tir::op_kinds_generated::ProofKind;
+        if raised && op.has_proof(ProofKind::Nothrow) {
+            return self.checked(Err(format!(
+                "false {:?} on {:?}",
+                ProofKind::Nothrow,
+                op.opcode
+            )));
+        }
+        if let Some(value) = result.filter(|_| op.results.len() == 1) {
+            let (ty, integer) = match value {
+                Value::Int(n) => (TirType::I64, Some(*n)),
+                Value::Bool(_) => (TirType::Bool, None),
+                Value::Float(_) => (TirType::F64, None),
+                Value::None => (TirType::None, None),
+                Value::Str(_) => (TirType::Str, None),
+                _ => (TirType::DynBox, None),
+            };
+            self.checked(check_scalar_result(op, &ty, integer))?;
+        }
+        Ok(())
+    }
 
     fn materialize(&mut self, op: &TirOp, rule: SccpConstantSeedRule) -> Result<Value, String> {
         literal(op, rule).ok_or_else(|| format!("unsupported immutable literal {rule:?}"))
@@ -294,7 +446,8 @@ fn verify(body: &TirFunction) -> Result<(), String> {
 
 /// A suspended call owns its register file. The shared fuel bounds both
 /// recursion and loops without consuming the host's call stack.
-struct Caller<'a, W> {
+struct Caller<'a, W, P> {
+    witness: P,
     body: &'a TirFunction,
     block: BlockId,
     call: usize,
@@ -343,35 +496,61 @@ impl<'a, W: Clone> Verified<'a, W> {
         let values = &mut self.values;
         values.clear();
         let args = &mut self.arguments;
-        let mut callers = Vec::<Caller<'_, W>>::new();
+        let mut callers = Vec::<Caller<'_, W, H::Witness>>::new();
         let mut transfer = Transfer::Edge(body.entry_block, inputs.to_vec());
         host.enter_activation(None, inputs)?;
         'dispatch: loop {
-            let (next, start) =
-                match transfer {
-                    Transfer::Edge(next, incoming) => {
-                        let block = body.block(next);
-                        fuel.set(fuel.get().checked_sub(1 + block.ops.len()).ok_or_else(|| {
-                            format!("fuel exhausted in {} at {next:?}", body.name)
-                        })?);
-                        if incoming.len() != block.args.len() {
-                            return Err(format!("argument count at {next:?}"));
-                        }
-                        for (arg, value) in block.args.iter().zip(incoming) {
-                            values.insert(arg.id, value);
-                        }
-                        (next, 0)
+            let (next, start) = match transfer {
+                Transfer::Edge(next, incoming) => {
+                    let block = body.block(next);
+                    fuel.set(fuel.get().checked_sub(1 + block.ops.len()).ok_or_else(|| {
+                        host.fuel_exhausted();
+                        format!("fuel exhausted in {} at {next:?}", body.name)
+                    })?);
+                    if incoming.len() != block.args.len() {
+                        return Err(format!("argument count at {next:?}"));
                     }
-                    Transfer::Resume(next, start) => (next, start),
-                };
+                    for (arg, value) in block.args.iter().zip(incoming) {
+                        values.insert(arg.id, value);
+                    }
+                    (next, 0)
+                }
+                Transfer::Resume(next, start) => (next, start),
+            };
             let block = body.block(next);
             for (index, op) in block.ops.iter().enumerate().skip(start) {
-                if let Some(call) = static_call(op) {
+                // Expansion already loaded the closure as an explicit
+                // parameter. The leading callable publishes the frame only.
+                let expanded = op.opcode == OpCode::DirectCall;
+                let target = if expanded {
+                    use crate::tir::call_targets::{StaticCall, final_call_arguments};
+                    let (callee, _) = final_call_arguments(op).ok_or("unbound direct call")?;
+                    let (&callable, arguments) =
+                        op.operands.split_first().ok_or("missing direct callable")?;
+                    Some(StaticCall {
+                        callee,
+                        callable: Some(callable),
+                        arguments,
+                    })
+                } else {
+                    static_call(op)
+                };
+                if let Some(call) = target {
                     let program = self.program.ok_or_else(|| {
                         format!("unlinked call {:?} at {next:?}/{index}", call.callee)
                     })?;
                     let callee = program.enter(call.callee)?;
-                    let binding = call.bind(callee).ok_or_else(|| {
+                    let binding = if expanded {
+                        (call.arguments.len() == callee.param_types.len()).then_some(
+                            crate::tir::call_targets::BoundCallArguments {
+                                closure_callable: None,
+                                positional: call.arguments,
+                            },
+                        )
+                    } else {
+                        call.bind(callee)
+                    }
+                    .ok_or_else(|| {
                         format!(
                             "invalid arguments for {:?} at {next:?}/{index}",
                             call.callee
@@ -386,8 +565,11 @@ impl<'a, W: Clone> Verified<'a, W> {
                         incoming.push(lookup(values, id)?);
                     }
                     observe(op.opcode);
+                    let witness = host.begin_step(op, &incoming)?;
+                    host.prepare_call(body, callee, &mut incoming)?;
                     host.enter_activation(callable.as_ref(), &incoming)?;
                     callers.push(Caller {
+                        witness,
                         body,
                         block: next,
                         call: index,
@@ -401,6 +583,7 @@ impl<'a, W: Clone> Verified<'a, W> {
                 for id in &op.operands {
                     args.push(lookup(values, id)?);
                 }
+                let witness = host.begin_step(op, args)?;
                 let seed = opcode_sccp_constant_seed_rule_table(op.opcode);
                 let effect = if seed != SccpConstantSeedRule::None
                     || crate::tir::op_kinds_generated::opcode_owned_literal_payload_kind_table(
@@ -431,6 +614,12 @@ impl<'a, W: Clone> Verified<'a, W> {
                     )
                 })?;
                 observe(op.opcode);
+                let result = match &effect {
+                    Effect::One(word) | Effect::Pair(word, _) => Some(word),
+                    Effect::Many(words) => words.first(),
+                    Effect::Done | Effect::Raised(_) | Effect::Taken(_) => None,
+                };
+                host.finish_step(op, witness, result, matches!(effect, Effect::Raised(_)))?;
                 match (&op.results[..], effect) {
                     (ids, Effect::Taken(pending)) => {
                         use molt_ir::tir::dominators::{
@@ -481,7 +670,16 @@ impl<'a, W: Clone> Verified<'a, W> {
                     _ => return Err(format!("invalid result count at {next:?}/{index}")),
                 }
             }
-            let (target, args) = match &block.terminator {
+            // A suspension publishes its operand and exits the poll. After
+            // drop lowering the same edge is an explicit StateSet + Return.
+            let suspension = block
+                .ops
+                .last()
+                .filter(|op| op.opcode == OpCode::StateYield)
+                .map(|op| Terminator::Return {
+                    values: op.operands.clone(),
+                });
+            let (target, args) = match suspension.as_ref().unwrap_or(&block.terminator) {
                 exit @ (Terminator::Return { .. } | Terminator::Unwind) => {
                     let mut returned = if let Terminator::Return { values: ids } = exit {
                         Completion::Return(read(values, ids)?)
@@ -504,12 +702,39 @@ impl<'a, W: Clone> Verified<'a, W> {
                     let Some(caller) = callers.pop() else {
                         return Ok(returned);
                     };
-                    let Completion::Return(returned) = returned else {
+                    let Completion::Return(mut returned) = returned else {
                         unreachable!("nested unwinds return a physical result");
                     };
                     let call = &caller.body.block(caller.block).ops[caller.call];
-                    if returned.len() != call.results.len() {
-                        return Err(format!("invalid return arity from {}", body.name));
+                    // The physical ABI can elide Python's None. The caller
+                    // may still bind that expression, or discard an owner.
+                    if !body.return_abi.returns_value()
+                        && returned.is_empty()
+                        && call.results.len() == 1
+                    {
+                        returned.push(host.materialize(call, SccpConstantSeedRule::NoneSingleton)?);
+                    }
+                    if returned.len() != call.results.len()
+                        && !(returned.len() == 1 && call.results.is_empty())
+                    {
+                        return Err(format!(
+                            "invalid return arity from {} ({:?}, {} returned, {} bound)",
+                            body.name,
+                            body.return_abi,
+                            returned.len(),
+                            call.results.len()
+                        ));
+                    }
+                    host.finish_step(
+                        call,
+                        caller.witness,
+                        returned.first(),
+                        matches!(exit, Terminator::Unwind),
+                    )?;
+                    if call.results.is_empty()
+                        && let [word] = returned.as_slice()
+                    {
+                        host.discard_result(word.clone())?;
                     }
                     body = caller.body;
                     *values = caller.values;
@@ -549,7 +774,18 @@ impl<'a, W: Clone> Verified<'a, W> {
                         .find(|(k, _, _)| *k == key)
                         .map_or((*default, default_args), |(_, dest, args)| (*dest, args))
                 }
-                Terminator::StateDispatch { .. } | Terminator::Unreachable => {
+                Terminator::StateDispatch {
+                    cases,
+                    default,
+                    default_args,
+                } => {
+                    let key = host.resume_state()?;
+                    cases
+                        .iter()
+                        .find(|(k, _, _)| *k == key)
+                        .map_or((*default, default_args), |(_, dest, args)| (*dest, args))
+                }
+                Terminator::Unreachable => {
                     return Err(format!(
                         "unsupported exit at {next:?}: {:?}",
                         block.terminator
@@ -575,7 +811,7 @@ impl Verified<'_, Value> {
         observe: impl FnMut(OpCode),
     ) -> Result<Outcome, String> {
         self.interpret(
-            &mut Immutable(super::immutable::immutable_word),
+            &mut Immutable(super::immutable::immutable_word, Default::default()),
             inputs,
             &std::cell::Cell::new(fuel),
             observe,
@@ -695,9 +931,30 @@ pub fn replay_document(
             .collect::<Vec<_>>()
     };
     let cells = std::cell::RefCell::new(registry.as_ref().map(layout).unwrap_or_default());
+    // Only consecutive immutable snapshots within a row-local pipeline
+    // share all other inputs. Compare actual typed bodies (including bits,
+    // proofs and ownership), never pass statistics. A splice may be discarded
+    // and a module boundary may change other rows or the cell layout.
+    let mut previous: Option<(FunctionId, TirFunction)> = None;
     let mut check = |stage: ProgramStage, view: ProgramView<'_>| {
+        let local = match stage {
+            ProgramStage::RefineInput(_)
+            | ProgramStage::Optimize(..)
+            | ProgramStage::RefineOutput(_)
+            | ProgramStage::Terminal(..) => view.current,
+            _ => None,
+        };
+        if let Some((id, body)) = local
+            && previous
+                .as_ref()
+                .is_some_and(|(last, before)| *last == id && before == body)
+        {
+            return Ok(());
+        }
         compare(stage, view, &document.code_slots, &cells.borrow())
-            .map_err(|reason| format!("{stage:?}: {reason}"))
+            .map_err(|reason| format!("{stage:?}: {reason}"))?;
+        previous = local.map(|(id, body)| (id, body.clone()));
+        Ok(())
     };
     check(
         ProgramStage::Frontend,
@@ -902,7 +1159,7 @@ pub(in crate::tir) fn execute(
     execute_with(
         module,
         entry,
-        &mut Immutable(super::immutable::immutable_word),
+        &mut Immutable(super::immutable::immutable_word, Default::default()),
         inputs,
         fuel,
         |_| {},
@@ -1068,13 +1325,13 @@ pub fn check_translation(
     mut on_difference: impl FnMut(),
 ) -> Result<(), String> {
     use crate::tir::pass_manager::build_default_pipeline;
+    let contradicted = std::cell::Cell::new(false);
     let run = |body: &TirFunction, inputs: &[Value]| {
-        Verified::new(body)?.interpret(
-            &mut Immutable(evaluator),
-            inputs,
-            &std::cell::Cell::new(4096),
-            |_| {},
-        )
+        let mut host = Immutable(evaluator, Default::default());
+        let execution =
+            Verified::new(body)?.interpret(&mut host, inputs, &std::cell::Cell::new(4096), |_| {});
+        contradicted.set(host.1.get());
+        execution
     };
     let mut bytes = bytes.iter().copied().chain(std::iter::repeat(0));
     let inputs = original
@@ -1105,6 +1362,10 @@ pub fn check_translation(
                 panic!("{point:?} with {args:?}: expected {expected:?}, observed {actual:?}");
             }
             Ok(_) => {}
+            Err(reason) if contradicted.get() => {
+                on_difference();
+                panic!("{point:?}: {reason}");
+            }
             Err(reason) => baseline = Err(format!("{point:?}: {reason}")),
         }
     };
@@ -1399,6 +1660,33 @@ fn validate(
         }
     });
     baseline.expected
+}
+
+/// HF-1029 and HF-214. A false arithmetic claim can leave the observed
+/// answer unchanged on ordinary inputs, and the wrapping rewrite loses
+/// information before there is a result to compare on the overflow edge.
+#[test]
+fn judge_checks_the_claim_even_when_the_result_is_unchanged() {
+    use crate::tir::op_kinds_generated::ProofKind;
+    let (mut body, _) = binary(OpCode::Add, [TirType::I64, TirType::I64]);
+    let op = &mut body.block_mut(body.entry_block).ops[0];
+    op.mark_proof(ProofKind::I64Exact);
+    let inputs = [Value::Int(i64::MAX), Value::Int(1)];
+    let mut judge = Verified::new(&body).unwrap();
+    assert!(judge.run(&inputs, 4).unwrap_err().contains("I64Exact"));
+    let edge = [Value::Int(IntRange::INLINE.hi), Value::Int(1)];
+    assert_eq!(
+        judge.run(&edge, 4).unwrap(),
+        Completion::Return(vec![Value::Int(IntRange::INLINE.hi + 1)])
+    );
+    body.block_mut(body.entry_block).ops[0].mark_proof(ProofKind::InlineInt);
+    assert!(
+        Verified::new(&body)
+            .unwrap()
+            .run(&edge, 4)
+            .unwrap_err()
+            .contains("InlineInt")
+    );
 }
 
 /// An editable pass regression: deleting the sign of zero is invisible to

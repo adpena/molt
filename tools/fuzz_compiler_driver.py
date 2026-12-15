@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tools.compat.backends import TirCorpus, TirObservation
+
 import os
 import tempfile
 import time
@@ -62,7 +64,7 @@ def run_safe_fuzzer(
     timeout: float,
     verbose: bool,
     targets: tuple[str, ...] = ("native",),
-    tir_reference: Path | None = None,
+    tir_reference: TirCorpus | None = None,
 ) -> FuzzSummary:
     summary = FuzzSummary()
     env = fuzz_build_env()
@@ -95,6 +97,11 @@ def run_safe_fuzzer(
                 verbose=verbose,
                 tmpdir=tmpdir,
             )
+            if tir_reference is not None:
+                trace = result.tir or TirObservation.refused(
+                    f"{result.status} before TIR execution"
+                )
+                summary.tir[result.program_id] = trace.row()
             summary.total += 1
             if result.status == "pass":
                 summary.passed += 1

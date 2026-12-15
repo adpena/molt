@@ -8,12 +8,20 @@ import os
 import platform
 import re
 import signal
+import socket
 import subprocess
 import tempfile
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
+from collections.abc import (
+    Callable,
+    Generator,
+    Iterator,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -59,6 +67,7 @@ from molt.disk_capacity import _nearest_existing_directory  # noqa: E402
 from molt.portable_paths import portable_relative_path  # noqa: E402
 from molt import backend_daemon_custody as daemon_custody  # noqa: E402
 from molt.cli.backend_daemon_config import _backend_daemon_enabled  # noqa: E402
+from molt.compilation_target import TargetKind  # noqa: E402
 from molt.cli.build_request import (  # noqa: E402
     BuildProfile,
     BuildRequest,
@@ -612,6 +621,8 @@ def _record_diff_result(record: dict[str, object]) -> None:
     # unexpected crash as a hard, visible outcome rather than a missing line.
     if record.get("raw_status") is None:
         record = {**record, "raw_status": "error", "resolved_status": "error"}
+    if isinstance(trace := record.get("tir"), compat_backends.TirObservation):
+        record = {**record, "tir": trace.row()}
     lines: list[str] = [json.dumps(record, sort_keys=True)]
     if isinstance(backend_rows, list):
         for row in backend_rows:
@@ -1649,7 +1660,7 @@ def _diff_worker(
     targets: tuple[str, ...] = ("native",),
     target_python: str | TargetPythonVersion | None = None,
     item_budget: compat_backends.ItemBudget | None = None,
-    tir_reference: Path | None = None,
+    tir_reference: compat_backends.TirCorpus | None = None,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
 ) -> dict[str, object]:
     _install_worker_orphan_guard()
@@ -1760,7 +1771,7 @@ def _diff_run_single(
     item_budget: compat_backends.ItemBudget | None = None,
     *,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
-    tir_reference: Path | None = None,
+    tir_reference: compat_backends.TirCorpus | None = None,
 ) -> dict[str, object]:
     started = time.monotonic()
     buffer_out = io.StringIO()
@@ -2417,7 +2428,8 @@ def _run_batch_compile_build(
     execution_context: compat_backends.BackendExecutionContext,
     file_path: str,
     output_root: Path,
-    output_binary: Path,
+    output_binary: Path | None,
+    backend: str = "native",
     build_profile: str,
     target_python: TargetPythonVersion,
     no_cache: bool,
@@ -2425,7 +2437,7 @@ def _run_batch_compile_build(
     request_timeout: float,
     budget: compat_backends.ItemBudget,
 ) -> compat_backends.BackendResult:
-    build_cap = budget.policy.phase("native", "build")
+    build_cap = budget.policy.phase(backend, "build")
     if build_cap is not None:
         request_timeout = (
             build_cap if request_timeout is None else min(request_timeout, build_cap)
@@ -2445,9 +2457,15 @@ def _run_batch_compile_build(
         request = BuildRequest(
             file_path=file_path,
             profile=cast(BuildProfile, build_profile),
-            output=str(output_binary),
+            output=str(output_binary) if output_binary is not None else None,
+            target=TargetKind.WASM if backend == "wasm" else TargetKind.NATIVE,
+            linked=backend == "wasm",
+            require_linked=backend == "wasm",
+            emit_ir=str(execution_context.tir_input)
+            if execution_context.tir_input is not None
+            else None,
             out_dir=str(output_root),
-            emit="bin",
+            emit=None if backend == "wasm" else "bin",
             cache=not no_cache and not rebuild,
             respect_pythonpath=True,
             python_version=target_python.short,
@@ -2455,7 +2473,7 @@ def _run_batch_compile_build(
             capabilities=diff_caps or None,
             # The native lane is Cranelift by name; `auto` would follow the
             # profile (LLVM for release) and test LLVM twice.
-            codegen_backend="cranelift",
+            codegen_backend="cranelift" if backend == "native" else "llvm",
         )
         params = build_request_to_payload(request)
     except ValueError as exc:
@@ -2977,13 +2995,21 @@ def _run_molt_owned(
     rss_limit_kb = _diff_fail_rss_kb()
     build_rc = 0
     batch_requested = (
-        execution_context.tir_input is None and _diff_batch_compile_server_enabled()
+        execution_context.batch_build is not None
+        or _diff_batch_compile_server_enabled()
     )
     batch_request_timeout = _diff_batch_compile_server_request_timeout(build_timeout)
     if batch_requested:
+        # The compiler caches its temp root on the first request. Both its
+        # process and per-request overrides must outlive the guest output leaf.
+        compiler_env = env.copy()
+        for key in ("TMPDIR", "TEMP", "TMP"):
+            compiler_env[key] = str(layout.tmp_root)
+        if "MOLT_DIAGNOSTICS_FILE" not in execution_context.environment:
+            compiler_env.pop("MOLT_DIAGNOSTICS_FILE", None)
         try:
             batch_result = _run_batch_compile_build(
-                env=env,
+                env=compiler_env,
                 execution_context=execution_context,
                 file_path=file_path,
                 output_root=output_root,
@@ -3047,8 +3073,6 @@ def _run_molt_owned(
             # The payload carries the build identity of the keyed result.
             "--json",
         ]
-        if execution_context.tir_input is not None:
-            build_cmd.extend(["--emit-ir", str(execution_context.tir_input)])
         build_cmd.extend(["--python-version", execution_context.target_python.short])
         # Grant standard capabilities for CPython parity in differential tests.
         # Without these, compiled binaries cannot access the filesystem (tempfile,
@@ -3516,9 +3540,124 @@ def build_tir_reference() -> Path:
         return Path(artifact["executable"]).resolve(strict=True)
 
 
+def _cross_batch_build(
+    backend: str,
+    source: str,
+    root: Path,
+    binary: Path | None,
+    context: compat_backends.BackendExecutionContext,
+    env: dict[str, str],
+) -> compat_backends.BackendResult:
+    return _run_batch_compile_build(
+        backend=backend,
+        file_path=source,
+        output_root=root,
+        output_binary=binary,
+        execution_context=context,
+        env=env,
+        build_profile=context.build_profile,
+        target_python=context.target_python,
+        no_cache=False,
+        rebuild=False,
+        budget=context.budget,
+        request_timeout=_diff_batch_compile_server_request_timeout(
+            context.budget.policy.phase(backend, "build")
+        ),
+    )
+
+
+@contextlib.contextmanager
+def tir_corpus() -> Generator[compat_backends.TirCorpus, None, None]:
+    """A guarded runtime and one compiler server own the complete serial stream."""
+    binary = build_tir_reference()
+    cancelled = threading.Event()
+    with (
+        tempfile.TemporaryDirectory(prefix="tir-") as root,
+        socket.socket(socket.AF_UNIX) as listener,
+        concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        endpoint = str(Path(root) / "judge")
+        listener.bind(endpoint)
+        listener.listen(1)
+        listener.settimeout(0.2)
+        process = pool.submit(
+            harness_memory_guard.guarded_completed_process,
+            [
+                str(binary),
+                "--ignored",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+                "tir_reference::guest_output_survives_optimization",
+            ],
+            prefix="MOLT_DIFF",
+            input=endpoint + "\n",
+            cwd=_repo_root(),
+            env=os.environ.copy(),
+            limits=_diff_memory_guard_limits(os.environ),
+            cancellation_requested=cancelled.is_set,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            while True:
+                if process.done():
+                    raise RuntimeError(
+                        f"TIR judge exited before admission ({process.result().returncode})"
+                    )
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("TIR judge did not start")
+                try:
+                    channel, _ = listener.accept()
+                    break
+                except TimeoutError:
+                    continue
+            with channel, channel.makefile("rb") as replies:
+                row = 0
+
+                def exchange(request: bytes, timeout: float | None) -> dict[str, Any]:
+                    nonlocal row
+                    channel.settimeout(timeout)
+                    try:
+                        channel.sendall(request)
+                        reply = replies.readline()
+                        if not reply:
+                            raise EOFError("TIR judge closed before replying")
+                        report = json.loads(reply)
+                        if (
+                            not isinstance(report, dict)
+                            or type(report.get("row")) is not int
+                            or report["row"] != row
+                        ):
+                            raise ValueError("unmatched TIR observation")
+                        row += 1
+                        return report
+                    except (EOFError, OSError, ValueError) as exc:
+                        cancelled.set()
+                        raise RuntimeError("TIR corpus interrupted") from exc
+
+                try:
+                    yield compat_backends.TirCorpus(exchange)
+                finally:
+                    channel.shutdown(socket.SHUT_WR)
+                    if not cancelled.is_set():
+                        result = process.result(timeout=30)
+                        if (
+                            result.returncode
+                            or not result.descendants_closed
+                            or result.infrastructure_failure
+                            or result.cancelled
+                        ):
+                            raise RuntimeError(
+                                f"TIR judge did not close cleanly ({result.returncode})"
+                            )
+        finally:
+            cancelled.set()
+            _shutdown_batch_compile_server(force=False)
+
+
 def _replay_tir(
     backend: str,
-    binary: Path,
+    corpus: compat_backends.TirCorpus,
     document: Path,
     expected: compat_comparison.Outputs,
     context: compat_backends.BackendExecutionContext,
@@ -3527,8 +3666,6 @@ def _replay_tir(
     refuse = compat_backends.TirObservation.refused
     if not document.is_file() or expected.stdout is None:
         return refuse("missing backend input or CPython output")
-    if not binary.is_file():
-        return refuse(f"missing runtime test image {binary}")
     context.budget.check()
     # Keep raw CPython bytes. JSON strings cannot represent the surrogate
     # escapes used by the differential adapters for non-UTF-8 output.
@@ -3540,45 +3677,28 @@ def _replay_tir(
         context.runtime_grants(),
         expected.returncode,
         len(out),
+        len(err),
     )
     request = b"".join((json.dumps(header).encode("utf-8"), b"\n", out, err))
+    payload = corpus.exchange(
+        request, context.budget.limit(context.budget.policy.phase(backend, "first_run"))
+    )
     try:
-        process = harness_memory_guard.guarded_completed_process_to_tempfiles(
-            [
-                str(binary),
-                "--ignored",
-                "--exact",
-                "--nocapture",
-                "--test-threads=1",
-                "tir_reference::guest_output_survives_optimization",
-            ],
-            prefix="MOLT_DIFF",
-            input=request,
-            cwd=_repo_root(),
-            env=context.environment,
-            limits=_diff_memory_guard_limits(context.environment),
-            timeout=context.budget.limit(
-                context.budget.policy.phase(backend, "first_run")
-            ),
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return refuse(str(exc))
-    reports = [
-        line[4:] for line in process.stderr.splitlines() if line.startswith(b"TIR ")
-    ]
-    if len(reports) != 1:
-        detail = process.stderr[-1024:].decode("utf-8", "replace")
-        return refuse(
-            f"expected one TIR observation, exit {process.returncode}: {detail}"
-        )
-    try:
-        payload = json.loads(reports[0])
+        checks = payload["checks"]
+        unchecked = payload["unchecked"]
+        limited = payload["limited"]
         count = payload["observations"]
         opcodes = payload["opcodes"]
         error = payload["error"]
         difference = payload["difference"]
         if (
-            type(count) is not int
+            type(checks) is not int
+            or checks < 0
+            or type(unchecked) is not int
+            or unchecked < 0
+            or type(limited) is not bool
+            or (limited and (error is None or difference is not None))
+            or type(count) is not int
             or count < 0
             or not isinstance(opcodes, list)
             or not all(isinstance(op, str) for op in opcodes)
@@ -3588,10 +3708,11 @@ def _replay_tir(
             )
             or (error is not None and (not isinstance(error, str) or not error))
             or (error is None and (difference is not None or count == 0))
-            or process.returncode != (0 if error is None else 101)
         ):
-            return refuse("inconsistent interpreter observation or process exit")
-        return compat_backends.TirObservation(count, tuple(opcodes), difference, error)
+            return refuse("inconsistent interpreter observation")
+        return compat_backends.TirObservation(
+            count, tuple(opcodes), difference, error, limited, checks, unchecked
+        )
     except (ValueError, TypeError, KeyError) as error:
         return refuse(f"invalid interpreter observation: {error}")
 
@@ -3616,13 +3737,16 @@ def _run_backend_for_diff(
             print(f"[UNCALIBRATED] {file_path} ({backend}: {availability.reason})")
             return availability
         if context.reference is not None:
-            binary, expected = context.reference
+            corpus, expected = context.reference
             with tempfile.TemporaryDirectory(
                 dir=_diff_tmp_root(context.environment)
             ) as root:
                 document = Path(root) / "input.json"
                 result = adapter.build_and_run(
-                    file_path, context=replace(context, tir_input=document)
+                    file_path,
+                    context=replace(
+                        context, tir_input=document, batch_build=_cross_batch_build
+                    ),
                 )
                 if not (
                     result.timed_out
@@ -3632,7 +3756,7 @@ def _run_backend_for_diff(
                 ):
                     result = replace(
                         result,
-                        tir=_replay_tir(backend, binary, document, expected, context),
+                        tir=_replay_tir(backend, corpus, document, expected, context),
                     )
         else:
             result = adapter.build_and_run(file_path, context=context)
@@ -3890,7 +4014,7 @@ def diff_test(
     target_python: str | TargetPythonVersion | None = None,
     item_budget: compat_backends.ItemBudget | None = None,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
-    tir_reference: Path | None = None,
+    tir_reference: compat_backends.TirCorpus | None = None,
 ) -> dict[str, object]:
     """Run one differential test across `targets` and return its outcome record.
 
@@ -4221,25 +4345,7 @@ def diff_test(
             trace = compat_backends.TirObservation.compare_targets(
                 targets, per_backend, differing_backends
             )
-            record["tir"] = {
-                "agreed": (
-                    trace.observations > 0
-                    and trace.error is None
-                    and trace.difference is None
-                    and not differing_backends
-                    and len(per_backend) == len(targets)
-                    and all(
-                        row.stdout is not None
-                        and not row.build_failed
-                        and not row.timed_out
-                        for row in per_backend.values()
-                    )
-                ),
-                "first_difference": trace.difference,
-                "observations": trace.observations,
-                "opcodes": trace.opcodes,
-                "error": trace.error,
-            }
+            record["tir"] = trace
             print(
                 f"[TIR] {file_path} {trace.observations} matching observations {trace.error or ''}"
             )
@@ -4345,7 +4451,7 @@ def _parallel_diff_results(
     new_budget: Callable[[], compat_backends.ItemBudget],
     admits: Callable[[], bool] = lambda: True,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
-    tir_reference: Path | None = None,
+    tir_reference: compat_backends.TirCorpus | None = None,
 ) -> Iterator[dict[str, object]]:
     """Bound admission, stop replenishing on failure, and retain running results."""
     trip_outcome = _memory_guard_trip_outcome if trip_outcome is None else trip_outcome
@@ -4423,7 +4529,7 @@ def run_diff(
     warm_cache: bool = False,
     deadline_s: float | None = None,
     oracle_version: str | None = None,
-    tir_reference: Path | None = None,
+    tir_reference: compat_backends.TirCorpus | None = None,
 ) -> dict:
     admission = _AdmissionDeadline.for_run(deadline_s, targets)
     diff_output_layout.admit(
@@ -4471,7 +4577,7 @@ def run_diff(
         _prune_stale_build_locks()
     results: list[tuple[str, str]] = []
     duration_by_path: dict[str, float] = {}
-    tir_by_path: dict[str, dict] = {}
+    tir_by_path: dict[str, compat_backends.TirRow] = {}
     selected_targets = (target,) if isinstance(target, Path) else tuple(target)
     test_files = list(
         test_policy.collect_test_files(selected_targets, pattern=_diff_glob())
@@ -4482,7 +4588,11 @@ def run_diff(
     os.environ["MOLT_DIFF_RUN_ID"] = run_id
     guard_config = _diff_memory_guard_config()
     _prepare_memory_guard_run(guard_config)
-    jobs = _constrain_jobs_for_memory_guard(jobs, config=guard_config)
+    jobs = (
+        1
+        if tir_reference is not None
+        else _constrain_jobs_for_memory_guard(jobs, config=guard_config)
+    )
     suite_guard_context = harness_memory_guard.HarnessExecutionContext.from_env(
         "MOLT_DIFF",
         os.environ,
@@ -4570,7 +4680,7 @@ def run_diff(
             atexit.register(close_suite_sentinel)
         os.environ.setdefault("CARGO_TARGET_DIR", str(_diff_cargo_target_root()))
         test_files = _order_test_files(test_files, jobs)
-        if warm_cache:
+        if warm_cache and tir_reference is None:
             shared_cache = os.environ.get("MOLT_CACHE")
             if not shared_cache:
                 shared_cache = str(_diff_cache_root())
@@ -4631,8 +4741,10 @@ def run_diff(
                         path = payload["path"]
                         status = payload["status"]
                         assert isinstance(path, str) and isinstance(status, str)
-                        if isinstance(trace := payload.get("tir"), dict):
-                            tir_by_path[path] = trace
+                        if isinstance(
+                            trace := payload.get("tir"), compat_backends.TirObservation
+                        ):
+                            tir_by_path[path] = trace.row()
                         duration_by_path[path] = float(payload["duration_s"])
                         results.append((path, status))
                         if log_handle is not None:
@@ -4711,8 +4823,11 @@ def run_diff(
                             path = result["path"]
                             status = result["status"]
                             assert isinstance(path, str) and isinstance(status, str)
-                            if isinstance(trace := result.get("tir"), dict):
-                                tir_by_path[path] = trace
+                            if isinstance(
+                                trace := result.get("tir"),
+                                compat_backends.TirObservation,
+                            ):
+                                tir_by_path[path] = trace.row()
                             duration_by_path[path] = float(result["duration_s"])
                             completed += 1
                             results.append((path, status))
@@ -4855,6 +4970,11 @@ def run_diff(
             )
         ]
         if tir_reference is not None:
+            for path, status in status_by_path.items():
+                if path not in tir_by_path:
+                    tir_by_path[path] = compat_backends.TirObservation.refused(
+                        f"{status} before TIR execution"
+                    ).row()
             agreed = sum(row["agreed"] for row in tir_by_path.values())
             reached = sorted(
                 {op for row in tir_by_path.values() for op in row["opcodes"]}
@@ -4906,6 +5026,15 @@ def run_diff(
                     "status": "not_run",
                     "duration_s": None,
                     "reason": not_run_cause,
+                    **(
+                        {
+                            "tir": compat_backends.TirObservation.refused(
+                                str(not_run_cause)
+                            ).row()
+                        }
+                        if tir_reference is not None
+                        else {}
+                    ),
                 }
                 for path in not_run_files
             ],
@@ -4944,7 +5073,8 @@ def run_diff(
                 )
                 or "",
                 "warm_cache": warm_cache,
-                "batch_compile_server": _diff_batch_compile_server_enabled(),
+                "batch_compile_server": tir_reference is not None
+                or _diff_batch_compile_server_enabled(),
                 "memory_guard": {
                     "enabled": True,
                     **_config_payload(guard_config),
@@ -5003,7 +5133,10 @@ def run_diff(
         return summary
     finally:
         try:
-            close_suite_sentinel()
+            try:
+                _shutdown_batch_compile_server(force=False)
+            finally:
+                close_suite_sentinel()
         finally:
             compat_backends.bind_suite_stop(None)
             for signum, handler in previous_handlers.items():
@@ -5205,12 +5338,47 @@ if __name__ == "__main__":
         Path(args.failures_output).expanduser() if args.failures_output else None
     )
 
-    tir_reference = build_tir_reference() if args.tir_reference else None
-    if target_paths:
-        targets = [Path(path) for path in target_paths]
+    with (
+        tir_corpus() if args.tir_reference else contextlib.nullcontext()
+    ) as tir_reference:
+        if target_paths:
+            targets = [Path(path) for path in target_paths]
+            try:
+                summary = run_diff(
+                    targets,
+                    python_exe,
+                    build_profile=build_profile,
+                    targets=backend_targets,
+                    tir_reference=tir_reference,
+                    target_python=args.molt_target_python,
+                    jobs=args.jobs,
+                    log_dir=log_dir,
+                    log_file=log_file,
+                    log_aggregate=log_aggregate,
+                    live=args.live,
+                    fail_fast=args.fail_fast,
+                    failures_output=failures_output,
+                    warm_cache=args.warm_cache or _diff_warm_cache(),
+                    deadline_s=args.deadline_s,
+                    oracle_version=args.python_version,
+                )
+            except (
+                python_interpreter.PythonInterpreterError,
+                checkout_provisioning.ProvisioningError,
+            ) as exc:
+                print(f"[PYTHON] {exc}", file=sys.stderr)
+                sys.exit(2)
+            except RuntimeError as exc:
+                print(f"[LOCK] {exc}", file=sys.stderr)
+                sys.exit(2)
+            _emit_json(summary, args.json_output, args.json)
+            sys.exit(_summary_exit_code(summary))
+        # Default test
+        with open("temp_test.py", "w", encoding="utf-8") as f:
+            f.write("print(1 + 2)\n")
         try:
             summary = run_diff(
-                targets,
+                Path("temp_test.py"),
                 python_exe,
                 build_profile=build_profile,
                 targets=backend_targets,
@@ -5232,45 +5400,12 @@ if __name__ == "__main__":
             checkout_provisioning.ProvisioningError,
         ) as exc:
             print(f"[PYTHON] {exc}", file=sys.stderr)
+            os.remove("temp_test.py")
             sys.exit(2)
         except RuntimeError as exc:
             print(f"[LOCK] {exc}", file=sys.stderr)
+            os.remove("temp_test.py")
             sys.exit(2)
         _emit_json(summary, args.json_output, args.json)
+        os.remove("temp_test.py")
         sys.exit(_summary_exit_code(summary))
-    # Default test
-    with open("temp_test.py", "w", encoding="utf-8") as f:
-        f.write("print(1 + 2)\n")
-    try:
-        summary = run_diff(
-            Path("temp_test.py"),
-            python_exe,
-            build_profile=build_profile,
-            targets=backend_targets,
-            tir_reference=tir_reference,
-            target_python=args.molt_target_python,
-            jobs=args.jobs,
-            log_dir=log_dir,
-            log_file=log_file,
-            log_aggregate=log_aggregate,
-            live=args.live,
-            fail_fast=args.fail_fast,
-            failures_output=failures_output,
-            warm_cache=args.warm_cache or _diff_warm_cache(),
-            deadline_s=args.deadline_s,
-            oracle_version=args.python_version,
-        )
-    except (
-        python_interpreter.PythonInterpreterError,
-        checkout_provisioning.ProvisioningError,
-    ) as exc:
-        print(f"[PYTHON] {exc}", file=sys.stderr)
-        os.remove("temp_test.py")
-        sys.exit(2)
-    except RuntimeError as exc:
-        print(f"[LOCK] {exc}", file=sys.stderr)
-        os.remove("temp_test.py")
-        sys.exit(2)
-    _emit_json(summary, args.json_output, args.json)
-    os.remove("temp_test.py")
-    sys.exit(_summary_exit_code(summary))

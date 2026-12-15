@@ -302,7 +302,8 @@ os_pipe = "1.2"
 libloading = { version = "0.9", optional = true }
 
 [dev-dependencies]
-# Only the isolated libtest host imports compiler IR and the reference stepper.
+# Only the isolated libtest host needs compiler admission and the stepper.
+molt-backend = { path = "../molt-backend", default-features = false }
 molt-ir = { path = "../molt-ir" }
 molt-passes = { path = "../molt-passes", features = ["reference"] }
 molt-cpython-abi-test-support = { path = "../molt-cpython-abi-test-support" }

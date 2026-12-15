@@ -566,19 +566,85 @@ pub extern "C" fn molt_module_registry_install(blob: *const u8, ready: *mut u64)
     }
 }
 
-/// The document test runs alone in its process. Give the registry the
-/// same lifetime as a linked image. Only immutable data and empty ready
-/// words cross runtime restarts. Initializer addresses remain unrelocated.
+// Linked registry APIs publish static references. Keep their backing pages
+// immutable for the corpus process lifetime. Only the selected image is
+// visible to each runtime transaction, including its finalizers and workers.
+#[cfg(all(test, unix))]
+mod documents {
+    use super::*;
+
+    struct Storage {
+        blob: Box<[u8]>,
+        ready: Box<[AtomicU64]>,
+        registry: OnceLock<ModuleRegistry>,
+    }
+
+    static IMAGES: OnceLock<Box<[OnceLock<Storage>]>> = OnceLock::new();
+    static ACTIVE: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    pub(super) fn current() -> Option<&'static ModuleRegistry> {
+        IMAGES
+            .get()?
+            .get(ACTIVE.load(Ordering::Acquire))?
+            .get()?
+            .registry
+            .get()
+    }
+
+    pub(super) fn select(blob: Option<(&[u8], usize)>) -> Result<(), String> {
+        // The sole test selects between transactions, never during execution.
+        super::check_document_retired()?;
+        ACTIVE.store(usize::MAX, Ordering::Release);
+        let Some((blob, rows)) = blob else {
+            return Ok(());
+        };
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        static INDEX: OnceLock<Mutex<HashMap<&'static [u8], usize>>> = OnceLock::new();
+        let mut index = INDEX
+            .get_or_init(Default::default)
+            .lock()
+            .map_err(|_| "registry index unavailable")?;
+        if let Some(&id) = index.get(blob) {
+            ACTIVE.store(id, Ordering::Release);
+            return Ok(());
+        }
+        static REMAINING: AtomicUsize = AtomicUsize::new(512 * 1024 * 1024);
+        let images = IMAGES.get_or_init(|| (0..16384).map(|_| OnceLock::new()).collect());
+        let words = ModuleReadyWord::block_words(rows);
+        let bytes = blob.len() + words * size_of::<AtomicU64>();
+        let id = NEXT.load(Ordering::Relaxed);
+        let slot = images.get(id).ok_or("document registry count limit")?;
+        REMAINING
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                n.checked_sub(bytes)
+            })
+            .map_err(|_| "document registry byte limit")?;
+        NEXT.store(id + 1, Ordering::Relaxed);
+        let storage = slot.get_or_init(|| Storage {
+            blob: blob.into(),
+            ready: (0..words)
+                .map(|_| AtomicU64::new(ModuleReadyWord::EMPTY_BITS))
+                .collect(),
+            registry: OnceLock::new(),
+        });
+        let registry = ModuleRegistry::parse(storage.blob.as_ptr(), storage.ready.as_ptr().cast())
+            .map_err(|error| error.to_string())?;
+        storage
+            .registry
+            .set(registry)
+            .map_err(|_| "document already installed")?;
+        index.insert(storage.blob.as_ref(), id);
+        ACTIVE.store(id, Ordering::Release);
+        Ok(())
+    }
+}
+
 #[cfg(all(test, unix))]
 pub(crate) fn install_document(
     document: &molt_ir::BackendIrDocument,
 ) -> Result<Vec<Option<molt_ir::FunctionId>>, String> {
-    struct Storage {
-        blob: Box<[u8]>,
-        ready: Box<[AtomicU64]>,
-    }
-    static STORAGE: OnceLock<Storage> = OnceLock::new();
     let Some(input) = &document.module_registry else {
+        documents::select(None)?;
         return Ok(Vec::new());
     };
     input.validate().map_err(|error| format!("{error:?}"))?;
@@ -608,23 +674,7 @@ pub(crate) fn install_document(
                 .and_then(|symbol| symbols.get(symbol).copied()),
         );
     }
-    let storage = Storage {
-        blob: input.blob.clone().into_boxed_slice(),
-        ready: (0..ModuleReadyWord::block_words(image.len()))
-            .map(|_| AtomicU64::new(ModuleReadyWord::EMPTY_BITS))
-            .collect(),
-    };
-    STORAGE
-        .set(storage)
-        .map_err(|_| "multiple documents in one test process")?;
-    let storage = STORAGE.get().expect("published document data");
-    // ModuleReadyWord is repr(transparent) over AtomicU64. The immutable
-    // image and the separate atomic array both live until process exit.
-    let registry = ModuleRegistry::parse(storage.blob.as_ptr(), storage.ready.as_ptr().cast())
-        .map_err(|error| error.to_string())?;
-    INSTALLED_REGISTRY
-        .set(registry)
-        .map_err(|_| "registry already installed")?;
+    documents::select(Some((&input.blob, image.len())))?;
     Ok(bodies)
 }
 
@@ -642,6 +692,10 @@ pub(crate) fn check_document_retired() -> Result<(), String> {
 }
 
 pub(crate) fn module_registry() -> Option<&'static ModuleRegistry> {
+    #[cfg(all(test, unix))]
+    if let Some(registry) = documents::current() {
+        return Some(registry);
+    }
     INSTALLED_REGISTRY.get()
 }
 

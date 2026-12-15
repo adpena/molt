@@ -4370,6 +4370,8 @@ unsafe fn dec_ref_ptr_terminal(
     header_aux: ObjectAuxStorage,
 ) -> Option<u64> {
     unsafe {
+        #[cfg(test)]
+        crate::tir_reference::observe_death(py, ptr, header_flags);
         if type_id == TYPE_ID_OBJECT
             && free_plain_leaf(py, ptr, header_flags, header_size_class, header_aux)
         {

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
-from tools.compat.backends import TIR_PIPELINES, normalize_targets
+from tools.compat.backends import TIR_PIPELINES, TirRow, normalize_targets
 from tools.fuzz_compiler_compile_only import CompileOnlyFuzzer
 from tools.fuzz_compiler_driver import (
     run_generate_only,
@@ -36,6 +36,7 @@ class FuzzReceipt(TypedDict):
     error_detail: NotRequired[dict[str, int]]
     timeouts: NotRequired[int]
     generation_errors: NotRequired[int]
+    tir: NotRequired[dict[int, TirRow]]
 
 
 def safe_fuzz_exit_code(summary: FuzzSummary) -> int:
@@ -76,6 +77,7 @@ def safe_fuzz_receipt(summary: FuzzSummary) -> FuzzReceipt:
     return {
         "schema": "molt.fuzz-proof.v2",
         "mode": "safe",
+        **({"tir": summary.tir} if summary.tir else {}),
         "status": "success" if exit_code == 0 else "failure",
         "selected": summary.total,
         "executed": summary.passed + summary.mismatches,
@@ -303,70 +305,82 @@ def main() -> int:
     if args.mode == "safe":
         started = time.monotonic()
         oracle = resolve_fuzz_oracle()
-        tir_reference = None
+        from contextlib import nullcontext
+
         if args.tir_reference:
-            from tests.molt_diff import build_tir_reference
+            from tests.molt_diff import tir_corpus
 
-            tir_reference = build_tir_reference()
-        summary = run_safe_fuzzer(
-            targets=targets,
-            tir_reference=tir_reference,
-            oracle=oracle,
-            count=args.count,
-            seed=args.seed,
-            output_dir=output_dir,
-            profile=args.build_profile,
-            timeout=args.timeout,
-            verbose=args.verbose,
-        )
-        elapsed = time.monotonic() - started
-        _print_summary(summary, "safe")
-        compared = summary.passed + summary.mismatches + summary.molt_run_errors
-        distinct = {
-            result.failure_identity
-            for result in summary.failures
-            if result.status in {"mismatch", "molt_run_error"}
-        }
-        if elapsed > 0:
-            _log(
-                f"  Compared {compared} cases in {elapsed:.3f}s "
-                f"({3600 * compared / elapsed:.2f} cases/hour), "
-                f"{len(distinct)} unique output disagreements "
-                f"({3600 * len(distinct) / elapsed:.2f}/hour)"
+            campaign = tir_corpus()
+        else:
+            campaign = nullcontext()
+        with campaign as tir_reference:
+            summary = run_safe_fuzzer(
+                targets=targets,
+                tir_reference=tir_reference,
+                oracle=oracle,
+                count=args.count,
+                seed=args.seed,
+                output_dir=output_dir,
+                profile=args.build_profile,
+                timeout=args.timeout,
+                verbose=args.verbose,
             )
+            elapsed = time.monotonic() - started
+            _print_summary(summary, "safe")
+            compared = summary.passed + summary.mismatches + summary.molt_run_errors
+            distinct = {
+                result.failure_identity
+                for result in summary.failures
+                if result.status in {"mismatch", "molt_run_error"}
+            }
+            if elapsed > 0:
+                _log(
+                    f"  Compared {compared} cases in {elapsed:.3f}s "
+                    f"({3600 * compared / elapsed:.2f} cases/hour), "
+                    f"{len(distinct)} unique output disagreements "
+                    f"({3600 * len(distinct) / elapsed:.2f}/hour)"
+                )
 
-        # Shrink failures if requested.
-        if args.shrink and summary.failures:
-            env = fuzz_build_env()
-            ext_tmp = os.environ.get("MOLT_DIFF_TMPDIR") or os.environ.get("TMPDIR")
-            tmpdir_base = (
-                ext_tmp if ext_tmp and Path(ext_tmp).is_dir() else tempfile.gettempdir()
-            )
-            _log("")
-            _log(f"Shrinking {len(summary.failures)} failure(s)...")
-            with tempfile.TemporaryDirectory(
-                prefix="molt_fuzz_shrink_", dir=tmpdir_base
-            ) as tmpdir:
-                for r in summary.failures:
-                    if r.status not in ("mismatch", "build_error", "molt_run_error"):
-                        continue
-                    original_lines = len(r.source.splitlines())
-                    shrunk = _shrink_program(
-                        targets=targets,
-                        tir_reference=tir_reference,
-                        oracle=oracle,
-                        result=r,
-                        profile=args.build_profile,
-                        timeout=args.timeout,
-                        env=env,
-                        tmpdir=tmpdir,
-                    )
-                    new_lines = len(shrunk.source.splitlines())
-                    _log(f"  seed={r.seed}: {original_lines} -> {new_lines} lines")
-                    if output_dir:
-                        min_path = output_dir / f"fuzz_{r.program_id:06d}_minimized.py"
-                        min_path.write_text(shrunk.source, encoding="utf-8")
-                        _log(f"    -> {min_path}")
+            # Shrink failures if requested.
+            if args.shrink and summary.failures:
+                env = fuzz_build_env()
+                ext_tmp = os.environ.get("MOLT_DIFF_TMPDIR") or os.environ.get("TMPDIR")
+                tmpdir_base = (
+                    ext_tmp
+                    if ext_tmp and Path(ext_tmp).is_dir()
+                    else tempfile.gettempdir()
+                )
+                _log("")
+                _log(f"Shrinking {len(summary.failures)} failure(s)...")
+                with tempfile.TemporaryDirectory(
+                    prefix="molt_fuzz_shrink_", dir=tmpdir_base
+                ) as tmpdir:
+                    for r in summary.failures:
+                        if r.status not in (
+                            "mismatch",
+                            "build_error",
+                            "molt_run_error",
+                        ):
+                            continue
+                        original_lines = len(r.source.splitlines())
+                        shrunk = _shrink_program(
+                            targets=targets,
+                            tir_reference=tir_reference,
+                            oracle=oracle,
+                            result=r,
+                            profile=args.build_profile,
+                            timeout=args.timeout,
+                            env=env,
+                            tmpdir=tmpdir,
+                        )
+                        new_lines = len(shrunk.source.splitlines())
+                        _log(f"  seed={r.seed}: {original_lines} -> {new_lines} lines")
+                        if output_dir:
+                            min_path = (
+                                output_dir / f"fuzz_{r.program_id:06d}_minimized.py"
+                            )
+                            min_path.write_text(shrunk.source, encoding="utf-8")
+                            _log(f"    -> {min_path}")
 
         receipt = classified_fuzz_receipt(summary, "safe")
         _write_json_receipt(args.json_out, receipt)

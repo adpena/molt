@@ -38,6 +38,7 @@ pub(crate) use activation::{
 #[cfg(test)]
 pub(crate) use activation::{
     molt_frame_cell_publish_attached_body, molt_frame_locals_begin_attached_body,
+    molt_stateful_locals_register_attached_body,
 };
 pub(crate) use bindings::{
     FramePlan, FrameRelease, frame_argument_zero, frame_bindings_detach, frame_bindings_visit,
@@ -602,10 +603,23 @@ pub(crate) mod compiled_entry {
         MoltObject::none().bits()
     }
 
+    /// A resumed task keeps its linked homes across suspensions.
+    pub(crate) fn resume(py: &PyToken<'_>, slot: u64, task: *mut u8) {
+        if let Some(record) = super::records::link_stateful(task) {
+            BASES.with_borrow_mut(|bases| bases.push(record.base() as u64));
+        } else {
+            enter(py, slot);
+        }
+    }
+
     /// Leave the frame of the matching [`enter`], if it linked one.
     pub(crate) fn exit(py: &PyToken<'_>) -> u64 {
         let base = BASES.with(|bases| bases.borrow_mut().pop()).unwrap_or(0);
-        if base != 0 {
+        if let Some(record) =
+            super::records::top().filter(|r| r.is_stateful() && r.base() as u64 == base)
+        {
+            super::records::unlink_stateful(record);
+        } else if base != 0 {
             crate::molt_frame_record_exit_attached_body(py, base);
         }
         MoltObject::none().bits()

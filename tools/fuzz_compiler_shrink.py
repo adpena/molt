@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from tools.compat.backends import TirCorpus
+
 import ast
-from pathlib import Path
 
 from tools.fuzz_compiler_core import evaluate_safe_source
 from tools.fuzz_compiler_types import FuzzResult
@@ -29,7 +30,7 @@ def _shrink_program(
     env: dict[str, str],
     tmpdir: str,
     targets: tuple[str, ...] = ("native",),
-    tir_reference: Path | None = None,
+    tir_reference: TirCorpus | None = None,
 ) -> FuzzResult:
     """Keep the last actual execution reproducing the original observations."""
     best = result

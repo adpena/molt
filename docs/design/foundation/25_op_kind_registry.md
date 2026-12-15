@@ -1572,6 +1572,82 @@ with uv CPython `-I`. Their
 output belongs in the slice 1 receipt. No timing in this section was
 re-measured.
 
+#### Corpus lifetime and independent checks (2026-12-14)
+
+The comparison unit is a program on one selected backend. The corpus owns
+one guarded reference process and the differential batch compiler. A
+request carries the actual backend document, target pipeline, capabilities,
+exit status and both byte lengths. Replies use a separate channel so guest
+bytes cannot impersonate an observation. Consume one reply before retiring
+that document. Report a refused execution separately from a differing
+observation. A matching prefix alone earns no agreement. A backend-only
+difference requires completed reference replay against pinned CPython 3.15.
+
+The linked runtime publishes static references into its registry. Its
+test image therefore retains immutable registry backing until the corpus
+process exits, bounded by 16,384 images and 512 MiB of blob and ready
+storage. Switch only between runtime transactions, after checking ready
+words. Each observation owns a fresh heap transaction, frame stack, slot
+bindings and fuel. There is no cross-program guest state reuse.
+
+For seed 821, case 246, the validator counted ten retired definitions as
+weaker integer carriers. The reduced pass input is `%0 = ConstInt 1`,
+`%1 = Copy %0`, `return %1`, with both definitions typed I64. After
+forwarding, only %0 exists. Profiling the retained type annotation for
+%1 fabricated a default carrier. Compare the intersection of actual SSA
+definitions. The same test must still reject a surviving %0 that widens.
+Input refinement derives the return type from the return operands before
+optimization, so a generator return hint cannot explain this transition.
+
+[Monty](https://github.com/pydantic/monty/tree/1bb5b87fbb9003e9edf6e45e6770ec44ee253e67)
+([MIT](https://github.com/pydantic/monty/blob/1bb5b87fbb9003e9edf6e45e6770ec44ee253e67/LICENSE),
+Pydantic Services Inc.) is design evidence only. Its
+[resource types](https://github.com/pydantic/monty/blob/1bb5b87fbb9003e9edf6e45e6770ec44ee253e67/crates/monty-types/src/resource.rs)
+distinguish time, memory and recursion exhaustion. Budget exhaustion
+cannot establish a semantic difference. Its
+[resumable execution](https://github.com/pydantic/monty/blob/1bb5b87fbb9003e9edf6e45e6770ec44ee253e67/crates/monty/src/run_progress.rs)
+keeps the executor, suspended VM, heap and pending operations together.
+A Molt restart from the last agreeing boundary would also require owned
+handles, exception state, delayed releases, runtime globals, consumed
+input and committed output. Copying registers alone would share writes
+and duplicate effects. Until all of those can be restored, replay from
+entry and skip only unobserved row changes. Monty's
+[CPython exclusions](https://github.com/pydantic/monty/blob/1bb5b87fbb9003e9edf6e45e6770ec44ee253e67/crates/monty-datatest/vendor/cpython/skips.toml)
+give each exclusion a reason. Molt retains the verified subset contract
+as its sole behavior authority and CPython as sole oracle. No judge-local
+exceptions or output normalization.
+
+#### Execution evidence for HF-1029 and HF-214
+
+Use the generating registry's ProofKind and the allocation's typed
+definition. The old ledger list predates BoundsChecked and the retirement
+of the old closed-field key. Do not make that list a second registry.
+The reference host inspects operands before the effect, holds the witness
+on the suspended caller and checks results before their first use.
+Checking a result after an exception would read the exception sentinel.
+Count entries through nested TIR calls, check pending state on both
+edges and compare successful scalar tags, ranges and inline limits.
+Recompute signed add, subtract and multiply in i128 before execution.
+A claimed exact sum outside i64 fails even when later code discards it.
+Read list and tuple storage before an indexed mutation.
+
+Observe the class statement through the runtime stamp while the object
+is pinned. Watch terminal release without retaining the instance, checking
+live weak references and finalizers before storage retires. This samples
+allocation and death. Intermediate class changes, transitive releases,
+global observers and reliance after a producer has disappeared still need
+checks at each use. A checked edge establishes only that execution.
+Report unchecked observations separately, including non-arithmetic
+I64Exact producers and deaths that were never seen. Refused paths,
+unreached proofs and discarded operations provide no positive evidence.
+
+The old SimpleIR constant folders and name-based pairing are absent from
+the current pipeline. For their successors compare the result on each
+side of a rewrite and test the asserted precondition even when results
+agree. A changed claim names the stage where execution first contradicts
+it. Neither the number of checks nor a matching final answer discharges
+a missing reliance edge.
+
 #### Additional prior art
 
 Reviewed as design sources only. No external source or dependency was
