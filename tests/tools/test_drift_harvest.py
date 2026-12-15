@@ -279,6 +279,7 @@ def test_free_lane_slots_are_neither_live_nor_prunable(monkeypatch, tmp_path, en
         _reg(slots / "slot-01", head="a" * 40),
         _reg(slots / "slot-02", "lane/busy"),
         _reg(slots / "slot-03", head="b" * 40),
+        _reg(slots / "pool" / "slot-04", head="c" * 40),
     ]
     monkeypatch.setattr(dh, "_worktrees", lambda _root: wts)
     monkeypatch.setattr(dh, "_worktree_exists", lambda _path: True)
@@ -293,7 +294,7 @@ def test_free_lane_slots_are_neither_live_nor_prunable(monkeypatch, tmp_path, en
         "free-slot": slots / "slot-01",
         "busy-slot": slots / "slot-02",
     }[entry]
-    assert dh.live_worktree_count(root) == 2
+    assert dh.live_worktree_count(root) == 3
     states = {
         row.path.name: row.state
         for row in dh.classify(fresh_hours=24.0, now=1_000_000.0, root=root)
@@ -303,6 +304,7 @@ def test_free_lane_slots_are_neither_live_nor_prunable(monkeypatch, tmp_path, en
     assert states["slot-02"] is (S.PROTECTED if entry == "busy-slot" else S.MANAGED)
     assert states["molt-src"] is S.MAIN
     assert states["slot-03"] is S.FRESH
+    assert states["slot-04"] is S.SLOT
     rows = dh.classify(fresh_hours=24.0, now=1_000_000.0, root=root)
     assert not dh.gate(rows, 1_000_000.0, max_worktrees=3, max_signal_age_hours=1.0)
 
@@ -347,9 +349,9 @@ def test_classify_keeps_the_queue_sandbox_on_every_volume(
         postsubmit: S.SANDBOX,
         other: S.SUPERSEDED,
     }
-    # Between runs the instruction sandbox is detached and idle, like a free
-    # slot, so the live count leaves it out; the queue's runners' stay in.
-    assert dh.live_worktree_count(main) == 5
+    assert dh.live_worktree_count(main) == 2
+    rows = dh.classify(24.0, 1_000_000.0, root=main)
+    assert not dh.gate(rows, 1_000_000.0, max_worktrees=2, max_signal_age_hours=1.0)
 
 
 def test_prune_releases_a_landed_slot_and_removes_other_worktrees(
