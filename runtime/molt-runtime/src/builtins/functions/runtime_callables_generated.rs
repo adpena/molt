@@ -3649,6 +3649,7 @@ macro_rules! attached_word_targets {
         ShlexJoin(a0) -> u64 = "molt_shlex_join__molt_context_66fa900595616b00",
         ShlexQuote(a0) -> u64 = "molt_shlex_quote__molt_context_66fa900595616b00",
         ShlexSplitEx(a0, a1, a2, a3, a4, a5, a6) -> u64 = "molt_shlex_split_ex__molt_context_66fa900595616b00",
+        ShortAsciiSnapshot(a0) -> u64 = "molt_short_ascii_snapshot__molt_context_66fa900595616b00",
         ShutilChown(a0, a1, a2) -> u64 = "molt_shutil_chown__molt_context_66fa900595616b00",
         ShutilCopy(a0, a1) -> u64 = "molt_shutil_copy__molt_context_66fa900595616b00",
         ShutilCopy2(a0, a1) -> u64 = "molt_shutil_copy2__molt_context_66fa900595616b00",

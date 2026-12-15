@@ -1756,8 +1756,12 @@ RangeNew, GetAttrNameDefault, Abs, FrameLocals and generator send, throw
 and close use the same generated call contract. For these preserved
 operations the ABI supplies arity and custody. OrdAt uses its typed
 opcode until terminal expansion to CallRuntime. The judge uses the same
-entry on either side of expansion. All six previously stopped replay or
-required separate backend selection.
+entry on either side of expansion. The checked-loop pass emits
+ShortAsciiSnapshot directly as CallRuntime. Its compiler-only import
+declares a boxed argument and a borrowed result in `runtime_abi.toml`.
+The generated invocation accepts both the inline integer and None
+without exposing a new Python callable.
+
 A builtin with a dedicated wire kind selects that entry before generic
 builtin lookup. Method cache sites belong to the immutable execution
 image, so distinct cloned operations retain distinct sites. Stateful

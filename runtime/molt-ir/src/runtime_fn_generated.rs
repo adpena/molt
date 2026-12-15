@@ -41697,7 +41697,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::BorrowedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::BorrowedValue),
         effects: RuntimeEffects::NothrowRead,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -53810,7 +53810,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "7a0409d8681915ba0066342e959c20c8d78d5d0742b0a2b0b06d318c144d0580";
+    "d325b9adbff424de293b997cc25160b5769a255ee136e4aea796d3f1f3893f27";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

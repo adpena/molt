@@ -4852,6 +4852,7 @@ callable_arity = 1
 [[import]]
 name = "short_ascii_snapshot"
 type = 2
+boxed_call = true
 effects = "nothrow_read"
 return_contract = "borrowed_object"
 
