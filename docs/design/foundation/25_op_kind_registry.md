@@ -995,7 +995,7 @@ test -s "$scratch/python.out"
 
 #### Beyond immutable observations
 
-The remaining test host needs the real isolate. Linking it into the normal
+The runtime test host uses the real isolate. Linking it into the normal
 pass library would join the compiler and runtime dependency graphs. Keep
 the host in a test target that can already own an attached runtime. The
 stepper must borrow an isolate for the lifetime of its handles. Bind
@@ -1003,6 +1003,10 @@ stepper must borrow an isolate for the lifetime of its handles. Bind
 with arguments in the entry's physical order. An address without that
 signature cannot be called. Do not infer the callee from the expected
 expansion or turn arbitrary runtime addresses into Rust function pointers.
+For raw predicates the import declares each argument in `predicate_params`.
+Only borrowed objects and exact integer words are admissible. The generated
+binding checks arity and converts a zero or one result to a TIR integer
+without adopting a reference. Other raw helpers remain unavailable.
 
 Each comparison needs two fresh executions constructed from one input
 graph. Preserve shared references inside a graph, including the case

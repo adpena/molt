@@ -50,7 +50,34 @@ impl From<()> for Returned {
 // compiled caller. Each signature, cfg and symbol comes from the same row.
 // The word slice pattern checks arity before entering the runtime.
 macro_rules! bind_targets {
-    ($( $(#[$attr:meta])* $entry:ident($($arg:ident),*) -> $ret:ty = $symbol:literal, )*) => {
+    ($( $(#[$attr:meta])* $entry:ident($($arg:ident),*) -> $ret:ty = $symbol:literal, )*
+     ; predicates { $( $(#[$cfg:meta])* $predicate:ident($($param:ident: $kind:ident),*) = $link:literal, )* }) => {
+        fn invoke_predicate(
+            py: &PyToken<'_>,
+            function: RuntimeFn,
+            args: &[Object],
+        ) -> Result<Option<i64>, String> {
+            match (function, args) {
+                $( $(#[$cfg])*
+                    (RuntimeFn::$predicate, [$($param),*]) => {
+                        unsafe extern "C" {
+                            #[link_name = $link]
+                            fn target(context: u64, $($param: u64),*) -> u64;
+                        }
+                        $(let $param = bind_targets!(@operand $kind, $param);)*
+                        // SAFETY: apply pins each borrowed object and the ABI
+                        // admits only object words and checked integer values.
+                        let result = unsafe { target(py.attached_context(), $($param),*) };
+                        match result {
+                            0 | 1 => Ok(Some(result as i64)),
+                            _ => Err(format!("non-Boolean predicate result from {function:?}")),
+                        }
+                    },
+                )*
+                _ => Ok(None),
+            }
+        }
+
         unsafe fn invoke_attached_words(
             py: &PyToken<'_>,
             function: RuntimeFn,
@@ -71,6 +98,10 @@ macro_rules! bind_targets {
                 _ => None,
             }
         }
+    };
+    (@operand object, $arg:ident) => { $arg.0 };
+    (@operand i64, $arg:ident) => {
+        MoltObject::from_bits($arg.0).as_int().ok_or("expected unboxed i64 predicate argument")? as u64
     };
 }
 
@@ -1615,6 +1646,12 @@ impl ExecutionHost for Invocation<'_, '_> {
         use molt_ir::{OpKind, frame_entry::FrameEntryKind};
         for &arg in args {
             self.validate(arg)?;
+        }
+        if op.opcode == OpCode::CallRuntime
+            && let Some(function) = op.runtime
+            && let Some(answer) = invoke_predicate(self.py, function, args)?
+        {
+            return self.finish_call(op, MoltObject::from_int(answer).bits());
         }
         match (op.opcode, op.origin, args) {
             (OpCode::FunctionClosure, _, [callable]) => {

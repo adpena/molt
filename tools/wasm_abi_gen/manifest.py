@@ -1138,6 +1138,21 @@ def runtime_fn_specs(data: dict) -> list[dict]:
             rows[symbol]["python_success_type"] = entry["python_success_type"]
         form = "raw_call" if symbol in raw else "helper"
         prior = rows.get(symbol)
+        if "predicate_params" in entry:
+            operands = entry["predicate_params"]
+            if (
+                prior is not None
+                or form != "helper"
+                or result != "raw_bits"
+                or machine_result != "i64"
+                or machine_params != ["i64"] * params
+                or not isinstance(operands, list)
+                or len(operands) != params
+                or any(kind not in ("object", "i64") for kind in operands)
+            ):
+                raise WasmAbiManifestError(
+                    f"runtime predicate {symbol!r} requires typed word operands and a raw result"
+                )
         if prior is None:
             rows[symbol] = {
                 "runtime_name": symbol,

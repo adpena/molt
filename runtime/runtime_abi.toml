@@ -3474,6 +3474,8 @@ type = 2
 
 [[import]]
 name = "function_direct_call_eligible"
+# Borrowed callable, supplied argument count and call shape. Returns 0 or 1.
+predicate_params = ["object", "i64", "i64"]
 effects = "nothrow_read"
 return_contract = "raw_bits"
 type = 4

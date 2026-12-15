@@ -4637,6 +4637,9 @@ macro_rules! attached_word_targets {
         ZoneinfoTzname(a0, a1) -> u64 = "molt_zoneinfo_tzname__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_zoneinfo")]
         ZoneinfoUtcoffset(a0, a1) -> u64 = "molt_zoneinfo_utcoffset__molt_context_66fa900595616b00",
+        ; predicates {
+            FunctionDirectCallEligible(a0: object, a1: i64, a2: i64) = "molt_function_direct_call_eligible__molt_context_66fa900595616b00",
+        }
     } };
 }
 #[cfg(test)]
