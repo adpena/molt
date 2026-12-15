@@ -1670,9 +1670,11 @@ difference requires completed reference replay against pinned CPython 3.15.
 
 The linked runtime publishes static references into its registry. Its
 test image therefore retains immutable registry backing until the corpus
-process exits, bounded by 16,384 images and 512 MiB of blob and ready
-storage. Switch only between runtime transactions, after checking ready
-words. Each observation owns a fresh heap transaction, frame stack, slot
+process exits, bounded by 16,384 images and 512 MiB for blobs, ready words
+and the per-image array of unbound slots. Registry validation measures the
+widest global layout while checking names. Admission reserves that width
+before the first foreign-globals lookup needs storage. Switch only
+between runtime transactions, after checking ready words. Each observation owns a fresh heap transaction, frame stack, slot
 bindings and fuel. There is no cross-program guest state reuse.
 
 For seed 821, case 246, the validator counted ten retired definitions as

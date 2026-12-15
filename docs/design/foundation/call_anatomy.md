@@ -1732,7 +1732,9 @@ non-dunder names its own code reads, writes or deletes as globals; the module re
 (schema 6) carries it. The namespace dictionary owns every value; its slot table mirrors
 them inside the dictionary's commit primitives (insert, replace, remove, compaction,
 reset), with a row-to-slot inverse so a replacement needs no probe. A non-exact-`str` key
-degrades the table for good. Compiled reads: `GlobalSlotBase` (one runtime call per
+degrades the table for good. It clears the values and row indices in place.
+A base already held by a caller remains valid and all reads and stores take
+their by-name paths. Compiled reads: `GlobalSlotBase` (one runtime call per
 activation, merged by GVN and hoisted by LICM; the frame's globals table when it uses the
 site's layout, else an all-unbound array sized to the widest layout in the active
 registry) and `GlobalSlotGet`, whose meaning is the shared

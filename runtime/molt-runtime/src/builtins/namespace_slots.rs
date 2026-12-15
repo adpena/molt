@@ -328,12 +328,16 @@ impl NamespaceSlots {
     }
 }
 
+/// The values block never moves while the dictionary lives. Degradation
+/// clears every value and row, so bases already issued remain valid.
+#[inline]
+unsafe fn attached_table(dict: *mut u8) -> Option<&'static mut NamespaceSlots> {
+    unsafe { Some(&mut *(*dict_storage_ptr(dict)).slots.slots()?) }
+}
+
 #[inline]
 unsafe fn table_of(dict: *mut u8) -> Option<&'static mut NamespaceSlots> {
-    unsafe {
-        let table = &mut *(*dict_storage_ptr(dict)).slots.slots()?;
-        (!table.degraded).then_some(table)
-    }
+    unsafe { attached_table(dict) }.filter(|table| !table.degraded)
 }
 
 /// The live, non-degraded table of an exact dictionary.
@@ -816,7 +820,9 @@ fn active_table(py: &PyToken<'_>, layout: u32) -> Option<(*mut u8, &'static mut 
     let dict = crate::builtins::frames::globals_namespace_storage_ptr(py, globals)
         .ok()
         .flatten()?;
-    let table = unsafe { table_of(dict)? };
+    // Degraded tables keep their unbound block. Both slot reads and row
+    // replacement then miss without changing the activation's base.
+    let table = unsafe { attached_table(dict)? };
     (table.layout == layout).then_some((dict, table))
 }
 

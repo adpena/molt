@@ -262,11 +262,8 @@ impl ModuleRegistry {
     /// another registry with a wider layout between executions.
     pub(crate) fn unbound_slots(&self) -> &[molt_codegen_abi::NamespaceValueWord] {
         self.unbound_slots.get_or_init(|| {
-            let width = (0..self.count())
-                .map(|id| self.globals_of(id).iter().count())
-                .max()
-                .unwrap_or(0);
-            vec![molt_codegen_abi::NamespaceValueWord::UNBOUND; width.max(1)].into_boxed_slice()
+            vec![molt_codegen_abi::NamespaceValueWord::UNBOUND; self.image.unbound_words()]
+                .into_boxed_slice()
         })
     }
 
@@ -617,11 +614,11 @@ mod documents {
             .get()
     }
 
-    pub(super) fn select(blob: Option<(&[u8], usize)>) -> Result<(), String> {
+    pub(super) fn select(blob: Option<(&[u8], RegistryImage<'_>)>) -> Result<(), String> {
         // The sole test selects between transactions, never during execution.
         super::check_document_retired()?;
         ACTIVE.store(usize::MAX, Ordering::Release);
-        let Some((blob, rows)) = blob else {
+        let Some((blob, image)) = blob else {
             return Ok(());
         };
         static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -636,8 +633,11 @@ mod documents {
         }
         static REMAINING: AtomicUsize = AtomicUsize::new(512 * 1024 * 1024);
         let images = IMAGES.get_or_init(|| (0..16384).map(|_| OnceLock::new()).collect());
-        let words = ModuleReadyWord::block_words(rows);
-        let bytes = blob.len() + words * size_of::<AtomicU64>();
+        let words = ModuleReadyWord::block_words(image.len());
+        // Reserve the lazy miss array with its image, once per distinct blob.
+        let bytes = blob.len()
+            + words * size_of::<AtomicU64>()
+            + image.unbound_words() * size_of::<molt_codegen_abi::NamespaceValueWord>();
         let id = NEXT.load(Ordering::Relaxed);
         let slot = images.get(id).ok_or("document registry count limit")?;
         REMAINING
@@ -700,7 +700,7 @@ pub(crate) fn install_document(
                 .and_then(|symbol| symbols.get(symbol).copied()),
         );
     }
-    documents::select(Some((&input.blob, image.len())))?;
+    documents::select(Some((&input.blob, image)))?;
     Ok(bodies)
 }
 
