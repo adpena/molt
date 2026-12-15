@@ -776,26 +776,44 @@ program's live writers merely because another entry imports the same module.
 Require selector permutation, isolated closure and writer withdrawal to
 agree in diagnostics and verified IR before adopting the change.
 
-Hello verified 10/26. All 3,544 partial entries hit those same 16 refusals.
+**Current conformance at 7666fcf280.** The consumer-built release-fast
+compiler on macOS arm64 produced 3,544 partial programs, three source
+refusals and zero internal failures. **0/3,547 full CPython matches.**
+71,235 of 153,752 reached module occurrences lowered, including 62,051
+reuses. A module reports its first refusal, so new refusals can become
+visible behind a resolved one. There were 77,901 statement refusals,
+4,615 declaration layout refusals and one expression refusal.
+
+| Cell | Wall s | Discovery s | Demand s | Verified modules | Ops/program | Bytes/op including heap | Live allocations/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Differential | 1,088.769 | 942.225 | 736.566 | 71,235/153,752 | 71,166 | 249.84 | 1.301 |
+| SQLGlot | 94.807 | 90.235 | 87.682 | 130/181 | 1,112,162 | 250.50 | 1.359 |
+| Hello after SQLGlot | 0.521 | 0.284 | 0.179 | 10/26 | 10,053 | 251.31 | 1.325 |
+
+The corpus took 887.710 s to row 2,750. SQLGlot still required 14
+demand solves and refused 37 statements and 14 module layouts. All
+three cells use 216 inline bytes per op. Hello reports internal time,
+SQLGlot time to newline. These measurements use a different host and
+compiler profile from the Linux control. Nine Linux farm admission
+refusals yielded no matched comparison. The macOS evidence is
+`annotation-darwin-tbD6N7sT` in the front-half progress directory.
+
+All 3,544 partial entries hit the same 16 refusals as hello.
 Four assignments update attributes and two unpack a value. Five deletions
 require namespace deletion. Three conditionals and one try report their
 outer statement. One declaration rejects an inlined comprehension local
 (`_collections_abc`, CPython 3.15.2 gives `co_varnames == ('_name',)`).
-Inspect the first refusal per module before counting nested failures.
 Programs overlap across rows.
 
 | First refusal | Programs | Module occurrences |
 |---|---:|---:|
-| statement / Assign | 3,544 | 27,881 |
-| statement / Delete | 3,544 | 26,117 |
-| statement / If | 3,544 | 16,053 |
+| statement / Assign | 3,544 | 28,157 |
+| statement / Delete | 3,544 | 26,121 |
+| statement / If | 3,544 | 16,055 |
 | declaration_layout / Module | 3,544 | 4,612 |
 | statement / Try | 3,544 | 4,588 |
-| declaration_layout / FunctionDef | 1,526 | 3,194 |
-| declaration_layout / ClassDef | 1,203 | 2,593 |
-| statement / For | 642 | 1,229 |
+| statement / For | 654 | 1,519 |
 | statement / AnnAssign | 900 | 965 |
-| declaration_layout / AnnAssign | 480 | 480 |
 | statement / ClassDef | 276 | 277 |
 | statement / With | 152 | 152 |
 | statement / Assert | 40 | 40 |
@@ -803,16 +821,18 @@ Programs overlap across rows.
 | statement / While | 6 | 6 |
 | statement / FunctionDef | 5 | 5 |
 | statement / Raise | 4 | 4 |
+| declaration_layout / FunctionDef | 2 | 2 |
 | statement / AsyncFunctionDef | 2 | 2 |
+| declaration_layout / ClassDef | 1 | 1 |
 | expression / If | 1 | 1 |
 
-The first function layout refusals include 1,522 occurrences at heapq:58
+Before 7666fcf280 the Linux function layout refusals included 1,522 occurrences at heapq:58
 and 1,388 at functools:92. Both use nested displays inside stringized
 annotations. Discovery now derives their spelling from the decoded tree in
 one traversal. A subscript takes a tuple without outer parentheses. A
 tuple used as one element retains them. The target's string representation
 owns quotes. An unverified child refuses the entire projection. No call
-is evaluated to recover a missing spelling. Recount after this change.
+is evaluated to recover a missing spelling. The new macOS count has two remaining function layout refusals and one class layout refusal.
 
 The invariant is equality of published annotation text, stronger than
 round-trip parse equality ([Rendel and Ostermann, Haskell 2010](https://www.informatik.uni-marburg.de/~rendel/unparse/rendel10invertible.pdf), reference only).
@@ -827,6 +847,7 @@ initializer symbols, verify the complete image, run the selected backend
 and compare execution with a valid CPython oracle. None of the 3,547 rows
 reached that comparison. A fragment alone cannot supply a pass.
 
+The earlier Linux profile remains the field occupancy control.
 Live storage at first lift in `b7b08592` counts owned vector capacities
 and boxes including nested allocations. It excludes allocator overhead,
 shared interners and churn. The differential mean includes references to
