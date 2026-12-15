@@ -375,6 +375,15 @@ def place_run(
             ) as exc:
                 facts[host.name] = {"refused": str(exc)}
                 continue
+            # Reclamation has its own command-free admission. A build cannot
+            # count bytes that the collector has not actually returned.
+            if demand.builds and state.free_bytes < floor:
+                facts[host.name] = dict(
+                    asdict(state),
+                    refused="guest below build floor",
+                    below_floor=True,
+                )
+                continue
             growth = demand.backing_bytes(host)
             if purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT):
                 if state.protects_postsubmit():
@@ -447,7 +456,8 @@ def place_run(
         candidates=facts,
     )
     if not scores:
-        held = bool(facts) and all(fact.get("held") for fact in facts.values())
+        eligible = [fact for fact in facts.values() if not fact.get("below_floor")]
+        held = bool(eligible) and all(fact.get("held") for fact in eligible)
         raise (FarmHeld if held else DriverError)(
             f"farm: no reachable eligible execution host: {json.dumps(report, sort_keys=True)}"
         )

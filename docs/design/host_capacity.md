@@ -563,6 +563,13 @@ target-free run pays scratch and a command-free collector can still run.
 This protects observed holders. It cannot guarantee a running build stays
 inside its estimate or predict a later arrival.
 
+Exclude a build destination below the guest build floor before ranking.
+If only a protected host has room, wait for its holder. If all guests
+are below the floor, report the shortfalls immediately. The separate
+command-free collector can reclaim space. On 15 December 2026 an occupied
+peer caused a judge replay to select a guest with 16,315,867,136 bytes
+free against 26,843,545,600 required. Admission rejected it before compilation.
+
 Choose the lexicographic minimum in this order.
 
 1. No guest or backing deficit at the requested floor. Among hosts that
