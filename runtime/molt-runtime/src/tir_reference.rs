@@ -757,6 +757,39 @@ impl ExecutionHost for Invocation<'_, '_> {
         for &arg in args {
             self.validate(arg)?;
         }
+        let action = op.opcode.word_operation();
+        if action != molt_ir::tir::op_kinds_generated::WordOperation::None {
+            let [word] = args else {
+                return Err("word operation requires one input".into());
+            };
+            let input = if action.takes_integer() {
+                let object = MoltObject::from_bits(word.0);
+                if !object.is_int() && !object.is_ptr() {
+                    return Err("expected integer carrier".into());
+                }
+                crate::to_i64(object).ok_or("unavailable i64 carrier")? as u64
+            } else {
+                word.0
+            };
+            let bits = molt_passes::tir::evaluate_word(action, input)
+                .ok_or("invalid representation guard")?;
+            return self.finish_call(op, bits);
+        }
+        if let Some(checked) = op.opcode.checked_binary() {
+            let [a, b] = args else {
+                return Err("checked arithmetic requires two operands".into());
+            };
+            let integer = |value: &Object| {
+                crate::to_i64(MoltObject::from_bits(value.0)).ok_or("expected i64")
+            };
+            let (low, overflow) = molt_ir::tir::op_semantics::Arithmetic::from(checked)
+                .checked(integer(a)?, integer(b)?);
+            let bits = crate::builtins::numbers::int_bits_from_i128(self.py, low.into());
+            return Ok(Effect::Pair(
+                self.adopt(bits),
+                Object(MoltObject::from_bool(overflow).bits(), Source::Stable),
+            ));
+        }
         let (positive, negated) =
             molt_passes::tir::passes::value_identity::canonical_predicate(op.opcode);
         if positive == OpCode::Bool {

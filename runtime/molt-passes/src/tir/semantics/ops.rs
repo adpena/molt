@@ -7,6 +7,65 @@ use crate::tir::op_kinds_generated::{
 };
 use crate::tir::ops::OpCode;
 
+/// The result carrier is part of the primitive definition. Builders supply
+/// integer instructions. Float conversion and reinterpretation are distinct.
+pub enum WordResult<W, P> {
+    Predicate(P),
+    Integer(W),
+    Boxed(W),
+    FloatBits(W),
+    IntToFloat(W),
+}
+
+#[inline]
+pub fn generate_word<B: molt_codegen_abi::word::WordBuilder>(
+    b: &mut B,
+    action: crate::tir::op_kinds_generated::WordOperation,
+    input: B::Word,
+) -> WordResult<B::Word, B::Predicate> {
+    use crate::tir::op_kinds_generated::WordOperation as Op;
+    use WordResult::*;
+    use molt_codegen_abi::boxed_word::{self as word, BoxTag};
+    match action {
+        Op::TestInt => Predicate(word::generate_has_tag(b, input, BoxTag::Int)),
+        Op::TestBool => Predicate(word::generate_has_tag(b, input, BoxTag::Bool)),
+        Op::TestFloat => Predicate(word::generate_is_float(b, input)),
+        Op::ReadInt => Integer(word::generate_unbox_inline_int(b, input)),
+        Op::ReadBool => Predicate(word::generate_unbox_bool(b, input)),
+        Op::ReadFloat => FloatBits(input),
+        Op::IntToFloat => IntToFloat(input),
+        Op::BoxInt => Boxed(word::generate_box_inline_int(b, input)),
+        Op::None => unreachable!("missing word operation"),
+    }
+}
+
+/// Execute the generator with concrete words. Reject a payload read on
+/// the wrong arm of a guard before any bits can be mistaken for an object.
+#[cfg(any(test, feature = "reference"))]
+pub fn evaluate_word(
+    action: crate::tir::op_kinds_generated::WordOperation,
+    input: u64,
+) -> Option<u64> {
+    use crate::tir::op_kinds_generated::WordOperation as Op;
+    use molt_codegen_abi as abi;
+    match action {
+        Op::ReadInt if !abi::is_int_bits(input) => return None,
+        Op::ReadBool if !abi::is_bool_bits(input) => return None,
+        Op::ReadFloat if !abi::is_float_bits(input) => return None,
+        Op::BoxInt if !abi::fits_inline_int(input as i64) => return None,
+        Op::None => return None,
+        _ => {}
+    }
+    Some(
+        match generate_word(&mut abi::boxed_word::Evaluate, action, input) {
+            WordResult::Predicate(bit) => abi::box_bool_bits(i64::from(bit)) as u64,
+            WordResult::Integer(raw) => abi::box_int_bits(raw as i64) as u64,
+            WordResult::Boxed(bits) | WordResult::FloatBits(bits) => bits,
+            WordResult::IntToFloat(raw) => abi::box_float_bits((raw as i64) as f64) as u64,
+        },
+    )
+}
+
 /// The exact builtin class of a constant; compound constants have none here.
 fn constant_class(value: &ConstVal) -> Option<ScalarKind> {
     match value {

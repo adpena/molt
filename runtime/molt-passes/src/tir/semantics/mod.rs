@@ -4,6 +4,9 @@
 
 mod builtins;
 mod ops;
+#[cfg(feature = "reference")]
+pub use self::ops::evaluate_word;
+pub use self::ops::{WordResult, generate_word};
 #[cfg(any(test, feature = "reference"))]
 pub(super) mod reference;
 #[cfg(test)]

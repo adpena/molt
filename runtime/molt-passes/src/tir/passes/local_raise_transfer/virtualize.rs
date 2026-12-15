@@ -53,7 +53,7 @@ use crate::tir::dominators::{
 };
 use crate::tir::op_kinds_generated::{
     SimpleIrRuntimeRequirements, opcode_is_exception_handler_region_table,
-    opcode_is_immediate_tag_test_table, simpleir_runtime_requirements_table,
+    simpleir_runtime_requirements_table,
 };
 use crate::tir::passes::fast_path_expansion::rendered_int_operand;
 use crate::tir::passes::value_identity::copy_value_source;
@@ -656,7 +656,7 @@ fn plan_site(
                 {
                     tag_tests.extend(op.results.iter().map(|&r| (r, index)));
                 }
-                if opcode_is_immediate_tag_test_table(op.opcode)
+                if op.opcode.word_operation().tests_immediate()
                     && let [operand] = op.operands[..]
                     && let Some(&index) = tracked.get(&operand)
                 {
@@ -984,7 +984,7 @@ fn classify(
         if op.opcode == OpCode::Bool {
             return OpRole::FoldBool(true);
         }
-        if opcode_is_immediate_tag_test_table(op.opcode) {
+        if op.opcode.word_operation().tests_immediate() {
             return OpRole::FoldBool(false);
         }
     }

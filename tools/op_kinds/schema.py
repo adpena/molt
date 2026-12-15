@@ -309,6 +309,16 @@ _CHECKED_DEMOTION_RULES = {
     "add": "Add",
     "mul": "Mul",
 }
+_WORD_OPERATIONS = {
+    "test_int": "TestInt",
+    "test_bool": "TestBool",
+    "test_float": "TestFloat",
+    "read_int": "ReadInt",
+    "read_bool": "ReadBool",
+    "read_float": "ReadFloat",
+    "box_int": "BoxInt",
+    "int_to_float": "IntToFloat",
+}
 _RUNTIME_ARGUMENT_RULES = {
     "read_item": "ReadItem",
     "write_item": "WriteItem",
@@ -494,7 +504,6 @@ _OPCODE_FACT_SETS = (
     "inliner_numeric_raw_lane_consumer_opcodes",
     "ownership_held_view_opcodes",
     "late_compiled_function_reference_opcodes",
-    "immediate_tag_test_opcodes",
     "exception_handling_opcodes",
     "exception_handler_region_opcodes",
     "structured_scf_marker_opcodes",
@@ -545,6 +554,7 @@ __all__ = (
     "_CANONICALIZE_BINARY_TYPE_GUARDS",
     "_CANONICALIZE_COMMUTATIVE_DOMAINS",
     "_CHECKED_DEMOTION_RULES",
+    "_WORD_OPERATIONS",
     "_RUNTIME_ARGUMENT_RULES",
     "_METHOD_LOOKUP_RULES",
     "_METHOD_PAIR_USES",

@@ -320,15 +320,18 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// tag away; a raw integer is answered from its carrier, since boxing it
     /// may mint a heap owner.
     pub(crate) fn word_primitive_op(&mut self, b: &mut B, op: &TirOp) {
-        use nanbox::boxed_word::{self as word, BoxTag};
+        use crate::tir::op_kinds_generated::WordOperation as Op;
+        use crate::tir::{WordResult, generate_word};
+        use nanbox::boxed_word as word;
+        let action = op.opcode.word_operation();
         let operand = op.operands[0];
         let held = self.operands().held(operand);
         let value = self.operands().resolve(b, operand);
         let raw = scalar::word_of(b, value);
-        let reads_word = !matches!(op.opcode, OpCode::IntToFloat | OpCode::BoxInlineInt);
+        let reads_word = !action.takes_integer();
         if reads_word && held == HeldCarrier::RawI64 {
-            let (value, carrier) = match op.opcode {
-                OpCode::IsInlineInt => {
+            let (value, carrier) = match action {
+                Op::TestInt => {
                     let bit = if self.plan.is_inline_safe_int(operand) {
                         b.bit_constant(true)
                     } else {
@@ -336,14 +339,14 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                     };
                     (b.bit_value(bit), HeldCarrier::RawBool)
                 }
-                OpCode::UnboxInlineInt => (b.word_value(raw), HeldCarrier::RawI64),
-                OpCode::IsFloatWord | OpCode::IsBoolWord => {
+                Op::ReadInt => (b.word_value(raw), HeldCarrier::RawI64),
+                Op::TestFloat | Op::TestBool => {
                     let bit = b.bit_constant(false);
                     (b.bit_value(bit), HeldCarrier::RawBool)
                 }
                 // Only reachable under a test above that is false for an int.
-                OpCode::UnboxFloatWord => (b.int_to_float(raw), HeldCarrier::RawF64),
-                OpCode::UnboxBoolWord => {
+                Op::ReadFloat => (b.int_to_float(raw), HeldCarrier::RawF64),
+                Op::ReadBool => {
                     let bit = b.low_bit(raw);
                     (b.bit_value(bit), HeldCarrier::RawBool)
                 }
@@ -357,34 +360,12 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         } else {
             raw
         };
-        let (value, carrier) = match op.opcode {
-            OpCode::IsInlineInt => {
-                let bit = word::generate_has_tag(b, input, BoxTag::Int);
-                (b.bit_value(bit), HeldCarrier::RawBool)
-            }
-            OpCode::UnboxInlineInt => {
-                let raw = word::generate_unbox_inline_int(b, input);
-                (b.word_value(raw), HeldCarrier::RawI64)
-            }
-            OpCode::IsFloatWord => {
-                let bit = word::generate_is_float(b, input);
-                (b.bit_value(bit), HeldCarrier::RawBool)
-            }
-            OpCode::UnboxFloatWord => (b.bits_to_float(input), HeldCarrier::RawF64),
-            OpCode::IntToFloat => (b.int_to_float(input), HeldCarrier::RawF64),
-            OpCode::IsBoolWord => {
-                let bit = word::generate_has_tag(b, input, BoxTag::Bool);
-                (b.bit_value(bit), HeldCarrier::RawBool)
-            }
-            OpCode::UnboxBoolWord => {
-                let bit = word::generate_unbox_bool(b, input);
-                (b.bit_value(bit), HeldCarrier::RawBool)
-            }
-            OpCode::BoxInlineInt => {
-                let boxed = word::generate_box_inline_int(b, input);
-                (b.word_value(boxed), HeldCarrier::Boxed)
-            }
-            other => unreachable!("{other:?} is not a word primitive"),
+        let (value, carrier) = match generate_word(b, action, input) {
+            WordResult::Predicate(bit) => (b.bit_value(bit), HeldCarrier::RawBool),
+            WordResult::Integer(raw) => (b.word_value(raw), HeldCarrier::RawI64),
+            WordResult::Boxed(bits) => (b.word_value(bits), HeldCarrier::Boxed),
+            WordResult::FloatBits(bits) => (b.bits_to_float(bits), HeldCarrier::RawF64),
+            WordResult::IntToFloat(raw) => (b.int_to_float(raw), HeldCarrier::RawF64),
         };
         self.bind(op.results[0], value, carrier);
     }

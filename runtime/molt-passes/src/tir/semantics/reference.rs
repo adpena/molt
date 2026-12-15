@@ -2,8 +2,6 @@
 //! two unsupported executions, even identical ones, cannot validate a rewrite.
 
 use super::{ConstVal as Value, evaluate_builtin_call, evaluate_op, literal, truth};
-#[cfg(test)]
-use crate::tir::PassId;
 use crate::tir::call_targets::static_call;
 use crate::tir::module_phase::ModuleRows;
 use crate::tir::op_kinds_generated::{
@@ -19,9 +17,10 @@ use crate::tir::passes::fast_path_expansion::guarded_targets;
 #[cfg(test)]
 use crate::tir::serialize::{parse_function_text, print_function_text};
 use crate::tir::{
-    BlockId, IntRange, OpCode, TargetInfo, Terminator, TirFunction, TirModule, TirOp, TirType,
-    ValueId,
+    BlockId, OpCode, TargetInfo, Terminator, TirFunction, TirModule, TirOp, TirType, ValueId,
 };
+#[cfg(test)]
+use crate::tir::{IntRange, PassId};
 #[cfg(test)]
 use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_ir::FunctionId;
@@ -891,8 +890,27 @@ fn read<W: Clone>(values: &HashMap<ValueId, W>, ids: &[ValueId]) -> Result<Vec<W
     ids.iter().map(|id| lookup(values, id)).collect()
 }
 
-fn inline(value: &Value) -> bool {
-    matches!(value, Value::Int(x) if (IntRange::INLINE.lo..=IntRange::INLINE.hi).contains(x))
+fn immutable_word(code: OpCode, value: &Value) -> Option<Value> {
+    use molt_codegen_abi as abi;
+    let action = code.word_operation();
+    let bits = match value {
+        Value::Int(n) if action.takes_integer() => *n as u64,
+        _ if action.takes_integer() => return None,
+        Value::Int(n) if abi::fits_inline_int(*n) => abi::box_int_bits(*n) as u64,
+        Value::Bool(b) => abi::box_bool_bits(i64::from(*b)) as u64,
+        Value::Float(x) => abi::box_float_bits(*x) as u64,
+        Value::None => abi::box_none_bits() as u64,
+        // A non-immediate has no payload the immutable host can read.
+        _ => return action.tests_immediate().then_some(Value::Bool(false)),
+    };
+    let result = super::ops::evaluate_word(action, bits)?;
+    if abi::is_int_bits(result) {
+        Some(Value::Int(abi::unbox_inline_int_bits(result)))
+    } else if abi::is_bool_bits(result) {
+        Some(Value::Bool(abi::unbox_bool_bits(result) != 0))
+    } else {
+        abi::is_float_bits(result).then(|| Value::Float(f64::from_bits(result)))
+    }
 }
 
 /// Runtime calls retain the *actual* callee. Never use the opcode that the
@@ -940,12 +958,11 @@ fn step(
             Int(i64::try_from(if code == FloorDiv { q } else { r }).ok()?)
         }
         (BoxVal, [value]) => value.clone(),
-        (IsInlineInt, [v]) => Bit(inline(v)),
-        (IsBoolWord, [v]) => Bit(matches!(v, Bit(_))),
-        (IsFloatWord, [v]) => Bit(matches!(v, Float(_))),
-        (BoxInlineInt | UnboxInlineInt, [v]) if inline(v) => v.clone(),
-        (UnboxFloatWord, [v @ Float(_)]) | (UnboxBoolWord, [v @ Bit(_)]) => v.clone(),
-        (IntToFloat, [Int(n)]) => Float(*n as f64),
+        (_, [v])
+            if code.word_operation() != crate::tir::op_kinds_generated::WordOperation::None =>
+        {
+            immutable_word(code, v)?
+        }
         (FloatSqrt, [Float(n)]) if *n >= 0.0 => Float(n.sqrt()),
         (Pos, [v @ (Int(_) | Float(_))]) => v.clone(),
         (BitNot, [Int(n)]) => Int(!n),

@@ -1612,9 +1612,18 @@ ownership_held_view_opcodes = ["StaticCellLoad", "FunctionClosure", "ProbeInline
 # TIR-only operands that can name a compiled function without a wire kind.
 late_compiled_function_reference_opcodes = ["DirectCall", "CodeIs", "StringLiteralCellReady"]
 
-# Tests that a boxed word is an immediate (an inline int, a bool or a float
-# word). An immediate owns no heap object, so its release runs no finalizer.
-immediate_tag_test_opcodes = ["IsInlineInt", "IsBoolWord", "IsFloatWord"]
+# Word tests and payload operations. Lowering emits their instruction
+# sequence and concrete execution evaluates that same sequence.
+word_operations = [
+    { opcode = "IsInlineInt", rule = "test_int" },
+    { opcode = "IsBoolWord", rule = "test_bool" },
+    { opcode = "IsFloatWord", rule = "test_float" },
+    { opcode = "UnboxInlineInt", rule = "read_int" },
+    { opcode = "UnboxBoolWord", rule = "read_bool" },
+    { opcode = "UnboxFloatWord", rule = "read_float" },
+    { opcode = "BoxInlineInt", rule = "box_int" },
+    { opcode = "IntToFloat", rule = "int_to_float" },
+]
 
 # proven_result_type_seed_opcodes: constants whose intrinsic result type is
 # useful as a proven-map seed. This is intentionally separate from
