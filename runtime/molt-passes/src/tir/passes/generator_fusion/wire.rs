@@ -13,7 +13,8 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::clone_support::{LabelAllocator, function_label_ids};
 use crate::tir::dominators::{
-    exception_edge_binds_handler_arguments, exception_label_to_block, exception_transfer_target,
+    build_pred_map, compute_dominator_tree, exception_edge_binds_handler_arguments,
+    exception_label_to_block, exception_transfer_target,
 };
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
@@ -153,7 +154,7 @@ pub(super) fn wire_fused_loop(
     caller.block_mut(old_header).args.clear();
     caller.block_mut(clone.entry).args = carried.clone();
     caller.block_mut(post_block).args = continued.clone();
-    if !rewire_consumer_header_edges(caller, candidate, old_header, clone.entry, post_block) {
+    if !rewire_consumer_header_edges(caller, old_header, clone.entry, post_block) {
         return false;
     }
 
@@ -373,84 +374,33 @@ fn delete_frame_creation_ops(
     }
 }
 
-/// Rewire the consumer's old loop-header edges after the generator body has been
-/// spliced in. The old loop header has predecessors of two kinds:
-///   * the **continue** back-edge(s) from inside the consumer body region
-///     (blocks reachable from `body_block` without leaving the loop) →
-///     retargeted to `post_block` (the generator's post-yield continuation);
-///   * the **entry** edge(s) from outside the loop → retargeted to `preheader`
-///     (the generator's cloned entry).
-///
-/// Each edge keeps its arguments: the new target takes the values the header
-/// carried. Returns `false` if the header has no entry edge.
+/// A resume is a back edge of the original consumer loop. Walking forward
+/// from the body also reaches the next activation through an early exit and
+/// an enclosing loop. Such an edge must acquire a fresh frame identity.
 fn rewire_consumer_header_edges(
     caller: &mut TirFunction,
-    candidate: &FusionCandidate,
     old_header: BlockId,
     preheader: BlockId,
     post_block: BlockId,
 ) -> bool {
-    // The consumer body region: blocks reachable from `body_block` without
-    // passing through the old header or the loop exit (those bound the region).
-    let body_region = reachable_avoiding(
-        caller,
-        candidate.body_block,
-        &[old_header, candidate.exit_block],
-    );
-
-    let mut preds: Vec<BlockId> = caller
-        .block_ids()
-        .filter(|&b| {
-            caller
-                .get_block(b)
-                .is_some_and(|block| block.terminator.has_successor(old_header))
-        })
-        .collect();
-    preds.sort_unstable();
+    let predecessors = build_pred_map(caller);
+    let tree = compute_dominator_tree(caller, &predecessors);
     let mut entered = false;
-    for pred in preds {
-        let new_target = if body_region.contains(&pred) {
-            post_block // continue edge
-        } else {
-            entered = true;
-            preheader // entry edge
-        };
-        if let Some(b) = caller.get_block_mut(pred) {
-            b.terminator.for_each_edge_mut(|target, _| {
+    for &pred in &predecessors[&old_header] {
+        let resume = tree.dominates(old_header, pred);
+        caller
+            .block_mut(pred)
+            .terminator
+            .for_each_edge_mut(|target, _| {
                 if *target == old_header {
-                    *target = new_target;
+                    if resume {
+                        *target = post_block;
+                    } else {
+                        *target = preheader;
+                        entered |= tree.contains(pred);
+                    }
                 }
             });
-        }
     }
     entered
-}
-
-/// The set of blocks reachable from `start` via terminator edges WITHOUT
-/// entering any block in `barriers` (the barriers bound the search; `start`
-/// itself is included even if it is a barrier).
-fn reachable_avoiding(
-    caller: &TirFunction,
-    start: BlockId,
-    barriers: &[BlockId],
-) -> HashSet<BlockId> {
-    let barrier: HashSet<BlockId> = barriers.iter().copied().collect();
-    let mut seen = HashSet::default();
-    let mut stack = vec![start];
-    seen.insert(start);
-    while let Some(b) = stack.pop() {
-        let succs = caller
-            .get_block(b)
-            .map(|block| block.terminator.successors())
-            .unwrap_or_default();
-        for s in succs {
-            if barrier.contains(&s) {
-                continue;
-            }
-            if seen.insert(s) {
-                stack.push(s);
-            }
-        }
-    }
-    seen
 }

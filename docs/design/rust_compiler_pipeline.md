@@ -603,6 +603,14 @@ declines is a lower bound. One verifier failure exposed that restoring a
 comprehension home on unwind lost pending-event provenance in a suspended
 frame. Both storage forms must publish the same unwind fact.
 
+Run `2732e41b` at `973af5a70b` reduced the same SQLGlot partial row
+from 124.869 to 81.135 s. Initializer solves fell from 5,112 to 366,
+contextual solves from 4,810 to 64. Peak child RSS across the application
+pair rose from 2,938,568 to 2,971,672 KiB. The five application and
+suspension rows agreed excluding selectors and timers. The suspended
+comprehension passed optimization. All other 39 reproduced panics came
+from generator fusion in one shared imported function.
+
 Run `051ce80a` at `fd9831c185` on the same host bound fragment callees.
 The first SQLGlot row arrived after 158.804 s, including 156.225 s of discovery.
 This is time to a partial answer. Its 76/181 verified modules and hello’s 4/26
@@ -2065,6 +2073,13 @@ both key/value pairs before calling their hashes. These cases rule out a model
 that evaluates and materializes each operand in one step.
 
 ### Region transitions
+
+An edge into a fused consumer resumes the yielded activation exactly when
+the old header dominates its source. A forward walk from the body can
+cross a break and the enclosing loop's latch, misclassifying the next
+activation as a resume. Only an executable entry establishes identity.
+See [LLVM loop terminology](https://llvm.org/docs/LoopTerminology.html)
+(Apache-2.0 with LLVM exceptions). Use the existing full CFG dominators.
 
 A suspended protected region keeps both its label and whether it has
 already pushed its exception level. Replaying a lexical marker cannot
