@@ -9,11 +9,13 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from molt.cli import source_record_store as records
+from molt.storage_settings import ByteSize
 from tests.process_guard_common import (
     close_owned_multiprocessing_child,
     install_module_view,
@@ -2135,14 +2137,39 @@ def test_queue_past_its_byte_limit_drops_the_largest_record(
     assert _peer_keys(tmp_path) == ["small"]
 
 
-def test_every_connection_bounds_the_wal_it_leaves(tmp_path: Path) -> None:
-    store = records.source_record_store(tmp_path)
-    assert store.put("intrinsic-facts", "k", b"x", generation="g")
-    connection = store._connect()
-    assert connection.execute("PRAGMA journal_size_limit").fetchone() == (
-        records._JOURNAL_SIZE_LIMIT_BYTES,
+def test_every_connection_bounds_the_wal_it_leaves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A size limit at checkpoint alone leaves a pinned WAL unbounded.
+    monkeypatch.setattr(records, "_JOURNAL_SIZE_LIMIT_BYTES", 1 << 20)
+    cap = ByteSize(4 << 20)
+    monkeypatch.setattr(
+        records, "HOST_STORAGE", replace(records.HOST_STORAGE, source_record_pages=cap)
     )
+    store = records.source_record_store(tmp_path)
+    data = b"x" * (256 << 10)
+    for key in range(32):
+        assert store.put("module-lowering", str(key), data, generation="g")
+    assert store.path.stat().st_size <= cap.bytes
+    assert store.get("module-lowering", "0", generation="g", max_bytes=None) is None
+    assert (
+        store.get("module-lowering", "31", generation="g", max_bytes=None).payload
+        == data
+    )
+    with closing(sqlite3.connect(store.path)) as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT 1 FROM records").fetchone()
+        for key in range(32, 64):
+            if not store.put("module-lowering", str(key), data, generation="g"):
+                break
+        else:
+            pytest.fail("writer kept appending past a held snapshot")
+        size = store.physical_bytes()["wal"]
+        assert not store.put("intrinsic-facts", "k", b"x", generation="g")
+        assert store.physical_bytes()["wal"] == size
+    assert store.put("intrinsic-facts", "k", b"x", generation="g")
     store.close()
+    assert store.path.stat().st_size <= cap.bytes
 
 
 @pytest.mark.parametrize("moved", ["import-scan", "activation-classes"])
