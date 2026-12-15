@@ -1798,6 +1798,11 @@ establishes success even when an earlier exception remains pending.
 * Count refusals, missing meanings and never-fired rules separately.
   A stop before execution supplies no verdict. Today's callback site
   identifies the last entered operation and may precede the actual fault.
+  The test runtime and the image share one first-failure record for the
+  observation. A worker with no attached image records its callback kind
+  there before raising the temporary exception. Catching that exception
+  cannot convert a refusal into a guest result. Only the record crosses
+  threads. The interpreter image and its borrowed values stay local.
 
 Reuse the corpus entry, debug prefix bisect and pass deltas for routing,
 first difference and before/after comparisons. The SimpleIR solver tool

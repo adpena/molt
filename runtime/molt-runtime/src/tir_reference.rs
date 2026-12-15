@@ -28,6 +28,7 @@ use molt_passes::tir::{
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 enum Returned {
     Object(u64),
@@ -190,7 +191,7 @@ struct Image<'doc> {
     tasks: RefCell<HashMap<*mut u8, (molt_ir::FunctionId, TaskFrame)>>,
     constructors: RefCell<HashMap<molt_ir::FunctionId, TaskFrame>>,
     class_slots: OnceCell<HashMap<molt_ir::ClassId, u64>>,
-    failure: RefCell<Option<String>>,
+    failure: Arc<OnceLock<String>>,
 }
 
 thread_local! {
@@ -344,7 +345,7 @@ impl Image<'_> {
         let result = self.program.invoke(id, host, args, &self.fuel, |op| {
             self.reached.borrow_mut().insert(op);
         });
-        if let Some(reason) = self.failure.borrow().as_ref() {
+        if let Some(reason) = self.failure.get() {
             return Err(reason.clone());
         }
         match result? {
@@ -429,10 +430,21 @@ impl std::fmt::Display for CallbackSite {
     }
 }
 
+#[derive(Debug)]
+enum CallbackKind {
+    Module,
+    Poll,
+    Function,
+}
+
 /// Compiler callbacks and module loaders share the same failure channel.
 /// A missing body must stop this observation even if guest code catches
 /// the temporary exception used to unwind through the runtime.
-fn callback_result(py: &PyToken<'_>, run: impl FnOnce(&Image<'_>) -> Result<u64, String>) -> u64 {
+fn callback_result(
+    py: &PyToken<'_>,
+    kind: CallbackKind,
+    run: impl FnOnce(&Image<'_>) -> Result<u64, String>,
+) -> u64 {
     let result = Image::current(|image| {
         // Static calls use the stepper's explicit stack. Reentrant runtime
         // callbacks, however, consume the libtest thread stack even if
@@ -441,7 +453,7 @@ fn callback_result(py: &PyToken<'_>, run: impl FnOnce(&Image<'_>) -> Result<u64,
         const MAX_HOST_CALLBACKS: usize = 16;
         let depth = image.callback_depth.get();
         let caller = image.last_step.get();
-        let result = if depth >= MAX_HOST_CALLBACKS {
+        if depth >= MAX_HOST_CALLBACKS {
             image.exhausted.set(true);
             Err(format!("host callback depth limit ({MAX_HOST_CALLBACKS})"))
         } else {
@@ -456,18 +468,18 @@ fn callback_result(py: &PyToken<'_>, run: impl FnOnce(&Image<'_>) -> Result<u64,
             image.last_step.set(caller);
             image.callback_depth.set(depth);
             result
-        };
-        if let Err(reason) = &result {
-            image
-                .failure
-                .borrow_mut()
-                .get_or_insert_with(|| reason.clone());
         }
-        result
     });
     match result {
         Ok(bits) => bits,
-        Err(reason) => crate::raise_exception::<u64>(py, crate::BuiltinExc::SystemError, &reason),
+        Err(reason) => {
+            // A runtime worker can catch the temporary exception. Publish
+            // the refusal even if that thread has no interpreter image.
+            if let Some(failure) = crate::runtime_state(py).reference_failure.get() {
+                failure.get_or_init(|| format!("{kind:?} callback: {reason}"));
+            }
+            crate::raise_exception::<u64>(py, crate::BuiltinExc::SystemError, &reason)
+        }
     }
 }
 
@@ -476,7 +488,7 @@ pub(crate) fn executing_document() -> bool {
 }
 
 pub(crate) fn module_body(py: &PyToken<'_>, id: u32, args: &[u64]) -> u64 {
-    callback_result(py, |image| {
+    callback_result(py, CallbackKind::Module, |image| {
         let body = image
             .initializers
             .get(id as usize)
@@ -523,7 +535,7 @@ extern "C" fn poll_tir(context: u64, address: u64) -> i64 {
     // SAFETY: the attached runtime lends the token and pins the raw
     // task for the entire invocation, including nested calls.
     let py = unsafe { PyToken::from_attached_context(context) };
-    callback_result(py, |image| {
+    callback_result(py, CallbackKind::Poll, |image| {
         let ptr = crate::provenance::abi::mut_ptr::<u8>(address).ok_or("invalid poll frame")?;
         let (id, _) = image
             .tasks
@@ -547,7 +559,7 @@ extern "C" fn enter_tir(context: u64, closure: u64, address: u64, count: u64) ->
     // trampoline. The runtime supplies its attached context and lends the
     // complete bound argument slice until return.
     let py = unsafe { PyToken::from_attached_context(context) };
-    callback_result(py, |image| {
+    callback_result(py, CallbackKind::Function, |image| {
         let ptr = abi::const_ptr::<u64>(address).ok_or("invalid argument address")?;
         let args = unsafe { abi::slice(ptr, count) }.ok_or("invalid argument range")?;
         image.callback(py, closure, args)
@@ -576,8 +588,7 @@ pub(crate) fn admit_cell_binding(id: u32, base: u64, names: usize, functions: us
         if !admitted {
             image
                 .failure
-                .borrow_mut()
-                .get_or_insert_with(|| format!("invalid static cell binding for module {id}"));
+                .get_or_init(|| format!("invalid static cell binding for module {id}"));
         }
         Ok(admitted)
     })
@@ -1298,7 +1309,7 @@ pub(crate) unsafe fn observe_release(py: &PyToken<'_>, ptr: *mut u8, flags: u32)
                 }
             }
             if let Some(reason) = reason {
-                image.failure.borrow_mut().get_or_insert(reason);
+                let _ = image.failure.set(reason);
             }
         }
         Ok(())
@@ -3260,11 +3271,15 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                     tasks: Default::default(),
                     constructors: Default::default(),
                     class_slots: OnceCell::new(),
-                    failure: RefCell::default(),
+                    failure: Arc::default(),
                 };
                 image.install(|| {
                     RuntimeTestTransaction::with_explicit_capabilities(&grants, |py| {
                         result = (|| {
+                            crate::runtime_state(py)
+                                .reference_failure
+                                .set(Arc::clone(&image.failure))
+                                .map_err(|_| "reference transaction already bound")?;
                             let mut host = Invocation::new(py, slots, &image.cells);
                             let returned = image.invoke(&mut host, image.program.entry(), &[])?;
                             dec_ref_bits(py, returned);
@@ -3278,8 +3293,8 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 let retirement = crate::builtins::module_table::check_document_retired()
                     .and_then(|()| image.check_retired());
                 if let Err(retirement) = retirement {
-                    let failure = image.failure.borrow();
-                    return Err(match failure.as_ref().or(result.as_ref().err()) {
+                    let failure = image.failure.get();
+                    return Err(match failure.or(result.as_ref().err()) {
                         Some(reason) => format!("{reason} (retirement: {retirement})"),
                         None => retirement,
                     });
@@ -3308,8 +3323,8 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 if image.contradicted.get() && !limited {
                     difference = Some(format!("{stage:?}"));
                 }
-                if let Some(reason) = image.failure.into_inner() {
-                    return Err(reason);
+                if let Some(reason) = image.failure.get() {
+                    return Err(reason.clone());
                 }
                 let actual_exit = result?;
                 // Include writes from finalizers and the runtime's atexit phase.

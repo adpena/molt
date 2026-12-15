@@ -398,6 +398,10 @@ fn next_runtime_serial() -> u64 {
 
 pub(crate) struct RuntimeState {
     policy: OnceLock<RuntimePolicy>,
+    // A replay owns one cold runtime. Its workers may report a refusal,
+    // but never receive a pointer to the caller's thread-local TIR image.
+    #[cfg(test)]
+    pub(crate) reference_failure: OnceLock<Arc<OnceLock<String>>>,
     /// External native threads borrowing this exact heap, plus its closed bit.
     #[cfg(not(target_arch = "wasm32"))]
     thread_borrow_admission: AtomicUsize,
@@ -565,6 +569,8 @@ impl RuntimeState {
             policy: OnceLock::new(),
             #[cfg(not(target_arch = "wasm32"))]
             thread_borrow_admission: AtomicUsize::new(0),
+            #[cfg(test)]
+            reference_failure: OnceLock::new(),
             recursion_limit: AtomicU64::new(super::recursion::DEFAULT_RECURSION_LIMIT as u64),
             gc: crate::object::gc::GcRuntimeState::new(pending_work.clone()),
             gc_running: AtomicBool::new(false),
