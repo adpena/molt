@@ -553,8 +553,8 @@ fn native_preparation_streams_final_callbacks_for_module_and_batch_paths() {
         for skip_ir_passes in [false, true] {
             for callback in [false, true] {
                 let ops = if callback {
-                    // The frame's custody of the parameter ends here; drop
-                    // insertion makes it a release that may run a finalizer.
+                    // The activation owns the transferred parameter and its
+                    // custody ends here: a release that may run a finalizer.
                     vec![
                         callback_op(OpKind::CustodyEnd, &["owned"], None),
                         callback_op(OpKind::RetVoid, &[], None),
@@ -562,8 +562,12 @@ fn native_preparation_streams_final_callbacks_for_module_and_batch_paths() {
                 } else {
                     vec![callback_op(OpKind::RetVoid, &[], None)]
                 };
+                let mut main = callback_function("molt_main", &["owned"], ops);
+                if callback {
+                    main.parameter_custody = vec![molt_ir::ParameterCustody::Transferred];
+                }
                 let mut ir = SimpleIR {
-                    functions: vec![callback_function("molt_main", &["owned"], ops)],
+                    functions: vec![main],
                     profile: None,
                 };
                 let mut backend = SimpleBackend::new(None, Default::default());
