@@ -6335,6 +6335,7 @@ pytest = [
 # LLVM SDK) and refuses with the install command when one is missing.
 [[rule]]
 name = "rust-clippy-changed"
+cargo_target_access = "shared-child"
 toolchains = ["python", "rustc", "cargo"]
 # Lint answers for the lane alone and replays cached crates, so `land` runs it
 # in the lane before it queues (HF-710), and the consumer gate runs it before
@@ -6372,6 +6373,7 @@ gates = [
 # with 67 red lib tests on 2026-12-10.
 [[rule]]
 name = "rust-test-changed"
+cargo_target_access = "shared-child"
 toolchains = ["python", "rustc", "cargo"]
 commit = true
 description = "Whole-crate lib tests, in every declared profile and feature cell, for every Cargo package a change reaches."

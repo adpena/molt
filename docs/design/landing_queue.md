@@ -1379,9 +1379,9 @@ crate as narrowed in that cell. CI still runs the source verbatim. HF-205 is rep
 The selector runs each cell as a child of its own process under the gate's
 environment, guard and Cargo target, as `check_changed_clippy` does (it also
 runs the registered `run_runtime_test_gate.py` wasi-clippy wrapper as a
-child). The rule's toolchains (`python`, `rustc`, `cargo`) resolve to
-shared Cargo target access, so the gate runtime admits output capacity for
-the gate as it does for `rust-clippy-changed`. The runtime gate cell (rule 1)
+child). Both selectors declare `shared-child`. They keep shared target
+ordering and host backing protection. Cargo output admission belongs to the
+actual writer after selection and reuse. The runtime gate cell (rule 1)
 is invoked as its declared argv.
 
 **Accounting.** Cargo runs with stderr joined into stdout on one pipe. Cargo

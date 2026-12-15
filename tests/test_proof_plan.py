@@ -12311,6 +12311,13 @@ def test_local_cargo_target_effects_preserve_tools_commands_and_projection():
         == "isolated"
     )
     assert projection["cargo_target_access"]["local.frontend-ir-assembly.0"] == "shared"
+    for rule in ("rust-test-changed", "rust-clippy-changed"):
+        access = CargoTargetAccess(projection["cargo_target_access"][f"local.{rule}.0"])
+        assert access.shares_target and access is CargoTargetAccess.SHARED_CHILD
+        assert (
+            CargoTargetAccess.union([access, CargoTargetAccess.SHARED])
+            is CargoTargetAccess.SHARED
+        )
     assert (
         projection["cargo_target_access"]["local.frontend-ir-assembly.pytest-select-0"]
         == "none"

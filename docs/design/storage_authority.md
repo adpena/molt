@@ -1361,8 +1361,11 @@ replayed 5,337 passes and 1 ignored test with identical counts. The cold
 gate took 179.277569 s. The hit took 31.244134 s including a 2.83 s
 child. The outer gate started reclaim before selection and free space went
 from 26,668,740,608 to 40,118,505,472 bytes. The controller now accepts `shared-child` to delegate
-output admission to the actual Cargo writer. The two rules can opt in after
-the pinned reader lands. The host still reserves potential growth at placement while
+output admission to the actual Cargo writer. The two changed-crate rules opt in after
+reader `1c9bd877c1`. On the same host, run `caf4b7c9043247cb52c7faa49b66538d`
+reused the six cells in 2.567191 s at presubmit. Postsubmit saw the changed
+root tree and executed them in 201.375343 s with identical results. Neither
+selector reclaimed disk before deciding whether a child was needed. The host still reserves potential growth at placement while
 the images are sparse. The two gates shared one 21,474,836,480-byte
 reservation. Cross-run backing reuse remains open.
 
