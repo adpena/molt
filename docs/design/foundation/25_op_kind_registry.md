@@ -1574,6 +1574,13 @@ re-measured.
 
 #### Corpus lifetime and independent checks (2026-12-14)
 
+For a repeatable development sample, pass
+`--tir-reference --tir-sample --files-from <corpus>` to `tests/molt_diff.py`.
+After normal discovery, rank repository-relative paths by SHA-256 within
+each suite and merge by the fraction already sampled, up to 200 programs.
+This keeps discovery order and prior verdicts out of selection. Report the
+sample separately from the full run.
+
 The comparison unit is a program on one selected backend. The corpus owns
 one guarded reference process and the differential batch compiler. A
 request carries the actual backend document, target pipeline, capabilities,

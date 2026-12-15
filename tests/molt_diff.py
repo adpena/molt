@@ -1566,6 +1566,34 @@ def _constrain_jobs_for_memory_guard(
     return safe_jobs
 
 
+def _judge_sample(files: Sequence[Path], size: int = 200) -> list[Path]:
+    """Stratify by differential suite. Path hashes keep selection independent
+    of outcomes, discovery order, checkout and Python's randomized hash.
+    """
+    from fractions import Fraction
+
+    groups: dict[str, list[tuple[bytes, str, Path]]] = {}
+    for path in files:
+        name = test_policy.normalize_repo_relative(path)
+        parts = Path(name).parts
+        suite = (
+            parts[2]
+            if len(parts) > 3 and parts[:2] == ("tests", "differential")
+            else ""
+        )
+        groups.setdefault(suite, []).append(
+            (hashlib.sha256(name.encode()).digest(), name, path)
+        )
+    # Merge the strata by fraction already selected. Every nonempty suite
+    # contributes one before any contributes a second.
+    ranked = [
+        (Fraction(i, len(rows)), key, name, path)
+        for rows in groups.values()
+        for i, (key, name, path) in enumerate(sorted(rows))
+    ]
+    return sorted(path for _, _, _, path in sorted(ranked)[:size])
+
+
 def _order_test_files(files: list[Path], jobs: int) -> list[Path]:
     mode = os.environ.get("MOLT_DIFF_ORDER", "auto").strip().lower()
     if mode not in {"auto", "name", "size-asc", "size-desc"}:
@@ -4530,6 +4558,7 @@ def run_diff(
     deadline_s: float | None = None,
     oracle_version: str | None = None,
     tir_reference: compat_backends.TirCorpus | None = None,
+    tir_sample: bool = False,
 ) -> dict:
     admission = _AdmissionDeadline.for_run(deadline_s, targets)
     diff_output_layout.admit(
@@ -4582,6 +4611,8 @@ def run_diff(
     test_files = list(
         test_policy.collect_test_files(selected_targets, pattern=_diff_glob())
     )
+    if tir_sample:
+        test_files = _judge_sample(test_files)
     if jobs is None:
         jobs = _default_jobs() if len(test_files) > 1 else 1
     run_id = _diff_run_id()
@@ -5200,6 +5231,11 @@ if __name__ == "__main__":
         ),
     )
     parser.add_argument(
+        "--tir-sample",
+        action="store_true",
+        help="Select a fixed suite-stratified sample of up to 200 programs for --tir-reference",
+    )
+    parser.add_argument(
         "--tir-reference",
         action="store_true",
         help="Replay each selected compiler input with this checkout's runtime test image",
@@ -5311,6 +5347,8 @@ if __name__ == "__main__":
         ):
             parser.error("--tir-reference requires the pinned CPython target")
 
+    if args.tir_sample and not args.tir_reference:
+        parser.error("--tir-sample requires --tir-reference")
     target_paths: list[str] = list(args.file)
     for list_path in args.files_from:
         try:
@@ -5319,6 +5357,8 @@ if __name__ == "__main__":
             print(f"Failed to read --files-from {list_path}: {exc}", file=sys.stderr)
             sys.exit(2)
         target_paths.extend(entries)
+    if args.tir_sample and not target_paths:
+        parser.error("--tir-sample requires a corpus")
 
     _configure_diff_artifact_environment(
         repo_root=_repo_root(),
@@ -5350,6 +5390,7 @@ if __name__ == "__main__":
                     build_profile=build_profile,
                     targets=backend_targets,
                     tir_reference=tir_reference,
+                    tir_sample=args.tir_sample,
                     target_python=args.molt_target_python,
                     jobs=args.jobs,
                     log_dir=log_dir,
