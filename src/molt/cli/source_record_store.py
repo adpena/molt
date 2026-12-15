@@ -6,8 +6,8 @@ step 3 moves lowerings and retires this store). Raw reads
 never renew retention: consumers admit the returned bytes, then refresh the
 immutable observation. Its random revision and observed use fence replacement
 and concurrent reuse. Generation is provenance, not a separate retention clock.
-The global cache byte/age policy owns row retirement through bounded metadata
-observations.
+The publisher retires least recently used rows under the SQLite write lock.
+Global age and byte maintenance may release them earlier.
 
 Corrupt stores are unavailable to this process. Their files are never unlinked:
 SQLite peers may still own the database and WAL. Busy/full/read-only stores
@@ -47,6 +47,7 @@ from molt.default_paths import (
     _default_molt_cache,
     shared_cache_lock_path,
 )
+from molt.storage_settings import HOST_STORAGE
 from molt.sqlite_failure import SqliteFailure, classify_sqlite_failure
 
 # Import scans and module analyses are immutable record files
@@ -230,8 +231,78 @@ def _close_connection(
             _release_file_lock(lifetime)
 
 
+def _page_limit(connection: sqlite3.Connection) -> tuple[int, int]:
+    (page_bytes,) = connection.execute("PRAGMA page_size").fetchone()
+    return page_bytes, HOST_STORAGE.source_record_pages.bytes // page_bytes
+
+
+def _begin_publication(connection: sqlite3.Connection, wal: Path) -> None:
+    """Stop appending behind a long-lived snapshot. Never wait for a reader."""
+
+    def full() -> bool:
+        try:
+            return wal.stat().st_size >= _JOURNAL_SIZE_LIMIT_BYTES
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise sqlite3.OperationalError("cannot measure source record WAL") from exc
+
+    if full():
+        (timeout,) = connection.execute("PRAGMA busy_timeout").fetchone()
+        connection.execute("PRAGMA busy_timeout = 0").close()
+        try:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").close()
+        finally:
+            connection.execute(f"PRAGMA busy_timeout = {timeout}").close()
+    connection.execute("BEGIN IMMEDIATE").close()
+    # A competing publisher may have filled the journal while we waited.
+    try:
+        if full():
+            raise sqlite3.OperationalError("source record WAL pinned by a reader")
+    except BaseException:
+        connection.execute("ROLLBACK").close()
+        raise
+
+
+def _reserve_pages(connection: sqlite3.Connection, payload_bytes: int) -> None:
+    """Reuse freed pages before extending the database. SQLite enforces the
+    physical ceiling, including page splits and index updates. A failed insert
+    rolls back its evictions with the rest of the write transaction.
+    """
+    page_bytes, limit = _page_limit(connection)
+    (pages,) = connection.execute("PRAGMA page_count").fetchone()
+    # Keep one batch available for indexes and partially occupied pages.
+    needed = (
+        payload_bytes + SOURCE_RECORD_BATCH_MAX_BYTES + page_bytes - 1
+    ) // page_bytes
+    if pages + needed <= limit:
+        return
+    # SQLite cannot lower max_page_count below an existing file's page
+    # count. Never turn a put into an unbounded migration transaction.
+    if pages > limit:
+        raise sqlite3.OperationalError(
+            "source record database exceeds the store budget"
+        )
+    if needed >= limit:
+        raise sqlite3.OperationalError("source record exceeds the store budget")
+    for retired in range(SOURCE_RECORD_BATCH_MAX_RECORDS + 1):
+        (free,) = connection.execute("PRAGMA freelist_count").fetchone()
+        if pages - free + needed <= limit:
+            return
+        if retired == SOURCE_RECORD_BATCH_MAX_RECORDS:
+            break
+        removed = connection.execute(
+            "DELETE FROM records WHERE (kind,key) IN ("
+            " SELECT kind,key FROM recency ORDER BY used_ns,kind,key LIMIT 1)"
+        ).rowcount
+        if not removed:
+            break
+    raise sqlite3.OperationalError("source records cannot release enough pages")
+
+
 def _save_pending_chunk(
     connection: sqlite3.Connection,
+    wal: Path,
     chunk: Sequence[tuple[_RecordAddress, _PendingRecord]],
     now: int,
 ) -> None:
@@ -240,8 +311,9 @@ def _save_pending_chunk(
     Each row gets a fresh revision and its recency stamp at save time, as an
     immediate put does; a queued time would look old to the eviction fence.
     """
-    connection.execute("BEGIN IMMEDIATE").close()
+    _begin_publication(connection, wal)
     try:
+        _reserve_pages(connection, sum(len(record.payload) for _, record in chunk))
         connection.executemany(
             "INSERT OR REPLACE INTO records"
             " (kind, key, generation, payload, revision)"
@@ -291,7 +363,9 @@ class SaveResult:
     dropped: int
 
 
-def _save_renewals(connection: sqlite3.Connection, renewals: _Renewals) -> int:
+def _save_renewals(
+    connection: sqlite3.Connection, wal: Path, renewals: _Renewals
+) -> int:
     """Write the queued renewals in one transaction; return the renewed rows.
 
     Cargo's ``DeferredGlobalLastUse`` saves last-use stamps the same way,
@@ -313,7 +387,7 @@ def _save_renewals(connection: sqlite3.Connection, renewals: _Renewals) -> int:
         for (kind, key, generation, revision, used_ns), now in renewals.items()
     ]
     renewals.clear()
-    connection.execute("BEGIN IMMEDIATE").close()
+    _begin_publication(connection, wal)
     try:
         renewed = connection.executemany(_RENEW_RECORD, rows).rowcount
         connection.execute("COMMIT").close()
@@ -608,6 +682,7 @@ class SourceRecordStore:
             cache_root, _STORE_NAMESPACE
         )
         self.path = cache_root / STORE_RELATIVE_PATH
+        self._wal = Path(f"{self.path}-wal")
         self._pid = os.getpid()
         self._lock = threading.Lock()
         self._connection_resources: _ConnectionResources | None = None
@@ -696,31 +771,15 @@ class SourceRecordStore:
     ) -> bool:
         if not isinstance(payload, bytes):
             raise TypeError("source record payload must be bytes")
-        if self._pid != os.getpid():
+        if self._pid != os.getpid() or len(payload) > _PENDING_BYTES_LIMIT:
             return False
         if self._pinned_by_operation():
             return self._queue(kind, key, payload, generation=generation)
         now = time.time_ns()
 
         def store(connection: sqlite3.Connection) -> None:
-            connection.execute("BEGIN IMMEDIATE").close()
-            try:
-                connection.execute(
-                    "INSERT OR REPLACE INTO records"
-                    " (kind, key, generation, payload, revision)"
-                    " VALUES (?, ?, ?, ?, randomblob(16))",
-                    (kind, key, generation, payload),
-                )
-                connection.execute(
-                    "INSERT OR REPLACE INTO recency (kind, key, used_ns)"
-                    " VALUES (?, ?, ?)",
-                    (kind, key, now),
-                )
-                connection.execute("COMMIT").close()
-            except BaseException:
-                if connection.in_transaction:
-                    connection.execute("ROLLBACK").close()
-                raise
+            record = _PendingRecord(generation, payload, now)
+            _save_pending_chunk(connection, self._wal, [((kind, key), record)], now)
 
         with self._lock:
             stored, _result = self._run(store)
@@ -877,7 +936,7 @@ class SourceRecordStore:
             try:
                 while self._pending:
                     chunk = self._next_pending_chunk()
-                    _save_pending_chunk(connection, chunk, time.time_ns())
+                    _save_pending_chunk(connection, self._wal, chunk, time.time_ns())
                     # Cleared only after COMMIT: an interrupted save keeps them.
                     for address, record in chunk:
                         del self._pending[address]
@@ -911,7 +970,7 @@ class SourceRecordStore:
                 previous_timeout = cursor.fetchone()[0]
             connection.execute("PRAGMA busy_timeout = 0").close()
             try:
-                return _save_renewals(connection, self._renewals)
+                return _save_renewals(connection, self._wal, self._renewals)
             finally:
                 try:
                     connection.execute(
@@ -982,6 +1041,8 @@ class SourceRecordStore:
 
     def _initialize(self, connection: sqlite3.Connection, *, wait: bool = True) -> None:
         connection.execute("PRAGMA synchronous = NORMAL").close()
+        _, limit = _page_limit(connection)
+        connection.execute(f"PRAGMA max_page_count = {limit}").close()
         # Per connection: the size SQLite truncates the WAL to when a checkpoint
         # resets it, so one burst does not leave a gigabyte file behind.
         connection.execute(
