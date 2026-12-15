@@ -266,8 +266,7 @@ pub fn print_type(ty: &TirType) -> String {
             let inner = elems.iter().map(print_type).collect::<Vec<_>>().join(", ");
             format!("tuple<{}>", inner)
         }
-        TirType::Range => "range".to_string(),
-        TirType::Iterator(class, inner) => format!("iterator<{class:?}, {}>", print_type(inner)),
+        TirType::Iterator(inner) => format!("iterator<{}>", print_type(inner)),
         TirType::Box(inner) => format!("box<{}>", print_type(inner)),
         TirType::DynBox => "dynbox".to_string(),
         TirType::Class(class) => format!("class<{:016x}>", class.0),
@@ -539,11 +538,8 @@ mod tests {
             "list<i64>"
         );
         assert_eq!(
-            print_type(&TirType::Iterator(
-                crate::tir::types::IteratorClass::Str,
-                Box::new(TirType::Str)
-            )),
-            "iterator<Str, str>"
+            print_type(&TirType::Iterator(Box::new(TirType::Str))),
+            "iterator<str>"
         );
         assert_eq!(
             print_type(&TirType::Dict(

@@ -31,8 +31,7 @@ pub fn lower_type<'ctx>(ctx: &'ctx Context, ty: &TirType) -> BasicTypeEnum<'ctx>
         | TirType::Bytes
         | TirType::List(_)
         | TirType::Dict(_, _)
-        | TirType::Range
-        | TirType::Iterator(..)
+        | TirType::Iterator(_)
         | TirType::Set(_)
         | TirType::Tuple(_)
         | TirType::Ptr(_)

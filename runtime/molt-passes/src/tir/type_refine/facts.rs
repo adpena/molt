@@ -41,7 +41,7 @@ pub(super) fn contains_bottom_type(ty: &TirType) -> bool {
         TirType::Never => true,
         TirType::List(inner)
         | TirType::Set(inner)
-        | TirType::Iterator(_, inner)
+        | TirType::Iterator(inner)
         | TirType::Box(inner)
         | TirType::Ptr(inner) => contains_bottom_type(inner),
         TirType::Dict(key, value) => contains_bottom_type(key) || contains_bottom_type(value),

@@ -4185,8 +4185,6 @@ def test_primitive_operator_cases_cover_rust_projection() -> None:
         "Shl",
         "Shr",
         "BitNot",
-        "GetIter",
-        "IterNextUnboxed",
     }
     rust = gen.render_rs(data)
     assert "fn scalar_type(" not in rust

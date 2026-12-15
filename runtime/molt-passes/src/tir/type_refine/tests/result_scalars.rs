@@ -384,10 +384,7 @@ fn intrinsic_result_slots_reject_malformed_result_shapes_and_unknown_indices() {
     assert_eq!(
         infer_result_types_with_attrs(
             OpCode::IterNextUnboxed,
-            &[TirType::Iterator(
-                molt_ir::tir::IteratorClass::Str,
-                Box::new(TirType::Str)
-            )],
+            &[TirType::Iterator(Box::new(TirType::Str))],
             None,
             2
         ),

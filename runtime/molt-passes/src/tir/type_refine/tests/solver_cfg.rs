@@ -576,9 +576,7 @@ fn recursive_constructor_facts_stabilize_without_growing_nested_bottom() {
         let wrap = |inner| match constructor {
             OpCode::BuildTuple => TirType::Tuple(vec![inner]),
             OpCode::BoxVal => TirType::Box(Box::new(inner)),
-            OpCode::GetIter => {
-                TirType::Iterator(molt_ir::tir::IteratorClass::Tuple, Box::new(inner))
-            }
+            OpCode::GetIter => TirType::Iterator(Box::new(inner)),
             _ => unreachable!(),
         };
         for seed_inner in [TirType::I64, TirType::Never] {

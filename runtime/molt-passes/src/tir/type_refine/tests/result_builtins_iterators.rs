@@ -149,35 +149,22 @@ fn get_iter_refines_known_iterable_element_types() {
     let cases = [
         (
             TirType::List(Box::new(TirType::I64)),
-            TirType::Iterator(molt_ir::tir::IteratorClass::List, Box::new(TirType::I64)),
+            TirType::Iterator(Box::new(TirType::I64)),
         ),
         (
             TirType::Set(Box::new(TirType::Str)),
-            TirType::Iterator(molt_ir::tir::IteratorClass::Other, Box::new(TirType::Str)),
+            TirType::Iterator(Box::new(TirType::Str)),
         ),
         (
             TirType::Tuple(vec![TirType::I64, TirType::Str]),
-            TirType::Iterator(
-                molt_ir::tir::IteratorClass::Tuple,
-                Box::new(TirType::Union(vec![TirType::I64, TirType::Str])),
-            ),
+            TirType::Iterator(Box::new(TirType::Union(vec![TirType::I64, TirType::Str]))),
         ),
         (
             TirType::Dict(Box::new(TirType::Str), Box::new(TirType::I64)),
-            TirType::Iterator(molt_ir::tir::IteratorClass::Other, Box::new(TirType::Str)),
+            TirType::Iterator(Box::new(TirType::Str)),
         ),
-        (
-            TirType::Str,
-            TirType::Iterator(molt_ir::tir::IteratorClass::Str, Box::new(TirType::Str)),
-        ),
-        (
-            TirType::Bytes,
-            TirType::Iterator(molt_ir::tir::IteratorClass::Bytes, Box::new(TirType::I64)),
-        ),
-        (
-            TirType::Range,
-            TirType::Iterator(molt_ir::tir::IteratorClass::Range, Box::new(TirType::I64)),
-        ),
+        (TirType::Str, TirType::Iterator(Box::new(TirType::Str))),
+        (TirType::Bytes, TirType::Iterator(Box::new(TirType::I64))),
     ];
 
     for (iterable_ty, expected_iter_ty) in cases {
@@ -215,10 +202,8 @@ fn iterator_consumers_refine_element_types() {
         make_op(OpCode::ForIter, vec![iter], vec![for_iter_elem]),
     ];
     let mut func = single_block_func(ops, 5);
-    func.value_types.insert(
-        iter,
-        TirType::Iterator(molt_ir::tir::IteratorClass::Range, Box::new(TirType::I64)),
-    );
+    func.value_types
+        .insert(iter, TirType::Iterator(Box::new(TirType::I64)));
 
     refine_types(&mut func);
     let type_map = extract_type_map(&func);

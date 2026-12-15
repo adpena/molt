@@ -49,22 +49,6 @@ primitive_operator_effect_cases = [
     { opcodes = ["BitAnd","BitOr","BitXor"], operands = [["I64","BigInt","Bool"],["I64","BigInt","Bool"]], purity = "pure" },
     { opcodes = ["Shl","Shr"], operands = [["I64","BigInt","Bool"],["I64","BigInt","Bool"]], purity = "pure_may_throw" },
     { opcodes = ["BitNot"], operands = [["I64","BigInt"]], purity = "pure" },
-    # iter() of an exact range, str or bytes builds a fixed-size iterator and
-    # runs no Python: CPython v3.15.2 range_iter (rangeobject.c) falls back to
-    # longrangeiter on overflow and raises nothing else; unicode_iter and
-    # bytes_iter only PyObject_GC_New a fixed-size object. A fixed-size
-    # allocation raises nothing (verified-subset contract, "Allocation
-    # failure"). Observable: two iter() calls give two iterators.
-    { opcodes = ["GetIter"], operands = [["Range","Str","Bytes"]], purity = "fresh_nothrow" },
-    # next() of those iterators ends with NULL and no exception
-    # (rangeiter_next/longrangeiter_next, unicodeiter_next, striter_next) and
-    # allocates at most a fixed-size item. Releasing a str or bytes at
-    # exhaustion runs no finalizer. Observable: the iterator's position.
-    # list and tuple iterators also never raise (listiter_next,
-    # tupleiter_next), but releasing the sequence at exhaustion can run its
-    # items' finalizers, and no exact container fact reaches the effect
-    # oracle yet, so they have no row.
-    { opcodes = ["IterNextUnboxed"], operands = [["RangeIterator","StrIterator","BytesIterator"]], purity = "advance_nothrow" },
 ]
 
 # Op-kind registry (molt task #57, phase 2). See

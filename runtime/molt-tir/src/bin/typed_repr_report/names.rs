@@ -31,8 +31,7 @@ pub(crate) fn type_name(ty: &TirType) -> String {
             let inner = items.iter().map(type_name).collect::<Vec<_>>().join(",");
             format!("tuple[{inner}]")
         }
-        TirType::Range => "range".to_string(),
-        TirType::Iterator(class, inner) => format!("iterator[{class:?},{}]", type_name(inner)),
+        TirType::Iterator(inner) => format!("iterator[{}]", type_name(inner)),
         TirType::Box(inner) => format!("box[{}]", type_name(inner)),
         TirType::DynBox => "dynbox".to_string(),
         TirType::Class(class) => format!("class[{:016x}]", class.0),

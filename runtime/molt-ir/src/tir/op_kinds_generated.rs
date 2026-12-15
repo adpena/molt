@@ -33770,29 +33770,6 @@ pub fn opcode_primitive_effects_table(
             TirType::I64 | TirType::BigInt | TirType::Bool,
         ) => Some(OPCODE_EFFECTS_PURE_MAY_THROW),
         (OpCode::BitNot, 1, TirType::I64 | TirType::BigInt, _) => Some(OPCODE_EFFECTS_PURE),
-        (OpCode::GetIter, 1, TirType::Range | TirType::Str | TirType::Bytes, _) => {
-            Some(OpcodeEffects {
-                consistent: false,
-                effect_free: true,
-                nothrow: true,
-                may_access_arbitrary_heap: false,
-                may_call_python: false,
-            })
-        }
-        (
-            OpCode::IterNextUnboxed,
-            1,
-            TirType::Iterator(crate::tir::types::IteratorClass::Range, _)
-            | TirType::Iterator(crate::tir::types::IteratorClass::Str, _)
-            | TirType::Iterator(crate::tir::types::IteratorClass::Bytes, _),
-            _,
-        ) => Some(OpcodeEffects {
-            consistent: false,
-            effect_free: false,
-            nothrow: true,
-            may_access_arbitrary_heap: true,
-            may_call_python: false,
-        }),
         (
             OpCode::Add
             | OpCode::BitAnd
@@ -33818,7 +33795,6 @@ pub fn opcode_primitive_effects_table(
             _,
             _,
         ) => Some(OPCODE_EFFECTS_IMPURE),
-        (OpCode::GetIter | OpCode::IterNextUnboxed, _, _, _) => Some(opcode.definition().effects),
         _ => None,
     }
 }

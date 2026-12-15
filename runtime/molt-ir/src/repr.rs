@@ -111,8 +111,7 @@ impl Repr {
                     | TirType::Dict(_, _)
                     | TirType::Set(_)
                     | TirType::Tuple(_)
-                    | TirType::Range
-                    | TirType::Iterator(..)
+                    | TirType::Iterator(_)
                     | TirType::Box(_)
                     | TirType::DynBox
                     | TirType::Class(_)
