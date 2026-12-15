@@ -366,7 +366,7 @@ def release_slot(git, repo: Path, upstream_ref: str) -> int:
 
     The next lane reuses the slot with its checkout state warm: its Cargo
     target and environment are keyed by its path. Retirement has
-    proved the lane landed or bundled and the slot clean, and `git switch`
+    proved the lane landed or superseded and the slot clean, and `git switch`
     refuses to overwrite any change it would lose.
     """
     commit = git.rev_parse(f"{upstream_ref}^{{commit}}")

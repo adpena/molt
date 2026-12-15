@@ -34,7 +34,7 @@ Every verdict comes from Git plumbing exit codes and object ids (hazard 5).
 from __future__ import annotations
 
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 import argparse
 from collections.abc import Callable, Mapping
@@ -638,7 +638,7 @@ def open_change_refusal(held: list[str], owner: str, *, separate: bool) -> str |
     """Why ``owner`` may not open another lane, or None.
 
     Small fixes land together in one batch (AGENTS.md), so a second lane
-    needs ``--separate``; a worker never holds more than the cap.
+    needs ``--separate``; repairs are admitted separately.
     """
     if not held:
         return None
@@ -975,7 +975,7 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
     if not owner:
         raise DriverError(
             "lane start needs --owner (or MOLT_AGENT_ID): every lane has an owner "
-            f"and a worker holds at most {OPEN_CHANGE_CAP}"
+            f"and a worker normally holds at most {OPEN_CHANGE_CAP}"
         )
     slug = lane_slug(args.slug)
     branch = lane_branch(slug)
@@ -1026,21 +1026,24 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
                 f"{_record_path(main, slug)} is an active record without its branch; "
                 "close it before reusing the slug"
             )
-        refusal = open_change_refusal(
-            _owned_open_lanes(git, main, owner), owner, separate=args.separate
-        )
-        if refusal is not None:
-            raise DriverError(refusal)
-        refusal = work_in_progress_refusal(repo, now=time.time())
-        if refusal is not None:
-            # Landed work may hold the slots; retire it before refusing.
-            for line in reconcile_lanes(
-                repo, remote=args.remote, branch=args.branch, now=time.time()
-            ):
-                _warn(f"reconcile: {line}")
+        # Repair must be possible at saturation. Dispatch still validates
+        # the rows and records the reason before any slot is allocated.
+        if args.dispatch_reason != dag_dispatch.DispatchReason.LANDING_REPAIR:
+            refusal = open_change_refusal(
+                _owned_open_lanes(git, main, owner), owner, separate=args.separate
+            )
+            if refusal is not None:
+                raise DriverError(refusal)
             refusal = work_in_progress_refusal(repo, now=time.time())
-        if refusal is not None:
-            raise DriverError(refusal)
+            if refusal is not None:
+                # Landed work may hold the slots; retire it before refusing.
+                for line in reconcile_lanes(
+                    repo, remote=args.remote, branch=args.branch, now=time.time()
+                ):
+                    _warn(f"reconcile: {line}")
+                refusal = work_in_progress_refusal(repo, now=time.time())
+            if refusal is not None:
+                raise DriverError(refusal)
 
         _step(f"fetch {args.remote}/{args.branch}")
         git.fetch(args.remote, args.branch)
@@ -1239,11 +1242,25 @@ def cmd_lane_retire(
 ) -> int:
     # A pinned claim must name the controller this process runs from.
     molt_dev_controller.integration_controller(args)
-    with _lane_slug_lock(
-        Path(args.repo).resolve(), lane_slug(args.slug), wait_s=lock_wait_s
-    ):
+    slugs = {lane_slug(args.slug)}
+    successor = None
+    if args.branch.startswith(LANE_BRANCH_PREFIX):
+        successor = lane_slug(args.branch.removeprefix(LANE_BRANCH_PREFIX))
+        if successor in slugs:
+            raise DriverError("a lane cannot supersede itself")
+        slugs.add(successor)
+    # Keep a local witness alive until the retired ref is gone. Acquire
+    # both locks in the same order even for opposing retirement requests.
+    with ExitStack() as locks:
+        for slug in sorted(slugs):
+            locks.enter_context(
+                _lane_slug_lock(Path(args.repo).resolve(), slug, wait_s=lock_wait_s)
+            )
         return _retire_lane(
-            args, expected_tip=expected_tip, expected_worktree=expected_worktree
+            args,
+            expected_tip=expected_tip,
+            expected_worktree=expected_worktree,
+            successor=successor,
         )
 
 
@@ -1252,8 +1269,9 @@ def _retire_lane(
     *,
     expected_tip: str | None,
     expected_worktree: Path | None,
+    successor: str | None,
 ) -> int:
-    from tools import agent_coordination
+    from tools import agent_coordination, coordination_records
 
     driver = _driver()
     slug = lane_slug(args.slug)
@@ -1337,24 +1355,46 @@ def _retire_lane(
                 + ", ".join(dirty)
             )
 
-    _step(f"fetch {upstream}")
-    git.fetch(args.remote, args.branch)
-    landing = landing_representation(git, tip, upstream)
-    if not landing.landed and not content_superseded(git, tip, upstream):
-        raise DriverError(
-            f"{branch} is not landed: {len(landing.unrepresented)} commit(s) are "
-            f"not on {upstream} by Change-Id or patch-id, and {upstream} does not "
-            "hold their content: "
-            + ", ".join(git.short(sha) for sha in landing.unrepresented)
-            + ". Land it; only the owner drops unlanded work."
-        )
+    if successor is not None:
+        witness = _managed_record(main, successor)
+        receiving_tip = _ref_sha(git, f"refs/heads/{args.branch}")
+        if (
+            not receiving_tip
+            or witness.get("status") not in coordination_records.ACTIVE_STATUSES
+            or witness.get("branch") != args.branch
+            or witness["lane"].get("branch") != args.branch
+            or witness.get("lane_retirement")
+            or not git.is_ancestor(tip, receiving_tip)
+        ):
+            raise DriverError(
+                f"{branch} needs a live local {args.branch} containing {tip}"
+            )
+        upstream = receiving_tip
+        landed = False
+    else:
+        _step(f"fetch {upstream}")
+        git.fetch(args.remote, args.branch)
+        landing = landing_representation(git, tip, upstream)
+        if not landing.landed and not content_superseded(git, tip, upstream):
+            raise DriverError(
+                f"{branch} is not landed: {len(landing.unrepresented)} commit(s) are "
+                f"not on {upstream} by Change-Id or patch-id, and {upstream} does not "
+                "hold their content: "
+                + ", ".join(git.short(sha) for sha in landing.unrepresented)
+                + ". Land it; only the owner drops unlanded work."
+            )
+        landed = landing.landed
 
     remote_tip = _remote_lane_tip(git, args.remote, ref)
     if remote_tip is not None and remote_tip != tip:
         git._run(["fetch", "--quiet", args.remote, ref])
         if not (
             git.is_ancestor(remote_tip, tip)
-            or landing_representation(git, remote_tip, upstream).landed
+            or (
+                git.is_ancestor(remote_tip, upstream)
+                if successor is not None
+                else landing_representation(git, remote_tip, upstream).landed
+            )
         ):
             raise DriverError(
                 f"{args.remote}/{branch} holds {git.short(remote_tip)}, which is "
@@ -1365,8 +1405,10 @@ def _retire_lane(
         "at_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         "tip": tip,
         "worktree": str(recorded_worktree),
-        "disposition": "landed" if landing.landed else "superseded",
+        "disposition": "landed" if landed else "superseded",
     }
+    if successor is not None:
+        retirement.update(superseded_by=args.branch, successor_tip=upstream)
     # Durable intent precedes deletion. It is not a terminal task status: a
     # failed final record write can resume from these exact identities.
     agent_coordination.update_task(
@@ -1378,7 +1420,7 @@ def _retire_lane(
     )
     if worktree is not None and slot:
         # The checks above proved the slot clean and the lane landed or
-        # bundled, so detaching it at the upstream commit loses nothing.
+        # superseded, so detaching it at the upstream commit loses nothing.
         _step(f"release slot {worktree}")
         rc = molt_dev_retire.release_slot(driver.Git(worktree), worktree, upstream)
         if rc != EXIT_OK:
@@ -1390,7 +1432,7 @@ def _retire_lane(
             worktree,
             upstream,
             ignore_globs,
-            force_sha=None if landing.landed else tip,
+            force_sha=None if landed else tip,
         )
         if rc != EXIT_OK:
             return rc

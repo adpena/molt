@@ -366,7 +366,7 @@ collector stops the owned service.
 | `detached-verify` | Prove the daemon outlived its spawning call: `running` / `done(rc)` / `died-silent`. `--name`, `--min-age-s`, `--state-dir`, `--json`. Exit 0 only for `running` past min-age or `done` rc 0. |
 | `cleanup` | Standalone hazard-3 worktree cleanup gate. `--ignore`, `--force SHA`. |
 | `lane start <slug>` | Create `lane/<slug>` at the fetched base in an admissible slot, preferring the checkout selected by `--repo`; write its coordination record and provision its checkout inputs. Admits the lane against the ledger's work order first (below). Runs main's pinned controller. `--rows`, `--dispatch-reason`, `--reason`, `--base`, `--root`, `--candidate-controller`. |
-| `lane retire <slug>` | Retire a landed lane's local and remote branches and close its record. Detach a managed slot and retain its checkout state; remove a legacy non-slot lane's worktree and checkout state. Runs main's pinned controller. Also retires a superseded lane, whose content upstream holds; refuses any other unlanded lane. `--ignore`, `--candidate-controller`. |
+| `lane retire <slug>` | Retire a landed lane's local and remote branches and close its record. Detach a managed slot and retain its checkout state; remove a legacy non-slot lane's worktree and checkout state. Runs main's pinned controller. Retire a superseded lane by upstream content or by exact ancestry in another active local lane with `--branch lane/<successor>`. `--ignore`, `--candidate-controller`. |
 | `lane list` | Each lane's tip, base, commits ahead and behind, landed, dirty and provisioned state. `--json`, `--no-fetch`. |
 
 ### Lanes (`lane start | retire | list`)
@@ -410,7 +410,9 @@ before scratch expires.
 Each family has one typed stratum (`engine`, `semantics`, `delivery`, or
 `apparatus`) in the ledger family table. Dispatch admits at most one apparatus
 lane and requires an active engine lane for ordinary apparatus work. Only
-`landing_repair` and `integrator_ledger` bypass apparatus capacity. Engine,
+`landing_repair` and `integrator_ledger` bypass apparatus capacity. A documented `landing_repair` also bypasses
+the per-worker and live-worktree limits. Slot ownership, clean checkout
+and ledger admission still apply. Engine,
 semantics and delivery work follow their own recorded prerequisites and
 family custody. Refusals name the active lanes.
 The coordination record holds its dispatch claim until retirement closes it.
@@ -479,17 +481,19 @@ cap are owned by
   worktree that holds it; `lane retire` of a branch with no record names
   the same commands. A provisioning failure keeps the lane and prints
   the command that finishes it.
-- **`lane retire <slug>`** fetches, then accepts the lane only when it is
-  landed. *Landed* is one predicate, `molt_dev_change_ids.landing_representation`:
+- **`lane retire <slug>`** normally fetches main to check for landing. *Landed* is one predicate, `molt_dev_change_ids.landing_representation`:
   every ordinary commit of `origin/main..lane/<slug>` is on `origin/main`
   since the merge base, by its `Change-Id:` trailer or by its patch-id
   (`git cherry`). A merge commit requires actual ancestry on upstream: its
   resolution-only edits cannot be proved by matching a trailer or parent patches. A tip that is an ancestor of `origin/main` is the trivial
   case; a lane replayed by the queue, with its last commit amended, is
-  landed too. An unlanded lane retires as superseded only when merging its
-  tip into `origin/main` yields `origin/main`'s own tree; any other unlanded
-  lane is refused, and no bundle is written (HF-769). A slot lane's retirement then detaches the clean slot at
-  `origin/main` and keeps its checkout state; a lane recorded before slots
+  landed too. A lane is superseded when merging its tip leaves the
+  upstream tree unchanged. With `--branch lane/<successor>` the witness
+  is instead the exact tip of another active local lane. Retirement holds
+  both lane locks, requires the retiring tip in the successor's history and
+  records the receiving commit. This needs no published successor. Neither
+  form writes a bundle (HF-769). A slot detaches at the accepted commit
+  and keeps its checkout state; a lane recorded before slots
   existed has its own worktree, which retirement removes with its checkout
   state. Retirement binds the canonical managed record to its checkout and branch,
   refuses locked or dirty worktrees (tracked changes or untracked files, outside
