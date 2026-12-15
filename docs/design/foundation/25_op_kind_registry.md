@@ -1007,6 +1007,10 @@ For raw predicates the import declares each argument in `predicate_params`.
 Only borrowed objects and exact integer words are admissible. The generated
 binding checks arity and converts a zero or one result to a TIR integer
 without adopting a reference. Other raw helpers remain unavailable.
+The `CodeIs` primitive reads the live function entry. Document functions
+share a trampoline, so both this comparison and callback dispatch resolve
+the current code object's slot to a document function ID. A missing binding
+refuses execution. A native builtin has a different entry.
 
 Each comparison needs two fresh executions constructed from one input
 graph. Preserve shared references inside a graph, including the case

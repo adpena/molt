@@ -343,8 +343,20 @@ impl Image<'_> {
         }
     }
 
+    // Each document shares one entry trampoline. Resolve the live code
+    // object on every read so replacing __code__ also changes CodeIs.
+    fn code_identity(&self, code: u64) -> Result<molt_ir::FunctionId, String> {
+        use crate::builtins::frames::compiled_slot_for_code;
+        let slot = compiled_slot_for_code(code).ok_or("missing compiled code slot")?;
+        self.functions
+            .borrow()
+            .get(&slot)
+            .copied()
+            .ok_or_else(|| format!("unlinked compiled code slot {slot}"))
+    }
+
     fn callback(&self, py: &PyToken<'_>, closure: u64, positional: &[u64]) -> Result<u64, String> {
-        use crate::builtins::frames::{compiled_slot_for_code, pending_invocation};
+        use crate::builtins::frames::pending_invocation;
         let function = pending_invocation(py).ok_or("unpublished compiled invocation")?;
         // SAFETY: the binder's FrameInvocationGuard keeps the admitted
         // function live for this call and lends it to frame entry.
@@ -368,13 +380,7 @@ impl Image<'_> {
             }
             inputs.push(host.adopt(bits));
         }
-        let slot = compiled_slot_for_code(code).ok_or("missing compiled code slot")?;
-        let id = self
-            .functions
-            .borrow()
-            .get(&slot)
-            .copied()
-            .ok_or_else(|| format!("unlinked compiled code slot {slot}"))?;
+        let id = self.code_identity(code)?;
         let task = self.constructors.borrow().get(&id).copied();
         if let Some(task) = task {
             return self.construct_task(
@@ -470,6 +476,10 @@ pub(crate) fn module_body(py: &PyToken<'_>, id: u32, args: &[u64]) -> u64 {
             .collect();
         image.invoke(&mut host, body, &words)
     })
+}
+
+fn entry_address() -> u64 {
+    crate::provenance::abi::expose_function_address(enter_tir as *const ())
 }
 
 fn poll_address() -> u64 {
@@ -792,7 +802,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
             }
             Ok(custody)
         })?;
-        let entry = crate::provenance::abi::expose_function_address(enter_tir as *const ());
+        let entry = entry_address();
         let code = if task.is_some() {
             poll_address()
         } else {
@@ -1654,6 +1664,31 @@ impl ExecutionHost for Invocation<'_, '_> {
             return self.finish_call(op, MoltObject::from_int(answer).bits());
         }
         match (op.opcode, op.origin, args) {
+            (OpCode::CodeIs, _, [callable]) => {
+                let target = op.callee.ok_or("unbound code comparison")?;
+                let ptr = MoltObject::from_bits(callable.0)
+                    .as_ptr()
+                    .ok_or("code comparison requires a function")?;
+                // SAFETY: the live operand pins the function and its current
+                // code object. A runtime builtin has no document entry.
+                let same = unsafe {
+                    if crate::object_type_id(ptr) != crate::TYPE_ID_FUNCTION {
+                        return Err("code comparison requires a function".into());
+                    }
+                    let address = crate::object::layout::function_fn_ptr(ptr);
+                    let entry = entry_address();
+                    if address == entry || address == poll_address() {
+                        let code = crate::object::layout::function_code_bits(ptr);
+                        Image::current(|image| Ok(image.code_identity(code)? == target))?
+                    } else {
+                        false
+                    }
+                };
+                return Ok(Effect::One(Object(
+                    MoltObject::from_bool(same).bits(),
+                    Source::Stable,
+                )));
+            }
             (OpCode::FunctionClosure, _, [callable]) => {
                 return self.closure(callable).map(Effect::One);
             }
