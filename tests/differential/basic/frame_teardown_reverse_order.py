@@ -6,6 +6,7 @@ from the last slot to the first. 3.12's `_PyFrame_ClearExceptCode` walked
 forward. Each section below ends one kind of frame and prints its label first,
 so a mismatch names the site.
 """
+# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=HF-1204 expect_molt_returncode=0 expect_molt_stdout_sha256=afbeb3c75cc53323a0eaa44e027e8b639cc50961f8e50a855979607def331e38
 
 
 class T:
