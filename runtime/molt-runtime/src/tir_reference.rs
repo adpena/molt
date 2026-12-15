@@ -1539,6 +1539,25 @@ impl ExecutionHost for Invocation<'_, '_> {
                 };
                 return self.finish_call(op, bits);
             }
+            (
+                OpCode::Copy,
+                Some(OpKind::ExceptionLastPending | OpKind::ExceptionFinallyPendingObserver),
+                [],
+            ) => {
+                let bits = if op.is_async_work_poll()
+                    && crate::builtins::signal_ext::async_work_pending()
+                {
+                    if let Some(location) = op.frame_location() {
+                        Self::publish_location(location)?;
+                    }
+                    exceptions::molt_async_work_poll_and_exception_last_pending_attached_body(
+                        self.py,
+                    )
+                } else {
+                    exceptions::molt_exception_last_pending_attached_body(self.py)
+                };
+                return self.finish_call(op, bits);
+            }
             (OpCode::Copy, Some(OpKind::ExceptionPush | OpKind::ExceptionPop), []) => {
                 if op.origin == Some(OpKind::ExceptionPush) {
                     exceptions::exception_stack_push_in(self.py);
@@ -2520,6 +2539,88 @@ impl ExecutionHost for Invocation<'_, '_> {
             Ok(Effect::One(result))
         }
     }
+}
+
+// HF-829. Python finally saves and clears the raised slot. Exercise the
+// stronger machine-state precondition directly: a pending exception at
+// both truth tests must neither mask the break nor be replaced by it.
+#[test]
+fn boxed_loop_exit_preserves_pending_exception() {
+    use crate::builtins::exceptions::{
+        molt_exception_clear_attached_body, molt_exception_last_pending_attached_body,
+    };
+    use molt_passes::tir::{Terminator, TirBlock, TirModule, TirValue, ValueId, execute_with};
+
+    let mut body = TirFunction::new(
+        molt_ir::PROGRAM_ENTRY_SYMBOL.into(),
+        vec![TirType::DynBox; 2],
+        TirType::DynBox,
+        molt_ir::FunctionReturnAbi::Value,
+    );
+    let test = body.fresh_block();
+    let exit = body.fresh_block();
+    let flag = body.fresh_value();
+    let truth = body.fresh_value();
+    body.value_types.insert(flag, TirType::DynBox);
+    body.value_types.insert(truth, TirType::Bool);
+    body.block_mut(body.entry_block).terminator = Terminator::Branch {
+        target: test,
+        args: vec![ValueId(0)],
+    };
+    body.insert_block(TirBlock {
+        id: test,
+        args: vec![TirValue {
+            id: flag,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![TirOp::new(OpCode::Bool, vec![flag], vec![truth])],
+        terminator: Terminator::CondBranch {
+            cond: truth,
+            then_block: exit,
+            then_args: vec![],
+            else_block: test,
+            else_args: vec![ValueId(1)],
+        },
+    });
+    body.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![flag] },
+    });
+    let table = molt_ir::FunctionTable::of(&[molt_ir::FunctionIR {
+        name: body.name.clone(),
+        params: body.param_names.clone(),
+        return_abi: body.return_abi,
+        ..Default::default()
+    }]);
+    let entry = table.ids().next().unwrap();
+    let module =
+        TirModule::from_document(molt_ir::PROGRAM_ENTRY_SYMBOL, table, vec![(entry, body)]);
+    RuntimeTestTransaction::with_explicit_capabilities("", |py| {
+        let slots = Default::default();
+        let literals = Default::default();
+        let mut host = Invocation::new(py, &slots, &literals);
+        let inputs = [false, true].map(|b| Object(MoltObject::from_bool(b).bits(), Source::Stable));
+        let _ = crate::raise_exception::<u64>(py, crate::BuiltinExc::ValueError, "outer");
+        assert!(exception_pending(py));
+        let before = molt_exception_last_pending_attached_body(py);
+        let mut tests = 0;
+        let outcome = execute_with(&module, entry, &mut host, &inputs, 16, |op| {
+            tests += usize::from(op == OpCode::Bool);
+        });
+        let after = molt_exception_last_pending_attached_body(py);
+        molt_exception_clear_attached_body(py);
+        dec_ref_bits(py, after);
+        dec_ref_bits(py, before);
+        assert_eq!(after, before);
+        let Completion::Return(words) = outcome.expect("boxed true must leave the loop") else {
+            panic!("truth test raised");
+        };
+        assert_eq!(tests, 2);
+        assert_eq!(words.len(), 1);
+        assert_eq!(words[0].0, inputs[1].0);
+    });
 }
 
 // HF-204 (95ef454b96). The existing firing fixture cannot tell whether a
