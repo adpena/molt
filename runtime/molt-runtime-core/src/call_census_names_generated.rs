@@ -2801,6 +2801,14 @@ pub static CALL_CENSUS_NAMES: [&str; CALL_CENSUS_SLOTS] = [
     "molt_ipaddress_drop",
     "molt_ipaddress_v6_drop",
     "molt_ipaddress_v4_network_drop",
+    "molt_itertools_product_new",
+    "molt_itertools_product_next",
+    "molt_itertools_permutations_new",
+    "molt_itertools_permutations_next",
+    "molt_itertools_combinations_new",
+    "molt_itertools_combinations_with_replacement_new",
+    "molt_itertools_combinations_next",
+    "molt_itertools_combinations_with_replacement_next",
     "molt_itertools_iter_self",
     "molt_itertools_chain_new",
     "molt_itertools_chain_from_iterable",
@@ -2827,14 +2835,6 @@ pub static CALL_CENSUS_NAMES: [&str; CALL_CENSUS_SLOTS] = [
     "molt_itertools_filterfalse_next",
     "molt_itertools_pairwise_new",
     "molt_itertools_pairwise_next",
-    "molt_itertools_product_new",
-    "molt_itertools_product_next",
-    "molt_itertools_permutations_new",
-    "molt_itertools_permutations_next",
-    "molt_itertools_combinations_new",
-    "molt_itertools_combinations_with_replacement_new",
-    "molt_itertools_combinations_next",
-    "molt_itertools_combinations_with_replacement_next",
     "molt_itertools_groupby_new",
     "molt_itertools_groupby_next",
     "molt_itertools_groupby_iter_next",
@@ -6277,40 +6277,40 @@ pub mod id {
     pub const molt_ipaddress_drop: usize = 2794;
     pub const molt_ipaddress_v6_drop: usize = 2795;
     pub const molt_ipaddress_v4_network_drop: usize = 2796;
-    pub const molt_itertools_iter_self: usize = 2797;
-    pub const molt_itertools_chain_new: usize = 2798;
-    pub const molt_itertools_chain_from_iterable: usize = 2799;
-    pub const molt_itertools_chain_next: usize = 2800;
-    pub const molt_itertools_islice_new: usize = 2801;
-    pub const molt_itertools_islice_next: usize = 2802;
-    pub const molt_itertools_repeat_new: usize = 2803;
-    pub const molt_itertools_repeat_repr: usize = 2804;
-    pub const molt_itertools_count_repr: usize = 2805;
-    pub const molt_itertools_repeat_next: usize = 2806;
-    pub const molt_itertools_count_new: usize = 2807;
-    pub const molt_itertools_count_next: usize = 2808;
-    pub const molt_itertools_cycle_new: usize = 2809;
-    pub const molt_itertools_cycle_next: usize = 2810;
-    pub const molt_itertools_accumulate_new: usize = 2811;
-    pub const molt_itertools_accumulate_next: usize = 2812;
-    pub const molt_itertools_batched_new: usize = 2813;
-    pub const molt_itertools_batched_next: usize = 2814;
-    pub const molt_itertools_compress_new: usize = 2815;
-    pub const molt_itertools_compress_next: usize = 2816;
-    pub const molt_itertools_dropwhile_new: usize = 2817;
-    pub const molt_itertools_dropwhile_next: usize = 2818;
-    pub const molt_itertools_filterfalse_new: usize = 2819;
-    pub const molt_itertools_filterfalse_next: usize = 2820;
-    pub const molt_itertools_pairwise_new: usize = 2821;
-    pub const molt_itertools_pairwise_next: usize = 2822;
-    pub const molt_itertools_product_new: usize = 2823;
-    pub const molt_itertools_product_next: usize = 2824;
-    pub const molt_itertools_permutations_new: usize = 2825;
-    pub const molt_itertools_permutations_next: usize = 2826;
-    pub const molt_itertools_combinations_new: usize = 2827;
-    pub const molt_itertools_combinations_with_replacement_new: usize = 2828;
-    pub const molt_itertools_combinations_next: usize = 2829;
-    pub const molt_itertools_combinations_with_replacement_next: usize = 2830;
+    pub const molt_itertools_product_new: usize = 2797;
+    pub const molt_itertools_product_next: usize = 2798;
+    pub const molt_itertools_permutations_new: usize = 2799;
+    pub const molt_itertools_permutations_next: usize = 2800;
+    pub const molt_itertools_combinations_new: usize = 2801;
+    pub const molt_itertools_combinations_with_replacement_new: usize = 2802;
+    pub const molt_itertools_combinations_next: usize = 2803;
+    pub const molt_itertools_combinations_with_replacement_next: usize = 2804;
+    pub const molt_itertools_iter_self: usize = 2805;
+    pub const molt_itertools_chain_new: usize = 2806;
+    pub const molt_itertools_chain_from_iterable: usize = 2807;
+    pub const molt_itertools_chain_next: usize = 2808;
+    pub const molt_itertools_islice_new: usize = 2809;
+    pub const molt_itertools_islice_next: usize = 2810;
+    pub const molt_itertools_repeat_new: usize = 2811;
+    pub const molt_itertools_repeat_repr: usize = 2812;
+    pub const molt_itertools_count_repr: usize = 2813;
+    pub const molt_itertools_repeat_next: usize = 2814;
+    pub const molt_itertools_count_new: usize = 2815;
+    pub const molt_itertools_count_next: usize = 2816;
+    pub const molt_itertools_cycle_new: usize = 2817;
+    pub const molt_itertools_cycle_next: usize = 2818;
+    pub const molt_itertools_accumulate_new: usize = 2819;
+    pub const molt_itertools_accumulate_next: usize = 2820;
+    pub const molt_itertools_batched_new: usize = 2821;
+    pub const molt_itertools_batched_next: usize = 2822;
+    pub const molt_itertools_compress_new: usize = 2823;
+    pub const molt_itertools_compress_next: usize = 2824;
+    pub const molt_itertools_dropwhile_new: usize = 2825;
+    pub const molt_itertools_dropwhile_next: usize = 2826;
+    pub const molt_itertools_filterfalse_new: usize = 2827;
+    pub const molt_itertools_filterfalse_next: usize = 2828;
+    pub const molt_itertools_pairwise_new: usize = 2829;
+    pub const molt_itertools_pairwise_next: usize = 2830;
     pub const molt_itertools_groupby_new: usize = 2831;
     pub const molt_itertools_groupby_next: usize = 2832;
     pub const molt_itertools_groupby_iter_next: usize = 2833;
