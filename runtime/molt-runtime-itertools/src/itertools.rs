@@ -3034,6 +3034,10 @@ mod reduction;
 // pool-indexed iterators that share CPython's rule S result tuple.
 #[path = "itertools/combinatorics.rs"]
 mod combinatorics;
+use combinatorics::{
+    molt_itertools_combinations_next, molt_itertools_combinations_with_replacement_next,
+    molt_itertools_permutations_next, molt_itertools_product_next,
+};
 pub use reduction::{itertools_reduce, itertools_setstate};
 
 /// Enumerate the Python edges owned by a typed itertools payload without
