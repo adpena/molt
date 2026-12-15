@@ -47,6 +47,8 @@ fn closed_refcount_cfg_emits_identical_object_bytes() {
         return_abi: molt_ir::FunctionReturnAbi::Value,
         params: vec!["value".into(), "condition".into()],
         ops: vec![
+            // An already-owned body: its releases are placed, not stated.
+            OpIR::new(OpKind::DropInserted),
             OpIR {
                 out: Some("alias".into()),
                 ..operand(OpKind::BindingAlias, "value")
@@ -1123,14 +1125,6 @@ fn dynamic_br_if_releases_non_entry_owner_on_both_successors() {
                     .with_cold(|cold| {
                         cold.task_kind = Some("generator".into());
                     }),
-                    OpIR {
-                        args: Some(vec!["condition".into()]),
-                        ..OpIR::new(OpKind::IncRef)
-                    },
-                    OpIR {
-                        args: Some(vec!["condition".into()]),
-                        ..OpIR::new(OpKind::DecRef)
-                    },
                     OpIR {
                         args: Some(vec!["condition".into()]),
                         value: Some(2),
@@ -2702,6 +2696,8 @@ fn proven_none_aliases_and_explicit_rc_need_no_transition_or_admission() {
             name: "proven_immortal_rc".into(),
             return_abi: molt_ir::FunctionReturnAbi::Value,
             ops: vec![
+                // Explicit RC on a drop-complete body: placed, not stated.
+                OpIR::new(OpKind::DropInserted),
                 OpIR {
                     out: Some("immortal".into()),
                     ..OpIR::new(OpKind::ConstNone)

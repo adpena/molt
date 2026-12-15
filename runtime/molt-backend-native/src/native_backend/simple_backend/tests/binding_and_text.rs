@@ -97,7 +97,7 @@ fn native_backend_compiles_float_primary_tuple_escape_before_exception_cleanup()
     assert!(!output.bytes.is_empty());
 }
 
-fn compile_alias_owner_transfer(alias_kind: OpKind, release_source: bool) {
+fn compile_alias_owner_transfer(alias_kind: OpKind, end_source_custody: bool) {
     let ir = SimpleIR {
         functions: vec![FunctionIR {
             module: None,
@@ -117,10 +117,10 @@ fn compile_alias_owner_transfer(alias_kind: OpKind, release_source: bool) {
                         ..OpIR::new(alias_kind)
                     },
                 ];
-                if release_source {
+                if end_source_custody {
                     ops.push(OpIR {
                         args: Some(vec!["src".to_string()]),
-                        ..OpIR::new(OpKind::DecRef)
+                        ..OpIR::new(OpKind::CustodyEnd)
                     });
                 }
                 ops.push(OpIR {
@@ -156,7 +156,7 @@ fn native_backend_compiles_identity_alias_transferring_the_source_owner() {
 }
 
 #[test]
-fn native_backend_compiles_binding_alias_after_source_dec_ref() {
+fn native_backend_compiles_binding_alias_after_source_custody_end() {
     compile_alias_owner_transfer(OpKind::BindingAlias, true);
 }
 
