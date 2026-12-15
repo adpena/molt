@@ -2346,10 +2346,16 @@ impl OwnerSession {
                 .admitted
                 .as_ref()
                 .is_some_and(|prior| prior.cwd == cwd && prior.target == graph.target);
-            let retained = same_workspace.then(|| std::mem::take(&mut self.revisions));
+            let retained = same_workspace.then(|| {
+                (
+                    std::mem::take(&mut self.revisions),
+                    self.evaluation.take_resident(),
+                )
+            });
             self.begin(operation);
-            if let Some(revisions) = retained {
+            if let Some((revisions, evaluation)) = retained {
                 self.revisions = revisions;
+                self.evaluation = evaluation;
             } else {
                 self.filesystem.scans = Default::default();
             }

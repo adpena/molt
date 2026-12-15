@@ -192,6 +192,22 @@ pub struct OwnerEvaluationCache {
 }
 
 impl OwnerEvaluationCache {
+    /// Transfer only source-backed initializer solutions. A new operation
+    /// owns fresh read logs, statistics and anonymous queries. Even a live
+    /// generation must pass ResidentEvaluation::valid_for before resuming.
+    pub fn take_resident(&mut self) -> Self {
+        let mut retained = std::mem::take(&mut self.retained);
+        let mut contextual = std::mem::take(&mut self.contextual);
+        for slots in [&mut retained, &mut contextual] {
+            slots.retain(|slot, row| slot.is_some() && row.source.strong_count() != 0);
+        }
+        Self {
+            retained,
+            contextual,
+            ..Self::default()
+        }
+    }
+
     pub fn normal_result_reads(&self) -> molt_python_identity::IdentityMask {
         self.normal_result_reads
     }

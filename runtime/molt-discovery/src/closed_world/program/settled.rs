@@ -440,10 +440,7 @@ impl ProgramScanCache {
             .into_iter()
             .map(|id| {
                 let module = catalog.modules[&id];
-                let local = self
-                    .modules
-                    .get(module.name)
-                    .map(|entry| entry.scans.clone());
+                let local = self.local(module);
                 (id, Arc::new(SettledSource::capture(module, local)))
             })
             .collect();

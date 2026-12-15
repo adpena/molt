@@ -411,6 +411,24 @@ fn direct_operands(
 /// A positional operand: the calling module, the call and the position.
 type Operand = (ModuleId, SourceKey, u32);
 
+/// Contextual activations consume the literal domain. Only ordinary
+/// activations may widen it or establish a new parameter partition.
+type Batches = BTreeMap<ModuleId, Vec<(Arc<UnitScan>, Activation)>>;
+
+#[derive(Clone, Copy)]
+enum Activation {
+    Ordinary,
+    Contextual,
+}
+
+/// A solve grows by initializer batches and demanded owners. Each batch
+/// enters once, in module order, before any of its calls can fire.
+#[derive(Default)]
+struct Frontier {
+    units: Batches,
+    declarations: HashMap<Callable, Declaration>,
+}
+
 #[derive(Default)]
 struct SourceDemands {
     unit_visits: usize,
@@ -426,6 +444,8 @@ struct SourceDemands {
     sites: Vec<Site>,
     /// A reached call and the conditional import transfer selected by its callee.
     imports: Vec<(usize, usize)>,
+    /// Pending import bindings drain when the provider is first reached.
+    unbound: HashMap<Name, Vec<(Value, Option<Name>)>>,
     /// A newly reached import sink wakes only sites that call it.
     callers: HashMap<Callable, BTreeSet<(usize, Binding)>>,
     refinements: Vec<(Callable, usize, Binding)>,
@@ -814,7 +834,7 @@ impl SourceDemands {
         site: usize,
         function: Callable,
         binding: Binding,
-        declarations: &HashMap<Callable, &Declaration>,
+        declarations: &HashMap<Callable, Declaration>,
     ) {
         let Some(declaration) = declarations.get(&function) else {
             return;
@@ -1008,23 +1028,44 @@ impl SourceDemands {
         graph: &BTreeMap<ModuleId, ModuleDiscovery>,
         inputs: &CatalogModules<'_, '_, '_>,
         publications: &HashMap<ModuleId, Arc<InitializerPublication>>,
+        frontier: &mut Frontier,
     ) {
-        let literals = self.literal_inputs.len();
         for (&id, module) in graph {
-            let ordinary = std::iter::once(&module.initializer)
-                .chain(module.owners.values())
-                .chain(
-                    module
-                        .demanded
-                        .iter()
-                        .filter(|(owner, _)| owner.arguments.is_empty())
-                        .map(|(_, unit)| unit),
-                );
-            for unit in ordinary {
-                if self.observed.contains(&(id, Arc::as_ptr(&unit.scan))) {
+            if self
+                .observed
+                .contains(&(id, Arc::as_ptr(&module.initializer.scan)))
+            {
+                continue;
+            }
+            let batch = frontier.units.entry(id).or_default();
+            batch.push((Arc::clone(&module.initializer.scan), Activation::Ordinary));
+            batch.extend(
+                module
+                    .owners
+                    .values()
+                    .map(|unit| (Arc::clone(&unit.scan), Activation::Ordinary)),
+            );
+            batch.extend(
+                module
+                    .contextual_calls
+                    .values()
+                    .map(|call| (Arc::clone(&call.unit.scan), Activation::Contextual)),
+            );
+        }
+        let fresh = std::mem::take(&mut frontier.units);
+        let declarations = &mut frontier.declarations;
+        let literals = self.literal_inputs.len();
+        for (&id, batch) in &fresh {
+            for (scan, activation) in batch {
+                for declaration in &scan.declarations {
+                    declarations
+                        .entry((id, declaration.owner))
+                        .or_insert_with(|| declaration.clone());
+                }
+                if matches!(activation, Activation::Contextual) {
                     continue;
                 }
-                for (owner, classes) in &unit.scan.partitions {
+                for (owner, classes) in &scan.partitions {
                     let target = (id, *owner);
                     if let std::collections::hash_map::Entry::Vacant(entry) =
                         self.partitions.entry(target)
@@ -1036,15 +1077,13 @@ impl SourceDemands {
                     }
                 }
                 self.literal_inputs.extend(
-                    unit.scan
-                        .calls
+                    scan.calls
                         .iter()
-                        .chain(unit.scan.member_calls.iter().map(|row| &row.call))
+                        .chain(scan.member_calls.iter().map(|row| &row.call))
                         .flat_map(|call| call.argument_strings.iter().flatten().cloned()),
                 );
-                if let Some(function) = &unit.scan.function
-                    && unit
-                        .scan
+                if let Some(function) = &scan.function
+                    && scan
                         .sites
                         .iter()
                         .any(|site| site.request.is_none() && site.source.kind == SourceKind::Call)
@@ -1057,17 +1096,6 @@ impl SourceDemands {
             self.refinements
                 .extend(std::mem::take(&mut self.awaiting_literal));
         }
-        let declarations: HashMap<_, _> = graph
-            .iter()
-            .flat_map(|(&id, module)| {
-                module.reached_units().flat_map(move |unit| {
-                    unit.scan
-                        .declarations
-                        .iter()
-                        .map(move |declaration| ((id, declaration.owner), declaration))
-                })
-            })
-            .collect();
         let by_name: HashMap<Name, ModuleId> = graph
             .keys()
             .map(|&id| (self.names.intern(inputs[&id].name), id))
@@ -1106,16 +1134,16 @@ impl SourceDemands {
             by_name,
             children,
             submodules,
-            declarations: &declarations,
+            declarations,
         };
-        for (&id, module) in graph {
+        for (&id, batch) in &fresh {
             let (_, root) = members.root(id);
             self.flow.publish(Value::Source(id, root), (id, root));
-            for unit in module.reached_units() {
-                self.observe(id, &unit.scan);
+            for (scan, _) in batch {
+                self.observe(id, scan);
             }
         }
-        self.bind_aliases(&members);
+        self.bind_aliases(&members, &fresh);
         let mut effects = Vec::new();
         loop {
             self.flow.drain(&mut effects);
@@ -1227,7 +1255,7 @@ impl SourceDemands {
             }
         }
         while let Some((target, site, binding)) = self.refinements.pop() {
-            self.refine(target, site, binding, declarations[&target]);
+            self.refine(target, site, binding, &declarations[&target]);
         }
     }
 
@@ -1542,7 +1570,7 @@ struct Members<'a, 'm> {
     children: HashMap<(ModuleId, Name), ModuleId>,
     /// Each reached module's reached submodules.
     submodules: HashMap<ModuleId, Vec<ModuleId>>,
-    declarations: &'a HashMap<Callable, &'a Declaration>,
+    declarations: &'a HashMap<Callable, Declaration>,
 }
 
 impl Members<'_, '_> {
@@ -1593,51 +1621,61 @@ impl SourceDemands {
     /// Bind each import alias to what it reads: `import a.b` the module
     /// `a`, `from m import x` the submodule `m.x` and the member `x` that
     /// `m`'s namespace selects.
-    fn bind_aliases(&mut self, members: &Members<'_, '_>) {
-        // The requested modules and the value returned by the call can
-        // differ (e.g. __import__ of a child can return its parent).
-        for &(index, row) in &self.imports {
-            let site = &self.sites[index];
-            let target = Value::Source(site.module, site.call().owner);
-            for base in &site.scan.call_imports[row].returned_modules {
-                if let Some(provider) = self
-                    .names
-                    .find(base)
-                    .and_then(|name| members.by_name.get(&name))
-                {
-                    self.flow.publish(target, members.root(*provider));
+    fn bind_aliases(&mut self, members: &Members<'_, '_>, fresh: &Batches) {
+        for &provider in fresh.keys() {
+            let name = self.names.intern(members.modules[&provider].name);
+            if let Some(waiting) = self.unbound.remove(&name) {
+                for (target, member) in waiting {
+                    self.bind_provider(members.root(provider), target, member);
                 }
             }
         }
-        for (&id, module) in members.graph {
-            for unit in module.reached_units() {
-                for binding in &unit.scan().bindings {
+        for (index, row) in std::mem::take(&mut self.imports) {
+            let site = &self.sites[index];
+            let target = Value::Source(site.module, site.call().owner);
+            let scan = Arc::clone(&site.scan);
+            for base in &scan.call_imports[row].returned_modules {
+                self.bind_alias(members, base, target, None);
+            }
+        }
+        for (&id, batch) in fresh {
+            for (scan, _) in batch {
+                for binding in &scan.bindings {
                     let target = Value::Source(id, binding.alias);
+                    let member = match &binding.member {
+                        ImportedMember::Module | ImportedMember::All => None,
+                        ImportedMember::Name(member) => Some(self.names.intern(member)),
+                    };
                     for base in &binding.bases {
-                        let Some(&provider) = self
-                            .names
-                            .find(base)
-                            .and_then(|name| members.by_name.get(&name))
-                        else {
-                            continue;
-                        };
-                        match &binding.member {
-                            ImportedMember::Module | ImportedMember::All => {
-                                self.flow.publish(target, members.root(provider));
-                            }
-                            ImportedMember::Name(member) => {
-                                let name = self.names.intern(member);
-                                let select = self.select(name, target);
-                                let (root_module, root) = members.root(provider);
-                                self.flow.register(
-                                    Value::Source(root_module, root),
-                                    Use::Select(select),
-                                );
-                            }
-                        }
+                        self.bind_alias(members, base, target, member);
                     }
                 }
             }
+        }
+    }
+
+    fn bind_alias(
+        &mut self,
+        members: &Members<'_, '_>,
+        base: &str,
+        target: Value,
+        member: Option<Name>,
+    ) {
+        let name = self.names.intern(base);
+        if let Some(&provider) = members.by_name.get(&name) {
+            self.bind_provider(members.root(provider), target, member);
+        } else {
+            self.unbound.entry(name).or_default().push((target, member));
+        }
+    }
+
+    fn bind_provider(&mut self, root: Callable, target: Value, member: Option<Name>) {
+        if let Some(name) = member {
+            let select = self.select(name, target);
+            self.flow
+                .register(Value::Source(root.0, root.1), Use::Select(select));
+        } else {
+            self.flow.publish(target, root);
         }
     }
 
@@ -2162,31 +2200,41 @@ impl ProgramScanCache {
         let mut program =
             ReachedProgram::new(catalog, roots, reads).map_err(DemandError::Catalog)?;
         let mut demands = SourceDemands::default();
-        let mut scanned = BTreeSet::new();
+        let mut frontier = Frontier::default();
         loop {
             program.initialize(modules, &mut |module| self.evaluate(module));
-            let before = demands.imports.len();
             let start = std::time::Instant::now();
-            demands.collect(&program.discovered, modules, &program.publications);
+            demands.collect(
+                &program.discovered,
+                modules,
+                &program.publications,
+                &mut frontier,
+            );
             evaluation.propagation_us += start.elapsed().as_micros() as u64;
             evaluation.demand_rounds += 1;
-            for &(index, row) in &demands.imports[before..] {
+            for &(index, row) in &demands.imports {
                 let site = &demands.sites[index];
                 let importer = site.module;
                 let transfer = &site.scan.call_imports[row];
                 program.admit_indirect(importer, &transfer.site.plan.modules);
             }
-            let next: Vec<_> = demands.scheduled.difference(&scanned).cloned().collect();
-            if next.is_empty() && before == demands.imports.len() {
-                break;
-            }
-            for (id, owner) in next {
-                scanned.insert((id, owner.clone()));
+            for (id, owner) in std::mem::take(&mut demands.scheduled) {
+                if program.discovered[&id].demanded.contains_key(&owner) {
+                    continue;
+                }
                 let module = modules[&id];
                 let scan = self
                     .demands
                     .scan(id, module, &owner, evaluation, prior)
                     .map_err(|err| DemandError::Body(id, err))?;
+                frontier.units.entry(id).or_default().push((
+                    Arc::clone(&scan),
+                    if owner.arguments.is_empty() {
+                        Activation::Ordinary
+                    } else {
+                        Activation::Contextual
+                    },
+                ));
                 let unit = program.admit(id, scan, modules, &mut |module| self.evaluate(module));
                 program
                     .discovered
@@ -2194,6 +2242,9 @@ impl ProgramScanCache {
                     .expect("reached provider")
                     .demanded
                     .insert(owner, unit);
+            }
+            if frontier.units.is_empty() && demands.imports.is_empty() {
+                break;
             }
         }
         evaluation.distinct_units += demands.observed.len();
@@ -2206,13 +2257,11 @@ impl ProgramScanCache {
             views.retain(|view| std::ptr::eq(view.source.as_ptr(), Arc::as_ptr(module.source)));
             !views.is_empty()
         });
-        self.modules.retain(|name, cached| {
-            catalog.names.get(name.as_ref()).is_some_and(|id| {
-                std::ptr::eq(
-                    cached.observation.source.as_ptr(),
-                    Arc::as_ptr(modules[id].source),
-                )
-            })
+        // Absence in a narrow catalog says nothing about a local transfer.
+        // The admitted generation owns its lifetime, even across operations.
+        self.modules.retain(|_, views| {
+            views.retain(|row| row.observation.source.strong_count() != 0);
+            !views.is_empty()
         });
         let mut receivers = demands.receiver_facts();
         let member_write_operands = demands.member_writers(&program.discovered, &mut receivers);

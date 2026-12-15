@@ -1032,13 +1032,25 @@ struct CachedLocalScans {
     scans: LocalScans,
 }
 
-/// Reuse local evaluations between solves over immutable source tables.
-/// Keep the last initializer evaluation and the reached local transfers of
-/// one revision. Catalog admission and cross-module publication run for every
-/// solve under the supplied policies.
+impl CachedLocalScans {
+    fn holds(&self, module: &ProgramModule<'_, '_>) -> bool {
+        self.observation.holds(module)
+            && (self.opaque_activation_sources.as_deref() == module.opaque_activation_sources
+                || (!self.scans.initializer.read_opaque
+                    && self
+                        .scans
+                        .activations
+                        .iter()
+                        .all(|(_, scan)| !scan.read_opaque)))
+    }
+}
+
+/// A source may be reached under more than one policy while the writer
+/// set grows. Keep its local transfers together. No roots, admissions or
+/// publications from another graph establish reachability here.
 #[derive(Default)]
 pub struct ProgramScanCache {
-    modules: HashMap<Box<str>, CachedLocalScans>,
+    modules: HashMap<Box<str>, Vec<CachedLocalScans>>,
     lowering: schedule::InventoryCache,
     demands: DemandTransfers,
     settled: settled::SettledOutputs,
@@ -1082,30 +1094,37 @@ impl ProgramScanCache {
         self.local_us
     }
 
-    fn evaluate(&mut self, module: &ProgramModule<'_, '_>) -> LocalScans {
-        if let Some(prior) = self.modules.get(module.name)
-            && prior.observation.holds(module)
-            && prior.opaque_activation_sources.as_deref() == module.opaque_activation_sources
-        {
-            return prior.scans.clone();
-        }
+    fn local(&self, module: &ProgramModule<'_, '_>) -> Option<LocalScans> {
+        self.modules
+            .get(module.name)?
+            .iter()
+            .rev()
+            .find(|row| row.holds(module))
+            .map(|row| row.scans.clone())
+    }
 
+    fn evaluate(&mut self, module: &ProgramModule<'_, '_>) -> LocalScans {
+        if let Some(prior) = self.local(module) {
+            return prior;
+        }
         self.evaluations += 1;
         let start = std::time::Instant::now();
         let log = PolicyReadLog::default();
         let scans = LocalScans::evaluate(module, Some(&log));
         self.local_us += start.elapsed().as_micros() as u64;
         let reads = log.finish();
-        self.modules.insert(
-            module.name.into(),
-            CachedLocalScans {
-                observation: SourceObservation::new(module, reads),
-                opaque_activation_sources: module
-                    .opaque_activation_sources
-                    .map(<[SourceKey]>::to_vec),
-                scans: scans.clone(),
-            },
-        );
+        let views = self.modules.entry(module.name.into()).or_default();
+        views.retain(|prior| {
+            std::ptr::eq(
+                prior.observation.source.as_ptr(),
+                Arc::as_ptr(module.source),
+            )
+        });
+        views.push(CachedLocalScans {
+            observation: SourceObservation::new(module, reads),
+            opaque_activation_sources: module.opaque_activation_sources.map(<[SourceKey]>::to_vec),
+            scans: scans.clone(),
+        });
         scans
     }
 }
@@ -2986,7 +3005,7 @@ mod tests {
                 false,
                 3,
             ),
-            (IdentityMask::EMPTY, true, 4),
+            (IdentityMask::EMPTY, true, 3),
         ] {
             let mut policy = premise_policy(&callback);
             policy.normal_none_intrinsics = mask;
@@ -3090,7 +3109,7 @@ mod tests {
             (&own, &known, 1),
             (&foreign, &unknown, 2),
             (&foreign, &unknown, 2),
-            (&own, &known, 3),
+            (&own, &known, 2),
         ] {
             let policy = premise_policy(callback);
             let modules = [ProgramModule {
