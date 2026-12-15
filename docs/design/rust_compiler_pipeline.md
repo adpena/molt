@@ -627,11 +627,36 @@ observations, without a speedup claim for the benchmark corpus.
 All three source refusals concern unreachable patterns following a name
 capture. Of the differential module refusals, 113,944 are import decisions,
 6,781 statement lowering, 5,453 declaration layout and one expression.
-The next coverage boundary is the synthetic provider. Carry admitted
-callable identities through module writes and resolve literal requests
-against the catalog before removing the Python issuer. An absent runtime
-module cannot be substituted with an ordinary import. Differential
-execution and whole-program declines remain unproved.
+Of those import refusals, 113,939 came from synthetic member imports.
+At `c44be71f2b` a single generated row supplies the binding identity and
+callable symbol in every scope. Store it under the actual binding so
+replacement and deletion remain visible. Ordinary module imports still
+have a discovery edge and must use the import transaction, including the
+active hook, even when bootstrap already registered the provider. Compare
+[LLVM TargetLibraryInfo](https://llvm.org/doxygen/classllvm_1_1TargetLibraryInfo.html)
+(Apache-2.0 with LLVM exceptions). Duplicating the identity map in lowering
+would let the two authorities drift. Literal resolver validation, linked
+differential results and whole-program declines remain open.
+
+For differential and judge clients, take the target and filesystem fields of
+the production revision. Set `filesystem.selectors` to ordered file or module
+entries and send one request per shared policy.
+
+```sh
+jq '{target_minor,target_sys_platform,filesystem,through:"frontend"}' revision.json |
+  molt-backend --corpus > rows.jsonl
+jq -c '{index,selector,outcome,diagnostics,declines,timings}' rows.jsonl
+```
+
+Use `through: "optimization"` to obtain pass declines. Only a complete
+closure may proceed to a result comparison. Report execution separately.
+The provider interval includes demand solves. Propagation, initializer
+evaluation and local scans can be nested in those solves. Count an observed
+transfer once per demand fixpoint, even if it is visited on each round.
+Only equal reads justify cross-program sharing. Never union two programs'
+writers or roots. Compare [semi-naive evaluation](https://arxiv.org/abs/2105.14435)
+and [rustc query validation](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation.html)
+(MIT/Apache-2.0).
 
 Run `051ce80a` at `fd9831c185` on the same host bound fragment callees.
 The first SQLGlot row arrived after 158.804 s, including 156.225 s of discovery.

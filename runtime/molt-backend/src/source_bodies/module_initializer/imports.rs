@@ -90,9 +90,6 @@ impl Emitter<'_> {
                     let Node::Alias { name, asname } = tree.node(alias) else {
                         return Err(BodyRefusal::Statement);
                     };
-                    if is_compiler_intrinsics_module(name) {
-                        return Err(BodyRefusal::ImportDecision);
-                    }
                     let mut value = self.import_value(alias, name, &[], 0, pos)?;
                     if asname.is_some() {
                         for attr in name.split('.').skip(1) {
