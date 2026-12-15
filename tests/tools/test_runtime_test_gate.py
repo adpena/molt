@@ -1066,6 +1066,7 @@ FRESH_OWNERS = (
 )
 UNIX_FRESH_OWNERS = (
     "state::runtime_state::tests::relative_output_sink_capture_failure_disables_without_fallback",
+    "tir_reference::guest_output_survives_optimization",
 )
 DEVELOPMENT_PROBES = (
     "builtins::functools::tests::lru_cache_cost_probe",
@@ -1114,6 +1115,7 @@ def test_lost_cwd_semantic_owner_follows_the_native_source_cfg(platform):
     name = UNIX_FRESH_OWNERS[0]
     inventory = [*gate.ISOLATED, *gate.probes_for(platform), "ordinary"]
     if platform != "win32":
+        inventory.extend(UNIX_FRESH_OWNERS[1:])
         # An actual Unix image must contain the ignored lost-CWD oracle, and
         # its absence must fail before any semantic child can be credited.
         with pytest.raises(RuntimeError, match=name):

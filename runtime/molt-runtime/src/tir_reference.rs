@@ -1594,7 +1594,7 @@ impl ExecutionHost for Invocation<'_, '_> {
 
 // HF-204 (95ef454b96). The existing firing fixture cannot tell whether a
 // retained length observes a mutation through a second SSA handle.
-#[test]
+#[cfg_attr(not(unix), test)]
 fn length_after_alias_append_observes_the_writer() {
     let mut body = TirFunction::new(
         molt_ir::PROGRAM_ENTRY_SYMBOL.into(),
@@ -1747,7 +1747,12 @@ fn guest_output_survives_optimization() -> Result<(), String> {
 
     let mut stream = io::stdin().lock();
     let mut header = String::new();
-    stream.read_line(&mut header).map_err(|e| e.to_string())?;
+    if stream.read_line(&mut header).map_err(|e| e.to_string())? == 0 {
+        // The isolated semantic gate has no differential input. Exercise
+        // the in-memory writer witness in its own fresh runtime.
+        length_after_alias_append_observes_the_writer();
+        return Ok(());
+    }
     let (path, pipeline, grants, exit, stdout_len): (String, String, String, i32, usize) =
         serde_json::from_str(&header).map_err(|e| e.to_string())?;
     let target = [

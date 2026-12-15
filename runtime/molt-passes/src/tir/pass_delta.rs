@@ -277,11 +277,8 @@ impl FactProfile {
 
         let repr_by_value = crate::representation_facts::analyze_representations(func);
 
-        let mut seen_values = BTreeSet::new();
-        for (&id, ty) in &func.value_types {
-            profile.note_value(id, ty, &repr_by_value, &mut seen_values);
-        }
-
+        // Type annotations can outlive a definition. Only current SSA
+        // definitions participate in the comparison across a pass.
         let mut block_ids: Vec<_> = func.block_ids().collect();
         block_ids.sort_unstable();
         for block_id in block_ids {
@@ -289,9 +286,12 @@ impl FactProfile {
                 continue;
             };
             for arg in &block.args {
-                profile.note_value(arg.id, &arg.ty, &repr_by_value, &mut seen_values);
+                profile.note_value(arg.id, repr_by_value[&arg.id]);
             }
             for op in &block.ops {
+                for &result in &op.results {
+                    profile.note_value(result, repr_by_value[&result]);
+                }
                 profile.note_op(op, &repr_by_value);
             }
         }
@@ -299,21 +299,8 @@ impl FactProfile {
         profile
     }
 
-    fn note_value(
-        &mut self,
-        id: ValueId,
-        ty: &TirType,
-        repr_by_value: &HashMap<ValueId, Repr>,
-        seen_values: &mut BTreeSet<ValueId>,
-    ) {
-        if !seen_values.insert(id) {
-            return;
-        }
+    fn note_value(&mut self, id: ValueId, repr: Repr) {
         self.typed_values += 1;
-        let repr = repr_by_value
-            .get(&id)
-            .copied()
-            .unwrap_or_else(|| Repr::default_for(ty));
         let repr_name = format!("{repr:?}");
         self.value_reprs.insert(id.0.to_string(), repr_name.clone());
         *self.repr_counts.entry(repr_name).or_default() += 1;
@@ -750,8 +737,7 @@ mod tests {
     fn fact_delta_reports_lost_repr_and_added_ops() {
         let before = FactProfile::capture(&fixture_function());
         let mut after_func = fixture_function();
-        let result = after_func.fresh_value();
-        after_func.value_types.insert(result, TirType::DynBox);
+        let result = ValueId(1);
         after_func
             .get_block_mut(after_func.entry_block)
             .expect("entry block exists")
@@ -967,7 +953,28 @@ mod tests {
 
     #[test]
     fn translation_validation_catches_carrier_widening_drift_from_ir_profiles() {
-        let before = FactProfile::capture(&const_i64_function());
+        let mut func = const_i64_function();
+        let copy = func.fresh_value();
+        func.value_types.insert(copy, TirType::I64);
+        let block = func.block_mut(func.entry_block);
+        block
+            .ops
+            .push(op(OpCode::Copy, vec![ValueId(0)], vec![copy]));
+        block.terminator = Terminator::Return { values: vec![copy] };
+        let with_copy = FactProfile::capture(&func);
+        crate::tir::passes::copy_prop::run(&mut func);
+        let before = FactProfile::capture(&func);
+        assert_eq!(
+            before.value_reprs,
+            FactProfile::capture(&const_i64_function()).value_reprs
+        );
+        assert!(
+            crate::tir::translation_validator::validate_repr_lattice_monotonic(
+                &with_copy.value_reprs,
+                &before.value_reprs,
+            )
+            .passed
+        );
         let after = FactProfile::capture(&opaque_i64_function());
 
         assert_eq!(

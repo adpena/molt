@@ -1059,7 +1059,6 @@ fn scalar(code: OpCode, args: &[Value]) -> Option<Value> {
 /// A refusal ends the comparable prefix. Structural validation still runs on
 /// the whole pipeline. The caller owns the original bytes for reproduction.
 #[cfg(feature = "reference")]
-#[must_use]
 pub fn check_translation(
     original: &TirFunction,
     body: &mut TirFunction,
