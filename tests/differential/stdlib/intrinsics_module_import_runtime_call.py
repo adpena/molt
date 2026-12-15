@@ -1,10 +1,15 @@
-"""Purpose: `_intrinsics` module imports must preserve wrapper call semantics."""
+"""Purpose: the runtime stdout accessor resolves the same stream as sys.stdout."""
 
-import _intrinsics
+import sys
 
+if sys.implementation.name == "molt":
+    import _intrinsics
 
-resolve = _intrinsics.require_intrinsic
-print(callable(resolve))
-resolved = resolve("molt_sys_stdout", globals())
-print(callable(resolved))
-print(type(resolved()).__name__)
+    resolve = _intrinsics.require_intrinsic
+    resolved = resolve("molt_sys_stdout", globals())
+    stream = resolved()
+else:
+    stream = sys.stdout
+
+print(stream is sys.stdout)
+print(type(stream).__name__)
