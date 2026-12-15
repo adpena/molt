@@ -780,11 +780,16 @@ fn fresh_step_tuple<'a, 'py>(
     }
     // Complete traceable storage precedes every Python callback. The scoped
     // owner protects it when an item or finalizer reenters the iterator.
-    super::gc::gc_publish_initialized(py, fresh);
-    let owner = molt_runtime_core::OwnedRuntimeValue::from_owned_bits(
-        py.core_token(),
-        MoltObject::from_ptr(fresh).bits(),
-    );
+    // SAFETY: `fresh` is a new tuple whose `len` slots all hold the missing
+    // sentinel, so its payload is complete; nothing else references it, and
+    // its one reference passes to `owner`.
+    let owner = unsafe {
+        super::gc::gc_publish_initialized(py, fresh);
+        molt_runtime_core::OwnedRuntimeValue::from_owned_bits(
+            py.core_token(),
+            MoltObject::from_ptr(fresh).bits(),
+        )
+    };
     Some(unsafe { TupleCacheMutation::from_owned(py, owner, len) }.expect("fresh tuple mutation"))
 }
 

@@ -2890,11 +2890,17 @@ mod reduction;
 // pool-indexed iterators that share CPython's rule S result tuple.
 #[path = "itertools/combinatorics.rs"]
 mod combinatorics;
+// The public constructors stay reachable from the parent, as the build
+// without the stdlib_itertools crate re-exports this module's public items.
 use combinatorics::{
     CombinationsData, CombinationsWithReplacementData, PermutationsData, ProductData,
     combinations_data_ptr, combinations_set_data_ptr, combinations_with_replacement_data_ptr,
     combinations_with_replacement_set_data_ptr, permutations_data_ptr, permutations_set_data_ptr,
     product_data_ptr, product_set_data_ptr,
+};
+pub use combinatorics::{
+    molt_itertools_combinations_new, molt_itertools_combinations_with_replacement_new,
+    molt_itertools_permutations_new, molt_itertools_product_new,
 };
 pub use reduction::{itertools_reduce, itertools_setstate};
 
