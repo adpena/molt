@@ -3535,6 +3535,14 @@ owner = "src/molt/cli/runtime_wasm_build_policy.py"
 summary = "Requests runtime-WASM iteration reuse: 1, true, yes, or on opt into stable family placement; 0, false, no, or off prevent automatic family placement and force incrementality off (case-insensitive). Unset follows a valid MOLT_RUNTIME_BUILD_PROFILE opt-in; otherwise dev and release keep their nonincremental default unless Cargo incrementality is explicitly controlled. Exact Cargo targets take precedence, followed by deliberately pinned sessions; generated labels do not isolate. Proof scratch and SOURCE_DATE_EPOCH force incrementality off and prevent automatic family placement. Actual incrementality binds from the captured Cargo plan after normalization; only bound nonincremental emissions are eligible for shared publication, regardless of placement."
 
 [[variable]]
+name = "MOLT_RUN_WORKSPACE"
+audience = "internal"
+kind = "path"
+default = ""
+owner = "tools/trunk_loop.py"
+summary = "Private directory owned by the farm run. The worker removes program projections with the staged run after its readers close."
+
+[[variable]]
 name = "MOLT_RUST_COMPILER_CACHE"
 audience = "developer"
 kind = "enum"

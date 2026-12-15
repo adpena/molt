@@ -769,11 +769,9 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_select_epoll": ("molt_select_epoll", 2),
     "molt_select_devpoll": ("molt_select_devpoll", 0),
     "molt_select_fileno": ("molt_select_fileno", 1),
-    "molt_select_default_selector_kind": ("molt_select_default_selector_kind", 0),
-    "molt_select_backend_available": ("molt_select_backend_available", 1),
     "molt_select_selector_new": ("molt_select_selector_new", 1),
     "molt_select_selector_fileno": ("molt_select_selector_fileno", 1),
-    "molt_select_selector_len": ("molt_select_selector_len", 1),
+    "molt_select_epoll_poll": ("molt_select_epoll_poll", 3),
     "molt_select_selector_events": ("molt_select_selector_events", 2),
     "molt_select_selector_register": ("molt_select_selector_register", 3),
     "molt_select_selector_register_fd": ("molt_select_selector_register_fd", 3),
@@ -2429,7 +2427,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x650eaa14af1188ea
-INTRINSIC_MANIFEST_FINGERPRINT = 0xcfbf0fe13e9188d2
+INTRINSIC_MANIFEST_FINGERPRINT = 0x18f6840372378139
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

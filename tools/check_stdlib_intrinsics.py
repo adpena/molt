@@ -279,8 +279,8 @@ def _provider_sources(target: TargetPythonVersion) -> Iterator[tuple[Path, Path]
         return
     resolver = _ModuleResolutionCache(target_python=target)
     release = target_release_request(target).selector
-    for module in sorted(CPYTHON_SOURCE_MODULES[release]):
-        logical = STDLIB_ROOT.joinpath(*module.split(".")).with_suffix(".py")
+    for module, relative in sorted(CPYTHON_SOURCE_MODULES[release].items()):
+        logical = STDLIB_ROOT / relative
         if logical.exists():
             raise RuntimeError(f"multiple stdlib providers for {module}")
         source = resolver._stdlib_source(module, STDLIB_ROOT)

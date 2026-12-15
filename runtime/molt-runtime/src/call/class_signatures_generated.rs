@@ -26,28 +26,89 @@ fn class_signature_of(py: &PyToken<'_>, class_bits: u64) -> Option<ClassSignatur
 pub(crate) fn class_signature_call(py: &PyToken<'_>, class_bits: u64, args: &[u64]) -> Option<u64> {
     let signature = class_signature_of(py, class_bits)?;
     Some(match (signature, args.len()) {
-        (ClassSignatureId::Range, 1) => molt_range_new_attached_body(
+        (ClassSignatureId::Range, 1) => call_converted(
             py,
-            MoltObject::from_int(0).bits(),
-            args[0],
-            MoltObject::from_int(1).bits(),
+            [
+                (MoltObject::from_int(0).bits(), false),
+                (args[0], true),
+                (MoltObject::from_int(1).bits(), false),
+            ],
+            |o| molt_range_new_attached_body(py, o[0], o[1], o[2]),
         ),
-        (ClassSignatureId::Range, 2) => {
-            molt_range_new_attached_body(py, args[0], args[1], MoltObject::from_int(1).bits())
-        }
-        (ClassSignatureId::Range, 3) => molt_range_new_attached_body(py, args[0], args[1], args[2]),
-        (ClassSignatureId::Slice, 1) => molt_slice_new_attached_body(
+        (ClassSignatureId::Range, 2) => call_converted(
             py,
-            MoltObject::none().bits(),
-            args[0],
-            MoltObject::none().bits(),
+            [
+                (args[0], true),
+                (args[1], true),
+                (MoltObject::from_int(1).bits(), false),
+            ],
+            |o| molt_range_new_attached_body(py, o[0], o[1], o[2]),
         ),
-        (ClassSignatureId::Slice, 2) => {
-            molt_slice_new_attached_body(py, args[0], args[1], MoltObject::none().bits())
-        }
-        (ClassSignatureId::Slice, 3) => molt_slice_new_attached_body(py, args[0], args[1], args[2]),
+        (ClassSignatureId::Range, 3) => call_converted(
+            py,
+            [(args[0], true), (args[1], true), (args[2], true)],
+            |o| molt_range_new_attached_body(py, o[0], o[1], o[2]),
+        ),
+        (ClassSignatureId::Slice, 1) => call_converted(
+            py,
+            [
+                (MoltObject::none().bits(), false),
+                (args[0], false),
+                (MoltObject::none().bits(), false),
+            ],
+            |o| molt_slice_new_attached_body(py, o[0], o[1], o[2]),
+        ),
+        (ClassSignatureId::Slice, 2) => call_converted(
+            py,
+            [
+                (args[0], false),
+                (args[1], false),
+                (MoltObject::none().bits(), false),
+            ],
+            |o| molt_slice_new_attached_body(py, o[0], o[1], o[2]),
+        ),
+        (ClassSignatureId::Slice, 3) => call_converted(
+            py,
+            [(args[0], false), (args[1], false), (args[2], false)],
+            |o| molt_slice_new_attached_body(py, o[0], o[1], o[2]),
+        ),
         (signature, count) => class_signature_error(py, signature, count),
     })
+}
+
+/// Apply each operand's declared conversion (`operator.index` where it
+/// converts), in operand order, then call the operation with the
+/// converted values. The first failed conversion releases the values
+/// already converted and leaves its error pending.
+fn call_converted<const N: usize>(
+    py: &PyToken<'_>,
+    operands: [(u64, bool); N],
+    operation: impl FnOnce([u64; N]) -> u64,
+) -> u64 {
+    let mut values = [0u64; N];
+    for (slot, (bits, converts)) in operands.into_iter().enumerate() {
+        if !converts {
+            values[slot] = bits;
+            continue;
+        }
+        let converted = molt_operator_index_attached_body(py, bits);
+        if exception_pending(py) {
+            release_converted(py, &operands[..slot], &values[..slot]);
+            return MoltObject::none().bits();
+        }
+        values[slot] = converted;
+    }
+    let result = operation(values);
+    release_converted(py, &operands, &values);
+    result
+}
+
+fn release_converted(py: &PyToken<'_>, operands: &[(u64, bool)], values: &[u64]) {
+    for (&(_, converts), &value) in operands.iter().zip(values) {
+        if converts {
+            dec_ref_bits(py, value);
+        }
+    }
 }
 
 /// CPython's arity error for a cataloged class: `<name> expected at

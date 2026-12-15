@@ -6,12 +6,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
 fn cache() -> NativeObjectCache {
+    let cache_root = std::env::temp_dir().join(format!(
+        "molt-stdlib-objects-{}-{}",
+        std::process::id(),
+        NONCE.fetch_add(1, Ordering::Relaxed)
+    ));
     NativeObjectCache {
-        cache_root: std::env::temp_dir().join(format!(
-            "molt-stdlib-objects-{}-{}",
-            std::process::id(),
-            NONCE.fetch_add(1, Ordering::Relaxed)
-        )),
+        object_root: cache_root.join("objects"),
+        cache_root,
         authority: ObjectAuthority::from_manifest(&serde_json::json!({"compiler_fingerprint": "compiler-a", "cache_variant": "profile=dev;codegen_env=a", "executing_backend_sha256": "binary-a", "effective_codegen": "isa-a"})).unwrap(),
         executable: std::env::current_exe().unwrap(),
         stamp: ExecutableStamp::of(&std::env::current_exe().unwrap()).unwrap(),
@@ -183,6 +185,7 @@ fn complete_job_key_tracks_every_context_family_and_compilation_input() {
             serde_json::from_str(&cache.authority.manifest).unwrap();
         changed_authority[field] = serde_json::json!("changed");
         let other = NativeObjectCache {
+            object_root: cache.object_root.clone(),
             cache_root: cache.cache_root.clone(),
             authority: ObjectAuthority::from_manifest(&changed_authority).unwrap(),
             executable: cache.executable.clone(),
@@ -346,6 +349,8 @@ fn archive_key_binds_every_ordered_constituent_input() {
     );
     let cache = cache();
     let content = cache.content_archive(&key).unwrap();
+    assert!(cache.path(&first).starts_with(&cache.object_root));
+    assert!(!content.path.starts_with(&cache.object_root));
     assert_eq!(content.key.len(), 64);
     assert!(
         content.path.ends_with(
@@ -361,8 +366,7 @@ fn archive_key_binds_every_ordered_constituent_input() {
     let wire: serde_json::Value = serde_json::from_str(&content.manifest).unwrap();
     let input = [("signed_zero", -0.0_f64)];
     let mut original = Sha256::new();
-    let domain = b"native-application-archive-plan-v2\0";
-    original.update(domain);
+    original.update(APPLICATION_PLAN_DOMAIN);
     original.update(rmp_serde::to_vec_named(&(wire, &input)).unwrap());
     assert_eq!(
         cache.application_plan_key(&input).unwrap(),

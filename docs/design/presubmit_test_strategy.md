@@ -75,6 +75,17 @@ linked module that a 30-line program pulls in.
 4. Postsubmit on the farm: the full differential corpus, the OS/arch matrix, WASM end-to-end,
    data readers, and apparatus suites.
 
+### Importer execution progress, 2026-12-14
+
+Changing the root test fixture selected 854 local importer files. With
+4 GiB charged to each worker only 5 fit. One process group twice reached
+its 1,800 s deadline before JUnit publication, the second time at 97%.
+Use the landing's 40-file shards ordered by declared memory. Each borrows
+its own worker share, closes and records its pass before the next starts.
+A retry can reuse each matching shard with its JUnit. The consumer receipt
+still requires all admitted files. Explicit pytest arguments keep their
+original collection and prove no canonical cohort.
+
 ## Mechanisms
 
 A. **WASM compiles once.** Ship the runtime and the prebuilt stdlib (HF-773's direction) as one
@@ -671,6 +682,11 @@ adds (prior art: reviewdog `filter-mode=added`, Tricorder's diff-scoped analysis
 
 - **Blocking** (ruff): an unannotated parameter or return (ANN001, ANN002, ANN003, ANN201, ANN202),
   `Any` in a signature (ANN401), a `type: ignore` without a rule code (PGH003).
+- **Blocking** (`TYPED-BOX-ABI`) guards generated boxing and layout declarations.
+  Following the [Rust Reference on associated items](https://doc.rust-lang.org/reference/items/associated-items.html)
+  (MIT/Apache-2.0), inherent members are keyed by declaring type and name. A bare
+  member name would conflate independent tables. Free ABI names and wire values
+  remain protected in every scope.
 - **Advisory** (AST): an identity-shaped name (`kind`, `role`, `mode`, `state`, `status`, `tier`,
   `surface` and similar) annotated as plain `str`, and `Any` in a variable annotation.
 

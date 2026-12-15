@@ -35,6 +35,7 @@ from molt.default_paths import (
     BUILD_ARTIFACTS_CACHE_DIRECTORY,
     _default_molt_bin,
     _default_molt_cache,
+    run_workspace,
 )
 from molt.process_environment import ProcessEnvironment
 from molt.backend_executable_names import CodegenBackend
@@ -151,6 +152,7 @@ class _BuildScope:
     cwd: Path
     # Scheduling policy only; this does not freeze later payload selection.
     maintenance_environment: ProcessEnvironment | None
+    projections: Path | None = None
     claimed: set[Path] = field(default_factory=set)
     state_claimed: set[Path] = field(default_factory=set)
 
@@ -253,6 +255,25 @@ def _resolve_cache_root_cached(
 
 
 def _resolve_cache_root(project_root: Path, cache_dir: str | None) -> Path:
+    # A closure archive and the application that consumes it share one
+    # lifetime. Explicit export directories remain owned by their caller.
+    workspace = None if cache_dir else run_workspace()
+    if workspace is not None:
+        from tempfile import TemporaryDirectory
+
+        root = workspace / "projections"
+        scope = _BUILD_SCOPE.get()
+        if scope is None:
+            return root
+        if scope.projections is None:
+            # The farm workspace may run thousands of programs. Keep the
+            # shared object store across builds, but release each private
+            # archive after its last linker and cache reader have closed.
+            root.mkdir(parents=True, exist_ok=True)
+            scope.projections = Path(
+                scope.stack.enter_context(TemporaryDirectory(dir=root))
+            )
+        return scope.projections
     return _resolve_cache_root_cached(
         os.fspath(project_root),
         cache_dir,

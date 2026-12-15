@@ -1076,8 +1076,7 @@ def _builtin_class_signatures() -> list:
     """The class rows of ``BUILTIN_CLASS_SIGNATURES``, checked once.
 
     Arities are contiguous; each overload names every call argument exactly
-    once, in call order; one operation keeps one operand count; ``keywords``
-    is ``"none"``."""
+    once, in call order; one operation keeps one operand count."""
     from molt.builtin_callables import (  # noqa: PLC0415
         BUILTIN_CLASS_SIGNATURES,
         BUILTIN_FUNC_SPECS,
@@ -1094,8 +1093,6 @@ def _builtin_class_signatures() -> list:
             raise ValueError(
                 f"class signature {name!r} needs an identity and no function row"
             )
-        if signature.keywords != "none":
-            raise ValueError(f"class signature {name!r}: unknown keyword rule")
         arities = [overload.arity for overload in signature.overloads]
         if not arities or arities != list(range(arities[0], arities[0] + len(arities))):
             raise ValueError(f"class signature {name!r}: arities must be contiguous")
@@ -1259,22 +1256,65 @@ def render_class_signatures_runtime(signatures: list) -> str:
     )
     for sig in signatures:
         for overload in sig.overloads:
+            # Each operand as (value, converts): the row's "index" conversion
+            # runs here, in operand order, so the operation's body receives
+            # exact ints from this producer as from every compiled one.
             operands = []
             for operand in overload.operands:
                 if isinstance(operand, OverloadArgument):
-                    operands.append(f"args[{operand.index}]")
+                    converts = "true" if operand.conversion == "index" else "false"
+                    operands.append(f"(args[{operand.index}], {converts})")
                 elif operand.value is None:
-                    operands.append("MoltObject::none().bits()")
+                    operands.append("(MoltObject::none().bits(), false)")
                 else:
-                    operands.append(f"MoltObject::from_int({operand.value}).bits()")
+                    operands.append(
+                        f"(MoltObject::from_int({operand.value}).bits(), false)"
+                    )
+            parameters = ", ".join(f"o[{slot}]" for slot in range(len(operands)))
             lines.append(
                 f"        (ClassSignatureId::{_camel(sig.python_name)}, {overload.arity}) => "
-                f"molt_{overload.operation}_attached_body(py, {', '.join(operands)}),\n"
+                f"call_converted(py, [{', '.join(operands)}], |o| "
+                f"molt_{overload.operation}_attached_body(py, {parameters})),\n"
             )
     lines.append(
         "        (signature, count) => class_signature_error(py, signature, count),\n"
     )
     lines.append("    })\n}\n\n")
+    lines.append(
+        "/// Apply each operand's declared conversion (`operator.index` where it\n"
+        "/// converts), in operand order, then call the operation with the\n"
+        "/// converted values. The first failed conversion releases the values\n"
+        "/// already converted and leaves its error pending.\n"
+        "fn call_converted<const N: usize>(\n"
+        "    py: &PyToken<'_>,\n"
+        "    operands: [(u64, bool); N],\n"
+        "    operation: impl FnOnce([u64; N]) -> u64,\n"
+        ") -> u64 {\n"
+        "    let mut values = [0u64; N];\n"
+        "    for (slot, (bits, converts)) in operands.into_iter().enumerate() {\n"
+        "        if !converts {\n"
+        "            values[slot] = bits;\n"
+        "            continue;\n"
+        "        }\n"
+        "        let converted = molt_operator_index_attached_body(py, bits);\n"
+        "        if exception_pending(py) {\n"
+        "            release_converted(py, &operands[..slot], &values[..slot]);\n"
+        "            return MoltObject::none().bits();\n"
+        "        }\n"
+        "        values[slot] = converted;\n"
+        "    }\n"
+        "    let result = operation(values);\n"
+        "    release_converted(py, &operands, &values);\n"
+        "    result\n"
+        "}\n\n"
+        "fn release_converted(py: &PyToken<'_>, operands: &[(u64, bool)], values: &[u64]) {\n"
+        "    for (&(_, converts), &value) in operands.iter().zip(values) {\n"
+        "        if converts {\n"
+        "            dec_ref_bits(py, value);\n"
+        "        }\n"
+        "    }\n"
+        "}\n\n"
+    )
     lines.append(
         "/// CPython's arity error for a cataloged class: `<name> expected at\n"
         "/// least <min> argument[s], got <n>` or `at most <max> ...`.\n"

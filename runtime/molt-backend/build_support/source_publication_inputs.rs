@@ -192,6 +192,7 @@ mod tests {
         let protocol = carrier.join("protocol/schema_generated.rs");
         write(&protocol, "pub struct OwnerScanAnswer {}\n");
         write(&carrier.join("syntax_facts.rs"), "\n");
+        write(&carrier.join("stdlib_members_generated.rs"), "\n");
         write(&carrier.join("owner_scans/mod.rs"), "\n");
         let nested = backend.join("src/source_bodies/suite/cleanup.rs");
         write(&nested, "fn enter() {}");
@@ -213,6 +214,7 @@ mod tests {
                 backend.join("build_support/source_publication_inputs.rs"),
                 protocol.clone(),
                 carrier.join("syntax_facts.rs"),
+                carrier.join("stdlib_members_generated.rs"),
                 discovery.join("src/facts/mod.rs"),
                 discovery.join("src/lib.rs"),
                 carrier.join("owner_scans/mod.rs"),

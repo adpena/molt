@@ -3,13 +3,20 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
-_PROBE = f"""
+
+def _probe() -> str:
+    from molt.cli.module_resolution import _ModuleResolutionCache
+
+    resolver = _ModuleResolutionCache()
+    return f"""
 import importlib.util
 import sys
 from tests.stdlib_intrinsic_registry import install_registry
@@ -26,16 +33,16 @@ def _load_module(name, path_text):
 
 install_registry()
 
-cp273_mod = _load_module("molt_test_cp273", {str(STDLIB_ROOT / "encodings" / "cp273.py")!r})
-cp856_mod = _load_module("molt_test_cp856", {str(STDLIB_ROOT / "encodings" / "cp856.py")!r})
-cp875_mod = _load_module("molt_test_cp875", {str(STDLIB_ROOT / "encodings" / "cp875.py")!r})
-latin_1_mod = _load_module("molt_test_latin_1", {str(STDLIB_ROOT / "encodings" / "latin_1.py")!r})
-mac_arabic_mod = _load_module("molt_test_mac_arabic", {str(STDLIB_ROOT / "encodings" / "mac_arabic.py")!r})
-mac_farsi_mod = _load_module("molt_test_mac_farsi", {str(STDLIB_ROOT / "encodings" / "mac_farsi.py")!r})
-mac_greek_mod = _load_module("molt_test_mac_greek", {str(STDLIB_ROOT / "encodings" / "mac_greek.py")!r})
-mac_iceland_mod = _load_module("molt_test_mac_iceland", {str(STDLIB_ROOT / "encodings" / "mac_iceland.py")!r})
-mac_latin2_mod = _load_module("molt_test_mac_latin2", {str(STDLIB_ROOT / "encodings" / "mac_latin2.py")!r})
-mac_romanian_mod = _load_module("molt_test_mac_romanian", {str(STDLIB_ROOT / "encodings" / "mac_romanian.py")!r})
+cp273_mod = _load_module("molt_test_cp273", {str(resolver._stdlib_source("encodings.cp273", STDLIB_ROOT))!r})
+cp856_mod = _load_module("molt_test_cp856", {str(resolver._stdlib_source("encodings.cp856", STDLIB_ROOT))!r})
+cp875_mod = _load_module("molt_test_cp875", {str(resolver._stdlib_source("encodings.cp875", STDLIB_ROOT))!r})
+latin_1_mod = _load_module("molt_test_latin_1", {str(resolver._stdlib_source("encodings.latin_1", STDLIB_ROOT))!r})
+mac_arabic_mod = _load_module("molt_test_mac_arabic", {str(resolver._stdlib_source("encodings.mac_arabic", STDLIB_ROOT))!r})
+mac_farsi_mod = _load_module("molt_test_mac_farsi", {str(resolver._stdlib_source("encodings.mac_farsi", STDLIB_ROOT))!r})
+mac_greek_mod = _load_module("molt_test_mac_greek", {str(resolver._stdlib_source("encodings.mac_greek", STDLIB_ROOT))!r})
+mac_iceland_mod = _load_module("molt_test_mac_iceland", {str(resolver._stdlib_source("encodings.mac_iceland", STDLIB_ROOT))!r})
+mac_latin2_mod = _load_module("molt_test_mac_latin2", {str(resolver._stdlib_source("encodings.mac_latin2", STDLIB_ROOT))!r})
+mac_romanian_mod = _load_module("molt_test_mac_romanian", {str(resolver._stdlib_source("encodings.mac_romanian", STDLIB_ROOT))!r})
 
 checks = {{
     "cp273": cp273_mod.getregentry().name == "cp273" and "molt_capabilities_has" not in cp273_mod.__dict__,
@@ -55,9 +62,10 @@ for key in sorted(checks):
 """
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_public_intrinsic_surface_batch_ag() -> None:
     proc = run_surface_test_process(
-        [sys.executable, "-c", _PROBE],
+        [sys.executable, "-c", _probe()],
         cwd=REPO_ROOT,
         text=True,
         capture_output=True,
