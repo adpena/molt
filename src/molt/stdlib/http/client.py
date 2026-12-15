@@ -7,7 +7,7 @@ from functools import lru_cache as _lru_cache
 import importlib as _importlib
 import sys
 from types import ModuleType as _ModuleType
-from typing import Any as _Any, Iterable as _Iterable
+from typing import Any as _Any
 
 from _intrinsics import require_intrinsic as _require_intrinsic
 
@@ -475,10 +475,7 @@ class HTTPConnection:
         self._buffer.append(line)
 
     def endheaders(
-        self,
-        message_body: bytes | bytearray | memoryview | _Iterable[bytes] | None = None,
-        *,
-        encode_chunked: bool = False,
+        self, message_body: bytes | bytearray | memoryview | None = None
     ) -> None:
         if not self._request_started:
             raise CannotSendHeader()
@@ -487,58 +484,27 @@ class HTTPConnection:
         message = b"\r\n".join(self._buffer)
         del self._buffer[:]
         self.send(message)
-        if message_body is None:
-            return
-        # CPython 3.15 Lib/http/client.py _send_output hands the transport
-        # a buffer once, or each nonempty buffer from an iterable in order.
-        try:
-            memoryview(message_body)
-        except TypeError:
-            chunks = iter(message_body)
-        else:
-            chunks = iter((message_body,))
-        for chunk in chunks:
-            if chunk:
-                if encode_chunked:
-                    chunk = f"{len(chunk):X}\r\n".encode("ascii") + bytes(chunk) + b"\r\n"
-                self.send(chunk)
-        if encode_chunked:
-            self.send(b"0\r\n\r\n")
+        if message_body is not None:
+            self.send(message_body)
 
     def send(self, data: bytes | bytearray | memoryview) -> None:
-        _MOLT_HTTP_CONN_SEND(self._conn_handle, data)
+        _MOLT_HTTP_CONN_SEND(self._conn_handle, bytes(data))
 
     def request(
         self,
         method: str,
         url: str,
-        body: bytes | bytearray | memoryview | str | _Iterable[bytes] | None = None,
+        body: bytes | bytearray | memoryview | None = None,
         headers: dict[str, _Any] | None = None,
-        *,
-        encode_chunked: bool = False,
     ) -> None:
         headers = {} if headers is None else headers
         names = frozenset(name.lower() for name in headers)
         self.putrequest(method, url, "host" in names, "accept-encoding" in names)
-        if isinstance(body, str):
-            body = body.encode("latin-1")
-        if "content-length" in names:
-            encode_chunked = False
-        elif "transfer-encoding" not in names:
-            encode_chunked = False
-            if body is not None:
-                try:
-                    length = memoryview(body).nbytes
-                except TypeError:
-                    self.putheader("Transfer-Encoding", "chunked")
-                    encode_chunked = True
-                else:
-                    self.putheader("Content-Length", str(length))
-            elif method.upper() in ("PATCH", "POST", "PUT"):
-                self.putheader("Content-Length", "0")
+        if body is not None and "content-length" not in names:
+            self.putheader("Content-Length", len(body))
         for name, value in headers.items():
             self.putheader(name, value)
-        self.endheaders(body, encode_chunked=encode_chunked)
+        self.endheaders(body)
 
     def getresponse(self) -> HTTPResponse:
         if self._response is not None and not self._response.closed:
