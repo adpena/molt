@@ -706,7 +706,7 @@ fn exception_region_drop_marker_protects_lone_decref_without_full_drop_gate() {
         "exception-only pre-bail drops must receive post-drop protection in refcount_elim"
     );
     assert!(
-        !func.drop_placement.complete,
+        !func.drop_placement.is_placed(),
         "exception-only protection must not set native's full drop_inserted gate"
     );
     assert_eq!(func.block(func.entry_block).ops.len(), 1);

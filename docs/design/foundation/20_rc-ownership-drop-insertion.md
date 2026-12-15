@@ -733,9 +733,13 @@ insertion is the one consumer: it turns each into a `DecRef` when the root is
 pass-owned and deletes it otherwise. The reason is HF-492: a loop iterator must
 live until the loop exits even when the body always breaks, so its release
 point is lexical, not its last use, and only drop insertion may place it.
-Three checks hold the rule at its edges. `lower_from_simple` refuses a `DecRef`
+Four checks hold the rule at its edges. `lower_from_simple` refuses a `DecRef`
 in a body that is not drop-complete. The verifier refuses a custody end in a
-drop-complete body, and code generation runs that check at entry. Before drop
+drop-complete body, and code generation runs that check at entry. A body's
+placement is a typed state (`ReleasePlacement`, `Unplaced` or `Placed`): it
+enters TIR `Placed` only when its wire states `drop_inserted`, and the terminal
+drop phase admits only an `Unplaced` body, in every build, and leaves it
+`Placed`. Before drop
 insertion, a custody end is not a reader (`TirOp::is_custody_end`, generated
 from `custody_end_opcodes`): a value that only its custody ends name is
 unobserved, and a pass that retires the value retires them with it.

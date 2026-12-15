@@ -331,7 +331,7 @@ fn prepare_activation(
 ) -> Option<TirFunction> {
     // The module phase inlines before terminal DropInsertion. A body whose RC
     // is already placed for its own frame has no plan left to reproduce.
-    if callee.drop_placement.complete {
+    if callee.drop_placement.is_placed() {
         return None;
     }
     let owns = |position: usize| {

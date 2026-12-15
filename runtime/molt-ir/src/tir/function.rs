@@ -22,19 +22,36 @@ pub struct StatefulFrameLayout {
     pub frame_size: i64,
 }
 
+/// Whether the terminal drop plan owns this body's reference-count
+/// operations. A body enters TIR `Unplaced`, or `Placed` when its wire states
+/// `drop_inserted`. The terminal drop phase admits only an `Unplaced` body
+/// and moves it to `Placed` once (design 20).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleasePlacement {
+    #[default]
+    Unplaced,
+    Placed,
+}
+
 /// Lifetime placement owned by a function. The exception-region pass can run
 /// independently before full placement, and each stage runs at most once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct DropPlacement {
-    /// The terminal plan owns all reference-count operations in this body.
-    pub complete: bool,
+    /// Whether the terminal plan owns all reference-count operations here.
+    pub releases: ReleasePlacement,
     /// The raise and handler regions already own their local drops.
     pub exception_regions: bool,
 }
 
 impl DropPlacement {
     pub fn is_empty(&self) -> bool {
-        !self.complete && !self.exception_regions
+        !self.is_placed() && !self.exception_regions
+    }
+
+    /// The terminal plan owns all reference-count operations in this body.
+    pub fn is_placed(&self) -> bool {
+        self.releases == ReleasePlacement::Placed
     }
 }
 

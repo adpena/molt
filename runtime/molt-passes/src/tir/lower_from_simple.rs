@@ -23,7 +23,7 @@ use crate::ir::FunctionIR;
 
 use super::blocks::BlockId;
 use super::cfg::CFG;
-use super::function::{DropPlacement, TirFunction, TirModule};
+use super::function::{DropPlacement, ReleasePlacement, TirFunction, TirModule};
 use super::ssa::{BuiltinValue, SsaOutput, convert_to_ssa_with_name_and_params};
 use super::target_info::TargetInfo;
 use super::types::TirType;
@@ -209,7 +209,11 @@ fn lower_to_tir_impl(
     }
     tir_func.stateful_frame_layout = stateful_frame;
     tir_func.drop_placement = DropPlacement {
-        complete: had_drop_inserted_marker,
+        releases: if had_drop_inserted_marker {
+            ReleasePlacement::Placed
+        } else {
+            ReleasePlacement::Unplaced
+        },
         exception_regions: had_exception_region_drops_marker,
     };
     tir_func

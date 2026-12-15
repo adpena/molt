@@ -492,7 +492,7 @@ impl<'a> FinalizationCache<'a> {
         tti: &TargetInfo,
         calls: &FinalizationCalls,
     ) -> bool {
-        assert_before_terminal_drops(func);
+        admit_terminal_drops(func);
         let key = self.key(owner, func, table, calls);
         let mut refused_archive_record = false;
         if let Some(bytes) = self.store.get(&key) {
@@ -612,16 +612,20 @@ impl<'a> FinalizationCache<'a> {
 }
 
 fn callback_free_leaf(func: &TirFunction) -> bool {
-    func.drop_placement.complete && !super::call_sites::may_call_python(func)
+    func.drop_placement.is_placed() && !super::call_sites::may_call_python(func)
 }
 
-fn assert_before_terminal_drops(func: &TirFunction) {
-    debug_assert!(
-        !func.drop_placement.complete,
-        "function '{}' is already drop-inserted before the terminal drop phase \
-         — drops were placed mid-transform or the finalizer ran twice",
-        func.name,
-    );
+/// The terminal phase places a body's releases once. A `Placed` body would
+/// receive a second plan over releases it already owns, so the phase refuses
+/// it in every build.
+fn admit_terminal_drops(func: &TirFunction) {
+    if func.drop_placement.is_placed() {
+        panic!(
+            "terminal drop phase({}): the body's releases are already placed; \
+             it enters this phase unplaced and leaves it placed once",
+            func.name,
+        );
+    }
 }
 
 fn drop_stage_audit_enabled(environment: &BackendEnvironment) -> bool {
@@ -1072,7 +1076,7 @@ fn finalize_with_guarded_targets(
     tti: &TargetInfo,
     targets: &GuardedTargets,
 ) -> bool {
-    assert_before_terminal_drops(func);
+    admit_terminal_drops(func);
     let mut lowering_changed = prepare_final_backend_lowering(environment, func, tti);
     lowering_changed |= super::pass_manager::run_global_slot_sites(environment, func, tti);
     lowering_changed |= super::passes::method_sites::run(func).total_changes() > 0;
@@ -2471,7 +2475,7 @@ mod tests {
         let mut module = TirModule::with_own_table("m", vec![tir]);
         let changed = finalize_module_drops(&Default::default(), &mut module, &target, None, None);
         assert_eq!(changed, vec![FunctionId(0)]);
-        assert!(module.functions[0].drop_placement.complete);
+        assert!(module.functions[0].drop_placement.is_placed());
         assert!(
             module.functions[0]
                 .blocks()
@@ -2568,7 +2572,7 @@ mod tests {
         };
 
         finalize_function_drops(&Default::default(), &mut optimized_tir, &tti, None);
-        assert!(optimized_tir.drop_placement.complete);
+        assert!(optimized_tir.drop_placement.is_placed());
         // Follow the ordinary path. Handler layout does not determine the
         // order of observable releases on a successful return.
         let mut ops = Vec::new();

@@ -747,7 +747,7 @@ fn refused_closure_splices_preserve_the_complete_caller() {
             },
         };
         if matches!(refusal, Refusal::PreparedDrops) {
-            callee.drop_placement.complete = true;
+            callee.drop_placement.releases = crate::tir::function::ReleasePlacement::Placed;
         }
 
         let mut caller = TirFunction::new(

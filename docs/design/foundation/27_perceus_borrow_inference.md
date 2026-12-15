@@ -622,7 +622,7 @@ consumer exists.
 
 ### 5.3 The dormant/marker mechanism (mirroring rung 1's discipline)
 
-Rung 1 uses (a) the typed `TirFunction::drop_placement.complete` fact to make
+Rung 1 uses (a) the typed `TirFunction::drop_placement` state (`ReleasePlacement`) to make
 the pass idempotent and gate native's parallel value-tracking RC, and (b) the
 `target_uses_tir_drop_insertion` per-target gate. Rung 2 mirrors both:
 

@@ -189,7 +189,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
         for (op_index, op) in block.ops.iter().enumerate() {
             // Drop insertion is the one consumer of custody ends. A body it
             // has completed, and so every body at code generation, has none.
-            if func.drop_placement.complete && op.is_custody_end() {
+            if func.drop_placement.is_placed() && op.is_custody_end() {
                 errors.push(VerifyError::op(
                     *bid,
                     op_index,

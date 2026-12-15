@@ -102,7 +102,7 @@ fn run_planned(
         .var(BackendEnv::MOLT_DEBUG_DROP)
         .map(|p| p == "ALL" || func.name.contains(&p))
         .unwrap_or(false);
-    if func.drop_placement.complete {
+    if func.drop_placement.is_placed() {
         return stats;
     }
     let audit_start = std::time::Instant::now();
@@ -1703,7 +1703,7 @@ fn run_planned(
     // release at scope exit. Mark every non-bailed function that reaches this
     // point so native has exactly one RC authority even when the correct TIR
     // edit is the empty edit.
-    func.drop_placement.complete = true;
+    func.drop_placement.releases = crate::tir::function::ReleasePlacement::Placed;
     stats.facts_changed += 1;
     if debug_this {
         let mut out = format!("[DROP] {} inserted={} blocks:\n", func.name, inserted);
