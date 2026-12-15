@@ -5,7 +5,7 @@
 //! participate. A keyed, single-consumption handoff does not create a second
 //! Python frame, and cannot leak into a later direct recursive call.
 
-use crate::BuiltinExc;
+use crate::{BuiltinExc, MoltObject, RuntimeName};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::object::layout::{
@@ -27,6 +27,25 @@ pub(crate) fn globals_namespace_storage_bits(
     crate::object::ops::dict_backing_bits(py, namespace_bits)
 }
 
+/// Capture the defining namespace's current `__name__`, with one owned
+/// reference. An absent name gives None, independent of the linker's key.
+pub(crate) fn globals_module_name(py: &PyToken<'_>, globals: u64) -> Result<u64, ()> {
+    if globals == 0 {
+        return Ok(MoltObject::none().bits());
+    }
+    let Some(storage) = globals_namespace_storage_bits(py, globals)? else {
+        return Ok(MoltObject::none().bits());
+    };
+    let name = crate::NameId::DunderName.bits(py);
+    if name == 0 {
+        return Err(());
+    }
+    Ok(
+        crate::builtins::modules::lookup_namespace_item(py, storage, name)?
+            .unwrap_or_else(|| MoltObject::none().bits()),
+    )
+}
+
 pub(crate) fn globals_namespace_storage_ptr(
     py: &PyToken<'_>,
     namespace_bits: u64,
@@ -41,12 +60,18 @@ pub(crate) fn globals_namespace_storage_ptr(
 pub(crate) struct OwnedFrameNamespace<'a, 'py> {
     py: &'a PyToken<'py>,
     bits: [u64; 3],
+    // Only a consumed, slot-checked handoff carries the owning function.
+    function: Option<u64>,
 }
 
 impl<'a, 'py> OwnedFrameNamespace<'a, 'py> {
     /// Adopt one already-owned reference to each nonzero word.
     pub(crate) fn adopt(py: &'a PyToken<'py>, bits: [u64; 3]) -> Self {
-        Self { py, bits }
+        Self {
+            py,
+            bits,
+            function: None,
+        }
     }
 
     pub(crate) fn retain(py: &'a PyToken<'py>, bits: [u64; 3]) -> Self {
@@ -60,6 +85,16 @@ impl<'a, 'py> OwnedFrameNamespace<'a, 'py> {
         self.bits
     }
 
+    /// Transfer the same two edges as a compiled frame push. The namespace
+    /// references are released by this guard once the record is linked.
+    pub(super) fn take_function_and_code(&mut self) -> Option<(u64, u64)> {
+        Some((self.function.take()?, std::mem::take(&mut self.bits[2])))
+    }
+
+    pub(super) fn has_function(&self) -> bool {
+        self.function.is_some()
+    }
+
     pub(crate) fn into_bits(mut self) -> [u64; 3] {
         std::mem::take(&mut self.bits)
     }
@@ -67,7 +102,7 @@ impl<'a, 'py> OwnedFrameNamespace<'a, 'py> {
 
 impl Drop for OwnedFrameNamespace<'_, '_> {
     fn drop(&mut self) {
-        for word in self.bits {
+        for word in self.bits.into_iter().chain(self.function) {
             if word != 0 {
                 dec_ref_bits(self.py, word);
             }
@@ -323,7 +358,10 @@ pub(crate) fn take_invocation_namespace<'a, 'py>(
     py: &'a PyToken<'py>,
     slot: u64,
 ) -> Result<Option<OwnedFrameNamespace<'a, 'py>>, ()> {
-    let Some(namespace) = pending_invocation(py).and_then(pending_namespace) else {
+    let Some(function) = pending_invocation(py) else {
+        return Ok(None);
+    };
+    let Some(namespace) = pending_namespace(function) else {
         return Ok(None);
     };
     let [globals, _, code] = namespace;
@@ -341,5 +379,9 @@ pub(crate) fn take_invocation_namespace<'a, 'py>(
         }
         return Err(());
     }
-    Ok(Some(OwnedFrameNamespace::retain(py, namespace)))
+    let mut owned = OwnedFrameNamespace::retain(py, namespace);
+    let bits = crate::MoltObject::from_ptr(function).bits();
+    inc_ref_bits(py, bits);
+    owned.function = Some(bits);
+    Ok(Some(owned))
 }

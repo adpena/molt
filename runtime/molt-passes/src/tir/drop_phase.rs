@@ -170,6 +170,7 @@ impl FinalizationCalls {
         func: &mut TirFunction,
         owner: FunctionId,
         tti: &TargetInfo,
+        mut observe: impl FnMut(TerminalBoundary, &TirFunction),
     ) -> bool {
         let mut changed = false;
         if !self.direct.is_empty() {
@@ -189,11 +190,13 @@ impl FinalizationCalls {
                             .expect("static call has admitted linkage")
                     },
                 );
+                observe(TerminalBoundary::StaticArguments, func);
             }
             changed |=
                 fast_path_expansion::charge_static_calls(func, |id| self.direct[&id].callback_free);
+            observe(TerminalBoundary::StaticCharge, func);
         }
-        changed | finalize_with_guarded_targets(environment, func, tti, &self.guarded)
+        changed | finalize_with_guarded_targets(environment, func, tti, &self.guarded, observe)
     }
 }
 
@@ -580,7 +583,7 @@ impl<'a> FinalizationCache<'a> {
             }
             refused_archive_record = bytes.starts_with(ARCHIVE_BODY_CACHE_MAGIC);
         }
-        let changed = calls.finalize(environment, func, owner, tti);
+        let changed = calls.finalize(environment, func, owner, tti, |_, _| {});
         if refused_archive_record {
             // A current projection can reject a previously valid provider
             // without owning the other request's record.
@@ -693,6 +696,34 @@ pub fn prepare_final_backend_lowering(
     func: &mut TirFunction,
     tti: &TargetInfo,
 ) -> bool {
+    prepare_observed(environment, func, tti, |_, _| {})
+}
+
+/// The order is owned by finalization. A probe sees the same mutable row
+/// between consecutive production transformations, including silent edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalBoundary {
+    StaticArguments,
+    StaticCharge,
+    CopyPropagation,
+    SplitFieldReads,
+    DirectRaiseEdges,
+    MethodSites,
+    Refine,
+    Lowering(super::pass_manager::LoweringBoundary),
+    LocalRaiseTransfer,
+    Drop(super::pass_manager::PassBoundary),
+    CheckedResults,
+    CheckedInvocations,
+    PackedRegion,
+}
+
+fn prepare_observed(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    tti: &TargetInfo,
+    mut observe: impl FnMut(TerminalBoundary, &TirFunction),
+) -> bool {
     if !matches!(
         tti.target,
         super::target_info::TargetKind::NativeCranelift | super::target_info::TargetKind::Llvm
@@ -700,9 +731,12 @@ pub fn prepare_final_backend_lowering(
         return false;
     }
     let mut changed = super::passes::copy_prop::run(func).total_changes() > 0;
+    observe(TerminalBoundary::CopyPropagation, func);
     changed |=
         super::passes::deforestation::run_split_field_reads(environment, func).total_changes() > 0;
+    observe(TerminalBoundary::SplitFieldReads, func);
     changed |= canonicalize_direct_raise_edges(func);
+    observe(TerminalBoundary::DirectRaiseEdges, func);
     changed
 }
 
@@ -1074,8 +1108,18 @@ pub fn finalize_function_drops(
     tti: &TargetInfo,
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
 ) -> bool {
+    finalize_observed(environment, func, tti, linkage, |_, _| {})
+}
+
+pub(super) fn finalize_observed(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    tti: &TargetInfo,
+    linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
+    observe: impl FnMut(TerminalBoundary, &TirFunction),
+) -> bool {
     let targets = fast_path_expansion::guarded_targets(func, linkage, &Default::default());
-    finalize_with_guarded_targets(environment, func, tti, &targets)
+    finalize_with_guarded_targets(environment, func, tti, &targets, observe)
 }
 
 fn finalize_with_guarded_targets(
@@ -1083,11 +1127,16 @@ fn finalize_with_guarded_targets(
     func: &mut TirFunction,
     tti: &TargetInfo,
     targets: &GuardedTargets,
+    mut observe: impl FnMut(TerminalBoundary, &TirFunction),
 ) -> bool {
     assert_before_terminal_drops(func);
-    let mut lowering_changed = prepare_final_backend_lowering(environment, func, tti);
-    lowering_changed |= super::pass_manager::run_global_slot_sites(environment, func, tti);
+    let mut lowering_changed = prepare_observed(environment, func, tti, &mut observe);
+    lowering_changed |=
+        super::pass_manager::global_sites_observed(environment, func, tti, |phase, f| {
+            observe(TerminalBoundary::Lowering(phase), f)
+        });
     lowering_changed |= super::passes::method_sites::run(func).total_changes() > 0;
+    observe(TerminalBoundary::MethodSites, func);
     let audit_start = Instant::now();
     let previous_drop_placement = func.drop_placement;
     // Drop placement keys on repr facts (`TirLivenessResult::is_raw_scalar`
@@ -1111,6 +1160,7 @@ fn finalize_with_guarded_targets(
         Some(audit_start.elapsed().as_millis()),
     );
     super::type_refine::refine_types(func);
+    observe(TerminalBoundary::Refine, func);
     emit_drop_function_audit(
         environment,
         "after-type-refine",
@@ -1126,13 +1176,16 @@ fn finalize_with_guarded_targets(
     // call) would re-derive the original result's type as DynBox and widen
     // every value downstream of it, such as a loop-carried int (HF-821).
     lowering_changed |=
-        super::pass_manager::run_late_lowering_with_targets(environment, func, tti, targets);
+        super::pass_manager::lower_observed(environment, func, tti, targets, |phase, f| {
+            observe(TerminalBoundary::Lowering(phase), f)
+        });
     // After expansion the generic arm of an operation is a cold block, so
     // a handler's observers sit off its hot path (call_anatomy.md stage 5).
     lowering_changed |=
         super::passes::local_raise_transfer::virtualize_local_raises(environment, func)
             .total_changes()
             > 0;
+    observe(TerminalBoundary::LocalRaiseTransfer, func);
     emit_drop_function_audit(
         environment,
         "before-drop-pass",
@@ -1142,7 +1195,9 @@ fn finalize_with_guarded_targets(
         None,
         Some(audit_start.elapsed().as_millis()),
     );
-    let stats = super::passes::run_drop_phase(environment, func, tti);
+    let stats = super::passes::drop_observed(environment, func, tti, |phase, f| {
+        observe(TerminalBoundary::Drop(phase), f)
+    });
     // Exceptional cleanup may introduce the first use of the physical
     // word outside the normal continuation. Preserve that distinction in
     // the final SSA consumed by representation and linkage planning.
@@ -1155,9 +1210,12 @@ fn finalize_with_guarded_targets(
         lowering_changed |= super::type_refine::project_checked_call_results(func, |op| {
             op.exact_result_proof().is_some()
         });
+        observe(TerminalBoundary::CheckedResults, func);
     }
     lowering_changed |= super::type_refine::bind_checked_invocations(func);
+    observe(TerminalBoundary::CheckedInvocations, func);
     lowering_changed |= super::passes::packed_region::run(environment, func);
+    observe(TerminalBoundary::PackedRegion, func);
     emit_drop_function_audit(
         environment,
         "after-drop-pass",
@@ -1209,7 +1267,27 @@ pub fn finalize_document_drops<'a>(
     tti: &TargetInfo,
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
     table: &molt_ir::FunctionTable,
+    cache: Option<&mut FinalizationCache<'_>>,
+) -> Vec<FunctionId> {
+    finalize_document_observed(
+        environment,
+        bodies,
+        tti,
+        linkage,
+        table,
+        cache,
+        |_, _, _| {},
+    )
+}
+
+pub(super) fn finalize_document_observed<'a>(
+    environment: &BackendEnvironment,
+    bodies: impl Iterator<Item = (molt_ir::FunctionId, &'a mut TirFunction)>,
+    tti: &TargetInfo,
+    linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
+    table: &molt_ir::FunctionTable,
     mut cache: Option<&mut FinalizationCache<'_>>,
+    mut observe: impl FnMut(FunctionId, TerminalBoundary, &TirFunction),
 ) -> Vec<FunctionId> {
     // A wire-decode projection, built once after module clones have their rows.
     // It carries no analysis facts and lives only through this document phase.
@@ -1273,7 +1351,9 @@ pub fn finalize_document_drops<'a>(
                     tti,
                     &calls,
                 ),
-                None => calls.finalize(environment, func, *id, tti),
+                None => calls.finalize(environment, func, *id, tti, |phase, f| {
+                    observe(*id, phase, f)
+                }),
             };
             if !*caller
                 && targets.contains(*id)

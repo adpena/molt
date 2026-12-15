@@ -57,6 +57,21 @@ def _native_context(
     )
 
 
+def _install_native_layout(
+    module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = module.DiffArtifactLayout(
+        repo_root=tmp_path,
+        artifact_root=tmp_path,
+        tmp_root=tmp_path,
+        cargo_target_root=tmp_path / "target",
+        diff_root=tmp_path / "diff",
+        cache_root=tmp_path / "cache",
+    )
+    monkeypatch.setattr(module, "_apply_memory_limit", lambda: None)
+    monkeypatch.setattr(module, "_diff_artifact_layout", lambda **k: layout)
+
+
 def _load_diff_module():
     spec = importlib.util.spec_from_file_location(
         "molt_diff_memory_guard_under_test", SCRIPT_PATH
@@ -832,14 +847,7 @@ def test_native_profiling_wraps_guarded_commands_only_when_requested(
     install_module_view(monkeypatch, "sys", sys, module, platform=platform)
     source = tmp_path / "program.py"
     source.write_text("print('guest')\n", encoding="utf-8")
-    layout = SimpleNamespace(
-        repo_root=tmp_path,
-        cargo_target_root=tmp_path / "target",
-        diff_root=tmp_path / "diff",
-        cache_root=tmp_path / "cache",
-    )
-    monkeypatch.setattr(module, "_apply_memory_limit", lambda: None)
-    monkeypatch.setattr(module, "_diff_artifact_layout", lambda **k: layout)
+    _install_native_layout(module, tmp_path, monkeypatch)
     monkeypatch.setattr(module, "_diff_batch_compile_server_enabled", lambda: False)
     monkeypatch.setattr(module, "_memory_guard_trip_outcome", lambda **k: None)
     monkeypatch.setattr(module, "_diff_memory_guard_limits", lambda *_: None)
@@ -1476,14 +1484,7 @@ def test_terminal_batch_result_survives_deadline_during_cleanup(
         child_stderr=diagnostic,
         child_returncode=-9,
     )
-    layout = SimpleNamespace(
-        repo_root=tmp_path,
-        cargo_target_root=tmp_path / "target",
-        diff_root=tmp_path / "diff",
-        cache_root=tmp_path / "cache",
-    )
-    monkeypatch.setattr(module, "_apply_memory_limit", lambda: None)
-    monkeypatch.setattr(module, "_diff_artifact_layout", lambda **k: layout)
+    _install_native_layout(module, tmp_path, monkeypatch)
     monkeypatch.setattr(module, "_diff_measure_rss", lambda: False)
     monkeypatch.setattr(module, "_diff_fail_rss_kb", lambda: 0)
     monkeypatch.setattr(module, "_diff_batch_compile_server_enabled", lambda: True)
@@ -1524,14 +1525,7 @@ def test_native_resource_evidence_survives_build_and_run(
     tmp_path, monkeypatch, phase, source
 ):
     module = _load_diff_module()
-    layout = SimpleNamespace(
-        repo_root=tmp_path,
-        cargo_target_root=tmp_path / "target",
-        diff_root=tmp_path / "diff",
-        cache_root=tmp_path / "cache",
-    )
-    monkeypatch.setattr(module, "_apply_memory_limit", lambda: None)
-    monkeypatch.setattr(module, "_diff_artifact_layout", lambda **k: layout)
+    _install_native_layout(module, tmp_path, monkeypatch)
     monkeypatch.setattr(module, "_diff_measure_rss", lambda: source == "metrics")
     monkeypatch.setattr(module, "_diff_fail_rss_kb", lambda: 1024)
     monkeypatch.setattr(
@@ -1614,14 +1608,7 @@ def test_native_timeout_preserves_guard_outcome_and_raw_streams(
     module = _load_diff_module()
     source = tmp_path / "fixture.py"
     source.write_text("print('guest')\n", encoding="utf-8")
-    layout = SimpleNamespace(
-        repo_root=tmp_path,
-        cargo_target_root=tmp_path / "target",
-        diff_root=tmp_path / "diff",
-        cache_root=tmp_path / "cache",
-    )
-    monkeypatch.setattr(module, "_apply_memory_limit", lambda: None)
-    monkeypatch.setattr(module, "_diff_artifact_layout", lambda **k: layout)
+    _install_native_layout(module, tmp_path, monkeypatch)
     monkeypatch.setattr(module, "_diff_measure_rss", lambda: False)
     monkeypatch.setattr(module, "_diff_batch_compile_server_enabled", lambda: False)
     monkeypatch.setattr(
@@ -1738,14 +1725,7 @@ def test_native_build_runs_inside_the_frontend_image_and_the_guest_does_not(
     from molt.uv_environment import bytecode_prefix as environment_bytecode_prefix
 
     module = _load_diff_module()
-    layout = SimpleNamespace(
-        repo_root=tmp_path,
-        cargo_target_root=tmp_path / "target",
-        diff_root=tmp_path / "diff",
-        cache_root=tmp_path / "cache",
-    )
-    monkeypatch.setattr(module, "_apply_memory_limit", lambda: None)
-    monkeypatch.setattr(module, "_diff_artifact_layout", lambda **k: layout)
+    _install_native_layout(module, tmp_path, monkeypatch)
     monkeypatch.setattr(module, "_diff_measure_rss", lambda: False)
     monkeypatch.setattr(module, "_diff_fail_rss_kb", lambda: 0)
     monkeypatch.setattr(module, "_diff_batch_compile_server_enabled", lambda: False)

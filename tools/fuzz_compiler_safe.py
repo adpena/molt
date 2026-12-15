@@ -42,6 +42,11 @@ class SafeProgramGenerator:
         "  spaced  ",
         "123",
         "a b c",
+        # Cross UTF-8 width and combining boundaries in every string consumer.
+        "café",
+        "e\u0301",
+        "中a",
+        "a𐐀b",
     ]
     INT_RANGE = (-200, 200)
     FLOAT_RANGE = (-50.0, 50.0)
@@ -172,13 +177,18 @@ class SafeProgramGenerator:
             var = self._known_var_of_type(T_INT)
             return var if var else self.gen_int_literal()
         elif kind == "arith":
-            op = self.rng.choice(["+", "-", "*", "//", "%", "**"])
+            op = self.rng.choice(
+                ["+", "-", "*", "//", "%", "**", "&", "|", "^", "<<", ">>"]
+            )
             left = self._gen_int_expr(depth + 1)
             right = self._gen_int_expr(depth + 1)
             if op in ("//", "%"):
                 right = f"({right} or 1)"
             elif op == "**":
                 right = f"(abs({right}) % 6)"
+            elif op in ("<<", ">>"):
+                # Cross machine-word widths without allocating an unbounded result.
+                right = f"(({right}) % 129)"
             return f"({left} {op} {right})"
         elif kind == "abs":
             return f"abs({self._gen_int_expr(depth + 1)})"
@@ -935,7 +945,7 @@ class SafeProgramGenerator:
             return f"{prefix}assert isinstance({val}, int)"
         else:
             s = self.rng.choice(self.STR_LITERALS)
-            return f"{prefix}assert len({repr(s)}) >= 0"
+            return f"{prefix}assert len({repr(s)}) == {len(s)}"
 
     def gen_del_stmt(self, depth: int = 0, indent: int = 0) -> str:
         prefix = "    " * indent
@@ -1406,3 +1416,8 @@ class SafeProgramGenerator:
             sections.append(f"print({summary_args})")
 
         return "\n".join(sections) + "\n"
+
+
+def generated_source(seed: int) -> str:
+    """The same seed denotes the same program in campaigns and saved corpora."""
+    return SafeProgramGenerator(Random(seed), max_depth=3, max_stmts=15).generate()

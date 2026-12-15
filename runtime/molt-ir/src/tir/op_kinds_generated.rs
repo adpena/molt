@@ -40032,6 +40032,369 @@ pub fn opcode_checked_demotion_rule_table(opcode: OpCode) -> CheckedDemotionRule
     }
 }
 
+/// The word operation shared by rewrites, execution and lowering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordOperation {
+    None,
+    BoxInt,
+    IntToFloat,
+    ReadBool,
+    ReadFloat,
+    ReadInt,
+    TestBool,
+    TestFloat,
+    TestInt,
+}
+
+/// WordOperation by opcode. EXHAUSTIVE over OpCode so a new opcode
+/// cannot silently enter or miss this consumer through pass-local
+/// wildcard/default logic.
+#[inline]
+pub fn opcode_word_operation_table(opcode: OpCode) -> WordOperation {
+    match opcode {
+        OpCode::FrameSetLocation => WordOperation::None,
+        OpCode::SplicedFrameSlot => WordOperation::None,
+        OpCode::SplicedFrameObserved => WordOperation::None,
+        OpCode::Add => WordOperation::None,
+        OpCode::Sub => WordOperation::None,
+        OpCode::Mul => WordOperation::None,
+        OpCode::CheckedAdd => WordOperation::None,
+        OpCode::CheckedMul => WordOperation::None,
+        OpCode::InplaceAdd => WordOperation::None,
+        OpCode::InplaceSub => WordOperation::None,
+        OpCode::InplaceMul => WordOperation::None,
+        OpCode::Div => WordOperation::None,
+        OpCode::FloorDiv => WordOperation::None,
+        OpCode::Mod => WordOperation::None,
+        OpCode::Pow => WordOperation::None,
+        OpCode::Neg => WordOperation::None,
+        OpCode::Pos => WordOperation::None,
+        OpCode::Eq => WordOperation::None,
+        OpCode::Ne => WordOperation::None,
+        OpCode::Lt => WordOperation::None,
+        OpCode::Le => WordOperation::None,
+        OpCode::Gt => WordOperation::None,
+        OpCode::Ge => WordOperation::None,
+        OpCode::Is => WordOperation::None,
+        OpCode::IsNot => WordOperation::None,
+        OpCode::In => WordOperation::None,
+        OpCode::NotIn => WordOperation::None,
+        OpCode::BitAnd => WordOperation::None,
+        OpCode::BitOr => WordOperation::None,
+        OpCode::BitXor => WordOperation::None,
+        OpCode::BitNot => WordOperation::None,
+        OpCode::Shl => WordOperation::None,
+        OpCode::Shr => WordOperation::None,
+        OpCode::And => WordOperation::None,
+        OpCode::Or => WordOperation::None,
+        OpCode::Not => WordOperation::None,
+        OpCode::Bool => WordOperation::None,
+        OpCode::Alloc => WordOperation::None,
+        OpCode::StackAlloc => WordOperation::None,
+        OpCode::ObjectNewBound => WordOperation::None,
+        OpCode::ObjectAllocPlanned => WordOperation::None,
+        OpCode::Free => WordOperation::None,
+        OpCode::LoadAttr => WordOperation::None,
+        OpCode::StoreAttr => WordOperation::None,
+        OpCode::DelAttr => WordOperation::None,
+        OpCode::Index => WordOperation::None,
+        OpCode::StoreIndex => WordOperation::None,
+        OpCode::DelIndex => WordOperation::None,
+        OpCode::DeleteVar => WordOperation::None,
+        OpCode::Call => WordOperation::None,
+        OpCode::CallClassCandidate => WordOperation::None,
+        OpCode::CallMethod => WordOperation::None,
+        OpCode::LoadMethod => WordOperation::None,
+        OpCode::LoadSpecialMethod => WordOperation::None,
+        OpCode::LoadSuperMethod => WordOperation::None,
+        OpCode::CallLoadedMethod => WordOperation::None,
+        OpCode::CallargsPushMethodReceiver => WordOperation::None,
+        OpCode::CallBuiltin => WordOperation::None,
+        OpCode::OrdAt => WordOperation::None,
+        OpCode::StringSplitFieldSpan => WordOperation::None,
+        OpCode::StringSplitFieldOrdAtBounds => WordOperation::None,
+        OpCode::StringSplitFieldEqAtBounds => WordOperation::None,
+        OpCode::BoxVal => WordOperation::None,
+        OpCode::UnboxVal => WordOperation::None,
+        OpCode::TryBuffer2dLoadI64 => WordOperation::None,
+        OpCode::TryBuffer2dStoreI64 => WordOperation::None,
+        OpCode::TryAcquirePackedBuffer2d => WordOperation::None,
+        OpCode::LoadPackedBuffer2d => WordOperation::None,
+        OpCode::StorePackedBuffer2d => WordOperation::None,
+        OpCode::ProbeInlineField => WordOperation::None,
+        OpCode::FrameEntryAdmits => WordOperation::None,
+        OpCode::FrameRegionAdmits => WordOperation::None,
+        OpCode::StringLiteralCellReady => WordOperation::None,
+        OpCode::IsInlineInt => WordOperation::TestInt,
+        OpCode::UnboxInlineInt => WordOperation::ReadInt,
+        OpCode::IsBoolWord => WordOperation::TestBool,
+        OpCode::UnboxBoolWord => WordOperation::ReadBool,
+        OpCode::IsFloatWord => WordOperation::TestFloat,
+        OpCode::UnboxFloatWord => WordOperation::ReadFloat,
+        OpCode::FloatSqrt => WordOperation::None,
+        OpCode::IntToFloat => WordOperation::IntToFloat,
+        OpCode::BoxInlineInt => WordOperation::BoxInt,
+        OpCode::CodeIs => WordOperation::None,
+        OpCode::DirectCall => WordOperation::None,
+        OpCode::FunctionClosure => WordOperation::None,
+        OpCode::RecursionAdmits => WordOperation::None,
+        OpCode::RecursionCount => WordOperation::None,
+        OpCode::RecursionRelease => WordOperation::None,
+        OpCode::CallRuntime => WordOperation::None,
+        OpCode::NativeSymbolAddr => WordOperation::None,
+        OpCode::CallNative => WordOperation::None,
+        OpCode::IncRef => WordOperation::None,
+        OpCode::DecRef => WordOperation::None,
+        OpCode::DelBoundary => WordOperation::None,
+        OpCode::BuildList => WordOperation::None,
+        OpCode::BuildDict => WordOperation::None,
+        OpCode::BuildTuple => WordOperation::None,
+        OpCode::BuildSet => WordOperation::None,
+        OpCode::BuildSlice => WordOperation::None,
+        OpCode::GetIter => WordOperation::None,
+        OpCode::IterNext => WordOperation::None,
+        OpCode::IterNextUnboxed => WordOperation::None,
+        OpCode::IterNextUnpack2 => WordOperation::None,
+        OpCode::UnpackSequence => WordOperation::None,
+        OpCode::UnpackStar => WordOperation::None,
+        OpCode::ForIter => WordOperation::None,
+        OpCode::AllocTask => WordOperation::None,
+        OpCode::StateSwitch => WordOperation::None,
+        OpCode::StateTransition => WordOperation::None,
+        OpCode::StateSet => WordOperation::None,
+        OpCode::IsPending => WordOperation::None,
+        OpCode::TaskWait => WordOperation::None,
+        OpCode::StateYield => WordOperation::None,
+        OpCode::ClosureLoad => WordOperation::None,
+        OpCode::FrameContextSet => WordOperation::None,
+        OpCode::ClosureStore => WordOperation::None,
+        OpCode::Yield => WordOperation::None,
+        OpCode::YieldFrom => WordOperation::None,
+        OpCode::Raise => WordOperation::None,
+        OpCode::CheckException => WordOperation::None,
+        OpCode::ExceptionPending => WordOperation::None,
+        OpCode::AsyncWorkPending => WordOperation::None,
+        OpCode::FunctionDefaultsVersion => WordOperation::None,
+        OpCode::TryStart => WordOperation::None,
+        OpCode::TryEnd => WordOperation::None,
+        OpCode::StateBlockStart => WordOperation::None,
+        OpCode::StateBlockEnd => WordOperation::None,
+        OpCode::ModuleSlot => WordOperation::None,
+        OpCode::ConstInt => WordOperation::None,
+        OpCode::ConstBigInt => WordOperation::None,
+        OpCode::ConstFloat => WordOperation::None,
+        OpCode::ConstStr => WordOperation::None,
+        OpCode::ConstBool => WordOperation::None,
+        OpCode::ConstNone => WordOperation::None,
+        OpCode::ConstBytes => WordOperation::None,
+        OpCode::Copy => WordOperation::None,
+        OpCode::ModuleImportClosed => WordOperation::None,
+        OpCode::ImportFrom => WordOperation::None,
+        OpCode::ModuleCacheGet => WordOperation::None,
+        OpCode::ModuleCacheSet => WordOperation::None,
+        OpCode::ModuleCacheDel => WordOperation::None,
+        OpCode::ModuleGetAttr => WordOperation::None,
+        OpCode::ModuleImportFrom => WordOperation::None,
+        OpCode::ModuleGetGlobal => WordOperation::None,
+        OpCode::GlobalSlotBase => WordOperation::None,
+        OpCode::StaticCellBase => WordOperation::None,
+        OpCode::StaticCellLoad => WordOperation::None,
+        OpCode::StaticCellSet => WordOperation::None,
+        OpCode::GlobalSlotGet => WordOperation::None,
+        OpCode::ModuleGetName => WordOperation::None,
+        OpCode::ModuleSetAttr => WordOperation::None,
+        OpCode::ModuleDelGlobal => WordOperation::None,
+        OpCode::ModuleDelGlobalIfPresent => WordOperation::None,
+        OpCode::WarnStderr => WordOperation::None,
+        OpCode::ScfIf => WordOperation::None,
+        OpCode::ScfFor => WordOperation::None,
+        OpCode::ScfWhile => WordOperation::None,
+        OpCode::ScfYield => WordOperation::None,
+    }
+}
+
+/// How direct operations supply runtime arguments. Attribute
+/// origins refine the name source. Unary entries use the
+/// canonical kind's generated boxed binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeArgumentRule {
+    None,
+    DelAttr,
+    DeleteItem,
+    GetAttr,
+    ReadItem,
+    SetAttr,
+    Unary,
+    WriteItem,
+}
+
+/// RuntimeArgumentRule by opcode. EXHAUSTIVE over OpCode so a new opcode
+/// cannot silently enter or miss this consumer through pass-local
+/// wildcard/default logic.
+#[inline]
+pub fn opcode_runtime_argument_rule_table(opcode: OpCode) -> RuntimeArgumentRule {
+    match opcode {
+        OpCode::FrameSetLocation => RuntimeArgumentRule::None,
+        OpCode::SplicedFrameSlot => RuntimeArgumentRule::None,
+        OpCode::SplicedFrameObserved => RuntimeArgumentRule::None,
+        OpCode::Add => RuntimeArgumentRule::None,
+        OpCode::Sub => RuntimeArgumentRule::None,
+        OpCode::Mul => RuntimeArgumentRule::None,
+        OpCode::CheckedAdd => RuntimeArgumentRule::None,
+        OpCode::CheckedMul => RuntimeArgumentRule::None,
+        OpCode::InplaceAdd => RuntimeArgumentRule::None,
+        OpCode::InplaceSub => RuntimeArgumentRule::None,
+        OpCode::InplaceMul => RuntimeArgumentRule::None,
+        OpCode::Div => RuntimeArgumentRule::None,
+        OpCode::FloorDiv => RuntimeArgumentRule::None,
+        OpCode::Mod => RuntimeArgumentRule::None,
+        OpCode::Pow => RuntimeArgumentRule::None,
+        OpCode::Neg => RuntimeArgumentRule::None,
+        OpCode::Pos => RuntimeArgumentRule::None,
+        OpCode::Eq => RuntimeArgumentRule::None,
+        OpCode::Ne => RuntimeArgumentRule::None,
+        OpCode::Lt => RuntimeArgumentRule::None,
+        OpCode::Le => RuntimeArgumentRule::None,
+        OpCode::Gt => RuntimeArgumentRule::None,
+        OpCode::Ge => RuntimeArgumentRule::None,
+        OpCode::Is => RuntimeArgumentRule::None,
+        OpCode::IsNot => RuntimeArgumentRule::None,
+        OpCode::In => RuntimeArgumentRule::None,
+        OpCode::NotIn => RuntimeArgumentRule::None,
+        OpCode::BitAnd => RuntimeArgumentRule::None,
+        OpCode::BitOr => RuntimeArgumentRule::None,
+        OpCode::BitXor => RuntimeArgumentRule::None,
+        OpCode::BitNot => RuntimeArgumentRule::None,
+        OpCode::Shl => RuntimeArgumentRule::None,
+        OpCode::Shr => RuntimeArgumentRule::None,
+        OpCode::And => RuntimeArgumentRule::None,
+        OpCode::Or => RuntimeArgumentRule::None,
+        OpCode::Not => RuntimeArgumentRule::None,
+        OpCode::Bool => RuntimeArgumentRule::None,
+        OpCode::Alloc => RuntimeArgumentRule::None,
+        OpCode::StackAlloc => RuntimeArgumentRule::None,
+        OpCode::ObjectNewBound => RuntimeArgumentRule::None,
+        OpCode::ObjectAllocPlanned => RuntimeArgumentRule::None,
+        OpCode::Free => RuntimeArgumentRule::None,
+        OpCode::LoadAttr => RuntimeArgumentRule::GetAttr,
+        OpCode::StoreAttr => RuntimeArgumentRule::SetAttr,
+        OpCode::DelAttr => RuntimeArgumentRule::DelAttr,
+        OpCode::Index => RuntimeArgumentRule::ReadItem,
+        OpCode::StoreIndex => RuntimeArgumentRule::WriteItem,
+        OpCode::DelIndex => RuntimeArgumentRule::DeleteItem,
+        OpCode::DeleteVar => RuntimeArgumentRule::None,
+        OpCode::Call => RuntimeArgumentRule::None,
+        OpCode::CallClassCandidate => RuntimeArgumentRule::None,
+        OpCode::CallMethod => RuntimeArgumentRule::None,
+        OpCode::LoadMethod => RuntimeArgumentRule::None,
+        OpCode::LoadSpecialMethod => RuntimeArgumentRule::None,
+        OpCode::LoadSuperMethod => RuntimeArgumentRule::None,
+        OpCode::CallLoadedMethod => RuntimeArgumentRule::None,
+        OpCode::CallargsPushMethodReceiver => RuntimeArgumentRule::None,
+        OpCode::CallBuiltin => RuntimeArgumentRule::None,
+        OpCode::OrdAt => RuntimeArgumentRule::None,
+        OpCode::StringSplitFieldSpan => RuntimeArgumentRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => RuntimeArgumentRule::None,
+        OpCode::StringSplitFieldEqAtBounds => RuntimeArgumentRule::None,
+        OpCode::BoxVal => RuntimeArgumentRule::None,
+        OpCode::UnboxVal => RuntimeArgumentRule::None,
+        OpCode::TryBuffer2dLoadI64 => RuntimeArgumentRule::None,
+        OpCode::TryBuffer2dStoreI64 => RuntimeArgumentRule::None,
+        OpCode::TryAcquirePackedBuffer2d => RuntimeArgumentRule::None,
+        OpCode::LoadPackedBuffer2d => RuntimeArgumentRule::None,
+        OpCode::StorePackedBuffer2d => RuntimeArgumentRule::None,
+        OpCode::ProbeInlineField => RuntimeArgumentRule::None,
+        OpCode::FrameEntryAdmits => RuntimeArgumentRule::None,
+        OpCode::FrameRegionAdmits => RuntimeArgumentRule::None,
+        OpCode::StringLiteralCellReady => RuntimeArgumentRule::None,
+        OpCode::IsInlineInt => RuntimeArgumentRule::None,
+        OpCode::UnboxInlineInt => RuntimeArgumentRule::None,
+        OpCode::IsBoolWord => RuntimeArgumentRule::None,
+        OpCode::UnboxBoolWord => RuntimeArgumentRule::None,
+        OpCode::IsFloatWord => RuntimeArgumentRule::None,
+        OpCode::UnboxFloatWord => RuntimeArgumentRule::None,
+        OpCode::FloatSqrt => RuntimeArgumentRule::None,
+        OpCode::IntToFloat => RuntimeArgumentRule::None,
+        OpCode::BoxInlineInt => RuntimeArgumentRule::None,
+        OpCode::CodeIs => RuntimeArgumentRule::None,
+        OpCode::DirectCall => RuntimeArgumentRule::None,
+        OpCode::FunctionClosure => RuntimeArgumentRule::None,
+        OpCode::RecursionAdmits => RuntimeArgumentRule::None,
+        OpCode::RecursionCount => RuntimeArgumentRule::None,
+        OpCode::RecursionRelease => RuntimeArgumentRule::None,
+        OpCode::CallRuntime => RuntimeArgumentRule::None,
+        OpCode::NativeSymbolAddr => RuntimeArgumentRule::None,
+        OpCode::CallNative => RuntimeArgumentRule::None,
+        OpCode::IncRef => RuntimeArgumentRule::None,
+        OpCode::DecRef => RuntimeArgumentRule::None,
+        OpCode::DelBoundary => RuntimeArgumentRule::None,
+        OpCode::BuildList => RuntimeArgumentRule::None,
+        OpCode::BuildDict => RuntimeArgumentRule::None,
+        OpCode::BuildTuple => RuntimeArgumentRule::None,
+        OpCode::BuildSet => RuntimeArgumentRule::None,
+        OpCode::BuildSlice => RuntimeArgumentRule::None,
+        OpCode::GetIter => RuntimeArgumentRule::None,
+        OpCode::IterNext => RuntimeArgumentRule::None,
+        OpCode::IterNextUnboxed => RuntimeArgumentRule::None,
+        OpCode::IterNextUnpack2 => RuntimeArgumentRule::None,
+        OpCode::UnpackSequence => RuntimeArgumentRule::None,
+        OpCode::UnpackStar => RuntimeArgumentRule::None,
+        OpCode::ForIter => RuntimeArgumentRule::None,
+        OpCode::AllocTask => RuntimeArgumentRule::None,
+        OpCode::StateSwitch => RuntimeArgumentRule::None,
+        OpCode::StateTransition => RuntimeArgumentRule::None,
+        OpCode::StateSet => RuntimeArgumentRule::None,
+        OpCode::IsPending => RuntimeArgumentRule::None,
+        OpCode::TaskWait => RuntimeArgumentRule::None,
+        OpCode::StateYield => RuntimeArgumentRule::None,
+        OpCode::ClosureLoad => RuntimeArgumentRule::None,
+        OpCode::FrameContextSet => RuntimeArgumentRule::None,
+        OpCode::ClosureStore => RuntimeArgumentRule::None,
+        OpCode::Yield => RuntimeArgumentRule::None,
+        OpCode::YieldFrom => RuntimeArgumentRule::None,
+        OpCode::Raise => RuntimeArgumentRule::Unary,
+        OpCode::CheckException => RuntimeArgumentRule::None,
+        OpCode::ExceptionPending => RuntimeArgumentRule::None,
+        OpCode::AsyncWorkPending => RuntimeArgumentRule::None,
+        OpCode::FunctionDefaultsVersion => RuntimeArgumentRule::Unary,
+        OpCode::TryStart => RuntimeArgumentRule::None,
+        OpCode::TryEnd => RuntimeArgumentRule::None,
+        OpCode::StateBlockStart => RuntimeArgumentRule::None,
+        OpCode::StateBlockEnd => RuntimeArgumentRule::None,
+        OpCode::ModuleSlot => RuntimeArgumentRule::None,
+        OpCode::ConstInt => RuntimeArgumentRule::None,
+        OpCode::ConstBigInt => RuntimeArgumentRule::None,
+        OpCode::ConstFloat => RuntimeArgumentRule::None,
+        OpCode::ConstStr => RuntimeArgumentRule::None,
+        OpCode::ConstBool => RuntimeArgumentRule::None,
+        OpCode::ConstNone => RuntimeArgumentRule::None,
+        OpCode::ConstBytes => RuntimeArgumentRule::None,
+        OpCode::Copy => RuntimeArgumentRule::None,
+        OpCode::ModuleImportClosed => RuntimeArgumentRule::None,
+        OpCode::ImportFrom => RuntimeArgumentRule::None,
+        OpCode::ModuleCacheGet => RuntimeArgumentRule::None,
+        OpCode::ModuleCacheSet => RuntimeArgumentRule::None,
+        OpCode::ModuleCacheDel => RuntimeArgumentRule::None,
+        OpCode::ModuleGetAttr => RuntimeArgumentRule::None,
+        OpCode::ModuleImportFrom => RuntimeArgumentRule::None,
+        OpCode::ModuleGetGlobal => RuntimeArgumentRule::None,
+        OpCode::GlobalSlotBase => RuntimeArgumentRule::None,
+        OpCode::StaticCellBase => RuntimeArgumentRule::None,
+        OpCode::StaticCellLoad => RuntimeArgumentRule::None,
+        OpCode::StaticCellSet => RuntimeArgumentRule::None,
+        OpCode::GlobalSlotGet => RuntimeArgumentRule::None,
+        OpCode::ModuleGetName => RuntimeArgumentRule::None,
+        OpCode::ModuleSetAttr => RuntimeArgumentRule::None,
+        OpCode::ModuleDelGlobal => RuntimeArgumentRule::None,
+        OpCode::ModuleDelGlobalIfPresent => RuntimeArgumentRule::None,
+        OpCode::WarnStderr => RuntimeArgumentRule::Unary,
+        OpCode::ScfIf => RuntimeArgumentRule::None,
+        OpCode::ScfFor => RuntimeArgumentRule::None,
+        OpCode::ScfWhile => RuntimeArgumentRule::None,
+        OpCode::ScfYield => RuntimeArgumentRule::None,
+    }
+}
+
 /// The lookup a method load performs: ordinary lookup on its one
 /// operand, or zero-argument super() past the __class__ cell
 /// (operand 0) on its second operand. exact_receiver_fields.rs owns
@@ -40642,171 +41005,6 @@ pub fn opcode_is_late_compiled_function_reference_table(opcode: OpCode) -> bool 
         OpCode::BoxInlineInt => false,
         OpCode::CodeIs => true,
         OpCode::DirectCall => true,
-        OpCode::FunctionClosure => false,
-        OpCode::RecursionAdmits => false,
-        OpCode::RecursionCount => false,
-        OpCode::RecursionRelease => false,
-        OpCode::CallRuntime => false,
-        OpCode::NativeSymbolAddr => false,
-        OpCode::CallNative => false,
-        OpCode::IncRef => false,
-        OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
-        OpCode::BuildList => false,
-        OpCode::BuildDict => false,
-        OpCode::BuildTuple => false,
-        OpCode::BuildSet => false,
-        OpCode::BuildSlice => false,
-        OpCode::GetIter => false,
-        OpCode::IterNext => false,
-        OpCode::IterNextUnboxed => false,
-        OpCode::IterNextUnpack2 => false,
-        OpCode::UnpackSequence => false,
-        OpCode::UnpackStar => false,
-        OpCode::ForIter => false,
-        OpCode::AllocTask => false,
-        OpCode::StateSwitch => false,
-        OpCode::StateTransition => false,
-        OpCode::StateSet => false,
-        OpCode::IsPending => false,
-        OpCode::TaskWait => false,
-        OpCode::StateYield => false,
-        OpCode::ClosureLoad => false,
-        OpCode::FrameContextSet => false,
-        OpCode::ClosureStore => false,
-        OpCode::Yield => false,
-        OpCode::YieldFrom => false,
-        OpCode::Raise => false,
-        OpCode::CheckException => false,
-        OpCode::ExceptionPending => false,
-        OpCode::AsyncWorkPending => false,
-        OpCode::FunctionDefaultsVersion => false,
-        OpCode::TryStart => false,
-        OpCode::TryEnd => false,
-        OpCode::StateBlockStart => false,
-        OpCode::StateBlockEnd => false,
-        OpCode::ModuleSlot => false,
-        OpCode::ConstInt => false,
-        OpCode::ConstBigInt => false,
-        OpCode::ConstFloat => false,
-        OpCode::ConstStr => false,
-        OpCode::ConstBool => false,
-        OpCode::ConstNone => false,
-        OpCode::ConstBytes => false,
-        OpCode::Copy => false,
-        OpCode::ModuleImportClosed => false,
-        OpCode::ImportFrom => false,
-        OpCode::ModuleCacheGet => false,
-        OpCode::ModuleCacheSet => false,
-        OpCode::ModuleCacheDel => false,
-        OpCode::ModuleGetAttr => false,
-        OpCode::ModuleImportFrom => false,
-        OpCode::ModuleGetGlobal => false,
-        OpCode::GlobalSlotBase => false,
-        OpCode::StaticCellBase => false,
-        OpCode::StaticCellLoad => false,
-        OpCode::StaticCellSet => false,
-        OpCode::GlobalSlotGet => false,
-        OpCode::ModuleGetName => false,
-        OpCode::ModuleSetAttr => false,
-        OpCode::ModuleDelGlobal => false,
-        OpCode::ModuleDelGlobalIfPresent => false,
-        OpCode::WarnStderr => false,
-        OpCode::ScfIf => false,
-        OpCode::ScfFor => false,
-        OpCode::ScfWhile => false,
-        OpCode::ScfYield => false,
-    }
-}
-
-/// A test that a boxed word is an immediate (inline int, bool or float word).
-#[inline]
-pub fn opcode_is_immediate_tag_test_table(opcode: OpCode) -> bool {
-    match opcode {
-        OpCode::FrameSetLocation => false,
-        OpCode::SplicedFrameSlot => false,
-        OpCode::SplicedFrameObserved => false,
-        OpCode::Add => false,
-        OpCode::Sub => false,
-        OpCode::Mul => false,
-        OpCode::CheckedAdd => false,
-        OpCode::CheckedMul => false,
-        OpCode::InplaceAdd => false,
-        OpCode::InplaceSub => false,
-        OpCode::InplaceMul => false,
-        OpCode::Div => false,
-        OpCode::FloorDiv => false,
-        OpCode::Mod => false,
-        OpCode::Pow => false,
-        OpCode::Neg => false,
-        OpCode::Pos => false,
-        OpCode::Eq => false,
-        OpCode::Ne => false,
-        OpCode::Lt => false,
-        OpCode::Le => false,
-        OpCode::Gt => false,
-        OpCode::Ge => false,
-        OpCode::Is => false,
-        OpCode::IsNot => false,
-        OpCode::In => false,
-        OpCode::NotIn => false,
-        OpCode::BitAnd => false,
-        OpCode::BitOr => false,
-        OpCode::BitXor => false,
-        OpCode::BitNot => false,
-        OpCode::Shl => false,
-        OpCode::Shr => false,
-        OpCode::And => false,
-        OpCode::Or => false,
-        OpCode::Not => false,
-        OpCode::Bool => false,
-        OpCode::Alloc => false,
-        OpCode::StackAlloc => false,
-        OpCode::ObjectNewBound => false,
-        OpCode::ObjectAllocPlanned => false,
-        OpCode::Free => false,
-        OpCode::LoadAttr => false,
-        OpCode::StoreAttr => false,
-        OpCode::DelAttr => false,
-        OpCode::Index => false,
-        OpCode::StoreIndex => false,
-        OpCode::DelIndex => false,
-        OpCode::DeleteVar => false,
-        OpCode::Call => false,
-        OpCode::CallClassCandidate => false,
-        OpCode::CallMethod => false,
-        OpCode::LoadMethod => false,
-        OpCode::LoadSpecialMethod => false,
-        OpCode::LoadSuperMethod => false,
-        OpCode::CallLoadedMethod => false,
-        OpCode::CallargsPushMethodReceiver => false,
-        OpCode::CallBuiltin => false,
-        OpCode::OrdAt => false,
-        OpCode::StringSplitFieldSpan => false,
-        OpCode::StringSplitFieldOrdAtBounds => false,
-        OpCode::StringSplitFieldEqAtBounds => false,
-        OpCode::BoxVal => false,
-        OpCode::UnboxVal => false,
-        OpCode::TryBuffer2dLoadI64 => false,
-        OpCode::TryBuffer2dStoreI64 => false,
-        OpCode::TryAcquirePackedBuffer2d => false,
-        OpCode::LoadPackedBuffer2d => false,
-        OpCode::StorePackedBuffer2d => false,
-        OpCode::ProbeInlineField => false,
-        OpCode::FrameEntryAdmits => false,
-        OpCode::FrameRegionAdmits => false,
-        OpCode::StringLiteralCellReady => false,
-        OpCode::IsInlineInt => true,
-        OpCode::UnboxInlineInt => false,
-        OpCode::IsBoolWord => true,
-        OpCode::UnboxBoolWord => false,
-        OpCode::IsFloatWord => true,
-        OpCode::UnboxFloatWord => false,
-        OpCode::FloatSqrt => false,
-        OpCode::IntToFloat => false,
-        OpCode::BoxInlineInt => false,
-        OpCode::CodeIs => false,
-        OpCode::DirectCall => false,
         OpCode::FunctionClosure => false,
         OpCode::RecursionAdmits => false,
         OpCode::RecursionCount => false,
@@ -48615,6 +48813,32 @@ pub fn opcode_result_mints_owned_selected_operand_table(opcode: OpCode) -> bool 
     )
 }
 
+/// A non-escaping place in the current activation, or a read of that place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivationSlot {
+    Reserve,
+    Occupied,
+}
+
+#[inline]
+pub const fn activation_slot(opcode: OpCode) -> Option<ActivationSlot> {
+    match opcode {
+        OpCode::SplicedFrameSlot => Some(ActivationSlot::Reserve),
+        OpCode::SplicedFrameObserved => Some(ActivationSlot::Occupied),
+        _ => None,
+    }
+}
+
+/// Operand indices on the true and false edges of a test of operand zero.
+#[inline]
+pub const fn opcode_truth_selection_table(opcode: OpCode) -> Option<[usize; 2]> {
+    match opcode {
+        OpCode::And => Some([1, 0]),
+        OpCode::Or => Some([0, 1]),
+        _ => None,
+    }
+}
+
 #[inline]
 pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> bool {
     match kind {
@@ -50790,9 +51014,33 @@ pub mod runtime_calls {
         runtime_fn_generated::{RuntimeBoxedAbi, RuntimeBoxedReturn, RuntimeFn},
         tir::target_info::TargetKind,
     };
+    impl OpKind {
+        pub const fn raw_attribute_target(self) -> Option<(crate::tir::ops::OpCode, RuntimeFn)> {
+            match self {
+                OpKind::GetAttrSpecialObj => {
+                    Some((crate::tir::ops::OpCode::Copy, RuntimeFn::GetAttrSpecial))
+                }
+                OpKind::GetAttrGenericObj | OpKind::GetAttrGenericPtr => Some((
+                    crate::tir::ops::OpCode::LoadAttr,
+                    RuntimeFn::GetAttrObjectIc,
+                )),
+                OpKind::SetAttrGenericObj | OpKind::SetAttrGenericPtr => Some((
+                    crate::tir::ops::OpCode::StoreAttr,
+                    RuntimeFn::SetAttrObjectIc,
+                )),
+                _ => None,
+            }
+        }
+    }
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum RuntimeCall {
+        Abs,
         DictSet,
+        FrameLocals,
+        GenClose,
+        GenSend,
+        GenThrow,
+        GetAttrNameDefault,
         Iter,
         ModuleCacheDel,
         ModuleCacheGet,
@@ -50804,6 +51052,9 @@ pub mod runtime_calls {
         ModuleGetName,
         ModuleImportFrom,
         ModuleSetAttr,
+        OrdAt,
+        RangeNew,
+        StringFormat,
     }
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum RuntimeCallRealization {
@@ -50820,7 +51071,13 @@ pub mod runtime_calls {
     }
     impl RuntimeCall {
         pub const ALL: &'static [Self] = &[
+            Self::Abs,
             Self::DictSet,
+            Self::FrameLocals,
+            Self::GenClose,
+            Self::GenSend,
+            Self::GenThrow,
+            Self::GetAttrNameDefault,
             Self::Iter,
             Self::ModuleCacheDel,
             Self::ModuleCacheGet,
@@ -50832,10 +51089,19 @@ pub mod runtime_calls {
             Self::ModuleGetName,
             Self::ModuleImportFrom,
             Self::ModuleSetAttr,
+            Self::OrdAt,
+            Self::RangeNew,
+            Self::StringFormat,
         ];
         pub const fn from_op(kind: OpKind) -> Option<Self> {
             match kind {
+                OpKind::Abs => Some(Self::Abs),
                 OpKind::DictSet => Some(Self::DictSet),
+                OpKind::FrameLocals => Some(Self::FrameLocals),
+                OpKind::GenClose => Some(Self::GenClose),
+                OpKind::GenSend => Some(Self::GenSend),
+                OpKind::GenThrow => Some(Self::GenThrow),
+                OpKind::GetAttrNameDefault => Some(Self::GetAttrNameDefault),
                 OpKind::Iter | OpKind::GetIter => Some(Self::Iter),
                 OpKind::ModuleCacheDel => Some(Self::ModuleCacheDel),
                 OpKind::ModuleCacheGet => Some(Self::ModuleCacheGet),
@@ -50847,6 +51113,9 @@ pub mod runtime_calls {
                 OpKind::ModuleGetName => Some(Self::ModuleGetName),
                 OpKind::ModuleImportFrom => Some(Self::ModuleImportFrom),
                 OpKind::ModuleSetAttr => Some(Self::ModuleSetAttr),
+                OpKind::OrdAt => Some(Self::OrdAt),
+                OpKind::RangeNew => Some(Self::RangeNew),
+                OpKind::StringFormat => Some(Self::StringFormat),
                 _ => None,
             }
         }
@@ -50865,6 +51134,7 @@ pub mod runtime_calls {
                 crate::tir::ops::OpCode::ModuleGetName => Some(Self::ModuleGetName),
                 crate::tir::ops::OpCode::ModuleImportFrom => Some(Self::ModuleImportFrom),
                 crate::tir::ops::OpCode::ModuleSetAttr => Some(Self::ModuleSetAttr),
+                crate::tir::ops::OpCode::OrdAt => Some(Self::OrdAt),
                 _ => None,
             }
         }
@@ -50884,12 +51154,19 @@ pub mod runtime_calls {
                 RuntimeFn::ModuleGetName => Some(crate::tir::ops::OpCode::ModuleGetName),
                 RuntimeFn::ModuleImportFrom => Some(crate::tir::ops::OpCode::ModuleImportFrom),
                 RuntimeFn::ModuleSetAttr => Some(crate::tir::ops::OpCode::ModuleSetAttr),
+                RuntimeFn::OrdAt => Some(crate::tir::ops::OpCode::OrdAt),
                 _ => None,
             }
         }
         pub const fn op_kinds(self) -> &'static [OpKind] {
             match self {
+                Self::Abs => &[OpKind::Abs],
                 Self::DictSet => &[OpKind::DictSet],
+                Self::FrameLocals => &[OpKind::FrameLocals],
+                Self::GenClose => &[OpKind::GenClose],
+                Self::GenSend => &[OpKind::GenSend],
+                Self::GenThrow => &[OpKind::GenThrow],
+                Self::GetAttrNameDefault => &[OpKind::GetAttrNameDefault],
                 Self::Iter => &[OpKind::Iter, OpKind::GetIter],
                 Self::ModuleCacheDel => &[OpKind::ModuleCacheDel],
                 Self::ModuleCacheGet => &[OpKind::ModuleCacheGet],
@@ -50901,11 +51178,20 @@ pub mod runtime_calls {
                 Self::ModuleGetName => &[OpKind::ModuleGetName],
                 Self::ModuleImportFrom => &[OpKind::ModuleImportFrom],
                 Self::ModuleSetAttr => &[OpKind::ModuleSetAttr],
+                Self::OrdAt => &[OpKind::OrdAt],
+                Self::RangeNew => &[OpKind::RangeNew],
+                Self::StringFormat => &[OpKind::StringFormat],
             }
         }
         pub const fn op(self) -> OpKind {
             match self {
+                Self::Abs => OpKind::Abs,
                 Self::DictSet => OpKind::DictSet,
+                Self::FrameLocals => OpKind::FrameLocals,
+                Self::GenClose => OpKind::GenClose,
+                Self::GenSend => OpKind::GenSend,
+                Self::GenThrow => OpKind::GenThrow,
+                Self::GetAttrNameDefault => OpKind::GetAttrNameDefault,
                 Self::Iter => OpKind::Iter,
                 Self::ModuleCacheDel => OpKind::ModuleCacheDel,
                 Self::ModuleCacheGet => OpKind::ModuleCacheGet,
@@ -50917,11 +51203,20 @@ pub mod runtime_calls {
                 Self::ModuleGetName => OpKind::ModuleGetName,
                 Self::ModuleImportFrom => OpKind::ModuleImportFrom,
                 Self::ModuleSetAttr => OpKind::ModuleSetAttr,
+                Self::OrdAt => OpKind::OrdAt,
+                Self::RangeNew => OpKind::RangeNew,
+                Self::StringFormat => OpKind::StringFormat,
             }
         }
         pub const fn function(self) -> RuntimeFn {
             match self {
+                Self::Abs => RuntimeFn::AbsBuiltin,
                 Self::DictSet => RuntimeFn::DictSet,
+                Self::FrameLocals => RuntimeFn::LocalsBuiltin,
+                Self::GenClose => RuntimeFn::GeneratorClose,
+                Self::GenSend => RuntimeFn::GeneratorSend,
+                Self::GenThrow => RuntimeFn::GeneratorThrow,
+                Self::GetAttrNameDefault => RuntimeFn::GetAttrNameDefault,
                 Self::Iter => RuntimeFn::IterChecked,
                 Self::ModuleCacheDel => RuntimeFn::ModuleCacheDel,
                 Self::ModuleCacheGet => RuntimeFn::ModuleCacheGet,
@@ -50933,14 +51228,41 @@ pub mod runtime_calls {
                 Self::ModuleGetName => RuntimeFn::ModuleGetName,
                 Self::ModuleImportFrom => RuntimeFn::ModuleImportFrom,
                 Self::ModuleSetAttr => RuntimeFn::ModuleSetAttr,
+                Self::OrdAt => RuntimeFn::OrdAt,
+                Self::RangeNew => RuntimeFn::RangeNew,
+                Self::StringFormat => RuntimeFn::FormatBuiltin,
             }
         }
         /// The boxed call this op lowers to; every runtime-call row names a boxed function.
         pub const fn boxed_abi(self) -> RuntimeBoxedAbi {
             match self {
+                Self::Abs => RuntimeBoxedAbi {
+                    function: RuntimeFn::AbsBuiltin,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
                 Self::DictSet => RuntimeBoxedAbi {
                     function: RuntimeFn::DictSet,
                     result: RuntimeBoxedReturn::BorrowedValue,
+                },
+                Self::FrameLocals => RuntimeBoxedAbi {
+                    function: RuntimeFn::LocalsBuiltin,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::GenClose => RuntimeBoxedAbi {
+                    function: RuntimeFn::GeneratorClose,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::GenSend => RuntimeBoxedAbi {
+                    function: RuntimeFn::GeneratorSend,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::GenThrow => RuntimeBoxedAbi {
+                    function: RuntimeFn::GeneratorThrow,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::GetAttrNameDefault => RuntimeBoxedAbi {
+                    function: RuntimeFn::GetAttrNameDefault,
+                    result: RuntimeBoxedReturn::OwnedValue,
                 },
                 Self::Iter => RuntimeBoxedAbi {
                     function: RuntimeFn::IterChecked,
@@ -50986,13 +51308,31 @@ pub mod runtime_calls {
                     function: RuntimeFn::ModuleSetAttr,
                     result: RuntimeBoxedReturn::OwnedValue,
                 },
+                Self::OrdAt => RuntimeBoxedAbi {
+                    function: RuntimeFn::OrdAt,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::RangeNew => RuntimeBoxedAbi {
+                    function: RuntimeFn::RangeNew,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::StringFormat => RuntimeBoxedAbi {
+                    function: RuntimeFn::FormatBuiltin,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
             }
         }
         /// Explicit references to the canonical effect matrix, never inert Copy.
         pub fn effects(self) -> crate::tir::op_kinds_generated::OpcodeEffects {
             use crate::tir::ops::OpCode;
             (match self {
+                Self::Abs => OpCode::CallRuntime,
                 Self::DictSet => OpCode::StoreIndex,
+                Self::FrameLocals => OpCode::CallRuntime,
+                Self::GenClose => OpCode::CallRuntime,
+                Self::GenSend => OpCode::CallRuntime,
+                Self::GenThrow => OpCode::CallRuntime,
+                Self::GetAttrNameDefault => OpCode::LoadAttr,
                 Self::Iter => OpCode::GetIter,
                 Self::ModuleCacheDel => OpCode::ModuleCacheDel,
                 Self::ModuleCacheGet => OpCode::ModuleCacheGet,
@@ -51004,13 +51344,22 @@ pub mod runtime_calls {
                 Self::ModuleGetName => OpCode::ModuleGetName,
                 Self::ModuleImportFrom => OpCode::ModuleImportFrom,
                 Self::ModuleSetAttr => OpCode::ModuleSetAttr,
+                Self::OrdAt => OpCode::OrdAt,
+                Self::RangeNew => OpCode::CallBuiltin,
+                Self::StringFormat => OpCode::CallRuntime,
             })
             .definition()
             .effects
         }
         pub const fn exception_protocol(self) -> RuntimeExceptionProtocol {
             match self {
+                Self::Abs => RuntimeExceptionProtocol::PendingException,
                 Self::DictSet => RuntimeExceptionProtocol::PendingException,
+                Self::FrameLocals => RuntimeExceptionProtocol::PendingException,
+                Self::GenClose => RuntimeExceptionProtocol::PendingException,
+                Self::GenSend => RuntimeExceptionProtocol::PendingException,
+                Self::GenThrow => RuntimeExceptionProtocol::PendingException,
+                Self::GetAttrNameDefault => RuntimeExceptionProtocol::PendingException,
                 Self::Iter => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleCacheDel => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleCacheGet => RuntimeExceptionProtocol::PendingException,
@@ -51022,6 +51371,9 @@ pub mod runtime_calls {
                 Self::ModuleGetName => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleImportFrom => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleSetAttr => RuntimeExceptionProtocol::PendingException,
+                Self::OrdAt => RuntimeExceptionProtocol::PendingException,
+                Self::RangeNew => RuntimeExceptionProtocol::PendingException,
+                Self::StringFormat => RuntimeExceptionProtocol::PendingException,
             }
         }
         /// Boxed entrypoints borrow operands; the result ABI owns its refinement.
@@ -51031,8 +51383,22 @@ pub mod runtime_calls {
         }
         pub const fn realization(self, target: TargetKind) -> RuntimeCallRealization {
             match (self, target) {
+                (Self::Abs, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
+                (Self::Abs, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
                 (Self::DictSet, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
                 (Self::DictSet, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::FrameLocals, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
+                (Self::FrameLocals, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::GenClose, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
+                (Self::GenClose, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::GenSend, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
+                (Self::GenSend, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::GenThrow, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
+                (Self::GenThrow, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::GetAttrNameDefault, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::GetAttrNameDefault, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
                 (Self::Iter, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
                 (Self::Iter, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
                 (Self::ModuleCacheDel, TargetKind::NativeCranelift) => {
@@ -51077,6 +51443,14 @@ pub mod runtime_calls {
                     RuntimeCallRealization::Runtime
                 }
                 (Self::ModuleSetAttr, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::OrdAt, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
+                (Self::OrdAt, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::RangeNew, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
+                (Self::RangeNew, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::StringFormat, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::StringFormat, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
             }
         }
         /// Whether the generic entrypoint realizes every staged call on `target`.
@@ -51099,7 +51473,13 @@ pub mod runtime_calls {
     #[macro_export]
     macro_rules! runtime_call_op_kinds {
         () => {
-            $crate::OpKind::DictSet
+            $crate::OpKind::Abs
+                | $crate::OpKind::DictSet
+                | $crate::OpKind::FrameLocals
+                | $crate::OpKind::GenClose
+                | $crate::OpKind::GenSend
+                | $crate::OpKind::GenThrow
+                | $crate::OpKind::GetAttrNameDefault
                 | $crate::OpKind::Iter
                 | $crate::OpKind::GetIter
                 | $crate::OpKind::ModuleCacheDel
@@ -51112,6 +51492,9 @@ pub mod runtime_calls {
                 | $crate::OpKind::ModuleGetName
                 | $crate::OpKind::ModuleImportFrom
                 | $crate::OpKind::ModuleSetAttr
+                | $crate::OpKind::OrdAt
+                | $crate::OpKind::RangeNew
+                | $crate::OpKind::StringFormat
         };
     }
     /// Typed calls that terminal TIR must replace with CallRuntime.
@@ -51129,6 +51512,7 @@ pub mod runtime_calls {
                 | $crate::tir::ops::OpCode::ModuleGetName
                 | $crate::tir::ops::OpCode::ModuleImportFrom
                 | $crate::tir::ops::OpCode::ModuleSetAttr
+                | $crate::tir::ops::OpCode::OrdAt
         };
     }
 }

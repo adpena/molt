@@ -19,26 +19,6 @@ use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
-/// `Some(src)` when `op` is a `Copy` that holds the same value as one source.
-///
-/// Accepted cases are a plain SSA copy or a Copy carrying a known
-/// value-forwarding SimpleIR spelling. Every operand must name the same source
-/// value, so multi-operand stack-machine spellings such as `Copy(v, v)` remain
-/// transparent while opaque or aggregating Copy fallbacks fail closed.
-pub fn copy_value_source(op: &TirOp) -> Option<ValueId> {
-    if op.opcode != OpCode::Copy || op.results.len() != 1 || op.operands.is_empty() {
-        return None;
-    }
-    if !super::alias_analysis::copy_kind_is_explicit_no_heap_move(op.origin) {
-        return None;
-    }
-    let src = op.operands[0];
-    op.operands
-        .iter()
-        .all(|&operand| operand == src)
-        .then_some(src)
-}
-
 /// The source whose heap identity and ownership root a result preserves.
 /// This is not permission to erase an operation: runtime guards still read
 /// their expected tag, may reject it, and count mismatches when profiling is on.
@@ -47,7 +27,7 @@ pub fn copy_value_source(op: &TirOp) -> Option<ValueId> {
 pub fn no_heap_alias_source(op: &TirOp) -> Option<ValueId> {
     // Pure copy identity is a subset, including repeated identical operands.
     // Keep its one shape authority instead of narrowing existing copy facts.
-    if let Some(source) = copy_value_source(op) {
+    if let Some(source) = op.copy_value_source() {
         return Some(source);
     }
     use crate::tir::op_kinds_generated::{
@@ -76,7 +56,7 @@ pub fn no_heap_alias_source(op: &TirOp) -> Option<ValueId> {
 /// This map retains the existing identity/alias contract. Numeric-only clients
 /// that need effectful scalar forwarding use `ScalarFacts::forwarding` instead.
 pub(crate) fn build_copy_map(func: &TirFunction) -> HashMap<ValueId, ValueId> {
-    build_forwarding_map(func, copy_value_source)
+    build_forwarding_map(func, TirOp::copy_value_source)
 }
 
 /// A Python object is identical to every unchanged SSA copy of itself, even
@@ -255,7 +235,7 @@ fn build_scalar_value_map(
         if op.checked_call_result_source().is_some() {
             return None;
         }
-        copy_value_source(op).or_else(|| {
+        op.copy_value_source().or_else(|| {
             forwarded_python_value_source(op).filter(|source| exact.contains_key(source))
         })
     })
@@ -341,7 +321,7 @@ pub fn peel_truth_wrappers<'f>(
         let Some(op) = producer(test.core) else {
             break;
         };
-        if let Some(source) = copy_value_source(op) {
+        if let Some(source) = op.copy_value_source() {
             test.core = source;
             continue;
         }

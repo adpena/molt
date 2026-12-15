@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from tools.compat.backends import TirObservation, TirRow
+from tools.compat.comparison import Outputs
+
 # ---------------------------------------------------------------------------
 # Type tags
 # ---------------------------------------------------------------------------
@@ -53,6 +56,25 @@ class FuzzResult:
     error_detail: str = ""
     elapsed_sec: float = 0.0
 
+    observations: tuple[tuple[str, Outputs], ...] = ()
+    cpython_returncode: int | None = None
+    tir: TirObservation | None = None
+
+    @property
+    def failure_identity(self) -> tuple[object, ...]:
+        """Preserve both observations when reducing or counting a disagreement."""
+        return (
+            self.status,
+            self.tir.difference if self.tir else None,
+            self.observations,
+            self.error_detail,
+            self.cpython_returncode,
+            self.cpython_stdout,
+            self.cpython_stderr,
+            self.molt_stdout,
+            self.molt_stderr,
+        )
+
 
 @dataclass
 class FuzzSummary:
@@ -70,4 +92,5 @@ class FuzzSummary:
     compile_only_ok: int = 0
     compile_only_crash: int = 0
     generation_errors: int = 0
+    tir: dict[int, TirRow] = field(default_factory=dict)
     failures: list[FuzzResult] = field(default_factory=list)

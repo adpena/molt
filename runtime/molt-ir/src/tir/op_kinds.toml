@@ -1403,6 +1403,27 @@ checked_demotion_rules = [
     { opcode = "CheckedMul", rule = "mul" },
 ]
 
+# Direct operation argument contracts for execution and lowering.
+runtime_argument_rules = [
+    { opcode = "Index", rule = "read_item" },
+    { opcode = "StoreIndex", rule = "write_item" },
+    { opcode = "DelIndex", rule = "delete_item" },
+    { opcode = "LoadAttr", rule = "get_attr" },
+    { opcode = "StoreAttr", rule = "set_attr" },
+    { opcode = "DelAttr", rule = "del_attr" },
+    { opcode = "Raise", rule = "unary" },
+    { opcode = "WarnStderr", rule = "unary" },
+    { opcode = "FunctionDefaultsVersion", rule = "unary" },
+]
+
+# Borrowed receiver plus the operation's UTF-8 name and byte count.
+# LoadAttr and StoreAttr also pass an inline cache site, after any value.
+raw_attribute_targets = [
+    { kinds = ["get_attr_special_obj"], opcode = "Copy", function = "get_attr_special" },
+    { kinds = ["get_attr_generic_obj", "get_attr_generic_ptr"], opcode = "LoadAttr", function = "get_attr_object_ic" },
+    { kinds = ["set_attr_generic_obj", "set_attr_generic_ptr"], opcode = "StoreAttr", function = "set_attr_object_ic" },
+]
+
 method_lookup_rules = [
     { opcode = "LoadMethod", rule = "own" },
     { opcode = "LoadSpecialMethod", rule = "special" },
@@ -1599,9 +1620,18 @@ ownership_held_view_opcodes = ["StaticCellLoad", "FunctionClosure", "ProbeInline
 # TIR-only operands that can name a compiled function without a wire kind.
 late_compiled_function_reference_opcodes = ["DirectCall", "CodeIs", "StringLiteralCellReady"]
 
-# Tests that a boxed word is an immediate (an inline int, a bool or a float
-# word). An immediate owns no heap object, so its release runs no finalizer.
-immediate_tag_test_opcodes = ["IsInlineInt", "IsBoolWord", "IsFloatWord"]
+# Word tests and payload operations. Lowering emits their instruction
+# sequence and concrete execution evaluates that same sequence.
+word_operations = [
+    { opcode = "IsInlineInt", rule = "test_int" },
+    { opcode = "IsBoolWord", rule = "test_bool" },
+    { opcode = "IsFloatWord", rule = "test_float" },
+    { opcode = "UnboxInlineInt", rule = "read_int" },
+    { opcode = "UnboxBoolWord", rule = "read_bool" },
+    { opcode = "UnboxFloatWord", rule = "read_float" },
+    { opcode = "BoxInlineInt", rule = "box_int" },
+    { opcode = "IntToFloat", rule = "int_to_float" },
+]
 
 # proven_result_type_seed_opcodes: constants whose intrinsic result type is
 # useful as a proven-map seed. This is intentionally separate from
@@ -2722,6 +2752,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "SplicedFrameSlot"
+activation_slot = "reserve"
 integer_operand_use = "never"
 may_call_python = false
 operand_arity = 0
@@ -2737,6 +2768,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "SplicedFrameObserved"
+activation_slot = "occupied"
 integer_operand_use = "never"
 may_call_python = false
 operand_arity = 1
@@ -3173,6 +3205,7 @@ result_absorbs_operands = false
 [[opcode]]
 name = "And"
 integer_operand_use = "always"
+select_right_when_truthy = true
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -3187,6 +3220,7 @@ result_mints_owned_selected_operand = true
 [[opcode]]
 name = "Or"
 integer_operand_use = "always"
+select_right_when_truthy = false
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -7217,8 +7251,80 @@ aliases = []
 mapper_opcode = "TaskWait"
 
 # Stage-1 runtime-call meaning. Function signatures and result custody belong to
-# wasm_abi_manifest.toml. Native/JIT/LLVM use its generic entrypoint;
+# runtime/runtime_abi.toml. Native/JIT/LLVM use its generic entrypoint;
 # source backends must check their declared carrier specialization.
+[[runtime_call]]
+kind = "abs"
+function = "molt_abs_builtin"
+effects_from = "CallRuntime"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "gen_send"
+function = "molt_generator_send"
+effects_from = "CallRuntime"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "gen_throw"
+function = "molt_generator_throw"
+effects_from = "CallRuntime"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "gen_close"
+function = "molt_generator_close"
+effects_from = "CallRuntime"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "frame_locals"
+function = "molt_locals_builtin"
+effects_from = "CallRuntime"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "ord_at"
+function = "molt_ord_at"
+tir_opcode = "OrdAt"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "get_attr_name_default"
+function = "molt_get_attr_name_default"
+effects_from = "LoadAttr"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "range_new"
+function = "molt_range_new"
+effects_from = "CallBuiltin"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "string_format"
+function = "molt_format_builtin"
+effects_from = "CallRuntime"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
 [[runtime_call]]
 kind = "iter"
 function = "molt_iter_checked"

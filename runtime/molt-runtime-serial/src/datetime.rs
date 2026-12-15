@@ -7,9 +7,8 @@
 //! algorithms.  Time and hash functions are pure Rust, with
 //! `cfg(target_arch = "wasm32")` stubs for platform-specific syscalls.
 
-use molt_runtime_core::numeric_error_policy_generated::{
-    NumericErrorContext, python_integer_divmod,
-};
+use molt_runtime_core::divmod::python_integer_divmod;
+use molt_runtime_core::numeric_error_policy_generated::NumericErrorContext;
 use num_traits::{ToPrimitive, Zero};
 use std::fmt::Write as _;
 

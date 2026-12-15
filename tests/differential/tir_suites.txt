@@ -1,0 +1,9 @@
+tests/differential/basic
+tests/differential/int_loop_modulo
+tests/differential/loop_overflow_peel
+tests/differential/memory
+tests/differential/memory_safety
+tests/differential/moltlib
+tests/differential/overflow_scalar
+tests/differential/pyperformance
+tests/differential/stdlib

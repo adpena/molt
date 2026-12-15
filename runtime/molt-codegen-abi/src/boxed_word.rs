@@ -14,6 +14,42 @@ use crate::{
     POINTER_MASK, QNAN, QNAN_TAG_MASK_I64, box_bool_bits, box_int_bits, box_ptr_bits,
 };
 
+/// Evaluates the primitives on concrete 64-bit words.
+pub struct Evaluate;
+
+impl WordBuilder for Evaluate {
+    type Word = u64;
+    type Predicate = bool;
+    fn constant(&mut self, value: u64) -> u64 {
+        value
+    }
+    fn and(&mut self, value: u64, mask: u64) -> u64 {
+        value & mask
+    }
+    fn or(&mut self, value: u64, bits: u64) -> u64 {
+        value | bits
+    }
+    fn shift_left(&mut self, value: u64, amount: u32) -> u64 {
+        value << amount
+    }
+    fn shift_right_arithmetic(&mut self, value: u64, amount: u32) -> u64 {
+        ((value as i64) >> amount) as u64
+    }
+    fn add_immediate(&mut self, value: u64, delta: i64) -> u64 {
+        value.wrapping_add_signed(delta)
+    }
+    fn compare(&mut self, comparison: WordComparison, left: u64, right: u64) -> bool {
+        match comparison {
+            WordComparison::Equal => left == right,
+            WordComparison::NotEqual => left != right,
+            WordComparison::UnsignedLessThan => left < right,
+        }
+    }
+    fn both(&mut self, left: bool, right: bool) -> bool {
+        left && right
+    }
+}
+
 /// The tag field of a boxed word that is not a float.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoxTag {

@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+from tools.compat.backends import TirCorpus
+
 import os
 import time
 from pathlib import Path
 from random import Random
 
-from tools.fuzz_compiler_execution import compile_molt, run_cpython, run_molt_binary
+from tools.compat.backends import TirObservation
+from tools.compat.comparison import Outputs, compare_outputs
+from tools.fuzz_compiler_execution import compile_molt, run_fuzz_targets, run_guest
 from tools.fuzz_compiler_reject import RejectProgramGenerator
 from tools.fuzz_compiler_reporting import _log
-from tools.fuzz_compiler_safe import SafeProgramGenerator
+from tools.fuzz_compiler_safe import generated_source
 from tools.fuzz_compiler_types import FuzzResult
 
 # ---------------------------------------------------------------------------
@@ -17,20 +21,24 @@ from tools.fuzz_compiler_types import FuzzResult
 
 
 def fuzz_one_safe(
+    oracle: tuple[str, ...],
     program_id: int,
     seed: int,
-    rng: Random,
+    targets: tuple[str, ...],
     profile: str,
     timeout: float,
     env: dict[str, str],
     verbose: bool,
     tmpdir: str,
+    tir_reference: TirCorpus | None = None,
 ) -> FuzzResult:
-    gen = SafeProgramGenerator(rng, max_depth=3, max_stmts=15)
     return evaluate_safe_source(
+        oracle=oracle,
         program_id=program_id,
         seed=seed,
-        source=gen.generate(),
+        source=generated_source(seed),
+        targets=targets,
+        tir_reference=tir_reference,
         profile=profile,
         timeout=timeout,
         env=env,
@@ -40,6 +48,8 @@ def fuzz_one_safe(
 
 
 def evaluate_safe_source(
+    targets: tuple[str, ...],
+    oracle: tuple[str, ...],
     program_id: int,
     seed: int,
     source: str,
@@ -48,6 +58,7 @@ def evaluate_safe_source(
     env: dict[str, str],
     verbose: bool,
     tmpdir: str,
+    tir_reference: TirCorpus | None = None,
 ) -> FuzzResult:
     """Run *source* under CPython and Molt and classify the outcome.
 
@@ -59,7 +70,9 @@ def evaluate_safe_source(
     Path(source_path).write_text(source, encoding="utf-8")
 
     try:
-        cp_stdout, cp_stderr, cp_rc = run_cpython(source_path, timeout)
+        cp_stdout, cp_stderr, cp_rc = run_guest(
+            [*oracle, "-I", "-S", "-B", source_path], timeout, env
+        )
 
         if cp_rc is None:
             return FuzzResult(
@@ -71,9 +84,9 @@ def evaluate_safe_source(
                 elapsed_sec=time.monotonic() - t0,
             )
 
-        if cp_rc != 0:
+        if cp_rc < 0:
             if verbose:
-                _log(f"  [#{program_id}] CPython error (rc={cp_rc}), skipping")
+                _log(f"  [#{program_id}] CPython terminated (rc={cp_rc}), skipping")
             return FuzzResult(
                 program_id=program_id,
                 seed=seed,
@@ -85,71 +98,69 @@ def evaluate_safe_source(
                 elapsed_sec=time.monotonic() - t0,
             )
 
-        binary, build_error = compile_molt(source_path, profile, timeout, env)
-        if binary is None:
-            return FuzzResult(
-                program_id=program_id,
-                seed=seed,
-                source=source,
-                status="build_error",
-                cpython_stdout=cp_stdout,
-                cpython_stderr=cp_stderr,
-                error_detail=build_error,
-                elapsed_sec=time.monotonic() - t0,
+        reference = Outputs(cp_stdout, cp_stderr, cp_rc)
+        results = run_fuzz_targets(
+            source_path,
+            oracle,
+            profile,
+            timeout,
+            targets,
+            reference=(tir_reference, reference) if tir_reference is not None else None,
+        )
+        observations: list[tuple[str, Outputs]] = []
+        differences: list[str] = []
+        incomplete: list[str] = []
+        differing_backends: list[str] = []
+        first = None
+        for name, result in results.items():
+            if result.timed_out or result.build_failed or result.stdout is None:
+                incomplete.append(f"{name}: {result.detail or result.stderr}")
+                continue
+            actual = Outputs(
+                result.stdout, result.child_stderr or "", result.returncode
             )
-
-        molt_stdout, molt_stderr, molt_rc = run_molt_binary(binary, timeout, env)
-
-        if molt_rc is None:
-            return FuzzResult(
-                program_id=program_id,
-                seed=seed,
-                source=source,
-                status="timeout",
-                cpython_stdout=cp_stdout,
-                cpython_stderr=cp_stderr,
-                molt_stdout=molt_stdout,
-                molt_stderr=molt_stderr,
-                error_detail="Molt binary execution timed out",
-                elapsed_sec=time.monotonic() - t0,
+            observations.append((name, actual))
+            verdict = compare_outputs(reference, actual, stderr_mode="exact")
+            if not verdict.equal:
+                differing_backends.append(name)
+                if first is None:
+                    first = actual
+                differences.append(
+                    f"{name}: {verdict.detail} (exit {actual.returncode})"
+                )
+        trace = None
+        if tir_reference is not None:
+            trace = TirObservation.compare_targets(targets, results, differing_backends)
+            if trace.difference:
+                differences.insert(0, f"first difference at {trace.difference}")
+            if trace.error is not None:
+                (differences if trace.difference else incomplete).append(
+                    f"TIR: {trace.error}"
+                )
+        if incomplete and not differences:
+            status = (
+                "timeout"
+                if any(r.timed_out for r in results.values())
+                else "build_error"
             )
-
-        if cp_stdout == molt_stdout:
-            return FuzzResult(
-                program_id=program_id,
-                seed=seed,
-                source=source,
-                status="pass",
-                cpython_stdout=cp_stdout,
-                cpython_stderr=cp_stderr,
-                molt_stdout=molt_stdout,
-                molt_stderr=molt_stderr,
-                elapsed_sec=time.monotonic() - t0,
-            )
-
-        if molt_rc != 0:
-            return FuzzResult(
-                program_id=program_id,
-                seed=seed,
-                source=source,
-                status="molt_run_error",
-                cpython_stdout=cp_stdout,
-                cpython_stderr=cp_stderr,
-                molt_stdout=molt_stdout,
-                molt_stderr=molt_stderr,
-                error_detail=f"Molt binary exited with rc={molt_rc}",
-                elapsed_sec=time.monotonic() - t0,
-            )
-
+        elif first is None:
+            status = "mismatch" if differences else "pass"
+        else:
+            status = "mismatch" if first.returncode == cp_rc else "molt_run_error"
+        displayed = first or (observations[0][1] if observations else None)
         return FuzzResult(
             program_id=program_id,
             seed=seed,
             source=source,
-            status="mismatch",
+            status=status,
             cpython_stdout=cp_stdout,
             cpython_stderr=cp_stderr,
-            molt_stdout=molt_stdout,
-            molt_stderr=molt_stderr,
+            molt_stdout=(displayed.stdout or "") if displayed else "",
+            molt_stderr=displayed.stderr if displayed else "",
+            observations=tuple(observations),
+            tir=trace,
+            cpython_returncode=cp_rc,
+            error_detail="\n".join(differences + incomplete),
             elapsed_sec=time.monotonic() - t0,
         )
     finally:

@@ -6,7 +6,7 @@
 
 use molt_codegen_abi::task_site::TaskConstructorLayout;
 use molt_ir::OpKind;
-use molt_ir::code_slots::ProgramSlotKind;
+use molt_ir::code_slots::{CodeSlotWord, ProgramSlotKind};
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
 use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 
@@ -17,7 +17,7 @@ use super::task::{TaskPlacement, task_trampoline_word};
 use super::value_table::HeldCarrier;
 use super::{control, scalar};
 use crate::ir::ParameterCustody;
-use crate::tir::ops::{OpPayload, TirOp};
+use crate::tir::ops::TirOp;
 use crate::tir::types::TirType;
 use molt_tir::trampolines::TrampolineKind;
 
@@ -27,6 +27,30 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// `locals()` and its setter, and the `line` marker. Answers false for any other kind, or for a
     /// malformed op the caller then refuses.
     pub(crate) fn callable_runtime_op(&mut self, b: &mut B, op: &TirOp, kind: OpKind) -> bool {
+        if let Some((function, prefix)) = op.code_slot_call(self.func.names()) {
+            match prefix {
+                CodeSlotWord::Count(count) => {
+                    let count = b.constant(count);
+                    b.call_runtime(function, &[count]);
+                }
+                CodeSlotWord::Slot(owner) => {
+                    let word = b.program_slot(ProgramSlotKind::Code, owner);
+                    let mut args = [RuntimeArg::Word(b.word_value(word));
+                        molt_ir::runtime_fn_generated::CODE_SLOT_MAX_WORDS];
+                    let args = &mut args[..function.params()];
+                    for (out, &id) in args[1..].iter_mut().zip(&op.operands) {
+                        *out = RuntimeArg::Operand(id);
+                    }
+                    let custody = if op.results.is_empty() {
+                        ResultCustody::SideEffect
+                    } else {
+                        ResultCustody::Boxed(RuntimeBoxedReturn::OwnedValue)
+                    };
+                    self.borrowed_call(b, op, function, args, custody, kind.as_str());
+                }
+            }
+            return true;
+        }
         let unary = |op: &TirOp| op.operands.len() == 1 && op.results.len() <= 1;
         match kind {
             // The function owns this edge: only a kept result gains an owner,
@@ -49,91 +73,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 "asyncgen_new",
             ),
             OpKind::FunctionClosureBits | OpKind::AsyncgenNew => return false,
-            OpKind::NamespaceCodeCompiled => {
-                let Some(owner) = op.name(self.func.names()) else {
-                    panic!("admitted program-slot owner");
-                };
-                let slot = b.program_slot(ProgramSlotKind::Code, owner);
-                let slot = b.word_value(slot);
-                let [declaration, locations] = op.operands.as_slice() else {
-                    panic!("admitted class code declaration operands");
-                };
-                self.borrowed_call(
-                    b,
-                    op,
-                    RuntimeFn::NamespaceCodeCompiled,
-                    &[
-                        RuntimeArg::Word(slot),
-                        RuntimeArg::Operand(*declaration),
-                        RuntimeArg::Operand(*locations),
-                    ],
-                    ResultCustody::Boxed(RuntimeBoxedReturn::OwnedValue),
-                    "namespace_code_compiled",
-                );
-            }
-            OpKind::FunctionInitCompiled => {
-                let Some(owner) = op.name(self.func.names()) else {
-                    panic!("admitted program-slot owner");
-                };
-                let slot = b.program_slot(ProgramSlotKind::Code, owner);
-                let slot = b.word_value(slot);
-                let [
-                    function,
-                    module,
-                    defaults,
-                    keyword_defaults,
-                    declaration,
-                    locations,
-                ] = op.operands.as_slice()
-                else {
-                    panic!("admitted function declaration operands");
-                };
-                self.borrowed_call(
-                    b,
-                    op,
-                    RuntimeFn::FunctionInitCompiled,
-                    &[
-                        RuntimeArg::Word(slot),
-                        RuntimeArg::Operand(*function),
-                        RuntimeArg::Operand(*module),
-                        RuntimeArg::Operand(*defaults),
-                        RuntimeArg::Operand(*keyword_defaults),
-                        RuntimeArg::Operand(*declaration),
-                        RuntimeArg::Operand(*locations),
-                    ],
-                    ResultCustody::Boxed(RuntimeBoxedReturn::OwnedValue),
-                    "function_init_compiled",
-                );
-            }
-            OpKind::CodeSlotSet => {
-                // The slot id is a raw ABI word; the code object and the
-                // globals are borrowed. Only the exception state reports
-                // failure.
-                let owner = op
-                    .name(self.func.names())
-                    .expect("admitted program-slot owner");
-                let code = b.program_slot(ProgramSlotKind::Code, owner);
-                let code = b.word_value(code);
-                self.borrowed_call(
-                    b,
-                    op,
-                    RuntimeFn::CodeSlotSet,
-                    &[
-                        RuntimeArg::Word(code),
-                        RuntimeArg::Operand(op.operands[0]),
-                        RuntimeArg::Operand(op.operands[1]),
-                    ],
-                    ResultCustody::SideEffect,
-                    "code_slot_set",
-                );
-            }
-            OpKind::CodeSlotsInit => {
-                let OpPayload::CodeSlotCount(count) = op.payload else {
-                    panic!("admitted code_slots_init count");
-                };
-                let count = b.constant(count);
-                b.call_runtime(RuntimeFn::CodeSlotsInit, &[count]);
-            }
             OpKind::CallargsNew => {
                 // The source call form picks the builder: a CALL_FUNCTION_EX
                 // site's arguments are its own tuple and mapping.
@@ -149,16 +88,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 b.set_name(builder, "callargs_new");
                 self.bind_owned(b, op, builder);
             }
-            // `locals()`: the runtime is the one authority over the executing
-            // frame's bindings.
-            OpKind::FrameLocals if op.operands.is_empty() => self.borrowed_call(
-                b,
-                op,
-                RuntimeFn::LocalsBuiltin,
-                &[],
-                ResultCustody::Boxed(RuntimeBoxedReturn::OwnedValue),
-                "frame_locals",
-            ),
             OpKind::FrameLocalsSet if op.operands.len() == 1 => self.borrowed_call(
                 b,
                 op,
@@ -167,7 +96,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 ResultCustody::SideEffect,
                 "frame_locals_set",
             ),
-            OpKind::FrameLocals | OpKind::FrameLocalsSet => return false,
+            OpKind::FrameLocalsSet => return false,
             // A statement marker: it emits no code. Tracebacks read the
             // location `frame_set_location` publishes before each raising op.
             OpKind::Line => {}
@@ -181,17 +110,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// does not own (the frame family's homes, entry and exit), or for a
     /// malformed op the caller then refuses.
     pub(crate) fn callable_preserved_op(&mut self, b: &mut B, op: &TirOp, kind: OpKind) -> bool {
+        if self.callable_runtime_op(b, op, kind) {
+            return true;
+        }
         match kind {
-            OpKind::FunctionClosureBits
-            | OpKind::AsyncgenNew
-            | OpKind::NamespaceCodeCompiled
-            | OpKind::FunctionInitCompiled
-            | OpKind::CodeSlotSet
-            | OpKind::CodeSlotsInit
-            | OpKind::CallargsNew
-            | OpKind::FrameLocals
-            | OpKind::FrameLocalsSet
-            | OpKind::Line => self.callable_runtime_op(b, op, kind),
             OpKind::BuiltinFunc | OpKind::FuncNew | OpKind::FuncNewClosure => {
                 self.function_construction_op(b, op, kind)
             }
@@ -368,7 +290,7 @@ impl<'a> TaskTrampoline<'a> {
         };
         let trampoline = TrampolineKind::for_task(kind)
             .unwrap_or_else(|| panic!("callable task_kind cannot be future: {symbol}"));
-        let layout = crate::task_layout(kind);
+        let layout = super::bindings::task_layout(kind);
         layout.validate_closure_size(closure_size, arity, has_closure);
         Some(Self {
             symbol,
@@ -415,13 +337,6 @@ impl HelperBody for TaskTrampoline<'_> {
     }
 }
 
-fn callable_arity(op: &TirOp) -> usize {
-    op.payload
-        .callable_arity()
-        .and_then(|arity| usize::try_from(arity).ok())
-        .unwrap_or(0)
-}
-
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// Function construction: `builtin_func` (a runtime callable),
     /// `func_new` and `func_new_closure` (a compiled function). Each passes
@@ -432,9 +347,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     pub(crate) fn function_construction_op(&mut self, b: &mut B, op: &TirOp, kind: OpKind) -> bool {
         match kind {
             OpKind::BuiltinFunc => self.builtin_function(b, op),
-            OpKind::FuncNew | OpKind::FuncNewClosure => {
-                self.compiled_function(b, op, kind == OpKind::FuncNewClosure)
-            }
+            OpKind::FuncNew | OpKind::FuncNewClosure => self.compiled_function(b, op),
             _ => false,
         }
     }
@@ -445,30 +358,15 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// representation or parameter custody.
     fn builtin_function(&mut self, b: &mut B, op: &TirOp) -> bool {
         use molt_ir::runtime_callable_abi_generated::RuntimeCallableTrampolineAbi;
-        let arity = callable_arity(op);
-        // The typed runtime entry decoded at TIR ingest (HF-821 B1).
-        let Some(function) = op.runtime else {
-            self.fatal("builtin_func has no admitted runtime entry");
-            return true;
+        let (function, key, abi) = match op.builtin_callable() {
+            Ok(target) => target,
+            Err(error) => {
+                self.fatal(error);
+                return true;
+            }
         };
-        let Some((key, abi)) = function
-            .callable()
-            .and_then(|callable| callable.trampoline.map(|abi| (callable.key, abi)))
-        else {
-            self.fatal(format!(
-                "builtin_func target `{}` has no runtime callable ABI; use func_new for compiled functions",
-                function.symbol(),
-            ));
-            return true;
-        };
+        let arity = function.params();
         let name = function.symbol();
-        if function.params() != arity {
-            self.fatal(format!(
-                "builtin_func arity mismatch for `{name}`: manifest requires {}, got {arity}",
-                function.params()
-            ));
-            return true;
-        }
         let target = b.runtime_callee(function);
         let trampoline = match abi {
             // This runtime entry already consumes (closure, argv, argc).
@@ -517,12 +415,11 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// `func_new` and `func_new_closure`: the closure object is borrowed
     /// (the function retains it); code addresses, the arity and the entry
     /// custody are raw ABI words.
-    fn compiled_function(&mut self, b: &mut B, op: &TirOp, has_closure: bool) -> bool {
-        let Some(callee) = op.callee else {
+    fn compiled_function(&mut self, b: &mut B, op: &TirOp) -> bool {
+        let Some((callee, arity, has_closure)) = op.compiled_callable() else {
             return false;
         };
         let symbol = self.functions.symbol(callee).to_owned();
-        let arity = callable_arity(op);
         let closure = match (has_closure, op.operands.first()) {
             (true, Some(&closure)) => Some(closure),
             (true, None) => return false,
@@ -644,6 +541,7 @@ mod tests {
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
     use crate::tir::ops::OpCode;
+    use crate::tir::ops::OpPayload;
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
     use molt_codegen_abi::inline_refcount::RefcountOperation;
@@ -752,26 +650,15 @@ mod tests {
     }
 
     #[test]
-    fn locals_reads_and_replaces_the_frame_bindings_through_the_runtime() {
-        let run = preserved(OpKind::FrameLocals, 0, true);
-        assert!(run.fact);
-        assert_eq!(run.runtime_calls, [RuntimeFn::LocalsBuiltin]);
-        assert_eq!(
-            run.results,
-            [Value::Word(literal_word(RuntimeFn::LocalsBuiltin, &[]))]
-        );
-        // The owned mapping binds as is: no retain.
-        assert!(run.refcounts.is_empty());
+    fn locals_replaces_the_frame_bindings_through_the_runtime() {
         let run = preserved(OpKind::FrameLocalsSet, 1, false);
         assert!(run.fact);
         assert_eq!(run.runtime_calls, [RuntimeFn::FrameLocalsSet]);
         assert!(run.results.is_empty());
         // A malformed op is refused before any code.
-        for (kind, operands) in [(OpKind::FrameLocals, 1), (OpKind::FrameLocalsSet, 0)] {
-            let run = preserved(kind, operands, false);
-            assert!(!run.fact, "{kind}");
-            assert!(run.runtime_calls.is_empty());
-        }
+        let run = preserved(OpKind::FrameLocalsSet, 0, false);
+        assert!(!run.fact);
+        assert!(run.runtime_calls.is_empty());
     }
 
     /// A function construction of `kind` (`value` =

@@ -77,6 +77,8 @@ Scheduled workflows and farm runs consume the same typed command DAG and receipt
 | `nightly_verification_t3` | `verification-gate-t3` | 6300 s | 4800 s | 600 s | 900 s | `scheduled-suite` | 6 |
 | `instruction_signal` | `farm` | 3000 s | 3000 s | 0 s | 0 s | `compiler-build-resource` | 2 |
 | `runtime_candidate_costs` | `candidate-runtime-costs` | 10800 s | 9000 s | 1800 s | 0 s | `compiler-build-resource` | 1 |
+| `tir_reference` | `farm` | 9600 s | 9000 s | 0 s | 600 s | `compiler-build-resource` | 1 |
+| `tir_reference_sample` | `farm` | 9600 s | 9000 s | 0 s | 600 s | `compiler-build-resource` | 1 |
 
 ## Matrix cells
 
@@ -104,6 +106,7 @@ Scheduled workflows and farm runs consume the same typed command DAG and receipt
 | `linux-x86_64-rust-audit` | `ubuntu-latest` | `linux` | `x86_64` | `none` | `rust` | `host` | `audit` |
 | `linux-x86_64-formal-verification` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `formal` | `tir` | `verification` |
 | `linux-x86_64-py312-queue-portability` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `proof-queue` | `host` | `portability` |
+| `linux-aarch64-py312-native-dev` | `farm` | `linux` | `aarch64` | `3.12` | `native` | `aarch64-unknown-linux-gnu` | `dev` |
 | `linux-aarch64-py312-rust-native-dev` | `ubuntu-24.04-arm` | `linux` | `aarch64` | `3.12` | `rust` | `aarch64-unknown-linux-gnu` | `dev` |
 | `macos-arm64-py312-queue-portability` | `xcode-27` | `macos` | `aarch64` | `3.12` | `proof-queue` | `host` | `portability` |
 | `macos-arm64-py312-rust-native-dev` | `xcode-27` | `macos` | `aarch64` | `3.12` | `rust` | `aarch64-apple-darwin` | `dev` |
@@ -349,6 +352,8 @@ The wrapper conflict was reconfirmed by native CI run `30211145633` job `8981749
 | `portability.headers.windows` | `platform_portability` | `windows-x86_64-py312-queue-portability` | `explicit` | 300 s | `python-tests` | 0 |
 | `portability.guard.windows` | `platform_portability` | `windows-x86_64-py312-queue-portability` | `explicit` | 900 s | `python-tests` | 0 |
 | `runtime.cost.candidate` | `runtime_candidate_costs` | `linux-x86_64-rust-native-release` | `shipping` | 9000 s | `compiler-build-resource` | 0 |
+| `tir.reference.corpus` | `tir_reference` | `linux-aarch64-py312-native-dev` | `shipping` | 9000 s | `compiler-build-resource` | 0 |
+| `tir.reference.sample` | `tir_reference_sample` | `linux-aarch64-py312-native-dev` | `shipping` | 9000 s | `compiler-build-resource` | 0 |
 
 ## Local integration families
 

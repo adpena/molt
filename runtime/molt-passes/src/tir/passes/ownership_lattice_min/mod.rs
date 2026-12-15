@@ -42,12 +42,11 @@ use crate::tir::op_kinds_generated::{
     opcode_owned_literal_payload_kind_table, opcode_result_absorbs_operand_ownership_table,
     opcode_result_is_conditionally_valid_only_on_edge, terminator_operand_is_transferred,
 };
-use crate::tir::ops::{OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp, copy_kind_is_explicit_no_heap_move};
 use crate::tir::values::ValueId;
 
 use super::alias_analysis::{
     AliasUnionFind, CopyLowering, classify_copy_kind, copy_kind_is_exception_creation_ref,
-    copy_kind_is_explicit_no_heap_move,
 };
 use super::escape_analysis::finalizer_alloc_roots;
 

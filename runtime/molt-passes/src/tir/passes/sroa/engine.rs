@@ -117,7 +117,7 @@ pub fn run(
 
             // An identity-preserving guard can still perform a check. Only a
             // pure SSA move may disappear with the allocation.
-            if super::super::value_identity::copy_value_source(op).is_some() && touched.len() == 1 {
+            if op.copy_value_source().is_some() && touched.len() == 1 {
                 let root = *touched.iter().next().unwrap();
                 removable_ops.entry(root).or_default().push((bid, op_idx));
                 continue;

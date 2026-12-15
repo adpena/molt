@@ -127,6 +127,8 @@ pub(crate) use exception_state_abi::{
     molt_exception_last_pending_attached_body, molt_exception_pending, molt_raise_attached_body,
     pending_exception_class, pending_exception_diagnostic, pending_exception_matches_type,
 };
+#[cfg(test)]
+pub(crate) use main_exit::molt_main_exit_status;
 
 pub(crate) trait ExceptionSentinel {
     fn exception_sentinel() -> Self;

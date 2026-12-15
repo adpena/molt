@@ -502,6 +502,15 @@ mod tests {
             assert_eq!(packed.blob, decode_hex(&golden.blob), "registry {key}");
             assert_eq!(packed.relocations, golden.relocs, "registry {key}");
             let image = RegistryImage::parse(&packed.blob).unwrap();
+            assert_eq!(
+                image.unbound_words(),
+                rows.iter()
+                    .map(|row| row.globals.len())
+                    .max()
+                    .unwrap_or(0)
+                    .max(1),
+                "foreign global reads must have a word for every slot in {key}"
+            );
             for (id, row) in rows.iter().enumerate() {
                 let names = image.global_names(id as u32).unwrap();
                 assert_eq!(

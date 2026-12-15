@@ -2,7 +2,6 @@
 //! `docs/design/foundation/codegen_walker.md`, W2 and W3): the one dispatch
 //! table from terminal TIR to the codegen builder on every target.
 
-use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
 use std::cell::{Cell, RefCell};
@@ -233,11 +232,8 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
             }
             OpCode::BoxVal => self.box_op(b, op),
             OpCode::UnboxVal => self.unbox_op(b, op),
-            OpCode::IncRef => self.refcount_op(b, op, RefcountOperation::Retain),
-            // Surviving Python lifetime boundaries share terminal release
-            // with inserted drops. Raw carriers have no runtime heap owner.
-            OpCode::DelBoundary | OpCode::DecRef => {
-                self.refcount_op(b, op, RefcountOperation::Release)
+            OpCode::IncRef | OpCode::DelBoundary | OpCode::DecRef => {
+                assert!(self.apply_reference_effect(b, op));
             }
             OpCode::LoadAttr
             | OpCode::ProbeInlineField
@@ -276,8 +272,6 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
             OpCode::CallLoadedMethod => self.call_loaded_method_op(b, op),
             OpCode::CallargsPushMethodReceiver => self.push_method_receiver_op(b, op),
             OpCode::CallBuiltin => self.call_builtin_op(b, op),
-            // Fused `ord(container[index])`.
-            OpCode::OrdAt => self.ord_at_op(b, op),
             OpCode::StringSplitFieldSpan => self.split_field_span_op(b, op),
             OpCode::StringSplitFieldOrdAtBounds | OpCode::StringSplitFieldEqAtBounds => {
                 self.split_field_read_op(b, op);
@@ -301,9 +295,6 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
                 let previous_unowned = at.unowned_homes.contains(&(at.source, at.op_index));
                 if !self.frame_op(b, op, at.frame, at.poll_frame, previous_unowned)
                     && !self.preserved_op(b, op, at.frame.record())
-                    && !op
-                        .origin
-                        .is_some_and(|kind| self.preserved_runtime_call(b, op, kind))
                 {
                     self.copy_op(b, op);
                 }
@@ -1943,7 +1934,7 @@ mod tests {
     }
 
     #[test]
-    fn late_module_namespace_lookups_borrow_their_operands() {
+    fn late_positional_calls_borrow_their_operands() {
         use molt_ir::runtime_fn_generated::RuntimeFn;
         const NAME: u64 = molt_codegen_abi::box_ptr_bits(0x3000) as u64;
         for (opcode, runtime, args) in [
@@ -1952,6 +1943,7 @@ mod tests {
                 RuntimeFn::ModuleCacheGet,
                 &[NAME][..],
             ),
+            (OpCode::OrdAt, RuntimeFn::OrdAt, &[OBJECT, OBJECT]),
             (
                 OpCode::ModuleGetAttr,
                 RuntimeFn::ModuleGetAttr,

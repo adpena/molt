@@ -90,6 +90,12 @@ def test_schema_rejects_incomplete_or_unadmitted_policy(tmp_path, mutation):
         policy.load_policy(path)
 
 
+def _divmod_source() -> str:
+    return (policy.ROOT / "runtime/molt-runtime-core/src/divmod.rs").read_text(
+        encoding="utf-8"
+    )
+
+
 def test_generated_consumers_are_semantically_identical_and_idempotent():
     expected = policy.render(policy.load_policy())
     assert policy.render(policy.load_policy()) == expected
@@ -103,7 +109,6 @@ def test_generated_consumers_are_semantically_identical_and_idempotent():
         assert ("crate::BuiltinExc::ZeroDivisionError" in text) == typed, path
         assert ('=> "ZeroDivisionError"' in text) == (not typed), path
     assert "_ => None" in expected
-    assert "checked_div" in expected and "checked_rem" in expected
 
 
 def test_compiled_policy_and_integer_sign_family(tmp_path):
@@ -141,6 +146,7 @@ def test_compiled_policy_and_integer_sign_family(tmp_path):
     source = tmp_path / "numeric_policy.rs"
     source.write_text(
         policy.render(policy.load_policy())
+        + _divmod_source()
         + "\nfn main() {\n"
         + "\n".join(checks)
         + "\n}\n",
@@ -218,7 +224,7 @@ def test_compiled_float_divmod_against_host_cpython(tmp_path):
     scaffold += 'for &(a,b) in floats { match python_float_divmod(f64::from_bits(a),f64::from_bits(b)) { Some((q,r))=>println!("F:{}:{}",classify(q),classify(r)),None=>println!("F:ZERO") } }\n'
     scaffold += "}\n"
     source = tmp_path / "numeric_float_divmod.rs"
-    source.write_text(policy.render(policy.load_policy()) + scaffold, encoding="utf-8")
+    source.write_text(_divmod_source() + scaffold, encoding="utf-8")
     binary = tmp_path / (
         "numeric_float_divmod.exe"
         if sys.platform == "win32"

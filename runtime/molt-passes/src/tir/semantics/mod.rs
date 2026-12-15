@@ -3,11 +3,20 @@
 //! evidence. SCCP owns reachability, joins and the decision to materialize.
 
 mod builtins;
-mod ops;
 #[cfg(test)]
+#[path = "abi/concrete.rs"]
+mod concrete;
+#[cfg(test)]
+#[path = "abi/immutable.rs"]
+mod immutable;
+mod ops;
+#[cfg(any(test, feature = "reference"))]
 pub(super) mod reference;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "abi/word.rs"]
+mod word;
 
 use std::sync::Arc;
 
@@ -28,7 +37,7 @@ pub(super) use self::ops::{evaluate_op, truth};
 /// Float bits preserve signed zero and NaN sign/payload; tuples compare their
 /// recursively immutable values without depending on allocation identity.
 #[derive(Debug, Clone)]
-pub(super) enum ConstVal {
+pub enum ConstVal {
     Int(i64),
     Float(f64),
     Bool(bool),
@@ -103,7 +112,7 @@ pub(super) fn admits_constant_result(op: &TirOp) -> bool {
     op.has_valid_shape() && op.results.len() == 1
 }
 
-pub(super) fn literal(op: &TirOp, rule: SccpConstantSeedRule) -> Option<ConstVal> {
+pub fn literal(op: &TirOp, rule: SccpConstantSeedRule) -> Option<ConstVal> {
     match rule {
         SccpConstantSeedRule::None => None,
         SccpConstantSeedRule::IntPayload => op.payload.int_value().map(ConstVal::Int),

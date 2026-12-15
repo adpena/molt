@@ -928,6 +928,7 @@ dependencies = [
  "molt-backend",
  "molt-codegen-abi",
  "molt-ir",
+ "molt-passes",
 ]
 
 [[package]]

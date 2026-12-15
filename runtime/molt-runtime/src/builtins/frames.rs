@@ -38,6 +38,7 @@ pub(crate) use activation::{
 #[cfg(test)]
 pub(crate) use activation::{
     molt_frame_cell_publish_attached_body, molt_frame_locals_begin_attached_body,
+    register_stateful_locals,
 };
 pub(crate) use bindings::{
     FramePlan, FrameRelease, frame_argument_zero, frame_bindings_detach, frame_bindings_visit,
@@ -48,10 +49,14 @@ pub(crate) use locals_proxy::{
 pub(crate) use namespace::{
     CodeNamespace, CompiledCodeSlot, FrameInvocationGuard, OwnedFrameNamespace,
     acquire_function_context, acquire_pending_invocation_context, compiled_slot_for_code,
-    globals_namespace_storage_bits, globals_namespace_storage_ptr, pending_invocation,
-    take_invocation_namespace,
+    globals_module_name, globals_namespace_storage_bits, globals_namespace_storage_ptr,
+    pending_invocation, take_invocation_namespace,
 };
 pub(crate) use records::{clear_frame_home_tls_storage, touch_frame_home_tls_lifetime};
+#[cfg(test)]
+pub(crate) use spliced::{
+    molt_spliced_frame_finish_attached_body, molt_spliced_frame_link_attached_body,
+};
 pub(crate) use spliced::{pop_spliced_frames, trace_with_spliced_frames};
 
 /// The executing Python argument-zero slot, independent of ABI-only parameters.
@@ -438,10 +443,18 @@ pub(crate) fn frame_stack_push_owned(
 /// record instead ([`records::link_stateful`]).
 pub(crate) fn frame_stack_enter(
     py: &PyToken<'_>,
-    namespace: OwnedFrameNamespace<'_, '_>,
+    mut namespace: OwnedFrameNamespace<'_, '_>,
     plan: FramePlan,
 ) -> bool {
     crate::gil_assert();
+    if namespace.has_function() {
+        if records::push_invocation(plan.homes as usize, &mut namespace).is_some() {
+            return true;
+        }
+        let [globals, builtins, code] = namespace.into_bits();
+        frame_stack_push_owned(py, code, globals, builtins);
+        return false;
+    }
     let [globals_bits, builtins_bits, code_bits] = namespace.into_bits();
     let linked = records::push(plan.homes as usize, |base| FrameEntry {
         code_bits,
@@ -602,14 +615,48 @@ pub(crate) mod compiled_entry {
         MoltObject::none().bits()
     }
 
+    /// A resumed task keeps its linked homes across suspensions.
+    pub(crate) fn resume(py: &PyToken<'_>, slot: u64, task: *mut u8) {
+        if let Some(record) = super::records::link_stateful(task) {
+            BASES.with_borrow_mut(|bases| bases.push(record.base() as u64));
+        } else {
+            enter(py, slot);
+        }
+    }
+
     /// Leave the frame of the matching [`enter`], if it linked one.
     pub(crate) fn exit(py: &PyToken<'_>) -> u64 {
         let base = BASES.with(|bases| bases.borrow_mut().pop()).unwrap_or(0);
-        if base != 0 {
+        if let Some(record) =
+            super::records::top().filter(|r| r.is_stateful() && r.base() as u64 == base)
+        {
+            super::records::unlink_stateful(record);
+        } else if base != 0 {
             crate::molt_frame_record_exit_attached_body(py, base);
         }
         MoltObject::none().bits()
     }
+
+    /// Inline class frames have independent source locations. The compiled
+    /// activation still addresses the record returned by its own entry.
+    pub(crate) fn linked_record() -> Option<super::records::FrameRecord> {
+        let base = BASES.with_borrow(|bases| bases.last().copied())?;
+        super::records::innermost_first().find(|record| record.base() as u64 == base)
+    }
+
+    /// Only lend a home of the linked record, using its actual plan.
+    pub(crate) fn home(index: usize) -> Option<u64> {
+        let record = linked_record()?;
+        if index >= record.bindings().writable_home_count() {
+            return None;
+        }
+        let base = record.base() as u64;
+        base.checked_add((index as u64).checked_mul(molt_codegen_abi::FRAME_HOME_BYTES as u64)?)
+    }
+
+    pub(crate) use super::bindings::{
+        molt_frame_home_load_attached_body, molt_frame_home_take_attached_body,
+    };
 
     /// The executing frame's homes base, as compiled code holds it.
     pub(crate) fn homes() -> u64 {

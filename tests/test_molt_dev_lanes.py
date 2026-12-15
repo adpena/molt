@@ -965,7 +965,9 @@ def test_lane_start_refuses_bad_slugs_and_unlaid_roots(
     assert _ref(plain, "refs/heads/lane/x") is None
 
 
-def test_lane_start_batches_an_owners_fixes_and_caps_a_worker(family: Path) -> None:
+def test_lane_start_batches_an_owners_fixes_and_caps_a_worker(
+    family: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # One branch per fix piled up 2,964 refs by 2026-12-13. An owner's next
     # fix joins its open lane; --separate opens a second; a third is refused.
     main = family / "molt-src"
@@ -981,6 +983,25 @@ def test_lane_start_batches_an_owners_fixes_and_caps_a_worker(family: Path) -> N
     assert _ref(main, "refs/heads/lane/three") is None
     # The integrator is exempt from the cap.
     _start(family, "three")
+    # A red-main repair must get through both saturated limits. The
+    # operator must still declare a real row and the reason for dispatch.
+    from tools import drift_harvest
+
+    monkeypatch.setattr(drift_harvest, "MAX_LIVE_WORKTREES", 1)
+    repair = _args(
+        family,
+        slug="repair",
+        owner="worker-a",
+        separate=False,
+        dispatch_reason="landing_repair",
+        rows="HF-1",
+        reason="",
+    )
+    with pytest.raises(DriverError, match="needs --reason"):
+        lanes.cmd_lane_start(repair)
+    repair.reason = "Restore the failed landing gate"
+    assert lanes.cmd_lane_start(repair) == EXIT_OK
+    assert _record(family, "repair")["dispatch"]["reason"] == "landing_repair"
 
 
 def test_lane_start_refuses_past_the_work_in_progress_limit(
@@ -1279,6 +1300,20 @@ def test_lane_retire_refuses_an_unlanded_lane(family: Path) -> None:
     assert worktree.is_dir()
     assert _ref(family / "molt-src", "refs/heads/lane/unlanded") == tip
     assert _record(family, "unlanded")["status"] == "running"
+    receiver = _start(family, "receiver")
+    with pytest.raises(DriverError, match="cannot supersede itself"):
+        lanes.cmd_lane_retire(_args(family, slug="unlanded", branch="lane/unlanded"))
+    retire = _args(family, slug="unlanded", branch="lane/receiver")
+    with pytest.raises(DriverError, match="containing"):
+        lanes.cmd_lane_retire(retire)
+    _git(receiver, "merge", "--ff-only", tip)
+    witness = _commit_file(receiver, "next.txt", "next\n", "continue locally")
+    assert lanes.cmd_lane_retire(retire) == EXIT_OK
+    assert _ref(family / "molt-src", "refs/heads/lane/receiver") == witness
+    assert _ref(family / "molt-src", "refs/heads/lane/unlanded") is None
+    record = _record(family, "unlanded")
+    assert record["status"] == "superseded"
+    assert record["lane_retired"]["successor_tip"] == witness
 
 
 def test_lane_retire_drops_only_a_lane_whose_content_upstream_holds(

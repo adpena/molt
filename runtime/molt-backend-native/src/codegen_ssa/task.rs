@@ -117,14 +117,11 @@ pub(crate) fn task_trampoline_word<B: TaskPlacement>(
 impl<B: TaskPlacement> FunctionCx<'_, B> {
     pub(crate) fn alloc_task(&mut self, b: &mut B, op: &TirOp) {
         let size = op.payload.allocation_size().unwrap_or(0);
-        let kind = op
-            .task_kind()
-            .unwrap_or(molt_ir::task_kind::TaskKind::Future);
         let (function, words) = molt_ir::tir::ops::alloc_task_operands(&op.operands);
         self.construct_task(
             b,
             op,
-            crate::task_layout(kind),
+            super::bindings::allocation_layout(op),
             size,
             Some(*function),
             words,

@@ -283,9 +283,10 @@ only when its lowering consumer needs that representation; shared semantic
 authority does not require every backend to allocate the same intermediate
 graph. Facts live on `ValueId`s and are computed once by cached analyses. `lower_to_simple`, the
 re-lift sites, the name-keyed fact maps and the `Copy`/`_original_kind` carrier
-are deleted as each backend moves. Each doc-76 SimpleIR pass is deleted when its
-fact family is covered in TIR (SCCP, DCE, exception-check elimination first);
-the Python midend keeps only the work that needs AST facts. SimpleIR remains the
+are deleted as each backend moves. The [doc-76 pipeline](76_simple_ir_pass_pipeline.md)
+was removed in `e605908087`. HF-214 tracks checked preconditions in the
+surviving TIR optimizations and the differential evidence for them.
+SimpleIR remains the
 frontend's wire format until the frontend emits TIR through generated builders.
 TIR gets a textual parser, FileCheck-style tests and verify-each.
 

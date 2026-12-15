@@ -164,26 +164,57 @@ pub fn reoptimize(
     func: &mut super::function::TirFunction,
     tti: &super::target_info::TargetInfo,
 ) -> Vec<PassRun> {
+    reoptimize_observed(environment, func, tti, |_, _| {})
+}
+
+fn reoptimize_observed(
+    environment: &BackendEnvironment,
+    func: &mut super::function::TirFunction,
+    tti: &super::target_info::TargetInfo,
+    mut report: impl FnMut(super::module_phase::ReentryPoint, &super::function::TirFunction),
+) -> Vec<PassRun> {
+    use super::module_phase::ReentryPoint;
+    report(ReentryPoint::Transformed, func);
     super::type_refine::refine_types(func);
+    report(ReentryPoint::RefineInput, func);
     let stats = super::pass_manager::build_default_pipeline_for(
         tti.clone(),
         super::pass_manager::PipelineEntry::Reoptimize,
     )
-    .run(environment, func);
+    .run_observed(environment, func, |pass, body| {
+        report(ReentryPoint::Pass(pass), body)
+    });
     super::type_refine::refine_types(func);
+    report(ReentryPoint::RefineOutput, func);
     stats
 }
 
-/// Run the full TIR optimization pipeline with the R3a translation validator
-/// forced on. This is the fuzzer/test entry point for the same invariant that
-/// `MOLT_CHECK_TIR_TRANSLATION=1` enables in env-driven `molt-check` runs.
-pub fn run_pipeline_with_translation_validation(
+pub(in crate::tir) fn reoptimize_row(
     environment: &BackendEnvironment,
-    func: &mut super::function::TirFunction,
+    module: &mut super::function::TirModule,
+    position: usize,
     tti: &super::target_info::TargetInfo,
-) -> Vec<PassRun> {
-    super::pass_manager::build_default_pipeline(tti.clone())
-        .run_with_translation_validation(environment, func)
+    origin: super::module_phase::ModuleBoundary,
+    observe: &mut impl FnMut(super::module_phase::ModuleStep<'_>),
+) {
+    use super::module_phase::{ModuleRows, ModuleStep};
+    let id = module.ids[position];
+    let (before, tail) = module.functions.split_at_mut(position);
+    let (func, after) = tail.split_first_mut().expect("local re-entry row");
+    let _ = reoptimize_observed(environment, func, tti, |point, body| {
+        observe(ModuleStep::Reentry(
+            origin,
+            id,
+            point,
+            ModuleRows {
+                table: &module.table,
+                ids: &module.ids,
+                before,
+                active: Some(body),
+                after,
+            },
+        ));
+    });
 }
 
 /// Run the RC drop-insertion phase (design 20) on a single function: the
@@ -208,7 +239,16 @@ pub fn run_drop_phase(
     func: &mut super::function::TirFunction,
     tti: &super::target_info::TargetInfo,
 ) -> Vec<PassRun> {
-    super::pass_manager::build_drop_pipeline(tti.clone()).run(environment, func)
+    drop_observed(environment, func, tti, |_, _| {})
+}
+
+pub(super) fn drop_observed(
+    environment: &BackendEnvironment,
+    func: &mut super::function::TirFunction,
+    tti: &super::target_info::TargetInfo,
+    observe: impl FnMut(super::pass_manager::PassBoundary, &super::function::TirFunction),
+) -> Vec<PassRun> {
+    super::pass_manager::build_drop_pipeline(tti.clone()).run_observed(environment, func, observe)
 }
 
 #[cfg(test)]

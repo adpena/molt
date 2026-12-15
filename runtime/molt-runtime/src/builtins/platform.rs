@@ -162,19 +162,26 @@ struct StartupEnvironment {
     executable: Option<Vec<u8>>,
 }
 
-pub(crate) fn initialize_startup_environment(state: &crate::state::RuntimeState) {
+pub(crate) fn initialize_startup_environment(
+    state: &crate::state::RuntimeState,
+    inputs: Option<(&str, &str)>,
+) {
     // Selected bootstrap controls are immutable startup facts, not a second
     // environment mapping. No full process snapshot is needed at startup.
     let startup = StartupEnvironment {
-        module_roots: std::env::var("MOLT_MODULE_ROOTS").unwrap_or_default(),
+        module_roots: inputs
+            .map(|(roots, _)| roots.to_owned())
+            .unwrap_or_else(|| std::env::var("MOLT_MODULE_ROOTS").unwrap_or_default()),
         pwd: resolve_bootstrap_pwd(&std::env::var("PWD").unwrap_or_default()),
         entry_is_spawn: std::env::var("MOLT_ENTRY_MODULE").as_deref()
             == Ok("multiprocessing.spawn"),
         mp_spawn_enabled: runtime_flags::enabled(RuntimeFlag::MOLT_MP_SPAWN),
-        executable: std::env::var("MOLT_SYS_EXECUTABLE")
-            .ok()
-            .filter(|value| !value.is_empty())
-            .map(String::into_bytes),
+        executable: match inputs {
+            Some((_, executable)) => Some(executable.to_owned()),
+            None => std::env::var("MOLT_SYS_EXECUTABLE").ok(),
+        }
+        .filter(|value| !value.is_empty())
+        .map(String::into_bytes),
     };
     assert!(state.platform.startup_environment.set(startup).is_ok());
 }
