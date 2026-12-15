@@ -4649,8 +4649,11 @@ macro_rules! attached_word_targets {
         ZoneinfoTzname(a0, a1) -> u64 = "molt_zoneinfo_tzname__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_zoneinfo")]
         ZoneinfoUtcoffset(a0, a1) -> u64 = "molt_zoneinfo_utcoffset__molt_context_66fa900595616b00",
-        ; predicates {
-            FunctionDirectCallEligible(a0: object, a1: i64, a2: i64) = "molt_function_direct_call_eligible__molt_context_66fa900595616b00",
+        ; helpers {
+            FunctionDirectCallEligible(a0: object, a1: i64, a2: i64) -> predicate = "molt_function_direct_call_eligible__molt_context_66fa900595616b00",
+            FunctionKeywordDefaultOrCallable(a0: object, a1: i64) -> owned_object = "molt_function_keyword_default_or_callable__molt_context_66fa900595616b00",
+            FunctionPositionalDefaultOrCallable(a0: object, a1: i64) -> owned_object = "molt_function_positional_default_or_callable__molt_context_66fa900595616b00",
+            RaiseRecursionError() -> discard = "molt_raise_recursion_error__molt_context_66fa900595616b00",
         }
     } };
 }

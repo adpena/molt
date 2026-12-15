@@ -3159,6 +3159,7 @@ type = 2
 
 [[import]]
 name = "function_positional_default_or_callable"
+word_params = ["object", "i64"]
 type = 3
 # Retaining the returned default or callable writes its refcount.
 effects = "nothrow_write"
@@ -3166,6 +3167,7 @@ return_contract = "owned_object"
 
 [[import]]
 name = "function_keyword_default_or_callable"
+word_params = ["object", "i64"]
 type = 3
 effects = "nothrow_write"
 return_contract = "owned_object"
@@ -3475,7 +3477,8 @@ type = 2
 [[import]]
 name = "function_direct_call_eligible"
 # Borrowed callable, supplied argument count and call shape. Returns 0 or 1.
-predicate_params = ["object", "i64", "i64"]
+word_params = ["object", "i64", "i64"]
+raw_result = "predicate"
 effects = "nothrow_read"
 return_contract = "raw_bits"
 type = 4
@@ -4188,6 +4191,8 @@ type = 4
 
 [[import]]
 name = "raise_recursion_error"
+word_params = []
+raw_result = "discard"
 return_contract = "raw_bits"
 type = 0
 

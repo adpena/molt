@@ -51,15 +51,15 @@ impl From<()> for Returned {
 // The word slice pattern checks arity before entering the runtime.
 macro_rules! bind_targets {
     ($( $(#[$attr:meta])* $entry:ident($($arg:ident),*) -> $ret:ty = $symbol:literal, )*
-     ; predicates { $( $(#[$cfg:meta])* $predicate:ident($($param:ident: $kind:ident),*) = $link:literal, )* }) => {
-        fn invoke_predicate(
+     ; helpers { $( $(#[$cfg:meta])* $helper:ident($($param:ident: $kind:ident),*) -> $contract:ident = $link:literal, )* }) => {
+        fn invoke_word_helper(
             py: &PyToken<'_>,
             function: RuntimeFn,
             args: &[Object],
-        ) -> Result<Option<i64>, String> {
+        ) -> Result<Option<Returned>, String> {
             match (function, args) {
                 $( $(#[$cfg])*
-                    (RuntimeFn::$predicate, [$($param),*]) => {
+                    (RuntimeFn::$helper, [$($param),*]) => {
                         unsafe extern "C" {
                             #[link_name = $link]
                             fn target(context: u64, $($param: u64),*) -> u64;
@@ -68,10 +68,7 @@ macro_rules! bind_targets {
                         // SAFETY: apply pins each borrowed object and the ABI
                         // admits only object words and checked integer values.
                         let result = unsafe { target(py.attached_context(), $($param),*) };
-                        match result {
-                            0 | 1 => Ok(Some(result as i64)),
-                            _ => Err(format!("non-Boolean predicate result from {function:?}")),
-                        }
+                        bind_targets!(@result $contract, result, function)
                     },
                 )*
                 _ => Ok(None),
@@ -99,9 +96,22 @@ macro_rules! bind_targets {
             }
         }
     };
+    (@result owned_object, $result:ident, $function:ident) => {
+        Ok(Some(Returned::Object($result)))
+    };
+    (@result predicate, $result:ident, $function:ident) => {
+        match $result {
+            0 | 1 => Ok(Some(Returned::Object(MoltObject::from_int($result as i64).bits()))),
+            _ => Err(format!("non-Boolean predicate result from {:?}", $function)),
+        }
+    };
+    (@result discard, $result:ident, $function:ident) => {{
+        let _ = $result;
+        Ok(Some(Returned::Void))
+    }};
     (@operand object, $arg:ident) => { $arg.0 };
     (@operand i64, $arg:ident) => {
-        MoltObject::from_bits($arg.0).as_int().ok_or("expected unboxed i64 predicate argument")? as u64
+        MoltObject::from_bits($arg.0).as_int().ok_or("expected i64 helper argument")? as u64
     };
 }
 
@@ -1659,9 +1669,13 @@ impl ExecutionHost for Invocation<'_, '_> {
         }
         if op.opcode == OpCode::CallRuntime
             && let Some(function) = op.runtime
-            && let Some(answer) = invoke_predicate(self.py, function, args)?
+            && let Some(answer) = invoke_word_helper(self.py, function, args)?
         {
-            return self.finish_call(op, MoltObject::from_int(answer).bits());
+            return match answer {
+                Returned::Object(bits) => self.finish_call(op, bits),
+                Returned::Void if op.results.is_empty() => Ok(Effect::Done),
+                Returned::Void => Err(format!("discarded result used from {function:?}")),
+            };
         }
         match (op.opcode, op.origin, args) {
             (OpCode::CodeIs, _, [callable]) => {

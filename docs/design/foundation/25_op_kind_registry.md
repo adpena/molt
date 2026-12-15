@@ -1003,9 +1003,11 @@ stepper must borrow an isolate for the lifetime of its handles. Bind
 with arguments in the entry's physical order. An address without that
 signature cannot be called. Do not infer the callee from the expected
 expansion or turn arbitrary runtime addresses into Rust function pointers.
-For raw predicates the import declares each argument in `predicate_params`.
+For mixed machine helpers the import declares each argument in `word_params`.
+An owned result follows the normal call protocol. A raw result requires
+`raw_result` to distinguish an integer predicate from a discarded status.
 Only borrowed objects and exact integer words are admissible. The generated
-binding checks arity and converts a zero or one result to a TIR integer
+binding checks arity and converts a zero or one predicate to a TIR integer
 without adopting a reference. Other raw helpers remain unavailable.
 The `CodeIs` primitive reads the live function entry. Document functions
 share a trampoline, so both this comparison and callback dispatch resolve

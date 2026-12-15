@@ -1261,12 +1261,12 @@ def _builtin_binding_policy_rs() -> list[str]:
 
 
 def _attached_boxed_invocations(data: dict) -> list[str]:
-    """Link boxed calls and separately typed raw predicates in the test image."""
+    """Link boxed calls and typed machine helpers in the test image."""
     frame_polls = set(_runtime_poll_imports(data))
-    predicates = {
-        _runtime_export_name(row): row["predicate_params"]
+    helpers = {
+        _runtime_export_name(row): row
         for row in data["runtime_import"]
-        if "predicate_params" in row
+        if "word_params" in row
     }
     execution = {row["symbol"]: row for row in runtime_execution_specs(data)}
     prefixed = {
@@ -1305,17 +1305,19 @@ def _attached_boxed_invocations(data: dict) -> list[str]:
         args = ", ".join(f"a{i}" for i in range(spec["params"]))
         symbol = entry["physical_symbol"]
         lines.append(f'        {variant}({args}) -> {result} = "{symbol}",\n')
-    lines.append("        ; predicates {\n")
-    for name, operands in sorted(predicates.items()):
+    lines.append("        ; helpers {\n")
+    for name, row in sorted(helpers.items()):
+        operands = row["word_params"]
+        contract = row.get("raw_result", row["return_contract"])
         entry = execution[name]
         if entry["context"] != "Attached":
-            raise ValueError(f"{name} needs attached execution for a predicate")
+            raise ValueError(f"{name} needs attached execution for a word helper")
         if cfg := cfgs.get(name):
             lines.append(f"            #[cfg({cfg})]\n")
         variant = _wire_kind_variant(name.removeprefix("molt_"))
         args = ", ".join(f"a{i}: {kind}" for i, kind in enumerate(operands))
         symbol = entry["physical_symbol"]
-        lines.append(f'            {variant}({args}) = "{symbol}",\n')
+        lines.append(f'            {variant}({args}) -> {contract} = "{symbol}",\n')
     lines.append("        }\n")
     lines.extend(
         [

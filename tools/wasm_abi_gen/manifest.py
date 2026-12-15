@@ -1138,12 +1138,16 @@ def runtime_fn_specs(data: dict) -> list[dict]:
             rows[symbol]["python_success_type"] = entry["python_success_type"]
         form = "raw_call" if symbol in raw else "helper"
         prior = rows.get(symbol)
-        if "predicate_params" in entry:
-            operands = entry["predicate_params"]
+        if "word_params" in entry or "raw_result" in entry:
+            operands = entry.get("word_params")
+            raw_result = entry.get("raw_result")
             if (
                 prior is not None
                 or form != "helper"
-                or result != "raw_bits"
+                or not (
+                    (result == "owned_object" and raw_result is None)
+                    or (result == "raw_bits" and raw_result in ("predicate", "discard"))
+                )
                 or machine_result != "i64"
                 or machine_params != ["i64"] * params
                 or not isinstance(operands, list)
@@ -1151,7 +1155,7 @@ def runtime_fn_specs(data: dict) -> list[dict]:
                 or any(kind not in ("object", "i64") for kind in operands)
             ):
                 raise WasmAbiManifestError(
-                    f"runtime predicate {symbol!r} requires typed word operands and a raw result"
+                    f"runtime helper {symbol!r} needs typed word operands and a result contract"
                 )
         if prior is None:
             rows[symbol] = {
