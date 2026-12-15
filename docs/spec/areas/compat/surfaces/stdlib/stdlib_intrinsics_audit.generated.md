@@ -1069,7 +1069,7 @@
 
 ## CPython Top-Level Union Gate
 - Global rule: Molt must expose one top-level stdlib module or package for every CPython stdlib entry in the 3.12/3.13/3.14/3.15 union baseline.
-- Exception: `molt.stdlib_intrinsic_policy.UNAVAILABLE_STDLIB_MODULES` names union members Molt does not provide (no stub); the gate refuses an entry Molt provides or the union omits.
+- Exception: `molt._stdlib_members_generated.UNPROVIDED` names union members Molt does not provide (no stub); the gate refuses an entry Molt provides or the union omits.
 - Global rule: required package names must be implemented as packages (not single-file modules).
 - Global rule: do not provide both `name.py` and `name/__init__.py` for the same top-level entry.
 - Baseline source: `tools/stdlib_module_union.py` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).

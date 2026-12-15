@@ -113,9 +113,7 @@ def _private_build_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     # cache in its own directory instead of the checkout's target tree.
     monkeypatch.setenv("MOLT_BUILD_STATE_DIR", str(tmp_path / "build-state"))
     # Tests model synthetic unions; the real declaration names real modules.
-    monkeypatch.setattr(
-        check_stdlib_intrinsics, "UNAVAILABLE_STDLIB_MODULES", frozenset()
-    )
+    monkeypatch.setattr(check_stdlib_intrinsics, "UNPROVIDED", frozenset())
 
 
 @pytest.mark.parametrize(
@@ -1301,9 +1299,7 @@ def test_union_gate_admits_declared_unavailable_modules(
     stdlib_root.mkdir()
     _seed_intrinsic_module(stdlib_root, "alpha", "VALUE = 1")
     monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)
-    monkeypatch.setattr(
-        module, "UNAVAILABLE_STDLIB_MODULES", frozenset({"beta", "alpha.gamma"})
-    )
+    monkeypatch.setattr(module, "UNPROVIDED", frozenset({"beta", "alpha.gamma"}))
 
     exit_code = _run_union_gate(
         module,
@@ -1331,9 +1327,7 @@ def test_union_gate_refuses_stale_unavailable_entry(
     stdlib_root.mkdir()
     _seed_intrinsic_module(stdlib_root, "alpha", "VALUE = 1")
     monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)
-    monkeypatch.setattr(
-        module, "UNAVAILABLE_STDLIB_MODULES", frozenset({"beta", stale})
-    )
+    monkeypatch.setattr(module, "UNPROVIDED", frozenset({"beta", stale}))
 
     exit_code = _run_union_gate(
         module, monkeypatch, tmp_path, frozenset({"alpha", "beta"}), frozenset()
@@ -1341,7 +1335,7 @@ def test_union_gate_refuses_stale_unavailable_entry(
     out = capsys.readouterr().out
 
     assert exit_code == 1
-    assert "UNAVAILABLE_STDLIB_MODULES names a module" in out
+    assert "UNPROVIDED names a module" in out
     assert f"  - {stale}" in out
     assert "coverage gate violated" not in out
 

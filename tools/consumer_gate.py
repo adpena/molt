@@ -344,7 +344,7 @@ def run_commit_gates(
 
     prepared = config.prepare(
         list(gates),
-        baseline=proof_child_environment(os.environ),
+        baseline=proof_child_environment(os.environ, root=root),
         prepare_python=lambda baseline, needed: drv.prepare_gate_environment(
             root, baseline, requires_python=needed
         ),
@@ -423,7 +423,7 @@ def run_static_gates(
     """Run each gate command in the checkout; return the commands that failed."""
     import shlex
 
-    environment = proof_child_environment(os.environ)
+    environment = proof_child_environment(os.environ, root=root)
     failed = []
     for command in commands:
         argv = shlex.split(command)
@@ -590,7 +590,7 @@ def admit_importer_groups(
     from tools.molt_dev_gates import gate_environment
     from tools.molt_dev_policy import PreparedGates, SelectedGate
 
-    baseline = proof_child_environment(os.environ)
+    baseline = proof_child_environment(os.environ, root=root)
     if config is None:
         return baseline, tuple(t for files in groups.values() for t in files), (), {}
 
@@ -658,7 +658,7 @@ def format_failures(root: Path, changed: Sequence[str]) -> list[str]:
         )
     if rust:
         commands.append([sys.executable, "tools/check_rustfmt.py", *rust])
-    environment = proof_child_environment(os.environ)
+    environment = proof_child_environment(os.environ, root=root)
     return [
         shlex.join(command)
         for command in commands
@@ -729,7 +729,7 @@ def first_checks(
     if _COMMANDS.run(
         [sys.executable, *command[1:]],
         cwd=root,
-        env=proof_child_environment(os.environ),
+        env=proof_child_environment(os.environ, root=root),
         timeout=IMPORTER_RUN_TIMEOUT_S,
     ).returncode:
         return "consumer-gate: the change's own tests failed", owned
@@ -953,7 +953,7 @@ def run(
         else None
     )
     refused_groups: tuple[RefusedGroup, ...] = ()
-    session: Mapping[str, str] = proof_child_environment(os.environ)
+    session: Mapping[str, str] = proof_child_environment(os.environ, root=root)
     fingerprints: dict[str, dict] = {}
     if farm is None and run_now:
         try:

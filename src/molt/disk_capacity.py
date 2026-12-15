@@ -777,6 +777,13 @@ def require_storage_capacity(
     )
 
 
+def build_volume_cache_root() -> Path:
+    """All participants in one device reservation must use the host binding."""
+    from molt.default_paths import _default_molt_cache
+
+    return _default_molt_cache(environ={})
+
+
 class BuildVolumeHeld(DiskCapacityError):
     """Only contention for the live volume lock ends when its holder exits."""
 
@@ -835,11 +842,10 @@ class BuildVolume:
 
     @property
     def _lock(self) -> Path:
-        from molt.default_paths import _default_molt_cache, shared_cache_lock_path
+        from molt.default_paths import shared_cache_lock_path
 
-        # Project-specific cache and scratch settings must not split custody.
         return shared_cache_lock_path(
-            _default_molt_cache(environ={}), f"build-volume-{self.device}"
+            build_volume_cache_root(), f"build-volume-{self.device}"
         )
 
     def _reservations(self) -> Iterator[Path]:
@@ -970,27 +976,22 @@ def guarded_cargo_volumes(
     with ExitStack() as stack:
         measured: tuple[Path, int] | None = None
         if cargo_compiles(command):
-            from tempfile import gettempdir
-
             root = Path.cwd() if cwd is None else Path(cwd)
-            scratch = Path(environment.get("TMPDIR") or gettempdir())
             outputs = cargo_output_paths(command, cwd=root, env=environment)
-            paths = (*outputs, root / scratch)
-            volumes = (
-                sorted({BuildVolume.at(path) for path in paths})
-                if sys.platform == "darwin"
-                else ()
-            )
-            # The largest commitment covers each volume's own.
-            held = [stack.enter_context(volume.local_cargo()) for volume in volumes]
+            # Scratch has its own admission. A Lima image reservation competes
+            # only with outputs on that same backing device.
+            groups: dict[BuildVolume | None, list[Path]] = {}
+            for path in outputs:
+                volume = BuildVolume.at(path) if sys.platform == "darwin" else None
+                groups.setdefault(volume, []).append(path)
             # A target Cargo derives from ``cwd`` is a source tree: no record.
             target = outputs[0] if outputs[0] != root.resolve() else None
-            require_build_capacity(
-                outputs,
-                env=environment,
-                committed_bytes=max(held, default=0),
-                growth_bytes=None if target is None else cargo_target_growth(target),
-            )
+            growth = None if target is None else cargo_target_growth(target)
+            for volume, paths in groups.items():
+                held = stack.enter_context(volume.local_cargo()) if volume else 0
+                require_build_capacity(
+                    paths, env=environment, committed_bytes=held, growth_bytes=growth
+                )
             if target is not None:
                 measured = (target, _cargo_volume_free(target))
         yield

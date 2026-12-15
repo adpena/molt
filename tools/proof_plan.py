@@ -5646,7 +5646,7 @@ def _command_environment(
         {str(name): str(value) for name, value in command.data.get("env", {}).items()}
     )
     child_env[PROOF_COMMAND_TIMEOUT_ENV] = str(timeout)
-    child = proof_child_environment(child_env)
+    child = proof_child_environment(child_env, root=ROOT)
     if "cargo" not in command.toolchains:
         return child, ()
     return normalize_cargo_environment(

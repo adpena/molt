@@ -1262,11 +1262,7 @@ def _finalize_runtime_import_closure(
         )
         owners: dict[str, Path] = {}
         for name in machinery_roots:
-            path = _module_resolution._resolve_module_path(
-                name,
-                [stdlib_root],
-                import_topology=module_resolution_cache.import_topology,
-            )
+            path = module_resolution_cache._stdlib_source(name, stdlib_root)
             if path is None:
                 raise UnresolvedRoot(name, ModuleReason.RUNTIME_IMPORT_ROOT)
             path = path.resolve()
@@ -2047,7 +2043,7 @@ def _prepare_entry_module_graph(
             module_graph,
             stdlib_root,
             stdlib_profile,
-            import_topology=module_resolution_cache.import_topology,
+            resolver=module_resolution_cache,
         )
     except UnresolvedRoot as exc:
         return None, _fail(str(exc), json_output, command="build")

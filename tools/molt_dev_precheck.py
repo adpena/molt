@@ -580,7 +580,7 @@ def precheck_landing(
     drv._assert_integration_source(git, head)
     from molt.disk_capacity import DiskCapacityError
 
-    baseline = drv.gate_environment(repo, session_id=session_id, gates=selected)
+    baseline = drv.gate_environment(repo, session_id=session_id)
     prepared = config.prepare(
         selected,
         baseline=baseline,

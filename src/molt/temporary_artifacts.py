@@ -407,6 +407,11 @@ def _scratch_placement(
         root = memory_guard_state_root(repo_root, environ).parent / _ROOT_DIRNAME
         return resolve_owned_path(root / "v2"), None, None
     preferred, artifact_scratch, artifact = _artifact_scratch_roots(repo_root, environ)
+    # Proofs build isolated Cargo workspaces below their scratch lease too.
+    # Keep these on the admitted artifact volume, including child pytest runs.
+    target = environ.get("CARGO_TARGET_DIR")
+    if target and storage.root is None and Path(target).is_relative_to(artifact):
+        preferred = artifact_scratch
     return (
         resolve_owned_path(preferred),
         artifact,
@@ -1367,7 +1372,7 @@ def _retire_locked(
         "source_target": str(target),
         "closed": True,
         "success": success,
-        "closure": _closure_facts(closure),
+        "closure": closure_facts(closure),
         "finished_ns": finished_ns,
         "retained_bytes": 0 if success else tree_bytes(target),
     }
@@ -1403,7 +1408,7 @@ def _retire_locked(
     return owner, unindexed
 
 
-def _closure_facts(closure: Mapping[str, object]) -> dict[str, object]:
+def closure_facts(closure: Mapping[str, object]) -> dict[str, object]:
     """The closure evidence a scratch record keeps, bounded in size.
 
     A guard's closure lists every nested guard generation it closed, and a long
@@ -1411,7 +1416,7 @@ def _closure_facts(closure: Mapping[str, object]) -> dict[str, object]:
     terminal that the 64 KiB receipt reader then refused on every later
     retention sweep, so every guarded command on the host failed. A record
     keeps the scalar facts and, for each collection, its length and digest;
-    the guard's own record keeps the full evidence.
+    the guard result keeps the full evidence.
     """
     return {
         key: (
@@ -1486,7 +1491,7 @@ def _adopt_locked(
             "source_target_absent": True,
             "closed": True,
             "success": False,
-            "closure": _closure_facts(closure),
+            "closure": closure_facts(closure),
             "finished_ns": 0,
             "retained_bytes": 0,
         }
@@ -1748,7 +1753,7 @@ def _finish_guard_scratch_owned(
                 owner = {
                     **owner,
                     "state": "indeterminate",
-                    "closure": _closure_facts(evidence),
+                    "closure": closure_facts(evidence),
                 }
                 write_exact(generation / "owner.json", owner, durability=_RECORDS)
                 return {
@@ -1796,7 +1801,7 @@ def _finish_guard_scratch_owned(
                     "generation": str(generation),
                     "source_target": str(lease.target),
                     "closed": closed,
-                    "closure": _closure_facts(evidence),
+                    "closure": closure_facts(evidence),
                     "error_type": type(error).__name__,
                     "error": str(error),
                     "finished_ns": time.time_ns(),

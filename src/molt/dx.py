@@ -31,6 +31,7 @@ from molt.durable_file_identity import (
     upgrade_legacy,
 )
 from molt.disk_capacity import (
+    build_volume_cache_root,
     capacity_bytes_from_gib,
     probe_capacity,
 )
@@ -39,6 +40,7 @@ from molt.default_paths import (
     DEFAULT_MOLT_CACHE_MAX_AGE_DAYS,
     DEFAULT_MOLT_CACHE_MAX_GB,
     _default_molt_home,
+    cache_control_root,
     executable_environment_value,
     expand_user_path,
 )
@@ -766,6 +768,7 @@ def cargo_target_dir_for_environment(
     env: Mapping[str, str],
     *,
     source_root: Path,
+    placement: CargoTargetPlacement = CargoTargetPlacement.DEVELOPMENT,
 ) -> Path:
     """Resolve checkout targets with the canonical session provenance markers."""
 
@@ -773,7 +776,7 @@ def cargo_target_dir_for_environment(
     if not session_id or generated_session_id(env):
         session_id = None
     return cargo_target_dir_for_artifact_root(
-        artifact_root, session_id, source_root=source_root, env=env
+        artifact_root, session_id, source_root=source_root, env=env, placement=placement
     )
 
 
@@ -2221,6 +2224,14 @@ def storage_write_check(
         and kind not in get_args(custody_layout.ReplacedStorageClass)
         and kind not in {"scratch", "temporary", "landing-sandbox"}
     )
+    # A private compile cache still participates in host Cargo/Lima custody.
+    # Only the shared control directory belongs to that reservation.
+    if sys.platform == "darwin":
+        claims.append(
+            StorageWriteClaim(
+                "coordination", cache_control_root(build_volume_cache_root())
+            )
+        )
     claims.append(StorageWriteClaim("cargo-target", artifact / "target"))
     claims.append(StorageWriteClaim("coordination", artifact / _ARTIFACT_ROOT_MARKER))
     if directories := custody_layout.git_directories(repo):
@@ -2353,6 +2364,7 @@ def project_cargo_target_dir(
     env: Mapping[str, str],
     *,
     session_scoped: bool = True,
+    placement: CargoTargetPlacement = CargoTargetPlacement.DEVELOPMENT,
 ) -> Path:
     """Return the Cargo target a Molt command builds ``project_root`` into.
 
@@ -2378,10 +2390,12 @@ def project_cargo_target_dir(
     if target is None:
         root = project_cargo_target_base(project, env)
         target = (
-            cargo_target_dir_for_environment(root, env, source_root=project)
+            cargo_target_dir_for_environment(
+                root, env, source_root=project, placement=placement
+            )
             if session_scoped
             else cargo_target_dir_for_artifact_root(
-                root, None, source_root=project, env=env
+                root, None, source_root=project, env=env, placement=placement
             )
         )
     _require_external_path("CARGO_TARGET_DIR", target, env, repo_root=project)
