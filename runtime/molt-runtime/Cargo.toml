@@ -25,6 +25,7 @@ build-inputs = [
   "../molt-runtime-itertools/src/itertools.rs",
   "../molt-runtime-itertools/src/attached_exports_generated/itertools.rs",
   "../molt-runtime-itertools/src/itertools",
+  "../molt-runtime-itertools/src/attached_exports_generated/itertools",
   "../molt-runtime-itertools/src/public_types_generated.rs",
   "../molt-runtime-itertools/src/attached_exports_generated/public_types_generated.rs",
   "../molt-runtime-path/src/os_ext.rs",
