@@ -1355,6 +1355,17 @@ resident products and reserve both images as the farm user with
 private bytes only after the worker routes all writes there. Cross-device
 immutable inputs need read-only references or charged copies.
 
+**Selector admission (2026-12-15, requirement 4).** On molt-linux at
+`85a6e30fb3`, run `dda3ad4eac62d5b075896129cf9fb653`, all 6 Cargo cells
+replayed 5,337 passes and 1 ignored test with identical counts. The cold
+gate took 179.277569 s. The hit took 31.244134 s including a 2.83 s
+child. The outer gate started reclaim before selection and free space went
+from 26,668,740,608 to 40,118,505,472 bytes. The controller now accepts `shared-child` to delegate
+output admission to the actual Cargo writer. The two rules can opt in after
+the pinned reader lands. The host still reserves potential growth at placement while
+the images are sparse. The two gates shared one 21,474,836,480-byte
+reservation. Cross-run backing reuse remains open.
+
 **Interim floor.** Both images per guest are still sparse. The lease
 no longer reads or records whole-device growth. At 340b4c415b a single
 42,270,760,960 B delta cost two slots 84,541,521,920 B before headroom.

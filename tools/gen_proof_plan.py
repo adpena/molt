@@ -582,10 +582,12 @@ def _markdown_projection(plan: ProofPlan) -> str:
             "## Local integration families",
             "",
             "Local commands declare Cargo target access independently of toolchain "
-            "availability: `shared` writers serialize, while audited `isolated` "
+            "availability. `shared` writers admit capacity before launch. "
+            "`shared-child` selectors keep the same scheduling constraints and "
+            "admit writes at child spawn. Audited `isolated` "
             "fixture targets and `none` (no target mutation) may overlap within "
             "the existing resource limits. Unannotated Cargo remains `shared`. "
-            "Overlapping requests retain their strongest effect; the JSON "
+            "Overlapping requests retain their strongest effect. The JSON "
             "projection records each resolved command effect.",
             "",
             "| Rule | Input globs | Commands |",
