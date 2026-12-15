@@ -8,7 +8,7 @@ use crate::BuiltinExc;
 use crate::object::iterable::{IterationExhaustion, SpecialIterationKind, SpecialIterationStep};
 use crate::object::memoryview::memoryview_prepare_iter;
 use crate::object::molt_vec::MoltVec;
-use crate::object::seq_access::ResultCacheKind;
+use crate::object::seq_access::{initial_result_cache, result_step_target};
 use crate::object::{
     ObjectAuxPreselection, dec_ref_ptr, inc_ref_ptr, object_init_task_unpublished,
 };
@@ -20,6 +20,7 @@ use molt_codegen_abi::{
     WeakIteratorPhase, WeakIteratorState, WeakOrderCursor, ZipPayload,
 };
 use molt_obj_model::MoltObject;
+use molt_runtime_core::result_cache::ResultCacheKind;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
@@ -509,6 +510,14 @@ pub(crate) fn molt_filter_builtin_attached_body(
     })
 }
 
+/// A rule F kind's constructor cache, or null with an exception pending.
+fn initial_rule_f_cache(py: &PyToken<'_>, kind: ResultCacheKind, len: usize) -> *mut u8 {
+    initial_result_cache(py, kind, len)
+        .ok()
+        .and_then(|bits| obj_from_bits(bits).as_ptr())
+        .unwrap_or(std::ptr::null_mut())
+}
+
 pub(crate) unsafe fn zip_new_impl(_py: &PyToken<'_>, iterables: &[u64], strict: bool) -> u64 {
     unsafe {
         let strict_bits = MoltObject::from_bool(strict).bits();
@@ -536,7 +545,7 @@ pub(crate) unsafe fn zip_new_impl(_py: &PyToken<'_>, iterables: &[u64], strict: 
             }
             return MoltObject::none().bits();
         };
-        let result = ResultCacheKind::Zip.initial_cache(_py, iters.len());
+        let result = initial_rule_f_cache(_py, ResultCacheKind::Zip, iters.len());
         if result.is_null() {
             for &bits in (&*iters_ptr).iter().rev() {
                 dec_ref_bits(_py, bits);
@@ -835,7 +844,7 @@ pub(crate) unsafe fn enumerate_new_impl(
             dec_ref_bits(_py, index_bits);
             return raise_not_iterable(_py, iterable_bits);
         }
-        let result = ResultCacheKind::Enumerate.initial_cache(_py, 2);
+        let result = initial_rule_f_cache(_py, ResultCacheKind::Enumerate, 2);
         if result.is_null() {
             dec_ref_bits(_py, iter_bits);
             dec_ref_bits(_py, index_bits);
@@ -1440,7 +1449,7 @@ unsafe fn alloc_hash_iterator(py: &PyToken<'_>, target_bits: u64, reverse: bool)
         );
         HashIteratorState::at_payload(ptr).write(HashIteratorState::new(expected));
         if let Some(cache) = kind.result_cache() {
-            let result = cache.initial_cache(py, 2);
+            let result = initial_rule_f_cache(py, cache, 2);
             if result.is_null() {
                 dec_ref_bits(py, MoltObject::from_ptr(ptr).bits());
                 return MoltObject::none().bits();
@@ -1503,7 +1512,7 @@ impl HashIteratorRow<'_, '_> {
             && let Some((cache, cached)) = items_cache
         {
             let py = self.py;
-            let Some(mut result) = (unsafe { cache.step_target(py, cached, 2) }) else {
+            let Some(mut result) = (unsafe { result_step_target(py, cache, cached, 2) }) else {
                 molt_cpython_abi::api::errors::with_preserved_error(|| drop(self));
                 return MoltObject::none().bits();
             };
@@ -2080,7 +2089,7 @@ unsafe fn enumerate_next(
             Err(payload) => return Ok(SpecialIterationStep::Exhausted(payload)),
         };
         let Some(mut result) =
-            ResultCacheKind::Enumerate.step_target(py, *enumerate_pair_slot(ptr), 2)
+            result_step_target(py, ResultCacheKind::Enumerate, *enumerate_pair_slot(ptr), 2)
         else {
             molt_cpython_abi::api::errors::with_preserved_error(|| {
                 dec_ref_bits(py, idx_bits);
@@ -2300,7 +2309,8 @@ unsafe fn zip_next(
         let cached = obj_from_bits(super::layout::zip_result_bits(ptr))
             .as_ptr()
             .unwrap_or(std::ptr::null_mut());
-        let Some(mut result) = ResultCacheKind::Zip.step_target(py, cached, iters.len()) else {
+        let Some(mut result) = result_step_target(py, ResultCacheKind::Zip, cached, iters.len())
+        else {
             return Err(());
         };
         match zip_step_inputs(py, iters, zip_policy(strict, exhaustion), |index, value| {

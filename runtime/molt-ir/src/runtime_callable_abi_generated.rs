@@ -24252,6 +24252,18 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_resource_on_free__molt_context_66fa900595616b00",
         },
+        "molt_result_cache_initial" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_result_cache_initial__molt_context_66fa900595616b00",
+        },
+        "molt_result_cache_step" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_result_cache_step__molt_context_66fa900595616b00",
+        },
+        "molt_result_cache_store" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_result_cache_store__molt_context_66fa900595616b00",
+        },
         "molt_reversed_builtin" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_reversed_builtin__molt_context_66fa900595616b00",
