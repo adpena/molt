@@ -184,8 +184,18 @@ fn verify_no_duplicate_values(func: &TirFunction, errors: &mut Vec<VerifyError>)
 /// output module. No whole-function SSA or program-closure assumptions apply.
 pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError>> {
     let mut errors = Vec::new();
-    let mut identity_places = None;
+    let identity_places: HashSet<_> = func.activation_places().collect();
     for (bid, block) in &func.blocks {
+        if !identity_places.is_empty() {
+            block.terminator.for_each_value(|value| {
+                if identity_places.contains(&value) {
+                    errors.push(VerifyError::block(
+                        *bid,
+                        "activation storage used as a terminator value",
+                    ));
+                }
+            });
+        }
         for (op_index, op) in block.ops.iter().enumerate() {
             if op.name_id().is_some() && !super::ops::operation_carries_name(op.opcode, op.origin) {
                 errors.push(VerifyError::op(
@@ -230,26 +240,32 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 ));
                 continue;
             }
-            if let Some(index) = op.spliced_frame_identity_operand() {
-                let places = identity_places.get_or_insert_with(|| {
-                    func.blocks
-                        .values()
-                        .flat_map(|block| &block.ops)
-                        .filter(|op| {
-                            use super::op_kinds_generated::{ActivationSlot, activation_slot};
-                            activation_slot(op.opcode) == Some(ActivationSlot::Reserve)
-                        })
-                        .flat_map(|op| op.results.iter().copied())
-                        .collect::<HashSet<_>>()
-                });
-                if !op.operands.get(index).is_some_and(|id| places.contains(id)) {
-                    errors.push(VerifyError::op(
-                        *bid,
-                        op_index,
-                        "spliced frame identity must borrow its activation's stack place",
-                    ));
-                    continue;
-                }
+            let borrow = op.spliced_frame_identity_operand();
+            if borrow.is_some_and(|index| {
+                !op.operands
+                    .get(index)
+                    .is_some_and(|id| identity_places.contains(id))
+            }) {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    "spliced frame identity must borrow its activation's stack place",
+                ));
+                continue;
+            }
+            if !identity_places.is_empty()
+                && op
+                    .operands
+                    .iter()
+                    .enumerate()
+                    .any(|(index, value)| Some(index) != borrow && identity_places.contains(value))
+            {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    "activation storage used as an object operand",
+                ));
+                continue;
             }
 
             let facts = op.definition_facts();
