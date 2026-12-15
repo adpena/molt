@@ -518,10 +518,7 @@ class GateRuntime:
         self, gate: SelectedGate, profile: LandingBackendCargoProfile | None
     ) -> GateEnvironment:
         context = gate_environment(self.environments[gate.toolchains], profile)
-        if (
-            sys.platform == "darwin"
-            and gate.cargo_target_access is CargoTargetAccess.SHARED
-        ):
+        if sys.platform == "darwin" and gate.shares_cargo_target:
             from molt.memory_guard_paths import STATE_ROOT_ENV, memory_guard_state_root
 
             # Bind the guard's existing artifact control root explicitly. Its
@@ -928,10 +925,10 @@ def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCo
         if (
             (command.gate.pytest or command.gate.backend)
             and first
-            and (command.gate.cargo_target_access is not CargoTargetAccess.SHARED)
+            and not command.gate.shares_cargo_target
         ):
             command = replace(command, dependencies=first)
-        elif command.gate.cargo_target_access is CargoTargetAccess.SHARED:
+        elif command.gate.shares_cargo_target:
             if command.gate.pytest:
                 after = tuple(builds)
             else:

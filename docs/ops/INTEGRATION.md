@@ -654,9 +654,10 @@ The rest of this section describes the queue that runs today.
 Before each commit, `tools/consumer_gate.py run -- PATHS` selects the plan's
 `commit = true` gates. These include reached Rust library tests
 (`rust-test-changed`) alongside Clippy and the separate runtime gate. A matching
-gate key permits reuse. The consumer receipt itself cannot prove a commit gate.
-A full landing runs missing selected gates and postsubmit runs the library
-tests again. A test deferred to another execution cell remains owed at landing
+gate key permits reuse. Both selectors follow the build inputs declared
+by every local crate, including dependencies outside workspace membership.
+The consumer receipt itself cannot prove a commit gate. Postsubmit selects
+again over its own range and checks the execution tree of each reused cell. A test deferred to another execution cell remains owed at landing
 and cannot prove a cohort containing it. The change's own tests (changed tests
 and tests that name a changed script) run first, then the importers, both
 without `slow` cases. Selected reader gates, which build at landing scale,
@@ -977,14 +978,15 @@ rules have one closed field set; unknown or retired policy fields fail
 admission rather than becoming unused promises.
 
 Unfiltered pytest requests share a cohort when their toolchain prerequisites and
-Cargo target effects match. `cargo_target_access` declares `shared`, `isolated`
+Cargo target effects match. `cargo_target_access` declares `shared`, `shared-child` (the selected child admits its write),
+`isolated`
 (private fixture-owned targets), or `none` (no target mutation), independently of
 tool availability. A rule's `pytest_cargo_target_access` specializes its ordinary
 pytest requests; an explicit `pytest_select` may declare its own effect. Without
 an annotation, an explicit Cargo requirement remains `shared`; other commands
 are `none`. Unknown effects and target access without Cargo are rejected.
 Deduplicated commands and overlapping file/node requests retain the strongest
-contributing effect (`shared` before `isolated` before `none`). Literal requests,
+contributing effect (`shared` before `shared-child` before `isolated` before `none`). Literal requests,
 parameter IDs, filters and prerequisite admission remain unchanged. Each
 `-k`/`-m` selection stays separate. The largest owning target envelope still sizes
 each cohort's host-derived worker count.
@@ -1014,8 +1016,9 @@ The repository pytest configuration reports only the ten slowest durations
 above 0.25 seconds, including setup and teardown, to expose stragglers.
 
 After aggregate prerequisite admission, the driver checks current capacity on
-the shared output volumes of gates declaring shared Cargo target access before executing
-any gate. Transitive Cargo availability for read-only metadata is not a build
+the output volumes of `shared` writers. A `shared-child` selector keeps
+the shared-target order and host reservation. Only the Cargo children it
+actually launches admit output capacity. A cache hit has no child. Transitive Cargo availability for read-only metadata is not a build
 requirement. Python-only
 and dry-run plans acquire no new disk requirement. This is readiness against
 the existing floor: remaining campaign growth is unknown and no bytes are

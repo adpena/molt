@@ -16219,7 +16219,13 @@ def test_only_selected_shared_target_effects_admit_shared_output_capacity(tmp_pa
         ProcessEnvironment({"CARGO_TARGET_DIR": str(tmp_path / "shared")}), None, False
     )
     environments = {private.toolchains: context}
-    assert config.cargo_outputs(environments, [private]) == {}
+    selector = SelectedGate(
+        ("python", "tools/check_changed_crate_tests.py"),
+        private.toolchains,
+        cargo_target_access=CargoTargetAccess.SHARED_CHILD,
+    )
+    assert selector.shares_cargo_target
+    assert config.cargo_outputs(environments, [private, selector]) == {}
     writer = SelectedGate(("cargo", "build"), private.toolchains)
     assert config.cargo_outputs(environments, [private, writer])
 

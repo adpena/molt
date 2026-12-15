@@ -310,15 +310,24 @@ implement."
   landing of the same tree on the same host class finds their passes. The tree-keyed
   consumer receipt (`consumer_gate.proven_gates`) still proves static gates and importer
   cohorts; it no longer proves a commit gate.
-- **Changed-crate cells (2026-12-11).** `tools/check_changed_crate_tests.py` keys each Cargo
-  cell, not the gate: its argv, toolchain fingerprints, `rustc -vV`, host class, interpreter
-  and the Git tree ids of `gate_result_cache.CARGO_CELL_SURFACE` (the compiler surface plus
-  `.cargo/`, `tests/fixtures/`, `tests/tools/fixtures/`), never the commit or root tree. A
-  cell with a recorded pass prints `cell reused <key>` and does not run, so a landing after
-  a tools-only or docs-only one reruns no cell. That surface key is presubmit only: the plan
-  binds `--mode {landing_mode}`, and postsubmit, the oracle, keys each cell by the root tree.
-  A checkout dirty in the keyed inputs, or a cell whose toolchains cannot be fingerprinted,
-  keys none and prints `no key` with the reason.
+- **Changed-crate cells (2026-12-15).** The mode selects the required evidence.
+  Each Cargo test cell has one record keyed by its argv, toolchains, Rust compiler,
+  host, interpreter and Git inputs. The inputs include local Cargo packages and
+  their declared build inputs. On 15 December, 66 manifests added two missing
+  roots, `include/` and `LICENSE`, covering five declarations.
+  The executor records the actual tree only on a successful execution. Presubmit
+  can reuse a surface match. Postsubmit requires both the surface match and the
+  exact executed root. Reuse never updates that root. An uncommitted worker can
+  prove the indexed tree only if the checkout matches it. An unverified tree
+  runs with no reuse. The selector still runs independently over the full
+  postsubmit range.
+  On `molt-gate`, tree `392e8712bc25c90d29fd0644dc684ecbd1ae1269` ran 10 identical
+  commands twice (8 dev-fast, 2 release-fast). Landing gate 049 took 704.958068 s
+  and postsubmit gate 084 took 1223.424941 s. Both reported 8186 passes, 13 ignored
+  and 0 failures. Each batch declared 21474836480 bytes. Free space fell by
+  9443246080 and 8290250752 bytes across the whole device. Neither delta measures
+  private writes. A reused cell requires no Cargo target. A batch with unresolved
+  cells still reserves build space.
 - **Finer sound key (not built).** Cargo's dep-info files (`target/**/*.d`) list every file a
   unit read, with its `rerun-if-changed` and `rerun-if-env-changed` inputs. Recorded with their
   blob ids after a pass and checked by stat, they would key a cell by what it read.

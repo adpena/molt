@@ -143,6 +143,10 @@ def test_guard_scratch_follows_the_hot_record_and_names_the_former_root(
     default_paths._HOT_STATES.clear()
     assert scratch.scratch_root(lane, env) == hot.resolve() / "tmp" / "gs" / "v2"
     assert scratch.scratch_roots(lane, env) == (hot / "tmp" / "gs" / "v2", former)
+    from tools.proof_command_argv import proof_child_environment
+
+    env = dict(proof_child_environment(env, root=lane))
+    assert scratch.scratch_roots(lane, env) == (former,)
     # An explicit scratch storage root outranks the binding.
     ram = tmp_path / "ram"
     ram.mkdir()
@@ -300,7 +304,7 @@ def test_stdlib_family_locks_stay_where_the_backend_takes_them(
     )
 
 
-def test_only_reusable_checkout_targets_follow_the_hot_record(
+def test_only_retirement_follows_displaced_checkout_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from molt import checkout_state, disk_capacity, dx
@@ -320,7 +324,8 @@ def test_only_reusable_checkout_targets_follow_the_hot_record(
     _bind(artifact, hot)
     default_paths._HOT_STATES.clear()
     placed = dx.cargo_target_dir_for_artifact_root(artifact, None, source_root=source)
-    assert placed == hot / "target" / "checkouts" / component
+    assert placed == outside
+    displaced = hot / "target" / "checkouts" / component
     session = dx.cargo_target_dir_for_artifact_root(
         artifact, "proof-1", source_root=source
     )
@@ -332,7 +337,7 @@ def test_only_reusable_checkout_targets_follow_the_hot_record(
         == placed
     )
 
-    displaced_session = placed / "sessions" / "old-proof"
+    displaced_session = displaced / "sessions" / "old-proof"
     for path in (session, displaced_session):
         path.mkdir(parents=True)
         (path / "CACHEDIR.TAG").touch()
@@ -340,7 +345,7 @@ def test_only_reusable_checkout_targets_follow_the_hot_record(
         state.path
         for state in checkout_state.checkout_state_roots(source, env)
         if state.kind == "cargo-target"
-    } == {outside, placed, session, displaced_session}
+    } == {outside, displaced, session, displaced_session}
     assert {
         state.path
         for state in checkout_state.stamp_checkout_state(source, env)
@@ -353,7 +358,7 @@ def test_only_reusable_checkout_targets_follow_the_hot_record(
     )
 
 
-def test_hot_cargo_shortfall_selects_and_pins_the_artifact_target(
+def test_existing_hot_target_does_not_pin_placement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from molt import disk_capacity, dx
@@ -368,11 +373,12 @@ def test_hot_cargo_shortfall_selects_and_pins_the_artifact_target(
         lambda path: (30 if path.is_relative_to(hot) else 80) << 30,
     )
     env = {"MOLT_EXT_ROOT": str(artifact)}
-    nominal = dx.cargo_target_dir_for_artifact_root(artifact, None, source_root=source)
+    nominal = hot / "target" / "checkouts" / dx.checkout_component(source)
+    nominal.mkdir(parents=True)
     expected = artifact / "target" / "checkouts" / dx.checkout_component(source)
     selected = dx.RunContext(source).canonical_env(env, create_dirs=False)
 
-    assert nominal.is_relative_to(hot)
+    assert nominal.is_dir()
     assert dx.project_cargo_target_dir(source, env) == expected
     assert selected["CARGO_TARGET_DIR"] == str(expected)
     assert selected["MOLT_DIFF_CARGO_TARGET_DIR"] == str(expected)
@@ -389,7 +395,7 @@ def test_landing_pins_shared_gates_to_one_artifact_volume_target(
 ) -> None:
     from molt import disk_capacity, dx
     from tools import disk_guard, molt_dev
-    from tools.molt_dev_policy import SelectedGate
+    from tools.proof_command_argv import proof_child_environment
 
     source, artifact, hot = (tmp_path / name for name in ("source", "artifact", "hot"))
     source.mkdir()
@@ -415,19 +421,20 @@ def test_landing_pins_shared_gates_to_one_artifact_volume_target(
     monkeypatch.setattr(disk_capacity, "_default_measure_free_bytes", measure)
     monkeypatch.setattr(disk_capacity, "_darwin_important_usage_bytes", measure)
     monkeypatch.setattr(disk_guard, "ensure_free", reclaim)
-    nominal = dx.cargo_target_dir_for_artifact_root(artifact, None, source_root=source)
+    nominal = hot / "target" / "checkouts" / dx.checkout_component(source)
+    nominal.mkdir(parents=True)
     external = artifact / "target" / "checkouts" / dx.checkout_component(source)
-    gate = SelectedGate(("cargo", "test"), ("cargo",))
+    assert proof_child_environment(os.environ, root=source)["CARGO_TARGET_DIR"] == str(
+        external
+    )
 
     read_only = molt_dev.gate_environment(
         source, session_id="inspect", create_dirs=False
     )
-    assert read_only["CARGO_TARGET_DIR"] == str(nominal)
+    assert read_only["CARGO_TARGET_DIR"] == str(external)
     assert reclaim_calls == []
 
-    first = molt_dev.gate_environment(
-        source, session_id="first", create_dirs=False, gates=(gate,)
-    )
+    first = molt_dev.gate_environment(source, session_id="first", create_dirs=False)
     assert (
         first["CARGO_TARGET_DIR"]
         == first["MOLT_DIFF_CARGO_TARGET_DIR"]
@@ -436,18 +443,14 @@ def test_landing_pins_shared_gates_to_one_artifact_volume_target(
     assert not external.exists()
 
     hot_free = 30 << 30
-    second = molt_dev.gate_environment(
-        source, session_id="second", create_dirs=False, gates=(gate,)
-    )
+    second = molt_dev.gate_environment(source, session_id="second", create_dirs=False)
     assert second["CARGO_TARGET_DIR"] == first["CARGO_TARGET_DIR"]
     assert reclaim_calls == []
 
     monkeypatch.setenv("CARGO_TARGET_DIR", str(nominal))
     diff = artifact / "explicit-diff-target"
     monkeypatch.setenv("MOLT_DIFF_CARGO_TARGET_DIR", str(diff))
-    pinned = molt_dev.gate_environment(
-        source, session_id="explicit", create_dirs=False, gates=(gate,)
-    )
+    pinned = molt_dev.gate_environment(source, session_id="explicit", create_dirs=False)
     assert pinned["CARGO_TARGET_DIR"] == str(nominal)
     assert pinned["MOLT_DIFF_CARGO_TARGET_DIR"] == str(diff)
     assert reclaim_calls == []
@@ -457,15 +460,13 @@ def test_landing_pins_shared_gates_to_one_artifact_volume_target(
     # Placement only: the Cargo launch admits this target and reclaims the
     # short artifact root before refusing (HF-1047).
     exhausted = molt_dev.gate_environment(
-        source, session_id="exhausted", create_dirs=False, gates=(gate,)
+        source, session_id="exhausted", create_dirs=False
     )
     assert exhausted["CARGO_TARGET_DIR"] == str(external)
     read_only = molt_dev.gate_environment(
         source, session_id="inspect-exhausted", create_dirs=False
     )
-    # Neither volume admits a new target even after its reclaim, so placement
-    # keeps the preferred hot coordinate; the launch refuses (HF-1047).
-    assert read_only["CARGO_TARGET_DIR"] == str(nominal)
+    assert read_only["CARGO_TARGET_DIR"] == str(external)
     assert reclaim_calls == []
 
 

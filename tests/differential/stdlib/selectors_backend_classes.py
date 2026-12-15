@@ -1,4 +1,4 @@
-# MOLT_ENV: MOLT_CAPABILITIES=net,select.poll,select.select
+# MOLT_ENV: MOLT_CAPABILITIES=net,select.poll,select.select,select.epoll,select.devpoll
 """Purpose: differential coverage for selectors backend/default behavior."""
 
 import selectors

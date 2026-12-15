@@ -677,13 +677,16 @@ def place_edited_tests(
     for name, targets in sorted(edited.items()):
         required = libs[name].required
         plain = {target for target in targets if target not in required}
-        holder = next((cell for cell in cells.values() if name in cell.packages), None)
-        if plain and holder is None:
-            holder = changed_tests_cell(())
-            holder.packages[name] = name
-        for target in sorted(plain):
-            holder.tests.add(target)
-            holder.toolchains.update(owner_toolchains(name, target))
+        if plain:
+            holder = next(
+                (cell for cell in cells.values() if name in cell.packages), None
+            )
+            if holder is None:
+                holder = changed_tests_cell(())
+                holder.packages[name] = name
+            for target in sorted(plain):
+                holder.tests.add(target)
+                holder.toolchains.update(owner_toolchains(name, target))
         for target in sorted(targets - plain):
             cell = changed_tests_cell(
                 tuple(f"{name}/{feature}" for feature in required[target])
@@ -1077,21 +1080,50 @@ def run_cargo_test(
     return result
 
 
-def cell_result_keys(
-    cells: Sequence[Cell], plan: ProofPlan, *, root: Path, mode: LandingModeName
-) -> tuple[dict[CellKey, str], Path]:
-    """Each cell's pass key and the record directory (tools/gate_result_cache.py).
+@dataclass(frozen=True, slots=True)
+class CellPassKey:
+    """One lookup. Only an execution at this exact root can discharge postsubmit."""
 
-    A key binds the mode, the cell's argv, its toolchains' fingerprints,
-    rustc, the host class, the interpreter and its declared inputs. At
-    presubmit the inputs are the Git tree ids of ``CARGO_CELL_SURFACE``, never
-    the commit, so a landing after a tools-only or docs-only one reuses every
-    cell. Postsubmit is the oracle: its inputs are the root tree, so it reuses
-    only a pass of the identical tree. A checkout that differs from HEAD in
-    those inputs, or a cell whose toolchains cannot be fingerprinted, gets no
-    key and runs; each such cell prints why.
+    surface: str
+    tree: str
+
+    def lookup(self, directory: Path, mode: LandingModeName) -> dict | None:
+        record = recorded_pass(self.surface, directory)
+        if record is None:
+            return None
+        if mode != "presubmit" and record.get("source", {}).get("tree") != self.tree:
+            return None
+        return record
+
+
+def cargo_cell_surface(root: Path) -> tuple[str, ...]:
+    """Keep one Git tree id for each independent root the workspace can read."""
+    from molt.cargo_workspace import workspace_manifest_facts
+    from tools.gate_result_cache import CARGO_CELL_SURFACE
+
+    paths = set(map(PurePosixPath, CARGO_CELL_SURFACE))
+    facts = workspace_manifest_facts(root)
+    for manifest in facts.input_manifests:
+        if manifest.parent != root:
+            paths.add(PurePosixPath(manifest.parent.relative_to(root)))
+    for inputs in facts.build_inputs(
+        root, lambda path: (root / path).read_bytes()
+    ).values():
+        paths.update(PurePosixPath(path.relative_to(root)) for path in inputs)
+    return tuple(sorted(p.as_posix() for p in paths if paths.isdisjoint(p.parents)))
+
+
+def cell_result_keys(
+    cells: Sequence[Cell], plan: ProofPlan, *, root: Path
+) -> tuple[dict[CellKey, CellPassKey], Path]:
+    """Bind one actual execution to its Git inputs and its exact source tree.
+
+    A change outside the declared surface can reuse a pass at presubmit.
+    Postsubmit requires a pass executed on this tree. A hit never writes
+    a new record, so it cannot convert a narrow match into an exact one.
     """
     from tools import gate_result_cache
+    from tools.consumer_gate import checkout_matches
     from tools.proof_plan import (
         _normalized_arch,
         _normalized_os,
@@ -1110,43 +1142,63 @@ def cell_result_keys(
 
     common = output("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
     directory = gate_result_cache.cache_directory(Path(common.strip()))
-    surface = gate_result_cache.CARGO_CELL_SURFACE if mode == "presubmit" else ()
-    if output("git", "status", "--porcelain", "--", *surface).strip():
-        for cell in cells:
-            no_key(cell, "the checkout differs from HEAD in the keyed inputs")
+    # Include staged changes at the worker gate. Only the verified index
+    # can name a tree that has not been committed yet.
+    if not cells:
         return {}, directory
-    inputs = (
-        gate_result_cache.surface_inputs(
-            output("git", "ls-tree", "HEAD", "--", *surface)
-        )
-        if surface
-        else [("", output("git", "rev-parse", "HEAD^{tree}").strip())]
+    tree = output("git", "write-tree").strip()
+    if not checkout_matches(root, tree):
+        for cell in cells:
+            no_key(cell, "the checkout differs from the indexed tree")
+        return {}, directory
+    surface = cargo_cell_surface(root)
+    inputs = gate_result_cache.surface_inputs(
+        output("git", "ls-tree", "-z", tree, "--", *surface),
+        surface,
     )
     rustc = output("rustc", "-vV")
-    keys: dict[CellKey, str] = {}
+    keys: dict[CellKey, CellPassKey] = {}
     for cell in cells:
         names = tuple(sorted(cell.toolchains))
         try:
             env = toolchain_environment(
                 plan, plan.toolchain_closure(names), environ=dict(os.environ)
             )
+            environment = {**os.environ, **env}
             fingerprints = toolchain_fingerprints(
                 plan.toolchain_policies,
                 names,
                 python_executable=Path(sys.executable),
-                environment={**os.environ, **env},
+                environment=environment,
             )
         except (ToolchainNotProvisioned, ValueError) as exc:
             no_key(cell, f"toolchains {', '.join(names)} not fingerprinted: {exc}")
             continue
         facts = {
-            "mode": mode,
+            "cargo_inputs": {
+                name: value
+                for name, value in environment.items()
+                if name
+                in (
+                    "RUSTFLAGS",
+                    "CARGO_ENCODED_RUSTFLAGS",
+                    "RUSTC",
+                    "RUSTDOCFLAGS",
+                    "RUST_TEST_THREADS",
+                    "CARGO_BUILD_TARGET",
+                    "CARGO_BUILD_RUSTFLAGS",
+                    "RUSTC_WRAPPER",
+                    "RUSTC_WORKSPACE_WRAPPER",
+                )
+                or name.startswith(("CARGO_PROFILE_", "CARGO_TARGET_"))
+                and name != "CARGO_TARGET_DIR"
+            },
             "argv": list(cell.argv()),
             "toolchains": fingerprints,
             "rustc": rustc,
             "host": [_normalized_os(), _normalized_arch()],
         }
-        keys[cell.key] = gate_result_cache.gate_key(facts, inputs)
+        keys[cell.key] = CellPassKey(gate_result_cache.gate_key(facts, inputs), tree)
     return keys, directory
 
 
@@ -1464,18 +1516,16 @@ def main(argv: list[str] | None = None) -> int:
     printing = threading.Lock()
     hard_failure = threading.Event()
     gate_started = time.monotonic()
-    keys, records_dir = cell_result_keys(
-        selection.cells, proof_plan, root=ROOT, mode=args.mode
-    )
+    keys, records_dir = cell_result_keys(selection.cells, proof_plan, root=ROOT)
 
     def run(cell: Cell) -> CellResult | None:
         if hard_failure.is_set() and not args.keep_going:
             return None
         key = keys.get(cell.key)
-        record = None if key is None else recorded_pass(key, records_dir)
-        if record is not None and "result" in record:
+        record = None if key is None else key.lookup(records_dir, args.mode)
+        if key is not None and record is not None and "result" in record:
             with printing:
-                print(f"changed-crate-tests: cell reused {key} [{cell.label}]")
+                print(f"changed-crate-tests: cell reused {key.surface} [{cell.label}]")
             return CellResult(cell.argv(), 0, record["result"]["counts"], [])
         echo: list[str] = []
         cell_started = time.monotonic()
@@ -1491,10 +1541,10 @@ def main(argv: list[str] | None = None) -> int:
                 hard_failure.set()
             if key is not None and result.returncode == 0 and not result.problems:
                 record_pass(
-                    key,
+                    key.surface,
                     cell.label,
                     time.monotonic() - cell_started,
-                    {"argv": shlex.join(result.argv)},
+                    {"argv": shlex.join(result.argv), "tree": key.tree},
                     {},
                     records_dir,
                     result={"counts": result.counts},

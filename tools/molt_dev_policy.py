@@ -206,6 +206,11 @@ class SelectedGate:
             CargoTargetAccess.resolve(self.toolchains, self.cargo_target_access),
         )
 
+    @property
+    def shares_cargo_target(self) -> bool:
+        assert self.cargo_target_access is not None
+        return self.cargo_target_access.shares_target
+
     def record(self) -> dict[str, object]:
         return asdict(self)
 
@@ -1248,7 +1253,7 @@ class GateConfig:
                     explicit_nodes.setdefault(path, []).append(target)
         recent_paths = {target.partition("::")[0] for target in recent_failures}
         for target, envelope in graph_runs:
-            access = CargoTargetAccess.resolve(envelope.toolchains)
+            graph_access = CargoTargetAccess.resolve(envelope.toolchains)
             path = target.partition("::")[0]
             priority = (path not in recent_paths, path not in touched)
             key = (
@@ -1256,7 +1261,7 @@ class GateConfig:
                 envelope.select,
                 envelope.skip_slow,
                 envelope.toolchains,
-                access,
+                graph_access,
                 envelope.skip,
             )
             filtered.setdefault(key, []).append(target)
@@ -1494,7 +1499,8 @@ class GateConfig:
     ) -> dict[tuple[str, ...], tuple[Path, ...]]:
         """Shared outputs of the selected writers, not all admitted tools.
 
-        Isolated fixtures admit their actual private output through child custody.
+        Isolated fixtures and shared selectors admit writes at child spawn.
+        An empty selection or a cache hit must never start a disk reclaim.
         A toolchain shared with a writer does not make a read-only gate a writer.
         """
         from molt.cargo_execution_policy import cargo_output_paths

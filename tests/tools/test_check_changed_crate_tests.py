@@ -750,21 +750,54 @@ def test_a_tools_only_commit_keeps_every_cell_key(
     monkeypatch.setattr(gate, "toolchain_environment", lambda *a, **k: {})
     monkeypatch.setattr(proof_plan, "toolchain_fingerprints", lambda *a, **k: {})
     git("init", "-q")
+    commit("Cargo.toml", '[workspace]\nmembers = ["runtime/molt-x"]\n')
+    commit("include/header.h", "#define VALUE 1\n")
+    commit(
+        "runtime/molt-x/Cargo.toml",
+        '[package]\nname="molt-x"\nversion="0.0.1"\n'
+        '[package.metadata.molt]\nbuild-inputs=["../../include"]\n',
+    )
     commit("runtime/molt-x/src/lib.rs", "pub fn x() {}\n")
     cell = gate.Cell(
         gate.CellKey(("--profile", "dev-fast"), (), ()), {"molt-x": "molt-x"}
     )
 
-    def key() -> str:
-        keys, _ = gate.cell_result_keys([cell], Plan(), root=tmp_path, mode="presubmit")
+    def key() -> gate.CellPassKey:
+        keys, _ = gate.cell_result_keys([cell], Plan(), root=tmp_path)
         return keys[cell.key]
 
     before = key()
+    with monkeypatch.context() as flags:
+        flags.setenv("RUSTFLAGS", "-Copt-level=2 -Cdebuginfo=1")
+        assert key().surface != before.surface
+    directory = tmp_path / ".git" / "molt" / "gate-results"
+    gate.record_pass(
+        before.surface,
+        cell.label,
+        1.0,
+        {"tree": before.tree},
+        {},
+        directory,
+        result={"counts": {}},
+    )
+    assert before.lookup(directory, "postsubmit")
     commit("tools/unrelated.py", "x = 1\n")
-    assert key() == before
+    changed = key()
+    assert changed.surface == before.surface
+    assert changed.lookup(directory, "presubmit")
+    assert changed.lookup(directory, "postsubmit") is None
+    header = tmp_path / "include/header.h"
+    header.write_text("#define VALUE 2\n", encoding="utf-8")
+    assert not gate.cell_result_keys([cell], Plan(), root=tmp_path)[0]
+    git("add", "include/header.h")
+    staged = key()
+    assert staged.surface != before.surface
+    git("commit", "-qm", "change header")
+    assert key() == staged
+    before = staged.surface
     commit("wasm/wasm_abi_generated.json", "{}\n")
-    after_abi = key()
+    after_abi = key().surface
     assert after_abi != before
     before = after_abi
     commit("runtime/molt-x/src/lib.rs", "pub fn x() -> u8 { 1 }\n")
-    assert key() != before
+    assert key().surface != before

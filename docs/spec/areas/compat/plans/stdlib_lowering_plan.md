@@ -114,8 +114,10 @@ calculation because their bytes differ from the pinned hashes.
 The nearest data dependencies are **json**, **re** and **logging**. Both flagship app drivers import
 json directly. SQLGlot's helper imports re and logging, and its parser imports
 re. No Python file in these three 3.15.2 package trees declares a lazy import.
-Check transitive admission separately. This census does not reorder the blocker-first sequence below. The next family is socket, select and selectors. HF-1164 blocks http.server and
-unittest.runner, including any cohort that requires their lazy declarations.
+Their dependencies do. For example, json.decoder reaches re, then functools,
+then collections. Logging imports traceback. Both collections and traceback
+use explicit lazy imports (HF-1164). Source selection and deferred execution
+therefore precede the concurrency work in the blocker-first order.
 
 The 3.15.2 audit across 952 providers, before (62bbc7be56) and after
 admitting 17 further encodings, gives 39 → 39 intrinsic-backed, 164 → 163
@@ -125,6 +127,131 @@ deleted encoding-file lines, 72 were the Punycode rewrite, 21 the generated
 code-page stub and 1,205 copies matching 3.12.16 after stripping docstrings,
 splitting grouped imports and comparing normalized syntax. These are file
 counts by origin, without attributing all upstream lines to local authors.
+
+### Source-first progress (HF-1166, 2026-12-14)
+
+The provider landing `85c2c792f837` admitted the selectors source. On
+`38a93059f7` the generator binds 70, 70, 71 and 71 upstream receipts to
+3.12.16, 3.13.18, 3.14.10 and 3.15.2 respectively. The release index
+unifies ordinary, core and runtime support selection without moving a
+provider. The five-program module and byte comparison remains required.
+The 39 unprovided Python identities on 3.15 are a separate measure from
+the SDK rewrites. HTTP still uses the SDK copy.
+
+At `6e6a9896a8`, the SDK contains 882 Python files. Of 654 paths shared
+with pinned Lib, five match byte for byte. The other 228 SDK paths require
+a C-provider or private-support decision. In the selectors landing,
+`selectors` moves from intrinsic-backed to Python-compiled (39 to 38 and
+349 to 350 respectively). Partial, support and stub counts stay at 163,
+26 and 375. This audit classifies implementation shape. For example, the
+`socket` rewrite still counts as intrinsic-backed and its `_socket` provider
+is partial. Native and WASM qualification remain separate.
+
+On molt-linux, runs `1bb5af9a` and `acd04135` at that base measured CPython
+3.15.2 revision `5e58eaad`. Every Lib source was selected as upstream Python,
+parsed, scanned for imports and offered to the imported-module frontend
+independently. The combined source digest covers all 2,060 files. Peak
+reported worker RSS was 409 MiB under the 6/24/48 GiB limits with two workers.
+
+| First outcome | Production | Test trees including idle_test |
+| --- | ---: | ---: |
+| Lowered a standalone module | 666 | 1,325 |
+| Explicit lazy import refused | 27 | 30 |
+| Invalid input under pinned CPython too | 0 | 5 |
+| Compiler lost a binding's code slot | 0 | 3 |
+| Unsupported annotation expression | 0 | 2 |
+| Restricted for-target or annotated assignment | 0 | 2 |
+
+A standalone lowering does not establish that the program links or runs.
+Take the least fixed point of each root's direct, unconditional top-level
+imports and package parents. Count a root once per cause, even through cycles.
+Of 693 production roots, 422 reach explicit lazy syntax and 258 encounter
+neither it nor a known stub for a C module. Those 258 still need executable
+proof. Conditional imports, calls into partial providers and lookups by
+attribute can require more work. The counts include platform-specific
+modules, so a Windows dependency alone does not justify a Linux provider.
+
+| C provider currently a stub | Production roots reaching each | Roots with only this measured blocker, per provider |
+| --- | ---: | ---: |
+| _sre | 339 | 0 |
+| _curses | 11 | 4 |
+| _remote_debugging | 8 | 0 |
+| termios | 5 | 3 |
+| _interpqueues, _interpreters, _winapi, mmap, msvcrt | 3 | 0 |
+| _zstd | 2 | 2 |
+| _dbm, _gdbm, _symtable | 1 | 1 |
+| _curses_panel, _overlapped | 1 | 0 |
+
+All 339 roots reaching `_sre` also reach lazy syntax. Fixing lazy imports alone
+removes the last measured blocker for 79 roots. Pinned selectors imports
+collections, and socket reaches collections through functools. Neither file
+itself declares a lazy import. Resolve these import dependencies once for
+every consumer, then qualify the concurrency substrate in the order below.
+
+**Native cost controls.** Runs `d7389c06` and `4be792ea` on molt-linux at
+`6e6a9896a8` used LLVM dev, full stdlib and CPython 3.15.2. Both executions
+of each executable matched the oracle. Counts describe the build graph.
+Peaks are sampled process-tree totals. The SDK control includes the existing
+migrated providers.
+
+| Program | Modules | Cold / ready seconds | Cold / ready peak KiB | Executable bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Hello world | 26 | 31.467 / 4.813 | 2,123,772 / 769,540 | 395,200 |
+| Import json | 27 | 20.810 / 3.497 | 2,157,944 / 344,460 | 403,856 |
+| Import re and collections | 41 | 40.232 / 4.783 | 2,304,796 / 389,100 | 667,680 |
+| SQLGlot pipeline | 181 | 592.726 / 15.792 | 6,871,012 / 1,344,192 | 69,787,200 |
+| parity_modules | 47 | 31.396 / 3.763 | 2,313,920 / 399,408 | 834,600 |
+
+**Release index check, 2026-12-15.** On molt-linux, run `14ed5e38`
+compared `38a93059f7` with `ee5ef740c3` using LLVM dev, full stdlib
+and one batch process per arm. Both arms reproduced the five module
+counts and executable sizes above. Every executable SHA-256 agreed
+across arms and all ten executions matched pinned CPython 3.15.2.
+The comparison measures output equality. The times above belong to
+the earlier control. No rewrite changed custody in this check.
+
+**Pinned overlay measurement.** Run `d85b39bc` used the same base, host,
+flags, limits and five inputs. The probe selected pinned Python for ordinary
+discovery, bootstrap and runtime machinery, checked every selected path and
+digest and retained the SDK's C providers. Both attempts exited 2 for every
+input. These are times to refusal and planned counts. No program produced
+a binary or a successful warm build.
+
+| Program | Planned / upstream | Cold / retry seconds | Cold / retry peak KiB |
+| --- | ---: | ---: | ---: |
+| Hello world | 253 / 180 | 174.635 / 51.193 | 2,317,096 / 1,739,856 |
+| Import json | 253 / 180 | 124.648 / 52.444 | 2,297,696 / 1,708,664 |
+| Import re and collections | 253 / 180 | 128.430 / 34.375 | 2,302,268 / 1,705,420 |
+| SQLGlot pipeline | 342 / 184 | 576.018 / 349.350 | 5,464,664 / 4,892,036 |
+| parity_modules | 253 / 180 | 205.391 / 50.689 | 2,314,680 / 1,713,896 |
+
+All five captured diagnostics ended after 59 or 60 timed frontend visits
+with `_colorize`. Its standalone probe refuses explicit lazy import at
+line 7. The hello graph includes 15 modules requiring PEP 810. Its entry
+reaches only itself, but eight required core roots reach 242 modules.
+The runtime import closure overlaps those and reaches 231. For the two
+small import programs, the entry alone reaches 251. Demand must therefore
+distinguish a module's availability from its initialization and the callable
+bodies actually used, for both bootstrap and application imports. Measure
+again after lazy syntax and body reachability are qualified. Preserve the
+finite image closure of every deferred edge. No deletion is justified by
+standalone lowering or by these failed builds.
+
+**Poll provider, 2026-12-14.** At 7f3e2bad35 native passed 21/21 select and selectors
+programs. Linked Wasm passed 4/21. Sixteen programs read a missing poll mask and
+one compared host-specific backend availability. Publish the full guest mask
+set with poll. Only abstract readiness bits cross the host boundary.
+[CPython 3.15.2 selectmodule.c](https://github.com/python/cpython/blob/v3.15.2/Modules/selectmodule.c)
+(PSF) groups poll and its constants. [wasi-libc](https://github.com/WebAssembly/wasi-libc/blob/main/libc-bottom-half/headers/public/__header_poll.h)
+(Apache-2.0 with LLVM exception) separates priority from write readiness.
+[WASI portability](https://arxiv.org/abs/2206.12888) motivates checking the guest ABI.
+Copying host mask numbers would alias priority and write on this target.
+
+At `c7def87e70`, linked Wasm passed 15/21 with zero skips (run
+`7586e65e`). Poll import, read and write checks now run. Two comparisons
+expect Linux epoll and four call Thread.start. [Host capability policy](../../security/host_capabilities.generated.md)
+limits epoll to native Linux and thread creation to native targets. Leave
+those six comparisons open until target-specific expectations are settled.
 
 ### Discovery and summaries (HF-938; owner approval 2026-11-20)
 

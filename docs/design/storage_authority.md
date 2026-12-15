@@ -121,8 +121,7 @@ Existing build-output age/pressure policies keep their own execution mechanism;
 an absent byte limit is explicit, rather than an unenforced invented budget.
 Controllers and the single queue sandbox use version/lifetime limits rather
 than an invented byte cap. kache owns its store (`<artifact root>/.kache`,
-placed through `default_paths.hot_path` beside the reusable checkout targets so
-restores clone) and evicts it to the `kache` storage rule's cap; it never
+placed through `default_paths.hot_path` independently of Cargo target placement) and evicts it to the `kache` storage rule's cap; it never
 cleans or rewrites a Cargo target (`checkout_state` and `disk_guard` stay the
 retention owners). Its daemon socket lives in the store, so a store path whose
 socket exceeds the Unix limit refuses before Cargo starts.
@@ -240,11 +239,10 @@ and bytecode policy still come from the existing gate/image owner.
 Actual gate preparation materializes the admitted environment snapshot after
 capacity checks, including provider provenance, without reselecting its image
 or roots. A dry run and a capacity refusal do not create output directories.
-Managed campaigns with shared Cargo gates default to one persistent checkout
-target on the artifact volume. Dependent gates see earlier build outputs at
+Local proofs, consumer gates and landings default to the same persistent
+checkout target on the bound artifact volume. Dependent gates see earlier build outputs at
 that same path after the read-only checks and throughout the campaign. An
-explicit Cargo target wins. Interactive DX builds continue to use the hot
-target when its capacity permits.
+explicit Cargo target wins. Interactive DX builds follow the same rule.
 The SDK and DX use the same memoized user-state selector; no second cache
 default lives in the inventory. Installation home keeps its original user
 custody rather than following a new binding for regenerable cache.
@@ -536,20 +534,14 @@ had `max_bytes: null`, so nothing reacted to bytes or free space.
    namespace retains at most 3 failed generations and 2 GiB.
    `storage trim` uses the guard's terminal sweep on both managed roots.
    The integrator owns the Python build environments' placement.
-   Reusable checkout Cargo targets move the same way
-   (`dx.cargo_target_dir_for_artifact_root`), beside the kache store, so a
-   restore clones instead of copying: a full molt-runtime dev-fast restore
-   into a fresh target took 8.9-11.6 s on the internal disk and 73.8-200.1 s
-   on the data volume (kache's no-copy total rose 1.9 GiB for the two
-   internal restores). Explicitly pinned Cargo sessions stay on the artifact
-   volume. Generated run IDs keep the reusable target. A managed landing
-   batch with shared Cargo writers checks the default hot target first. When
-   headroom is short, the bounded pressure reclaimer protects the checkout's
-   warm target and reclaims eligible artifacts before capacity is measured
-   again. If space is still short, the batch selects its checkout target on
-   the artifact volume. Each batch makes a fresh selection and pins it for
-   its children. Explicit targets retain their placement. Gates without shared
-   Cargo writers project the path without a Cargo capacity check.
+   The bound artifact volume holds the checkout target for all callers.
+   A full molt-runtime dev-fast restore took 8.9–11.6 s internally and
+   73.8–200.1 s on the data volume. Local proofs choose the bound artifact
+   root before child creation, including gates with indirect Cargo users.
+   Proof scratch follows that target so isolated fixture builds use the
+   same volume. Explicit scratch, targets and farm workspaces retain their
+   placement. Admission charges reservations separately on each actual output device. Private caches
+   share the host's volume lock directory. A scratch directory on a different device cannot move a build's charge.
    Managed retirement and
    orphan-daemon cleanup see the checkout's targets on both volumes, including
    any previously placed sessions. Live stamps touch only the selected target,
@@ -892,24 +884,14 @@ with the path, size, measured gain, free bytes and requirement.
 **One admission.** `disk_capacity.require_build_capacity` measures,
 reclaims the short root through the collector (APPLY), then measures again.
 A refusal carries `artifact_reclaim`: free bytes before and after, what
-retired, and each kept target with its reason, lease and size. It also
-carries `placement`: the projected admission of every other root the
-checkout's target could take. Only the refusal walks kept-target sizes
-(12 s for 86 GiB on MoltHot).
+retired, and each kept target with its reason, lease and size.
 
-**Placement.** The namer (`dx.cargo_target_dir_for_artifact_root`, reached
-from every `canonical_env` caller) uses the same predicate and writes,
-deletes and refuses nothing:
-
-- an existing target stays where it is;
-- a new one takes the hot-mirror coordinate if that root admits it now, or
-  would after a reclaim (a collector DRY_RUN);
-- else the same checkout coordinate on the bound artifact root, by the same
-  test;
-- else the hot coordinate, whose launch then refuses and names every root.
-
-There is no placement across artifact roots. The Cargo launch applies the
-reclaim on the root chosen here.
+**Placement (2026-12-15).** DX, gates and proof children use one checkout
+coordinate under the artifact root. A pinned session adds its own suffix.
+An explicit target remains explicit. A displaced target can belong to a
+live process. Retirement inventories both locations, while the next writer
+populates only the selected one. Placement probes no disk, migrates no files
+and cannot switch under a running build.
 
 **`MOLT_EXTERNAL_ARTIFACT_ROOTS`: syntax and order.**
 
@@ -928,24 +910,9 @@ reclaim on the root chosen here.
   listed root that exists, each with its hot mirror, so a root the list still
   names keeps its targets visible after the binding moves.
 
-**What a hot shortfall does under each order.** The hot mirror belongs to the
-selected artifact root (its `hot-state.v1.json`). Both current mirrors,
-MoltBuild's `8f35…` and Vertigo's `a72add…`, live on the MoltHot volume,
-each with its own index.
-
-- `/Volumes/MoltBuild/Molt:/Volumes/VertigoDataTier/MoltRoot`: MoltBuild is
-  the root. A new target first tries `MoltHot/…/8f35…`; the reclaim sees only
-  that index's targets. If MoltHot still cannot admit it, the target goes to
-  `MoltBuild/Molt/target/checkouts/<n>`. It never goes to Vertigo.
-- `/Volumes/VertigoDataTier/MoltRoot:/Volumes/MoltBuild/Molt`: Vertigo is the
-  root. A new target first tries `MoltHot/…/a72add…`, then
-  `VertigoDataTier/MoltRoot/target/checkouts/<n>`.
-- Either way, the other mirror's targets on the same MoltHot volume are not
-  reclaimed for this placement, though they hold the same free space. Only a
-  collector pass over the other root reclaims them.
-- The second entry matters only if the first is unhealthy (below 20 GiB free,
-  unwritable or absent). Then every target of the family moves with it.
-- The owner's shell profile exports `/Volumes/MoltBuild/Molt` alone.
+A hot shortfall only affects writers using that mirror. Selecting the
+artifact root fixes the checkout target even when a previous mirror has
+space or an older target. Only retirement reads both coordinates.
 
 Measured 2026-12-06 (DRY RUN, reclaim target 40 GiB):
 
@@ -1065,7 +1032,12 @@ unit of work should cost.
    distinct profile, feature set, target and flag set forks the dependency
    graph under it. The set of variants we build is one declared table; a
    variant without a gate or product that asks for it is deleted. Cells
-   whose feature sets only add to each other share one build.
+   whose feature sets only add to each other share one build when the
+   consumer accepts the wider feature set. On 2026-12-15 changed-crate
+   cells began sharing exact executions across landing and postsubmit
+   (landing queue §9.4.2). The assertion-on dev-fast and optimized
+   release-fast consumers keep distinct keys. Artifact reuse for a
+   different invocation and reservation before placement remain open.
 5. *Debug information is a measured choice.* Each profile states its debug
    level and split setting with the bytes it costs and the consumer that
    needs it.
@@ -1383,6 +1355,20 @@ resident products and reserve both images as the farm user with
 private bytes only after the worker routes all writes there. Cross-device
 immutable inputs need read-only references or charged copies.
 
+**Selector admission (2026-12-15, requirement 4).** On molt-linux at
+`85a6e30fb3`, run `dda3ad4eac62d5b075896129cf9fb653`, all 6 Cargo cells
+replayed 5,337 passes and 1 ignored test with identical counts. The cold
+gate took 179.277569 s. The hit took 31.244134 s including a 2.83 s
+child. The outer gate started reclaim before selection and free space went
+from 26,668,740,608 to 40,118,505,472 bytes. The controller now accepts `shared-child` to delegate
+output admission to the actual Cargo writer. The two changed-crate rules opt in after
+reader `1c9bd877c1`. On the same host, run `caf4b7c9043247cb52c7faa49b66538d`
+reused the six cells in 2.567191 s at presubmit. Postsubmit saw the changed
+root tree and executed them in 201.375343 s with identical results. Neither
+selector reclaimed disk before deciding whether a child was needed. The host still reserves potential growth at placement while
+the images are sparse. The two gates shared one 21,474,836,480-byte
+reservation. Cross-run backing reuse remains open.
+
 **Interim floor.** Both images per guest are still sparse. The lease
 no longer reads or records whole-device growth. At 340b4c415b a single
 42,270,760,960 B delta cost two slots 84,541,521,920 B before headroom.
@@ -1444,7 +1430,7 @@ archive by ordered object keys. A function digest alone proves neither.
 | Resident target (55 GB), target-root (10 GB), host tmp | S3 moves products and toolchains to S. W routes temp and mutable targets into the slot. S4 removes resident targets. |
 | Resident Git and checkout | S4 removes resident checkout. W owns staged Git objects until close. Bootstrap belongs to the image reserve. |
 | Host results | Reserve within S, withhold space from new work until acknowledged. |
-| Mac leased targets (8 leases, 196 GiB) | W charges lease units until release. Replace `artifact_index` sweeps, `require_build_capacity` and `place_cargo_target` floors at Mac cutover. |
+| Mac leased targets (8 leases, 196 GiB) | W charges lease units until release. Placement probes removed on 2026-12-15. Replace `artifact_index` sweeps and the remaining `require_build_capacity` floor at Mac cutover. |
 
 **Order and proof.** First move closure projections into workspaces.
 Compare five cold and warm builds. Then one S2 cutover commit per host
@@ -1467,3 +1453,51 @@ inform the split. Concepts only. A single slot halves concurrency and
 cannot contain ENOSPC. kache lacks pins and byte eviction at insert.
 A universal archive needs compatible member definitions and dead stripping.
 The current native link forces every member.
+
+
+### Proof output placement (2026-12-15, S2)
+
+The checkout binding chooses the volume. On the integrator Mac the artifact
+root is `/Volumes/VertigoDataTier/MoltRoot`. The hot volume had 42,981,269,504
+raw bytes free and 20,819,001,344 reserved for Lima. The proof target had
+871,517,564,928 free and no Lima charge. With one 25 GiB reserve, that leaves
+room for 0 versus 19 cold writes of 42,270,760,960 bytes. This is disk
+arithmetic only. It grants no execution slots. The guest has no host mount.
+Its sparse image still charges the Mac's internal APFS pool. WSL has its
+own device. Neither host inherits capacity from the Mac's artifact root.
+
+A proof's guard result owns the nested generation census. Scratch and active
+markers share the scalar closure facts and count and digest of each collection.
+The writer checks the encoded bytes against the reader's 16 MiB bound before
+launch, update or reconciliation. An oversized update leaves the prior record
+intact. A 64,555-generation closure that blocked post-submit on 38a93059f7
+produced a 17,668,352-byte marker. Replaying its update took 798,766 bytes.
+
+
+### Cargo output classes (2026-12-15, S2, HF-1047)
+
+An existing 12 GB target pinned a check to MoltHot. Admission required
+65,847,832,576 bytes with 56,733,102,080 available. DX now resolves the
+same artifact coordinate as landing. The explicit admission and spawn guard
+both use `cargo_output_kind`. The target no longer records the last 8
+whole-volume deltas. Those included unrelated jobs and mixed output classes.
+
+[Cargo check](https://doc.rust-lang.org/stable/cargo/commands/cargo-check.html)
+saves metadata. Its dependencies can still include linked build scripts and
+procedural macros. On arm64 macOS at e7dc18653d with this change, each row ran
+`cargo check --locked` through DX in its own empty session target, then repeated
+it. The compiler cache remained available. Bytes count allocated blocks on
+distinct target inodes at exit, excluding shared caches. No repeat grew its target.
+
+| Runtime selection | Cold seconds | Warm seconds | Target bytes |
+| --- | ---: | ---: | ---: |
+| Default with itertools and collections, libraries and tests | 30.35 | 0.78 | 502,075,392 |
+| No defaults, stdlib_micro, library and tests | 27.56 | 0.68 | 287,006,720 |
+| wasm32-wasip1 library | 19.00 | 0.66 | 329,506,816 |
+
+Check and Clippy declare 1 GiB for metadata work, twice the largest observed
+target rounded up to a GiB, plus the 1 GiB declared-write reserve. This is
+an estimate for admission, not a filesystem quota. Code generation keeps
+the unmeasured build floor until the store can declare its missing outputs.
+DX projects the existing pinned SDK for its declared Cargo targets so the
+C ABI build script gets the same plan as a runtime proof.

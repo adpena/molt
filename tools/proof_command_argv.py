@@ -31,9 +31,17 @@ PYTEST_OPTION_ENVIRONMENT = (
 )
 
 
-def proof_child_environment(environment: Mapping[str, str]) -> ProcessEnvironment:
-    """Proofs declare pytest options and plugins in their command arguments."""
-    return ProcessEnvironment(environment).without(PYTEST_OPTION_ENVIRONMENT)
+def proof_child_environment(
+    environment: Mapping[str, str], *, root: Path | None = None
+) -> ProcessEnvironment:
+    """Pin the checkout target before a proof child changes directory."""
+    child = ProcessEnvironment(environment).without(PYTEST_OPTION_ENVIRONMENT)
+    if root is None or child.get("CARGO_TARGET_DIR", "").strip():
+        return child
+    from molt.dx import project_cargo_target_dir
+
+    target = project_cargo_target_dir(root, child)
+    return child.updated({"CARGO_TARGET_DIR": str(target)})
 
 
 _PYTHON_COMMAND = re.compile(r"^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$", re.IGNORECASE)

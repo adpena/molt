@@ -1305,9 +1305,20 @@ postsubmit on 2026-12-07 after it caught no defects in 148 presubmit runs
 (20.8 gate-hours, 506 s a run). Its five candidate failures were build capacity
 refusals. On 2026-12-10 that let the typed-callee and typed-payload chains
 (c841d407e9, 4cabf01713) land with 67 red lib tests, so it runs again before
-each commit and at landing, where a keyed pass of the exact tree is reused.
+each commit and at landing. As of 2026-12-15 the cell records the tree it
+actually ran against. Postsubmit can reuse a landing execution at the same
+tree even though it selects over a different range. It checks every cell
+independently and runs missing cells. See “Gate keys” in
+`presubmit_test_strategy.md` for the inputs and measurements.
 
-**Reach.** `paths = check_changed_clippy.changed_paths(base)`;
+**Reach (2026-12-15).** Both changed-crate rules use `paths_from` for
+the same manifest inputs that key a cell. A file may feed several crates.
+Follow each input to its member consumers, through excluded dependencies,
+then take the reverse closure. At `66a15a73e1`, `include/molt/Python.h`
+and `LICENSE` each reached 0 crates. Their declared closures contain 9
+and 2 respectively. The unrelated path `LICENSE.other` reaches 0.
+
+`paths = check_changed_clippy.changed_paths(base)` supplies the paths to
 `reach = dependency_reach(Workspace.load(ROOT), paths, read_base)` with
 `read_base` reading `git show <merge-base>:<path>`, exactly as
 `check_changed_clippy.main` does. `reach.packages` are the reached members
@@ -1378,9 +1389,9 @@ crate as narrowed in that cell. CI still runs the source verbatim. HF-205 is rep
 The selector runs each cell as a child of its own process under the gate's
 environment, guard and Cargo target, as `check_changed_clippy` does (it also
 runs the registered `run_runtime_test_gate.py` wasi-clippy wrapper as a
-child). The rule's toolchains (`python`, `rustc`, `cargo`) resolve to
-shared Cargo target access, so the gate runtime admits output capacity for
-the gate as it does for `rust-clippy-changed`. The runtime gate cell (rule 1)
+child). Both selectors declare `shared-child`. They keep shared target
+ordering and host backing protection. Cargo output admission belongs to the
+actual writer after selection and reuse. The runtime gate cell (rule 1)
 is invoked as its declared argv.
 
 **Accounting.** Cargo runs with stderr joined into stdout on one pipe. Cargo

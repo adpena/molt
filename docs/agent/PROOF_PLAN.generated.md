@@ -349,7 +349,7 @@ The wrapper conflict was reconfirmed by native CI run `30211145633` job `8981749
 
 ## Local integration families
 
-Local commands declare Cargo target access independently of toolchain availability: `shared` writers serialize, while audited `isolated` fixture targets and `none` (no target mutation) may overlap within the existing resource limits. Unannotated Cargo remains `shared`. Overlapping requests retain their strongest effect; the JSON projection records each resolved command effect.
+Local commands declare Cargo target access independently of toolchain availability. `shared` writers admit capacity before launch. `shared-child` selectors keep the same scheduling constraints and admit writes at child spawn. Audited `isolated` fixture targets and `none` (no target mutation) may overlap within the existing resource limits. Unannotated Cargo remains `shared`. Overlapping requests retain their strongest effect. The JSON projection records each resolved command effect.
 
 | Rule | Input globs | Commands |
 |---|---:|---:|
