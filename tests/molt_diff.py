@@ -4314,10 +4314,11 @@ def diff_test(
             record["reason_tag"] = "infrastructure_error"
             return
         if cpython.timed_out:
-            print(f"[UNCALIBRATED] {file_path} (no oracle, CPython timed out)")
+            print(f"[FAIL] {file_path} (cpython timed out)")
             print(cpython.stderr)
-            record["raw_status"] = record["resolved_status"] = "uncalibrated"
-            record["reason_tag"] = "no_oracle"
+            record["raw_status"] = "fail"
+            record["resolved_status"] = "fail"
+            record["reason_tag"] = "timeout"
             return
         if cpython.resource_failure is not None:
             print(f"[OOM] {file_path} (cpython)")
@@ -4339,20 +4340,6 @@ def diff_test(
         record["cpython_stderr_sha256"] = hashlib.sha256(
             cp_err.encode("utf-8", errors="surrogateescape")
         ).hexdigest()
-        # A failed fixture can agree on both exit status and an empty stdout.
-        # A source rejection and a requested exception signature are themselves
-        # observations. Neither requires the program to produce stdout.
-        if cp_ret == 1 and not cpython.build_failed:
-            signature = compat_comparison.extract_exception_signature(cp_err)
-            observes_error = stderr_mode == "exception_signature" and signature
-            if not observes_error and (
-                not cp_out or (stderr_mode == "ignore" and cp_err)
-            ):
-                record["raw_status"] = record["resolved_status"] = "uncalibrated"
-                record["reason_tag"] = "no_oracle"
-                print(f"[UNCALIBRATED] {file_path} (no oracle, CPython exit {cp_ret})")
-                print(cp_err)
-                return
         record["comparison_law"] = compat_comparison.COMPARISON_LAW_VERSION
 
         # The CPython oracle, the meta gating, the comparison law, and the
