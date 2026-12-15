@@ -166,7 +166,7 @@ fn lower_to_tir_impl(
     {
         panic!(
             "lower_from_simple({}): a body that is not drop-complete carries a release \
-             (dec_ref {:?}); a front states a custody end (del_boundary) instead",
+             (dec_ref {:?}); a front states a custody end (custody_end) instead",
             ir.name, release.args
         );
     }

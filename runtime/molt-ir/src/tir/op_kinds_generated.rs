@@ -311,6 +311,8 @@ pub enum OpKind {
     Copy,
     #[serde(rename = "copy_var")]
     CopyVar,
+    #[serde(rename = "custody_end")]
+    CustodyEnd,
     #[serde(rename = "dec_ref")]
     DecRef,
     #[serde(rename = "del_attr")]
@@ -321,8 +323,6 @@ pub enum OpKind {
     DelAttrGenericPtr,
     #[serde(rename = "del_attr_name")]
     DelAttrName,
-    #[serde(rename = "del_boundary")]
-    DelBoundary,
     #[serde(rename = "del_index")]
     DelIndex,
     #[serde(rename = "delete_var")]
@@ -1182,12 +1182,12 @@ impl OpKind {
         Self::Contains,
         Self::Copy,
         Self::CopyVar,
+        Self::CustodyEnd,
         Self::DecRef,
         Self::DelAttr,
         Self::DelAttrGenericObj,
         Self::DelAttrGenericPtr,
         Self::DelAttrName,
-        Self::DelBoundary,
         Self::DelIndex,
         Self::DeleteVar,
         Self::DictClear,
@@ -1693,12 +1693,12 @@ impl OpKind {
             Self::Contains => "contains",
             Self::Copy => "copy",
             Self::CopyVar => "copy_var",
+            Self::CustodyEnd => "custody_end",
             Self::DecRef => "dec_ref",
             Self::DelAttr => "del_attr",
             Self::DelAttrGenericObj => "del_attr_generic_obj",
             Self::DelAttrGenericPtr => "del_attr_generic_ptr",
             Self::DelAttrName => "del_attr_name",
-            Self::DelBoundary => "del_boundary",
             Self::DelIndex => "del_index",
             Self::DeleteVar => "delete_var",
             Self::DictClear => "dict_clear",
@@ -2215,12 +2215,12 @@ impl std::str::FromStr for OpKind {
             "contains" => Ok(Self::Contains),
             "copy" => Ok(Self::Copy),
             "copy_var" => Ok(Self::CopyVar),
+            "custody_end" => Ok(Self::CustodyEnd),
             "dec_ref" => Ok(Self::DecRef),
             "del_attr" => Ok(Self::DelAttr),
             "del_attr_generic_obj" => Ok(Self::DelAttrGenericObj),
             "del_attr_generic_ptr" => Ok(Self::DelAttrGenericPtr),
             "del_attr_name" => Ok(Self::DelAttrName),
-            "del_boundary" => Ok(Self::DelBoundary),
             "del_index" => Ok(Self::DelIndex),
             "delete_var" => Ok(Self::DeleteVar),
             "dict_clear" => Ok(Self::DictClear),
@@ -2749,12 +2749,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -3709,7 +3709,7 @@ pub const fn binary_image_facts(kind: OpKind) -> BinaryImageFacts {
             ref_release: false,
             local_only_operand: true,
         },
-        OpKind::DecRef | OpKind::DelBoundary | OpKind::DeleteVar | OpKind::Free => {
+        OpKind::CustodyEnd | OpKind::DecRef | OpKind::DeleteVar | OpKind::Free => {
             BinaryImageFacts {
                 canonical: kind,
                 heap_alloc_root: false,
@@ -3913,7 +3913,7 @@ pub fn kind_defers_source_exception_check(kind: OpKind) -> bool {
             | OpKind::ConstNone
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
-            | OpKind::DelBoundary
+            | OpKind::CustodyEnd
             | OpKind::DeleteVar
             | OpKind::Else
             | OpKind::EndIf
@@ -4235,12 +4235,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -4752,12 +4752,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -5268,12 +5268,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -5783,12 +5783,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -6299,12 +6299,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -6815,12 +6815,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -7330,12 +7330,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -7847,12 +7847,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -8362,12 +8362,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -8878,12 +8878,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -9390,12 +9390,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -9909,12 +9909,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -10425,12 +10425,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -10937,12 +10937,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -11455,12 +11455,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -11975,12 +11975,12 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -12496,12 +12496,12 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -13009,12 +13009,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -13521,12 +13521,12 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -14046,12 +14046,12 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::ConstStr
         | OpKind::Contains
         | OpKind::Copy
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DictClear
         | OpKind::DictCopy
@@ -14563,7 +14563,7 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
-        | OpKind::DelBoundary
+        | OpKind::CustodyEnd
         | OpKind::DictClear
         | OpKind::DictCopy
         | OpKind::DictFromObj
@@ -15076,12 +15076,12 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -15766,12 +15766,12 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -16305,12 +16305,12 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -17319,8 +17319,8 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::TryStart => Some(SimpleIrRuntimeRequirements(4)),
         OpKind::AsyncWorkPoll => Some(SimpleIrRuntimeRequirements(32772)),
         OpKind::Borrow
+        | OpKind::CustodyEnd
         | OpKind::DecRef
-        | OpKind::DelBoundary
         | OpKind::DeleteVar
         | OpKind::Free
         | OpKind::IncRef
@@ -17657,12 +17657,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -18180,12 +18180,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -18699,12 +18699,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -19216,12 +19216,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -19733,12 +19733,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -20496,12 +20496,12 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         OpKind::ConstNone => Some(OpCode::ConstNone),
         OpKind::ConstStr => Some(OpCode::ConstStr),
         OpKind::Copy | OpKind::CopyVar | OpKind::LoadVar | OpKind::StoreVar => Some(OpCode::Copy),
+        OpKind::CustodyEnd => Some(OpCode::CustodyEnd),
         OpKind::DecRef | OpKind::Release => Some(OpCode::DecRef),
         OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName => Some(OpCode::DelAttr),
-        OpKind::DelBoundary => Some(OpCode::DelBoundary),
         OpKind::DelIndex => Some(OpCode::DelIndex),
         OpKind::DeleteVar => Some(OpCode::DeleteVar),
         OpKind::Div => Some(OpCode::Div),
@@ -20705,7 +20705,7 @@ pub const fn opcode_canonical_kind_table(opcode: OpCode) -> Option<OpKind> {
         OpCode::CallNative => None,
         OpCode::IncRef => Some(OpKind::IncRef),
         OpCode::DecRef => Some(OpKind::DecRef),
-        OpCode::DelBoundary => Some(OpKind::DelBoundary),
+        OpCode::CustodyEnd => Some(OpKind::CustodyEnd),
         OpCode::BuildList => Some(OpKind::BuildList),
         OpCode::BuildDict => Some(OpKind::BuildDict),
         OpCode::BuildTuple => Some(OpKind::BuildTuple),
@@ -20872,7 +20872,7 @@ pub fn opcode_has_ssa_name_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -21082,9 +21082,9 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -21603,12 +21603,12 @@ pub const fn numeric_immediate_for_kind_table(
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -22073,12 +22073,12 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::ConstStr
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::Div
@@ -22635,12 +22635,12 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -23149,12 +23149,12 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -23662,12 +23662,12 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -24174,12 +24174,12 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -24686,12 +24686,12 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -25201,12 +25201,12 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -25713,12 +25713,12 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -26173,7 +26173,7 @@ pub const ALL_OPCODES: &[OpCode] = &[
     OpCode::CallNative,
     OpCode::IncRef,
     OpCode::DecRef,
-    OpCode::DelBoundary,
+    OpCode::CustodyEnd,
     OpCode::BuildList,
     OpCode::BuildDict,
     OpCode::BuildTuple,
@@ -26350,7 +26350,7 @@ pub fn opcode_allocation_failure_table(opcode: OpCode) -> AllocationFailure {
         OpCode::CallNative => AllocationFailure::Sized,
         OpCode::IncRef => AllocationFailure::None,
         OpCode::DecRef => AllocationFailure::None,
-        OpCode::DelBoundary => AllocationFailure::None,
+        OpCode::CustodyEnd => AllocationFailure::None,
         OpCode::BuildList => AllocationFailure::Fixed,
         OpCode::BuildDict => AllocationFailure::Fixed,
         OpCode::BuildTuple => AllocationFailure::Fixed,
@@ -26609,12 +26609,12 @@ pub const fn copy_kind_allocation_failure_table(kind: OpKind) -> AllocationFailu
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -27124,12 +27124,12 @@ pub const fn copy_kind_fresh_container_table(kind: OpKind) -> FreshContainerRule
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -27637,12 +27637,12 @@ pub const fn copy_kind_raises_table(kind: OpKind) -> bool {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -28149,12 +28149,12 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -28664,12 +28664,12 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -29176,12 +29176,12 @@ pub const fn copy_kind_is_code_free_read_table(kind: OpKind) -> bool {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -29679,12 +29679,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -30203,12 +30203,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -30719,12 +30719,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -31234,12 +31234,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -31748,12 +31748,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -32264,12 +32264,12 @@ impl OpKind {
             | OpKind::Contains
             | OpKind::Copy
             | OpKind::CopyVar
+            | OpKind::CustodyEnd
             | OpKind::DecRef
             | OpKind::DelAttr
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
-            | OpKind::DelBoundary
             | OpKind::DelIndex
             | OpKind::DeleteVar
             | OpKind::DictClear
@@ -32728,7 +32728,7 @@ pub fn opcode_requires_async_work_poll_after_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -32896,7 +32896,7 @@ pub fn opcode_fixed_result_count_table(opcode: OpCode) -> Option<usize> {
         OpCode::CallNative => Some(1),
         OpCode::IncRef => Some(0),
         OpCode::DecRef => Some(0),
-        OpCode::DelBoundary => Some(0),
+        OpCode::CustodyEnd => Some(0),
         OpCode::BuildList => Some(1),
         OpCode::BuildDict => Some(1),
         OpCode::BuildTuple => Some(1),
@@ -33174,7 +33174,7 @@ pub fn opcode_fuzz_tir_operand_count_table(opcode: OpCode) -> Option<usize> {
         OpCode::CallNative => None,
         OpCode::IncRef => Some(1),
         OpCode::DecRef => Some(1),
-        OpCode::DelBoundary => None,
+        OpCode::CustodyEnd => None,
         OpCode::BuildList => None,
         OpCode::BuildDict => None,
         OpCode::BuildTuple => None,
@@ -33340,7 +33340,7 @@ pub fn opcode_fuzz_tir_attr_payload_rule_table(opcode: OpCode) -> FuzzTirAttrPay
         OpCode::CallNative => FuzzTirAttrPayloadRule::None,
         OpCode::IncRef => FuzzTirAttrPayloadRule::None,
         OpCode::DecRef => FuzzTirAttrPayloadRule::None,
-        OpCode::DelBoundary => FuzzTirAttrPayloadRule::None,
+        OpCode::CustodyEnd => FuzzTirAttrPayloadRule::None,
         OpCode::BuildList => FuzzTirAttrPayloadRule::None,
         OpCode::BuildDict => FuzzTirAttrPayloadRule::None,
         OpCode::BuildTuple => FuzzTirAttrPayloadRule::None,
@@ -33513,7 +33513,7 @@ pub fn opcode_predicate_semantics(opcode: OpCode) -> Option<PredicateSemantics> 
         OpCode::CallNative => None,
         OpCode::IncRef => None,
         OpCode::DecRef => None,
-        OpCode::DelBoundary => None,
+        OpCode::CustodyEnd => None,
         OpCode::BuildList => None,
         OpCode::BuildDict => None,
         OpCode::BuildTuple => None,
@@ -33921,7 +33921,7 @@ pub fn opcode_accepts_operand_count(opcode: OpCode, count: usize) -> bool {
         OpCode::CallNative => true,
         OpCode::IncRef => count == 1,
         OpCode::DecRef => count == 1,
-        OpCode::DelBoundary => true,
+        OpCode::CustodyEnd => true,
         OpCode::BuildList => true,
         OpCode::BuildDict => count.is_multiple_of(2),
         OpCode::BuildTuple => true,
@@ -34167,7 +34167,7 @@ pub fn opcode_operand_independent_result_type_table(
         OpCode::CallNative => &[],
         OpCode::IncRef => &[],
         OpCode::DecRef => &[],
-        OpCode::DelBoundary => &[],
+        OpCode::CustodyEnd => &[],
         OpCode::BuildList => &[Some(OperandIndependentResultType::ListDynBox)],
         OpCode::BuildDict => &[Some(OperandIndependentResultType::DictDynBoxDynBox)],
         OpCode::BuildTuple => &[],
@@ -34378,7 +34378,7 @@ pub fn opcode_type_refine_attr_result_type_rule_table(
         OpCode::CallNative => TypeRefineAttrResultTypeRule::None,
         OpCode::IncRef => TypeRefineAttrResultTypeRule::None,
         OpCode::DecRef => TypeRefineAttrResultTypeRule::None,
-        OpCode::DelBoundary => TypeRefineAttrResultTypeRule::None,
+        OpCode::CustodyEnd => TypeRefineAttrResultTypeRule::None,
         OpCode::BuildList => TypeRefineAttrResultTypeRule::None,
         OpCode::BuildDict => TypeRefineAttrResultTypeRule::None,
         OpCode::BuildTuple => TypeRefineAttrResultTypeRule::None,
@@ -34569,7 +34569,7 @@ pub fn opcode_type_refine_operand_type_rule_table(opcode: OpCode) -> TypeRefineO
         OpCode::CallNative => TypeRefineOperandTypeRule::None,
         OpCode::IncRef => TypeRefineOperandTypeRule::None,
         OpCode::DecRef => TypeRefineOperandTypeRule::None,
-        OpCode::DelBoundary => TypeRefineOperandTypeRule::None,
+        OpCode::CustodyEnd => TypeRefineOperandTypeRule::None,
         OpCode::BuildList => TypeRefineOperandTypeRule::None,
         OpCode::BuildDict => TypeRefineOperandTypeRule::None,
         OpCode::BuildTuple => TypeRefineOperandTypeRule::BuildTuple,
@@ -34748,7 +34748,7 @@ pub fn opcode_sccp_constant_seed_rule_table(opcode: OpCode) -> SccpConstantSeedR
         OpCode::CallNative => SccpConstantSeedRule::None,
         OpCode::IncRef => SccpConstantSeedRule::None,
         OpCode::DecRef => SccpConstantSeedRule::None,
-        OpCode::DelBoundary => SccpConstantSeedRule::None,
+        OpCode::CustodyEnd => SccpConstantSeedRule::None,
         OpCode::BuildList => SccpConstantSeedRule::None,
         OpCode::BuildDict => SccpConstantSeedRule::None,
         OpCode::BuildTuple => SccpConstantSeedRule::None,
@@ -34941,7 +34941,7 @@ pub fn opcode_sccp_constant_eval_rule_table(opcode: OpCode) -> SccpConstantEvalR
         OpCode::CallNative => SccpConstantEvalRule::None,
         OpCode::IncRef => SccpConstantEvalRule::None,
         OpCode::DecRef => SccpConstantEvalRule::None,
-        OpCode::DelBoundary => SccpConstantEvalRule::None,
+        OpCode::CustodyEnd => SccpConstantEvalRule::None,
         OpCode::BuildList => SccpConstantEvalRule::None,
         OpCode::BuildDict => SccpConstantEvalRule::None,
         OpCode::BuildTuple => SccpConstantEvalRule::BuildTuple,
@@ -35108,7 +35108,7 @@ pub fn opcode_negated_predicate_table(opcode: OpCode) -> Option<OpCode> {
         OpCode::CallNative => None,
         OpCode::IncRef => None,
         OpCode::DecRef => None,
-        OpCode::DelBoundary => None,
+        OpCode::CustodyEnd => None,
         OpCode::BuildList => None,
         OpCode::BuildDict => None,
         OpCode::BuildTuple => None,
@@ -35296,7 +35296,7 @@ pub fn opcode_value_range_transfer_rule_table(opcode: OpCode) -> ValueRangeTrans
         OpCode::CallNative => ValueRangeTransferRule::None,
         OpCode::IncRef => ValueRangeTransferRule::None,
         OpCode::DecRef => ValueRangeTransferRule::None,
-        OpCode::DelBoundary => ValueRangeTransferRule::None,
+        OpCode::CustodyEnd => ValueRangeTransferRule::None,
         OpCode::BuildList => ValueRangeTransferRule::None,
         OpCode::BuildDict => ValueRangeTransferRule::None,
         OpCode::BuildTuple => ValueRangeTransferRule::None,
@@ -35478,7 +35478,7 @@ pub fn opcode_fast_path_expansion_rule_table(opcode: OpCode) -> FastPathExpansio
         OpCode::CallNative => FastPathExpansionRule::None,
         OpCode::IncRef => FastPathExpansionRule::None,
         OpCode::DecRef => FastPathExpansionRule::None,
-        OpCode::DelBoundary => FastPathExpansionRule::None,
+        OpCode::CustodyEnd => FastPathExpansionRule::None,
         OpCode::BuildList => FastPathExpansionRule::None,
         OpCode::BuildDict => FastPathExpansionRule::None,
         OpCode::BuildTuple => FastPathExpansionRule::None,
@@ -35660,7 +35660,7 @@ pub fn opcode_value_range_const_fold_rule_table(opcode: OpCode) -> ValueRangeCon
         OpCode::CallNative => ValueRangeConstFoldRule::None,
         OpCode::IncRef => ValueRangeConstFoldRule::None,
         OpCode::DecRef => ValueRangeConstFoldRule::None,
-        OpCode::DelBoundary => ValueRangeConstFoldRule::None,
+        OpCode::CustodyEnd => ValueRangeConstFoldRule::None,
         OpCode::BuildList => ValueRangeConstFoldRule::None,
         OpCode::BuildDict => ValueRangeConstFoldRule::None,
         OpCode::BuildTuple => ValueRangeConstFoldRule::None,
@@ -35836,7 +35836,7 @@ pub fn opcode_value_range_cond_narrow_rule_table(opcode: OpCode) -> ValueRangeCo
         OpCode::CallNative => ValueRangeCondNarrowRule::None,
         OpCode::IncRef => ValueRangeCondNarrowRule::None,
         OpCode::DecRef => ValueRangeCondNarrowRule::None,
-        OpCode::DelBoundary => ValueRangeCondNarrowRule::None,
+        OpCode::CustodyEnd => ValueRangeCondNarrowRule::None,
         OpCode::BuildList => ValueRangeCondNarrowRule::None,
         OpCode::BuildDict => ValueRangeCondNarrowRule::None,
         OpCode::BuildTuple => ValueRangeCondNarrowRule::None,
@@ -36016,7 +36016,7 @@ pub fn opcode_value_range_container_length_rule_table(
         OpCode::CallNative => ValueRangeContainerLengthRule::None,
         OpCode::IncRef => ValueRangeContainerLengthRule::None,
         OpCode::DecRef => ValueRangeContainerLengthRule::None,
-        OpCode::DelBoundary => ValueRangeContainerLengthRule::None,
+        OpCode::CustodyEnd => ValueRangeContainerLengthRule::None,
         OpCode::BuildList => ValueRangeContainerLengthRule::FixedLiteral,
         OpCode::BuildDict => ValueRangeContainerLengthRule::None,
         OpCode::BuildTuple => ValueRangeContainerLengthRule::FixedLiteral,
@@ -36193,7 +36193,7 @@ pub fn opcode_range_devirt_role_table(opcode: OpCode) -> RangeDevirtRole {
         OpCode::CallNative => RangeDevirtRole::None,
         OpCode::IncRef => RangeDevirtRole::None,
         OpCode::DecRef => RangeDevirtRole::None,
-        OpCode::DelBoundary => RangeDevirtRole::None,
+        OpCode::CustodyEnd => RangeDevirtRole::None,
         OpCode::BuildList => RangeDevirtRole::None,
         OpCode::BuildDict => RangeDevirtRole::None,
         OpCode::BuildTuple => RangeDevirtRole::None,
@@ -36375,7 +36375,7 @@ pub fn opcode_repr_raw_i64_full_deopt_seed_rule_table(
         OpCode::CallNative => ReprRawI64FullDeoptSeedRule::None,
         OpCode::IncRef => ReprRawI64FullDeoptSeedRule::None,
         OpCode::DecRef => ReprRawI64FullDeoptSeedRule::None,
-        OpCode::DelBoundary => ReprRawI64FullDeoptSeedRule::None,
+        OpCode::CustodyEnd => ReprRawI64FullDeoptSeedRule::None,
         OpCode::BuildList => ReprRawI64FullDeoptSeedRule::None,
         OpCode::BuildDict => ReprRawI64FullDeoptSeedRule::None,
         OpCode::BuildTuple => ReprRawI64FullDeoptSeedRule::None,
@@ -36579,7 +36579,7 @@ pub fn opcode_counted_loop_comparison_role_table(opcode: OpCode) -> CountedLoopC
         OpCode::CallNative => CountedLoopComparisonRole::None,
         OpCode::IncRef => CountedLoopComparisonRole::None,
         OpCode::DecRef => CountedLoopComparisonRole::None,
-        OpCode::DelBoundary => CountedLoopComparisonRole::None,
+        OpCode::CustodyEnd => CountedLoopComparisonRole::None,
         OpCode::BuildList => CountedLoopComparisonRole::None,
         OpCode::BuildDict => CountedLoopComparisonRole::None,
         OpCode::BuildTuple => CountedLoopComparisonRole::None,
@@ -36745,7 +36745,7 @@ pub fn opcode_counted_loop_inverted_comparison_table(opcode: OpCode) -> Option<O
         OpCode::CallNative => None,
         OpCode::IncRef => None,
         OpCode::DecRef => None,
-        OpCode::DelBoundary => None,
+        OpCode::CustodyEnd => None,
         OpCode::BuildList => None,
         OpCode::BuildDict => None,
         OpCode::BuildTuple => None,
@@ -36931,7 +36931,7 @@ pub fn opcode_gvn_numbering_role_table(opcode: OpCode) -> GvnNumberingRole {
         OpCode::CallNative => GvnNumberingRole::Never,
         OpCode::IncRef => GvnNumberingRole::Never,
         OpCode::DecRef => GvnNumberingRole::Never,
-        OpCode::DelBoundary => GvnNumberingRole::Never,
+        OpCode::CustodyEnd => GvnNumberingRole::Never,
         OpCode::BuildList => GvnNumberingRole::Never,
         OpCode::BuildDict => GvnNumberingRole::Never,
         OpCode::BuildTuple => GvnNumberingRole::Never,
@@ -37109,7 +37109,7 @@ pub fn opcode_gvn_value_key_kind_table(opcode: OpCode) -> Option<GvnValueKeyKind
         OpCode::CallNative => None,
         OpCode::IncRef => None,
         OpCode::DecRef => None,
-        OpCode::DelBoundary => None,
+        OpCode::CustodyEnd => None,
         OpCode::BuildList => None,
         OpCode::BuildDict => None,
         OpCode::BuildTuple => None,
@@ -37277,7 +37277,7 @@ pub fn opcode_is_proven_result_type_seed_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -37445,7 +37445,7 @@ pub fn opcode_has_local_only_operands_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => true,
         OpCode::DecRef => true,
-        OpCode::DelBoundary => true,
+        OpCode::CustodyEnd => true,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -37612,7 +37612,7 @@ pub fn opcode_is_escape_alloc_site_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => true,
         OpCode::BuildDict => true,
         OpCode::BuildTuple => true,
@@ -37777,7 +37777,7 @@ pub fn opcode_proves_immediate_on_true(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -37978,7 +37978,7 @@ pub fn opcode_refcount_balance_role_table(opcode: OpCode) -> RefcountBalanceRole
         OpCode::CallNative => RefcountBalanceRole::NotRefcountBalance,
         OpCode::IncRef => RefcountBalanceRole::Increment,
         OpCode::DecRef => RefcountBalanceRole::Decrement,
-        OpCode::DelBoundary => RefcountBalanceRole::NotRefcountBalance,
+        OpCode::CustodyEnd => RefcountBalanceRole::NotRefcountBalance,
         OpCode::BuildList => RefcountBalanceRole::NotRefcountBalance,
         OpCode::BuildDict => RefcountBalanceRole::NotRefcountBalance,
         OpCode::BuildTuple => RefcountBalanceRole::NotRefcountBalance,
@@ -38146,7 +38146,7 @@ pub fn opcode_is_lowered_state_machine_body_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -38313,7 +38313,7 @@ pub fn opcode_is_drop_insertion_return_deferral_barrier_table(opcode: OpCode) ->
         OpCode::CallNative => false,
         OpCode::IncRef => true,
         OpCode::DecRef => true,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -38502,7 +38502,7 @@ pub fn opcode_generator_fusion_poll_role_table(opcode: OpCode) -> GeneratorFusio
         OpCode::CallNative => GeneratorFusionPollRole::Neutral,
         OpCode::IncRef => GeneratorFusionPollRole::Neutral,
         OpCode::DecRef => GeneratorFusionPollRole::Neutral,
-        OpCode::DelBoundary => GeneratorFusionPollRole::Neutral,
+        OpCode::CustodyEnd => GeneratorFusionPollRole::Neutral,
         OpCode::BuildList => GeneratorFusionPollRole::Neutral,
         OpCode::BuildDict => GeneratorFusionPollRole::Neutral,
         OpCode::BuildTuple => GeneratorFusionPollRole::Neutral,
@@ -38679,7 +38679,7 @@ pub fn opcode_generator_fusion_iter_use_role_table(opcode: OpCode) -> GeneratorF
         OpCode::CallNative => GeneratorFusionIterUseRole::None,
         OpCode::IncRef => GeneratorFusionIterUseRole::None,
         OpCode::DecRef => GeneratorFusionIterUseRole::None,
-        OpCode::DelBoundary => GeneratorFusionIterUseRole::ExitRelease,
+        OpCode::CustodyEnd => GeneratorFusionIterUseRole::ExitRelease,
         OpCode::BuildList => GeneratorFusionIterUseRole::None,
         OpCode::BuildDict => GeneratorFusionIterUseRole::None,
         OpCode::BuildTuple => GeneratorFusionIterUseRole::None,
@@ -38848,7 +38848,7 @@ pub fn opcode_is_state_machine_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -39015,7 +39015,7 @@ pub fn opcode_is_temporary_release_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => true,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -39183,7 +39183,7 @@ pub fn opcode_is_custody_end_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => true,
+        OpCode::CustodyEnd => true,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -39360,7 +39360,7 @@ pub fn opcode_module_concurrency_marker_source_role_table(
         OpCode::CallNative => ModuleConcurrencyMarkerSourceRole::None,
         OpCode::IncRef => ModuleConcurrencyMarkerSourceRole::None,
         OpCode::DecRef => ModuleConcurrencyMarkerSourceRole::None,
-        OpCode::DelBoundary => ModuleConcurrencyMarkerSourceRole::None,
+        OpCode::CustodyEnd => ModuleConcurrencyMarkerSourceRole::None,
         OpCode::BuildList => ModuleConcurrencyMarkerSourceRole::None,
         OpCode::BuildDict => ModuleConcurrencyMarkerSourceRole::None,
         OpCode::BuildTuple => ModuleConcurrencyMarkerSourceRole::None,
@@ -39537,7 +39537,7 @@ pub fn opcode_module_slot_access_role_table(opcode: OpCode) -> ModuleSlotAccessR
         OpCode::CallNative => ModuleSlotAccessRole::None,
         OpCode::IncRef => ModuleSlotAccessRole::None,
         OpCode::DecRef => ModuleSlotAccessRole::None,
-        OpCode::DelBoundary => ModuleSlotAccessRole::None,
+        OpCode::CustodyEnd => ModuleSlotAccessRole::None,
         OpCode::BuildList => ModuleSlotAccessRole::None,
         OpCode::BuildDict => ModuleSlotAccessRole::None,
         OpCode::BuildTuple => ModuleSlotAccessRole::None,
@@ -39715,7 +39715,7 @@ pub fn opcode_fresh_container_rule_table(opcode: OpCode) -> FreshContainerRule {
         OpCode::CallNative => FreshContainerRule::None,
         OpCode::IncRef => FreshContainerRule::None,
         OpCode::DecRef => FreshContainerRule::None,
-        OpCode::DelBoundary => FreshContainerRule::None,
+        OpCode::CustodyEnd => FreshContainerRule::None,
         OpCode::BuildList => FreshContainerRule::None,
         OpCode::BuildDict => FreshContainerRule::Dict,
         OpCode::BuildTuple => FreshContainerRule::Tuple,
@@ -39892,7 +39892,7 @@ pub fn opcode_boxed_allocation_layout_rule_table(opcode: OpCode) -> BoxedAllocat
         OpCode::CallNative => BoxedAllocationLayoutRule::None,
         OpCode::IncRef => BoxedAllocationLayoutRule::None,
         OpCode::DecRef => BoxedAllocationLayoutRule::None,
-        OpCode::DelBoundary => BoxedAllocationLayoutRule::None,
+        OpCode::CustodyEnd => BoxedAllocationLayoutRule::None,
         OpCode::BuildList => BoxedAllocationLayoutRule::None,
         OpCode::BuildDict => BoxedAllocationLayoutRule::None,
         OpCode::BuildTuple => BoxedAllocationLayoutRule::None,
@@ -40071,7 +40071,7 @@ pub fn opcode_tir_verify_attr_rule_table(opcode: OpCode) -> TirVerifyAttrRule {
         OpCode::CallNative => TirVerifyAttrRule::None,
         OpCode::IncRef => TirVerifyAttrRule::None,
         OpCode::DecRef => TirVerifyAttrRule::None,
-        OpCode::DelBoundary => TirVerifyAttrRule::None,
+        OpCode::CustodyEnd => TirVerifyAttrRule::None,
         OpCode::BuildList => TirVerifyAttrRule::None,
         OpCode::BuildDict => TirVerifyAttrRule::None,
         OpCode::BuildTuple => TirVerifyAttrRule::None,
@@ -40250,7 +40250,7 @@ pub fn opcode_strength_reduction_rule_table(opcode: OpCode) -> StrengthReduction
         OpCode::CallNative => StrengthReductionRule::None,
         OpCode::IncRef => StrengthReductionRule::None,
         OpCode::DecRef => StrengthReductionRule::None,
-        OpCode::DelBoundary => StrengthReductionRule::None,
+        OpCode::CustodyEnd => StrengthReductionRule::None,
         OpCode::BuildList => StrengthReductionRule::None,
         OpCode::BuildDict => StrengthReductionRule::None,
         OpCode::BuildTuple => StrengthReductionRule::None,
@@ -40428,7 +40428,7 @@ pub fn opcode_scev_expr_rule_table(opcode: OpCode) -> ScevExprRule {
         OpCode::CallNative => ScevExprRule::None,
         OpCode::IncRef => ScevExprRule::None,
         OpCode::DecRef => ScevExprRule::None,
-        OpCode::DelBoundary => ScevExprRule::None,
+        OpCode::CustodyEnd => ScevExprRule::None,
         OpCode::BuildList => ScevExprRule::None,
         OpCode::BuildDict => ScevExprRule::None,
         OpCode::BuildTuple => ScevExprRule::None,
@@ -40606,7 +40606,7 @@ pub fn opcode_checked_int_loop_rule_table(opcode: OpCode) -> CheckedIntLoopRule 
         OpCode::CallNative => CheckedIntLoopRule::None,
         OpCode::IncRef => CheckedIntLoopRule::None,
         OpCode::DecRef => CheckedIntLoopRule::None,
-        OpCode::DelBoundary => CheckedIntLoopRule::None,
+        OpCode::CustodyEnd => CheckedIntLoopRule::None,
         OpCode::BuildList => CheckedIntLoopRule::None,
         OpCode::BuildDict => CheckedIntLoopRule::None,
         OpCode::BuildTuple => CheckedIntLoopRule::None,
@@ -40783,7 +40783,7 @@ pub fn opcode_checked_demotion_rule_table(opcode: OpCode) -> CheckedDemotionRule
         OpCode::CallNative => CheckedDemotionRule::None,
         OpCode::IncRef => CheckedDemotionRule::None,
         OpCode::DecRef => CheckedDemotionRule::None,
-        OpCode::DelBoundary => CheckedDemotionRule::None,
+        OpCode::CustodyEnd => CheckedDemotionRule::None,
         OpCode::BuildList => CheckedDemotionRule::None,
         OpCode::BuildDict => CheckedDemotionRule::None,
         OpCode::BuildTuple => CheckedDemotionRule::None,
@@ -40962,7 +40962,7 @@ pub fn opcode_method_lookup_rule_table(opcode: OpCode) -> MethodLookupRule {
         OpCode::CallNative => MethodLookupRule::None,
         OpCode::IncRef => MethodLookupRule::None,
         OpCode::DecRef => MethodLookupRule::None,
-        OpCode::DelBoundary => MethodLookupRule::None,
+        OpCode::CustodyEnd => MethodLookupRule::None,
         OpCode::BuildList => MethodLookupRule::None,
         OpCode::BuildDict => MethodLookupRule::None,
         OpCode::BuildTuple => MethodLookupRule::None,
@@ -41140,7 +41140,7 @@ pub fn opcode_method_pair_use_table(opcode: OpCode) -> MethodPairUse {
         OpCode::CallNative => MethodPairUse::None,
         OpCode::IncRef => MethodPairUse::None,
         OpCode::DecRef => MethodPairUse::None,
-        OpCode::DelBoundary => MethodPairUse::None,
+        OpCode::CustodyEnd => MethodPairUse::None,
         OpCode::BuildList => MethodPairUse::None,
         OpCode::BuildDict => MethodPairUse::None,
         OpCode::BuildTuple => MethodPairUse::None,
@@ -41305,7 +41305,7 @@ pub fn opcode_is_ownership_held_view_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -41470,7 +41470,7 @@ pub fn opcode_is_late_compiled_function_reference_table(opcode: OpCode) -> bool 
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -41635,7 +41635,7 @@ pub fn opcode_is_immediate_tag_test_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -41805,7 +41805,7 @@ pub fn opcode_is_inliner_numeric_raw_lane_consumer_table(opcode: OpCode) -> bool
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -41973,7 +41973,7 @@ pub fn opcode_sets_exception_handling_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -42140,7 +42140,7 @@ pub fn opcode_is_exception_handler_region_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -42307,7 +42307,7 @@ pub fn opcode_is_structured_scf_marker_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -42477,7 +42477,7 @@ pub fn opcode_requires_i64_zero_divisor_guard_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -42644,7 +42644,7 @@ pub fn opcode_requires_i64_shift_count_guard_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -42811,7 +42811,7 @@ pub fn opcode_has_exception_label_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -42978,7 +42978,7 @@ pub fn opcode_is_exception_transfer_edge_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => false,
         OpCode::BuildDict => false,
         OpCode::BuildTuple => false,
@@ -43152,7 +43152,7 @@ pub fn opcode_exception_region_nesting_role_table(opcode: OpCode) -> ExceptionRe
         OpCode::CallNative => ExceptionRegionNestingRole::None,
         OpCode::IncRef => ExceptionRegionNestingRole::None,
         OpCode::DecRef => ExceptionRegionNestingRole::None,
-        OpCode::DelBoundary => ExceptionRegionNestingRole::None,
+        OpCode::CustodyEnd => ExceptionRegionNestingRole::None,
         OpCode::BuildList => ExceptionRegionNestingRole::None,
         OpCode::BuildDict => ExceptionRegionNestingRole::None,
         OpCode::BuildTuple => ExceptionRegionNestingRole::None,
@@ -44668,8 +44668,8 @@ impl OpCode {
                 code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
-            Self::DelBoundary => &OpcodeDefinition {
-                mnemonic: "del_boundary",
+            Self::CustodyEnd => &OpcodeDefinition {
+                mnemonic: "custody_end",
                 effects: OpcodeEffects {
                     nothrow: true,
                     may_call_python: true,
@@ -45661,7 +45661,7 @@ pub struct PassDeltaOpcodeFacts {
     pub rc_event: bool,
     pub inc_ref: bool,
     pub dec_ref: bool,
-    pub del_boundary: bool,
+    pub custody_end: bool,
     pub exception_event: bool,
     pub heap_alloc: bool,
 }
@@ -45676,7 +45676,7 @@ const PASS_DELTA_OPCODE_FACTS_NONE: PassDeltaOpcodeFacts = PassDeltaOpcodeFacts 
     rc_event: false,
     inc_ref: false,
     dec_ref: false,
-    del_boundary: false,
+    custody_end: false,
     exception_event: false,
     heap_alloc: false,
 };
@@ -45821,9 +45821,9 @@ pub fn opcode_pass_delta_facts_table(opcode: OpCode) -> PassDeltaOpcodeFacts {
             dec_ref: true,
             ..PASS_DELTA_OPCODE_FACTS_NONE
         },
-        OpCode::DelBoundary => PassDeltaOpcodeFacts {
+        OpCode::CustodyEnd => PassDeltaOpcodeFacts {
             rc_event: true,
-            del_boundary: true,
+            custody_end: true,
             ..PASS_DELTA_OPCODE_FACTS_NONE
         },
         OpCode::BuildList => PASS_DELTA_OPCODE_FACTS_NONE,
@@ -46029,7 +46029,7 @@ pub fn opcode_literal_payload_kind_table(opcode: OpCode) -> Option<LiteralPayloa
         OpCode::CallNative => None,
         OpCode::IncRef => None,
         OpCode::DecRef => None,
-        OpCode::DelBoundary => None,
+        OpCode::CustodyEnd => None,
         OpCode::BuildList => None,
         OpCode::BuildDict => None,
         OpCode::BuildTuple => None,
@@ -46222,7 +46222,7 @@ pub fn opcode_canonicalize_commutative_domain_table(
         OpCode::CallNative => None,
         OpCode::IncRef => None,
         OpCode::DecRef => None,
-        OpCode::DelBoundary => None,
+        OpCode::CustodyEnd => None,
         OpCode::BuildList => None,
         OpCode::BuildDict => None,
         OpCode::BuildTuple => None,
@@ -46388,7 +46388,7 @@ pub fn opcode_swapped_comparison_for_canonicalize_table(opcode: OpCode) -> Optio
         OpCode::CallNative => None,
         OpCode::IncRef => None,
         OpCode::DecRef => None,
-        OpCode::DelBoundary => None,
+        OpCode::CustodyEnd => None,
         OpCode::BuildList => None,
         OpCode::BuildDict => None,
         OpCode::BuildTuple => None,
@@ -46846,7 +46846,7 @@ pub fn opcode_canonicalize_binary_rules_table(opcode: OpCode) -> &'static [Canon
         OpCode::CallNative => &[],
         OpCode::IncRef => &[],
         OpCode::DecRef => &[],
-        OpCode::DelBoundary => &[],
+        OpCode::CustodyEnd => &[],
         OpCode::BuildList => &[],
         OpCode::BuildDict => &[],
         OpCode::BuildTuple => &[],
@@ -47106,7 +47106,7 @@ pub fn opcode_operand_ownership_table(opcode: OpCode, operand_idx: usize) -> Ope
         OpCode::CallNative => OperandOwnership::Borrowed,
         OpCode::IncRef => OperandOwnership::Borrowed,
         OpCode::DecRef => OperandOwnership::Consumed,
-        OpCode::DelBoundary => OperandOwnership::Borrowed,
+        OpCode::CustodyEnd => OperandOwnership::Borrowed,
         OpCode::BuildList => OperandOwnership::Borrowed,
         OpCode::BuildDict => OperandOwnership::Borrowed,
         OpCode::BuildTuple => OperandOwnership::Borrowed,
@@ -47339,12 +47339,12 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -47842,12 +47842,12 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -48357,12 +48357,12 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -48878,12 +48878,12 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -49341,7 +49341,7 @@ pub fn opcode_result_absorbs_operand_ownership_table(opcode: OpCode) -> bool {
         OpCode::CallNative => false,
         OpCode::IncRef => false,
         OpCode::DecRef => false,
-        OpCode::DelBoundary => false,
+        OpCode::CustodyEnd => false,
         OpCode::BuildList => true,
         OpCode::BuildDict => true,
         OpCode::BuildTuple => true,
@@ -49569,12 +49569,12 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -50084,12 +50084,12 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -50601,12 +50601,12 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::Contains
         | OpKind::Copy
         | OpKind::CopyVar
+        | OpKind::CustodyEnd
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
         | OpKind::DelAttrGenericPtr
         | OpKind::DelAttrName
-        | OpKind::DelBoundary
         | OpKind::DelIndex
         | OpKind::DeleteVar
         | OpKind::DictClear
@@ -51234,7 +51234,7 @@ pub fn opcode_result_validity_table(opcode: OpCode, result_idx: usize) -> Result
         OpCode::CallNative => ResultValidity::AlwaysValid,
         OpCode::IncRef => ResultValidity::AlwaysValid,
         OpCode::DecRef => ResultValidity::AlwaysValid,
-        OpCode::DelBoundary => ResultValidity::AlwaysValid,
+        OpCode::CustodyEnd => ResultValidity::AlwaysValid,
         OpCode::BuildList => ResultValidity::AlwaysValid,
         OpCode::BuildDict => ResultValidity::AlwaysValid,
         OpCode::BuildTuple => ResultValidity::AlwaysValid,
@@ -51322,7 +51322,7 @@ pub fn opcode_result_is_conditionally_valid_only_on_edge(
 
 /// Python lifetime release-boundary fact: which operand roots an opcode
 /// explicitly releases. This is separate from operand ownership: `DecRef`
-/// consumes/releases all operands, `DelBoundary` marks a variable lifetime
+/// consumes/releases all operands, `CustodyEnd` marks a variable lifetime
 /// boundary, and `DeleteVar` releases the old slot occupant at operand 1
 /// after storing the missing sentinel. DropInsertion and diagnostics use
 /// this table to avoid pass-local release hand lists.
@@ -51432,7 +51432,7 @@ pub fn opcode_explicit_release_operands_table(
         OpCode::CallNative => ExplicitReleaseOperands::None,
         OpCode::IncRef => ExplicitReleaseOperands::None,
         OpCode::DecRef => ExplicitReleaseOperands::All,
-        OpCode::DelBoundary => ExplicitReleaseOperands::All,
+        OpCode::CustodyEnd => ExplicitReleaseOperands::All,
         OpCode::BuildList => ExplicitReleaseOperands::None,
         OpCode::BuildDict => ExplicitReleaseOperands::None,
         OpCode::BuildTuple => ExplicitReleaseOperands::None,

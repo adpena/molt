@@ -2351,7 +2351,7 @@ def _validate_pass_delta_opcode_facts(data: dict) -> None:
     for key in (
         "pass_delta_inc_ref_opcodes",
         "pass_delta_dec_ref_opcodes",
-        "pass_delta_del_boundary_opcodes",
+        "pass_delta_custody_end_opcodes",
     ):
         extra = sorted(set(data.get(key, [])) - rc_events)
         if extra:

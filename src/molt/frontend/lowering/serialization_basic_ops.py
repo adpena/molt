@@ -713,9 +713,9 @@ class SerializationBasicOpsMixin(GeneratorMixinBase):
             if custody is not None:
                 entry["argument_custody"] = custody
             ctx.json_ops.append(entry)
-        elif op.kind == FrontendKinds.DEL_BOUNDARY:
+        elif op.kind == FrontendKinds.CUSTODY_END:
             entry: SimpleIROp = {
-                "kind": "del_boundary",
+                "kind": "custody_end",
                 "args": [arg.name for arg in op.args],
             }
             boundary_var = (op.metadata or {}).get("var")

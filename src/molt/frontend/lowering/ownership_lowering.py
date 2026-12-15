@@ -16,4 +16,4 @@ class OwnershipLoweringMixin(GeneratorMixinBase):
         """
         if value is None or value.name == "none":
             return
-        self.emit(MoltOp(kind="DEL_BOUNDARY", args=[value], result=MoltValue("none")))
+        self.emit(MoltOp(kind="CUSTODY_END", args=[value], result=MoltValue("none")))

@@ -295,7 +295,7 @@ fn store_var_boundary_transferred_to_cleanup_block_arg_releases_once() {
             id: cleanup_arg,
             ty: TirType::DynBox,
         }],
-        ops: vec![op(OpCode::DelBoundary, vec![cleanup_arg], vec![])],
+        ops: vec![op(OpCode::CustodyEnd, vec![cleanup_arg], vec![])],
         terminator: Terminator::Return { values: vec![] },
     });
 
@@ -402,7 +402,7 @@ fn store_var_transfer_phi_live_in_descendant_blocks_old_root_drop() {
     func.insert_block(TirBlock {
         id: ret,
         args: vec![],
-        ops: vec![op(OpCode::DelBoundary, vec![phi], vec![])],
+        ops: vec![op(OpCode::CustodyEnd, vec![phi], vec![])],
         terminator: Terminator::Return { values: vec![] },
     });
 
@@ -499,7 +499,7 @@ fn returned_phi_alias_keeps_transferred_owner_across_cleanup_blocks() {
             args: vec![],
             ops: vec![
                 original_copy_with_operands(molt_ir::OpKind::ListNew, vec![], vec![other]),
-                op(OpCode::DelBoundary, vec![stored], vec![]),
+                op(OpCode::CustodyEnd, vec![stored], vec![]),
             ],
             terminator: Terminator::Branch {
                 target: join,
@@ -719,7 +719,7 @@ fn store_var_boundary_mixed_return_paths_split_non_transfer_release() {
             id: selected,
             ty: TirType::DynBox,
         }],
-        ops: vec![op(OpCode::DelBoundary, vec![selected], vec![])],
+        ops: vec![op(OpCode::CustodyEnd, vec![selected], vec![])],
         terminator: Terminator::Return { values: vec![] },
     });
 
@@ -864,7 +864,7 @@ fn store_var_rebind_epoch_closes_old_scope_cleanup_candidate() {
             id: cleanup_phi,
             ty: TirType::DynBox,
         }],
-        ops: vec![op(OpCode::DelBoundary, vec![cleanup_phi], vec![])],
+        ops: vec![op(OpCode::CustodyEnd, vec![cleanup_phi], vec![])],
         terminator: Terminator::Return { values: vec![] },
     });
 
@@ -1071,9 +1071,9 @@ fn owned_root_forwarded_to_three_owned_phis_gets_two_retains() {
             },
         ],
         ops: vec![
-            op(OpCode::DelBoundary, vec![a], vec![]),
-            op(OpCode::DelBoundary, vec![b], vec![]),
-            op(OpCode::DelBoundary, vec![c], vec![]),
+            op(OpCode::CustodyEnd, vec![a], vec![]),
+            op(OpCode::CustodyEnd, vec![b], vec![]),
+            op(OpCode::CustodyEnd, vec![c], vec![]),
         ],
         terminator: Terminator::Return { values: vec![] },
     });
@@ -1155,7 +1155,7 @@ fn store_var_boundary_transferred_through_loop_phi_releases_phi_once() {
         id: body,
         args: vec![],
         ops: {
-            let rebind_boundary = op(OpCode::DelBoundary, vec![current_phi], vec![]);
+            let rebind_boundary = op(OpCode::CustodyEnd, vec![current_phi], vec![]);
             vec![
                 rebind_boundary,
                 original_copy_with_operands(molt_ir::OpKind::SetNew, vec![], vec![next_owner]),
@@ -1171,7 +1171,7 @@ fn store_var_boundary_transferred_through_loop_phi_releases_phi_once() {
             args: vec![next_stored],
         },
     });
-    let exit_boundary = op(OpCode::DelBoundary, vec![current_phi], vec![]);
+    let exit_boundary = op(OpCode::CustodyEnd, vec![current_phi], vec![]);
     func.insert_block(TirBlock {
         id: exit,
         args: vec![],
@@ -2147,7 +2147,7 @@ fn edge_dying_skips_finalizer_boundary_owned_local_root() {
 }
 
 #[test]
-fn explicit_decref_is_the_finalizer_del_boundary() {
+fn explicit_decref_is_the_finalizer_custody_end() {
     let mut func = TirFunction::new(
         "finalizer_del".into(),
         vec![],
@@ -2244,7 +2244,7 @@ fn delete_var_releases_old_slot_at_delete_boundary() {
 
 #[test]
 fn positive_named_ownership_not_finalizer_absence_selects_python_boundary() {
-    // This boundaryless TIR fixture deliberately omits frontend DEL_BOUNDARY
+    // This boundaryless TIR fixture deliberately omits frontend CUSTODY_END
     // at return. Ordinary source lowering already emits that explicit authority.
     for producer_kind in [OpCode::Call, OpCode::ObjectNewBound] {
         for known_absence_hint in [false, true] {

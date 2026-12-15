@@ -331,10 +331,10 @@ pass_delta_generic_call_opcodes = [
 pass_delta_direct_call_opcodes = ["Call"]
 pass_delta_method_call_opcodes = ["CallMethod", "CallLoadedMethod"]
 pass_delta_runtime_helper_call_opcodes = ["CallBuiltin"]
-pass_delta_rc_event_opcodes = ["IncRef", "DecRef", "DelBoundary"]
+pass_delta_rc_event_opcodes = ["IncRef", "DecRef", "CustodyEnd"]
 pass_delta_inc_ref_opcodes = ["IncRef"]
 pass_delta_dec_ref_opcodes = ["DecRef"]
-pass_delta_del_boundary_opcodes = ["DelBoundary"]
+pass_delta_custody_end_opcodes = ["CustodyEnd"]
 pass_delta_exception_event_opcodes = [
     "Raise",
     "CheckException",
@@ -422,7 +422,7 @@ simpleir_exception_semantics_kinds = [
 ]
 simpleir_deterministic_lifetime_semantics_kinds = [
     "inc_ref", "dec_ref", "borrow", "release",
-    "free", "del_boundary", "delete_var",
+    "free", "custody_end", "delete_var",
 ]
 # Terminal drop-phase completion markers prove pipeline state but perform no
 # runtime lifetime action. They need explicit neutral classification because
@@ -1187,7 +1187,7 @@ canonicalize_binary_rules = [
 opcode_has_local_only_operands_opcodes = [
     "CheckException",
     "DecRef",
-    "DelBoundary",
+    "CustodyEnd",
     "DeleteVar",
     "AsyncWorkPending",
     "ExceptionPending",
@@ -1311,7 +1311,7 @@ generator_fusion_poll_reject_opcodes = [
 
 # generator_fusion_iter_use_roles: allowed uses of the raw iterator value while
 # proving a generator poll can be fused. IterNextUnboxed is the required consuming next
-# use; DelBoundary is the loop
+# use; CustodyEnd is the loop
 # exit's custody end of its iterator (CPython's END_FOR/POP_TOP, HF-492), which the splice
 # deletes because the elided frame has no object and its promoted slots are
 # released by their own SSA lifetimes. Any other use is a recorded refusal
@@ -1319,7 +1319,7 @@ generator_fusion_poll_reject_opcodes = [
 # and terminator non-use.
 generator_fusion_iter_use_roles = [
     { opcode = "IterNextUnboxed", role = "next_use" },
-    { opcode = "DelBoundary", role = "exit_release" },
+    { opcode = "CustodyEnd", role = "exit_release" },
 ]
 
 # state_machine_opcodes: generator/async/coroutine suspension machinery that
@@ -1345,7 +1345,7 @@ temporary_release_opcodes = ["DecRef"]
 # its custody ends with it. Drop insertion is the one consumer that turns a
 # custody end into a release (DecRef when the root is pass-owned, nothing
 # otherwise); no custody end reaches codegen (HF-492).
-custody_end_opcodes = ["DelBoundary"]
+custody_end_opcodes = ["CustodyEnd"]
 
 state_machine_opcodes = [
     "AllocTask",
@@ -2011,7 +2011,7 @@ alias_slot_typed_store_opcodes = [
 alias_slot_never_observer_opcodes = [
     "CheckException",
     "DecRef",
-    "DelBoundary",
+    "CustodyEnd",
     "IncRef",
 ]
 
@@ -2700,7 +2700,7 @@ opcode = "DeleteVar"
 operand = 1
 
 [[explicit_release_operand]]
-opcode = "DelBoundary"
+opcode = "CustodyEnd"
 operand = "all"
 
 # ===========================================================================
@@ -4115,7 +4115,7 @@ result_absorbs_operands = false
 # The drop phase normalizes it to DecRef when the root is pass-owned and deletes
 # it otherwise, so backend lowerings never need a second release authority.
 [[opcode]]
-name = "DelBoundary"
+name = "CustodyEnd"
 integer_operand_use = "never"
 may_call_python = true
 may_throw = false
@@ -5344,9 +5344,9 @@ aliases = ["release"]
 mapper_opcode = "DecRef"
 
 [[kind]]
-canonical = "del_boundary"
+canonical = "custody_end"
 aliases = []
-mapper_opcode = "DelBoundary"
+mapper_opcode = "CustodyEnd"
 
 [[kind]]
 canonical = "build_list"
@@ -6863,8 +6863,8 @@ opcode = "IsNot"
 # A custody end never raises: its release runs a finalizer whose exception
 # CPython reports as unraisable.
 [[frontend_check_exception_skip]]
-kind = "DEL_BOUNDARY"
-opcode = "DelBoundary"
+kind = "CUSTODY_END"
+opcode = "CustodyEnd"
 
 [[frontend_check_exception_skip]]
 kind = "TUPLE_NEW"

@@ -1140,7 +1140,7 @@ fn rc_pairs_do_not_cross_python_callbacks_or_unrelated_finalizers() {
         (OpCode::DecRef, false),
         (OpCode::Free, false),
         (OpCode::DeleteVar, false),
-        (OpCode::DelBoundary, false),
+        (OpCode::CustodyEnd, false),
     ] {
         let mut func = make_func();
         let root = func.fresh_value();

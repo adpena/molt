@@ -17,7 +17,7 @@
 //!   links its own record releases its home bindings last, in the target's
 //!   slot clear order (last slot first on CPython 3.14+), as its record would.
 //!   Then come its `Borrowed` bindings, as the caller releases a
-//!   borrowed argument after the call. Each release is a `DelBoundary`: a
+//!   borrowed argument after the call. Each release is a `CustodyEnd`: a
 //!   Python boundary that the caller's DropInsertion places once and never
 //!   moves.
 //! * **Result.** A return that names a frame binding returns an owned
@@ -355,7 +355,7 @@ fn prepare_activation(
     let mut body = callee.clone();
     for block in body.blocks_mut() {
         block.ops.retain_mut(|op| {
-            if op.opcode != OpCode::DelBoundary {
+            if op.opcode != OpCode::CustodyEnd {
                 return true;
             }
             op.operands
@@ -450,7 +450,7 @@ fn prepare_activation(
                 *value = capture;
             }
         }
-        teardown.extend(releases.into_iter().map(del_boundary));
+        teardown.extend(releases.into_iter().map(custody_end));
         let block = body.get_block_mut(exit).expect("frame exit block");
         block.ops.extend(teardown);
         if let Terminator::Return { values: returned } = &mut block.terminator {
@@ -470,7 +470,7 @@ pub(super) fn releases_unowned_parameter(
     let released: Vec<ValueId> = callee
         .blocks()
         .flat_map(|block| &block.ops)
-        .filter(|op| op.opcode != OpCode::DelBoundary)
+        .filter(|op| op.opcode != OpCode::CustodyEnd)
         .flat_map(released_operands)
         .collect();
     if released.is_empty() {
@@ -502,8 +502,8 @@ fn released_operands(op: &TirOp) -> Vec<ValueId> {
 }
 
 /// The Python boundary that ends the binding `value`.
-fn del_boundary(value: ValueId) -> TirOp {
-    TirOp::new(OpCode::DelBoundary, vec![value], Vec::new())
+fn custody_end(value: ValueId) -> TirOp {
+    TirOp::new(OpCode::CustodyEnd, vec![value], Vec::new())
 }
 
 /// The type `func` gives `value`, an op result or a block argument.

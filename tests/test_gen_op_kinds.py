@@ -647,7 +647,7 @@ def test_explicit_release_operand_contract_covers_python_release_ops() -> None:
         row["opcode"]: row["operand"]
         for row in data.get("explicit_release_operand", [])
     }
-    assert release_rows == {"DecRef": "all", "DeleteVar": 1, "DelBoundary": "all"}
+    assert release_rows == {"DecRef": "all", "DeleteVar": 1, "CustodyEnd": "all"}
 
     rendered = gen.render_rs(data)
     selected_block = rendered.split(
@@ -896,7 +896,7 @@ def test_verify_result_arity_delegates_to_generated_table() -> None:
         "Yield": "zero",
         "YieldFrom": "zero",
         "Free": "zero",
-        "DelBoundary": "zero",
+        "CustodyEnd": "zero",
         "ExceptionPending": "one",
         "FunctionDefaultsVersion": "one",
         "TryStart": "zero",
@@ -2575,7 +2575,7 @@ def test_local_only_operand_authority_is_generated_and_fail_closed() -> None:
         "IncRef",
         "DecRef",
         "DeleteVar",
-        "DelBoundary",
+        "CustodyEnd",
         "Free",
         "CheckException",
         "ExceptionPending",
@@ -2677,7 +2677,7 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
     iter_use_roles = [
         {"opcode": "IterNextUnboxed", "role": "next_use"},
         # HF-492's loop-exit custody end of the iterator, deleted with the frame.
-        {"opcode": "DelBoundary", "role": "exit_release"},
+        {"opcode": "CustodyEnd", "role": "exit_release"},
     ]
     assert data["generator_fusion_iter_use_roles"] == iter_use_roles
 
@@ -2704,7 +2704,7 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
     assert "OpCode::IterNext => GeneratorFusionIterUseRole::None," in iter_use_block
     assert "OpCode::Is => GeneratorFusionIterUseRole::None," in iter_use_block
     assert (
-        "OpCode::DelBoundary => GeneratorFusionIterUseRole::ExitRelease,"
+        "OpCode::CustodyEnd => GeneratorFusionIterUseRole::ExitRelease,"
         in iter_use_block
     )
     assert "OpCode::Add => GeneratorFusionIterUseRole::None," in iter_use_block
@@ -2854,7 +2854,7 @@ def test_drop_insertion_return_deferral_barriers_delegate_to_generated_table() -
 
     expected = {"DecRef", "Free", "IncRef"}
     assert set(data["drop_insertion_return_deferral_barrier_opcodes"]) == expected
-    assert "DelBoundary" not in expected
+    assert "CustodyEnd" not in expected
     assert expected.isdisjoint(data["lowered_state_machine_body_opcodes"])
 
     table_block = rendered.split(
@@ -4215,7 +4215,7 @@ def test_generated_python_canonicalizes_rc_aliases_for_analysis() -> None:
         py.BINARY_IMAGE_STACK_ALLOC_ROOT_KINDS
     )
     assert "list_new" in py.BINARY_IMAGE_HEAP_ALLOC_ROOT_KINDS
-    assert "del_boundary" in py.BINARY_IMAGE_REF_RELEASE_KINDS
+    assert "custody_end" in py.BINARY_IMAGE_REF_RELEASE_KINDS
 
 
 def test_binary_image_analysis_consumes_generated_allocation_sets() -> None:

@@ -1760,7 +1760,7 @@ fn split_keeps_entry_custody_on_the_stub_and_moves_transferred_bindings() {
         value: Some(4),
         ..OpIR::new(molt_ir::OpKind::Line)
     });
-    ops.push(make_ref_op(molt_ir::OpKind::DelBoundary, "owned"));
+    ops.push(make_ref_op(molt_ir::OpKind::CustodyEnd, "owned"));
     ops.push(make_op(molt_ir::OpKind::RetVoid));
     let func = FunctionIR {
         return_abi: molt_ir::FunctionReturnAbi::Void,
@@ -1820,7 +1820,7 @@ fn split_keeps_entry_custody_on_the_stub_and_moves_transferred_bindings() {
         stub.ops[allocation + 1].kind,
         molt_ir::OpKind::CheckException
     );
-    assert_eq!(stub.ops[allocation + 2].kind, molt_ir::OpKind::DelBoundary);
+    assert_eq!(stub.ops[allocation + 2].kind, molt_ir::OpKind::CustodyEnd);
     assert_eq!(
         stub.ops[allocation + 2].args.as_deref(),
         Some(&["owned".to_string()][..]),

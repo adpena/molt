@@ -380,10 +380,10 @@ fn inline_classification_preserves_custody_and_callback_precedence() {
     for (custody, release, unowned_release) in [
         (ParameterCustody::Transferred, None, false),
         (ParameterCustody::Borrowed, None, false),
-        (ParameterCustody::Borrowed, Some(OpCode::DelBoundary), false),
+        (ParameterCustody::Borrowed, Some(OpCode::CustodyEnd), false),
         (
             ParameterCustody::Transferred,
-            Some(OpCode::DelBoundary),
+            Some(OpCode::CustodyEnd),
             false,
         ),
         (
@@ -399,7 +399,7 @@ fn inline_classification_preserves_custody_and_callback_precedence() {
         callee.set_parameter_custody(&[ParameterCustody::Borrowed, custody]);
         if let Some(opcode) = release {
             // DeleteVar releases operand 1 and defines its boundary result;
-            // DelBoundary and DecRef each have one operand and no result.
+            // CustodyEnd and DecRef each have one operand and no result.
             let released = ValueId(1);
             let (operands, results) = if opcode == OpCode::DeleteVar {
                 let result = callee.fresh_value();

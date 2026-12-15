@@ -912,7 +912,7 @@ fn a_lifetime_boundary_is_no_escape() {
         op(OpCode::ConstNone, vec![], vec![ValueId(5)]),
         const_int(7, ValueId(11)),
         tuple,
-        op(OpCode::DelBoundary, vec![ValueId(10)], vec![]),
+        op(OpCode::CustodyEnd, vec![ValueId(10)], vec![]),
     ];
     entry.terminator = Terminator::Return {
         values: vec![ValueId(5)],
@@ -921,7 +921,7 @@ fn a_lifetime_boundary_is_no_escape() {
     assert!(stats.ops_removed >= 2, "{stats:?}");
     let ops = &func.block(BlockId(0)).ops;
     assert!(
-        !ops.iter().any(|op| op.opcode == OpCode::DelBoundary
+        !ops.iter().any(|op| op.opcode == OpCode::CustodyEnd
             || (op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew))),
         "{ops:?}"
     );

@@ -1578,7 +1578,7 @@ for native, LLVM and WASM.
    slot proof across callbacks, including an `operator.index` callback in a counted loop.
 
 Every other release keeps its read: rebinding or `del` of a value not proven finalizer-free
-(`ResourceWarning` lines depend on it), `DeleteVar` and `DelBoundary`. The classification is
+(`ResourceWarning` lines depend on it), `DeleteVar` and `CustodyEnd`. The classification is
 typed: `op_kinds.toml` lists `temporary_release_opcodes` (`DecRef`) and
 `binding_release_copy_kinds` (`frame_home_store`, `frame_home_clear`, whose only Python
 callback is releasing the previous binding of home `value`), rendered as exhaustive

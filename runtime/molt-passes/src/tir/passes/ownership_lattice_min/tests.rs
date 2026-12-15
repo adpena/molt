@@ -1498,7 +1498,7 @@ fn explicit_release_projection_selects_operands_and_canonicalizes_roots_once() {
     for (opcode, operands, expected) in [
         (OpCode::DecRef, vec![alias, second], vec![alias, second]),
         (OpCode::DeleteVar, vec![first, second], vec![second]),
-        (OpCode::DelBoundary, vec![alias], vec![alias]),
+        (OpCode::CustodyEnd, vec![alias], vec![alias]),
         (OpCode::IncRef, vec![first], vec![]),
         (OpCode::Free, vec![first], vec![]),
         (OpCode::DeleteVar, vec![first], vec![]),
@@ -1548,7 +1548,7 @@ fn physical_release_does_not_invent_or_erase_python_binding_provenance() {
     let entry = function.block_mut(function.entry_block);
     entry.ops.extend([
         op(OpCode::DecRef, vec![temporary], vec![]),
-        op(OpCode::DelBoundary, vec![deleted], vec![]),
+        op(OpCode::CustodyEnd, vec![deleted], vec![]),
         op(OpCode::DeleteVar, vec![temporary, replaced], vec![]),
         op(OpCode::DecRef, vec![named], vec![]),
         op(OpCode::DecRef, vec![parameter], vec![]),
@@ -1568,7 +1568,7 @@ fn physical_release_does_not_invent_or_erase_python_binding_provenance() {
     function
         .block_mut(function.entry_block)
         .ops
-        .retain(|op| op.opcode != OpCode::DelBoundary);
+        .retain(|op| op.opcode != OpCode::CustodyEnd);
     facts.refresh_explicit_release_roots(&function, &aliases);
     assert!(!facts.has_explicit_release_boundary(deleted));
     assert!(facts.binding_custody_roots(&eligibility).contains(&deleted));

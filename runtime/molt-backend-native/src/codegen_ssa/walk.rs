@@ -238,7 +238,7 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
             // No opcode table names the backend's lowering set, so this stays
             // an assertion; the check is the verifier at entry (walk.rs
             // verify_operation_shapes), which refuses a custody end here.
-            OpCode::DelBoundary => self.fatal(
+            OpCode::CustodyEnd => self.fatal(
                 "a custody end reached code generation; drop insertion resolves every custody end",
             ),
             OpCode::LoadAttr

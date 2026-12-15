@@ -191,7 +191,7 @@ institution gap, not a feature.
    is the live native RC authority. Remaining: delete the dead legacy value-tracking
    lane; #63 loop temps; dataclass placement). The flip was the largest single perf
    unlock; the TRUST substrate that gated it is now in place.
-2. **Python-boundary facts as first-class IR, completed**: `DelBoundary` landed;
+2. **Python-boundary facts as first-class IR, completed**: `CustodyEnd` landed;
    `bound_local` landed; REBINDING boundaries (STORE_FAST-equivalent release),
    closure-cell boundaries, and exception-region cleanup edges (doc 45) remain.
    Every one of this session's four regressions traced to the SAME root: a

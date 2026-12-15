@@ -102,7 +102,7 @@ pub(crate) enum OperandTransfer {
 /// spellings and opcodes, and a source call's typed operand custody marks the
 /// operands its Python call instruction adopts: its arguments, and an ordinary
 /// call's callable. A position both declare is consumed. An explicit release
-/// (`DecRef`, `DeleteVar`, `DelBoundary`) takes nothing: it ends the holder's
+/// (`DecRef`, `DeleteVar`, `CustodyEnd`) takes nothing: it ends the holder's
 /// own reference.
 pub(crate) fn op_transferred_operands(
     op: &TirOp,
@@ -902,7 +902,7 @@ impl PythonLifetimeFacts {
             .collect()
     }
 
-    /// Normalization can delete a raw or conditionally-valid DelBoundary.
+    /// Normalization can delete a raw or conditionally-valid CustodyEnd.
     /// Refresh only physical release obligations against that edited stream;
     /// retain the source binding provenance captured before normalization.
     pub(crate) fn refresh_explicit_release_roots(

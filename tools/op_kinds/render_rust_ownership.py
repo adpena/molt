@@ -402,7 +402,7 @@ def _render_explicit_release_operands(opcodes: list[dict], rows: list[dict]) -> 
     out.append(
         "/// Python lifetime release-boundary fact: which operand roots an opcode\n"
         "/// explicitly releases. This is separate from operand ownership: `DecRef`\n"
-        "/// consumes/releases all operands, `DelBoundary` marks a variable lifetime\n"
+        "/// consumes/releases all operands, `CustodyEnd` marks a variable lifetime\n"
         "/// boundary, and `DeleteVar` releases the old slot occupant at operand 1\n"
         "/// after storing the missing sentinel. DropInsertion and diagnostics use\n"
         "/// this table to avoid pass-local release hand lists.\n"

@@ -253,7 +253,7 @@ pub enum OpCode {
     /// value. The effect survives DCE until terminal drop insertion releases
     /// the owned root at this statement or removes the boundary when the
     /// binding carries no ownership obligation.
-    DelBoundary,
+    CustodyEnd,
     // Build containers
     BuildList,
     BuildDict,

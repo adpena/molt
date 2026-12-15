@@ -1107,9 +1107,9 @@ fn plan_large_function_split(
                 .iter()
                 .filter(|name| transferred_parameters.contains(name.as_str()))
                 .map(|name| OpIR {
-                    kind: molt_ir::OpKind::DelBoundary,
+                    kind: molt_ir::OpKind::CustodyEnd,
                     args: Some(vec![name.clone()]),
-                    ..OpIR::new(molt_ir::OpKind::DelBoundary)
+                    ..OpIR::new(molt_ir::OpKind::CustodyEnd)
                 }),
         );
     }

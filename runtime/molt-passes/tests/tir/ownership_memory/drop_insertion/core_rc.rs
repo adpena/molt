@@ -646,7 +646,7 @@ fn iter_next_unboxed_value_not_return_boundary_dropped_on_exhaustion_edge() {
     func.insert_block(TirBlock {
         id: exit,
         args: vec![],
-        ops: vec![op(OpCode::DelBoundary, vec![local_phi], vec![])],
+        ops: vec![op(OpCode::CustodyEnd, vec![local_phi], vec![])],
         terminator: Terminator::Return { values: vec![] },
     });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
@@ -1576,7 +1576,7 @@ fn dead_loop_phi_source_releases_survive_refcount_elim_post() {
 /// uninitialized. The local lifetime rail must therefore not schedule an
 /// unconditional return-boundary `DecRef(value)` in the exit block.
 #[test]
-fn iter_next_unboxed_del_boundary_not_dropped_on_done_return_boundary() {
+fn iter_next_unboxed_custody_end_not_dropped_on_done_return_boundary() {
     let mut func = TirFunction::new(
         "iter_next_conditional_local_boundary".into(),
         vec![TirType::DynBox],
@@ -1636,7 +1636,7 @@ fn iter_next_unboxed_del_boundary_not_dropped_on_done_return_boundary() {
     func.insert_block(TirBlock {
         id: exit,
         args: vec![],
-        ops: vec![marker(), op(OpCode::DelBoundary, vec![value], vec![])],
+        ops: vec![marker(), op(OpCode::CustodyEnd, vec![value], vec![])],
         terminator: Terminator::Return { values: vec![] },
     });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
@@ -1659,8 +1659,8 @@ fn iter_next_unboxed_del_boundary_not_dropped_on_done_return_boundary() {
         func.block(exit)
             .ops
             .iter()
-            .all(|op| op.opcode != OpCode::DelBoundary),
-        "drop insertion must consume DelBoundary markers even when the safe action is deletion"
+            .all(|op| op.opcode != OpCode::CustodyEnd),
+        "drop insertion must consume CustodyEnd markers even when the safe action is deletion"
     );
 }
 
@@ -1848,7 +1848,7 @@ fn loop_accumulator_dropped() {
 }
 
 #[test]
-fn explicit_del_boundary_root_not_edge_dropped_at_loop_exit() {
+fn explicit_custody_end_root_not_edge_dropped_at_loop_exit() {
     let mut func = TirFunction::new(
         "explicit_boundary_loop".into(),
         vec![],
@@ -1901,7 +1901,7 @@ fn explicit_del_boundary_root_not_edge_dropped_at_loop_exit() {
             else_args: vec![],
         },
     });
-    let body_boundary = op(OpCode::DelBoundary, vec![stale_release_root], vec![]);
+    let body_boundary = op(OpCode::CustodyEnd, vec![stale_release_root], vec![]);
     func.insert_block(TirBlock {
         id: body,
         args: vec![],
@@ -1919,7 +1919,7 @@ fn explicit_del_boundary_root_not_edge_dropped_at_loop_exit() {
             args: vec![next_slot],
         },
     });
-    let exit_boundary = op(OpCode::DelBoundary, vec![current_phi], vec![]);
+    let exit_boundary = op(OpCode::CustodyEnd, vec![current_phi], vec![]);
     func.insert_block(TirBlock {
         id: exit,
         args: vec![],
@@ -1956,7 +1956,7 @@ fn explicit_del_boundary_root_not_edge_dropped_at_loop_exit() {
 }
 
 #[test]
-fn explicit_del_boundary_splits_shared_return_keep_path_release() {
+fn explicit_custody_end_splits_shared_return_keep_path_release() {
     let mut func = TirFunction::new(
         "explicit_boundary_diamond".into(),
         vec![],
@@ -1996,7 +1996,7 @@ fn explicit_del_boundary_splits_shared_return_keep_path_release() {
     func.insert_block(TirBlock {
         id: del_path,
         args: vec![],
-        ops: vec![op(OpCode::DelBoundary, vec![stored], vec![])],
+        ops: vec![op(OpCode::CustodyEnd, vec![stored], vec![])],
         terminator: Terminator::Branch {
             target: exit,
             args: vec![],
@@ -2066,7 +2066,7 @@ fn explicit_del_boundary_splits_shared_return_keep_path_release() {
 }
 
 #[test]
-fn explicit_del_boundary_join_before_return_splits_keep_edge() {
+fn explicit_custody_end_join_before_return_splits_keep_edge() {
     let mut func = TirFunction::new(
         "explicit_boundary_join_before_return".into(),
         vec![],
@@ -2108,7 +2108,7 @@ fn explicit_del_boundary_join_before_return_splits_keep_edge() {
     func.insert_block(TirBlock {
         id: del_path,
         args: vec![],
-        ops: vec![op(OpCode::DelBoundary, vec![stored], vec![])],
+        ops: vec![op(OpCode::CustodyEnd, vec![stored], vec![])],
         terminator: Terminator::Branch {
             target: join,
             args: vec![],

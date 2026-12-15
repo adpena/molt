@@ -1316,7 +1316,7 @@ impl<'t> Emitter<'t> {
         if let Some(iterator) = iterator {
             // END_FOR ends the iterator's custody before the else suite.
             // Drop insertion places the release there (HF-492).
-            self.emit_effect(OpKind::DelBoundary, [iterator], Some(pos));
+            self.emit_effect(OpKind::CustodyEnd, [iterator], Some(pos));
         }
         // The body need never run. In particular, a loop target with
         // no previous binding still contains the missing sentinel.

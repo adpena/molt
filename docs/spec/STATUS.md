@@ -721,7 +721,7 @@ the separate [packaging acceptance contract](../../packaging/PACKAGING.md).
   The 2026-06-15 local parity rerun proved the Rust/backend consumption slice:
   all-backend `exception_region` tests passed (31), `shared_drop` tests passed
   (3), `exception_pop` tests passed (2), the focused WASM LIR
-  `DelBoundary`-to-`dec_ref_obj` regression passed, and
+  `CustodyEnd`-to-`dec_ref_obj` regression passed, and
   `cargo build -p molt-backend --profile dev-fast` passed. The same rerun also
   proved marker-only `drop_inserted` facts survive pass-manager
   snapshot/restore as first-class fact changes, and that frontend JSON preserves

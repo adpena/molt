@@ -2678,7 +2678,7 @@ fn bound_local_store_releases_the_binding_it_replaces() {
                 .ops
                 .iter()
                 .enumerate()
-                .filter(|(_, op)| op.opcode == OpCode::DelBoundary)
+                .filter(|(_, op)| op.opcode == OpCode::CustodyEnd)
                 .map(move |(index, op)| {
                     assert!(
                         index > 0

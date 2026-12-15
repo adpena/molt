@@ -154,7 +154,7 @@ class SerializationMixin(
             for op in json_ops
             if op.get("kind") == WireKinds.LOAD_VAR
             and isinstance((out := op.get("out")), str)
-            and arg_user_kinds.get(out, set()).issubset({"del_boundary"})
+            and arg_user_kinds.get(out, set()).issubset({"custody_end"})
         }
         control_boundary_kinds: set[WireOpKind] = {
             "if",

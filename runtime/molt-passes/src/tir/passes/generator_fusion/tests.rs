@@ -1179,7 +1179,7 @@ fn fusion_deletes_the_loop_exit_release_of_the_iterator() {
         .blocks_mut()
         .find(|block| matches!(block.terminator, Terminator::Return { .. }))
         .unwrap();
-    exit.ops.push(op(OpCode::DelBoundary, vec![it], vec![]));
+    exit.ops.push(op(OpCode::CustodyEnd, vec![it], vec![]));
     let mut module = TirModule::with_own_table("m", vec![counter_poll(), caller]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
     let stats = run_generator_fusion(

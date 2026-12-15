@@ -403,7 +403,7 @@ impl<'a> SsaContext<'a> {
                     // such a body is a lower_to_simple output, whose stores
                     // carry no bound_local. The verifier checks it.
                     tir_blocks[bid].ops.push(
-                        TirOp::new(OpCode::DelBoundary, vec![previous], vec![])
+                        TirOp::new(OpCode::CustodyEnd, vec![previous], vec![])
                             .with_span(source_span),
                     );
                 }

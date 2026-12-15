@@ -437,7 +437,7 @@ fn local_moved_into_a_handler_argument_is_released_once_at_scope_exit() {
         vec![
             marker(),
             original_copy_with_operands(molt_ir::OpKind::LoadVar, vec![current], vec![loaded]),
-            op(OpCode::DelBoundary, vec![loaded], vec![]),
+            op(OpCode::CustodyEnd, vec![loaded], vec![]),
         ],
         done(),
     ));

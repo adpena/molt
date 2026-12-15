@@ -1747,7 +1747,7 @@ def f(value, seq):
 """
     ops = _lowered_function(source, ".f")["ops"]
     kinds = [op.get("kind") for op in ops]
-    assert "del_boundary" not in kinds
+    assert "custody_end" not in kinds
     assert "delete_var" not in kinds
     assert not any(op.get("bound_local") for op in ops)
     ret_index = kinds.index("ret")

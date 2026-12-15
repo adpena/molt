@@ -910,10 +910,10 @@ fn lower_op(
         // A custody end (`del x`, a rebinding, END_FOR, #58). A body that is
         // not yet drop-complete keeps it across a round trip, so drop
         // insertion still sees it. A drop-complete body has none.
-        OpCode::DelBoundary => Some(OpIR {
-            kind: molt_ir::OpKind::DelBoundary,
+        OpCode::CustodyEnd => Some(OpIR {
+            kind: molt_ir::OpKind::CustodyEnd,
             args: Some(operand_args(op, value_names)),
-            ..OpIR::new(molt_ir::OpKind::DelBoundary)
+            ..OpIR::new(molt_ir::OpKind::CustodyEnd)
         }),
         OpCode::Alloc => Some(OpIR {
             kind: molt_ir::OpKind::Alloc,

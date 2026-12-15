@@ -747,7 +747,7 @@ def test_argument_replacement_and_deletion_write_only_the_home():
     )
     assert parameter["args"] == ["receiver"]
     assert replacement["args"][0] in _local_reads(ops, "replacement")
-    assert not any(op["kind"] in {"delete_var", "del_boundary"} for op in ops)
+    assert not any(op["kind"] in {"delete_var", "custody_end"} for op in ops)
 
 
 @pytest.mark.usefixtures("host_ir_verifier")

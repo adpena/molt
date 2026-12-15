@@ -4520,7 +4520,7 @@ def test_delete_function_local_is_released_by_its_home() -> None:
     # code keeps no second owner to release.
     assert ops[clear_idx]["value"] == slot
     assert store_idx < clear_idx
-    assert not any(op.get("kind") in {"delete_var", "del_boundary"} for op in ops)
+    assert not any(op.get("kind") in {"delete_var", "custody_end"} for op in ops)
 
 
 def test_delete_nonlocal_cell_releases_previous_binding_after_missing_store() -> None:
@@ -4579,11 +4579,11 @@ def test_delete_nonlocal_cell_releases_previous_binding_after_missing_store() ->
     # The front ends the old value's custody after the store; drop insertion
     # places the release there.
     assert any(
-        op.get("kind") == "del_boundary" and op.get("args") == [old_value]
+        op.get("kind") == "custody_end" and op.get("args") == [old_value]
         for op in ops[store_idx + 1 :]
     )
     assert not any(
-        op.get("kind") in {"dec_ref", "del_boundary"} and op.get("args") == [old_value]
+        op.get("kind") in {"dec_ref", "custody_end"} and op.get("args") == [old_value]
         for op in ops[old_def_idx + 1 : store_idx]
     )
     assert not any(

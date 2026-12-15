@@ -157,7 +157,7 @@
 //!    on exceptional entries. (Otherwise a use-before-def, observed as the LLVM
 //!    verifier "Instruction does not dominate all uses!" abort, or a double
 //!    release, observed as `invalid object header before dec_ref`.)
-//! 3. **Python lifetime release boundaries** — a root released by `DelBoundary` /
+//! 3. **Python lifetime release boundaries** — a root released by `CustodyEnd` /
 //!    `DeleteVar` / pre-existing `DecRef`, statement finalizer release, or
 //!    `store_var` scope cleanup is path-authoritative and is never edge-dropped
 //!    at a join, nor is a block arg that took such a root's object. The OpsOnly
@@ -175,7 +175,7 @@
 //!    that region, never on the exhaustion edge: entry and arc releases, phi
 //!    retains and exceptional landings. An arc that does not initialize it
 //!    binds no obligation. Consumers that would make it a Python lifetime
-//!    authority still exclude it wholesale: `DelBoundary` normalization and
+//!    authority still exclude it wholesale: `CustodyEnd` normalization and
 //!    Python-bound local stores.
 //! 5. **Activation ownership** — suspension becomes an ordinary Return before
 //!    analysis. Resume dispatch does not carry SSA owners from earlier calls;

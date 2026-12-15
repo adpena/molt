@@ -165,6 +165,7 @@ FrontendOpKind = Literal[
     'CONST_STR',
     'CONTAINS',
     'COPY_VAR',
+    'CUSTODY_END',
     'DEC_REF',
     'DELATTR',
     'DELATTR_GENERIC_OBJ',
@@ -173,7 +174,6 @@ FrontendOpKind = Literal[
     'DELETE_VAR',
     'DEL_ATTR',
     'DEL_ATTR_NAME',
-    'DEL_BOUNDARY',
     'DEL_INDEX',
     'DICT_CLEAR',
     'DICT_COPY',
@@ -697,12 +697,12 @@ WireOpKind = Literal[
     'contains',
     'copy',
     'copy_var',
+    'custody_end',
     'dec_ref',
     'del_attr',
     'del_attr_generic_obj',
     'del_attr_generic_ptr',
     'del_attr_name',
-    'del_boundary',
     'del_index',
     'delete_var',
     'dict_clear',
@@ -1202,6 +1202,7 @@ class FrontendKinds:
     CONST_STR: Final = 'CONST_STR'
     CONTAINS: Final = 'CONTAINS'
     COPY_VAR: Final = 'COPY_VAR'
+    CUSTODY_END: Final = 'CUSTODY_END'
     DEC_REF: Final = 'DEC_REF'
     DELATTR: Final = 'DELATTR'
     DELATTR_GENERIC_OBJ: Final = 'DELATTR_GENERIC_OBJ'
@@ -1210,7 +1211,6 @@ class FrontendKinds:
     DELETE_VAR: Final = 'DELETE_VAR'
     DEL_ATTR: Final = 'DEL_ATTR'
     DEL_ATTR_NAME: Final = 'DEL_ATTR_NAME'
-    DEL_BOUNDARY: Final = 'DEL_BOUNDARY'
     DEL_INDEX: Final = 'DEL_INDEX'
     DICT_CLEAR: Final = 'DICT_CLEAR'
     DICT_COPY: Final = 'DICT_COPY'
@@ -1734,12 +1734,12 @@ class WireKinds:
     CONTAINS: Final = 'contains'
     COPY: Final = 'copy'
     COPY_VAR: Final = 'copy_var'
+    CUSTODY_END: Final = 'custody_end'
     DEC_REF: Final = 'dec_ref'
     DEL_ATTR: Final = 'del_attr'
     DEL_ATTR_GENERIC_OBJ: Final = 'del_attr_generic_obj'
     DEL_ATTR_GENERIC_PTR: Final = 'del_attr_generic_ptr'
     DEL_ATTR_NAME: Final = 'del_attr_name'
-    DEL_BOUNDARY: Final = 'del_boundary'
     DEL_INDEX: Final = 'del_index'
     DELETE_VAR: Final = 'delete_var'
     DICT_CLEAR: Final = 'dict_clear'
@@ -2240,13 +2240,13 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'CONST_STR': 'const_str',
     'CONTAINS': 'contains',
     'COPY_VAR': 'copy_var',
+    'CUSTODY_END': 'custody_end',
     'DEC_REF': 'dec_ref',
     'DELATTR_GENERIC_OBJ': 'del_attr_generic_obj',
     'DELATTR_GENERIC_PTR': 'del_attr_generic_ptr',
     'DELETE_VAR': 'delete_var',
     'DEL_ATTR': 'del_attr',
     'DEL_ATTR_NAME': 'del_attr_name',
-    'DEL_BOUNDARY': 'del_boundary',
     'DEL_INDEX': 'del_index',
     'DICT_CLEAR': 'dict_clear',
     'DICT_COPY': 'dict_copy',
@@ -2765,12 +2765,12 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "contains",
         "copy",
         "copy_var",
+        "custody_end",
         "dec_ref",
         "del_attr",
         "del_attr_generic_obj",
         "del_attr_generic_ptr",
         "del_attr_name",
-        "del_boundary",
         "del_index",
         "delete_var",
         "dict_clear",
@@ -3271,6 +3271,7 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "CONST_STR",
         "CONTAINS",
         "COPY_VAR",
+        "CUSTODY_END",
         "DEC_REF",
         "DELATTR",
         "DELATTR_GENERIC_OBJ",
@@ -3279,7 +3280,6 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "DELETE_VAR",
         "DEL_ATTR",
         "DEL_ATTR_NAME",
-        "DEL_BOUNDARY",
         "DEL_INDEX",
         "DICT_CLEAR",
         "DICT_COPY",
@@ -3822,7 +3822,7 @@ CANONICAL_KIND: dict[str, str] = {
     "borrow": "inc_ref",
     "dec_ref": "dec_ref",
     "release": "dec_ref",
-    "del_boundary": "del_boundary",
+    "custody_end": "custody_end",
     "build_list": "build_list",
     "build_dict": "build_dict",
     "build_tuple": "build_tuple",
@@ -3958,7 +3958,7 @@ MAPPER_CANONICAL_KINDS: frozenset[str] = frozenset(
         "unbox",
         "inc_ref",
         "dec_ref",
-        "del_boundary",
+        "custody_end",
         "build_list",
         "build_dict",
         "build_tuple",
@@ -4112,7 +4112,7 @@ CHECK_EXCEPTION_SKIP_KINDS: frozenset[FrontendOpKind] = frozenset(
         "CONST_FLOAT",
         "IS",
         "IS_NOT",
-        "DEL_BOUNDARY",
+        "CUSTODY_END",
         "TUPLE_NEW",
         "LIST_NEW",
         "SLICE_NEW",
@@ -4241,6 +4241,7 @@ FRONTEND_ARBITRARY_HEAP_EFFECT: dict[FrontendOpKind, bool] = {
     "CONST_STR": False,
     "CONTAINS": True,
     "COPY_VAR": True,
+    "CUSTODY_END": True,
     "DEC_REF": True,
     "DELATTR": True,
     "DELATTR_GENERIC_OBJ": True,
@@ -4249,7 +4250,6 @@ FRONTEND_ARBITRARY_HEAP_EFFECT: dict[FrontendOpKind, bool] = {
     "DELETE_VAR": True,
     "DEL_ATTR": True,
     "DEL_ATTR_NAME": True,
-    "DEL_BOUNDARY": True,
     "DEL_INDEX": True,
     "DICT_CLEAR": True,
     "DICT_NEW": True,
@@ -4699,12 +4699,12 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
     "contains": 256,
     "copy": 0,
     "copy_var": 0,
+    "custody_end": 8,
     "dec_ref": 8,
     "del_attr": 64,
     "del_attr_generic_obj": 64,
     "del_attr_generic_ptr": 64,
     "del_attr_name": 64,
-    "del_boundary": 8,
     "del_index": 64,
     "delete_var": 8,
     "dict_get": 64,
@@ -5635,8 +5635,8 @@ BINARY_IMAGE_REF_RETAIN_KINDS: frozenset[WireOpKind] = frozenset(
 
 BINARY_IMAGE_REF_RELEASE_KINDS: frozenset[WireOpKind] = frozenset(
     {
+        "custody_end",
         "dec_ref",
-        "del_boundary",
         "delete_var",
         "free",
     }
@@ -5648,8 +5648,8 @@ BINARY_IMAGE_LOCAL_ONLY_OPERAND_KINDS: frozenset[WireOpKind] = frozenset(
         "check_exception",
         "copy",
         "copy_var",
+        "custody_end",
         "dec_ref",
-        "del_boundary",
         "delete_var",
         "exception_pending",
         "free",
