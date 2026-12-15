@@ -135,10 +135,11 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
 class WorktreeState(StrEnum):
     """What the sweep may do with a registered worktree.
 
-    Only SUPERSEDED (and SIGNAL after a verified bundle) is ever pruned; every
+    Only SUPERSEDED is ever pruned. Every
     other state is kept, each for its own owner.
     """
 
+    LIVE = "LIVE"  # charged at admission, drift probes still outstanding
     STALE = "STALE"  # registered, directory gone: `git worktree prune` owns it
     MAIN = "MAIN"  # the main checkout
     SANDBOX = "SANDBOX"  # the landing queue's sandbox, on any volume
@@ -155,7 +156,7 @@ class WorktreeState(StrEnum):
 _PROBE_THREADS = 8
 
 #: States that are not live work: the SPRAWL count skips them.
-NOT_LIVE = frozenset({WorktreeState.STALE, WorktreeState.SLOT})
+NOT_LIVE = frozenset({WorktreeState.STALE, WorktreeState.SLOT, WorktreeState.SANDBOX})
 
 
 @dataclass(frozen=True)
@@ -204,6 +205,7 @@ def _dirty_count(path: Path) -> int:
     # Never refresh another checkout's index: a worker's own Git command there
     # would meet our index.lock.
     r = _git(["--no-optional-locks", "status", "--porcelain"], cwd=path)
+    r.check_returncode()
     return len([ln for ln in r.stdout.splitlines() if ln.strip()])
 
 
@@ -226,7 +228,12 @@ def _slot_root(worktrees: list[WorktreeRegistration]) -> Path | None:
 
 
 def _slot_path(wt: WorktreeRegistration, slots_root: Path | None) -> bool:
-    return lane_slot_index(wt.path, slots_root) is not None
+    # A managed pool may use its own root inside the family worktrees directory.
+    return (
+        slots_root is not None
+        and wt.path.resolve().is_relative_to(slots_root.resolve())
+        and lane_slot_index(wt.path, wt.path.parent) is not None
+    )
 
 
 def _sandbox_names(worktrees: list[WorktreeRegistration]) -> frozenset[str]:
@@ -249,51 +256,14 @@ def _sandbox_names(worktrees: list[WorktreeRegistration]) -> frozenset[str]:
     )
 
 
-def _idle_instruction_sandbox(
-    wt: WorktreeRegistration, worktrees: list[WorktreeRegistration]
-) -> bool:
-    """The instruction sandbox between runs: detached, like a free slot."""
-    directories = git_directories(worktrees[0].path) if worktrees else None
-    return (
-        directories is not None
-        and wt.branch is None
-        and wt.path.name == instruction_sandbox_name(directories[1])
-    )
-
-
-def live_worktree_count(root: Path) -> int:
-    """Count what the SPRAWL gate counts: registered worktrees still on disk,
-    except free lane slots (detached at a slot path) and the idle instruction
-    sandbox (detached between signal runs).
-
-    This reads one ``git worktree list``; it skips the per-worktree status and
-    patch-id probes that ``classify`` needs, so a session-start digest can
-    afford it.
-    """
-    worktrees = _worktrees(root)
-    slots_root = _slot_root(worktrees)
-    return sum(
-        1
-        for wt in worktrees
-        if _worktree_exists(wt.path)
-        and not (wt.branch is None and _slot_path(wt, slots_root))
-        and not _idle_instruction_sandbox(wt, worktrees)
-    )
-
-
-def _classify_one(
+def _capacity(
     wt: WorktreeRegistration,
     *,
     main: bool,
     sandboxes: frozenset[str],
     slots_root: Path | None,
-    root: Path,
-    cutoff: float,
 ) -> Worktree:
-    """Settle one state with the cheapest probes first (Invariant: a state
-    that needs no Git probe runs none). Order: stat, then the listing's own
-    facts, then `git log -1` (cheap), then `git status` (walks the tree), then
-    `git cherry` (patch ids) only for the SUPERSEDED-or-SIGNAL decision."""
+    """Settle every exclusion before probing live work for drift."""
     if not _worktree_exists(wt.path):
         return Worktree(wt, WorktreeState.STALE)
     if main:
@@ -302,21 +272,23 @@ def _classify_one(
         return Worktree(wt, WorktreeState.SANDBOX)
     if wt.branch is None and _slot_path(wt, slots_root):
         dirty = _dirty_count(wt.path)
-        if dirty == 0:
-            return Worktree(wt, WorktreeState.SLOT, dirty=0)
-    else:
-        dirty = None
+        return Worktree(
+            wt, WorktreeState.FRESH if dirty else WorktreeState.SLOT, dirty=dirty
+        )
+    return Worktree(wt, WorktreeState.LIVE)
+
+
+def _classify_live(wt: WorktreeRegistration, root: Path, cutoff: float) -> Worktree:
     if _protected(wt.path, root):
-        return Worktree(wt, WorktreeState.PROTECTED, dirty=dirty)
+        return Worktree(wt, WorktreeState.PROTECTED)
     if wt.locked:
-        return Worktree(wt, WorktreeState.LOCKED, dirty=dirty)
+        return Worktree(wt, WorktreeState.LOCKED)
     if (wt.branch or "").startswith(LANE_BRANCH_PREFIX):
-        return Worktree(wt, WorktreeState.MANAGED, dirty=dirty)
+        return Worktree(wt, WorktreeState.MANAGED)
     last = _last_commit_epoch(wt.path)
     if last >= cutoff:
-        return Worktree(wt, WorktreeState.FRESH, dirty=dirty, last=last)
-    if dirty is None:
-        dirty = _dirty_count(wt.path)
+        return Worktree(wt, WorktreeState.FRESH, last=last)
+    dirty = _dirty_count(wt.path)
     if dirty > 0:
         return Worktree(wt, WorktreeState.FRESH, dirty=dirty, last=last)
     ref = wt.branch or wt.head or ""
@@ -325,22 +297,22 @@ def _classify_one(
     return Worktree(wt, state, dirty=0, last=last, uniq=uniq)
 
 
-def classify(fresh_hours: float, now: float, *, root: Path) -> list[Worktree]:
+def _inventory(root: Path, cutoff: float | None) -> list[Worktree]:
     worktrees = _worktrees(root)
     slots_root = _slot_root(worktrees)
     sandboxes = _sandbox_names(worktrees)
-    cutoff = now - fresh_hours * 3600
 
     def one(indexed: tuple[int, WorktreeRegistration]) -> Worktree:
         index, wt = indexed
-        return _classify_one(
+        row = _capacity(
             wt,
             main=index == 0,  # Git lists the main checkout first
             sandboxes=sandboxes,
             slots_root=slots_root,
-            root=root,
-            cutoff=cutoff,
         )
+        if row.state is WorktreeState.LIVE and cutoff is not None:
+            return _classify_live(wt, root, cutoff)
+        return row
 
     # Each worktree's probes read only that worktree, so they run concurrently
     # (measured: seven `git status` probes 526 ms serial, 220 ms on 8 threads);
@@ -350,6 +322,19 @@ def classify(fresh_hours: float, now: float, *, root: Path) -> list[Worktree]:
         thread_name_prefix="drift-classify",
     ) as executor:
         return list(executor.map(one, enumerate(worktrees)))
+
+
+def _live_count(rows: list[Worktree]) -> int:
+    return sum(row.state not in NOT_LIVE for row in rows)
+
+
+def live_worktree_count(root: Path) -> int:
+    """Skip the history and patch probes for known live registrations."""
+    return _live_count(_inventory(root, None))
+
+
+def classify(fresh_hours: float, now: float, *, root: Path) -> list[Worktree]:
+    return _inventory(root, now - fresh_hours * 3600)
 
 
 def gate(
@@ -372,10 +357,10 @@ def gate(
     Fresh SIGNAL (recent WIP) never trips the gate — only aged, unlanded work.
     """
     violations: list[str] = []
-    live = [r for r in rows if r.state not in NOT_LIVE]
-    if len(live) > max_worktrees:
+    live = _live_count(rows)
+    if live > max_worktrees:
         violations.append(
-            f"SPRAWL: {len(live)} live worktrees > max {max_worktrees}. "
+            f"SPRAWL: {live} live worktrees > max {max_worktrees}. "
             f"Prune landed/superseded worktrees: drift_harvest.py --prune"
         )
     cutoff = now - max_signal_age_hours * 3600
