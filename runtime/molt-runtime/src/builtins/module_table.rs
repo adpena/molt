@@ -154,10 +154,10 @@ impl NamespacePortions {
     }
 }
 
-#[derive(Debug)]
 pub(crate) struct ModuleRegistry {
     count: u32,
     image: RegistryImage<'static>,
+    unbound_slots: OnceLock<Box<[molt_codegen_abi::NamespaceValueWord]>>,
     phf_seed: u64,
     phf_buckets: u32,
     digest: [u8; 16],
@@ -168,6 +168,19 @@ pub(crate) struct ModuleRegistry {
     /// `NO_MODULE_ID`. Filled once at install from the `runtime_root` column.
     root_rows: [u32; RuntimeRoot::COUNT],
     program_entry: molt_codegen_abi::NamespaceRegistryRow,
+}
+
+impl std::fmt::Debug for ModuleRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModuleRegistry")
+            .field("count", &self.count)
+            .field("digest", &self.digest)
+            .field(
+                "unbound_width",
+                &self.unbound_slots.get().map(|slots| slots.len()),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 // The blob is immutable static data in the executable image.
@@ -243,6 +256,18 @@ impl ModuleRegistry {
     /// The global slot layout of row `id`.
     pub(crate) fn globals_of(&self, id: u32) -> GlobalLayoutNames {
         self.image.global_names(id).expect("validated registry row")
+    }
+
+    /// Foreign globals must miss every slot. A corpus process can select
+    /// another registry with a wider layout between executions.
+    pub(crate) fn unbound_slots(&self) -> &[molt_codegen_abi::NamespaceValueWord] {
+        self.unbound_slots.get_or_init(|| {
+            let width = (0..self.count())
+                .map(|id| self.globals_of(id).iter().count())
+                .max()
+                .unwrap_or(0);
+            vec![molt_codegen_abi::NamespaceValueWord::UNBOUND; width.max(1)].into_boxed_slice()
+        })
     }
 
     pub(crate) fn row(&self, id: u32) -> AdmittedRegistryRow {
@@ -331,6 +356,7 @@ impl ModuleRegistry {
         let phf_buckets = layout.phf_buckets;
         let mut registry = Self {
             count,
+            unbound_slots: OnceLock::new(),
             image,
             phf_seed: layout.phf_seed,
             phf_buckets,

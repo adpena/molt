@@ -803,21 +803,11 @@ pub(crate) fn molt_static_cells_bind_attached_body(
     none
 }
 
-/// The all-unbound slot words a foreign-globals activation reads: every
-/// compiled read of it takes the by-name path. Sized to the longest layout
-/// of the installed registry, so any slot index of any module is in bounds.
 fn unbound_slots() -> &'static [NamespaceValueWord] {
-    static UNBOUND_SLOTS: std::sync::OnceLock<Box<[NamespaceValueWord]>> =
-        std::sync::OnceLock::new();
-    UNBOUND_SLOTS.get_or_init(|| {
-        let longest = crate::builtins::module_table::module_registry().map_or(0, |registry| {
-            (0..registry.count())
-                .map(|id| registry.globals_of(id).iter().count())
-                .max()
-                .unwrap_or(0)
-        });
-        vec![NamespaceValueWord::UNBOUND; longest.max(1)].into_boxed_slice()
-    })
+    match crate::builtins::module_table::module_registry() {
+        Some(registry) => registry.unbound_slots(),
+        None => &[NamespaceValueWord::UNBOUND],
+    }
 }
 
 /// The slot table of the executing frame's globals when it uses `layout`.

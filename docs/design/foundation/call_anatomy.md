@@ -1730,7 +1730,8 @@ them inside the dictionary's commit primitives (insert, replace, remove, compact
 reset), with a row-to-slot inverse so a replacement needs no probe. A non-exact-`str` key
 degrades the table for good. Compiled reads: `GlobalSlotBase` (one runtime call per
 activation, merged by GVN and hoisted by LICM; the frame's globals table when it uses the
-site's layout, else an all-unbound array) and `GlobalSlotGet`, whose meaning is the shared
+site's layout, else an all-unbound array sized to the widest layout in the active
+registry) and `GlobalSlotGet`, whose meaning is the shared
 `molt_codegen_abi::global_slot` generator. Stores replace the dictionary row by slot
 index (`molt_global_slot_set`). A cell-eligible module has no slot table: its globals are static
 cells (section 4.5a). Free-threaded runtimes take the by-name path. The base

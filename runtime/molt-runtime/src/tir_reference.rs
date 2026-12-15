@@ -690,8 +690,14 @@ fn read_global<T>(
 where
     for<'a, 'py> SlotMemory<'a, 'py, T>: molt_codegen_abi::global_slot::SlotBuilder<Word = u64>,
 {
-    if index as usize >= words.len() || slot_base(words)? != base {
-        return Err("invalid activation slot base or index".into());
+    if index as usize >= words.len() {
+        return Err(format!(
+            "global slot {index} outside activation layout of {} words",
+            words.len()
+        ));
+    }
+    if slot_base(words)? != base {
+        return Err(format!("global slot {index} belongs to another activation"));
     }
     let mut memory = SlotMemory {
         py,
