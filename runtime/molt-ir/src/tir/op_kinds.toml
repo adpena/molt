@@ -2752,6 +2752,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "SplicedFrameSlot"
+activation_slot = "reserve"
 integer_operand_use = "never"
 may_call_python = false
 operand_arity = 0
@@ -2767,6 +2768,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "SplicedFrameObserved"
+activation_slot = "occupied"
 integer_operand_use = "never"
 may_call_python = false
 operand_arity = 1

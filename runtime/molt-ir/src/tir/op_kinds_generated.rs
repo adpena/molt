@@ -48813,6 +48813,22 @@ pub fn opcode_result_mints_owned_selected_operand_table(opcode: OpCode) -> bool 
     )
 }
 
+/// A non-escaping place in the current activation, or a read of that place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivationSlot {
+    Reserve,
+    Occupied,
+}
+
+#[inline]
+pub const fn activation_slot(opcode: OpCode) -> Option<ActivationSlot> {
+    match opcode {
+        OpCode::SplicedFrameSlot => Some(ActivationSlot::Reserve),
+        OpCode::SplicedFrameObserved => Some(ActivationSlot::Occupied),
+        _ => None,
+    }
+}
+
 /// Operand indices on the true and false edges of a test of operand zero.
 #[inline]
 pub const fn opcode_truth_selection_table(opcode: OpCode) -> Option<[usize; 2]> {

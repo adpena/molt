@@ -1473,7 +1473,8 @@ impl TirOp {
     pub fn spliced_frame_identity_operand(&self) -> Option<usize> {
         use crate::runtime_fn_generated::RuntimeFn;
 
-        if self.opcode == OpCode::SplicedFrameObserved {
+        use super::op_kinds_generated::{ActivationSlot, activation_slot};
+        if activation_slot(self.opcode) == Some(ActivationSlot::Occupied) {
             return Some(0);
         }
         match self.runtime {

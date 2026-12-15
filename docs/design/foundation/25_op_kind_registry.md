@@ -1800,6 +1800,18 @@ Check release claims before the runtime clears weak references or runs
 finalizers. A constructor can return a shared object, so keep distinct
 claims per object and retire them only at committed death. Generator finalization can
 resume the poll and a resurrected object still owns its original frame.
+
+The `activation_slot` rows define reservation and observation of a
+spliced frame identity. The verifier and judge read the same generated
+roles. The activation owns a stable word per reservation. Registers carry
+its SSA identity. Only the runtime link borrows the address. On capture
+or pop, retire exactly the linked suffix. Finish clears the word before
+releasing its payload. A refusal unwinds links before freeing storage.
+This lets the judge follow [spliced frames](spliced_frames.md) without
+using a native stack address as a Python integer. Ten observed programs
+stopped at reservation, including `basic/tuple_loop_unroll.py`. Replay
+must check whether each reaches its next observation.
+
 On refusal unwind open class bodies before the activation that opened
 them. During exception cleanup, publication of the requested literal
 establishes success even when an earlier exception remains pending.

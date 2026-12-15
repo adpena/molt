@@ -123,6 +123,7 @@ struct Object(u64, Source);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
+    ActivationSlot(molt_ir::tir::ValueId),
     Stable,
     /// The scheduler pins the poll receiver for this invocation. That loan
     /// permits reads. Only a separate retain pays for a transfer or drop.
@@ -728,8 +729,23 @@ where
     Ok((bits != NAMESPACE_SLOT_UNBOUND).then_some(bits))
 }
 
+#[derive(Default)]
+struct SpliceSlot(Cell<u64>);
+
+impl SpliceSlot {
+    fn finish(&self, py: &PyToken<'_>) {
+        let bits = self.0.take();
+        if bits != 0 {
+            crate::builtins::frames::molt_spliced_frame_finish_attached_body(py, bits);
+        }
+    }
+}
+
 struct Activation<'py, 'scope> {
     linked: bool,
+    // A linked record borrows a stable word even while more slots are reserved.
+    identities: std::collections::BTreeMap<molt_ir::tir::ValueId, Box<SpliceSlot>>,
+    linked_splices: Vec<molt_ir::tir::ValueId>,
     enclosing: Option<crate::builtins::frames::records::FrameRecord>,
     charge: Option<crate::state::recursion::RecursionGuard<'py>>,
     publications: HashMap<u64, usize>,
@@ -1092,6 +1108,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                             Source::Home { .. } => "binding",
                             Source::StaticCell { .. } => "cell",
                             Source::Credit(_) | Source::SavedHome { .. } => "owned",
+                            Source::ActivationSlot(_) => "activation slot",
                             Source::Stable => "stable",
                             Source::PollReceiver => "poll receiver",
                         };
@@ -1177,6 +1194,10 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
     // at the same address receives a different invocation-local generation.
     fn validate(&self, word: Object) -> Result<(), String> {
         let live = match word.1 {
+            Source::ActivationSlot(id) => self
+                .frames
+                .last()
+                .is_some_and(|frame| frame.identities.contains_key(&id)),
             Source::Stable => true,
             Source::PollReceiver => self.poll.is_some(),
             Source::StaticCell { module, index } => Image::current(|image| {
@@ -1633,6 +1654,8 @@ impl ExecutionHost for Invocation<'_, '_> {
         });
         self.frames.push(Activation {
             linked: false,
+            identities: Default::default(),
+            linked_splices: Vec::new(),
             enclosing: crate::builtins::frames::records::top(),
             charge: None,
             publications: Default::default(),
@@ -1676,6 +1699,12 @@ impl ExecutionHost for Invocation<'_, '_> {
 
     fn return_activation(&mut self) {
         let frame = self.frames.pop().expect("balanced activations");
+        // A refusal may bypass the bracket's pop and the final take. Retire
+        // records while their borrowed places are live, then drain each owner.
+        crate::builtins::frames::pop_spliced_frames(self.py, frame.linked_splices.len());
+        for slot in frame.identities.values() {
+            slot.finish(self.py);
+        }
         if frame.linked {
             crate::builtins::frames::compiled_entry::exit(self.py);
         }
@@ -1730,6 +1759,90 @@ impl ExecutionHost for Invocation<'_, '_> {
         use molt_ir::{OpKind, frame_entry::FrameEntryKind};
         for &arg in args {
             self.validate(arg)?;
+        }
+        use molt_ir::tir::op_kinds_generated::{ActivationSlot, activation_slot};
+        if let Some(ActivationSlot::Reserve) = activation_slot(op.opcode) {
+            let [id] = op.results.as_slice() else {
+                return Err("activation slot needs one result".into());
+            };
+            let frame = self.frames.last_mut().ok_or("slot without activation")?;
+            let slot = frame.identities.entry(*id).or_default();
+            if slot.0.get() != 0 || frame.linked_splices.contains(id) {
+                return Err("reinitializing a live activation slot".into());
+            }
+            // Only the link ABI receives a pointer. Registers carry the SSA
+            // identity, never the address of the borrowed storage.
+            return Ok(Effect::One(Object(
+                MoltObject::none().bits(),
+                Source::ActivationSlot(*id),
+            )));
+        }
+        if let Some(index) = op.spliced_frame_identity_operand() {
+            let Some(Object(_, Source::ActivationSlot(id))) = args.get(index) else {
+                return Err("expected an activation slot".into());
+            };
+            if op.operands.get(index) != Some(id) {
+                return Err("activation slot identity mismatch".into());
+            }
+            let frame = self.frames.last_mut().ok_or("slot outside activation")?;
+            let slot = frame.identities.get(id).ok_or("expired activation slot")?;
+            return match (activation_slot(op.opcode), op.runtime, args) {
+                (Some(ActivationSlot::Occupied), None, [_]) => Ok(Effect::One(Object(
+                    MoltObject::from_bool(slot.0.get() != 0).bits(),
+                    Source::Stable,
+                ))),
+                (None, Some(RuntimeFn::SplicedFrameLink), [function, location, _]) => {
+                    if frame.linked_splices.contains(id) {
+                        return Err("activation slot already linked".into());
+                    }
+                    let address = crate::provenance::abi::expose_address(slot.0.as_ptr());
+                    frames::molt_spliced_frame_link_attached_body(
+                        self.py, function.0, location.0, address,
+                    );
+                    frame.linked_splices.push(*id);
+                    Ok(Effect::Done)
+                }
+                (None, Some(RuntimeFn::SplicedFrameFinish), [_])
+                    if !frame.linked_splices.contains(id) =>
+                {
+                    slot.finish(self.py);
+                    Ok(Effect::Done)
+                }
+                _ => Err("invalid activation slot use".into()),
+            };
+        }
+        if args
+            .iter()
+            .any(|arg| matches!(arg.1, Source::ActivationSlot(_)))
+        {
+            return Err("activation slot escaped its borrower".into());
+        }
+        if matches!(
+            op.runtime,
+            Some(RuntimeFn::SplicedFramePop | RuntimeFn::SplicedFrameCaptureOrigin)
+        ) {
+            let count = args
+                .last()
+                .and_then(|arg| crate::to_i64(MoltObject::from_bits(arg.0)))
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or("invalid spliced frame count")?;
+            let frame = self.frames.last_mut().ok_or("pop outside activation")?;
+            let remaining = frame
+                .linked_splices
+                .len()
+                .checked_sub(count)
+                .ok_or("unbalanced spliced frame pop")?;
+            match (op.runtime, args) {
+                (Some(RuntimeFn::SplicedFramePop), [_]) => {
+                    frames::pop_spliced_frames(self.py, count)
+                }
+                (Some(RuntimeFn::SplicedFrameCaptureOrigin), [exc, n]) => {
+                    exceptions::molt_spliced_frame_capture_origin_attached_body(self.py, exc.0, n.0)
+                }
+                _ => return Err("invalid spliced frame exit".into()),
+            }
+            frame.linked_splices.truncate(remaining);
+            return Ok(Effect::Done);
         }
         if let Some([yes, no]) =
             molt_ir::tir::op_kinds_generated::opcode_truth_selection_table(op.opcode)

@@ -53,6 +53,10 @@ pub(crate) use namespace::{
     pending_invocation, take_invocation_namespace,
 };
 pub(crate) use records::{clear_frame_home_tls_storage, touch_frame_home_tls_lifetime};
+#[cfg(test)]
+pub(crate) use spliced::{
+    molt_spliced_frame_finish_attached_body, molt_spliced_frame_link_attached_body,
+};
 pub(crate) use spliced::{pop_spliced_frames, trace_with_spliced_frames};
 
 /// The executing Python argument-zero slot, independent of ABI-only parameters.

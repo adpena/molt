@@ -365,6 +365,21 @@ def load_table(table_path: Path = TABLE) -> dict:
             raise OpKindTableError(
                 f"opcode {name}: 'result_mints_owned_selected_operand' must be a bool"
             )
+        if "activation_slot" in row:
+            shape = (
+                row.get("operand_arity"),
+                row.get("operand_independent_result_types"),
+            )
+            if (
+                (row["activation_slot"], shape)
+                not in (("reserve", (0, ["i64"])), ("occupied", (1, ["bool"])))
+                or row["result_arity"] != "one"
+                or row["operand_ownership"] != "all_borrowed"
+                or row["may_throw"]
+            ):
+                raise OpKindTableError(
+                    f"opcode {name}: invalid activation slot contract"
+                )
         selection = "select_right_when_truthy"
         if selected_owner and row.get("operand_arity") == 2:
             if not isinstance(row.get(selection), bool):
