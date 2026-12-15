@@ -293,7 +293,7 @@ def _classes(*paths: str) -> dict[str, bool]:
 def test_manifest_is_complete_and_single_authority() -> None:
     assert PLAN.path.name == "proof_plan.toml"
     assert len(PLAN.families) == 15
-    assert len(PLAN.scheduled_families) == 9
+    assert len(PLAN.scheduled_families) == 10
     assert len(PLAN.commands) >= 84
     assert len(PLAN.matrix_cells) >= 17
     assert len(PLAN.toolchain_policies) >= 15
@@ -323,7 +323,10 @@ def test_manifest_is_complete_and_single_authority() -> None:
         for command in PLAN.commands
         if command.family in PLAN.farm_families()
     }
-    assert farm_cells == {"linux-x86_64-py312-native-release-output"}
+    assert farm_cells == {
+        "linux-x86_64-py312-native-release-output",
+        "linux-aarch64-py312-native-dev",
+    }
     assert all(
         cell.data["runner"] for cell in PLAN.matrix_cells if cell.id not in farm_cells
     )
@@ -9369,6 +9372,7 @@ def test_differential_proofs_select_their_host_compiler_profile_explicitly() -> 
     import shlex
 
     expected = {
+        "tir.reference.corpus": "dev",
         "wasm.test.runtime-import-conformance": "dev",
         "runtime.public-consumers.native": "release",
         "runtime.public-consumers.wasm": "release",
@@ -9553,6 +9557,7 @@ def test_native_c_obligation_is_declared_only_for_confirmed_c_builders():
                 "native.integration.metamorphic",
                 "performance.instructions",
                 "performance.instructions-nightly",
+                "tir.reference.corpus",
                 "nightly.determinism.checkout-independence",
                 "nightly.determinism.compiler-prewarm",
                 "nightly.determinism.runtime",

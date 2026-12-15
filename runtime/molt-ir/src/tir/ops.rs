@@ -1117,7 +1117,8 @@ pub fn operation_carries_name(opcode: OpCode, origin: Option<crate::OpKind>) -> 
     super::op_kinds_generated::opcode_has_ssa_name_table(opcode)
         || (opcode == OpCode::Copy
             && origin.is_some_and(|kind| {
-                kind.program_slot_kind().is_some() || kind == crate::OpKind::GetAttrSpecialObj
+                kind.program_slot_kind().is_some()
+                    || matches!(kind.raw_attribute_target(), Some((OpCode::Copy, _)))
             }))
 }
 

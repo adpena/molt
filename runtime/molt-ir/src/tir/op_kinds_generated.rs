@@ -50998,6 +50998,24 @@ pub mod runtime_calls {
         runtime_fn_generated::{RuntimeBoxedAbi, RuntimeBoxedReturn, RuntimeFn},
         tir::target_info::TargetKind,
     };
+    impl OpKind {
+        pub const fn raw_attribute_target(self) -> Option<(crate::tir::ops::OpCode, RuntimeFn)> {
+            match self {
+                OpKind::GetAttrSpecialObj => {
+                    Some((crate::tir::ops::OpCode::Copy, RuntimeFn::GetAttrSpecial))
+                }
+                OpKind::GetAttrGenericObj | OpKind::GetAttrGenericPtr => Some((
+                    crate::tir::ops::OpCode::LoadAttr,
+                    RuntimeFn::GetAttrObjectIc,
+                )),
+                OpKind::SetAttrGenericObj | OpKind::SetAttrGenericPtr => Some((
+                    crate::tir::ops::OpCode::StoreAttr,
+                    RuntimeFn::SetAttrObjectIc,
+                )),
+                _ => None,
+            }
+        }
+    }
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum RuntimeCall {
         DictSet,

@@ -2563,21 +2563,29 @@ impl ExecutionHost for Invocation<'_, '_> {
                         self.literal(molt_ir::literal_cell::LiteralKind::Str, text.as_bytes())?;
                     self.operands.insert(1, name.0);
                 }
-                AttributeName::Site(kind, text) => {
-                    let site = self.cache_site(body, op, kind)?;
-                    let site = MoltObject::from_int(site).bits();
+                AttributeName::Bytes(text) | AttributeName::Site(_, text) => {
+                    let site = if let AttributeName::Site(kind, _) = name {
+                        Some(MoltObject::from_int(self.cache_site(body, op, kind)?).bits())
+                    } else {
+                        None
+                    };
                     let ptr = text.as_ptr();
                     let len = text.len() as u64;
                     // SAFETY: the interned bytes belong to this frozen row;
                     // all object inputs remain borrowed during the lookup.
                     let bits = unsafe {
-                        match (entry, args) {
-                            (RuntimeFn::GetAttrObjectIc, [receiver]) => {
+                        match (entry, args, site) {
+                            (RuntimeFn::GetAttrSpecial, [receiver], None) => {
+                                attributes::molt_get_attr_special_attached_body(
+                                    self.py, receiver.0, ptr, len,
+                                )
+                            }
+                            (RuntimeFn::GetAttrObjectIc, [receiver], Some(site)) => {
                                 attributes::molt_get_attr_object_ic_attached_body(
                                     self.py, receiver.0, ptr, len, site,
                                 )
                             }
-                            (RuntimeFn::SetAttrObjectIc, [receiver, value]) => {
+                            (RuntimeFn::SetAttrObjectIc, [receiver, value], Some(site)) => {
                                 attributes::molt_set_attr_object_ic_attached_body(
                                     self.py, receiver.0, ptr, len, value.0, site,
                                 )

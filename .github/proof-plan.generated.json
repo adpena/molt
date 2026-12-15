@@ -9027,6 +9027,8 @@
       "argv": [
         "python",
         "tests/molt_diff.py",
+        "--compiler-profile",
+        "dev",
         "--tir-reference",
         "--tir-scope",
         "final",

@@ -1606,6 +1606,8 @@ Use the same differential entry for three questions on a file list.
   difference, disagreement below matching TIR, or a common wrong answer.
   That last class includes shared runtime and stdlib faults. It cannot
   locate the defect uniquely. Missing executions remain unresolved.
+  Read each target's route on its TIR output line as the program finishes.
+  The JSON table collects the same routes at the end of the run.
 * Name the first differing stage with `--tir-reference --tir-scope passes`
   (the default scope). Replay accepted transformations in order. A final
   observation alone cannot name the first differing pass.

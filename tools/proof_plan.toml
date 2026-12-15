@@ -7488,5 +7488,5 @@ cache_domain = "cargo-workspace"
 dependencies = []
 evidence_outputs = ["proof-receipts/evidence/tir-corpus.json"]
 env = { MOLT_DIFF_TIMEOUT = "300", MOLT_DIFF_BUILD_TIMEOUT = "900" }
-argv = ["python", "tests/molt_diff.py", "--tir-reference", "--tir-scope", "final", "--jobs", "10", "--target", "native", "--build-profile", "dev", "--deadline-s", "8400", "--json-output", "proof-receipts/evidence/tir-corpus.json", "tests/differential/basic", "tests/differential/int_loop_modulo", "tests/differential/loop_overflow_peel", "tests/differential/memory", "tests/differential/memory_safety", "tests/differential/moltlib", "tests/differential/overflow_scalar", "tests/differential/pyperformance", "tests/differential/stdlib"]
+argv = ["python", "tests/molt_diff.py", "--compiler-profile", "dev", "--tir-reference", "--tir-scope", "final", "--jobs", "10", "--target", "native", "--build-profile", "dev", "--deadline-s", "8400", "--json-output", "proof-receipts/evidence/tir-corpus.json", "tests/differential/basic", "tests/differential/int_loop_modulo", "tests/differential/loop_overflow_peel", "tests/differential/memory", "tests/differential/memory_safety", "tests/differential/moltlib", "tests/differential/overflow_scalar", "tests/differential/pyperformance", "tests/differential/stdlib"]
 toolchains = ["python", "uv", "rustc", "cargo", "clang"]

@@ -4460,8 +4460,12 @@ def diff_test(
                 targets, per_backend, differing_backends
             )
             record["tir"] = trace
+            routes = " ".join(
+                f"{target}={route.value}" for target, route in trace.routes
+            )
             print(
-                f"[TIR] {file_path} {trace.observations} matching observations {trace.error or ''}"
+                f"[TIR] {file_path} {trace.observations} matching observations "
+                f"{trace.outcome.value} {routes} {trace.error or ''}".rstrip()
             )
             if trace.difference:
                 print(f"[TIR] {file_path} first difference at {trace.difference}")

@@ -11,6 +11,7 @@ use crate::runtime_fn_generated::{RuntimeBoxedAbi, RuntimeFn};
 pub enum AttributeName<'a> {
     Operand,
     Literal(&'a str),
+    Bytes(&'a str),
     Site(crate::OpKind, &'a str),
 }
 
@@ -23,6 +24,22 @@ impl TirOp {
             RuntimeArgumentRule as Rule, opcode_runtime_argument_rule_table,
         };
         use crate::OpKind;
+        if let Some(kind) = self.origin
+            && let Some((opcode, entry)) = kind.raw_attribute_target()
+        {
+            if self.opcode != opcode {
+                return None;
+            }
+            let name = self.name(names)?;
+            return Some((
+                entry,
+                if opcode == OpCode::Copy {
+                    AttributeName::Bytes(name)
+                } else {
+                    AttributeName::Site(kind, name)
+                },
+            ));
+        }
         let (function, dynamic, count) =
             match (opcode_runtime_argument_rule_table(self.opcode), self.origin) {
                 (
@@ -35,24 +52,6 @@ impl TirOp {
                     ),
                 )
                 | (Rule::SetAttr, Some(OpKind::Store | OpKind::GuardedFieldSet)) => return None,
-                (
-                    Rule::GetAttr,
-                    Some(kind @ (OpKind::GetAttrGenericObj | OpKind::GetAttrGenericPtr)),
-                ) => {
-                    return Some((
-                        RuntimeFn::GetAttrObjectIc,
-                        AttributeName::Site(kind, self.name(names)?),
-                    ));
-                }
-                (
-                    Rule::SetAttr,
-                    Some(kind @ (OpKind::SetAttrGenericObj | OpKind::SetAttrGenericPtr)),
-                ) => {
-                    return Some((
-                        RuntimeFn::SetAttrObjectIc,
-                        AttributeName::Site(kind, self.name(names)?),
-                    ));
-                }
                 (Rule::GetAttr, _) => (RuntimeFn::GetAttrName, OpKind::GetAttrName, 2),
                 (Rule::SetAttr, _) => (RuntimeFn::SetAttrName, OpKind::SetAttrName, 3),
                 (Rule::DelAttr, _) => (RuntimeFn::DelAttrName, OpKind::DelAttrName, 2),

@@ -1416,6 +1416,14 @@ runtime_argument_rules = [
     { opcode = "FunctionDefaultsVersion", rule = "unary" },
 ]
 
+# Borrowed receiver plus the operation's UTF-8 name and byte count.
+# LoadAttr and StoreAttr also pass an inline cache site, after any value.
+raw_attribute_targets = [
+    { kinds = ["get_attr_special_obj"], opcode = "Copy", function = "get_attr_special" },
+    { kinds = ["get_attr_generic_obj", "get_attr_generic_ptr"], opcode = "LoadAttr", function = "get_attr_object_ic" },
+    { kinds = ["set_attr_generic_obj", "set_attr_generic_ptr"], opcode = "StoreAttr", function = "set_attr_object_ic" },
+]
+
 method_lookup_rules = [
     { opcode = "LoadMethod", rule = "own" },
     { opcode = "LoadSpecialMethod", rule = "special" },
