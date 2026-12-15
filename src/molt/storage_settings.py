@@ -1,8 +1,9 @@
 """The typed storage settings: one value per threshold, one unit per type.
 
 ``docs/design/storage_authority.md``, "Artifact-level retirement and typed
-storage settings", ``HOST_STORAGE`` owns the host budgets and
-the thresholds for volumes awaiting cutover. Every environment override of a
+storage settings", slice 1. ``HOST_STORAGE`` is the one host profile today;
+a farm host raises the build floor to its declared ``proof_build_gb`` at
+admission (``tools/trunk_loop.py``). Every environment override of a
 setting here is parsed by ``gib_override`` or ``minutes_override``.
 """
 
@@ -54,28 +55,7 @@ class Duration:
 
 
 @dataclass(frozen=True, slots=True)
-class FarmBudget:
-    """One host allocation, in usable device bytes and decimal image bytes."""
-
-    device: ByteSize
-    image: ByteSize
-    filesystem: ByteSize
-    reserve: ByteSize
-
-    def store_cap(self, slots: int) -> ByteSize:
-        remaining = self.device.bytes - slots * self.image.bytes - self.reserve.bytes
-        if (
-            slots < 1
-            or remaining <= 0
-            or not 0 < self.filesystem.bytes <= self.image.bytes
-        ):
-            raise ValueError(f"invalid farm budget for {slots} slots: {self}")
-        return ByteSize(remaining)
-
-
-@dataclass(frozen=True, slots=True)
 class StorageSettings:
-    wsl: FarmBudget
     # Disk admission refuses a build below this free space
     # (MOLT_DISK_GUARD_HIGH_WATER_GB).
     build_floor: ByteSize
@@ -108,12 +88,6 @@ class StorageSettings:
 
 
 HOST_STORAGE = StorageSettings(
-    wsl=FarmBudget(
-        device=ByteSize(196_000_000_000),
-        image=ByteSize(36_000_000_000),
-        filesystem=ByteSize(35_115_700_224),
-        reserve=ByteSize(52_000_000_000),
-    ),
     build_floor=ByteSize.gib(25),
     reclaim_target=ByteSize.gib(40),
     declared_write_reserve=ByteSize.gib(1),

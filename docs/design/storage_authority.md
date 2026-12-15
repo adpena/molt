@@ -1394,26 +1394,7 @@ slot, Git writes, store inserts and evidence publication. Do not assume
 atomic publication protects unfinished bytes. Remove this floor only after
 both images are allocated and a forced overrun leaves the other slot, store and evidence writable.
 Provision backing for the full WSL VHDX and Lima image in their host
-profiles. No dynamic second charge. WSL uses 52 GB as its interim reserve. Lima's 94 GB remains a proposal.
-
-**WSL rollout.** Every worker except command-free recovery acquires a
-numbered lock. Its nonce names one directory under that slot. Verify
-mount, backing file, image and usable filesystem sizes before provisioning.
-Build targets, projections and scratch belong there. Systemd removes the
-directory after descendant closure and before releasing the slot. The
-close reading measures remaining allocations, not peak use. Controller,
-checkout, stage and result archive still occupy the guest device. Move
-those private inputs and staging in the disposable-builder slice. Cargo
-no longer samples whole-device changes. Nested checks on loop-backed
-outputs charge headroom to the backing device. The derived 72 GB store
-cap still needs insert enforcement.
-
-On macOS check the output volume quota separately from the physical
-pool. A Lima hold applies once to its APFS container. Charging a sibling
-volume too caused 107 build-record failures and 11 verifier errors with
-61,672,345,600 raw free bytes under the quota and 282,109,108,224 free
-in the container. A process-pool child must return the rejection with
-its probes intact.
+profiles. No dynamic second charge. The 52 and 94 GB reserves are proposals.
 
 Cold and warm at 717d32d242 both start with 210,900,480 logical source
 bytes (13,296 tracked blobs before checkout transformations) and zero

@@ -1003,60 +1003,6 @@ def user_service_environment() -> str:
     )
 
 
-def slot_workspace(host: cross_run.Host, stage: str, index: int) -> PurePosixPath:
-    """Only this service's nonce can name its private tree."""
-    farm_service(stage)
-    if not host.custody_root or index not in range(host.max_workers):
-        raise ValueError(f"{host.name}: invalid workspace slot {index}")
-    return PurePosixPath(
-        host.custody_root, "slots", str(index), PurePosixPath(stage).name
-    )
-
-
-def check_reserve(host: cross_run.Host) -> None:
-    """Thin images still share the guest device until physical reservation."""
-    budget = host.workspace_budget
-    if budget is None or not host.custody_root:
-        return
-    cap = budget.store_cap(host.max_workers)
-    usage = disk_usage(host.custody_root)
-    if usage.total < budget.device.bytes or usage.free < budget.reserve.bytes:
-        raise OSError(
-            f"{host.name}: device={usage.total} free={usage.free} "
-            f"reserve={budget.reserve.bytes} store_cap={cap.bytes} "
-            f"targets={host.max_workers} x {budget.image.bytes}"
-        )
-
-
-def open_workspace(host: cross_run.Host, stage: Path, index: int) -> Path:
-    """Verify the provisioned slot under its lifetime lock before any write."""
-    budget = host.workspace_budget
-    assert budget is not None
-    work = Path(slot_workspace(host, str(stage), index))
-    mount = work.parent
-    image = mount.parent / ".images" / f"slot-{index}.img"
-    try:
-        if mount.resolve(strict=True) != mount or not mount.is_mount():
-            raise ValueError(f"{mount} is not a mounted slot")
-        device = mount.stat().st_dev
-        loop = Path("/sys/dev/block", f"{os.major(device)}:{os.minor(device)}", "loop")
-        backing = loop.joinpath("backing_file").read_text(encoding="utf-8").rstrip("\n")
-        if backing != str(image) or image.stat().st_size != budget.image.bytes:
-            raise ValueError(
-                f"expected {image} of {budget.image.bytes} bytes, got {backing}"
-            )
-        usage = disk_usage(mount)
-        if usage.total != budget.filesystem.bytes:
-            raise ValueError(
-                f"expected {budget.filesystem.bytes} bytes, got {usage.total}"
-            )
-        check_reserve(host)
-        work.mkdir(mode=0o700)
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"{host.name} slot {index}: {exc}") from exc
-    return work
-
-
 def linux_worker_service(
     host: cross_run.Host,
     argv: list[str],
@@ -1085,14 +1031,9 @@ exec {shlex.join(argv)}
     terminal = shlex.quote(str(stage_path / TERMINAL_RECORD))
     # ExecStopPost runs after the worker and its descendants have stopped.
     # A collector using the launcher PID can also trust this publication.
-    finish = f"if test -f {pending}; then mv -- {pending} {terminal}; fi"
-    if host.workspace_budget is not None:
-        # The service owns the slot lock through stop, including a worker
-        # killed before it could report its slot. Never trust a path read
-        # from the worker. The finite inventory and nonce name all targets.
-        paths = [str(slot_workspace(host, stage, i)) for i in range(host.max_workers)]
-        finish = f"rm -rf --one-file-system -- {shlex.join(paths)}; {finish}"
-    publish = shlex.join(["/bin/sh", "-c", finish])
+    publish = shlex.join(
+        ["/bin/sh", "-c", f"if test -f {pending}; then mv -- {pending} {terminal}; fi"]
+    )
     return [
         "systemd-run",
         "--user",
@@ -1618,11 +1559,6 @@ class FarmDemand:
     @property
     def storage_kind(self) -> Literal["cargo-target", "integration-receipts"]:
         return "cargo-target" if self.builds else "integration-receipts"
-
-    def numbered(self, host: cross_run.Host) -> bool:
-        if host.workspace_budget is not None:
-            return self.reclaim_bytes is None
-        return self.shared or host.os is not authorities().HostOS.LINUX
 
     def backing_bytes(self, host: cross_run.Host) -> int:
         """Backing reservation for a thin VM until its images are allocated."""
@@ -3583,7 +3519,7 @@ def collect_farm_targets(
         _release_file_lock(collector)
 
 
-def worker_environment(record: dict, workspace: Path | None = None) -> dict[str, str]:
+def worker_environment(record: dict) -> dict[str, str]:
     from molt.cargo_execution_policy import (
         RUST_COMPILER_CACHE_ENV,
         farm_compile_cache_environment,
@@ -3617,10 +3553,7 @@ def worker_environment(record: dict, workspace: Path | None = None) -> dict[str,
     # Linux builds share products through the artifact root.
     # Mutable outputs belong to the run, including failures and cancellation.
     # Other platforms retain their existing slot and retirement contract.
-    private = workspace or Path(record["stage"])
-    if workspace is not None:
-        baseline[SCRATCH_STORAGE_ENV] = f"disk:{workspace}"
-    baseline["CARGO_TARGET_DIR"] = str(private / "target" / "cargo")
+    baseline["CARGO_TARGET_DIR"] = str(Path(record["stage"]) / "target" / "cargo")
     baseline["MOLT_DIFF_CARGO_TARGET_DIR"] = baseline["CARGO_TARGET_DIR"]
     # Each run builds a different commit, so incremental state is rarely
     # reused; it held 2.7 GB of a 47 GB slot target (2026-12-08).
@@ -3656,9 +3589,9 @@ def worker_environment(record: dict, workspace: Path | None = None) -> dict[str,
     # dx_env may project an unselected environment address. The existing
     # publisher must choose its immutable generation before venv_env binds it.
     env.pop("UV_PROJECT_ENVIRONMENT", None)
-    # A bounded slot closes with the service. Other private run data
-    # closes with the stage after collection.
-    env["MOLT_RUN_WORKSPACE"] = str(workspace or private / "workspace")
+    # The stage is private to this run. Its existing retirement closes
+    # all readers and removes it even after a failed proof.
+    env["MOLT_RUN_WORKSPACE"] = str(Path(record["stage"]) / "workspace")
     return env
 
 
@@ -3883,14 +3816,14 @@ def check_worker_toolchains(
 
 
 def preflight_worker(
-    record: dict, stage: Path, *, allow_split: bool, workspace: Path | None = None
+    record: dict, stage: Path, *, allow_split: bool
 ) -> tuple[dict[str, str], dict]:
     from molt.checkout_provisioning import selected_development_environment
     from molt.source_root import MOLT_SOURCE_ROOT_ENV
     from tools.venv_exec import venv_env, venv_python
 
     checkout = Path(record["checkout"])
-    env = worker_environment(record, workspace)
+    env = worker_environment(record)
     instruction = "Run `molt doctor --strict` in this worker environment and `molt setup` for provisioning instructions."
     generation = selected_development_environment(checkout, env)
     if generation is None:
@@ -4172,7 +4105,6 @@ def worker(record_path: Path) -> int:
     lock = None
     target = None
     env = None
-    workspace: Path | None = None
     slot_acquired_at: datetime | None = None
     unresolved_child = False
     # A landing waits for the host's integration slot before it takes a
@@ -4192,7 +4124,7 @@ def worker(record_path: Path) -> int:
             if "landing" in record
             else FarmPurpose.EXEC
         )
-        if inherited_slot and host.workspace_budget is None:
+        if inherited_slot:
             reclaim_farm_host_temp(host, Path(record["host"]["custody_root"]))
         for path, commit in (
             (Path(record["checkout"]), record["commit"]),
@@ -4227,10 +4159,11 @@ def worker(record_path: Path) -> int:
             write_json(directory / "receipt.json", result)
             cells.append({"id": "landing", "returncode": 1, "receipt": True})
             return 1
+        env, admission = preflight_worker(
+            record, stage, allow_split="landing" in record
+        )
         if purpose.integration:
-            held_work_dir = host_capacity.host_work_dir(
-                Path(record["checkout"]), worker_environment(record)
-            )
+            held_work_dir = host_capacity.host_work_dir(Path(record["checkout"]), env)
             integration.enter_context(
                 host_capacity.host_work_slot(
                     held_work_dir,
@@ -4254,7 +4187,7 @@ def worker(record_path: Path) -> int:
         slot = _acquire_worker_slot(
             stage.parent,
             worker_slot_locks(host),
-            numbered=demand.numbered(host),
+            numbered=demand.shared or not inherited_slot,
             purpose=purpose,
             arrival_ns=int(
                 datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
@@ -4285,11 +4218,6 @@ def worker(record_path: Path) -> int:
                 lock.file.truncate(0)
                 lock.file.write(marker.encode("ascii"))
             write_json(stage / "worker-slot.json", slot.index)
-        if host.workspace_budget is not None and slot.index is not None:
-            workspace = open_workspace(host, stage, slot.index)
-        env, admission = preflight_worker(
-            record, stage, allow_split="landing" in record, workspace=workspace
-        )
         from molt.file_publication import resolve_owned_path
 
         if slot.index is not None and not inherited_slot:
@@ -4319,7 +4247,7 @@ def worker(record_path: Path) -> int:
                 environ=env,
                 backing_deficit=deficit > 0,
             )
-        elif workspace is None:
+        else:
             require_worker_capacity(
                 host,
                 checkout,
@@ -4480,14 +4408,7 @@ def worker(record_path: Path) -> int:
                 terminal=terminal,
                 slot_acquired_at=slot_acquired_at,
             )
-            if workspace is not None:
-                with contextlib.suppress(OSError):
-                    usage = disk_usage(workspace)
-                    print(
-                        f"workspace bytes at close={usage.used} free={usage.free}",
-                        flush=True,
-                    )
-            elif inherited_slot and env is not None:
+            if inherited_slot and env is not None:
                 try:
                     release_farm_run_scratch(Path(record["checkout"]), env)
                 except (OSError, ValueError) as error:

@@ -434,14 +434,15 @@ class FarmQueued(StrEnum):
 
 
 def _farm_wait(repo: Path, gates: Sequence[SelectedGate]) -> str | None:
-    """Why the selected host would queue these gates, if at all."""
+    """Why the farm's best host would queue ``gates`` (no slot, or no room
+    beyond the busy slots' declared growth), or None if it admits them now."""
     from tools.cross_run import FarmPurpose
     from tools.trunk_landing import place_run
 
     selected, placement = place_run(repo, FarmPurpose.PRECHECK, gates)
     facts = placement["candidates"][selected]
     if facts.get("wait_target"):
-        return f"{selected}: no free slot or an earlier ticket"
+        return f"{selected}: no free slot or room beyond the busy slots"
     if facts.get("wait_resources"):
         return f"{selected}: memory is committed to other work"
     return None
