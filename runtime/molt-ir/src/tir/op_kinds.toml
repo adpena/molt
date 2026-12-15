@@ -1403,6 +1403,16 @@ checked_demotion_rules = [
     { opcode = "CheckedMul", rule = "mul" },
 ]
 
+# Direct operation argument contracts for execution and lowering.
+runtime_argument_rules = [
+    { opcode = "LoadAttr", rule = "get_attr" },
+    { opcode = "StoreAttr", rule = "set_attr" },
+    { opcode = "DelAttr", rule = "del_attr" },
+    { opcode = "Raise", rule = "unary" },
+    { opcode = "WarnStderr", rule = "unary" },
+    { opcode = "FunctionDefaultsVersion", rule = "unary" },
+]
+
 method_lookup_rules = [
     { opcode = "LoadMethod", rule = "own" },
     { opcode = "LoadSpecialMethod", rule = "special" },

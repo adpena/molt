@@ -170,7 +170,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// committed machine 1 is true, for `is not` too.
     pub(crate) fn identity_op(&mut self, b: &mut B, op: &TirOp) {
         let result = op.results[0];
-        let invert = op.opcode == OpCode::IsNot;
+        let (_, invert) = crate::tir::passes::value_identity::canonical_predicate(op.opcode);
         let word = self
             .operands()
             .with_words(b, &op.operands, "identity", |b, words, name| {

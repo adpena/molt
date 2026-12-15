@@ -309,6 +309,12 @@ _CHECKED_DEMOTION_RULES = {
     "add": "Add",
     "mul": "Mul",
 }
+_RUNTIME_ARGUMENT_RULES = {
+    "get_attr": "GetAttr",
+    "set_attr": "SetAttr",
+    "del_attr": "DelAttr",
+    "unary": "Unary",
+}
 _METHOD_LOOKUP_RULES = {
     "own": "Own",
     "special": "Special",
@@ -536,6 +542,7 @@ __all__ = (
     "_CANONICALIZE_BINARY_TYPE_GUARDS",
     "_CANONICALIZE_COMMUTATIVE_DOMAINS",
     "_CHECKED_DEMOTION_RULES",
+    "_RUNTIME_ARGUMENT_RULES",
     "_METHOD_LOOKUP_RULES",
     "_METHOD_PAIR_USES",
     "_CHECKED_INT_LOOP_RULES",

@@ -245,8 +245,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
 
     fn load_attr(&mut self, b: &mut B, op: &TirOp) {
         let origin = op.origin;
-        if origin == Some(OpKind::GetAttrName) && op.operands.len() >= 2 {
-            let callee = CallTarget::Callee(b.runtime_callee(RuntimeFn::GetAttrName));
+        use molt_ir::tir::call_targets::AttributeName;
+        let target = op.named_attribute(self.func.names());
+        if let Some((runtime, AttributeName::Operand)) = target {
+            let callee = CallTarget::Callee(b.runtime_callee(runtime));
             let args = [
                 RuntimeArg::Operand(op.operands[0]),
                 RuntimeArg::Operand(op.operands[1]),
@@ -327,14 +329,18 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.bind_owned(b, op, b.word_value(word));
             return;
         }
-        let name = op.name(self.func.names()).unwrap_or("<unknown>");
+        let (runtime, name, site_kind) = match target {
+            Some((entry, AttributeName::Literal(name))) => (entry, name, None),
+            Some((entry, AttributeName::Site(kind, name))) => (entry, name, Some(kind)),
+            _ => {
+                self.fatal(format!("unbound named attribute {op:?}"));
+                return;
+            }
+        };
         let operands = self.operands();
         let mut custody = operands.begin(b, &op.operands[..1], "get_attr");
         let object = operands.operand(b, &mut custody, op.operands[0]);
-        let site_kind = origin
-            .filter(|kind| matches!(kind, OpKind::GetAttrGenericObj | OpKind::GetAttrGenericPtr));
         let word = if let Some(site_kind) = site_kind {
-            let runtime = RuntimeFn::GetAttrObjectIc;
             let callee = b.runtime_callee(runtime);
             let (name_ptr, name_len) = raw_name_pointer(b, name);
             let site = self.next_inline_cache_site(b, site_kind.as_str());
@@ -346,7 +352,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             ];
             call_named(b, callee, &args, runtime.symbol())
         } else {
-            let runtime = RuntimeFn::GetAttrName;
             let callee = b.runtime_callee(runtime);
             with_name(b, name, |b, name| {
                 let args = [b.word_value(object), b.word_value(name)];
@@ -365,8 +370,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let origin = op.origin;
         // Attribute setters borrow the receiver and value and return the
         // immortal None, so a discarded result needs no release.
-        if origin == Some(OpKind::SetAttrName) && op.operands.len() >= 3 {
-            let callee = CallTarget::Callee(b.runtime_callee(RuntimeFn::SetAttrName));
+        use molt_ir::tir::call_targets::AttributeName;
+        let target = op.named_attribute(self.func.names());
+        if let Some((runtime, AttributeName::Operand)) = target {
+            let callee = CallTarget::Callee(b.runtime_callee(runtime));
             let args = [
                 RuntimeArg::Operand(op.operands[0]),
                 RuntimeArg::Operand(op.operands[1]),
@@ -435,17 +442,21 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             );
             return;
         }
-        let name = op.name(self.func.names()).unwrap_or("<unknown>");
+        let (runtime, name, site_kind) = match target {
+            Some((entry, AttributeName::Literal(name))) => (entry, name, None),
+            Some((entry, AttributeName::Site(kind, name))) => (entry, name, Some(kind)),
+            _ => {
+                self.fatal(format!("unbound named attribute {op:?}"));
+                return;
+            }
+        };
         let operands = self.operands();
         let mut custody = operands.begin(b, &op.operands[..2], "set_attr");
         let object = operands.operand(b, &mut custody, op.operands[0]);
         let value = operands.operand(b, &mut custody, op.operands[1]);
-        let site_kind = origin
-            .filter(|kind| matches!(kind, OpKind::SetAttrGenericObj | OpKind::SetAttrGenericPtr));
         let word = if let Some(site_kind) = site_kind {
             // A generic write site carries its id, so a warm site writes the
             // inferred field without building the name string.
-            let runtime = RuntimeFn::SetAttrObjectIc;
             let callee = b.runtime_callee(runtime);
             let (name_ptr, name_len) = raw_name_pointer(b, name);
             let site = self.next_inline_cache_site(b, site_kind.as_str());
@@ -458,7 +469,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             ];
             call_named(b, callee, &args, runtime.symbol())
         } else {
-            let callee = b.runtime_callee(RuntimeFn::SetAttrName);
+            let callee = b.runtime_callee(runtime);
             with_name(b, name, |b, name| {
                 let args = [
                     b.word_value(object),
@@ -478,8 +489,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     fn del_attr(&mut self, b: &mut B, op: &TirOp) {
         // Attribute deletion borrows the receiver and returns the immortal
         // None.
-        if op.origin == Some(OpKind::DelAttrName) && op.operands.len() >= 2 {
-            let callee = CallTarget::Callee(b.runtime_callee(RuntimeFn::DelAttrName));
+        use molt_ir::tir::call_targets::AttributeName;
+        let target = op.named_attribute(self.func.names());
+        if let Some((runtime, AttributeName::Operand)) = target {
+            let callee = CallTarget::Callee(b.runtime_callee(runtime));
             let args = [
                 RuntimeArg::Operand(op.operands[0]),
                 RuntimeArg::Operand(op.operands[1]),
@@ -495,11 +508,14 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             );
             return;
         }
-        let name = op.name(self.func.names()).unwrap_or("<unknown>");
+        let Some((runtime, AttributeName::Literal(name))) = target else {
+            self.fatal(format!("unbound named attribute {op:?}"));
+            return;
+        };
         let operands = self.operands();
         let mut custody = operands.begin(b, &op.operands[..1], "del_attr");
         let object = operands.operand(b, &mut custody, op.operands[0]);
-        let callee = b.runtime_callee(RuntimeFn::DelAttrName);
+        let callee = b.runtime_callee(runtime);
         let word = with_name(b, name, |b, name| {
             let args = [b.word_value(object), b.word_value(name)];
             call_named(b, callee, &args, "del_attr_name")

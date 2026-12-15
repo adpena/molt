@@ -221,11 +221,55 @@ fn build_function(data: &mut &[u8]) -> Option<TirFunction> {
     Some(func)
 }
 
+// The fuzz engine counts every byte buffer, including ones the verifier
+// rejects. Report the semantic denominator separately. Each process stops
+// on its first counterexample; reproductions are not new disagreements.
+struct Progress {
+    started: Option<std::time::Instant>,
+    inputs: u64,
+    admitted: u64,
+    compared: u64,
+}
+
+thread_local! {
+    static PROGRESS: std::cell::RefCell<Progress> = const {
+        std::cell::RefCell::new(Progress {started:None,inputs:0,admitted:0,compared:0})
+    };
+}
+
+impl Progress {
+    fn begin(&mut self) {
+        self.started.get_or_insert_with(std::time::Instant::now);
+        self.inputs += 1;
+    }
+
+    fn record(&mut self, compared: bool, difference: bool) {
+        self.admitted += 1;
+        self.compared += u64::from(compared);
+        if difference || self.admitted.is_power_of_two() {
+            let elapsed = self.started.unwrap().elapsed().as_secs_f64();
+            if elapsed > 0.0 {
+                let per_hour = 3600.0 / elapsed;
+                let distinct = u64::from(difference);
+                eprintln!(
+                    "TIR {} inputs, {} admitted, {} compared in {elapsed:.6}s ({:.2} comparisons/hour), {distinct} unique disagreements ({:.2}/hour)",
+                    self.inputs,
+                    self.admitted,
+                    self.compared,
+                    self.compared as f64 * per_hour,
+                    distinct as f64 * per_hour
+                );
+            }
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
+    PROGRESS.with_borrow_mut(Progress::begin);
     // The same target accepts a saved text witness for direct replay.
     // Other bytes generate a graph and exercise its editable representation.
     let table = molt_ir::FunctionTable::default();
-    let mut func = if let Ok(text) = std::str::from_utf8(data)
+    let original = if let Ok(text) = std::str::from_utf8(data)
         && text.trim_start().starts_with('{')
     {
         let Ok(func) = parse_function_text(text, &|_| None) else {
@@ -240,17 +284,22 @@ fuzz_target!(|data: &[u8]| {
         if verify_function(&func).is_err() {
             return;
         }
-        let text = print_function_text(&func, &table).unwrap();
-        let decoded = parse_function_text(&text, &|_| None)
-            .unwrap_or_else(|err| panic!("TIR text round trip failed: {err}\n{text}"));
-        assert_eq!(print_function_text(&decoded, &table).unwrap(), text);
-        decoded
+        func
     };
-    if verify_exception_regions(&func).is_err() {
+    if verify_exception_regions(&original).is_err() {
         return;
     }
-
-    // Run the full optimization pipeline. A panic is a pass defect. No
-    // setting is present, so a fuzz run never reads the host environment.
-    let _comparison = check_translation(&mut func, &TargetInfo::native_release_fast(), data);
+    let text = print_function_text(&original, &table).unwrap();
+    let mut decoded = parse_function_text(&text, &|_| None)
+        .unwrap_or_else(|err| panic!("TIR text round trip failed: {err}\n{text}"));
+    assert_eq!(print_function_text(&decoded, &table).unwrap(), text);
+    verify_exception_regions(&decoded).expect("TIR text changed exception regions");
+    let result = check_translation(
+        &original,
+        &mut decoded,
+        &TargetInfo::native_release_fast(),
+        data,
+        || PROGRESS.with_borrow_mut(|progress| progress.record(true, true)),
+    );
+    PROGRESS.with_borrow_mut(|progress| progress.record(result.is_ok(), false));
 });

@@ -3465,6 +3465,7 @@ macro_rules! attached_word_targets {
         QuopriQuote(a0) -> u64 = "molt_quopri_quote__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_email")]
         QuopriUnhex(a0) -> u64 = "molt_quopri_unhex__molt_context_66fa900595616b00",
+        Raise(a0) -> u64 = "molt_raise__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_math")]
         RandomBetavariate(a0, a1, a2) -> u64 = "molt_random_betavariate__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_math")]
@@ -4482,6 +4483,7 @@ macro_rules! attached_word_targets {
         VecMin(a0, a1, a2) -> u64 = "molt_vec_min__molt_context_66fa900595616b00",
         VecProd(a0, a1, a2) -> u64 = "molt_vec_prod__molt_context_66fa900595616b00",
         VecSum(a0, a1, a2) -> u64 = "molt_vec_sum__molt_context_66fa900595616b00",
+        WarnStderr(a0) -> () = "molt_warn_stderr__molt_context_66fa900595616b00",
         WarningsFiltersGet() -> u64 = "molt_warnings_filters_get__molt_context_66fa900595616b00",
         WarningsFiltersMutated() -> u64 = "molt_warnings_filters_mutated__molt_context_66fa900595616b00",
         WarningsFilterwarnings(a0, a1, a2, a3, a4, a5) -> u64 = "molt_warnings_filterwarnings__molt_context_66fa900595616b00",

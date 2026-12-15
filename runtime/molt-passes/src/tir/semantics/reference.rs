@@ -975,13 +975,15 @@ fn scalar(code: OpCode, args: &[Value]) -> Option<Value> {
 #[cfg(feature = "reference")]
 #[must_use]
 pub fn check_translation(
+    original: &TirFunction,
     body: &mut TirFunction,
     target: &TargetInfo,
     bytes: &[u8],
+    mut on_difference: impl FnMut(),
 ) -> Result<(), String> {
     use crate::tir::pass_manager::build_default_pipeline;
     let mut bytes = bytes.iter().copied().chain(std::iter::repeat(0));
-    let inputs = body
+    let inputs = original
         .param_types
         .iter()
         .map(|ty| {
@@ -996,24 +998,46 @@ pub fn check_translation(
         })
         .collect::<Result<Vec<_>, String>>();
     let mut baseline = inputs.and_then(|inputs| {
-        let expected = Verified::new(body)?.run(&inputs, 4096)?;
+        let expected = Verified::new(original)?.run(&inputs, 4096)?;
         Ok((inputs, expected))
     });
-    build_default_pipeline(target.clone()).run_inner_with_options(
-        &Default::default(),
-        body,
-        false,
-        true,
-        |point, current| {
-            let Ok((args, expected)) = &baseline else {
-                return;
-            };
-            match Verified::new(current).and_then(|mut frame| frame.run(args, 4096)) {
-                Ok(actual) => assert_eq!(*expected, actual, "{point:?} with {args:?}"),
-                Err(reason) => baseline = Err(format!("{point:?}: {reason}")),
+    let mut compare = |point: &dyn std::fmt::Debug, current: &TirFunction| {
+        let Ok((args, expected)) = &baseline else {
+            return;
+        };
+        match Verified::new(current).and_then(|mut frame| frame.run(args, 4096)) {
+            Ok(actual) if *expected != actual => {
+                on_difference();
+                panic!("{point:?} with {args:?}: expected {expected:?}, observed {actual:?}");
             }
-        },
-    );
+            Ok(_) => {}
+            Err(reason) => baseline = Err(format!("{point:?}: {reason}")),
+        }
+    };
+    compare(&"TIR text", body);
+    // A saved terminal artifact can be replayed, but cannot be fed back
+    // into an optimizer expecting ownership still to be placed.
+    if !body.drop_placement.complete {
+        let environment = Default::default();
+        crate::tir::type_refine::refine_types(body);
+        compare(&"input refinement", body);
+        build_default_pipeline(target.clone()).run_inner_with_options(
+            &environment,
+            body,
+            false,
+            true,
+            |point, current| compare(&point, current),
+        );
+        crate::tir::type_refine::refine_types(body);
+        compare(&"output refinement", body);
+        crate::tir::drop_phase::finalize_observed(
+            &environment,
+            body,
+            target,
+            None,
+            |point, current| compare(&point, current),
+        );
+    }
     baseline.map(|_| ())
 }
 

@@ -1108,8 +1108,18 @@ pub fn finalize_function_drops(
     tti: &TargetInfo,
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
 ) -> bool {
+    finalize_observed(environment, func, tti, linkage, |_, _| {})
+}
+
+pub(super) fn finalize_observed(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    tti: &TargetInfo,
+    linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
+    observe: impl FnMut(TerminalBoundary, &TirFunction),
+) -> bool {
     let targets = fast_path_expansion::guarded_targets(func, linkage, &Default::default());
-    finalize_with_guarded_targets(environment, func, tti, &targets, |_, _| {})
+    finalize_with_guarded_targets(environment, func, tti, &targets, observe)
 }
 
 fn finalize_with_guarded_targets(

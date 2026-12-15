@@ -5,7 +5,81 @@ use super::types::TirType;
 use crate::ir::GuardedDispatch;
 use crate::runtime_fn_generated::{RuntimeBoxedAbi, RuntimeFn};
 
+/// How a named attribute reaches the runtime. Physical slots and guarded
+/// field operations carry other evidence and do not use this contract.
+#[derive(Clone, Copy)]
+pub enum AttributeName<'a> {
+    Operand,
+    Literal(&'a str),
+    Site(crate::OpKind, &'a str),
+}
+
 impl TirOp {
+    pub fn named_attribute<'a>(
+        &self,
+        names: &'a super::names::TirNameInterner,
+    ) -> Option<(RuntimeFn, AttributeName<'a>)> {
+        use super::op_kinds_generated::{
+            RuntimeArgumentRule as Rule, opcode_runtime_argument_rule_table,
+        };
+        use crate::OpKind;
+        let (function, dynamic, count) =
+            match (opcode_runtime_argument_rule_table(self.opcode), self.origin) {
+                (
+                    Rule::GetAttr,
+                    Some(
+                        OpKind::Load
+                        | OpKind::GuardedLoad
+                        | OpKind::GuardedFieldGet
+                        | OpKind::ExceptionFieldGet,
+                    ),
+                )
+                | (Rule::SetAttr, Some(OpKind::Store | OpKind::GuardedFieldSet)) => return None,
+                (
+                    Rule::GetAttr,
+                    Some(kind @ (OpKind::GetAttrGenericObj | OpKind::GetAttrGenericPtr)),
+                ) => {
+                    return Some((
+                        RuntimeFn::GetAttrObjectIc,
+                        AttributeName::Site(kind, self.name(names)?),
+                    ));
+                }
+                (
+                    Rule::SetAttr,
+                    Some(kind @ (OpKind::SetAttrGenericObj | OpKind::SetAttrGenericPtr)),
+                ) => {
+                    return Some((
+                        RuntimeFn::SetAttrObjectIc,
+                        AttributeName::Site(kind, self.name(names)?),
+                    ));
+                }
+                (Rule::GetAttr, _) => (RuntimeFn::GetAttrName, OpKind::GetAttrName, 2),
+                (Rule::SetAttr, _) => (RuntimeFn::SetAttrName, OpKind::SetAttrName, 3),
+                (Rule::DelAttr, _) => (RuntimeFn::DelAttrName, OpKind::DelAttrName, 2),
+                (Rule::None | Rule::Unary, _) => return None,
+            };
+        let name = if self.origin == Some(dynamic) && self.operands.len() == count {
+            AttributeName::Operand
+        } else {
+            AttributeName::Literal(self.name(names)?)
+        };
+        Some((function, name))
+    }
+
+    /// Direct unary operations select their attached entry by the same
+    /// generated binding as a preserved operation.
+    pub fn unary_runtime_abi(&self) -> Option<RuntimeBoxedAbi> {
+        use super::op_kinds_generated::{RuntimeArgumentRule, opcode_runtime_argument_rule_table};
+        if opcode_runtime_argument_rule_table(self.opcode) != RuntimeArgumentRule::Unary {
+            return None;
+        }
+        let kind = super::op_kinds_generated::opcode_canonical_kind_table(self.opcode)?;
+        self.preserved_boxed_abi(kind)
+            .ok()
+            .flatten()
+            .filter(|abi| abi.arity() == 1)
+    }
+
     /// Classify the positional ABI before either lowering or executing a
     /// preserved operation. A known runtime entry of a different form is
     /// distinct from an operation with no runtime binding.

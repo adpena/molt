@@ -594,6 +594,22 @@ impl ExecutionHost for Invocation<'_, '_> {
         for &arg in args {
             self.validate(arg)?;
         }
+        let (positive, negated) =
+            molt_passes::tir::passes::value_identity::canonical_predicate(op.opcode);
+        if positive == OpCode::Is {
+            let [left, right] = args else {
+                return Err("identity requires two object handles".into());
+            };
+            let same = crate::object::ops_compare::molt_is_attached_body(self.py, left.0, right.0);
+            let truth = MoltObject::from_bits(same)
+                .as_bool()
+                .ok_or("identity returned a non-boolean")?;
+            return self.finish_call(op, MoltObject::from_bool(truth != negated).bits());
+        }
+        if op.opcode == OpCode::ExceptionPending {
+            let pending = exceptions::molt_exception_pending_attached_body(self.py) != 0;
+            return self.finish_call(op, MoltObject::from_bool(pending).bits());
+        }
         let change = op.reference_effect();
         if change.is_refcount_balance() {
             let [word] = args else {
@@ -805,6 +821,48 @@ impl ExecutionHost for Invocation<'_, '_> {
             });
         }
         self.operands.extend(args.iter().map(|word| word.0));
+        let attribute = op.named_attribute(body.names());
+        if let Some((entry, name)) = attribute {
+            use crate::builtins::attributes;
+            use molt_ir::tir::call_targets::AttributeName;
+            match name {
+                AttributeName::Operand => {}
+                AttributeName::Literal(text) => {
+                    if args.is_empty() {
+                        return Err("attribute lacks receiver".into());
+                    }
+                    let name =
+                        self.literal(molt_ir::literal_cell::LiteralKind::Str, text.as_bytes())?;
+                    self.operands.insert(1, name.0);
+                }
+                AttributeName::Site(kind, text) => {
+                    let index = op.source_op_index().ok_or("missing attribute site")?;
+                    let site =
+                        molt_codegen_abi::stable_ic_site_id(&body.name, index, kind.as_str());
+                    let site = MoltObject::from_int(site).bits();
+                    let ptr = text.as_ptr();
+                    let len = text.len() as u64;
+                    // SAFETY: the interned bytes belong to this frozen row;
+                    // all object inputs remain borrowed during the lookup.
+                    let bits = unsafe {
+                        match (entry, args) {
+                            (RuntimeFn::GetAttrObjectIc, [receiver]) => {
+                                attributes::molt_get_attr_object_ic_attached_body(
+                                    self.py, receiver.0, ptr, len, site,
+                                )
+                            }
+                            (RuntimeFn::SetAttrObjectIc, [receiver, value]) => {
+                                attributes::molt_set_attr_object_ic_attached_body(
+                                    self.py, receiver.0, ptr, len, value.0, site,
+                                )
+                            }
+                            _ => return Err(format!("invalid attribute operands for {entry:?}")),
+                        }
+                    };
+                    return self.finish_call(op, bits);
+                }
+            }
+        }
         if let Some(names) = op.keyword_names()
             && let Some(prefix) = op.keyword_call_callee_words()
         {
@@ -900,7 +958,11 @@ impl ExecutionHost for Invocation<'_, '_> {
         let (function, custody) = if let Some((function, _)) = slot_call {
             (function, RuntimeBoxedReturn::OwnedValue)
         } else {
-            let abi = if op.opcode == OpCode::CallRuntime {
+            let abi = if let Some((function, _)) = attribute {
+                function.boxed_abi()
+            } else if let Some(abi) = op.unary_runtime_abi() {
+                Some(abi)
+            } else if op.opcode == OpCode::CallRuntime {
                 op.runtime.and_then(RuntimeFn::boxed_abi)
             } else if let Some(function) = direct_boxed_runtime(op).or_else(|| op.numeric_runtime())
             {
@@ -915,7 +977,9 @@ impl ExecutionHost for Invocation<'_, '_> {
             } else {
                 None
             }
-            .filter(|abi| abi.arity() == args.len() && abi.result != RuntimeBoxedReturn::PollValue)
+            .filter(|abi| {
+                abi.arity() == self.operands.len() && abi.result != RuntimeBoxedReturn::PollValue
+            })
             .ok_or_else(|| {
                 format!(
                     "no boxed positional ABI for {:?} {:?}",

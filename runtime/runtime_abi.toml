@@ -2974,7 +2974,7 @@ callable_arity = 2
 
 [[import]]
 name = "raise"
-return_contract = "owned_object"
+boxed_call = true
 type = 2
 
 [[import]]
@@ -9677,6 +9677,7 @@ callable_arity = 0
 
 [[import]]
 name = "warn_stderr"
+boxed_call = true
 type = 1
 
 [[import]]

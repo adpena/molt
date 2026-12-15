@@ -59,7 +59,7 @@ fn evaluate_constants_by_class(opcode: OpCode, operands: &[Option<&ConstVal>]) -
             } else {
                 return None;
             };
-            same == (rule == SccpConstantEvalRule::Is)
+            same != crate::tir::passes::value_identity::canonical_predicate(opcode).1
         }
         SccpConstantEvalRule::Eq | SccpConstantEvalRule::Ne => {
             let equal = if equality_family(left_class) != equality_family(right_class) {

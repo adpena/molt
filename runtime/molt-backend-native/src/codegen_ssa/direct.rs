@@ -129,18 +129,18 @@ fn call_word<B: CodegenBuilder>(
 }
 
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
-    /// One borrowed runtime call over `op`'s first operand, bound by
-    /// `custody`.
-    fn unary_runtime_call(
-        &mut self,
-        b: &mut B,
-        op: &TirOp,
-        function: RuntimeFn,
-        custody: ResultCustody,
-        label: &str,
-        call_name: &str,
-    ) {
-        let callee = b.runtime_callee(function);
+    /// One borrowed operand. The entry declaration selects the result ABI.
+    fn unary_runtime_call(&mut self, b: &mut B, op: &TirOp, label: &str, call_name: &str) {
+        let binding = op
+            .unary_runtime_abi()
+            .expect("admitted unary runtime operation");
+        // Raising publishes through the exception channel. Its physical
+        // result is the immortal None, so emitting a release is redundant.
+        let custody = match binding.function {
+            RuntimeFn::Raise => ResultCustody::Unowned,
+            _ => ResultCustody::Boxed(binding.result),
+        };
+        let callee = b.runtime_callee(binding.function);
         let args = [RuntimeArg::Operand(op.operands[0])];
         self.runtime_call(
             b,
@@ -156,26 +156,12 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// `Raise`: `molt_raise` borrows the exception object and returns the
     /// immortal None with that exception pending.
     pub(crate) fn raise_op(&mut self, b: &mut B, op: &TirOp) {
-        self.unary_runtime_call(
-            b,
-            op,
-            RuntimeFn::Raise,
-            ResultCustody::Unowned,
-            "raise",
-            "raise",
-        );
+        self.unary_runtime_call(b, op, "raise", "raise");
     }
 
     /// `WarnStderr`: a side-effecting diagnostic.
     pub(crate) fn warn_stderr_op(&mut self, b: &mut B, op: &TirOp) {
-        self.unary_runtime_call(
-            b,
-            op,
-            RuntimeFn::WarnStderr,
-            ResultCustody::Boxed(molt_ir::runtime_fn_generated::RuntimeBoxedReturn::Void),
-            "warn_stderr",
-            "warn_stderr",
-        );
+        self.unary_runtime_call(b, op, "warn_stderr", "warn_stderr");
     }
 
     /// `FunctionDefaultsVersion`: a function object's `__defaults__` /
@@ -186,14 +172,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             !op.operands.is_empty(),
             "FunctionDefaultsVersion requires a function operand"
         );
-        self.unary_runtime_call(
-            b,
-            op,
-            RuntimeFn::FunctionDefaultsVersion,
-            ResultCustody::canonical(RuntimeFn::FunctionDefaultsVersion, 1),
-            "function_defaults_version",
-            "func_defaults_version",
-        );
+        self.unary_runtime_call(b, op, "function_defaults_version", "func_defaults_version");
     }
 }
 

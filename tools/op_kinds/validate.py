@@ -27,6 +27,7 @@ from .schema import (
     _CANONICALIZE_BINARY_TYPE_GUARDS,
     _CANONICALIZE_COMMUTATIVE_DOMAINS,
     _CHECKED_DEMOTION_RULES,
+    _RUNTIME_ARGUMENT_RULES,
     _METHOD_LOOKUP_RULES,
     _METHOD_PAIR_USES,
     _CHECKED_INT_LOOP_RULES,
@@ -890,6 +891,13 @@ def load_table(table_path: Path = TABLE) -> dict:
         seen_opcodes,
         _CHECKED_DEMOTION_RULES,
         "checked demotion rule",
+    )
+    _validate_opcode_rule_rows(
+        data,
+        "runtime_argument_rules",
+        seen_opcodes,
+        _RUNTIME_ARGUMENT_RULES,
+        "runtime argument rule",
     )
     _validate_opcode_rule_rows(
         data,
