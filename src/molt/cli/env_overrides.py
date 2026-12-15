@@ -24,16 +24,23 @@ from __future__ import annotations
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 import os
+import tempfile
 
 
 @contextmanager
 def temporary_env_overrides(overrides: Mapping[str, str]) -> Generator[None]:
+    previous_tempdir = tempfile.tempdir
     previous = {name: os.environ.get(name) for name in overrides}
     try:
         for name, value in overrides.items():
             os.environ[name] = value
+        # tempfile caches its first lookup across requests. A guest directory
+        # dies with that request, even when the compiler stays alive.
+        if any(name in overrides for name in ("TMPDIR", "TEMP", "TMP")):
+            tempfile.tempdir = None
         yield
     finally:
+        tempfile.tempdir = previous_tempdir
         for name, old_value in previous.items():
             if old_value is None:
                 os.environ.pop(name, None)

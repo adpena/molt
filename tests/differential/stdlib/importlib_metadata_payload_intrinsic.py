@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as tmp:
         encoding="utf-8",
     )
     (dist / "entry_points.txt").write_text(
-        "[console_scripts]\\ndemo = demo_payload:main\\n[demo.group]\\nvalue = demo_payload:value\\n",
+        "[console_scripts]\ndemo-payload-command = demo_payload:main\n[demo.group]\nvalue = demo_payload:value\n",
         encoding="utf-8",
     )
 
@@ -33,15 +33,17 @@ with tempfile.TemporaryDirectory() as tmp:
         sys.path.insert(0, str(site))
         dist_obj = importlib.metadata.distribution("demo-payload")
         print("version", importlib.metadata.version("demo_payload"))
-        print("name", dist_obj.metadata.get("Name"))
+        print("name", dist_obj.metadata["Name"])
         print("summary_has_tail", "tail" in (dist_obj.metadata.get("Summary") or ""))
         print("requires_python", dist_obj.metadata.get("Requires-Python"))
         print("requires_all", dist_obj.metadata.get_all("Requires-Dist"))
         print("requires_prop", dist_obj.requires)
         print("extra_all", dist_obj.metadata.get_all("Provides-Extra"))
-        eps = importlib.metadata.entry_points().select(group="console_scripts")
+        entries = importlib.metadata.entry_points()
+        print("select", hasattr(entries, "select"))
+        eps = entries.select(group="console_scripts", name="demo-payload-command")
         print("console_scripts", len(eps))
-        payload_eps = importlib.metadata.entry_points().select(group="demo.group")
+        payload_eps = entries.select(group="demo.group")
         print("demo_group", len(payload_eps))
     finally:
         sys.path[:] = original
