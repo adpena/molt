@@ -1011,6 +1011,9 @@ The `CodeIs` primitive reads the live function entry. Document functions
 share a trampoline, so both this comparison and callback dispatch resolve
 the current code object's slot to a document function ID. A missing binding
 refuses execution. A native builtin has a different entry.
+A boxed call returning `poll_result` yields the pending immediate or an
+owned ready result. Only `runtime_poll` entries take a frame address and
+are excluded from the generated object-call targets for that reason.
 
 Each comparison needs two fresh executions constructed from one input
 graph. Preserve shared references inside a graph, including the case

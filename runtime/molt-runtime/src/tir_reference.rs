@@ -2714,9 +2714,7 @@ impl ExecutionHost for Invocation<'_, '_> {
             } else {
                 None
             }
-            .filter(|abi| {
-                abi.arity() == self.operands.len() && abi.result != RuntimeBoxedReturn::PollValue
-            })
+            .filter(|abi| abi.arity() == self.operands.len())
             .ok_or_else(|| {
                 format!(
                     "no boxed positional ABI for {:?} {:?}",
@@ -2731,7 +2729,12 @@ impl ExecutionHost for Invocation<'_, '_> {
         let returned = unsafe { invoke_attached_words(self.py, function, &self.operands) }
             .ok_or_else(|| format!("unavailable attached target {function:?}"))?;
         let result = match (custody, returned) {
-            (RuntimeBoxedReturn::OwnedValue, Returned::Object(bits)) => Some(self.adopt(bits)),
+            // Pending is an immediate. Only the ready heap result carries
+            // a credit. The generated targets exclude raw frame callbacks.
+            (
+                RuntimeBoxedReturn::OwnedValue | RuntimeBoxedReturn::PollValue,
+                Returned::Object(bits),
+            ) => Some(self.adopt(bits)),
             (RuntimeBoxedReturn::BorrowedValue, Returned::Object(bits)) => {
                 crate::inc_ref_bits(self.py, bits);
                 Some(self.adopt(bits))

@@ -1262,6 +1262,7 @@ def _builtin_binding_policy_rs() -> list[str]:
 
 def _attached_boxed_invocations(data: dict) -> list[str]:
     """Link boxed calls and separately typed raw predicates in the test image."""
+    frame_polls = set(_runtime_poll_imports(data))
     predicates = {
         _runtime_export_name(row): row["predicate_params"]
         for row in data["runtime_import"]
@@ -1279,7 +1280,7 @@ def _attached_boxed_invocations(data: dict) -> list[str]:
     }
     lines = [
         "/// Only object arguments and typed code-slot prefixes enter these calls.\n",
-        "/// Polls and raw helpers have different argument or result custody.\n",
+        "/// A task poll takes a frame address. A boxed call may return pending.\n",
         "#[cfg(test)]\n",
         "macro_rules! attached_word_targets {\n",
         "    ($visit:ident) => { $visit! {\n",
@@ -1289,7 +1290,7 @@ def _attached_boxed_invocations(data: dict) -> list[str]:
         entry = execution[name]
         if (
             (spec["form"] != "boxed" and name not in prefixed)
-            or spec["result"] == "poll_result"
+            or name in frame_polls
             or entry["context"] != "Attached"
         ):
             continue

@@ -964,7 +964,7 @@ pub(crate) mod targets {
 }
 
 /// Only object arguments and typed code-slot prefixes enter these calls.
-/// Polls and raw helpers have different argument or result custody.
+/// A task poll takes a frame address. A boxed call may return pending.
 #[cfg(test)]
 macro_rules! attached_word_targets {
     ($visit:ident) => { $visit! {
@@ -1370,7 +1370,12 @@ macro_rules! attached_word_targets {
         CellSet(a0, a1) -> u64 = "molt_cell_set__molt_context_66fa900595616b00",
         ChanDrop(a0) -> u64 = "molt_chan_drop__molt_context_66fa900595616b00",
         ChanNew(a0) -> u64 = "molt_chan_new__molt_context_66fa900595616b00",
+        ChanRecv(a0) -> u64 = "molt_chan_recv__molt_context_66fa900595616b00",
+        ChanRecvBlocking(a0) -> u64 = "molt_chan_recv_blocking__molt_context_66fa900595616b00",
+        ChanSend(a0, a1) -> u64 = "molt_chan_send__molt_context_66fa900595616b00",
         ChanSendBlocking(a0, a1) -> u64 = "molt_chan_send_blocking__molt_context_66fa900595616b00",
+        ChanTryRecv(a0) -> u64 = "molt_chan_try_recv__molt_context_66fa900595616b00",
+        ChanTrySend(a0, a1) -> u64 = "molt_chan_try_send__molt_context_66fa900595616b00",
         Chr(a0) -> u64 = "molt_chr__molt_context_66fa900595616b00",
         ClassApplySetName(a0) -> u64 = "molt_class_apply_set_name__molt_context_66fa900595616b00",
         ClassBodyBuiltins(a0) -> u64 = "molt_class_body_builtins__molt_context_66fa900595616b00",
@@ -2297,6 +2302,7 @@ macro_rules! attached_word_targets {
         FutureCancel(a0) -> u64 = "molt_future_cancel__molt_context_66fa900595616b00",
         FutureCancelClear(a0) -> u64 = "molt_future_cancel_clear__molt_context_66fa900595616b00",
         FutureCancelMsg(a0, a1) -> u64 = "molt_future_cancel_msg__molt_context_66fa900595616b00",
+        FuturePoll(a0) -> u64 = "molt_future_poll__molt_context_66fa900595616b00",
         GcCallbacks() -> u64 = "molt_gc_callbacks__molt_context_66fa900595616b00",
         GcCollect(a0) -> u64 = "molt_gc_collect__molt_context_66fa900595616b00",
         GcDisable() -> u64 = "molt_gc_disable__molt_context_66fa900595616b00",
@@ -4018,6 +4024,10 @@ macro_rules! attached_word_targets {
         StreamReaderAtEof(a0) -> u64 = "molt_stream_reader_at_eof__molt_context_66fa900595616b00",
         StreamReaderDrop(a0) -> u64 = "molt_stream_reader_drop__molt_context_66fa900595616b00",
         StreamReaderNew(a0) -> u64 = "molt_stream_reader_new__molt_context_66fa900595616b00",
+        StreamReaderRead(a0, a1) -> u64 = "molt_stream_reader_read__molt_context_66fa900595616b00",
+        StreamReaderReadline(a0) -> u64 = "molt_stream_reader_readline__molt_context_66fa900595616b00",
+        StreamRecv(a0) -> u64 = "molt_stream_recv__molt_context_66fa900595616b00",
+        StreamSendObj(a0, a1) -> u64 = "molt_stream_send_obj__molt_context_66fa900595616b00",
         StringCapitalize(a0) -> u64 = "molt_string_capitalize__molt_context_66fa900595616b00",
         StringCount(a0, a1) -> u64 = "molt_string_count__molt_context_66fa900595616b00",
         StringCountSlice(a0, a1, a2, a3, a4, a5) -> u64 = "molt_string_count_slice__molt_context_66fa900595616b00",
@@ -4534,6 +4544,8 @@ macro_rules! attached_word_targets {
         WsConnectObj(a0) -> u64 = "molt_ws_connect_obj__molt_context_66fa900595616b00",
         WsDrop(a0) -> u64 = "molt_ws_drop__molt_context_66fa900595616b00",
         WsPairObj(a0) -> u64 = "molt_ws_pair_obj__molt_context_66fa900595616b00",
+        WsRecv(a0) -> u64 = "molt_ws_recv__molt_context_66fa900595616b00",
+        WsSendObj(a0, a1) -> u64 = "molt_ws_send_obj__molt_context_66fa900595616b00",
         #[cfg(all(feature = "stdlib_net", not(target_os = "windows")))]
         WsWaitNew(a0, a1, a2) -> u64 = "molt_ws_wait_new__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_xml")]
