@@ -23,6 +23,7 @@ from molt.frontend._types import (
 from molt.frontend.diagnostics import FrontendDiagnostic as Diagnostic
 from molt.frontend.diagnostics import FrontendRejection
 from molt.frontend._mixin_base import GeneratorMixinBase
+from molt.target_python_policy import TargetPythonFeature, target_python_has
 
 
 class CallReductionMixin(GeneratorMixinBase):
@@ -191,7 +192,23 @@ class CallReductionMixin(GeneratorMixinBase):
             )
 
         assert iterable_val is not None
+        # The removed generator frame's `.0` (design 20, "A removed frame's
+        # exit"), as in `_try_emit_inline_any_all_genexpr`.
+        outer_slot = (
+            self._emit_owned_value_alias(iterable_val)
+            if target_python_has(
+                self.target_python, TargetPythonFeature.GENEXPR_KEEPS_OUTER_ITERABLE
+            )
+            else None
+        )
         iter_obj = self._emit_iter_new(iterable_val)
+        dot0 = iter_obj if outer_slot is None else outer_slot
+        # One slot per target binding, in the code object's slot order.
+        target_slots = [
+            f"__molt_sum_target_{self.next_var()}" for _ in user_target_names
+        ]
+        for slot in target_slots:
+            self._emit_removed_frame_slot_open(slot)
         # `zero`/`one` are loop-invariant index constants for the iter-next pair;
         # emit them in the preheader (real op stream) so they dominate the body.
         zero = MoltValue(self.next_var(), type_hint="int")
@@ -218,12 +235,25 @@ class CallReductionMixin(GeneratorMixinBase):
             pair = self._emit_iter_next_checked(iter_obj)
             done = MoltValue(self.next_var(), type_hint="bool")
             self.emit(MoltOp(kind="INDEX", args=[pair, one], result=done))
-            self.emit(
-                MoltOp(kind="LOOP_BREAK_IF_TRUE", args=[done], result=MoltValue("none"))
+            # Exhausted: the loop pops its iterator, then the frame clears.
+            self.emit(MoltOp(kind="IF", args=[done], result=MoltValue("none")))
+            self._emit_removed_frame_exit(
+                slots=[
+                    dot0,
+                    *(
+                        self._emit_removed_frame_slot_load(slot)
+                        for slot in target_slots
+                    ),
+                ],
+                popped=[iter_obj],
             )
+            self.emit(MoltOp(kind="LOOP_BREAK", args=[], result=MoltValue("none")))
+            self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
             iter_elem_hint = self._iterable_element_hint(iterable_val) or "Any"
             item = MoltValue(self.next_var(), type_hint=iter_elem_hint)
             self.emit(MoltOp(kind="INDEX", args=[pair, zero], result=item))
+            if tuple_target_names is None:
+                self._emit_removed_frame_slot_bind(target_slots[0], item)
             self.locals[target_name] = item
             self._store_comprehension_local_value(target_name, item)
             if tuple_target_names is not None:
@@ -239,8 +269,11 @@ class CallReductionMixin(GeneratorMixinBase):
                         metadata={"expected_count": len(tuple_target_names)},
                     )
                 )
-                for tname, item_val in zip(tuple_target_names, item_vals):
+                for tname, item_val, slot in zip(
+                    tuple_target_names, item_vals, target_slots
+                ):
                     self._store_comprehension_local_value(tname, item_val)
+                    self._emit_removed_frame_slot_bind(slot, item_val)
             for if_node in comp.ifs:
                 cond_val = self._emit_condition(if_node)
                 not_cond = MoltValue(self.next_var(), type_hint="bool")
@@ -530,7 +563,20 @@ class CallReductionMixin(GeneratorMixinBase):
         iterable_val = self.visit(comp.iter)
         if iterable_val is None:
             return None
+        # The removed generator frame's `.0` (design 20, "A removed frame's
+        # exit"): the iterator, or from 3.15 the original iterable, which the
+        # frame holds by its own reference.
+        outer_slot = (
+            self._emit_owned_value_alias(iterable_val)
+            if target_python_has(
+                self.target_python, TargetPythonFeature.GENEXPR_KEEPS_OUTER_ITERABLE
+            )
+            else None
+        )
         iter_obj = self._emit_iter_new(iterable_val)
+        dot0 = iter_obj if outer_slot is None else outer_slot
+        target_slot = f"__molt_{func_id}_target_{self.next_var()}"
+        self._emit_removed_frame_slot_open(target_slot)
         res = MoltValue(self.next_var(), type_hint="bool")
         self.emit(MoltOp(kind="CONST_BOOL", args=[not is_any], result=res))
         zero = MoltValue(self.next_var(), type_hint="int")
@@ -556,12 +602,18 @@ class CallReductionMixin(GeneratorMixinBase):
         pair = self._emit_iter_next_checked(iter_obj)
         done = MoltValue(self.next_var(), type_hint="bool")
         self.emit(MoltOp(kind="INDEX", args=[pair, one], result=done))
-        self.emit(
-            MoltOp(kind="LOOP_BREAK_IF_TRUE", args=[done], result=MoltValue("none"))
+        # Exhausted: the loop pops its iterator, then the frame clears.
+        self.emit(MoltOp(kind="IF", args=[done], result=MoltValue("none")))
+        self._emit_removed_frame_exit(
+            slots=[dot0, self._emit_removed_frame_slot_load(target_slot)],
+            popped=[iter_obj],
         )
+        self.emit(MoltOp(kind="LOOP_BREAK", args=[], result=MoltValue("none")))
+        self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
         iter_elem_hint = self._iterable_element_hint(iterable_val) or "Any"
         item = MoltValue(self.next_var(), type_hint=iter_elem_hint)
         self.emit(MoltOp(kind="INDEX", args=[pair, zero], result=item))
+        self._emit_removed_frame_slot_bind(target_slot, item)
 
         old_local = self.locals.get(target_name)
         target_in_scope_assigned = target_name in self.scope_assigned
@@ -606,6 +658,12 @@ class CallReductionMixin(GeneratorMixinBase):
                 result=MoltValue("none"),
                 metadata={"var": res_slot},
             )
+        )
+        # Short-circuit: the reducer stops while the loop still holds its
+        # iterator on the stack, then the frame clears.
+        self._emit_removed_frame_exit(
+            slots=[dot0, self._emit_removed_frame_slot_load(target_slot)],
+            stack=[iter_obj],
         )
         self.emit(MoltOp(kind="LOOP_BREAK", args=[], result=MoltValue("none")))
         self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))

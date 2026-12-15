@@ -577,6 +577,55 @@ The executing side owns the rest of the contract:
   before a `Return` (compiler temporaries with explicit boundaries) sit
   immediately before the terminator, after deactivation.
 
+### 1.7 A removed frame's exit (HF-1204)
+
+A rewrite that removes a generator frame (an inlined `any()`, `all()` or
+`sum()` over a generator expression) still owes that frame's clear at each
+of its exits. One builder states it, `_emit_removed_frame_exit` in the
+Python front's ownership lowering; every rewrite that removes a generator
+frame calls it at every exit.
+
+The rule. At an exit the builder takes three lists: the frame's slots in
+slot order (`.0`, then the target bindings), the references on its
+evaluation stack at that exit, and the references the exit pops before the
+frame clears. CPython drops the popped references, then clears the stack
+and the slots in the target's direction: top down and last slot to first
+where the version table's `frame_clear_descending` row holds (3.14 on),
+first slot to last before it. One object can sit in several places; each
+Molt value is one reference, so its custody ends at its last place in that
+sequence, and each object dies at its last reference. The target slot is
+loop-carried: binding a new item ends the previous item's custody after
+the store, as STORE_FAST does.
+
+What the slots and the stack hold is also a target fact. `.0` is the
+iterator through 3.14 and the original iterable from 3.15 (the version
+table's `genexpr_keeps_outer_iterable` row; the frame then carries the
+prepared iterator on its stack). A short-circuit exit leaves the loop's
+iterator on the stack; an exhausted loop pops it. A tuple or list iterator
+also drops its sequence when exhausted, on every target; a user iterator
+need not.
+
+These facts explain every measured row; no row is per exit kind. CPython
+3.13.18, 3.14.10 and 3.15.2 (`-I -S -B`), objects `a` and `b` in a tuple:
+
+| Exit | 3.13 | 3.14 | 3.15 | Why |
+| --- | --- | --- | --- | --- |
+| short-circuit on `b` | b, a | b, a | b, a | the stack and `.0` both hold the iterator, so `x` clears before its last reference in either direction |
+| exhausted, tuple | a, b | a, b | b, a | through 3.14 the exhausted tuple iterator already dropped the tuple, so `x` holds `b` alone; on 3.15 `.0` still holds the tuple and clears after `x` |
+| exhausted, keeping iterator | a, b | b, a | b, a | the iterator keeps the list alive until `.0` clears; the direction decides (held-out check) |
+| short-circuit, keeping iterator, on `b` of a, b, c | c, b, a | c, b, a | c, b, a | as the first row |
+
+The 3.14-to-3.15 difference on an exhausted tuple therefore needs no row
+of its own: it is the `.0` row. `tests/differential/basic/frame_teardown_reverse_order.py`
+holds each row as a section.
+
+Gaps. A counted `range` sum has no observable frame (its items are ints
+and the range has no finalizer). An exception leaving the rewritten loop
+does not replay the clear: drop insertion releases those values on the
+exception edge in its own order. Generator fusion (`generator_fusion`, a
+TIR pass) removes real generator frames in the version-free middle and
+does not call this builder.
+
 ---
 
 ## 2. The Insertion Algorithm

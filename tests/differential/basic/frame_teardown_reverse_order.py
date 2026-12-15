@@ -550,6 +550,37 @@ for label in map(lambda x: x.name, (T("a"), T("b"))):
     if label == "b":
         break
 
+
+class Bag:
+    def __init__(self, items):
+        self.items = items
+
+    def __iter__(self):
+        return KeepingIterator(self)
+
+
+class KeepingIterator:
+    """Unlike a tuple or list iterator, keeps its sequence when exhausted."""
+
+    def __init__(self, bag):
+        self.bag = bag
+        self.index = 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.index >= len(self.bag.items):
+            raise StopIteration
+        self.index += 1
+        return self.bag.items[self.index - 1]
+
+
+section("keeping-iterator-exhausted")
+any(x.name == "z" for x in Bag([T("a"), T("b")]))
+section("keeping-iterator-short")
+any(x.name == "b" for x in Bag([T("a"), T("b"), T("c")]))
+
 section("module-end")
 module_a = T("ma")
 module_b = T("mb")
