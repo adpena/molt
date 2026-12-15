@@ -138,7 +138,7 @@ struct Image<'doc> {
     unchecked: Cell<usize>,
     contradicted: Cell<bool>,
     // No retaining edge. Terminal release removes the address before reuse.
-    observed_objects: RefCell<HashMap<*mut u8, AllocationClaims>>,
+    observed_objects: RefCell<HashMap<*mut u8, Vec<AllocationClaims>>>,
     tasks: RefCell<HashMap<*mut u8, (molt_ir::FunctionId, TaskFrame)>>,
     constructors: RefCell<HashMap<molt_ir::FunctionId, TaskFrame>>,
     class_slots: OnceCell<HashMap<molt_ir::ClassId, u64>>,
@@ -1132,7 +1132,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct AllocationClaims {
     stable: Option<molt_ir::ClassId>,
     release: bool,
@@ -1179,37 +1179,52 @@ impl Image<'_> {
     }
 }
 
-/// Test-only observation at committed death, before storage teardown.
-/// A suspended task may still poll or resurrect in its finalizer. Removing
-/// its owner at the first zero count would make that poll unresolvable.
+/// Evaluate release claims while the class, live weak references and
+/// finalizer are still observable. A revival can lead to a later attempt.
 /// SAFETY: the runtime holds the terminal storage and class edges.
-pub(crate) unsafe fn observe_death(py: &PyToken<'_>, ptr: *mut u8, flags: u32) {
+pub(crate) unsafe fn observe_release(py: &PyToken<'_>, ptr: *mut u8, flags: u32) {
+    if CURRENT.get().is_null() {
+        return;
+    }
+    Image::current(|image| {
+        let objects = image.observed_objects.borrow();
+        let Some(claims) = objects.get(&ptr) else {
+            return Ok(());
+        };
+        for &claim in claims {
+            let mut reason = image.check_class(ptr, claim).err();
+            if claim.release {
+                let registered = flags & crate::object::HEADER_FLAG_HAS_WEAKREF != 0
+                    && crate::object::weakref::live_registration_count(py, ptr) != 0;
+                if registered || unsafe { crate::object::object_has_finalizer(py, ptr) } {
+                    image.contradicted.set(true);
+                    reason = Some(format!(
+                        "false {:?} on {:?} (live weak reference: {registered})",
+                        ProofKind::ReleaseUnobservable,
+                        claim.producer
+                    ));
+                } else {
+                    image.checks.set(image.checks.get() + 1);
+                }
+            }
+            if let Some(reason) = reason {
+                image.failure.borrow_mut().get_or_insert(reason);
+            }
+        }
+        Ok(())
+    })
+    .expect("active document");
+}
+
+/// Only committed death ends the poll binding and outstanding claims.
+/// A suspended task may still poll or resurrect in its finalizer.
+pub(crate) fn retire_object(ptr: *mut u8) {
     if CURRENT.get().is_null() {
         return;
     }
     Image::current(|image| {
         image.tasks.borrow_mut().remove(&ptr);
-        let Some(claim) = image.observed_objects.borrow_mut().remove(&ptr) else {
-            return Ok(());
-        };
-        let mut reason = image.check_class(ptr, claim).err();
-        if claim.release {
-            let registered = flags & crate::object::HEADER_FLAG_HAS_WEAKREF != 0
-                && crate::object::weakref::live_registration_count(py, ptr) != 0;
-            if registered || unsafe { crate::object::object_has_finalizer(py, ptr) } {
-                image.contradicted.set(true);
-                reason = Some(format!(
-                    "false {:?} on {:?} (live weak reference: {registered})",
-                    ProofKind::ReleaseUnobservable,
-                    claim.producer
-                ));
-            } else {
-                image.checks.set(image.checks.get() + 1);
-            }
-        }
-        if let Some(reason) = reason {
-            image.failure.borrow_mut().get_or_insert(reason);
-        }
+        image.observed_objects.borrow_mut().remove(&ptr);
         Ok(())
     })
     .expect("active document");
@@ -1389,13 +1404,13 @@ impl ExecutionHost for Invocation<'_, '_> {
                     producer: op.opcode,
                 };
                 image.check_class(ptr, claim)?;
-                if image
-                    .observed_objects
-                    .borrow_mut()
-                    .insert(ptr, claim)
-                    .is_some()
-                {
-                    return Err("allocation address already under observation".into());
+                // A constructor may return a shared object. An obligation
+                // belongs to its lifetime, not to a particular result SSA
+                // value. Keep every distinct claim until committed death.
+                let mut objects = image.observed_objects.borrow_mut();
+                let claims = objects.entry(ptr).or_default();
+                if !claims.contains(&claim) {
+                    claims.push(claim);
                 }
             }
             let exact = op.exact_result_proof();
@@ -3093,6 +3108,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                         .observed_objects
                         .borrow()
                         .values()
+                        .flatten()
                         .map(|claim| {
                             usize::from(claim.release) + usize::from(claim.stable.is_some())
                         })

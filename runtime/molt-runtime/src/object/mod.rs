@@ -4370,6 +4370,8 @@ unsafe fn dec_ref_ptr_terminal(
     header_aux: ObjectAuxStorage,
 ) -> Option<u64> {
     unsafe {
+        #[cfg(test)]
+        crate::tir_reference::observe_release(py, ptr, header_flags);
         if type_id == TYPE_ID_OBJECT
             && free_plain_leaf(py, ptr, header_flags, header_size_class, header_aux)
         {
@@ -4427,7 +4429,7 @@ unsafe fn free_plain_leaf(
             return false;
         }
         #[cfg(test)]
-        crate::tir_reference::observe_death(py, ptr, header_flags);
+        crate::tir_reference::retire_object(ptr);
         // Only an accounted allocation has GC state to retire.
         if header_flags & HEADER_FLAG_GC_ACCOUNTED != 0 {
             gc::gc_untrack(py, ptr, TYPE_ID_OBJECT, gc::GcUntrackReason::Deallocation);
@@ -4675,7 +4677,7 @@ unsafe fn dec_ref_ptr_terminal_body(
             }
         }
         #[cfg(test)]
-        crate::tir_reference::observe_death(py, ptr, header_flags);
+        crate::tir_reference::retire_object(ptr);
         if type_id == TYPE_ID_EXCEPTION
             && crate::builtins::exceptions::memory_error::try_recycle(py, ptr)
         {
