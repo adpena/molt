@@ -18,10 +18,20 @@ async def main() -> None:
     left, right = socket.socketpair()
     left.setblocking(False)
     right.setblocking(False)
+    # CPython's selector replaces the prior reader for a descriptor. Use
+    # its fair lock to model FIFO admission. Exercise Molt's queue directly.
+    lock = asyncio.Lock()
+
+    async def receive():
+        if sys.implementation.name == "molt":
+            return await loop.sock_recv(right, 1)
+        async with lock:
+            return await loop.sock_recv(right, 1)
+
     try:
-        first = asyncio.create_task(loop.sock_recv(right, 1))
-        cancelled_task = asyncio.create_task(loop.sock_recv(right, 1))
-        third = asyncio.create_task(loop.sock_recv(right, 1))
+        first = asyncio.create_task(receive())
+        cancelled_task = asyncio.create_task(receive())
+        third = asyncio.create_task(receive())
         await asyncio.sleep(0)
 
         cancelled_task.cancel()

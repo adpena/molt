@@ -2514,6 +2514,7 @@ def _run_batch_compile_build(
         request = BuildRequest(
             file_path=file_path,
             profile=cast(BuildProfile, build_profile),
+            json_output=True,
             output=str(output_binary) if output_binary is not None else None,
             target=TargetKind.WASM if backend == "wasm" else TargetKind.NATIVE,
             linked=backend == "wasm",
@@ -2653,6 +2654,18 @@ def run_cpython(
 
 
 _COMPILE_REJECTION = "\x1eMOLT_DIFF_COMPILE_REJECTION\n"
+
+
+def _json_build_errors(stdout: str | None) -> list[str]:
+    """The `errors` of a failed `molt build --json` envelope, else none."""
+    try:
+        payload = json.loads(stdout or "")
+    except json.JSONDecodeError:
+        return []
+    errors = payload.get("errors") if isinstance(payload, dict) else None
+    if not isinstance(errors, list):
+        return []
+    return [error for error in errors if isinstance(error, str)]
 
 
 def _run_cpython_owned(
@@ -3209,6 +3222,15 @@ def _run_molt_owned(
         failure = build_outcome.as_build_failure(
             detail=build_outcome.detail, fallback="build failed"
         )
+        # A compile rejection is compared on that stream, so restore it.
+        diagnostics = _json_build_errors(build_outcome.stdout)
+        if diagnostics:
+            failure = replace(
+                failure,
+                child_stderr="\n".join(
+                    part for part in (build_outcome.child_stderr, *diagnostics) if part
+                ),
+            )
         return execution_context.observe_guest(failure, str(output_binary))
 
     if budget.expired():

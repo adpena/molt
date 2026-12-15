@@ -327,6 +327,8 @@ def run_commit_gates(
         display,
         gate_environment,
         gate_key,
+        gate_logs,
+        gate_result_environment,
     )
 
     if not gates:
@@ -344,7 +346,7 @@ def run_commit_gates(
 
     prepared = config.prepare(
         list(gates),
-        baseline=proof_child_environment(os.environ),
+        baseline=proof_child_environment(os.environ, root=root),
         prepare_python=lambda baseline, needed: drv.prepare_gate_environment(
             root, baseline, requires_python=needed
         ),
@@ -386,9 +388,13 @@ def run_commit_gates(
             returncode = _COMMANDS.run(
                 argv,
                 cwd=root,
-                env=gate_environment(
-                    prepared.environments[gate.toolchains],
-                    backend_cargo_profile(gate, LandingMode.PRESUBMIT),
+                env=gate_result_environment(
+                    gate,
+                    gate_environment(
+                        prepared.environments[gate.toolchains],
+                        backend_cargo_profile(gate, LandingMode.PRESUBMIT),
+                    ),
+                    stdout,
                 ).environment,
                 capture_output=True,
                 stdout_capture_path=stdout,
@@ -407,7 +413,7 @@ def run_commit_gates(
                     shown,
                     time.monotonic() - started,
                     {"tree": tree},
-                    {"stdout.log": stdout},
+                    gate_logs(gate, stdout),
                     results,
                 )
     return []
@@ -423,7 +429,7 @@ def run_static_gates(
     """Run each gate command in the checkout; return the commands that failed."""
     import shlex
 
-    environment = proof_child_environment(os.environ)
+    environment = proof_child_environment(os.environ, root=root)
     failed = []
     for command in commands:
         argv = shlex.split(command)
@@ -590,7 +596,7 @@ def admit_importer_groups(
     from tools.molt_dev_gates import gate_environment
     from tools.molt_dev_policy import PreparedGates, SelectedGate
 
-    baseline = proof_child_environment(os.environ)
+    baseline = proof_child_environment(os.environ, root=root)
     if config is None:
         return baseline, tuple(t for files in groups.values() for t in files), (), {}
 
@@ -658,7 +664,7 @@ def format_failures(root: Path, changed: Sequence[str]) -> list[str]:
         )
     if rust:
         commands.append([sys.executable, "tools/check_rustfmt.py", *rust])
-    environment = proof_child_environment(os.environ)
+    environment = proof_child_environment(os.environ, root=root)
     return [
         shlex.join(command)
         for command in commands
@@ -729,7 +735,7 @@ def first_checks(
     if _COMMANDS.run(
         [sys.executable, *command[1:]],
         cwd=root,
-        env=proof_child_environment(os.environ),
+        env=proof_child_environment(os.environ, root=root),
         timeout=IMPORTER_RUN_TIMEOUT_S,
     ).returncode:
         return "consumer-gate: the change's own tests failed", owned
@@ -953,7 +959,7 @@ def run(
         else None
     )
     refused_groups: tuple[RefusedGroup, ...] = ()
-    session: Mapping[str, str] = proof_child_environment(os.environ)
+    session: Mapping[str, str] = proof_child_environment(os.environ, root=root)
     fingerprints: dict[str, dict] = {}
     if farm is None and run_now:
         try:
@@ -966,23 +972,9 @@ def run(
                 owed_importers=run_now,
             )
         run_now = [test for test in run_now if test in admitted]
-    # A local canonical run of an exact tree is keyed (tools/gate_result_cache.py);
-    # a farm run proves itself in its own cell.
-    if farm is None and run_now and pytest_args is None:
-        importer_argv = presubmit_pytest_argv(root, run_now, config)
-    key = (
-        _importer_key(graph, tree, importer_argv, run_now, profile, fingerprints)
-        if importer_argv and exact
-        else None
-    )
     results = gate_result_cache.cache_directory(
         Path(_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     )
-    reused = None if key is None else gate_result_cache.recorded_pass(key, results)
-    if reused is not None:
-        report = junit_path(root, tree)
-        gate_result_cache.restore_logs(reused, {"junit.xml": report})
-        print(f"consumer-gate: importers reused {key} from {reused['path']}")
     if farm is not None:
         from molt.pytest_junit import PytestOutcome, junit_outcomes
 
@@ -1044,25 +1036,58 @@ def run(
                 file=sys.stderr,
             )
             return 1
-    elif run_now and reused is None:
-        started = time.monotonic()
-        if pytest_args is None:
-            argv = importer_argv
+
+    # Use the landing's bounded importer cohorts. One 854-file command
+    # charged every worker 4 GiB and expired twice before writing JUnit.
+    from tools.molt_dev_policy import pytest_shards
+
+    shards: list[list[str]] = []
+    if run_now and farm is None:
+        if pytest_args is None and config is not None:
+            units = config.pytest_memory_units
+            shards = pytest_shards(
+                sorted(run_now, key=lambda test: units.memory_gb((test,)))
+            )
         else:
-            argv = [sys.executable, "-m", "pytest", "-q", *pytest_args, *run_now]
+            shards = [run_now]
+    built = False
+    reports_local: list[Path] = []
+    for index, shard in enumerate(shards):
+        started = time.monotonic()
+        argv = (
+            presubmit_pytest_argv(root, shard, config)
+            if pytest_args is None
+            else [sys.executable, "-m", "pytest", "-q", *pytest_args, *shard]
+        )
+        key = (
+            _importer_key(graph, tree, argv, shard, profile, fingerprints)
+            if pytest_args is None and exact
+            else None
+        )
+        report = junit_path(root, tree)
+        if len(shards) > 1:
+            report = report.with_name(f"shard-{index}.xml")
+        report.parent.mkdir(parents=True, exist_ok=True)
+        reports_local.append(report)
+        reused = None if key is None else gate_result_cache.recorded_pass(key, results)
+        if reused is not None and "junit.xml" in reused["logs"]:
+            gate_result_cache.restore_logs(reused, {"junit.xml": report})
+            print(f"consumer-gate: importers reused {key} from {reused['path']}")
+            importer_argv.extend(argv if len(shards) == 1 else [shlex.join(argv)])
+            continue
         from molt import host_capacity
 
         # The importer run takes a share of the host's development capacity:
         # one pytest worker per test file, each of the files' declared memory.
         # A small gate leaves room beside it; a large one takes the class.
         demand = (
-            _importer_demand(argv, len(run_now), root=root)
+            _importer_demand(argv, len(shard), root=root)
             if pytest_args is None
             else None
         )
         with host_capacity.host_work_slot(
             host_capacity.host_work_dir(root),
-            label=f"consumer gate ({root.name}, {len(run_now)} test files)",
+            label=f"consumer gate ({root.name}, {len(shard)} test files)",
             work=host_capacity.HostWorkClass.DEVELOPMENT,
             say=lambda message: print(message, flush=True),
             demand=demand,
@@ -1098,26 +1123,23 @@ def run(
             # Explicit pytest arguments are a caller's own session.
             from tools.molt_dev_policy import backend_prebuild_command
 
-            prebuild = [sys.executable, *backend_prebuild_command()[1:]]
-            if (
-                pytest_args is None
-                and pytest_needs_backend(graph, run_now)
-                and _COMMANDS.run(prebuild, cwd=root, env=env).returncode != 0
-            ):
-                return refuse(
-                    "consumer-gate: the backend prebuild failed: "
-                    + shlex.join(prebuild),
-                    failed_tests=[],
-                )
-            report = junit_path(root, tree)
-            report.parent.mkdir(parents=True, exist_ok=True)
-            importer_argv = [*argv, f"--junitxml={report}"]
+            if pytest_args is None and not built and pytest_needs_backend(graph, shard):
+                prebuild = [sys.executable, *backend_prebuild_command()[1:]]
+                if _COMMANDS.run(prebuild, cwd=root, env=env).returncode != 0:
+                    return refuse(
+                        "consumer-gate: the backend prebuild failed: "
+                        + shlex.join(prebuild),
+                        failed_tests=[],
+                    )
+                built = True
+            argv = [*argv, f"--junitxml={report}"]
+            importer_argv.extend(argv if len(shards) == 1 else [shlex.join(argv)])
             if verbose:
-                print("consumer-gate: " + shlex.join(importer_argv), flush=True)
+                print("consumer-gate: " + shlex.join(argv), flush=True)
             try:
                 failed = (
                     _COMMANDS.run(
-                        importer_argv,
+                        argv,
                         cwd=root,
                         env=env,
                         timeout=IMPORTER_RUN_TIMEOUT_S,
@@ -1131,8 +1153,9 @@ def run(
                     "the test)",
                     failed_tests=[],
                 )
-            slow_cases = _slow_cases(report)
-            for name, seconds in slow_cases:
+            cases = _slow_cases(report)
+            slow_cases.extend(cases)
+            for name, seconds in cases:
                 print(
                     f"consumer-gate: unmarked slow test ({seconds:.0f} s): {name}; "
                     "mark it @pytest.mark.slow or make it fast",
@@ -1141,11 +1164,16 @@ def run(
                 )
             still_failing: list[str] = []
             if failed:
-                flaky_reruns, still_failing = _rerun_failures_alone(root, report, env)
-                failed = flaky_reruns is None
+                reruns, still_failing = _rerun_failures_alone(root, report, env)
+                failed = reruns is None
+                if reruns is None:
+                    flaky_reruns = None
+                elif flaky_reruns is not None:
+                    flaky_reruns.extend(reruns)
                 if failed and still_failing:
-                    preexisting = _failures_on_base(root, base, still_failing, env)
-                    failed = preexisting != still_failing
+                    known = _failures_on_base(root, base, still_failing, env)
+                    preexisting.extend(known)
+                    failed = known != still_failing
         if failed:
             return refuse(
                 "consumer-gate: importer tests failed",
@@ -1156,7 +1184,7 @@ def run(
                 root,
                 [
                     name
-                    for name, seconds in slow_cases
+                    for name, seconds in cases
                     if seconds >= SLOW_TEST_REFUSE_S and _case_in_paths(name, paths)
                 ],
                 env,
@@ -1181,6 +1209,16 @@ def run(
                 {"junit.xml": report},
                 results,
             )
+    if len(reports_local) > 1:
+        import xml.etree.ElementTree as ET
+
+        combined = ET.Element("testsuites")
+        for path in reports_local:
+            combined.extend(ET.parse(path).getroot())
+        report = junit_path(root, tree)
+        ET.ElementTree(combined).write(report, encoding="utf-8", xml_declaration=True)
+        for path in reports_local:
+            path.unlink()
     owed = [test for group in refused_groups for test in group.tests]
     if owed:
         for group in refused_groups:

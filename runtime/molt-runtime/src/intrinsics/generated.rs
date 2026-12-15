@@ -13788,28 +13788,12 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_secrets_token_urlsafe),
     },
     IntrinsicSpec {
-        name: "molt_select_backend_available",
-        symbol: "molt_select_backend_available",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_select_backend_available),
-    },
-    IntrinsicSpec {
         name: "molt_select_constants",
         symbol: "molt_select_constants",
         arity: 0,
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_select_constants),
-    },
-    IntrinsicSpec {
-        name: "molt_select_default_selector_kind",
-        symbol: "molt_select_default_selector_kind",
-        arity: 0,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_select_default_selector_kind),
     },
     IntrinsicSpec {
         name: "molt_select_devpoll",
@@ -13826,6 +13810,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_select_epoll),
+    },
+    IntrinsicSpec {
+        name: "molt_select_epoll_poll",
+        symbol: "molt_select_epoll_poll",
+        arity: 3,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_select_epoll_poll),
     },
     IntrinsicSpec {
         name: "molt_select_fileno",
@@ -13882,14 +13874,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_select_selector_fileno),
-    },
-    IntrinsicSpec {
-        name: "molt_select_selector_len",
-        symbol: "molt_select_selector_len",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_select_selector_len),
     },
     IntrinsicSpec {
         name: "molt_select_selector_modify",
@@ -18981,4 +18965,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x4d2b87b1b9fdd52b;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xbfdc26902052243f;

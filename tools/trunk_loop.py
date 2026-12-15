@@ -1552,9 +1552,7 @@ class FarmDemand:
 
     @property
     def shared(self) -> bool:
-        from tools.proof_plan import CargoTargetAccess
-
-        return self.access is CargoTargetAccess.SHARED
+        return self.access.shares_target
 
     @property
     def storage_kind(self) -> Literal["cargo-target", "integration-receipts"]:
@@ -1678,10 +1676,15 @@ def start(
         print(f"trunk-loop: recovery record {record_path}", flush=True)
         try:
             if backing is not None:
+                from tools.trunk_landing import wait_for_holder
+
                 _release_terminal_holds(backing, runs, host.name)
                 growth = demand.backing_bytes(host)
 
                 def reserve() -> None:
+                    wait_for_holder(try_reserve)
+
+                def try_reserve() -> None:
                     backing.reserve_lima(
                         subject,
                         run_id,

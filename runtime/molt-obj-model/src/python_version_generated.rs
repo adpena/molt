@@ -58,3 +58,34 @@ pub const DEFAULT_TARGET_PYTHON_VERSION: PythonVersionInfo = PythonVersionInfo {
 };
 pub const SUPPORTED_TARGET_PYTHON_VERSIONS: [(i64, i64); 4] = [(3, 12), (3, 13), (3, 14), (3, 15)];
 pub const DEFAULT_CPYTHON_VERSION_CSTR: &core::ffi::CStr = c"3.15.2 (Molt runtime)";
+
+/// The version feature table (`src/molt/target_python_policy.py`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TargetPythonFeature {
+    /// A frame clears its evaluation stack top down, then its locals from the last slot to the first; earlier targets clear the locals first to last.
+    FrameClearDescending,
+    /// A frame-locals proxy write keeps the object it displaces until the frame clears; earlier targets release it during the write.
+    FrameKeepsHistory,
+    /// A task that never started releases its frame bindings when its activation exits.
+    FrameReleasesUnstarted,
+    /// A generator expression's `.0` holds the original outer iterable and its frame carries the prepared iterator on the operand stack; earlier targets pass the iterator as `.0`.
+    GenexprKeepsOuterIterable,
+}
+
+/// Whether target `major.minor` has `feature`: it is the feature's
+/// first target or a later one.
+pub const fn target_has(major: i64, minor: i64, feature: TargetPythonFeature) -> bool {
+    let (first_major, first_minor) = match feature {
+        TargetPythonFeature::FrameClearDescending => (3, 14),
+        TargetPythonFeature::FrameKeepsHistory => (3, 14),
+        TargetPythonFeature::FrameReleasesUnstarted => (3, 14),
+        TargetPythonFeature::GenexprKeepsOuterIterable => (3, 15),
+    };
+    major > first_major || (major == first_major && minor >= first_minor)
+}
+
+impl PythonVersionInfo {
+    pub const fn has(self, feature: TargetPythonFeature) -> bool {
+        target_has(self.major, self.minor, feature)
+    }
+}

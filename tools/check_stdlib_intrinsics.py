@@ -26,6 +26,7 @@ SRC_ROOT = ROOT / "src"
 from molt.compiler_analysis.python_imports import (  # noqa: E402
     UnresolvedStaticImportError,
 )
+from molt._stdlib_members_generated import STDLIB_INDEX, UNPROVIDED  # noqa: E402
 from molt.stdlib_intrinsic_policy import (  # noqa: E402
     INTRINSIC_CALL_NAMES,
     STATUS_INTRINSIC,
@@ -34,7 +35,6 @@ from molt.stdlib_intrinsic_policy import (  # noqa: E402
     STATUS_POLICY_GATE,
     STATUS_PYTHON_COMPILED,
     STATUS_STUB,
-    UNAVAILABLE_STDLIB_MODULES,
     classify_stdlib_module_statuses,
     intrinsic_names_from_nodes,
 )
@@ -267,9 +267,7 @@ def _module_entry(path: Path) -> tuple[str, str]:
 
 def _provider_sources(target: TargetPythonVersion) -> Iterator[tuple[Path, Path]]:
     """Yield SDK-relative identities and the actual bytes selected for the audit."""
-    from molt._stdlib_members_generated import CPYTHON_SOURCE_MODULES
     from molt.cli.module_resolution import _ModuleResolutionCache, _stdlib_root_path
-    from molt.python_interpreter import target_release_request
 
     for path in sorted(STDLIB_ROOT.rglob("*.py")):
         if not path.name.startswith("."):
@@ -278,14 +276,16 @@ def _provider_sources(target: TargetPythonVersion) -> Iterator[tuple[Path, Path]
     if STDLIB_ROOT.resolve() != _stdlib_root_path():
         return
     resolver = _ModuleResolutionCache(target_python=target)
-    release = target_release_request(target).selector
-    for module in sorted(CPYTHON_SOURCE_MODULES[release]):
-        logical = STDLIB_ROOT.joinpath(*module.split(".")).with_suffix(".py")
+    index = STDLIB_INDEX[target.short]
+    for module, member in sorted(index.upstream.items()):
+        logical = STDLIB_ROOT / member.relative
         if logical.exists():
             raise RuntimeError(f"multiple stdlib providers for {module}")
         source = resolver._stdlib_source(module, STDLIB_ROOT)
         if source is None:
-            raise RuntimeError(f"missing pinned provider for {module} on {release}")
+            raise RuntimeError(
+                f"missing pinned provider for {module} on {index.release}"
+            )
         yield logical, source
 
 
@@ -622,7 +622,7 @@ def _build_audit_doc(audits: list[ModuleAudit]) -> str:
             "",
             "## CPython Top-Level Union Gate",
             f"- Global rule: Molt must expose one top-level stdlib module or package for every CPython stdlib entry in the {'/'.join(SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS)} union baseline.",
-            "- Exception: `molt.stdlib_intrinsic_policy.UNAVAILABLE_STDLIB_MODULES` names union members Molt does not provide (no stub); the gate refuses an entry Molt provides or the union omits.",
+            "- Exception: `molt._stdlib_members_generated.UNPROVIDED` names union members Molt does not provide (no stub); the gate refuses an entry Molt provides or the union omits.",
             "- Global rule: required package names must be implemented as packages (not single-file modules).",
             "- Global rule: do not provide both `name.py` and `name/__init__.py` for the same top-level entry.",
             "- Baseline source: `tools/stdlib_module_union.py` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).",
@@ -1026,7 +1026,7 @@ def _run_audit(args: argparse.Namespace) -> int:
     )
     present_top_level = set(top_level_files) | set(top_level_packages)
     missing_top_level = tuple(
-        sorted(required_top_level - present_top_level - UNAVAILABLE_STDLIB_MODULES)
+        sorted(required_top_level - present_top_level - UNPROVIDED)
     )
     package_kind_mismatches = tuple(
         sorted(
@@ -1041,13 +1041,13 @@ def _run_audit(args: argparse.Namespace) -> int:
         if "." in name and name != "molt.stdlib"
     }
     missing_submodules = tuple(
-        sorted(required_submodules - present_submodules - UNAVAILABLE_STDLIB_MODULES)
+        sorted(required_submodules - present_submodules - UNPROVIDED)
     )
     # A declared-unavailable module must be a union member Molt still lacks.
     stale_unavailable = tuple(
         sorted(
             name
-            for name in UNAVAILABLE_STDLIB_MODULES
+            for name in UNPROVIDED
             if name in present_top_level
             or name in present_submodules
             or name not in required_top_level | required_submodules
@@ -1208,7 +1208,7 @@ def _run_audit(args: argparse.Namespace) -> int:
     if stale_unavailable:
         messages = diagnostics.setdefault("stale-unavailable", [])
         messages.append(
-            "stdlib intrinsics lint failed: UNAVAILABLE_STDLIB_MODULES names a "
+            "stdlib intrinsics lint failed: UNPROVIDED names a "
             "module Molt provides or the union omits; delete the entry"
         )
         for name in stale_unavailable:
@@ -1353,7 +1353,7 @@ def _run_audit(args: argparse.Namespace) -> int:
         "required_submodules": sorted(required_submodules),
         "required_subpackages": sorted(required_subpackages),
         "missing_submodules": list(missing_submodules),
-        "unavailable_modules": sorted(UNAVAILABLE_STDLIB_MODULES),
+        "unavailable_modules": sorted(UNPROVIDED),
         "stale_unavailable_modules": list(stale_unavailable),
         "subpackage_kind_mismatches": list(subpackage_kind_mismatches),
         "submodule_collisions": list(submodule_collisions),

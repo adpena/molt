@@ -24,13 +24,6 @@ def _load_module(name, path_text):
     return module
 
 
-class _SelectNS:
-    error = OSError
-
-
-sys.modules["select"] = _SelectNS()
-
-
 install_registry({{
     "molt_platform_system": lambda: "MoltOS",
     "molt_platform_node": lambda: "node-1",
@@ -76,17 +69,6 @@ install_registry({{
     "molt_ipaddress_v4_network_hosts": lambda handle: [("v4", "192.168.0.1"), ("v4", "192.168.0.2")],
     "molt_ipaddress_v4_network_contains": lambda handle, addr: True,
     "molt_ipaddress_v4_network_drop": lambda handle: None,
-    "molt_select_selector_new": lambda kind: {{"kind": kind}},
-    "molt_select_selector_fileno": lambda handle: 9,
-    "molt_select_selector_register": lambda handle, fileobj, events: None,
-    "molt_select_selector_unregister": lambda handle, fd: None,
-    "molt_select_selector_modify": lambda handle, fd, events: None,
-    "molt_select_selector_poll": lambda handle, timeout: [(3, 1)],
-    "molt_select_selector_close": lambda handle: None,
-    "molt_select_selector_drop": lambda handle: None,
-    "molt_select_fileno": lambda fileobj: int(fileobj),
-    "molt_select_default_selector_kind": lambda: 0,
-    "molt_select_backend_available": lambda kind: True,
     "molt_html_parser_new": lambda convert_charrefs: {{"convert": convert_charrefs}},
     "molt_html_parser_feed": lambda handle, data: [("starttag", "p", []), ("data", data), ("endtag", "p")],
     "molt_html_parser_close": lambda handle: [("comment", "done")],
@@ -116,7 +98,6 @@ install_registry({{
 
 platform_mod = _load_module("molt_test_platform", {str(STDLIB_ROOT / "platform.py")!r})
 ipaddress_mod = _load_module("molt_test_ipaddress", {str(STDLIB_ROOT / "ipaddress.py")!r})
-selectors_mod = _load_module("molt_test_selectors", {str(STDLIB_ROOT / "selectors.py")!r})
 html_parser_mod = _load_module("molt_test_html_parser", {str(STDLIB_ROOT / "html" / "parser.py")!r})
 class Recorder(html_parser_mod.HTMLParser):
     def __init__(self):
@@ -139,8 +120,6 @@ class Recorder(html_parser_mod.HTMLParser):
 parser = Recorder()
 parser.feed("hello")
 parser.close()
-sel = selectors_mod.DefaultSelector()
-sel.register(3, selectors_mod.EVENT_READ, "x")
 
 checks = {{
     "platform": (
@@ -152,10 +131,6 @@ checks = {{
         str(ipaddress_mod.ip_address("127.0.0.1")) == "127.0.0.1"
         and ipaddress_mod.ip_network("192.168.0.0/24").prefixlen == 24
         and "molt_ipaddress_v4_new" not in ipaddress_mod.__dict__
-    ),
-    "selectors": (
-        sel.select(0.0)[0][0].data == "x"
-        and "molt_select_selector_new" not in selectors_mod.__dict__
     ),
     "html_parser": (
         parser.events == [("start", "p"), ("data", "hello"), ("end", "p"), ("comment", "done")]
@@ -185,5 +160,4 @@ def test_public_intrinsic_surface_batch_i() -> None:
         "html_parser": "True",
         "ipaddress": "True",
         "platform": "True",
-        "selectors": "True",
     }

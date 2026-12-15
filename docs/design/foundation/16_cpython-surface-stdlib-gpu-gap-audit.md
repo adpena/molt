@@ -72,7 +72,7 @@
 | **Network** | socket.py | Partial | 32.1KB; core ops OK via intrinsics; dir_fd variants unsupported; wasm missing threading; ancillary-data parity complete (msg_flags end-to-end) |
 | | socketserver.py | Partial | 15.2KB |
 | | select.py | Partial | 14.8KB; poll/epoll/kqueue/devpoll pending |
-| | selectors.py | Partial | 12.3KB |
+| | selectors.py | Pinned CPython Lib since d586105c56 | Native handle cleanup belongs to select.py |
 | | http/ | Partial | client/server stubs OK; advanced parity pending |
 | | urllib/ | Partial | request/parse/error OK; advanced parity pending |
 | | ftplib.py | Stub | 301B |

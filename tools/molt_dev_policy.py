@@ -206,6 +206,11 @@ class SelectedGate:
             CargoTargetAccess.resolve(self.toolchains, self.cargo_target_access),
         )
 
+    @property
+    def shares_cargo_target(self) -> bool:
+        assert self.cargo_target_access is not None
+        return self.cargo_target_access.shares_target
+
     def record(self) -> dict[str, object]:
         return asdict(self)
 
@@ -270,6 +275,22 @@ class SelectedGate:
             if isinstance(self.command, str)
             else self.command
         )
+
+    @property
+    def changed_differential(self) -> bool:
+        """The presubmit comparison owned by changed_differential_gate."""
+        return self.commit and self.argv[:2] == DIFFERENTIAL_COMMAND
+
+    @property
+    def differential_programs(self) -> tuple[str, ...]:
+        """The program arguments of changed_differential_gate."""
+        if not self.changed_differential:
+            raise ValueError("expected a changed-program comparison")
+        return self.argv[self.argv.index("--jobs") + 2 :]
+
+    @property
+    def native_corpus(self) -> bool:
+        return "native-differential-corpus" in self.rules
 
     def default_pytest_files(
         self, root: Path, *, skip_slow: bool = False
@@ -709,6 +730,7 @@ class GateConfig:
             mode=mode,
             recent_failures=recent_failures,
             foreign_cells=self.foreign_cells(self.selection_os),
+            controller_foreign=self.foreign_cells(),
             base=self.change_base,
             observations=(
                 ObservedTestInputs(
@@ -1231,7 +1253,7 @@ class GateConfig:
                     explicit_nodes.setdefault(path, []).append(target)
         recent_paths = {target.partition("::")[0] for target in recent_failures}
         for target, envelope in graph_runs:
-            access = CargoTargetAccess.resolve(envelope.toolchains)
+            graph_access = CargoTargetAccess.resolve(envelope.toolchains)
             path = target.partition("::")[0]
             priority = (path not in recent_paths, path not in touched)
             key = (
@@ -1239,7 +1261,7 @@ class GateConfig:
                 envelope.select,
                 envelope.skip_slow,
                 envelope.toolchains,
-                access,
+                graph_access,
                 envelope.skip,
             )
             filtered.setdefault(key, []).append(target)
@@ -1477,7 +1499,8 @@ class GateConfig:
     ) -> dict[tuple[str, ...], tuple[Path, ...]]:
         """Shared outputs of the selected writers, not all admitted tools.
 
-        Isolated fixtures admit their actual private output through child custody.
+        Isolated fixtures and shared selectors admit writes at child spawn.
+        An empty selection or a cache hit must never start a disk reclaim.
         A toolchain shared with a writer does not make a read-only gate a writer.
         """
         from molt.cargo_execution_policy import cargo_output_paths
@@ -1614,7 +1637,7 @@ def changed_differential_gate(
             "--target",
             DIFFERENTIAL_TARGETS[mode],
             "--jobs",
-            "4",
+            "1" if mode is LandingMode.PRESUBMIT else "4",
             *programs,
         ),
         toolchains=DIFFERENTIAL_TOOLCHAINS,
@@ -1967,7 +1990,7 @@ def select_landing_gates(
     diff_base: str | None = None,
     trigger_paths: list[str] | None = None,
     fail_fast: bool = True,
-    execution_os: Callable[[], HostOS] | None = None,
+    execution_os: HostOS | None = None,
 ) -> tuple[str, GateConfig, list[str], list[SelectedGate], list[GateRule]]:
     """The policy, touched paths and bound gates of ``commit`` over ``upstream``.
 
@@ -1986,8 +2009,7 @@ def select_landing_gates(
             "presubmit selection requires an upstream commit", code=EXIT_USAGE
         )
     policy, config = landing_gate_config(git, repo, commit)
-    if execution_os is not None and config.matrix_cells:
-        config.selection_os = execution_os()
+    config.selection_os = execution_os
     if trigger_paths is not None:
         touched = trigger_paths
     elif upstream is None:

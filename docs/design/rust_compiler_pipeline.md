@@ -527,6 +527,40 @@ cut to retire its callers, adapters or duplicate data before landing it.
 Use ordinary build and run witnesses that fail if the retired producer is
 called. The process census records which entry points still start CPython.
 
+### Progress on 2026-12-14
+
+| Authored Python lines from Git | Main `717d32d242` | Held front half `f97bfe6f2f` and cutover `c9c90aa3f9` |
+| --- | ---: | ---: |
+| Visitors, lowering, package and semantic analysis | 38,935 | 38,904 |
+| Compiler analysis | 34,543 | 27,513 |
+| CLI `frontend_*` | 5,842 | 5,425 |
+| Type facts and callable decoder | 572 | 670 |
+| Other CLI, including packaging | 132,748 | 124,541 |
+
+The held Rust graph removes work from discovery. Retiring the last production
+TIR-to-SimpleIR translation changes neither Python column. Whole-module
+production, source and command admission, typed function and runtime identity
+(HF-1086), the native driver and persisted dependency queries (HF-982) remain
+open. The December 20 completion date will slip. The target remains zero
+Python producers and the matched cold and ready throughput goals below.
+
+Before extending call binding, preserve activation and descriptor identity.
+HF-1191 reproduces when the optimizer binds and inlines a loop call. A generic
+call which happens to avoid inlining cannot qualify this case. The next measured
+loss is the list construction loop in the string prefix and suffix cells (HF-1195).
+The downstream report must distinguish a bound call from an unproved site
+across warm and cold compilation, including cached code generation.
+
+For a plain field, check all MRO owners and all ways of binding attribute
+dispatch. Class creation can expose the class after its body completes.
+Publish the initial layout version before callbacks so no callback write
+can disappear into a later version floor. A guard cannot repair an
+unguarded assumption about an exposed class. The [CPython descriptor guide](https://docs.python.org/3/howto/descriptor.html)
+(PSF) gives the precedence rule. [Gradual Soundness](https://arxiv.org/abs/2206.13831)
+motivates checking the boundary where a static fact meets dynamic code.
+
+### Historical baseline
+
 | Python owner at `e642d6d5c5` | Hand-maintained files | Hand-maintained lines | Generated lines |
 | --- | ---: | ---: | ---: |
 | Frontend visitors | 25 | 15,897 | 0 |
@@ -2095,8 +2129,7 @@ because the Molt provider does that importer's work.
 
 Three more stated classes count in the differential's summary, not as
 failures. "Unavailable (HF-855)": a module, or a data directory inside a
-package, that `UNAVAILABLE_STDLIB_MODULES` in `src/molt/stdlib_intrinsic_policy.py`
-declares absent; the test reads that list as its one authority. "CPython
+package, that the selected target’s generated `STDLIB_INDEX` row records as missing; the test reads that list as its one authority. "CPython
 test-only, excluded": CPython's own test helpers, named in the test's
 `_STATED_ABSENT`. "Package data, not carried": a data directory with no module,
 inside a package Molt ships, which CPython answers as a namespace package

@@ -3589,15 +3589,13 @@ macro_rules! attached_word_targets {
         #[cfg(feature = "stdlib_crypto")]
         SecretsTokenUrlsafe(a0) -> u64 = "molt_secrets_token_urlsafe__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_select")]
-        SelectBackendAvailable(a0) -> u64 = "molt_select_backend_available__molt_context_66fa900595616b00",
-        #[cfg(feature = "stdlib_select")]
         SelectConstants() -> u64 = "molt_select_constants__molt_context_66fa900595616b00",
-        #[cfg(feature = "stdlib_select")]
-        SelectDefaultSelectorKind() -> u64 = "molt_select_default_selector_kind__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_select")]
         SelectDevpoll() -> u64 = "molt_select_devpoll__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_select")]
         SelectEpoll(a0, a1) -> u64 = "molt_select_epoll__molt_context_66fa900595616b00",
+        #[cfg(feature = "stdlib_select")]
+        SelectEpollPoll(a0, a1, a2) -> u64 = "molt_select_epoll_poll__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_select")]
         SelectFileno(a0) -> u64 = "molt_select_fileno__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_select")]
@@ -3612,8 +3610,6 @@ macro_rules! attached_word_targets {
         SelectSelectorEvents(a0, a1) -> u64 = "molt_select_selector_events__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_select")]
         SelectSelectorFileno(a0) -> u64 = "molt_select_selector_fileno__molt_context_66fa900595616b00",
-        #[cfg(feature = "stdlib_select")]
-        SelectSelectorLen(a0) -> u64 = "molt_select_selector_len__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_select")]
         SelectSelectorModify(a0, a1, a2) -> u64 = "molt_select_selector_modify__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_select")]

@@ -464,66 +464,10 @@ pub(crate) unsafe fn call_class_init_with_args(
             };
             return construct_exception_from_args(_py, class_ptr, &mut arguments);
         }
-        if class_bits == builtins.slice {
-            match args.len() {
-                0 => {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "slice expected at least 1 argument, got 0",
-                    );
-                }
-                1 => {
-                    return molt_slice_new_attached_body(
-                        _py,
-                        MoltObject::none().bits(),
-                        args[0],
-                        MoltObject::none().bits(),
-                    );
-                }
-                2 => {
-                    return molt_slice_new_attached_body(
-                        _py,
-                        args[0],
-                        args[1],
-                        MoltObject::none().bits(),
-                    );
-                }
-                3 => {
-                    return molt_slice_new_attached_body(_py, args[0], args[1], args[2]);
-                }
-                _ => {
-                    let msg = format!("slice expected at most 3 arguments, got {}", args.len());
-                    return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                }
-            }
-        }
-        if class_bits == builtins.range {
-            match args.len() {
-                0 => {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "range expected at least 1 argument, got 0",
-                    );
-                }
-                1 => {
-                    let start_bits = MoltObject::from_int(0).bits();
-                    let step_bits = MoltObject::from_int(1).bits();
-                    return molt_range_new_attached_body(_py, start_bits, args[0], step_bits);
-                }
-                2 => {
-                    let step_bits = MoltObject::from_int(1).bits();
-                    return molt_range_new_attached_body(_py, args[0], args[1], step_bits);
-                }
-                3 => {
-                    return molt_range_new_attached_body(_py, args[0], args[1], args[2]);
-                }
-                _ => {
-                    let msg = format!("range expected at most 3 arguments, got {}", args.len());
-                    return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                }
-            }
+        if let Some(result) =
+            super::class_signatures_generated::class_signature_call(_py, class_bits, args)
+        {
+            return result;
         }
         if let Some(result) = crate::builtins::types::wrappers::try_construct_exact_wrapper(
             _py,

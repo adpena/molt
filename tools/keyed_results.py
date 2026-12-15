@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import platform
+import re
 import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -26,6 +27,8 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 bind_repository_imports(__file__)
 
 from molt.cli.output import read_json_payload  # noqa: E402
+from molt.file_publication import atomic_write_bytes  # noqa: E402
+from tools.compat import diff_results  # noqa: E402
 
 # Fields a backend row already carries; the key binds them. ``file`` is the
 # program's root-relative path, so the key names the program by content and path.
@@ -36,21 +39,20 @@ CELL_FIELDS = (
     "build_profile",
     "stdlib_profile",
 )
-IDENTITY_FIELDS = (
+DIGEST_FIELDS = (
     "program_sha256",
     "late_tir_digest",
     "runtime_sha256",
-    "link_sha256",
-    "host_class",
+    "link_fingerprint_sha256",
 )
+IDENTITY_FIELDS = (*DIGEST_FIELDS, "host_class")
 PASS = "pass"
 
 
 def host_class() -> str:
     """The digest still holds the program's absolute path, so a key is valid
-    only on the host class that wrote it. When the digest carries the
-    root-relative path and an observes-path bit, replace this field with the
-    program root, present only when that bit is set."""
+    only on the host class that wrote it. Every code object carries a path.
+    Relocation must preserve the reported path under spec 0025 section 2.3."""
     return f"{platform.system().lower()}-{platform.machine().lower()}"
 
 
@@ -60,27 +62,33 @@ def _sha256(data: bytes) -> str:
 
 def build_identity(build_stdout: str | None, program: Path) -> dict[str, str] | None:
     """The identity of one ``molt build --json`` of ``program``, or None when
-    the build reported no late-TIR facts (the row stays unkeyed)."""
+    the build omitted a required input (the row stays unkeyed)."""
     try:
         observed = read_json_payload(build_stdout or "")["data"]["observed_toolchain"]
         digest = observed["emission_origin"]["late_tir"]["digest"]
         runtime = observed["runtime"]["identity"]["sha256"]
-        link = observed.get("link_input_observation")
+        link = observed["link_fingerprint_sha256"]
         source = program.read_bytes()
     except (ValueError, KeyError, TypeError, OSError):
+        return None
+    if not all(isinstance(value, str) for value in (digest, runtime, link)):
         return None
     return {
         "program_sha256": _sha256(source),
         "late_tir_digest": str(digest),
         "runtime_sha256": str(runtime),
-        "link_sha256": _sha256(json.dumps(link, sort_keys=True).encode()),
+        "link_fingerprint_sha256": link,
         "host_class": host_class(),
     }
 
 
 def row_key(row: Mapping[str, object]) -> str | None:
     """The key of a backend row: its build identity and its cell."""
-    if any(not isinstance(row.get(name), str) for name in IDENTITY_FIELDS):
+    if any(
+        not isinstance(value := row.get(name), str)
+        or re.fullmatch(r"[a-f0-9]{64}", value) is None
+        for name in DIGEST_FIELDS
+    ) or not isinstance(row.get("host_class"), str):
         return None
     material = {name: row.get(name) for name in (*IDENTITY_FIELDS, *CELL_FIELDS)}
     return _sha256(json.dumps(material, sort_keys=True).encode())
@@ -88,11 +96,18 @@ def row_key(row: Mapping[str, object]) -> str | None:
 
 def load(path: Path) -> dict[str, dict]:
     """Keyed backend rows of one results file; a later row for a key wins."""
+    return _keyed(path, diff_results.load_rows(path))
+
+
+def _keyed(path: Path, records: Iterable[Mapping]) -> dict[str, dict]:
     rows: dict[str, dict] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        row = json.loads(line)
+    for row in records:
         if row.get("record_type") == "backend" and isinstance(row.get("key"), str):
-            rows[row["key"]] = row
+            if row_key(row) != row["key"]:
+                raise ValueError(
+                    f"{path}: key disagrees with inputs for {row.get('file')}"
+                )
+            rows[row["key"]] = dict(row)
     return rows
 
 
@@ -117,6 +132,77 @@ def regressions(
         if row.get("expect_molt_fail") and (row["file"], row["backend"]) in base_passing
     ]
     return sorted(found)
+
+
+class LostPass(ValueError):
+    """A complete corpus proved a regression against a passing program."""
+
+
+def native_results(source: Path, programs: set[str]) -> dict[str, dict]:
+    """Require exactly the selected programs, including explicit skips."""
+    records = diff_results.load_rows(source)
+    outcomes = diff_results.outcomes(records)
+    if not programs or set(outcomes) != programs:
+        raise ValueError(
+            f"{source}: incomplete differential corpus "
+            f"({len(programs - outcomes.keys())} missing, "
+            f"{len(outcomes.keys() - programs)} unexpected)"
+        )
+    current = _keyed(source, records)
+    backend = [row for row in records if row["record_type"] == "backend"]
+    observed = {row["file"] for row in backend}
+    if (
+        any(item.status in ("errors", "not_run") for item in outcomes.values())
+        or len(backend) != len(observed)
+        or len(records) - len(backend) != len(programs)
+        or any(
+            row.get("backend") != "native"
+            or row.get("raw_status") not in ("pass", "fail")
+            or (
+                not isinstance(row.get("key"), str)
+                # A matching compile rejection never reached the linker.
+                and (
+                    row.get("build_failed") is not True
+                    or row["raw_status"] != PASS
+                    or row.get("expect_molt_fail")
+                )
+            )
+            for row in backend
+        )
+        or observed
+        != {name for name, item in outcomes.items() if item.status != "skipped"}
+    ):
+        raise ValueError(f"{source}: invalid native differential results")
+    return current
+
+
+def publish_base(
+    source: Path, destination: Path, *, commit: str, programs: set[str]
+) -> dict[str, int]:
+    """The post-submit lease serializes replacement of the live corpus.
+
+    Retain one witness per program and cell. A later compiler may replace
+    a passing witness only with another pass. Retirement of a program ends
+    its obligation. A partial run cannot retire anything.
+    """
+    current = native_results(source, programs)
+    if not current:
+        raise ValueError(f"{source}: no keyed native differential results")
+    prior = load(destination) if destination.exists() else {}
+    failures = regressions(prior, current)
+    passing = {row["file"] for row in prior.values() if row["raw_status"] == PASS}
+    now = {row["file"] for row in current.values() if row["raw_status"] == PASS}
+    lost = (passing & programs) - now
+    if failures or lost:
+        raise LostPass(f"{source}: lost differential passes {sorted(lost)} {failures}")
+    atomic_write_bytes(
+        destination,
+        b"".join(
+            (json.dumps(dict(row, base_commit=commit), sort_keys=True) + "\n").encode()
+            for row in current.values()
+        ),
+    )
+    return summary(current.values())
 
 
 def summary(rows: Iterable[Mapping]) -> dict[str, int]:

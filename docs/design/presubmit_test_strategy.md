@@ -75,6 +75,17 @@ linked module that a 30-line program pulls in.
 4. Postsubmit on the farm: the full differential corpus, the OS/arch matrix, WASM end-to-end,
    data readers, and apparatus suites.
 
+### Importer execution progress, 2026-12-14
+
+Changing the root test fixture selected 854 local importer files. With
+4 GiB charged to each worker only 5 fit. One process group twice reached
+its 1,800 s deadline before JUnit publication, the second time at 97%.
+Use the landing's 40-file shards ordered by declared memory. Each borrows
+its own worker share, closes and records its pass before the next starts.
+A retry can reuse each matching shard with its JUnit. The consumer receipt
+still requires all admitted files. Explicit pytest arguments keep their
+original collection and prove no canonical cohort.
+
 ## Mechanisms
 
 A. **WASM compiles once.** Ship the runtime and the prebuilt stdlib (HF-773's direction) as one
@@ -299,15 +310,24 @@ implement."
   landing of the same tree on the same host class finds their passes. The tree-keyed
   consumer receipt (`consumer_gate.proven_gates`) still proves static gates and importer
   cohorts; it no longer proves a commit gate.
-- **Changed-crate cells (2026-12-11).** `tools/check_changed_crate_tests.py` keys each Cargo
-  cell, not the gate: its argv, toolchain fingerprints, `rustc -vV`, host class, interpreter
-  and the Git tree ids of `gate_result_cache.CARGO_CELL_SURFACE` (the compiler surface plus
-  `.cargo/`, `tests/fixtures/`, `tests/tools/fixtures/`), never the commit or root tree. A
-  cell with a recorded pass prints `cell reused <key>` and does not run, so a landing after
-  a tools-only or docs-only one reruns no cell. That surface key is presubmit only: the plan
-  binds `--mode {landing_mode}`, and postsubmit, the oracle, keys each cell by the root tree.
-  A checkout dirty in the keyed inputs, or a cell whose toolchains cannot be fingerprinted,
-  keys none and prints `no key` with the reason.
+- **Changed-crate cells (2026-12-15).** The mode selects the required evidence.
+  Each Cargo test cell has one record keyed by its argv, toolchains, Rust compiler,
+  host, interpreter and Git inputs. The inputs include local Cargo packages and
+  their declared build inputs. On 15 December, 66 manifests added two missing
+  roots, `include/` and `LICENSE`, covering five declarations.
+  The executor records the actual tree only on a successful execution. Presubmit
+  can reuse a surface match. Postsubmit requires both the surface match and the
+  exact executed root. Reuse never updates that root. An uncommitted worker can
+  prove the indexed tree only if the checkout matches it. An unverified tree
+  runs with no reuse. The selector still runs independently over the full
+  postsubmit range.
+  On `molt-gate`, tree `392e8712bc25c90d29fd0644dc684ecbd1ae1269` ran 10 identical
+  commands twice (8 dev-fast, 2 release-fast). Landing gate 049 took 704.958068 s
+  and postsubmit gate 084 took 1223.424941 s. Both reported 8186 passes, 13 ignored
+  and 0 failures. Each batch declared 21474836480 bytes. Free space fell by
+  9443246080 and 8290250752 bytes across the whole device. Neither delta measures
+  private writes. A reused cell requires no Cargo target. A batch with unresolved
+  cells still reserves build space.
 - **Finer sound key (not built).** Cargo's dep-info files (`target/**/*.d`) list every file a
   unit read, with its `rerun-if-changed` and `rerun-if-env-changed` inputs. Recorded with their
   blob ids after a pass and checked by stat, they would key a cell by what it read.
@@ -616,6 +636,54 @@ files.
 6. **Batching (section 5):** about 15% fewer runs at today's failure rate.
 
 ## Approved landing design (owner 2026-12-08)
+
+### Implementation progress on 2026-12-14
+
+The first 62bbc7be56 farm sweep took 9,499.8 s on Linux arm64.
+Its 3,472 outcomes left 3,459 keyed, 6 matching compile rejections without a link and
+7 skipped. Of the keyed results, 2,745 passed and 714 failed before pins.
+The nine top-level directories missed 16 of Nightly’s 3,399 programs
+among the keyed results. Physical recursion selects 3,538 programs and
+includes all 3,399. The farm post-submit uses its existing 43,200 s
+service deadline. The 5,400 s fast-landing deadline cannot cover this run.
+See [keyed results](foundation/25_op_kind_registry.md) for publication.
+
+At 291afbab35, molt-linux ran all 3,538 programs in 11,194 s. The old
+format reported 3,525 keys, 2,904 raw passes, 621 failures, 6 unkeyed
+passes and 7 skips. After policy, 2,939 passed, 587 mismatched and 5
+unexpectedly passed. One raw failure was an operator stop of the proxy
+tunnel after 4,436 s waiting for a client that never connected. Post-submit
+now takes the differential timeout from the same scheduled family as
+Nightly. The native harness uses its 300 s run allowance and 600 s build
+allowance to bound a cold first execution. The old keys hashed a missing
+link observation. They measure outcomes only and cannot seed the base.
+
+On 717d32d242, `consumer_gate` selects changed tests and first-hop readers,
+separates data readers, and records exact-tree evidence. The plan runs
+`check_typed_facts` for changed lines. Signature checks block and identity
+annotations remain advisory. `gate_result_cache` hashes declared Git inputs
+and execution facts. Rebase reuse is possible for the same narrow key.
+`recorded_pass` checks schema, key and log existence. It cannot prove
+the log contents, undeclared reads or completeness of the selected set.
+Check the declared inputs and resulting artifacts independently before
+reuse. Whole-tree post-submit and changed-crate cells remain the oracle
+for narrower keys. Keep one checker for consumer, queue and replay.
+
+`PRECHECK_BUDGET` is 600 s and `FAST_LANDING_BUDGET` is 5,400 s.
+The 805 s repair of 717d32d242 included 507.5 s of LLVM replay and
+152.5 s for the critical stdlib audit. It establishes neither the compiler
+p90 nor ten consecutive landings without idle waits. The backend prebuild
+is shared. Remaining work includes scheduling the whole selection,
+eliminating overlapping cohorts, moving tests with median ≥60 s to
+post-submit and proving complete toolchain coverage. Keep one witness per
+distinct defect. All 6 unkeyed passes were match-pattern inputs
+that both compilers rejected. The native row reported a failed build
+with exit 2 in each case. These outcomes have no link identity. Keep
+them in the full log and require a key on every executed program. The
+7 skips cover 4 Windows programs, 1 WASM program and 2 explicit skips. A candidate must supply a final outcome for
+every selected program. An unkeyed failure or expected-failure pin cannot
+prove a comparison. The next complete farm run must show the new selection
+and monotone publication in use before removing any shard.
 
 **Required behavior.** Every gate is a keyed action. Its receipt binds all
 declared inputs and reuse requires an exact match. Treat any undeclared input

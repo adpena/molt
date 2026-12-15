@@ -74,14 +74,15 @@ fn admit_member(
 ) -> Result<String, String> {
     let module = &member.module;
     let release = &member.release;
-    let expected = super::stdlib_members_generated::member_sha256(release, module)
+    let receipt = super::stdlib_members_generated::member(release, module)
         .filter(|_| release.starts_with(&format!("3.{minor}.")))
         .ok_or_else(|| format!("no source for {module} on CPython {release} (target 3.{minor})"))?;
     let root = Path::new(&member.lib);
     if !root.is_absolute() {
         return Err(format!("{module}: CPython Lib must be absolute"));
     }
-    let path = root.join(module.replace('.', "/")).with_extension("py");
+    let path = root.join(receipt.relative);
+    let expected = receipt.sha256;
     let (capture, _) = molt_source_capture::SourceCapture::read_rooted(root, &path)
         .map_err(|err| format!("{module}: CPython {release} {}: {err}", path.display()))?;
     let observed = bytes_to_lower_hex(capture.sha256());

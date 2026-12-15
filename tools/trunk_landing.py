@@ -19,7 +19,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from typing import TYPE_CHECKING, NamedTuple, TypedDict
+from typing import TYPE_CHECKING, NamedTuple, TypedDict, TypeVar
 from zipfile import BadZipFile
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -280,15 +280,61 @@ def place_when_free(
 ) -> tuple[str, dict]:
     """Place the run, waiting while every eligible host is held by another
     run, up to FARM_HOLDER_WAIT_SECONDS. Any other refusal raises at once."""
-    deadline = clock() + FARM_HOLDER_WAIT_SECONDS
+    return wait_for_holder(
+        lambda: place_run(repo, purpose, gates), clock=clock, sleep=sleep
+    )
+
+
+_Result = TypeVar("_Result")
+
+
+def _volume_holders(lock: Path) -> str:
+    """Observe only the contended lock. The kernel decides admission."""
+    from tools.linux_vm import LocalHost, _lsof_processes
+
+    try:
+        result = LocalHost(os.environ).run(
+            ["lsof", "-nP", "-Fpc", str(lock)], timeout=5
+        )
+        names = [
+            f"{process.command} pid {process.pid}"
+            for process in _lsof_processes(result.stdout)
+        ]
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        return f"{lock} (holder observation failed: {exc})"
+    return ", ".join(names) or f"{lock} (holder no longer visible)"
+
+
+def wait_for_holder(
+    admit: Callable[[], _Result],
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> _Result:
+    """Retry only a live holder, never a shortfall or invalid reservation."""
+    from molt.disk_capacity import BuildVolumeHeld
+
+    notice = clock()
+    deadline = notice + FARM_HOLDER_WAIT_SECONDS
     while True:
         try:
-            return place_run(repo, purpose, gates)
-        except FarmHeld:
-            if clock() >= deadline:
+            return admit()
+        except (FarmHeld, BuildVolumeHeld) as held:
+            now = clock()
+            if now >= deadline:
                 raise
-            print("farm: every eligible host is held; waiting", flush=True)
-            sleep(FARM_HOLDER_POLL_SECONDS)
+            if now >= notice:
+                holder = (
+                    f"{held.message} ({_volume_holders(held.lock)})"
+                    if isinstance(held, BuildVolumeHeld)
+                    else str(held)
+                )
+                print(f"farm: waiting for {holder}", flush=True)
+                notice = now + 60
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise
+            sleep(min(FARM_HOLDER_POLL_SECONDS, remaining))
 
 
 def place_run(
@@ -706,6 +752,23 @@ class RemoteRun(NamedTuple):
     # the rest it ran as failed.
     passed: tuple[int, ...] = ()
     order: tuple[int, ...] = ()
+
+    def log(self, ordinal: int) -> Path:
+        """Locate a request's stream after scheduling and toolchain deferral."""
+        from tools.molt_dev_gates import (
+            gate_evidence_directories,
+            last_gate_attempt_directory,
+        )
+
+        position = (self.order.index(ordinal) if self.order else ordinal) + 1
+        name = f"gate-{position:03d}.stdout.log"
+        for directory in reversed(gate_evidence_directories(self.logs)):
+            if directory.name.startswith("attempt-"):
+                continue
+            path = last_gate_attempt_directory(directory, position) / name
+            if path.is_file():
+                return path
+        raise DriverError(f"missing farm gate stream {self.logs / name}")
 
 
 class RemoteGateSuperseded(DriverError):
@@ -1159,9 +1222,15 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 ),
                 toolchains=prepared.fingerprints,
                 mode=landing_mode(purpose),
-                gate_timeout=FAST_LANDING_BUDGET.seconds
-                if request["keep_going"]
-                else None,
+                # A post-submit corpus took 9499.8 s. Its service's
+                # deadline bounds the whole job, including each command.
+                gate_timeout=(
+                    trunk_loop.ORPHANED_RUN_AGE.total_seconds()
+                    if purpose is FarmPurpose.POSTSUBMIT
+                    else FAST_LANDING_BUDGET.seconds
+                    if request["keep_going"]
+                    else None
+                ),
                 capture_limit_bytes=256 * 1024,
             )
             # Farm exec accepts arbitrary commands, including scripts outside the

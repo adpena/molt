@@ -51,6 +51,7 @@ from tools.molt_dev_common import (
 if TYPE_CHECKING:
     from tools.molt_dev import Git
     from tools.molt_dev_policy import SelectedGate
+    from tools.molt_dev_precheck import PrecheckResult
 
 # A move of main between test and publication costs one more full test; three
 # attempts bound a run while another actor keeps publishing.
@@ -216,46 +217,6 @@ def refuse_first_launch_stall(check: FirstLaunchCheck, interpreter: Path) -> Non
             f"the first-launch probe of {interpreter} exited {returncode}: {stderr}"
         )
     _ok(f"first-launch probe: {seconds:.2f} s ({check.value})")
-
-
-def _merge_main(git, repo: Path, base: str) -> str:
-    """Merge ``base`` into the lane unless it is already an ancestor; a
-    conflict that only generated outputs own is regenerated, any other aborts."""
-    drv = _driver()
-    head = drv.require_git_object_id(git.head_sha(), label="lane head")
-    if git.is_ancestor(base, head):
-        _ok(f"lane already contains {git.short(base)}; no merge")
-        return head
-    _step(f"merge {git.short(base)} into the lane")
-    merged = git._run(["merge", "--no-ff", "--no-edit", base], check=False)
-    if merged.returncode != 0:
-        from tools.generated_merge import GeneratedMergeError, resolve_generated_merge
-
-        try:
-            resolved = resolve_generated_merge(
-                lambda arguments: git._run(arguments, check=False)
-            )
-        except (GeneratedMergeError, OSError, ValueError) as exc:
-            resolved = False
-            _warn(f"generated-merge resolution failed: {exc}")
-        if not resolved:
-            if (
-                git._run(
-                    ["rev-parse", "-q", "--verify", "MERGE_HEAD"], check=False
-                ).returncode
-                == 0
-            ):
-                git._run(["merge", "--abort"])
-            raise DriverError(
-                f"merging {git.short(base)} into the lane conflicts outside "
-                "generated outputs; the merge was aborted. Resolve it in the lane "
-                "(python -B tools/generated_merge.py merge origin/main), then land "
-                f"again.\n{merged.stdout.strip()}\n{merged.stderr.strip()}"
-            )
-    merged_head = drv.require_git_object_id(git.head_sha(), label="merged lane head")
-    drv._assert_integration_source(git, merged_head)
-    _ok(f"merged: {git.short(head)} -> {git.short(merged_head)}")
-    return merged_head
 
 
 def controller_repair_hint(git: Git, base: str, head: str, controller: str) -> str:
@@ -475,7 +436,7 @@ def split_carried(
         record = passed.get(
             (_gate_identity(display(gate.command)), gate.backend_profile)
         )
-        if record is None or gate.static or rerun(gate):
+        if record is None or gate.static or gate.changed_differential or rerun(gate):
             run.append(gate)
         else:
             carried.append({"carried_from_base": prior["base"], **record})
@@ -574,14 +535,66 @@ def _publish(
     return None
 
 
+def _base_differentials(
+    git: Git, base: str, programs: tuple[str, ...]
+) -> dict[str, dict]:
+    """Only a complete farm run on this base can authorize a pin."""
+    from tools import keyed_results
+    from tools.molt_dev_queue import queue_paths
+
+    rows = keyed_results.load(queue_paths(git.repo).native_results)
+    return {
+        key: row
+        for key, row in rows.items()
+        if row["file"] in programs and row.get("base_commit") == base
+    }
+
+
+def _differential_regressions(
+    git: Git, base: str, precheck: PrecheckResult
+) -> list[str]:
+    """Compare raw outcomes before a resolved pass can authorize publication."""
+    from tools import keyed_results
+    from tools.molt_dev_gates import gate_logs
+
+    candidate: dict[str, dict] = {}
+    for run in precheck.runs:
+        for gate in run.gates:
+            if gate.changed_differential and gate in precheck.passed:
+                path = gate_logs(gate, run.log(gate))["results.jsonl"]
+                candidate.update(
+                    keyed_results.native_results(path, set(gate.differential_programs))
+                )
+    if not candidate:
+        return []
+    # Neither rule can reject an unpinned pass.
+    programs = tuple(
+        sorted(
+            {
+                row["file"]
+                for row in candidate.values()
+                if row["raw_status"] != keyed_results.PASS
+                or row.get("expect_molt_fail")
+            }
+        )
+    )
+    prior = _base_differentials(git, base, programs) if programs else {}
+    missing = set(programs) - {row["file"] for row in prior.values()}
+    if missing:
+        raise DriverError(
+            f"no keyed differential base at {base[:12]} for {sorted(missing)}"
+        )
+    return keyed_results.regressions(prior, candidate)
+
+
 def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
     drv = _driver()
     from tools.molt_dev_controller import integration_controller
     from tools.molt_dev_lanes import validate_lane_handoff
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
     from tools.molt_dev_precheck import (
-        PrecheckResult,
         keep_going_report,
+        merge_main,
         merge_precheck,
         precheck_landing,
         repair_landing,
@@ -665,7 +678,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
             _warn_donors(git, git.head_sha(), base)
         if args.dry_run:
             return _dry_run(git, repo, head=git.head_sha(), base=base)
-        head = _merge_main(git, repo, base)
+        head = merge_main(git, repo, base)
         progress.stage = FastStage.REPAIR
         head = repair_landing(
             git, repo, head=head, upstream=base, session_id=session_id
@@ -862,6 +875,12 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
                     "or a revert that runs them, then land this."
                     + controller_repair_hint(git, base, head, controller),
                 )
+            try:
+                regressions = _differential_regressions(git, base, precheck)
+            except (OSError, ValueError) as exc:
+                raise DriverError(f"unreadable differential evidence: {exc}") from exc
+            if regressions:
+                return progress.stop(StopReason.CANDIDATE, "\n".join(regressions))
             drv._assert_integration_source(git, head)
             receipt = _receipt_for(
                 precheck,

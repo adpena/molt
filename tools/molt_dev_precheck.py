@@ -180,6 +180,48 @@ def _changed_paths(git) -> list[str]:
     return sorted(paths)
 
 
+def merge_main(git: molt_dev.Git, repo: Path, base: str) -> str:
+    """Merge ``base`` into the lane unless it is already an ancestor; a
+    conflict that only generated outputs own is regenerated, any other aborts."""
+    drv = _driver()
+    head = drv.require_git_object_id(git.head_sha(), label="lane head")
+    if git.is_ancestor(base, head):
+        _ok(f"lane already contains {git.short(base)}; no merge")
+        return head
+    if (request := _pending_request(git, repo)) is not None:
+        raise EnrolledLaneRefusal(request.id, request.head)
+    _step(f"merge {git.short(base)} into the lane")
+    merged = git._run(["merge", "--no-ff", "--no-edit", base], check=False)
+    if merged.returncode != 0:
+        from tools.generated_merge import GeneratedMergeError, resolve_generated_merge
+
+        try:
+            resolved = resolve_generated_merge(
+                lambda arguments: git._run(arguments, check=False)
+            )
+        except (GeneratedMergeError, OSError, ValueError) as exc:
+            resolved = False
+            _warn(f"generated-merge resolution failed: {exc}")
+        if not resolved:
+            if (
+                git._run(
+                    ["rev-parse", "-q", "--verify", "MERGE_HEAD"], check=False
+                ).returncode
+                == 0
+            ):
+                git._run(["merge", "--abort"])
+            raise DriverError(
+                f"merging {git.short(base)} into the lane conflicts outside "
+                "generated outputs; the merge was aborted. Resolve it in the lane "
+                "(python -B tools/generated_merge.py merge origin/main), then land "
+                f"again.\n{merged.stdout.strip()}\n{merged.stderr.strip()}"
+            )
+    merged_head = drv.require_git_object_id(git.head_sha(), label="merged lane head")
+    drv._assert_integration_source(git, merged_head)
+    _ok(f"merged: {git.short(head)} -> {git.short(merged_head)}")
+    return merged_head
+
+
 def repair_landing(
     git, repo: Path, *, head: str, upstream: str, session_id: str
 ) -> str:
@@ -524,6 +566,7 @@ def precheck_landing(
         extra=[],
         recent_failures=recent,
         fail_fast=not keep_going,
+        execution_os=farm_host,
     )
     # The same selection object that chose the gates (GateConfig memoizes it).
     postsubmit_only = molt_dev_policy.left_to_postsubmit(
@@ -580,7 +623,7 @@ def precheck_landing(
     drv._assert_integration_source(git, head)
     from molt.disk_capacity import DiskCapacityError
 
-    baseline = drv.gate_environment(repo, session_id=session_id, gates=selected)
+    baseline = drv.gate_environment(repo, session_id=session_id)
     prepared = config.prepare(
         selected,
         baseline=baseline,
@@ -715,12 +758,17 @@ def precheck_landing(
                 for index in farm.order or range(len(remote))
                 if index not in farm.deferred
             )
-            runs.append(GateRun("try-run", farm.logs, ran, failure=farm.failure))
             remote_passed = (
                 tuple(remote[o] for o in farm.passed)
                 if farm.failure is not None
                 else ran
             )
+            logs = {
+                display(gate.command): farm.log(index)
+                for index, gate in enumerate(remote)
+                if gate.changed_differential and gate in remote_passed
+            }
+            runs.append(GateRun("try-run", farm.logs, ran, logs, failure=farm.failure))
             passed = (*passed, *remote_passed)
             # Gates whose toolchains the farm could not admit run here.
             trial = [*trial, *(remote[o] for o in farm.deferred)]

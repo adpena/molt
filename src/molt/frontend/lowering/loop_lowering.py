@@ -27,6 +27,7 @@ from typing import Callable
 from molt.compiler_analysis.python_identity_catalog_generated import (
     UNBOUND_IDENTITY,
 )
+from molt.builtin_callables import OverloadArgument, builtin_class_signature
 from molt.frontend._mixin_base import GeneratorMixinBase
 from molt.frontend._types import (
     ClassId,
@@ -39,6 +40,9 @@ from molt.frontend._types import (
 )
 from molt.frontend.diagnostics import FrontendDiagnostic as Diagnostic
 from molt.frontend.diagnostics import FrontendRejection
+
+
+_RANGE_SIGNATURE = builtin_class_signature("range")
 
 
 class LoopLoweringMixin(GeneratorMixinBase):
@@ -226,9 +230,13 @@ class LoopLoweringMixin(GeneratorMixinBase):
             return None
         if self._specializable_builtin_name(node) != "range":
             return None
-        if not 1 <= len(node.args) <= 3 or node.keywords:
+        if node.keywords or any(isinstance(arg, ast.Starred) for arg in node.args):
             return None
-        if any(isinstance(arg, ast.Starred) for arg in node.args):
+        overload = next(
+            (o for o in _RANGE_SIGNATURE.overloads if o.arity == len(node.args)),
+            None,
+        )
+        if overload is None:
             return None
         values: list[MoltValue] = []
         for arg in node.args:
@@ -238,17 +246,19 @@ class LoopLoweringMixin(GeneratorMixinBase):
                     Diagnostic.OPERAND_VALUE, "Unsupported range() argument"
                 )
             values.append(value)
-        bounds = [
-            self._emit_range_bound(arg, value) for arg, value in zip(node.args, values)
-        ]
-        if len(bounds) == 1:
-            start = MoltValue(self.next_var(), type_hint="int")
-            self.emit(MoltOp(kind="CONST", args=[0], result=start))
-            bounds.insert(0, start)
-        if len(bounds) == 2:
-            step = MoltValue(self.next_var(), type_hint="int")
-            self.emit(MoltOp(kind="CONST", args=[1], result=step))
-            bounds.append(step)
+        bounds: list[MoltValue] = []
+        for operand in overload.operands:
+            if isinstance(operand, OverloadArgument):
+                position = operand.index
+                bounds.append(
+                    self._emit_range_bound(node.args[position], values[position])
+                    if operand.conversion == "index"
+                    else values[position]
+                )
+            else:
+                constant = MoltValue(self.next_var(), type_hint="int")
+                self.emit(MoltOp(kind="CONST", args=[operand.value], result=constant))
+                bounds.append(constant)
         start, stop, step = bounds
         return start, stop, step
 

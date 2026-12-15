@@ -15,14 +15,11 @@ import pytest
 
 from molt.process_environment import ProcessEnvironment
 from molt import host_capacity
+from tools.cross_run import HostOS
 from tools.molt_dev_gates import display
 from tools.molt_dev_policy import (
-    Deferred,
     GateConfig,
-    GateEnvironment,
     LandingMode,
-    Prerequisite,
-    PrerequisiteKind,
 )
 from tools.proof_plan import CargoTargetAccess
 
@@ -290,9 +287,7 @@ _GUARD_AUDIT_READERS = {
     "tests/tools/test_dev_py.py",
 }
 # The CLI completion smoke test names both guard audits as files. Its Linux
-# portability cell owns it (hosted bash, fish and zsh), so it reads them as a
-# selected direct reader on every host; prerequisite resolution defers its
-# foreign execution cell before gates start.
+# portability cell owns it (hosted bash, fish and zsh), so select it only where that cell runs.
 COMPLETION_NODE = (
     "tests/cli/test_cli_smoke.py::"
     "test_cli_completion_uses_parser_commands_flags_and_positional_semantics"
@@ -319,29 +314,16 @@ def test_portability_cells_of_another_os_defer_to_their_own_cell(
     reader = COMPLETION_NODE.partition("::")[0]
     assert reader in _postsubmit_only(cfg, ["tools/check_memory_guard_wiring.py"])
     gates, _ = cfg.select([reader])
+    assert any(COMPLETION_NODE in gate.command for gate in gates) is local
+    # A Linux farm can run the same gate for a Mac controller. Neither
+    # executor owns a Windows-only obligation.
+    cfg.selection_os = HostOS.LINUX
+    gates, _ = cfg.select([reader])
     completion = next(gate for gate in gates if COMPLETION_NODE in gate.command)
     assert completion.cells == ("linux-x86_64-py312-queue-portability",)
-    if not local:
-        prepared = cfg.prepare(
-            [completion],
-            baseline={},
-            prepare_python=lambda env, needed: GateEnvironment(
-                ProcessEnvironment(env), None, False
-            ),
-        )
-        assert prepared.resolutions == (
-            Deferred(
-                completion,
-                (
-                    Prerequisite(
-                        PrerequisiteKind.EXECUTION_CELL,
-                        "linux-x86_64-py312-queue-portability",
-                    ),
-                ),
-                "linux-x86_64-py312-queue-portability",
-            ),
-        )
-        assert prepared.runnable() == []
+    assert all(
+        "windows-x86_64-py312-queue-portability" not in gate.cells for gate in gates
+    )
 
 
 @pytest.mark.parametrize(
@@ -782,8 +764,7 @@ def test_producer_edits_retain_package_and_proof_boundary_checks(path):
         "tests/tools/test_source_extension_proof_family.py",
         "tests/tools/test_proof_queue.py",
     } <= selected
-    # Equal argv in different execution cells are separate proof obligations;
-    # the foreign obligation must survive until typed prerequisite resolution.
+    # Equal argv in different reachable cells are separate proof obligations.
     assert len(identities) == len(set(identities))
 
 
@@ -856,6 +837,7 @@ def test_committed_gate_manifest_selects_tir_midend_ratchet(path):
         *registry_rules,
         "rust-clippy-changed",
         "rust-test-changed",
+        "native-differential-corpus",
         "tir-midend",
         # The pending-call authority test reads ops.rs (21c55b2710).
         *(
@@ -1072,6 +1054,7 @@ def test_committed_gate_manifest_selects_backend_native_llvm():
         "op-kind-registry",
         "rust-clippy-changed",
         "rust-test-changed",
+        "native-differential-corpus",
         "backend-llvm",
     ]
     assert (
@@ -1138,6 +1121,7 @@ def test_committed_gate_manifest_selects_wasm_host_ratchet():
     assert [r.name for r in matched] == [
         "rust-clippy-changed",
         "rust-test-changed",
+        "native-differential-corpus",
         "wasm-host",
     ]
     # Clippy for every reached crate belongs to the changed-crate gate.

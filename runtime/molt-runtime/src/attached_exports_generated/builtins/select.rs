@@ -43,26 +43,6 @@ pub unsafe extern "C" fn molt_select_fileno(__context: u64, fileobj_bits: u64) -
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_select_fileno_attached_body(_py, fileobj_bits)
 }
-#[unsafe(export_name = "molt_select_default_selector_kind__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_select_default_selector_kind(__context: u64) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_select_default_selector_kind,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_select_default_selector_kind_attached_body(_py)
-}
-#[unsafe(export_name = "molt_select_backend_available__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_select_backend_available(__context: u64, kind_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_select_backend_available,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_select_backend_available_attached_body(_py, kind_bits)
-}
 #[unsafe(export_name = "molt_select_selector_new__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_select_selector_new(__context: u64, kind_bits: u64) -> u64 {
@@ -83,15 +63,18 @@ pub unsafe extern "C" fn molt_select_selector_fileno(__context: u64, handle_bits
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_select_selector_fileno_attached_body(_py, handle_bits)
 }
-#[unsafe(export_name = "molt_select_selector_len__molt_context_66fa900595616b00")]
+#[unsafe(export_name = "molt_select_epoll_poll__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_select_selector_len(__context: u64, handle_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_select_selector_len,
-    );
+pub unsafe extern "C" fn molt_select_epoll_poll(
+    __context: u64,
+    handle_bits: u64,
+    timeout_bits: u64,
+    maxevents_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_select_epoll_poll);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_select_selector_len_attached_body(_py, handle_bits)
+    molt_select_epoll_poll_attached_body(_py, handle_bits, timeout_bits, maxevents_bits)
 }
 #[unsafe(export_name = "molt_select_selector_events__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]

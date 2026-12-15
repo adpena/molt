@@ -6344,6 +6344,8 @@ pytest = [
 # LLVM SDK) and refuses with the install command when one is missing.
 [[rule]]
 name = "rust-clippy-changed"
+paths_from = "src/molt/cargo_workspace.py:workspace_build_input_paths"
+cargo_target_access = "shared-child"
 toolchains = ["python", "rustc", "cargo"]
 # Lint answers for the lane alone and replays cached crates, so `land` runs it
 # in the lane before it queues (HF-710), and the consumer gate runs it before
@@ -6381,6 +6383,8 @@ gates = [
 # with 67 red lib tests on 2026-12-10.
 [[rule]]
 name = "rust-test-changed"
+paths_from = "src/molt/cargo_workspace.py:workspace_build_input_paths"
+cargo_target_access = "shared-child"
 toolchains = ["python", "rustc", "cargo"]
 commit = true
 description = "Whole-crate lib tests, in every declared profile and feature cell, for every Cargo package a change reaches."
@@ -6404,6 +6408,21 @@ globs = ["runtime/molt-build-record/**", "runtime/molt-source-capture/**"]
 gates = [
   "cargo test --locked --profile dev-fast -p molt-build-record -p molt-launcher --lib --bins --test entrypoint --no-fail-fast",
 ]
+
+[[rule]]
+name = "native-differential-corpus"
+toolchains = ["python", "uv", "rustc", "cargo"]
+backend = true
+description = "Post-submit owns the native program results for each published tree."
+modes = ["postsubmit"]
+plan_entities = ["toolchain_policy", "resource_policy"]
+globs = [
+  "src/**", "runtime/**", "config/**", "Cargo.toml", "Cargo.lock",
+  "pyproject.toml", "uv.lock", ".python-version", "tests/differential/**",
+  "tests/molt_diff.py", "tools/compat/**", "tools/keyed_results.py",
+  "tools/molt_dev*.py", "tools/trunk*.py", "tools/cross_*.py",
+]
+gates = ["python tests/molt_diff.py --target native --json tests/differential"]
 
 # --- Native (Cranelift) backend Rust -------------------------------------
 [[rule]]

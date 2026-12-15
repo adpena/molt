@@ -1600,9 +1600,11 @@ def test_runtime_external_chain_expansion_is_bounded(external_alias_installation
 
     fixture = external_alias_installation
     target = fixture.library
+    # Each hop must add one link, not another copy of the checkout and
+    # fixture prefix. Otherwise the component bound can fire first.
     for number in range(257):
         link = fixture.directory / f"link-{number}"
-        link.symlink_to(target)
+        link.symlink_to(os.path.relpath(target, link.parent))
         target = link
     with pytest.raises(PythonEnvironmentIdentityError, match="link expansion limit"):
         files.external_alias_chain_snapshot(target, label="fixture")

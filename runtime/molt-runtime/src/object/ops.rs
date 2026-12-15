@@ -2520,6 +2520,23 @@ pub(crate) unsafe fn molt_guarded_class_def_attached_body(
     if !sealed {
         return none;
     }
+    // Seal the compiler's version before exposing the class to Python.
+    // A callback that writes this class or a base advances the version.
+    // Publishing the initial floor afterwards could absorb that mutation.
+    let version_initialized = crate::with_attached_entry_nopanic!(_py, _py, {
+        if layout_version < 0 {
+            let _ =
+                raise_exception::<u64>(_py, BuiltinExc::TypeError, "layout version must be int");
+            false
+        } else {
+            unsafe { crate::class_set_layout_version_bits(class_ptr, layout_version as u64) };
+            crate::bump_type_version();
+            !exception_pending(_py)
+        }
+    });
+    if !version_initialized {
+        return none;
+    }
     if debug_class_def {
         eprintln!("molt class_def before apply_set_name");
     }
@@ -2565,20 +2582,6 @@ pub(crate) unsafe fn molt_guarded_class_def_attached_body(
         }
     }
 
-    let version_initialized = crate::with_attached_entry_nopanic!(_py, _py, {
-        if layout_version < 0 {
-            let _ =
-                raise_exception::<u64>(_py, BuiltinExc::TypeError, "layout version must be int");
-            false
-        } else {
-            unsafe { crate::class_set_layout_version_bits(class_ptr, layout_version as u64) };
-            crate::bump_type_version();
-            !exception_pending(_py)
-        }
-    });
-    if !version_initialized {
-        return none;
-    }
     class_owner.release();
     class_bits
 }

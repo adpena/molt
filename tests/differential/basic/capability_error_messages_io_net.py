@@ -1,3 +1,4 @@
+# MOLT_ENV: MOLT_CAPABILITIES=fs,env,time,random,net.socket
 """Purpose: differential coverage for capability-gated I/O + network errors."""
 
 import socket

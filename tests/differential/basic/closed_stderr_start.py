@@ -39,7 +39,11 @@ def main() -> None:
     program = sys.argv[0]
     # CPython runs the script through its interpreter; a compiled program is
     # its own executable.
-    command = [sys.executable, program] if program.endswith(".py") else [program]
+    command = (
+        [sys.executable, "-I", "-S", "-B", program]
+        if sys.implementation.name == "cpython"
+        else [program]
+    )
     result = subprocess.run(
         ["/bin/sh", "-c", 'exec "$@" 2>&-', "sh", *command, "child"],
         capture_output=True,

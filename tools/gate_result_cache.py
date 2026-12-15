@@ -55,14 +55,14 @@ CARGO_CELL_SURFACE = (
 )
 
 
-def surface_inputs(ls_tree: str) -> list[tuple[str, str]]:
-    """(path, object id) of each ``CARGO_CELL_SURFACE`` entry, read from
-    ``git ls-tree COMMIT -- CARGO_CELL_SURFACE``; an absent entry is ``-``."""
+def surface_inputs(ls_tree: str, surface: Sequence[str]) -> list[tuple[str, str]]:
+    """(path, object id) of each declared Cargo input, read from
+    ``git ls-tree -z TREE -- INPUTS``; an absent entry is ``-``."""
     ids = {}
-    for line in ls_tree.splitlines():
+    for line in ls_tree.removesuffix("\0").split("\0") if ls_tree else ():
         meta, _, path = line.partition("\t")
         ids[path] = meta.split()[2]
-    return [(path, ids.get(path, "-")) for path in CARGO_CELL_SURFACE]
+    return [(path, ids.get(path, "-")) for path in surface]
 
 
 def declared_inputs(

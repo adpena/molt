@@ -311,6 +311,19 @@ def test_cargo_publication_cannot_relabel_a_stale_leaf(
     publish("B 29 again 2")
     assert len(attempts) == 7 and not attempts[-1]["leaf"]
 
+    # A test session and the following farm gate share Cargo's target
+    # but have independent ownership of their compiler products and memos.
+    other = tmp_path / "other-authority"
+    other.mkdir()
+    monkeypatch.setenv("MOLT_EXT_ROOT", str(other))
+    other_store = ProductStore(other / "host-tool")
+    monkeypatch.setattr(
+        cli_backend_binary, "host_tool_store", lambda _root: other_store
+    )
+    publish("B 29 again 2")
+    assert len(attempts) == 8 and attempts[-1]["leaf"]
+    assert not attempts[-1]["molt-backend"]
+
 
 _PublicationDefect = Literal[
     "fresh",

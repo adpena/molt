@@ -116,7 +116,10 @@ only the targets a BUILD-file edit changes for the same reason.
 
 1. **One selection authority.** `select_landing_gates` reads the candidate's
    committed plan, with typed `LandingMode` supplied by its caller.
-2. **One queue.** `land` prechecks and enrolls an exact commit. The runner
+2. **One queue.** Before repair and precheck, both landing paths merge
+   the fetched main tip into the lane. Prechecking a stale lane reproduced
+   a storage failure already fixed by 6905a5724b in farm run c07a246c.
+   `land` enrolls the resulting exact commit. The runner
    merges ready lanes onto main in its registered sandbox, invokes `integrate`
    for presubmit and confirmed publication, then finishes managed retirement.
 3. **One executor.** Both modes prepare toolchain closures and output capacity
@@ -1302,9 +1305,20 @@ postsubmit on 2026-12-07 after it caught no defects in 148 presubmit runs
 (20.8 gate-hours, 506 s a run). Its five candidate failures were build capacity
 refusals. On 2026-12-10 that let the typed-callee and typed-payload chains
 (c841d407e9, 4cabf01713) land with 67 red lib tests, so it runs again before
-each commit and at landing, where a keyed pass of the exact tree is reused.
+each commit and at landing. As of 2026-12-15 the cell records the tree it
+actually ran against. Postsubmit can reuse a landing execution at the same
+tree even though it selects over a different range. It checks every cell
+independently and runs missing cells. See “Gate keys” in
+`presubmit_test_strategy.md` for the inputs and measurements.
 
-**Reach.** `paths = check_changed_clippy.changed_paths(base)`;
+**Reach (2026-12-15).** Both changed-crate rules use `paths_from` for
+the same manifest inputs that key a cell. A file may feed several crates.
+Follow each input to its member consumers, through excluded dependencies,
+then take the reverse closure. At `66a15a73e1`, `include/molt/Python.h`
+and `LICENSE` each reached 0 crates. Their declared closures contain 9
+and 2 respectively. The unrelated path `LICENSE.other` reaches 0.
+
+`paths = check_changed_clippy.changed_paths(base)` supplies the paths to
 `reach = dependency_reach(Workspace.load(ROOT), paths, read_base)` with
 `read_base` reading `git show <merge-base>:<path>`, exactly as
 `check_changed_clippy.main` does. `reach.packages` are the reached members
@@ -1375,9 +1389,9 @@ crate as narrowed in that cell. CI still runs the source verbatim. HF-205 is rep
 The selector runs each cell as a child of its own process under the gate's
 environment, guard and Cargo target, as `check_changed_clippy` does (it also
 runs the registered `run_runtime_test_gate.py` wasi-clippy wrapper as a
-child). The rule's toolchains (`python`, `rustc`, `cargo`) resolve to
-shared Cargo target access, so the gate runtime admits output capacity for
-the gate as it does for `rust-clippy-changed`. The runtime gate cell (rule 1)
+child). Both selectors declare `shared-child`. They keep shared target
+ordering and host backing protection. Cargo output admission belongs to the
+actual writer after selection and reuse. The runtime gate cell (rule 1)
 is invoked as its declared argv.
 
 **Accounting.** Cargo runs with stderr joined into stdout on one pipe. Cargo
@@ -1812,6 +1826,40 @@ incidents/current-test evidence are exported by one shared CI action; no
 additional profiler or per-test write is introduced by this handoff.
 
 ## Migration
+
+### Implementation progress on 2026-12-14
+
+At 717d32d242 the runner owns a lock, `next_batch` resumes a persisted
+split, `bisect` isolates failures, and the push hook checks a tree and base
+receipt. The pinned controller, checkout provisioning, Change-Id, managed
+slots, generated merges and ledger ordering are in use. Two callers still
+publish, `_land_one_batch` and `land_fast`. Move the latter's callers onto
+the same leased request and keep its synchronous result. Every published
+head needs its own post-submit result. Selecting the newest pending head
+can skip a publication. A passing landing cannot advance last green.
+
+Section 4a is partial. `_owned_open_lanes` counts active coordination records
+on existing lane branches and enforces two at lane start. The slug and slot
+locks serialize creation. They do not lease the workspace for its lifetime.
+There is no reference-transaction hook, owner index, probe creation path
+or generated Change custody model. Enforce these at creation, release the
+enrollment on failed and stale requests, and check overlap and staleness
+from live records. Retiring an abandoned lane no longer creates a bundle.
+Adoption, harvest and removal of obsolete claim tools remain open. Hidden
+ref deletion still requires separate authority.
+
+Four of 14 jobs reported on 14 December lost their result. Since
+340b4c415b the starter hands collection to a detached owner on driver
+exit. The collector checks the submitted commit, tree and request digest.
+Moving a lane cannot invalidate that evidence. The publisher still checks
+its candidate before advancing main. A stopped farm service and an
+interrupted fetch still require a terminal record and acknowledgement
+before the host can free the result.
+
+For native comparisons both landing and post-submit check the complete
+selected program set before using its keys. A complete result that loses
+a required pass is red. An incomplete result cannot replace the base.
+Post-submit keeps the previous passing witnesses on either failure.
 
 HF-373 lands in this order, one slice per landing: the pinned controller;
 stable change ids; checkout provisioning and lane commands; the queue with

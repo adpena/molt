@@ -16,6 +16,7 @@ pub use publication::{SourceFrameBody, SourceOperationFacts};
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_discovery::Operator;
+use molt_discovery::TargetPythonFeature;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree, Storage};
 use molt_discovery::{
@@ -422,7 +423,7 @@ impl<'t> Emitter<'t> {
         }
         let shape = FrameShape {
             homes: locals + u32::from(class_free),
-            descending: target.minor() >= 14,
+            descending: target.has(TargetPythonFeature::FrameClearDescending),
         };
         emitter.ops[0].op.value = Some(shape.entry_value());
         Ok(CallableBody {
