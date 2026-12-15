@@ -180,21 +180,32 @@ def discover_filesystem(
         ProgramRoot,
     )
     from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
-    from molt.cli.module_graph import _assess_source, _diagnostic_authority
+    from molt.cli.module_graph import (
+        _assess_source,
+        _diagnostic_authority,
+        _upstream_lib,
+    )
     from molt.cli.owner_scans import identity_words
 
+    # A release root grants access only to its indexed members. Putting it on
+    # the ordinary search path would hide missing providers in the subject.
+    search = tuple(i for i, (kind, _) in enumerate(roots) if kind != "upstream")
+    upstream = None
+    if len(search) != len(roots):
+        lib = _upstream_lib(target)
+        upstream = lib.declaration(roots.index(("upstream", lib.lib)))
     request = ProgramFilesystemInputs(
         cwd=str(entry.parent if isinstance(entry, Path) else Path.cwd()),
         selectors=(ProgramEntrySelector(kind="file", value=str(entry)),)
         if isinstance(entry, Path)
         else tuple(ProgramEntrySelector(kind="provider", value=name) for name in entry),
         roots=tuple(ProgramRoot(kind=kind, path=str(path)) for kind, path in roots),
-        search=tuple(range(len(roots))),
+        search=search,
         sdk_search=None,
         aliases=(),
         external_packages=(),
         stdlib_members=None,
-        upstream_stdlib=None,
+        upstream_stdlib=upstream,
         explicit_roots=(),
         core_roots=(),
         spawn_root=None,

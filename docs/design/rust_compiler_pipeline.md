@@ -3531,7 +3531,12 @@ built from the same roots. The test runs the same flags. `-S` follows E3: with
 `importlib.machinery.PathFinder.find_spec` (and the builtin and frozen
 importers). The differential compares, module by module, the provider kind,
 the file relative to its root, the package flag and the ordered namespace
-portions. The universe is every module in the pinned `Lib` and every module
+portions. The subject uses the build's release declaration for both provider
+queries and closure checks. Only indexed members can resolve from the pinned
+root. The comparison tags a reached file from either stdlib root by its
+relative path and continues to check the package flag. Omitting the release
+declaration made all 71 upstream members appear absent on 3.15.
+The universe is every module in the pinned `Lib` and every module
 under the corpus packages. Closure soundness compares CPython's imports while
 running each corpus entry with the program's module set.
 [Resolution differential](../../tests/test_import_resolution_differential.py)
