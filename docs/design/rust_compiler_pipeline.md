@@ -591,6 +591,18 @@ had seven solves in nine visits and 12 initializer solves. The benchmark
 optimizer reported 123 range refusals and zero activation-place joins
 on admitted fragments in 65 partial programs (17.010 s).
 
+On the same host `e423dca2` at `322fac8511` reduced the nested timeout
+initializer solves from 357 to 175. SQLGlot fell from 5,555 to 5,112
+solves but took 124.869 s. Of those solves 4,810 used contextual arguments.
+A contextual initializer has a different string witness lattice. Retain its
+pre-activation state separately only if it did not consult any parameter.
+The activation takes a private copy and contributes no facts to a later call.
+The full `ce77ab92` optimizer census took 2,159.854 s for 3,547 rows,
+3,495 partial, three refused and 49 panics. Its zero activation-place
+declines is a lower bound. One verifier failure exposed that restoring a
+comprehension home on unwind lost pending-event provenance in a suspended
+frame. Both storage forms must publish the same unwind fact.
+
 Run `051ce80a` at `fd9831c185` on the same host bound fragment callees.
 The first SQLGlot row arrived after 158.804 s, including 156.225 s of discovery.
 This is time to a partial answer. Its 76/181 verified modules and hello’s 4/26

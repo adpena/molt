@@ -554,6 +554,7 @@ impl<'a> Evaluator<'a> {
         match source {
             WriteSource::Value(node) => self.expression(results, node),
             WriteSource::Parameter(parameter) => {
+                self.callback.observe_parameter();
                 if let Some((_, argument)) = self
                     .policy
                     .activation_arguments

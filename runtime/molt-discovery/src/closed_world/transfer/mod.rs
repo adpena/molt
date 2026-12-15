@@ -325,6 +325,7 @@ impl CallSemantics {
 /// unit's premise: generic exposure when the activation of a function in
 /// `group` (the proven source callee's origins) is opaque, the call/formal
 /// graph's ownership otherwise (`_activation_group_is_opaque`).
+#[derive(Clone)]
 struct GuardedRows {
     group: Vec<SourceKey>,
     opaque: Vec<Deferred>,
@@ -332,6 +333,7 @@ struct GuardedRows {
 }
 
 /// One class statement's creation and the inputs it was made from.
+#[derive(Clone)]
 struct ClassCreation {
     captures: Vec<Resolution>,
     operands: Vec<(IdentityMask, ResultId)>,
@@ -531,6 +533,7 @@ struct Evaluator<'a> {
 
 /// The part of a scope evaluation that remains valid after its caller's
 /// borrowed policy and input views leave scope.
+#[derive(Clone)]
 struct SolvedScope {
     scope: ScopeId,
     // ValueId is dense, and solve_values visits every value in the scope.
@@ -1925,6 +1928,7 @@ pub(super) struct InitializerExitValue<'a> {
 
 /// A resident local fixpoint, detached from the borrowed source and policy
 /// between requests. Its owner checks the source revision and policy on reuse.
+#[derive(Clone)]
 pub(super) struct SolvedModule {
     scopes: HashMap<ScopeId, SolvedScope>,
     results: Results,

@@ -165,6 +165,7 @@ impl PolicyReads {
 
 #[derive(Default)]
 struct PendingReads {
+    parameter_read: bool,
     namespace: HashMap<CallbackQuestion, bool>,
     normal_results: IdentityMask,
 }
@@ -173,6 +174,10 @@ struct PendingReads {
 pub(super) struct PolicyReadLog(RefCell<PendingReads>);
 
 impl PolicyReadLog {
+    pub(super) fn parameter_read(&self) -> bool {
+        self.0.borrow().parameter_read
+    }
+
     pub(super) fn extend(&self, reads: PolicyReads) {
         let mut retained = self.0.borrow_mut();
         retained.namespace.extend(reads.namespace.iter().copied());
@@ -198,6 +203,12 @@ pub(super) struct PolicyReader<'a> {
 impl<'a> PolicyReader<'a> {
     pub(super) fn new(premise: &'a CallbackWritable, reads: Option<&'a PolicyReadLog>) -> Self {
         Self { premise, reads }
+    }
+
+    pub(super) fn observe_parameter(self) {
+        if let Some(log) = self.reads {
+            log.0.borrow_mut().parameter_read = true;
+        }
     }
 
     pub(super) fn admits(self, name: NameId) -> bool {

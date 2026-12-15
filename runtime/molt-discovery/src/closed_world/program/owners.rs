@@ -177,6 +177,7 @@ pub enum OwnerQueryError {
 pub struct OwnerEvaluationCache {
     retained: HashMap<Option<ModuleId>, ResidentEvaluation>,
     contextual_solves: u64,
+    contextual: HashMap<Option<ModuleId>, ResidentEvaluation>,
     initializer_solves: u64,
     foreign_slots: Vec<Box<str>>,
     normal_result_reads: molt_python_identity::IdentityMask,
@@ -205,6 +206,14 @@ struct ResidentEvaluation {
     inputs: UnitPolicyInputs,
     reads: PolicyReads,
     solved: SolvedModule,
+}
+
+impl ResidentEvaluation {
+    fn valid_for(&self, module: &ProgramModule<'_, '_>) -> bool {
+        std::ptr::eq(self.source.as_ptr(), Arc::as_ptr(module.source))
+            && self.inputs.holds_under(module.policy, &self.reads)
+            && self.reads.holds_under(module.policy.callback)
+    }
 }
 
 impl ProgramModule<'_, '_> {
@@ -275,10 +284,7 @@ impl ProgramModule<'_, '_> {
             None
         };
         let mut shared = prior.and_then(|prior| {
-            (std::ptr::eq(prior.source.as_ptr(), Arc::as_ptr(source))
-                && prior.inputs.holds_under(self.policy, &prior.reads)
-                && prior.reads.holds_under(self.policy.callback))
-            .then(|| {
+            prior.valid_for(self).then(|| {
                 log.extend(prior.reads);
                 ModuleEvaluation::resume(
                     &source.tree,
@@ -350,13 +356,49 @@ impl ProgramModule<'_, '_> {
                     activation_arguments: &values,
                     ..*self.policy
                 };
-                cache.initializer_solves += 1;
-                cache.contextual_solves += 1;
-                scan(&mut ModuleEvaluation::observing(
+                // Contextual string witnesses change the result domain even
+                // before a parameter is read. Keep a distinct initializer
+                // snapshot and never write activation results back to it.
+                let solved = if let Some(seed) = cache
+                    .contextual
+                    .get(&slot)
+                    .filter(|seed| seed.valid_for(self))
+                {
+                    log.extend(seed.reads.clone());
+                    seed.solved.clone()
+                } else {
+                    cache.initializer_solves += 1;
+                    cache.contextual_solves += 1;
+                    let observations = PolicyReadLog::default();
+                    let solved = ModuleEvaluation::observing(
+                        &source.tree,
+                        source.table(),
+                        &policy,
+                        Some(&observations),
+                    )
+                    .retain();
+                    let independent = !observations.parameter_read();
+                    let reads = observations.finish();
+                    if independent {
+                        cache.contextual.insert(
+                            slot,
+                            ResidentEvaluation {
+                                source: Arc::downgrade(source),
+                                inputs: UnitPolicyInputs::observed(self.policy, &reads),
+                                reads: reads.clone(),
+                                solved: solved.clone(),
+                            },
+                        );
+                    }
+                    log.extend(reads);
+                    solved
+                };
+                scan(&mut ModuleEvaluation::resume(
                     &source.tree,
                     source.table(),
                     &policy,
-                    Some(&log),
+                    solved,
+                    &log,
                 ))
             };
             result.push(unit);
