@@ -32,6 +32,7 @@ from molt.frontend.diagnostics import FrontendDiagnostic as Diagnostic
 from molt.frontend.diagnostics import FrontendRejection
 from molt.frontend.sema import stateful_function_frame_plan
 from molt.compiler_analysis.python_function_kind import FunctionKind
+from molt.target_python_policy import TargetPythonFeature, target_python_has
 
 
 class ComprehensionMixin(GeneratorMixinBase):
@@ -66,7 +67,9 @@ class ComprehensionMixin(GeneratorMixinBase):
         # Both protocols acquire the outer iterator once, before the generator
         # escapes. CPython 3.15 keeps the original iterable in .0 and carries
         # the prepared iterator separately, on the suspended operand stack.
-        keeps_outer_iterable = self.target_python >= (3, 15)
+        keeps_outer_iterable = target_python_has(
+            self.target_python, TargetPythonFeature.GENEXPR_KEEPS_OUTER_ITERABLE
+        )
         func_symbol = self._genexpr_symbol()
         poll_func_name = f"{func_symbol}_poll"
         outer = node.generators[0]

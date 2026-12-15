@@ -11,7 +11,9 @@ use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_discovery::closed_world::program::{CallableStatementPlan, ProgramSource};
 use molt_discovery::closed_world::scan::FunctionKind;
 use molt_discovery::closed_world::scope::ScopeKind;
-use molt_discovery::{Constant, Node, NodeId, Position, SourceKey, TargetMinor};
+use molt_discovery::{
+    Constant, Node, NodeId, Position, SourceKey, TargetMinor, TargetPythonFeature,
+};
 use molt_ir::call_binding::PythonSignature;
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::frame_entry::{FRAME_ENTRY_STATEFUL, FrameEntryKind, FrameShape};
@@ -99,7 +101,7 @@ impl CallableFrameContract {
         let frame = if *execution == CodeExecutionKind::Direct {
             FrameEntryKind::Synchronous(FrameShape {
                 homes: u32::try_from(homes).map_err(|_| BodyRefusal::DeclarationLayout)?,
-                descending: target.minor() >= 14,
+                descending: target.has(TargetPythonFeature::FrameClearDescending),
             })
         } else {
             FrameEntryKind::Stateful

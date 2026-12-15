@@ -2568,6 +2568,18 @@ def run_cpython(
 _COMPILE_REJECTION = "\x1eMOLT_DIFF_COMPILE_REJECTION\n"
 
 
+def _json_build_errors(stdout: str | None) -> list[str]:
+    """The `errors` of a failed `molt build --json` envelope, else none."""
+    try:
+        payload = json.loads(stdout or "")
+    except json.JSONDecodeError:
+        return []
+    errors = payload.get("errors") if isinstance(payload, dict) else None
+    if not isinstance(errors, list):
+        return []
+    return [error for error in errors if isinstance(error, str)]
+
+
 def _run_cpython_owned(
     file_path,
     *,
@@ -3109,9 +3121,21 @@ def _run_molt_owned(
             run_rc=None,
             status="build_failed",
         )
-        return build_outcome.as_build_failure(
+        failure = build_outcome.as_build_failure(
             detail=build_outcome.detail, fallback="build failed"
         )
+        # `--json` moves the CLI's diagnostic from stderr into the envelope's
+        # `errors`; without `--json` (the WASM and LLVM lanes) it is stderr.
+        # A compile rejection is compared on that stream, so restore it.
+        diagnostics = _json_build_errors(build_outcome.stdout)
+        if diagnostics:
+            return replace(
+                failure,
+                child_stderr="\n".join(
+                    part for part in (build_outcome.child_stderr, *diagnostics) if part
+                ),
+            )
+        return failure
 
     if budget.expired():
         return budget.exhausted_result(build_failed=build_only)

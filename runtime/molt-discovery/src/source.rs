@@ -35,6 +35,11 @@ impl TargetMinor {
         Self::ALL.into_iter().find(|target| target.minor() == minor)
     }
 
+    /// Whether this target has `feature` (the version feature table).
+    pub fn has(self, feature: crate::TargetPythonFeature) -> bool {
+        molt_obj_model::python_version::target_has(3, i64::from(self.minor()), feature)
+    }
+
     pub(crate) fn docstrings_require_utf8(self) -> bool {
         self >= Self::Py313
     }
