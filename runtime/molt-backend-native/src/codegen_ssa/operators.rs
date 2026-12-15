@@ -320,8 +320,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// tag away; a raw integer is answered from its carrier, since boxing it
     /// may mint a heap owner.
     pub(crate) fn word_primitive_op(&mut self, b: &mut B, op: &TirOp) {
+        use super::word::{WordResult, generate_word};
         use crate::tir::op_kinds_generated::WordOperation as Op;
-        use crate::tir::{WordResult, generate_word};
         use nanbox::boxed_word as word;
         let action = op.opcode.word_operation();
         let operand = op.operands[0];

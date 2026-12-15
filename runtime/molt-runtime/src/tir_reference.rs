@@ -2,6 +2,13 @@
 //! Registers borrow handles. The invocation owns each credit exactly once,
 //! including credits returned by calls whose result has no further uses.
 
+#[path = "../../molt-passes/src/tir/semantics/abi/bindings.rs"]
+mod bindings;
+#[path = "../../molt-passes/src/tir/semantics/abi/concrete.rs"]
+mod concrete;
+#[path = "../../molt-passes/src/tir/semantics/abi/word.rs"]
+mod word;
+
 use crate::builtins::functions::attached_word_targets;
 use crate::test_support::RuntimeTestTransaction;
 use crate::{PyToken, dec_ref_bits, exception_pending};
@@ -465,8 +472,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         let out = abi::expose_address(&raw mut second);
         let callable = match args {
             [receiver] => {
-                let (name, lookup) = molt_passes::tir::passes::method_sites::binding(body, op)
-                    .ok_or("invalid method lookup")?;
+                let (name, lookup) = bindings::binding(body, op).ok_or("invalid method lookup")?;
                 let address = Image::current(|image| {
                     let mut methods = image.methods.borrow_mut();
                     let site = methods
@@ -609,8 +615,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
             let bits = compiled_entry::molt_frame_home_take_attached_body(self.py, address);
             return self.finish_call(op, bits);
         }
-        let tag = molt_passes::tir::passes::frame_home_placement::stored_kind(kind, false)
-            .ok_or("unsupported home operation")?;
+        let tag = bindings::stored_kind(kind, false).ok_or("unsupported home operation")?;
         let replacement = match (tag, args) {
             (FrameHomeKind::Unbound, []) => FrameBindingHome::UNBOUND,
             (_, [input]) if tag.holds_reference() => {
@@ -864,8 +869,8 @@ impl ExecutionHost for Invocation<'_, '_> {
             } else {
                 word.0
             };
-            let bits = molt_passes::tir::evaluate_word(action, input)
-                .ok_or("invalid representation guard")?;
+            let bits =
+                concrete::evaluate_word(action, input).ok_or("invalid representation guard")?;
             return self.finish_call(op, bits);
         }
         if let Some(checked) = op.opcode.checked_binary() {

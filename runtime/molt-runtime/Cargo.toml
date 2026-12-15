@@ -16,6 +16,9 @@ build = "build.rs"
 # modules and their generated attached bodies even where their crates are not dependencies;
 # build.rs reads molt-cpython-abi's variadic export list.
 build-inputs = [
+    "../molt-passes/src/tir/semantics/abi/bindings.rs",
+    "../molt-passes/src/tir/semantics/abi/concrete.rs",
+    "../molt-passes/src/tir/semantics/abi/word.rs",
   "../build_support",
   "../../src/molt/wasi_c_abi_protocol.txt",
   "../../include/molt",

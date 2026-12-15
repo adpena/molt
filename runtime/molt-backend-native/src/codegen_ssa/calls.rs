@@ -1076,7 +1076,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             .blocks()
             .flat_map(|block| &block.ops)
             .filter(|op| op.method_site() == Some(site))
-            .find_map(|op| crate::tir::passes::method_sites::binding(self.func, op))?;
+            .find_map(|op| super::bindings::binding(self.func, op))?;
         let mut image = vec![0u8; method_site_record_size(name.len())];
         write_method_site_record_image(name.as_bytes(), lookup, &mut image);
         let symbol = format!("__molt_method_site_{}_{site}", self.func.name);

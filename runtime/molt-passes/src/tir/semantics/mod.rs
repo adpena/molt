@@ -3,14 +3,20 @@
 //! evidence. SCCP owns reachability, joins and the decision to materialize.
 
 mod builtins;
+#[cfg(test)]
+#[path = "abi/concrete.rs"]
+mod concrete;
+#[cfg(test)]
+#[path = "abi/immutable.rs"]
+mod immutable;
 mod ops;
-#[cfg(feature = "reference")]
-pub use self::ops::evaluate_word;
-pub use self::ops::{WordResult, generate_word};
 #[cfg(any(test, feature = "reference"))]
 pub(super) mod reference;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "abi/word.rs"]
+mod word;
 
 use std::sync::Arc;
 

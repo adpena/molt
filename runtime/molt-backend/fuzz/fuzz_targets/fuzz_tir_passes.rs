@@ -1,7 +1,14 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-use molt_passes::tir::check_translation;
+#[path = "../../../molt-passes/src/tir/semantics/abi/concrete.rs"]
+mod concrete;
+#[path = "../../../molt-passes/src/tir/semantics/abi/immutable.rs"]
+mod immutable;
+#[path = "../../../molt-passes/src/tir/semantics/abi/word.rs"]
+mod word;
+
+use molt_passes::tir::{ConstVal, check_translation};
 
 use molt_backend::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use molt_backend::tir::function::TirFunction;
@@ -299,6 +306,7 @@ fuzz_target!(|data: &[u8]| {
         &mut decoded,
         &TargetInfo::native_release_fast(),
         data,
+        immutable::immutable_word,
         || PROGRESS.with_borrow_mut(|progress| progress.record(true, true)),
     );
     PROGRESS.with_borrow_mut(|progress| progress.record(result.is_ok(), false));

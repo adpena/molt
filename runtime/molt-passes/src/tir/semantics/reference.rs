@@ -51,6 +51,7 @@ pub enum Completion<W, E> {
     Raised(E),
 }
 
+#[cfg(test)]
 pub(in crate::tir) type Outcome = Completion<Value, NumericFault>;
 
 /// Registers hold host handles, never interpreter-owned snapshots of objects.
@@ -118,7 +119,10 @@ pub enum Effect<W, E> {
     Taken(W),
 }
 
-struct Immutable;
+// Only consumers with the physical word ABI can supply this evaluator.
+// The immutable lattice and the optimizer remain independent of its layout.
+type WordEvaluator = fn(OpCode, &Value) -> Option<Value>;
+struct Immutable(WordEvaluator);
 
 impl ExecutionHost for Immutable {
     type Word = Value;
@@ -156,7 +160,7 @@ impl ExecutionHost for Immutable {
         if let Some(fault) = numeric_fault(code, args) {
             return Ok(Effect::Raised(fault));
         }
-        match step(body, op, code, args) {
+        match step(body, op, code, args, self.0) {
             Some((value, None)) => Ok(Effect::One(value)),
             Some((value, Some(flag))) => Ok(Effect::Pair(value, flag)),
             None => Err(format!("unsupported operands {args:?}")),
@@ -558,6 +562,7 @@ impl<'a, W: Clone> Verified<'a, W> {
     }
 }
 
+#[cfg(test)]
 impl Verified<'_, Value> {
     fn run(&mut self, inputs: &[Value], fuel: usize) -> Result<Outcome, String> {
         self.run_observed(inputs, fuel, |_| {})
@@ -569,7 +574,12 @@ impl Verified<'_, Value> {
         fuel: usize,
         observe: impl FnMut(OpCode),
     ) -> Result<Outcome, String> {
-        self.interpret(&mut Immutable, inputs, &std::cell::Cell::new(fuel), observe)
+        self.interpret(
+            &mut Immutable(super::immutable::immutable_word),
+            inputs,
+            &std::cell::Cell::new(fuel),
+            observe,
+        )
     }
 }
 
@@ -876,7 +886,14 @@ pub(in crate::tir) fn execute(
     inputs: &[Value],
     fuel: usize,
 ) -> Result<Outcome, String> {
-    execute_with(module, entry, &mut Immutable, inputs, fuel, |_| {})
+    execute_with(
+        module,
+        entry,
+        &mut Immutable(super::immutable::immutable_word),
+        inputs,
+        fuel,
+        |_| {},
+    )
 }
 
 fn lookup<W: Clone>(values: &HashMap<ValueId, W>, id: &ValueId) -> Result<W, String> {
@@ -888,29 +905,6 @@ fn lookup<W: Clone>(values: &HashMap<ValueId, W>, id: &ValueId) -> Result<W, Str
 
 fn read<W: Clone>(values: &HashMap<ValueId, W>, ids: &[ValueId]) -> Result<Vec<W>, String> {
     ids.iter().map(|id| lookup(values, id)).collect()
-}
-
-fn immutable_word(code: OpCode, value: &Value) -> Option<Value> {
-    use molt_codegen_abi as abi;
-    let action = code.word_operation();
-    let bits = match value {
-        Value::Int(n) if action.takes_integer() => *n as u64,
-        _ if action.takes_integer() => return None,
-        Value::Int(n) if abi::fits_inline_int(*n) => abi::box_int_bits(*n) as u64,
-        Value::Bool(b) => abi::box_bool_bits(i64::from(*b)) as u64,
-        Value::Float(x) => abi::box_float_bits(*x) as u64,
-        Value::None => abi::box_none_bits() as u64,
-        // A non-immediate has no payload the immutable host can read.
-        _ => return action.tests_immediate().then_some(Value::Bool(false)),
-    };
-    let result = super::ops::evaluate_word(action, bits)?;
-    if abi::is_int_bits(result) {
-        Some(Value::Int(abi::unbox_inline_int_bits(result)))
-    } else if abi::is_bool_bits(result) {
-        Some(Value::Bool(abi::unbox_bool_bits(result) != 0))
-    } else {
-        abi::is_float_bits(result).then(|| Value::Float(f64::from_bits(result)))
-    }
 }
 
 /// Runtime calls retain the *actual* callee. Never use the opcode that the
@@ -941,6 +935,7 @@ fn step(
     op: &TirOp,
     code: OpCode,
     args: &[Value],
+    immutable_word: WordEvaluator,
 ) -> Option<(Value, Option<Value>)> {
     use OpCode::*;
     use Value::{Bool as Bit, Float, Int};
@@ -1057,9 +1052,18 @@ pub fn check_translation(
     body: &mut TirFunction,
     target: &TargetInfo,
     bytes: &[u8],
+    evaluator: WordEvaluator,
     mut on_difference: impl FnMut(),
 ) -> Result<(), String> {
     use crate::tir::pass_manager::build_default_pipeline;
+    let run = |body: &TirFunction, inputs: &[Value]| {
+        Verified::new(body)?.interpret(
+            &mut Immutable(evaluator),
+            inputs,
+            &std::cell::Cell::new(4096),
+            |_| {},
+        )
+    };
     let mut bytes = bytes.iter().copied().chain(std::iter::repeat(0));
     let inputs = original
         .param_types
@@ -1076,14 +1080,14 @@ pub fn check_translation(
         })
         .collect::<Result<Vec<_>, String>>();
     let mut baseline = inputs.and_then(|inputs| {
-        let expected = Verified::new(original)?.run(&inputs, 4096)?;
+        let expected = run(original, &inputs)?;
         Ok((inputs, expected))
     });
     let mut compare = |point: &dyn std::fmt::Debug, current: &TirFunction| {
         let Ok((args, expected)) = &baseline else {
             return;
         };
-        match Verified::new(current).and_then(|mut frame| frame.run(args, 4096)) {
+        match run(current, args) {
             Ok(actual) if *expected != actual => {
                 on_difference();
                 panic!("{point:?} with {args:?}: expected {expected:?}, observed {actual:?}");

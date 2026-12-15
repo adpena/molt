@@ -20,8 +20,7 @@ pub use semantics::reference::{
     execute_terminal, execute_with, replay_document,
 };
 #[cfg(feature = "reference")]
-pub use semantics::{ConstVal, evaluate_word, literal};
-pub use semantics::{WordResult, generate_word};
+pub use semantics::{ConstVal, literal};
 pub mod simple_value_names;
 pub mod ssa_update;
 pub mod translation_validator;

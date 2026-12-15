@@ -550,8 +550,7 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
             }
             OpKind::FrameHomeClear => {
                 let zero = b.constant(0);
-                let tag = crate::tir::passes::frame_home_placement::stored_kind(kind, false)
-                    .expect("frame clear");
+                let tag = super::bindings::stored_kind(kind, false).expect("frame clear");
                 write_home(b, home, tag, zero, false, previous);
             }
             _ => {
@@ -562,11 +561,8 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
                 let operands = self.operands();
                 let value = operands.resolve(b, input);
                 let held = operands.held(input);
-                let tag = crate::tir::passes::frame_home_placement::stored_kind(
-                    kind,
-                    held == HeldCarrier::RawI64,
-                )
-                .expect("admitted frame write");
+                let tag = super::bindings::stored_kind(kind, held == HeldCarrier::RawI64)
+                    .expect("admitted frame write");
                 let bits = if tag == abi::FrameHomeKind::RawInt {
                     b.expect_word(value)
                 } else {
