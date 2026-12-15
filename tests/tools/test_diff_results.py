@@ -175,16 +175,16 @@ def test_keyed_rows_hold_the_landing_rule(
         ),
         encoding="utf-8",
     )
-    rows = source.read_text().splitlines()
+    rows = source.read_text(encoding="utf-8").splitlines()
     backend = json.loads(rows[0])
     backend["key"] = None
-    source.write_text(json.dumps(backend) + "\n" + rows[1] + "\n")
+    source.write_text(json.dumps(backend) + "\n" + rows[1] + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="invalid native"):
         keyed_results.native_results(source, {"a.py"})
     backend["build_failed"] = True
-    source.write_text(json.dumps(backend) + "\n" + rows[1] + "\n")
+    source.write_text(json.dumps(backend) + "\n" + rows[1] + "\n", encoding="utf-8")
     assert keyed_results.native_results(source, {"a.py"}) == {}
-    source.write_text("\n".join(rows) + "\n")
+    source.write_text("\n".join(rows) + "\n", encoding="utf-8")
     keyed_results.publish_base(
         source, paths.native_results, commit="upstream", programs={"a.py", "b.py"}
     )
@@ -210,7 +210,9 @@ def test_keyed_rows_hold_the_landing_rule(
         "must_pass": 1,
         "failing": 1,
     }
-    path.write_text(path.read_text().splitlines()[0] + "\n", encoding="utf-8")
+    path.write_text(
+        path.read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8"
+    )
     with pytest.raises(ValueError, match="incomplete"):
         molt_dev_land_fast._differential_regressions(
             Git(tmp_path), "upstream", precheck
