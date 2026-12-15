@@ -46,7 +46,6 @@
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use super::PassStats;
-use super::value_identity::copy_value_source;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{OpCode, TirOp};
@@ -190,7 +189,7 @@ impl<'f> Facts<'f> {
     /// The value `value` copies, through every forwarding copy.
     fn canon(&self, mut value: ValueId) -> ValueId {
         for _ in 0..64 {
-            match self.op(value).and_then(copy_value_source) {
+            match self.op(value).and_then(TirOp::copy_value_source) {
                 Some(source) => value = source,
                 None => break,
             }

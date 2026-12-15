@@ -1,4 +1,5 @@
-//! Execution exists only in tests and fuzzing. A refusal is never an outcome:
+//! Reference execution for the differential corpus, tests and fuzzing.
+//! The reference feature exposes document replay. A refusal is never an outcome because
 //! two unsupported executions, even identical ones, cannot validate a rewrite.
 
 use super::{ConstVal as Value, evaluate_builtin_call, evaluate_op, literal, truth};
@@ -668,7 +669,7 @@ impl<'a, W: Clone> Verified<'a, W> {
                     // Checked exceptional edges, not nesting markers, carry
                     // the transfer once the graph is in SSA form.
                     Ok(Effect::Done)
-                } else if crate::tir::passes::value_identity::copy_value_source(op).is_some() {
+                } else if op.copy_value_source().is_some() {
                     host.copy_value(op, &args[0]).map(Effect::One)
                 } else {
                     host.apply(body, op, args)

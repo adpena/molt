@@ -943,7 +943,7 @@ positive sign. This is a local minimum over the tried edits.
 The judge executes the supplied TIR directly. Its scalar transformation
 test used to project through SimpleIR to check transport aliases and
 operand order. Wire tests belong to the transport itself. An immutable
-result follows the SSA operand identified by `copy_value_source`. The
+result follows the SSA operand identified by `TirOp::copy_value_source`. The
 registry's explicit no-heap move classification replaces a repeated
 list of five operation kinds in that query. A different Copy can still
 denote an arbitrary runtime operation. Forwarding a value grants no
@@ -1816,7 +1816,11 @@ On refusal unwind open class bodies before the activation that opened
 them. During exception cleanup, publication of the requested literal
 establishes success even when an earlier exception remains pending.
 
-* The scalar judge currently calls SCCP's evaluator. The boxed judge has
+* For register moves the judge uses `TirOp::copy_value_source` directly.
+  The registry names the move kinds. A bare move or admitted kind with
+  one result and at least one operand forwards the value only when all
+  operands name that same value. This judgment uses no alias analysis.
+  The scalar judge currently calls SCCP's evaluator. The boxed judge has
   separate dispatch. Keep only pure primitives on explicit state with
   typed failure. Isolate runtime calls at the execution boundary.
 * Today the verdict trusts the stepper, typed call bindings, the scalar
@@ -2074,5 +2078,5 @@ lowering.
 
 Shared TIR `value_identity::no_heap_alias_source` validates the declared semantic
 read count and projects the source into alias union, ownership and container
-provenance. Pure-copy emission uses `copy_value_source`. An alias fact alone
+provenance. Pure-copy emission uses `TirOp::copy_value_source`. An alias fact alone
 never authorizes removing an operation's effects.

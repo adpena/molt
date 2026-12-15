@@ -1278,6 +1278,12 @@ impl Unpack {
     }
 }
 
+/// A bare SSA move has no heap effect. Preserved operations must carry
+/// the registry's explicit move classification before they can forward.
+pub fn copy_kind_is_explicit_no_heap_move(kind: Option<crate::OpKind>) -> bool {
+    kind.is_none_or(super::op_kinds_generated::copy_kind_is_explicit_no_heap_move_table)
+}
+
 impl TirOp {
     pub fn flags(&self) -> TirOpFlags {
         self.flags
@@ -2247,6 +2253,20 @@ impl TirOp {
             ..self.exception_frame_metadata()
         });
         true
+    }
+
+    /// The register carried by a transparent copy. Repeated operands from
+    /// stack-machine lowering must all denote the same value. A preserved
+    /// operation with an unknown origin never establishes that identity.
+    pub fn copy_value_source(&self) -> Option<ValueId> {
+        if self.opcode != OpCode::Copy
+            || self.results.len() != 1
+            || !copy_kind_is_explicit_no_heap_move(self.origin)
+        {
+            return None;
+        }
+        let (&source, rest) = self.operands.split_first()?;
+        rest.iter().all(|&id| id == source).then_some(source)
     }
 
     /// True only for a structural SSA value copy.

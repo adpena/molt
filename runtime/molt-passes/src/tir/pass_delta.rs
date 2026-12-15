@@ -23,7 +23,7 @@ use super::op_kinds_generated::{
 use super::ops::{OpCode, TirOp};
 use super::pass_manager::Mutates;
 use super::passes::PassStats;
-use super::passes::value_identity::{canonical_predicate, copy_value_source, peel_truth_wrappers};
+use super::passes::value_identity::{canonical_predicate, peel_truth_wrappers};
 use super::target_info::TargetInfo;
 use super::translation_validator::TranslationValidation;
 use super::types::TirType;
@@ -169,7 +169,7 @@ impl BranchCensus {
         // no copy cycle; the bound keeps a malformed function finite.
         let resolve = |mut value: ValueId| {
             for _ in 0..=producers.len() {
-                match producers.get(&value).and_then(|op| copy_value_source(op)) {
+                match producers.get(&value).and_then(|op| op.copy_value_source()) {
                     Some(source) => value = source,
                     None => break,
                 }
