@@ -2374,15 +2374,36 @@ pub const IMPORT_CALLABLE_IDENTITIES: &[PythonIdentity] = &[
     PythonIdentity::INTRINSIC_IMPORTLIB_FIND_SPEC,
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompilerIntrinsic {
+    pub identity: PythonIdentity,
+    pub symbol: &'static str,
+}
+
 /// The callable a `from _intrinsics import NAME` binds
 /// (`COMPILER_INTRINSIC_CALLABLES`).
-pub fn compiler_intrinsic_callable(name: &str) -> Option<PythonIdentity> {
+pub fn compiler_intrinsic_callable(name: &str) -> Option<CompilerIntrinsic> {
     Some(match name {
-        "require_intrinsic" => PythonIdentity::INTRINSICS_REQUIRE,
-        "_require_intrinsic" => PythonIdentity::INTRINSICS_REQUIRE,
-        "load_intrinsic" => PythonIdentity::INTRINSICS_LOAD,
-        "_load_intrinsic" => PythonIdentity::INTRINSICS_LOAD,
-        "runtime_active" => PythonIdentity::INTRINSICS_RUNTIME_ACTIVE,
+        "require_intrinsic" => CompilerIntrinsic {
+            identity: PythonIdentity::INTRINSICS_REQUIRE,
+            symbol: "molt_require_intrinsic_runtime",
+        },
+        "_require_intrinsic" => CompilerIntrinsic {
+            identity: PythonIdentity::INTRINSICS_REQUIRE,
+            symbol: "molt_require_intrinsic_runtime",
+        },
+        "load_intrinsic" => CompilerIntrinsic {
+            identity: PythonIdentity::INTRINSICS_LOAD,
+            symbol: "molt_load_intrinsic_runtime",
+        },
+        "_load_intrinsic" => CompilerIntrinsic {
+            identity: PythonIdentity::INTRINSICS_LOAD,
+            symbol: "molt_load_intrinsic_runtime",
+        },
+        "runtime_active" => CompilerIntrinsic {
+            identity: PythonIdentity::INTRINSICS_RUNTIME_ACTIVE,
+            symbol: "molt_runtime_active_runtime",
+        },
         _ => return None,
     })
 }

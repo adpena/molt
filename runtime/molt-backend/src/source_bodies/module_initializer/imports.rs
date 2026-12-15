@@ -7,7 +7,6 @@ use molt_discovery::{Node, NodeId, Position, SourceKey};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_kinds_generated::simpleir_qualified_callable_runtime_symbol;
 use molt_ir::{OpIR, OpKind};
-use molt_python_identity::PythonIdentity;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -121,11 +120,8 @@ impl Emitter<'_> {
                         .as_deref()
                         .is_some_and(is_compiler_intrinsics_module)
                 {
-                    // The synthetic provider has no runtime module to import.
-                    // Module initialization still owns literal resolver folding.
-                    if self.module.is_some() && self.class_namespace.is_none() {
-                        return Err(BodyRefusal::ImportDecision);
-                    }
+                    // The provider is synthetic in every scope. Publish ordinary
+                    // bindings so later reads observe replacement and deletion.
                     for &alias in names {
                         let Node::Alias { name, .. } = tree.node(alias) else {
                             return Err(BodyRefusal::Statement);
@@ -178,14 +174,13 @@ impl Emitter<'_> {
     }
 
     fn intrinsic_member(&mut self, member: &str, pos: Option<Position>) -> Lowered<String> {
-        let entry = match compiler_intrinsic_callable(member) {
-            Some(PythonIdentity::INTRINSICS_REQUIRE) => RuntimeFn::RequireIntrinsicRuntime,
-            Some(PythonIdentity::INTRINSICS_LOAD) => RuntimeFn::LoadIntrinsicRuntime,
-            Some(PythonIdentity::INTRINSICS_RUNTIME_ACTIVE) => RuntimeFn::RuntimeActiveRuntime,
-            // Keep the synthetic provider's inert binding for non-callable members.
-            None => return Ok(self.value(OpIR::new(OpKind::ConstNone), pos).name),
-            Some(_) => return Err(BodyRefusal::ImportDecision),
+        let Some(binding) = compiler_intrinsic_callable(member) else {
+            // Non-callable members have the inert value in discovery too.
+            return Ok(self.value(OpIR::new(OpKind::ConstNone), pos).name);
         };
+        let entry = RuntimeFn::from_symbol(binding.symbol)
+            .filter(|entry| entry.callable().is_some())
+            .ok_or(BodyRefusal::CallBinding)?;
         let mut op = OpIR::new(OpKind::BuiltinFunc);
         op.args = Some(vec![self.string(entry.symbol())]);
         op.s_value = Some(entry.symbol().to_owned());

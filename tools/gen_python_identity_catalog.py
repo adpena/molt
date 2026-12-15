@@ -2153,13 +2153,18 @@ def render_discovery_rust(schema: Schema) -> str:
     )
     lines.append("];\n")
     lines.append(
+        "\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n"
+        "pub struct CompilerIntrinsic {\n"
+        "    pub identity: PythonIdentity,\n"
+        "    pub symbol: &'static str,\n"
+        "}\n"
         "\n/// The callable a `from _intrinsics import NAME` binds\n"
         "/// (`COMPILER_INTRINSIC_CALLABLES`).\n"
-        "pub fn compiler_intrinsic_callable(name: &str) -> Option<PythonIdentity> {\n"
+        "pub fn compiler_intrinsic_callable(name: &str) -> Option<CompilerIntrinsic> {\n"
         "    Some(match name {\n"
     )
     lines.extend(
-        f'        "{member}" => PythonIdentity::{row.identity},\n'
+        f'        "{member}" => CompilerIntrinsic {{ identity: PythonIdentity::{row.identity}, symbol: "{row.name}" }},\n'
         for row in schema.intrinsic_callables
         for member in row.compiler_from
     )
