@@ -6,7 +6,6 @@
 //! chooses; every other access is a borrowed runtime call. An attribute name
 //! is a borrowed immortal literal cell.
 
-use crate::tir::op_kinds_generated::ProofKind;
 use molt_codegen_abi::list_item::ItemContainers;
 use molt_ir::OpKind;
 use molt_ir::literal_cell::LiteralKind;
@@ -528,13 +527,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     }
 
     fn index(&mut self, b: &mut B, op: &TirOp) {
-        // A bounds-check-elimination proof calls the entry that skips the
-        // runtime bounds check.
-        let runtime = if op.has_proof(ProofKind::BoundsChecked) {
-            RuntimeFn::GetitemUnchecked
-        } else {
-            RuntimeFn::GetitemMethod
-        };
+        let runtime = op.item_runtime().expect("item read");
         let containers = self.item_read_containers(op.operands[0]);
         self.item_get(b, op, containers, runtime);
     }
@@ -585,7 +578,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             args.push(RuntimeArg::Word(b.word_value(admission)));
             CallTarget::Site(SiteBody::ListItemSet)
         } else {
-            CallTarget::Callee(b.runtime_callee(RuntimeFn::SetitemMethod))
+            CallTarget::Callee(b.runtime_callee(op.item_runtime().expect("item write")))
         };
         self.runtime_call(
             b,
@@ -633,7 +626,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     }
 
     fn del_index(&mut self, b: &mut B, op: &TirOp) {
-        let callee = CallTarget::Callee(b.runtime_callee(RuntimeFn::DelitemMethod));
+        let runtime = op.item_runtime().expect("item delete");
+        let callee = CallTarget::Callee(b.runtime_callee(runtime));
         let args = [
             RuntimeArg::Operand(op.operands[0]),
             RuntimeArg::Operand(op.operands[1]),
@@ -645,7 +639,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             &args,
             ResultCustody::Unowned,
             "del_index",
-            RuntimeFn::DelitemMethod.symbol(),
+            runtime.symbol(),
         );
     }
 }

@@ -1405,6 +1405,9 @@ checked_demotion_rules = [
 
 # Direct operation argument contracts for execution and lowering.
 runtime_argument_rules = [
+    { opcode = "Index", rule = "read_item" },
+    { opcode = "StoreIndex", rule = "write_item" },
+    { opcode = "DelIndex", rule = "delete_item" },
     { opcode = "LoadAttr", rule = "get_attr" },
     { opcode = "StoreAttr", rule = "set_attr" },
     { opcode = "DelAttr", rule = "del_attr" },

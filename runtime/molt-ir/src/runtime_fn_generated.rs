@@ -18656,7 +18656,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -24231,7 +24231,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -24245,7 +24245,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -41615,7 +41615,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -53810,7 +53810,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "4d0167f74289a8ca1207eb64f1f467c25453ca1127fd3a7f580b23b2677a202d";
+    "73e6004de7d86ce1129ca5e548c05cd92d98c54916b09b628e10818dda5454b5";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

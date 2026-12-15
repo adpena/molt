@@ -56,7 +56,10 @@ impl TirOp {
                 (Rule::GetAttr, _) => (RuntimeFn::GetAttrName, OpKind::GetAttrName, 2),
                 (Rule::SetAttr, _) => (RuntimeFn::SetAttrName, OpKind::SetAttrName, 3),
                 (Rule::DelAttr, _) => (RuntimeFn::DelAttrName, OpKind::DelAttrName, 2),
-                (Rule::None | Rule::Unary, _) => return None,
+                (
+                    Rule::None | Rule::Unary | Rule::ReadItem | Rule::WriteItem | Rule::DeleteItem,
+                    _,
+                ) => return None,
             };
         let name = if self.origin == Some(dynamic) && self.operands.len() == count {
             AttributeName::Operand
@@ -64,6 +67,23 @@ impl TirOp {
             AttributeName::Literal(self.name(names)?)
         };
         Some((function, name))
+    }
+
+    /// Both executors use the item protocol selected by the operation.
+    /// Only a read carrying the bounds proof may omit the check.
+    pub fn item_runtime(&self) -> Option<RuntimeFn> {
+        use super::op_kinds_generated::{
+            ProofKind, RuntimeArgumentRule as Rule, opcode_runtime_argument_rule_table,
+        };
+        match opcode_runtime_argument_rule_table(self.opcode) {
+            Rule::ReadItem if self.has_proof(ProofKind::BoundsChecked) => {
+                Some(RuntimeFn::GetitemUnchecked)
+            }
+            Rule::ReadItem => Some(RuntimeFn::GetitemMethod),
+            Rule::WriteItem => Some(RuntimeFn::SetitemMethod),
+            Rule::DeleteItem => Some(RuntimeFn::DelitemMethod),
+            Rule::None | Rule::Unary | Rule::GetAttr | Rule::SetAttr | Rule::DelAttr => None,
+        }
     }
 
     /// Direct unary operations select their attached entry by the same

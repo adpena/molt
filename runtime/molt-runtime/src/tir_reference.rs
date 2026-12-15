@@ -737,7 +737,7 @@ impl ExecutionHost for Invocation<'_, '_> {
 
     fn predicate(&self, value: &Object) -> Option<bool> {
         self.validate(*value).ok()?;
-        MoltObject::from_bits(value.0).as_bool()
+        Some(crate::object::ops_convert::molt_is_truthy_attached_body(self.py, value.0) != 0)
     }
 
     fn switch_key(&self, value: &Object) -> Option<i64> {
@@ -759,6 +759,13 @@ impl ExecutionHost for Invocation<'_, '_> {
         }
         let (positive, negated) =
             molt_passes::tir::passes::value_identity::canonical_predicate(op.opcode);
+        if positive == OpCode::Bool {
+            let [word] = args else {
+                return Err("truth requires one operand".into());
+            };
+            let truth = self.predicate(word).ok_or("indeterminate truth")?;
+            return self.finish_call(op, MoltObject::from_bool(truth != negated).bits());
+        }
         if positive == OpCode::Is {
             let [left, right] = args else {
                 return Err("identity requires two object handles".into());
@@ -1126,6 +1133,10 @@ impl ExecutionHost for Invocation<'_, '_> {
         } else {
             let abi = if let Some((function, _)) = attribute {
                 function.boxed_abi()
+            } else if positive == OpCode::In {
+                RuntimeFn::Contains.boxed_abi()
+            } else if let Some(entry) = op.item_runtime() {
+                entry.boxed_abi()
             } else if let Some(abi) = op.unary_runtime_abi() {
                 Some(abi)
             } else if op.opcode == OpCode::CallRuntime {
@@ -1171,6 +1182,12 @@ impl ExecutionHost for Invocation<'_, '_> {
         let Some(result) = result else {
             return Ok(Effect::Done);
         };
+        if positive == OpCode::In && negated {
+            let truth = self.predicate(&result).ok_or("indeterminate containment")?;
+            self.withdraw(result)?;
+            dec_ref_bits(self.py, result.0);
+            return self.finish_call(op, MoltObject::from_bool(!truth).bits());
+        }
         Ok(if op.results.is_empty() {
             Effect::Done
         } else {

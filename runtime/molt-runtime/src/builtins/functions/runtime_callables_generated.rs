@@ -1956,6 +1956,7 @@ macro_rules! attached_word_targets {
         DeflateRaw(a0, a1) -> u64 = "molt_deflate_raw__molt_context_66fa900595616b00",
         DelAttrName(a0, a1) -> u64 = "molt_del_attr_name__molt_context_66fa900595616b00",
         DelIndex(a0, a1) -> u64 = "molt_del_index__molt_context_66fa900595616b00",
+        DelitemMethod(a0, a1) -> u64 = "molt_delitem_method__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_collections")]
         DequeAppend(a0, a1) -> u64 = "molt_deque_append__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_collections")]
@@ -2325,6 +2326,8 @@ macro_rules! attached_word_targets {
         Getargv() -> u64 = "molt_getargv__molt_context_66fa900595616b00",
         GetattrBuiltin(a0, a1, a2) -> u64 = "molt_getattr_builtin__molt_context_66fa900595616b00",
         Getframe(a0) -> u64 = "molt_getframe__molt_context_66fa900595616b00",
+        GetitemMethod(a0, a1) -> u64 = "molt_getitem_method__molt_context_66fa900595616b00",
+        GetitemUnchecked(a0, a1) -> u64 = "molt_getitem_unchecked__molt_context_66fa900595616b00",
         Getrecursionlimit() -> u64 = "molt_getrecursionlimit__molt_context_66fa900595616b00",
         GettextGettext(a0) -> u64 = "molt_gettext_gettext__molt_context_66fa900595616b00",
         GettextNgettext(a0, a1, a2) -> u64 = "molt_gettext_ngettext__molt_context_66fa900595616b00",
@@ -3631,6 +3634,7 @@ macro_rules! attached_word_targets {
         SetRemove(a0, a1) -> u64 = "molt_set_remove__molt_context_66fa900595616b00",
         SetSymdiffUpdate(a0, a1) -> u64 = "molt_set_symdiff_update__molt_context_66fa900595616b00",
         SetUpdate(a0, a1) -> u64 = "molt_set_update__molt_context_66fa900595616b00",
+        SetitemMethod(a0, a1, a2) -> u64 = "molt_setitem_method__molt_context_66fa900595616b00",
         Setrecursionlimit(a0) -> u64 = "molt_setrecursionlimit__molt_context_66fa900595616b00",
         ShlexJoin(a0) -> u64 = "molt_shlex_join__molt_context_66fa900595616b00",
         ShlexQuote(a0) -> u64 = "molt_shlex_quote__molt_context_66fa900595616b00",

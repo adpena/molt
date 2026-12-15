@@ -199,7 +199,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             RuntimeArg::Operand(op.operands[1]),
         ];
         let custody = ResultCustody::canonical(RuntimeFn::Contains, 2);
-        if op.opcode != OpCode::NotIn {
+        if !crate::tir::passes::value_identity::canonical_predicate(op.opcode).1 {
             self.runtime_call(
                 b,
                 op,

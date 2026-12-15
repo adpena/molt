@@ -40039,9 +40039,12 @@ pub fn opcode_checked_demotion_rule_table(opcode: OpCode) -> CheckedDemotionRule
 pub enum RuntimeArgumentRule {
     None,
     DelAttr,
+    DeleteItem,
     GetAttr,
+    ReadItem,
     SetAttr,
     Unary,
+    WriteItem,
 }
 
 /// RuntimeArgumentRule by opcode. EXHAUSTIVE over OpCode so a new opcode
@@ -40095,9 +40098,9 @@ pub fn opcode_runtime_argument_rule_table(opcode: OpCode) -> RuntimeArgumentRule
         OpCode::LoadAttr => RuntimeArgumentRule::GetAttr,
         OpCode::StoreAttr => RuntimeArgumentRule::SetAttr,
         OpCode::DelAttr => RuntimeArgumentRule::DelAttr,
-        OpCode::Index => RuntimeArgumentRule::None,
-        OpCode::StoreIndex => RuntimeArgumentRule::None,
-        OpCode::DelIndex => RuntimeArgumentRule::None,
+        OpCode::Index => RuntimeArgumentRule::ReadItem,
+        OpCode::StoreIndex => RuntimeArgumentRule::WriteItem,
+        OpCode::DelIndex => RuntimeArgumentRule::DeleteItem,
         OpCode::DeleteVar => RuntimeArgumentRule::None,
         OpCode::Call => RuntimeArgumentRule::None,
         OpCode::CallClassCandidate => RuntimeArgumentRule::None,

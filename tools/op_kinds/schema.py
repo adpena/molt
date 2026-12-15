@@ -310,6 +310,9 @@ _CHECKED_DEMOTION_RULES = {
     "mul": "Mul",
 }
 _RUNTIME_ARGUMENT_RULES = {
+    "read_item": "ReadItem",
+    "write_item": "WriteItem",
+    "delete_item": "DeleteItem",
     "get_attr": "GetAttr",
     "set_attr": "SetAttr",
     "del_attr": "DelAttr",
