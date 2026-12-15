@@ -818,31 +818,28 @@ pub(crate) unsafe fn enumerate_new_impl(
     iterable_bits: u64,
     start_opt: Option<u64>,
 ) -> u64 {
+    // CPython enum_new_impl (Objects/enumobject.c): start goes through
+    // PyNumber_Index before PyObject_GetIter, so an invalid start never runs
+    // the iterable's __iter__. Both values are owned from here; every exit
+    // either stores them in the payload or releases them.
     unsafe {
+        let index_bits = match start_opt {
+            Some(start_bits) => match crate::builtins::numbers::number_index(_py, start_bits) {
+                Some(index_bits) => index_bits,
+                None => return MoltObject::none().bits(),
+            },
+            None => MoltObject::from_int(0).bits(),
+        };
         let iter_bits = molt_iter_attached_body(_py, iterable_bits);
         if obj_from_bits(iter_bits).is_none() {
+            dec_ref_bits(_py, index_bits);
             return raise_not_iterable(_py, iterable_bits);
         }
-        let index_bits = if let Some(start_bits) = start_opt {
-            let start_obj = obj_from_bits(start_bits);
-            let mut is_int_like = start_obj.is_int() || start_obj.is_bool();
-            if !is_int_like && let Some(ptr) = start_obj.as_ptr() {
-                is_int_like = object_type_id(ptr) == TYPE_ID_BIGINT;
-            }
-            if !is_int_like {
-                let msg = format!(
-                    "'{}' object cannot be interpreted as an integer",
-                    type_name(_py, start_obj)
-                );
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-            start_bits
-        } else {
-            MoltObject::from_int(0).bits()
-        };
         let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<EnumeratePayload>();
         let enum_ptr = alloc_object(_py, total, TYPE_ID_ENUMERATE);
         if enum_ptr.is_null() {
+            dec_ref_bits(_py, iter_bits);
+            dec_ref_bits(_py, index_bits);
             return MoltObject::none().bits();
         }
         enum_ptr.cast::<EnumeratePayload>().write(EnumeratePayload {
@@ -851,8 +848,6 @@ pub(crate) unsafe fn enumerate_new_impl(
             item: std::ptr::null_mut(),
             pair: std::ptr::null_mut(),
         });
-        inc_ref_bits(_py, iter_bits);
-        inc_ref_bits(_py, index_bits);
         MoltObject::from_ptr(enum_ptr).bits()
     }
 }
