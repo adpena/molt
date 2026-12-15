@@ -260,6 +260,13 @@ pub fn inc_ref_bits(_py: &CoreGilToken, bits: u64) {
 
 unsafe extern "C" {
     fn __molt_collections_to_i64(bits: u64, out: *mut i64) -> i32;
+    #[link_name = molt_runtime_core::attached_symbol!("molt_index_i64_from_obj")]
+    fn molt_index_i64_from_obj(
+        __molt_context: u64,
+        obj_bits: u64,
+        err_ptr: *const u8,
+        err_len: usize,
+    ) -> i64;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_collections_index_i64_with_overflow")]
     fn __molt_collections_index_i64_with_overflow(
         __molt_context: u64,
@@ -274,6 +281,14 @@ pub fn to_i64(obj: MoltObject) -> Option<i64> {
     let mut out: i64 = 0;
     let ok = unsafe { __molt_collections_to_i64(obj.bits(), &mut out) };
     if ok != 0 { Some(out) } else { None }
+}
+
+/// CPython's "n" argument conversion: `PyNumber_Index`, then a `Py_ssize_t`
+/// (OverflowError when it does not fit). `err` is the TypeError text.
+pub fn index_ssize_from_obj(_py: &CoreGilToken, bits: u64, err: &str) -> Option<i64> {
+    let value =
+        unsafe { molt_index_i64_from_obj(_py.attached_context(), bits, err.as_ptr(), err.len()) };
+    (!exception_pending(_py)).then_some(value)
 }
 
 pub fn index_i64_with_overflow(
