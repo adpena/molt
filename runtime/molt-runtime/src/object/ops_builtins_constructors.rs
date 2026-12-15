@@ -1,5 +1,4 @@
 use super::*;
-use crate::BuiltinExc;
 
 pub(crate) fn molt_super_builtin_attached_body(
     _py: &crate::PyToken<'_>,
@@ -192,67 +191,6 @@ pub(crate) fn molt_frozenset_builtin_attached_body(_py: &crate::PyToken<'_>, val
             };
             bits
         }
-    })
-}
-
-/// `range(stop)` / `range(start, stop[, step])` — wraps `molt_range_new`.
-pub(crate) fn molt_range_builtin_attached_body(
-    _py: &crate::PyToken<'_>,
-    start_bits: u64,
-    stop_bits: u64,
-    step_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let missing = missing_bits(_py);
-        if start_bits == missing {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "range expected at least 1 argument, got 0",
-            );
-        }
-        if stop_bits == missing {
-            // range(stop) — single-arg form
-            let zero = MoltObject::from_int(0).bits();
-            let one = MoltObject::from_int(1).bits();
-            return molt_range_new_attached_body(_py, zero, start_bits, one);
-        }
-        let actual_step = if step_bits == missing {
-            MoltObject::from_int(1).bits()
-        } else {
-            step_bits
-        };
-        molt_range_new_attached_body(_py, start_bits, stop_bits, actual_step)
-    })
-}
-
-/// `slice(stop)` / `slice(start, stop[, step])` — wraps `molt_slice_new`.
-pub(crate) fn molt_slice_builtin_attached_body(
-    _py: &crate::PyToken<'_>,
-    start_bits: u64,
-    stop_bits: u64,
-    step_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let missing = missing_bits(_py);
-        let none = MoltObject::none().bits();
-        if start_bits == missing {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "slice expected at least 1 argument, got 0",
-            );
-        }
-        if stop_bits == missing {
-            // slice(stop) — single-arg form
-            return molt_slice_new_attached_body(_py, none, start_bits, none);
-        }
-        let actual_step = if step_bits == missing {
-            none
-        } else {
-            step_bits
-        };
-        molt_slice_new_attached_body(_py, start_bits, stop_bits, actual_step)
     })
 }
 
