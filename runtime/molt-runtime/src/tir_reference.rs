@@ -124,6 +124,9 @@ struct Object(u64, Source);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Stable,
+    /// The scheduler pins the poll receiver for this invocation. That loan
+    /// permits reads. Only a separate retain pays for a transfer or drop.
+    PollReceiver,
     Credit(usize),
     /// A take suspends the original binding. Only the live, owned
     /// result can restore that publication to its original slot.
@@ -548,7 +551,10 @@ extern "C" fn poll_tir(context: u64, address: u64) -> i64 {
         image.invoke(
             &mut host,
             id,
-            &[Object(MoltObject::from_ptr(ptr).bits(), Source::Stable)],
+            &[Object(
+                MoltObject::from_ptr(ptr).bits(),
+                Source::PollReceiver,
+            )],
         )
     }) as i64
 }
@@ -1087,6 +1093,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                             Source::StaticCell { .. } => "cell",
                             Source::Credit(_) | Source::SavedHome { .. } => "owned",
                             Source::Stable => "stable",
+                            Source::PollReceiver => "poll receiver",
                         };
                         let parameter = body
                             .block(body.entry_block)
@@ -1171,6 +1178,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
     fn validate(&self, word: Object) -> Result<(), String> {
         let live = match word.1 {
             Source::Stable => true,
+            Source::PollReceiver => self.poll.is_some(),
             Source::StaticCell { module, index } => Image::current(|image| {
                 Ok(image
                     .block(module)?
@@ -1642,12 +1650,15 @@ impl ExecutionHost for Invocation<'_, '_> {
             if let Source::SavedHome { generation, .. } = word.1 {
                 word.1 = Source::Credit(generation);
             }
-            if matches!(word.1, Source::Home { .. } | Source::StaticCell { .. }) {
+            if matches!(
+                word.1,
+                Source::Home { .. } | Source::StaticCell { .. } | Source::PollReceiver
+            ) {
                 if body.drop_placement.complete {
                     let credit = self
                         .credits
                         .get(&word.0)
-                        .ok_or("returning an unretained binding view")?;
+                        .ok_or("returning a borrowed result without a retain")?;
                     word.1 = Source::Credit(credit.generation);
                 } else {
                     *word = self.retain(*word);

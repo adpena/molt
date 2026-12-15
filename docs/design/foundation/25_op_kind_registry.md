@@ -1782,6 +1782,10 @@ rule. A generator returns the allocated task. A coroutine or future
 registers the current cancellation token. An async generator returns
 a wrapper and releases the constructor's reference to its inner task.
 The interpreter records the poll owner before completion can re-enter.
+A poll borrows its receiver from the scheduler for the invocation. This
+borrow permits reads. Every transfer or explicit release of the receiver
+must consume a separate retained reference, including when the input SSA
+value still names the original borrow.
 Check release claims before the runtime clears weak references or runs
 finalizers. A constructor can return a shared object, so keep distinct
 claims per object and retire them only at committed death. Generator finalization can
