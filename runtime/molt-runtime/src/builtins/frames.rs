@@ -625,14 +625,20 @@ pub(crate) mod compiled_entry {
         MoltObject::none().bits()
     }
 
-    /// A test interpreter has no native slot for the base. Only lend a
-    /// home of this entry's linked record, using the code's actual plan.
-    pub(crate) fn home(index: usize) -> Option<u64> {
+    /// Inline class frames have independent source locations. The compiled
+    /// activation still addresses the record returned by its own entry.
+    pub(crate) fn linked_record() -> Option<super::records::FrameRecord> {
         let base = BASES.with_borrow(|bases| bases.last().copied())?;
-        let top = super::records::top()?;
-        if base == 0 || base != top.base() as u64 || index >= top.bindings().writable_home_count() {
+        super::records::innermost_first().find(|record| record.base() as u64 == base)
+    }
+
+    /// Only lend a home of the linked record, using its actual plan.
+    pub(crate) fn home(index: usize) -> Option<u64> {
+        let record = linked_record()?;
+        if index >= record.bindings().writable_home_count() {
             return None;
         }
+        let base = record.base() as u64;
         base.checked_add((index as u64).checked_mul(molt_codegen_abi::FRAME_HOME_BYTES as u64)?)
     }
 

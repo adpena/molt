@@ -446,7 +446,12 @@ Closed in the current audit: the repr-identity ops (`cast`, `widen`, `copy_var`)
 
 **`classifier_silent_fallthrough = 0` — CLOSED.** The 207 table-visible transparent-alias decisions now live in `classifier_transparent_alias`, a generated table distinct from `classifier_no_heap_move`. This preserves the same leak-safe drop-insertion behavior (`TransparentAlias`, never `OwnedValue`) while making each known decision explicit: a future ownership promotion must move the kind out of the transparent-alias table and into `classifier_owned_value` with matching backend evidence, rather than hiding behind the `_ => TransparentAlias` default.
 
-**`mapped_never_emitted` — frontend-only mapper dormancy.** The module phase re-lifts post-pipeline SimpleIR on every build, so `kind_to_opcode` MUST recognize generated round-trip spellings even when the *frontend* never emits them. Verified round-trip outputs (benign): `build_list`, `get_attr`, `set_attr`, `for_iter`, `yield`, `yield_from`, `checked_add`, `checked_mul`, `exception_pending`, `iter_next_unboxed`, … The prior `floordiv`/`floor_div` schism is closed in the live registry: canonical spelling is frontend `floordiv`, `floor_div` remains a table-visible alias, and `lower_to_simple` emits `floordiv` so round-trip output no longer recreates the old split. The remaining entries are alias arms such as `load_attr`/`store_attr`/`get_iter`/`const_int`/`call_function` plus generated round-trip vocabulary; they are benign as long as the alias set stays explicit and generated.
+**`mapped_never_emitted` measures frontend emission.** The production
+module phase operates on TIR. It does not project every function back to
+SimpleIR and lift it again. An alias or transport test can explain why a
+mapper accepts a spelling. Neither establishes a production source. The
+registry spells floor division `floordiv` and identifies `floor_div` as an
+alias. The transport emits the canonical spelling.
 
 D5 and D6 measure absence from the Python serialization handlers. They do not
 enumerate typed pass producers. For example, terminal ownership in
@@ -919,7 +924,7 @@ test module owns this API. It retains only the baseline answers. The branch
 test now returns different values on its two edges. The boxed-add test
 uses the same function fixture as the generator. The observer visits
 mutations even if a pass forgets to report a change. The typed observation
-point identifies the SimpleIR round trip, pass position within a specific
+point identifies the pass position within a specific
 pipeline, optional snapshot restoration, late stage, cleanup or exit.
 Repeated passes can share a name. The name is only a diagnostic.
 
@@ -935,9 +940,9 @@ injects a sign loss and checks that replay after a text round trip keeps
 that error, refuses a different pass position and discards a redundant
 positive sign. This is a local minimum over the tried edits.
 
-The wire round trip projects the input through the actual SimpleIR producer
-and consumer before late expansion. A branch with arguments exercises
-the transport's slot stores and loads. After lifting, an immutable
+The judge executes the supplied TIR directly. Its scalar transformation
+test used to project through SimpleIR to check transport aliases and
+operand order. Wire tests belong to the transport itself. An immutable
 result follows the SSA operand identified by `copy_value_source`. The
 registry's explicit no-heap move classification replaces a repeated
 list of five operation kinds in that query. A different Copy can still
@@ -1016,7 +1021,26 @@ refuses execution. A native builtin has a different entry.
 A boxed call returning `poll_result` yields the pending immediate or an
 owned ready result. Only `runtime_poll` entries take a frame address and
 are excluded from the generated object-call targets for that reason. The
-`IsPending` primitive compares the word with the ABI sentinel. Binary owned
+`IsPending` primitive compares the word with the ABI sentinel. A compiled activation owns its source location and binding homes. The
+judge uses its linked record even while an inline class body has another
+record on top. Writing the enclosing location into the class record lost
+the class traceback after frame location placement. CPython and native
+both kept the second traceback frame for a class body evaluating `1 // 0`.
+An explicit raise in the class body was the unaffected control.
+
+Taking a local suspends its borrowed views. Only the owned result of
+that take can restore the original publication to the same slot. A view
+still checks that the slot holds its original word. A fresh store of an
+equal word cannot restore the publication. Returning the owned result
+ends its link to that frame.
+
+The `TaskWait` primitive lends the current poll frame and a pollable
+child to the runtime scheduler. A missing frame or invalid child refuses
+execution. The `raw_attribute_targets` rows join each preserved or cached
+attribute access to its typed runtime entry. Both consumers use the same
+borrowed UTF-8 name, with a site only on cached operations. The ABI
+generator checks the machine signature and owned result.
+Binary owned
 selections declare `select_right_when_truthy`. Native lowering and reference
 execution use the same generated pair of operand indices. Both test operand
 zero once and retain only the selected result.
@@ -1059,7 +1083,7 @@ with `-I -S -B`. The earlier front-half-unit experiment took 52.3 and
 20 ms respectively. These times exclude compilation (26.64 s for the
 trunk-based passes test build).
 
-The second corpus runs both target plans and the SimpleIR round trip. In
+The historical second corpus ran both target plans and the then-active SimpleIR round trip. In
 a 2,574-case run both standalone dev builds reproduced every line of the
 CPython output. Cranelift took 150.901 s to build and 122 ms to run. LLVM
 took 134.225 s and 97 ms. These build times include rebuilding the compiler
@@ -1731,10 +1755,12 @@ establishes success even when an earlier exception remains pending.
 * The scalar judge currently calls SCCP's evaluator. The boxed judge has
   separate dispatch. Keep only pure primitives on explicit state with
   typed failure. Isolate runtime calls at the execution boundary.
-* Today the verdict trusts the stepper, static call resolution, the
-  scalar folder, shared runtime and byte comparator. Pass scheduling,
-  guarded targets and lowering produce candidates. Remove shared
-  analysis from verdicts and check generated meanings against CPython.
+* Today the verdict trusts the stepper, typed call bindings, the scalar
+  folder, shared runtime and byte comparator. The interpreter inspects
+  operands and terminator values itself to retire a discarded or published
+  call temporary before drops. It uses no DCE analysis. Pass scheduling,
+  guarded targets and lowering produce candidates. Check generated meanings
+  independently against CPython.
 * Require equal ordered observable traces across stages. Keep permitted
   differences in one data table, initially empty. Today separate stdout,
   stderr and exit comparisons miss interleaving and unprinted effects.

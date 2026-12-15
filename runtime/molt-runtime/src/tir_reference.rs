@@ -124,12 +124,19 @@ struct Object(u64, Source);
 enum Source {
     Stable,
     Credit(usize),
+    /// A take suspends the original binding. Only the live, owned
+    /// result can restore that publication to its original slot.
+    SavedHome {
+        generation: usize,
+        address: u64,
+        publication: usize,
+    },
     /// An init-dominated read borrows its cell until namespace retirement.
     StaticCell {
         module: u32,
         index: u32,
     },
-    /// Views never own the binding. A subsequent publication revokes
+    /// Views never own the binding. An unrelated publication revokes
     /// every outstanding view of this address, even for identical bits.
     Home {
         depth: usize,
@@ -1038,9 +1045,19 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
             return self.binding_view(depth, address, bits).map(Effect::One);
         }
         if kind == OpKind::FrameHomeTake {
-            self.frames[depth].publications.remove(&address);
+            let saved = self.frames[depth].publications.remove(&address);
             let bits = compiled_entry::molt_frame_home_take_attached_body(self.py, address);
-            return self.finish_call(op, bits);
+            let mut result = self.finish_call(op, bits)?;
+            if let (Some(publication), Effect::One(Object(_, source))) = (saved, &mut result)
+                && let Source::Credit(generation) = *source
+            {
+                *source = Source::SavedHome {
+                    generation,
+                    address,
+                    publication,
+                };
+            }
+            return Ok(result);
         }
         let tag = bindings::stored_kind(kind, false).ok_or("unsupported home operation")?;
         let replacement = match (tag, args) {
@@ -1051,7 +1068,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                         let source = match input.1 {
                             Source::Home { .. } => "binding",
                             Source::StaticCell { .. } => "cell",
-                            Source::Credit(_) => "owned",
+                            Source::Credit(_) | Source::SavedHome { .. } => "owned",
                             Source::Stable => "stable",
                         };
                         let parameter = body
@@ -1070,6 +1087,22 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
             _ => return Err("invalid frame write operands".into()),
         };
         self.frames[depth].publications.remove(&address);
+        if let [
+            Object(
+                _,
+                Source::SavedHome {
+                    address: original,
+                    publication,
+                    ..
+                },
+            ),
+        ] = args
+            && *original == address
+        {
+            self.frames[depth]
+                .publications
+                .insert(address, *publication);
+        }
         // SAFETY: home() admitted the address of this live binding. Publish
         // the replacement before retiring the old value, which can reenter.
         let old = unsafe { ptr.replace(replacement) };
@@ -1086,9 +1119,9 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
 
     fn publish_location(index: i64) -> Result<(), String> {
         use crate::builtins::frames;
-        frames::frame_stack_top_entry()
-            .ok_or("no active frame")?
-            .bindings
+        frames::compiled_entry::linked_record()
+            .ok_or("no linked activation for source location")?
+            .bindings()
             .set_location(frames::locations::LocationId::from_word(index as u64));
         Ok(())
     }
@@ -1127,7 +1160,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                     .get(index as usize)
                     .is_some_and(|cell| cell.load(Ordering::Acquire) == word.0))
             })?,
-            Source::Credit(generation) => self
+            Source::Credit(generation) | Source::SavedHome { generation, .. } => self
                 .credits
                 .get(&word.0)
                 .is_some_and(|c| c.generation == generation),
@@ -1589,6 +1622,9 @@ impl ExecutionHost for Invocation<'_, '_> {
         }
         for word in words {
             self.validate(*word)?;
+            if let Source::SavedHome { generation, .. } = word.1 {
+                word.1 = Source::Credit(generation);
+            }
             if matches!(word.1, Source::Home { .. } | Source::StaticCell { .. }) {
                 if body.drop_placement.complete {
                     let credit = self
@@ -2132,7 +2168,8 @@ impl ExecutionHost for Invocation<'_, '_> {
                     if let Some(index) = location {
                         Self::publish_location(index)?;
                     }
-                    let homes = frames::compiled_entry::homes();
+                    let homes = frames::compiled_entry::linked_record()
+                        .map_or(0, |record| record.base() as u64);
                     match capture {
                         RuntimeFn::ExceptionFrameOrigin => {
                             exceptions::molt_exception_frame_origin_attached_body(self.py, homes);
@@ -2383,13 +2420,21 @@ impl ExecutionHost for Invocation<'_, '_> {
                 RuntimeFn::CallBindIcOwned => bind::molt_call_bind_ic_owned_attached_body,
                 _ => return Err(format!("unknown builder consumer {entry:?}")),
             };
-            // The completed builder is transferred on both continuations.
-            if entry == RuntimeFn::CallBindIcOwned && callable.0 == builder.0 {
-                return Err("the argument builder cannot be its own callable".into());
-            }
-            self.withdraw(*builder)?;
+            // The single-use builder always leaves this frame. An ordinary
+            // callable follows the same SSA custody as a positional call.
+            // Check both claims before releasing either after drop placement.
             if entry == RuntimeFn::CallBindIcOwned {
-                self.withdraw(*callable)?;
+                if callable.0 == builder.0 {
+                    return Err("the argument builder cannot be its own callable".into());
+                }
+                if body.drop_placement.complete {
+                    self.transfer(body, args)?;
+                } else {
+                    self.withdraw(*builder)?;
+                    self.transfer(body, std::slice::from_ref(callable))?;
+                }
+            } else {
+                self.withdraw(*builder)?;
             }
             let bits = invoke(self.py, site, callable.0, builder.0);
             return self.finish_call(op, bits);
@@ -2441,9 +2486,15 @@ impl ExecutionHost for Invocation<'_, '_> {
                     }
                 }
             };
-            dec_ref_bits(self.py, status);
-            if exception_pending(self.py) {
-                return Err("pending exception during unpack".into());
+            // Both unpack entries restore all slots to None on failure.
+            // Publish those slots and let the TIR exception edge run.
+            let none = MoltObject::none().bits();
+            if status != 0
+                && (status != none
+                    || !exception_pending(self.py)
+                    || outputs.iter().any(|&word| word != none))
+            {
+                return Err("invalid unpack failure state".into());
             }
             return Ok(Effect::Many(
                 outputs.into_iter().map(|bits| self.adopt(bits)).collect(),

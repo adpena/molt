@@ -457,7 +457,7 @@ fn verify(body: &TirFunction) -> Result<(), String> {
 
 /// Before explicit drops, a discarded Python call still hands back one
 /// owner. A binding that takes that owner as its only use also ends the
-/// temporary. Count every use (including successor arguments) before
+/// temporary. Inspect every use (including successor arguments) before
 /// retiring the SSA credit. After placement only explicit operations pay.
 #[derive(Default)]
 struct CallTemporaries {
@@ -471,34 +471,34 @@ impl CallTemporaries {
         if body.drop_placement.complete {
             return plan;
         }
-        let uses = crate::tir::passes::dce::build_use_counts(body);
-        let mut single = molt_ir::deterministic_hash::HashSet::default();
         for op in body.blocks().flat_map(|block| &block.ops) {
             if let [value] = op.results.as_slice()
                 && (crate::tir::call_targets::is_compiled_invocation(op)
                     || op.is_positional_source_call()
                     || op.builder_call().is_some())
             {
-                match uses.get(value) {
-                    None => {
-                        plan.unused.insert(*value);
-                    }
-                    Some(1) => {
-                        single.insert(*value);
-                    }
-                    _ => {}
-                }
+                plan.unused.insert(*value);
             }
         }
-        if !single.is_empty() {
-            for op in body.blocks().flat_map(|block| &block.ops) {
-                if op.frame_home_index().is_some()
-                    && let [input] = op.operands.as_slice()
-                    && single.contains(input)
-                {
-                    plan.published.insert(*input);
+        // A single publication transfers the temporary. Any other use
+        // (including a second publication) keeps it in the SSA frame.
+        for block in body.blocks() {
+            for op in &block.ops {
+                for input in &op.operands {
+                    if plan.unused.remove(input)
+                        && op.operands.len() == 1
+                        && op.frame_home_index().is_some()
+                    {
+                        plan.published.insert(*input);
+                    } else {
+                        plan.published.remove(input);
+                    }
                 }
             }
+            block.terminator.for_each_value(|input| {
+                plan.unused.remove(&input);
+                plan.published.remove(&input);
+            });
         }
         plan
     }
@@ -1592,7 +1592,6 @@ impl<'a> Observations<'a> {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Point {
-    SimpleIrRoundTrip,
     Optimization(PassBoundary),
     Lowering(LoweringBoundary),
     Exit,
@@ -1603,29 +1602,7 @@ type Observer<'a> = dyn FnMut(Point, &TirFunction) + 'a;
 
 #[cfg(test)]
 fn transform(body: &mut TirFunction, target: &TargetInfo, observe: &mut Observer<'_>) {
-    // Project and lift before late expansion. The transport has its own
-    // vocabulary (including shift aliases). Compare its actual operands,
-    // result order and call identity by execution, never by printed names.
     let env = Default::default();
-    let simple = crate::FunctionIR {
-        module: None,
-        return_abi: body.return_abi,
-        name: body.name.clone(),
-        params: body.param_names.clone(),
-        ops: crate::tir::lower_to_simple::lower_to_simple_ir(&env, body),
-        param_types: None,
-        source_file: None,
-        is_extern: false,
-        codegen_partition: false,
-        frame_locals_exposed: false,
-        entries_resolved: false,
-        code_temperature: body.code_temperature,
-        execution_kind: body.execution_kind,
-        parameter_custody: Vec::new(),
-        execution_context: body.execution_context,
-    };
-    let lifted = crate::tir::lower_from_simple::lower_to_tir(&env, &simple);
-    observe(Point::SimpleIrRoundTrip, &lifted);
     build_default_pipeline(target.clone()).run_inner_with_options(
         &env,
         body,
