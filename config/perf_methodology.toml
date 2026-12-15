@@ -130,7 +130,7 @@ schema = "molt-perf-methodology-v1"
 # or empty streams. A missing RSS sample alone does not stop a closed launch.
 # v226 applies the same short-child rule to the legacy benchmark harness.
 version = 237
-content_sha256 = "78e6a905d24324d42e93b67691779b6facb1dfe1d032954b352183f3ee7ae681"
+content_sha256 = "120e0f6782955a34d1e494bd81d8cca4971aa9d564e5da6c4bdf7ccee8240146"
 
 [[methodology]]
 path = "tools/safe_run.py"

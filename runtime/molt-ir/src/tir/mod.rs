@@ -5,6 +5,7 @@ pub mod cfg_liveness;
 pub mod clone_support;
 pub mod decline;
 pub mod dominators;
+pub mod footprint;
 pub mod function;
 pub mod lowering_model;
 pub mod names;

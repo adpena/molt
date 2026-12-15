@@ -1,6 +1,8 @@
 //! Synchronous, revision-owned deferred source queries on the frontend carrier.
 
 mod application_entries;
+mod corpus;
+pub(crate) use corpus::run_corpus;
 mod builtin_bindings;
 mod initializers;
 mod program;

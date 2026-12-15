@@ -1,0 +1,502 @@
+//! One compiler invocation, one independent program per selector. The same
+//! source session admits files for normal builds and for a corpus. Only
+//! immutable module answers with identical lowering inputs can cross programs.
+use super::{OwnerSession, initializers, source_bodies::refusal_kind, wire};
+use crate::backend_process::{
+    read_bounded_request_bytes, stdin_request_limit_bytes, syntax_facts::source_key,
+};
+use molt_backend::source_bodies::{ImportHook, ModuleImportPolicy, lower_module_initializer};
+use molt_discovery::TargetMinor;
+use molt_ir::backend_environment::BackendEnvironment;
+use molt_ir::tir::{
+    decline::Declines, footprint::OpFootprint, function::TirFunction, ops::TirOp,
+    target_info::TargetInfo,
+};
+use molt_passes::tir::{
+    lower_from_simple::lower_to_tir_for_target, passes::run_pipeline, type_refine::refine_types,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Instant;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    target_minor: u8,
+    target_sys_platform: Option<String>,
+    filesystem: wire::ProgramFilesystemInputs,
+    through: Stage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Stage {
+    Frontend,
+    Optimization,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "detail")]
+enum Diagnostic {
+    Admission(String),
+    Rejected(Box<wire::ProgramRefusedSource>),
+    NeedsAssessment(Vec<wire::ProgramUndiagnosedSource>),
+    Resolution(wire::ProgramResolutionRefusal),
+    Provider {
+        module: String,
+        diagnostic: Option<wire::ProgramSyntaxDiagnostic>,
+        refusal: Option<wire::SyntaxRefusal>,
+    },
+    Lowering {
+        module: String,
+        site: Option<wire::SourceKey>,
+        reason: wire::BodyRefusalKind,
+    },
+    InvalidBody {
+        module: String,
+        message: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Complete,
+    Partial,
+    Refused,
+}
+
+#[derive(Default, Serialize)]
+struct Timings {
+    discovery_us: u64,
+    lowering_us: u64,
+    tir_us: u64,
+    optimization_us: u64,
+    total_us: u64,
+}
+
+fn micros(start: Instant) -> u64 {
+    start.elapsed().as_micros().try_into().unwrap_or(u64::MAX)
+}
+
+#[derive(Default)]
+struct Program {
+    modules: Vec<Rc<Module>>,
+    diagnostics: Vec<Diagnostic>,
+    timings: Timings,
+    reached: usize,
+    reused: usize,
+}
+
+struct Module {
+    name: String,
+    functions: Vec<TirFunction>,
+}
+
+struct Shared {
+    source: wire::SyntaxFactsSource,
+    context: wire::ProgramInitializerContext,
+    module: Rc<Module>,
+}
+
+struct Compiler<'a> {
+    environment: &'a BackendEnvironment,
+    through: Stage,
+    target: TargetMinor,
+    session: OwnerSession,
+    shared: BTreeMap<String, Shared>,
+}
+
+#[derive(Serialize)]
+struct FunctionDeclines<'a> {
+    module: &'a str,
+    function: &'a str,
+    declines: &'a Declines,
+}
+
+#[derive(Serialize)]
+struct Row<'a> {
+    index: usize,
+    selector: &'a wire::ProgramEntrySelector,
+    through: Stage,
+    outcome: Outcome,
+    reached: usize,
+    lowered: usize,
+    reused: usize,
+    functions: usize,
+    tir_op_bytes: usize,
+    footprint: OpFootprint,
+    declines: Vec<FunctionDeclines<'a>>,
+    diagnostics: &'a [Diagnostic],
+    timings: &'a Timings,
+}
+
+impl Program {
+    fn row<'a>(
+        &'a self,
+        index: usize,
+        selector: &'a wire::ProgramEntrySelector,
+        through: Stage,
+    ) -> Row<'a> {
+        let mut footprint = OpFootprint::default();
+        let mut declines = Vec::new();
+        let mut functions = 0;
+        for module in &self.modules {
+            for function in &module.functions {
+                functions += 1;
+                for op in function.blocks().flat_map(|block| &block.ops) {
+                    footprint.observe(op);
+                }
+                if !function.declines.is_empty() {
+                    declines.push(FunctionDeclines {
+                        module: &module.name,
+                        function: &function.name,
+                        declines: &function.declines,
+                    });
+                }
+            }
+        }
+        Row {
+            index,
+            selector,
+            through,
+            outcome: if self.modules.is_empty() {
+                Outcome::Refused
+            } else if self.diagnostics.is_empty() {
+                Outcome::Complete
+            } else {
+                Outcome::Partial
+            },
+            reached: self.reached,
+            lowered: self.modules.len(),
+            reused: self.reused,
+            functions,
+            tir_op_bytes: size_of::<TirOp>(),
+            footprint,
+            declines,
+            diagnostics: &self.diagnostics,
+            timings: &self.timings,
+        }
+    }
+}
+
+impl Compiler<'_> {
+    fn compile(&mut self, request: &wire::ProgramRevisionRequest) -> Result<Program, String> {
+        let mut program = Program::default();
+        let started = Instant::now();
+        let answer = self.session.settle_program(request)?;
+        program.timings.discovery_us = micros(started);
+        let selection = answer.filesystem.ok_or("missing filesystem answer")?;
+        if let Some(rejected) = selection.rejected_entry {
+            program
+                .diagnostics
+                .push(Diagnostic::Rejected(Box::new(rejected)));
+            return Ok(program);
+        }
+        if !selection.undiagnosed.is_empty() {
+            program
+                .diagnostics
+                .push(Diagnostic::NeedsAssessment(selection.undiagnosed));
+            return Ok(program);
+        }
+        program
+            .diagnostics
+            .extend(selection.refusals.into_iter().map(Diagnostic::Resolution));
+        let Some(plan) = answer.lowering.and_then(|answer| answer.plan) else {
+            if program.diagnostics.is_empty() {
+                return Err("no lowering plan or diagnostic".into());
+            }
+            return Ok(program);
+        };
+        let policy = request
+            .filesystem
+            .as_ref()
+            .ok_or("missing filesystem inputs")?;
+        let entry = selection
+            .entries
+            .first()
+            .and_then(|row| row.module)
+            .and_then(|index| selection.module_names.get(index as usize))
+            .ok_or("missing entry")?;
+        let providers: BTreeMap<_, _> = selection
+            .module_names
+            .iter()
+            .zip(&selection.modules)
+            .collect();
+        for (name, provider) in &providers {
+            if provider.diagnostic.is_some() || provider.codegen_refusal.is_some() {
+                program.diagnostics.push(Diagnostic::Provider {
+                    module: name.to_string(),
+                    diagnostic: provider.diagnostic.clone(),
+                    refusal: provider.codegen_refusal.clone(),
+                });
+            }
+        }
+        program.reached = plan.modules.len();
+        for row in plan.modules {
+            let provider = providers.get(&row.name).ok_or("missing provider")?;
+            let sdk = provider
+                .location
+                .as_ref()
+                .and_then(|location| policy.roots.get(location.root as usize))
+                .is_some_and(|root| {
+                    matches!(
+                        root.kind,
+                        wire::ProgramRootKind::Stdlib | wire::ProgramRootKind::Upstream
+                    )
+                });
+            let mode = if &row.name != entry {
+                wire::ProgramInitializerMode::Imported
+            } else if policy.selectors[0].kind == wire::ProgramEntrySelectorKind::File {
+                wire::ProgramInitializerMode::Script
+            } else {
+                wire::ProgramInitializerMode::Main
+            };
+            let context = context(&row, provider, mode)?;
+            if sdk
+                && let Some(prior) = self.shared.get(&row.name)
+                && prior.source == row.source
+                && prior.context == context
+            {
+                program.reused += 1;
+                program.modules.push(Rc::clone(&prior.module));
+                continue;
+            }
+            match self.lower(&row, &context, &mut program.timings) {
+                Ok(module) => {
+                    let module = Rc::new(module);
+                    if sdk {
+                        self.shared.insert(
+                            row.name,
+                            Shared {
+                                source: row.source,
+                                context,
+                                module: Rc::clone(&module),
+                            },
+                        );
+                    }
+                    program.modules.push(module);
+                }
+                Err(diagnostic) => program.diagnostics.push(diagnostic),
+            }
+        }
+        Ok(program)
+    }
+
+    fn lower(
+        &self,
+        row: &wire::ProgramLoweringModule,
+        context: &wire::ProgramInitializerContext,
+        timing: &mut Timings,
+    ) -> Result<Module, Diagnostic> {
+        let start = Instant::now();
+        let invalid = |message| Diagnostic::InvalidBody {
+            module: row.name.clone(),
+            message,
+        };
+        let lowering = || {
+            let selected = self
+                .session
+                .held_filesystem_source(&row.name, &row.source, self.target)
+                .map_err(invalid)?
+                .ok_or_else(|| invalid("missing held source".into()))?;
+            let source = &selected.source;
+            let symbols =
+                initializers::reserve(source, &context.function_prefix).ok_or_else(|| {
+                    Diagnostic::Lowering {
+                        module: row.name.clone(),
+                        site: None,
+                        reason: wire::BodyRefusalKind::DeclarationLayout,
+                    }
+                })?;
+            let code_symbols = symbols
+                .iter()
+                .map(|(site, symbol)| (*site, symbol.as_str()))
+                .collect();
+            // Registry publication has not run. Keep the real import transaction
+            // and hook lookup rather than inventing a closed dispatch slot.
+            let imports = ModuleImportPolicy {
+                fixed_rows: &BTreeMap::new(),
+                hook: ImportHook::ObserveFrame,
+            };
+            let input = initializers::lowering_input(context, &code_symbols, imports);
+            let frame_writer = input.frame_locals_may_be_written;
+            let initializer = lower_module_initializer(source, input).map_err(|refusal| {
+                Diagnostic::Lowering {
+                    module: row.name.clone(),
+                    site: Some(source_key(refusal.source)),
+                    reason: refusal_kind(refusal.reason),
+                }
+            })?;
+            initializer
+                .into_document(imports, &context.global_layout, frame_writer)
+                .map(|(document, _)| document.ir.functions)
+                .map_err(|error| invalid(format!("initializer dependencies: {error:?}")))
+        };
+        let bodies = lowering();
+        timing.lowering_us += micros(start);
+        let target = TargetInfo::native_release_fast();
+        let mut functions = Vec::new();
+        for body in bodies? {
+            let start = Instant::now();
+            molt_ir::ir_schema::validate_function_op_shapes(&body)
+                .map_err(|err| invalid(format!("{err:?}")))?;
+            let mut function = lower_to_tir_for_target(self.environment, &body, &target);
+            timing.tir_us += micros(start);
+            if self.through == Stage::Optimization {
+                let start = Instant::now();
+                refine_types(&mut function);
+                run_pipeline(self.environment, &mut function, &target);
+                timing.optimization_us += micros(start);
+            }
+            molt_ir::tir::verify::verify_function(&function)
+                .map_err(|errors| invalid(format!("{}: {errors:?}", function.name)))?;
+            functions.push(function);
+        }
+        Ok(Module {
+            name: row.name.clone(),
+            functions,
+        })
+    }
+}
+
+fn context(
+    row: &wire::ProgramLoweringModule,
+    provider: &wire::ProgramFilesystemModule,
+    mode: wire::ProgramInitializerMode,
+) -> Result<wire::ProgramInitializerContext, String> {
+    let filename = row.source.path.as_ref().ok_or("held source has no path")?;
+    let premise = provider
+        .premise
+        .as_ref()
+        .ok_or("missing namespace premise")?;
+    let package_directory = if provider.kind == wire::ProgramModuleKind::Package {
+        Some(
+            Path::new(filename)
+                .parent()
+                .and_then(Path::to_str)
+                .ok_or("invalid package directory")?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    let spelling: String = row
+        .name
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, '_' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let globals: BTreeSet<_> = row
+        .declarations
+        .initializer_bindings
+        .iter()
+        .chain(row.own_names.iter().flatten())
+        .filter(|name| !(name.len() > 4 && name.starts_with("__") && name.ends_with("__")))
+        .cloned()
+        .collect();
+    Ok(wire::ProgramInitializerContext {
+        module: row.name.clone(),
+        filename: filename.clone(),
+        mode,
+        package_directory,
+        symbol: format!("pyinit.{spelling}"),
+        function_prefix: format!("py.{spelling}."),
+        global_layout: globals.into_iter().collect(),
+        import_hook: wire::ProgramImportHook::ObserveFrame,
+        frame_locals: if premise.frame_locals_writer.is_some() {
+            wire::ProgramFrameLocals::MayWrite
+        } else {
+            wire::ProgramFrameLocals::Stable
+        },
+    })
+}
+
+/// The sink sees verified, fenced programs while their TIR is still live.
+/// Reporting, judging and execution can consume the same program boundary.
+fn visit(
+    request: Request,
+    environment: &BackendEnvironment,
+    mut consume: impl FnMut(usize, &wire::ProgramEntrySelector, &Program) -> io::Result<()>,
+) -> io::Result<()> {
+    let target = TargetMinor::from_minor(request.target_minor)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unsupported corpus target"))?;
+    let mut compiler = Compiler {
+        environment,
+        target,
+        through: request.through,
+        session: OwnerSession::default(),
+        shared: BTreeMap::new(),
+    };
+    let mut input = request.filesystem;
+    let selectors = std::mem::take(&mut input.selectors);
+    if selectors.is_empty()
+        || selectors
+            .iter()
+            .any(|entry| entry.kind == wire::ProgramEntrySelectorKind::Provider)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a corpus needs file or module entries",
+        ));
+    }
+    let mut revision = wire::ProgramRevisionRequest {
+        operation: 0,
+        revision: 1,
+        previous: None,
+        target_minor: request.target_minor,
+        target_sys_platform: request.target_sys_platform,
+        filesystem: Some(input),
+        initializers: None,
+        callables: None,
+        application_entries: None,
+    };
+    for (index, selector) in selectors.iter().enumerate() {
+        let started = Instant::now();
+        revision.operation += 1;
+        let entries = &mut revision
+            .filesystem
+            .as_mut()
+            .expect("filesystem request")
+            .selectors;
+        entries.clear();
+        entries.push(selector.clone());
+        let answer = compiler
+            .compile(&revision)
+            .and_then(|program| compiler.session.publish_program_output(|| Ok(program)));
+        let mut program = match answer {
+            Ok(program) => program,
+            Err(message) => {
+                compiler.shared.clear();
+                Program {
+                    diagnostics: vec![Diagnostic::Admission(message)],
+                    ..Program::default()
+                }
+            }
+        };
+        program.timings.total_us = micros(started);
+        consume(index, selector, &program)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
+    let raw =
+        read_bounded_request_bytes(io::stdin().lock(), stdin_request_limit_bytes(), "corpus")?;
+    let request: Request = serde_json::from_slice(&raw)?;
+    let through = request.through;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    visit(request, environment, |index, selector, program| {
+        serde_json::to_writer(&mut out, &program.row(index, selector, through))?;
+        writeln!(out)?;
+        out.flush()
+    })
+}

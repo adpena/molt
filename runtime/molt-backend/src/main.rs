@@ -74,6 +74,7 @@ fn main() -> io::Result<()> {
             println!("molt-backend features: {}", features.join(", "));
             Ok(())
         }
+        BackendCommand::Corpus => run_corpus(&environment),
         BackendCommand::Stdio => {
             // SAFETY: this is the command entry and creates its only compiler owner.
             let resources =

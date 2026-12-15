@@ -255,7 +255,7 @@ fn body_refusals(program: &ProgramSource, refused: &[RefusedBody]) -> Vec<wire::
         .collect()
 }
 
-fn refusal_kind(cause: BodyRefusal) -> wire::BodyRefusalKind {
+pub(super) fn refusal_kind(cause: BodyRefusal) -> wire::BodyRefusalKind {
     use wire::BodyRefusalKind as Kind;
     match cause {
         BodyRefusal::ExecutionKind => Kind::ExecutionKind,

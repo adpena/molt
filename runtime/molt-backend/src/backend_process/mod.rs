@@ -14,6 +14,7 @@ mod native_batch;
 #[cfg(feature = "native-backend")]
 pub(crate) mod origin;
 mod owner_scans;
+pub(crate) use owner_scans::run_corpus;
 #[cfg(feature = "native-backend")]
 pub(crate) mod prepare_jit;
 pub(crate) mod protocol;

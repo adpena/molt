@@ -523,6 +523,9 @@ owner of the front-half integration row records which shape its code builds toda
 
 ### Daily compiler and driver inventory (2026-12-14)
 
+The corpus driver runs independent discovery operations in one source session. Unioning entry roots would leak writers between programs. A retained SDK body requires equality of source and initializer context within one target and phase, and publication must pass the source fence.
+Compare [hybrid incrementality](https://arxiv.org/abs/2002.06183), [Bazel workers](https://bazel.build/remote/persistent) (Apache-2.0) and [rustdoc](https://github.com/rust-lang/rust/blob/main/src/librustdoc/lib.rs) (MIT/Apache-2.0). No persistent result cache. Count direct live allocations separately from allocator churn and nested payloads.
+
 Baseline `41d9dfe873` has 197,063 authored Python lines in this boundary.
 The December 20 cutover is slipping. Completion requires every production
 row to have zero Python producers and no Python invocation from the driver.
