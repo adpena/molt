@@ -1673,29 +1673,6 @@ fn lower_preserved_list_append_calls_runtime() {
 }
 
 #[test]
-fn lower_del_boundary_calls_dec_ref_runtime() {
-    let ctx = Context::create();
-    let backend = make_backend(&ctx);
-    let mut func = TirFunction::new(
-        "del_boundary_release".into(),
-        vec![],
-        TirType::DynBox,
-        molt_ir::FunctionReturnAbi::Value,
-    );
-    let owned = func.fresh_value();
-    let entry = func.block_mut(func.entry_block);
-    entry.ops.push(const_none_def(owned));
-    entry
-        .ops
-        .push(TirOp::new(OpCode::DelBoundary, vec![owned], vec![]));
-    entry.terminator = Terminator::Return { values: vec![] };
-
-    let llvm_fn = lower_tir_to_llvm(&func, &backend);
-    let ir = llvm_fn.print_to_string().to_string();
-    assert!(ir.contains_execution("__molt_inline_release"), "{ir}");
-}
-
-#[test]
 fn lower_preserved_list_pop_calls_runtime() {
     let ctx = Context::create();
     let mut backend = make_backend(&ctx);

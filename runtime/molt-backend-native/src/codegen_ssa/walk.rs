@@ -234,11 +234,13 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
             OpCode::BoxVal => self.box_op(b, op),
             OpCode::UnboxVal => self.unbox_op(b, op),
             OpCode::IncRef => self.refcount_op(b, op, RefcountOperation::Retain),
-            // Surviving Python lifetime boundaries share terminal release
-            // with inserted drops. Raw carriers have no runtime heap owner.
-            OpCode::DelBoundary | OpCode::DecRef => {
-                self.refcount_op(b, op, RefcountOperation::Release)
-            }
+            OpCode::DecRef => self.refcount_op(b, op, RefcountOperation::Release),
+            // No opcode table names the backend's lowering set, so this stays
+            // an assertion; the check is the verifier at entry (walk.rs
+            // verify_operation_shapes), which refuses a custody end here.
+            OpCode::DelBoundary => self.fatal(
+                "a custody end reached code generation; drop insertion resolves every custody end",
+            ),
             OpCode::LoadAttr
             | OpCode::ProbeInlineField
             | OpCode::StoreAttr

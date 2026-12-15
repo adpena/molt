@@ -912,11 +912,9 @@ fn lower_op(
             args: Some(operand_args(op, value_names)),
             ..OpIR::new(molt_ir::OpKind::DecRef)
         }),
-        // Python lifetime boundary (`del x`, #58). Normally the drop phase
-        // normalizes this away before back-conversion on drop-activated
-        // targets; on the dormant-native lane it survives so the native
-        // preanalysis can pin the local's last_use to the del statement
-        // (codegen's default arm ignores the kind).
+        // A custody end (`del x`, a rebinding, END_FOR, #58). A body that is
+        // not yet drop-complete keeps it across a round trip, so drop
+        // insertion still sees it. A drop-complete body has none.
         OpCode::DelBoundary => Some(OpIR {
             kind: molt_ir::OpKind::DelBoundary,
             args: Some(operand_args(op, value_names)),

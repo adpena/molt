@@ -153,6 +153,23 @@ fn lower_to_tir_impl(
         op.kind != molt_ir::OpKind::DropInserted
             && op.kind != molt_ir::OpKind::ExceptionRegionDropsInserted
     });
+    // A front states custody ends and never places a release. Only drop
+    // insertion places releases, so a body that is not drop-complete enters
+    // TIR with no DecRef. Pass-built releases are placed in TIR, past this edge.
+    if let Some(release) = (!had_drop_inserted_marker)
+        .then(|| {
+            working_ops
+                .iter()
+                .find(|op| op.kind == molt_ir::OpKind::DecRef)
+        })
+        .flatten()
+    {
+        panic!(
+            "lower_from_simple({}): a body that is not drop-complete carries a release \
+             (dec_ref {:?}); a front states a custody end (del_boundary) instead",
+            ir.name, release.args
+        );
+    }
     // Memory SSA: rewrite cell-based locals (store_index/index on a 1-elem
     // list "cell") to store_var/load_var so SSA generates proper phi nodes
     // at loop headers for cell variables. Always-on; no env gate.
