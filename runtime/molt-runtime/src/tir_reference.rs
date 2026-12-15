@@ -3165,13 +3165,19 @@ fn guest_output_survives_optimization() -> Result<(), String> {
         type Request = (
             String,
             String,
-            String,
+            (String, String),
             ObservationHeader,
             molt_passes::tir::ReplayScope,
             Option<ObservationHeader>,
         );
-        let (path, pipeline, grants, (exit, stdout_len, stderr_len), scope, compiled): Request =
-            serde_json::from_str(&header).map_err(|e| e.to_string())?;
+        let (
+            path,
+            pipeline,
+            (grants, module_roots),
+            (exit, stdout_len, stderr_len),
+            scope,
+            compiled,
+        ): Request = serde_json::from_str(&header).map_err(|e| e.to_string())?;
         let mut expected = vec![
             0;
             stdout_len
@@ -3274,7 +3280,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                     failure: Arc::default(),
                 };
                 image.install(|| {
-                    RuntimeTestTransaction::with_explicit_capabilities(&grants, |py| {
+                    RuntimeTestTransaction::with_program_inputs(&grants, &module_roots, |py| {
                         result = (|| {
                             crate::runtime_state(py)
                                 .reference_failure

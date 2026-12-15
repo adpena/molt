@@ -3749,7 +3749,7 @@ def _replay_tir(
     header = (
         str(document),
         compat_backends.TIR_PIPELINES[backend],
-        context.runtime_grants(),
+        (context.runtime_grants(), context.environment.get("MOLT_MODULE_ROOTS", "")),
         (expected.returncode, len(out), len(err)),
         corpus.scope,
         guest,

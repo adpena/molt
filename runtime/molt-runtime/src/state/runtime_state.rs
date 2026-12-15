@@ -1850,11 +1850,18 @@ fn runtime_exit(code_bits: u64) -> u64 {
 fn initialize_runtime_state(
     gil: &GilGuard,
     state: &RuntimeState,
-    #[cfg(test)] fixture_vfs: Option<Option<Arc<crate::vfs::VfsState>>>,
+    #[cfg(test)] fixture: Option<InitFixture<'_>>,
 ) {
     trace_runtime_init("state_allocated");
     crate::builtins::platform::initialize_startup_encoding(state);
-    crate::builtins::platform::initialize_startup_environment(state);
+    #[cfg(test)]
+    let roots = match &fixture {
+        Some(InitFixture::ModuleRoots(roots)) => Some(*roots),
+        _ => None,
+    };
+    #[cfg(not(test))]
+    let roots = None;
+    crate::builtins::platform::initialize_startup_environment(state, roots);
     trace_runtime_init("startup_encoding");
     // Bootstrap constructs builtin classes and hashes their dictionary keys.
     // Hash-secret selection admits RandomEntropy, so the target and grants must
@@ -1887,7 +1894,10 @@ fn initialize_runtime_state(
     // I/O fixtures supply real backend owners at this same pre-Ready boundary.
     // Production always captures routes/quotas; payload I/O remains lazy.
     #[cfg(test)]
-    let vfs = fixture_vfs.unwrap_or_else(|| crate::vfs::load_vfs().map(Arc::new));
+    let vfs = match fixture {
+        Some(InitFixture::Vfs(vfs)) => vfs,
+        _ => crate::vfs::load_vfs().map(Arc::new),
+    };
     #[cfg(not(test))]
     let vfs = crate::vfs::load_vfs().map(Arc::new);
     assert!(
@@ -1948,14 +1958,20 @@ fn runtime_init() -> u64 {
     )
 }
 
-/// Real lifecycle initialization with a pre-Ready VFS fixture. Kept out of all
-/// shipped images; fixtures cannot mutate the routing slot after publication.
+/// A test supplies inputs at the same pre-Ready boundary as a native
+/// program. No worker changes the host search path between observations.
 #[cfg(test)]
-pub(crate) fn runtime_init_with_vfs_for_testing(vfs: Option<crate::vfs::VfsState>) -> u64 {
-    runtime_lifecycle_entry!(runtime_init_impl(Some(vfs.map(Arc::new))))
+pub(crate) enum InitFixture<'a> {
+    Vfs(Option<Arc<crate::vfs::VfsState>>),
+    ModuleRoots(&'a str),
 }
 
-fn runtime_init_impl(#[cfg(test)] fixture_vfs: Option<Option<Arc<crate::vfs::VfsState>>>) -> u64 {
+#[cfg(test)]
+pub(crate) fn runtime_init_with_fixture(fixture: InitFixture<'_>) -> u64 {
+    runtime_lifecycle_entry!(runtime_init_impl(Some(fixture)))
+}
+
+fn runtime_init_impl(#[cfg(test)] fixture: Option<InitFixture<'_>>) -> u64 {
     #[cfg(target_arch = "wasm32")]
     ensure_wasm_ctors();
     // The GIL authority is process-lifetime state and must precede every
@@ -2062,7 +2078,7 @@ fn runtime_init_impl(#[cfg(test)] fixture_vfs: Option<Option<Arc<crate::vfs::Vfs
             &gil,
             state,
             #[cfg(test)]
-            fixture_vfs,
+            fixture,
         );
 
         #[cfg(test)]

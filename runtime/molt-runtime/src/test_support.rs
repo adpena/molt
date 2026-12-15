@@ -583,6 +583,19 @@ impl RuntimeTestTransaction {
         );
     }
 
+    pub(crate) fn with_program_inputs(
+        grants: &str,
+        module_roots: &str,
+        body: impl FnOnce(&crate::PyToken<'_>),
+    ) {
+        use crate::state::runtime_state::{InitFixture, runtime_init_with_fixture};
+        Self::with_explicit_capabilities_using_init(
+            grants,
+            || runtime_init_with_fixture(InitFixture::ModuleRoots(module_roots)),
+            body,
+        );
+    }
+
     /// Supply real VFS backends at the production pre-Ready publication point.
     pub(crate) fn with_explicit_capabilities_and_vfs(
         grants: &str,
@@ -591,7 +604,10 @@ impl RuntimeTestTransaction {
     ) {
         Self::with_explicit_capabilities_using_init(
             grants,
-            || crate::state::runtime_state::runtime_init_with_vfs_for_testing(vfs),
+            || {
+                use crate::state::runtime_state::{InitFixture, runtime_init_with_fixture};
+                runtime_init_with_fixture(InitFixture::Vfs(vfs.map(std::sync::Arc::new)))
+            },
             body,
         );
     }
