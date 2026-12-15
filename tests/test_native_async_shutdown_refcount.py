@@ -613,7 +613,7 @@ def test_handle_finalizer_detach_bypasses_subclass_setter(
 def _cleanup_owner(
     relative_path, class_name, bindings, *, include_close=True, additional_methods=()
 ):
-    """Load real cleanup methods, including their real base cleanup protocol."""
+    """Load cleanup methods and the helpers their captured defaults require."""
     path = Path(__file__).resolve().parents[1] / "src/molt/stdlib" / relative_path
     tree = ast.parse(path.read_text(encoding="utf-8"))
     source = next(
@@ -627,20 +627,6 @@ def _cleanup_owner(
     owner.body = [
         n for n in source.body if isinstance(n, ast.FunctionDef) and n.name in methods
     ]
-    if class_name == "_IntrinsicSelectorImpl":
-        base_source = next(
-            n
-            for n in tree.body
-            if isinstance(n, ast.ClassDef) and n.name == "_BaseSelectorImpl"
-        )
-        base = ast.parse("class Base: pass").body[0]
-        base.body = [
-            n
-            for n in base_source.body
-            if isinstance(n, ast.FunctionDef) and n.name == "close"
-        ]
-        unit.body.insert(1, base)
-        owner.bases = [ast.Name(id="Base", ctx=ast.Load())]
     # Keep helper definition order: captured defaults may name an earlier
     # helper (gzip's header constructor), just as in the real module.
     helper_names = {
@@ -667,6 +653,8 @@ def _cleanup_owner(
     return namespace["Owner"], namespace
 
 
+# Pinned Lib/selectors.py owns the registration map. The two select providers
+# below own the native handles and their close/drop callbacks.
 _CLOSE_DROP_OWNERS = [
     (
         "select.py",
@@ -679,13 +667,6 @@ _CLOSE_DROP_OWNERS = [
         "select.py",
         "_PollObject",
         "_handle",
-        "_MOLT_SELECTOR_CLOSE",
-        "_MOLT_SELECTOR_DROP",
-    ),
-    (
-        "selectors.py",
-        "_IntrinsicSelectorImpl",
-        "_selector_handle",
         "_MOLT_SELECTOR_CLOSE",
         "_MOLT_SELECTOR_DROP",
     ),
@@ -723,9 +704,6 @@ def test_compound_cleanup_retires_owner_before_callbacks_and_preserves_errors(
     )
     instance = owner()
     object.__setattr__(instance, field, 0)
-    if class_name == "_IntrinsicSelectorImpl":
-        instance._fd_to_key = {7: object()}
-        instance._map = object()
     namespace.clear()
     if failure_stage:
         with pytest.raises(OSError) as raised:
@@ -737,9 +715,6 @@ def test_compound_cleanup_retires_owner_before_callbacks_and_preserves_errors(
     instance.__del__()
     owner().__del__()  # a constructor which never published a native owner
     assert calls == [("close", 0), ("drop", 0)]
-    if class_name == "_IntrinsicSelectorImpl":
-        assert instance._fd_to_key == {}
-        assert instance._map is None
 
 
 @pytest.mark.parametrize(
