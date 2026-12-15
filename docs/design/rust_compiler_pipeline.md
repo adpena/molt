@@ -2028,8 +2028,7 @@ because the Molt provider does that importer's work.
 
 Three more stated classes count in the differential's summary, not as
 failures. "Unavailable (HF-855)": a module, or a data directory inside a
-package, that `UNAVAILABLE_STDLIB_MODULES` in `src/molt/stdlib_intrinsic_policy.py`
-declares absent; the test reads that list as its one authority. "CPython
+package, that the selected target’s generated `STDLIB_INDEX` row records as missing; the test reads that list as its one authority. "CPython
 test-only, excluded": CPython's own test helpers, named in the test's
 `_STATED_ABSENT`. "Package data, not carried": a data directory with no module,
 inside a package Molt ships, which CPython answers as a namespace package

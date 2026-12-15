@@ -11,7 +11,6 @@ from molt.cli.config_resolution import (
 from molt.cli import module_resolution as _module_resolution
 from molt.cli.models import ModuleReason, UnresolvedRoot
 from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
-from molt.cli.python_import_topology import PythonImportTopology
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION, TargetPythonVersion
 
 
@@ -70,7 +69,7 @@ def _ensure_core_stdlib_modules(
     stdlib_root: Path,
     stdlib_profile: str = DEFAULT_STDLIB_PROFILE,
     *,
-    import_topology: PythonImportTopology,
+    resolver: _module_resolution._ModuleResolutionCache,
 ) -> tuple[str, ...]:
     """Add the profile's unconditional core stdlib modules to the graph.
 
@@ -85,9 +84,7 @@ def _ensure_core_stdlib_modules(
     """
     core_modules = _core_stdlib_module_names_for_profile(stdlib_profile)
     for name in core_modules:
-        path = _module_resolution._resolve_module_path(
-            name, [stdlib_root], import_topology=import_topology
-        )
+        path = resolver._stdlib_source(name, stdlib_root)
         if path is None:
             raise UnresolvedRoot(name, ModuleReason.CORE_REQUIRED)
         module_graph.setdefault(name, path)

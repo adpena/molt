@@ -130,9 +130,17 @@ counts by origin, without attributing all upstream lines to local authors.
 
 ### Source-first progress (HF-1166, 2026-12-14)
 
+The provider landing `85c2c792f837` admitted the selectors source. On
+`38a93059f7` the generator binds 70, 70, 71 and 71 upstream receipts to
+3.12.16, 3.13.18, 3.14.10 and 3.15.2 respectively. The release index
+unifies ordinary, core and runtime support selection without moving a
+provider. The five-program module and byte comparison remains required.
+The 39 unprovided Python identities on 3.15 are a separate measure from
+the SDK rewrites. HTTP still uses the SDK copy.
+
 At `6e6a9896a8`, the SDK contains 882 Python files. Of 654 paths shared
 with pinned Lib, five match byte for byte. The other 228 SDK paths require
-a C-provider or private-support decision. In the selectors candidate,
+a C-provider or private-support decision. In the selectors landing,
 `selectors` moves from intrinsic-backed to Python-compiled (39 to 38 and
 349 to 350 respectively). Partial, support and stub counts stay at 163,
 26 and 375. This audit classifies implementation shape. For example, the

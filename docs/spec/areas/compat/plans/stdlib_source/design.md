@@ -420,14 +420,21 @@ roots. Time to refusal grew from a successful 31.467 seconds to 174.635
 seconds cold and from 4.813 to 51.193 on retry. The failed build has no
 executable and no successful ready time.
 
-**First change, zero custody movement.** Replace the selected-name test in
-`_ModuleResolutionCache._stdlib_source` and `UNAVAILABLE_STDLIB_MODULES`
-with one release index. Ordinary discovery, `_ensure_core_stdlib_modules`
-and `_finalize_runtime_import_closure` ask the same resolver, including on
-negative lookups. Rust discovery takes that contract where Python discovery
-has been retired. Run 448f737c found two owners for importlib when runtime
-machinery bypassed the resolver. Preserve the conflict check. The overlay
-was a measurement input only and must not survive as a product switch.
+**Release index, zero custody movement (2026-12-15).** Ordinary discovery,
+core roots and runtime import support now ask the same resolver for an SDK
+candidate. The generated release index supplies the pinned release, root
+exclusions, upstream receipts and runtime edges. Rust still verifies the
+selected path and SHA-256 before admission. The compiler asks for a candidate
+only after applying application and package precedence. Keep the origin
+conflict check that exposed two owners for importlib in run 448f737c.
+
+The generator subtracts SDK import identities and admitted receipts from
+each release's Python inventory. The four targets have 0, 0, 0 and 39
+missing identities. A path-only subtraction would count three extra gaps
+on 3.12 and one on 3.13 because a module can become a package. The union
+audit and import differential consume the derived gaps. Adding a second
+provider fails generation. The 39-gap ceiling must fall as providers land.
+No handwritten exception set or run-time source switch remains.
 
 An index row binds target release, qualified identity, package role, relative
 path, digest, owner and provider edges. Lookup respects admitted application
@@ -1149,10 +1156,9 @@ closed. Verification settled four points:
    the exact target release (molt_diff's managed frontend).
 3. **`project.requires-python` constrains the target.** The default target
    serves when the project admits it, else the newest admitted target it admits.
-4. **Absent 3.15 modules.** The 3.15 union adds 42 module paths Molt lacks.
-   No stub stands in; `molt.stdlib_intrinsic_policy.UNAVAILABLE_STDLIB_MODULES`
-   declares them, the union gate refuses a stale entry, and Part 2 retires each
-   entry with its source family. Importing one raises `ModuleNotFoundError`.
+4. **Absent 3.15 modules.** The release index measures 39 missing Python
+   modules on 3.15.2. The union gate rejects stale gaps. No stub stands in
+   for a missing provider.
 
 Proof-plan cells keep the development interpreter (3.12) as their harness. Every
 differential lane names its target explicitly; `r6.target-version-parity.py315`
