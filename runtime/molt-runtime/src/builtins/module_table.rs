@@ -566,13 +566,88 @@ pub extern "C" fn molt_module_registry_install(blob: *const u8, ready: *mut u64)
     }
 }
 
+/// The document test runs alone in its process. Give the registry the
+/// same lifetime as a linked image. Only immutable data and empty ready
+/// words cross runtime restarts. Initializer addresses remain unrelocated.
+#[cfg(all(test, unix))]
+pub(crate) fn install_document(
+    document: &molt_ir::BackendIrDocument,
+) -> Result<Vec<Option<molt_ir::FunctionId>>, String> {
+    struct Storage {
+        blob: Box<[u8]>,
+        ready: Box<[AtomicU64]>,
+    }
+    static STORAGE: OnceLock<Storage> = OnceLock::new();
+    let Some(input) = &document.module_registry else {
+        return Ok(Vec::new());
+    };
+    input.validate().map_err(|error| format!("{error:?}"))?;
+    // Validate a bounded slice first. The linked-image entry assumes its
+    // caller provides the entire header-declared span and ready block.
+    let image = RegistryImage::parse(&input.blob).map_err(|error| format!("{error:?}"))?;
+    if image.len() != input.rows.len() {
+        return Err("unequal registry row counts".into());
+    }
+    let symbols = molt_ir::function_table::function_ids_by_symbol(&document.ir.functions);
+    let mut bodies = Vec::with_capacity(image.len());
+    for (id, row) in input.rows_with_ids() {
+        let index = u32::try_from(id.index()).map_err(|e| e.to_string())?;
+        let wire = image.row(index).map_err(|error| format!("{error:?}"))?;
+        let name = image.name(index).map_err(|error| format!("{error:?}"))?;
+        if name != row.name
+            || !wire.initializer.is_empty()
+            || row.extension != (wire.kind == RegistryKind::Extension)
+            || wire.module_flags.contains(RegistryFlag::HasBody) != row.init_symbol.is_some()
+        {
+            return Err(format!("inconsistent unlinked module row {id:?}"));
+        }
+        // An unlinked external provider refuses only if requested.
+        bodies.push(
+            row.init_symbol
+                .as_deref()
+                .and_then(|symbol| symbols.get(symbol).copied()),
+        );
+    }
+    let storage = Storage {
+        blob: input.blob.clone().into_boxed_slice(),
+        ready: (0..ModuleReadyWord::block_words(image.len()))
+            .map(|_| AtomicU64::new(ModuleReadyWord::EMPTY_BITS))
+            .collect(),
+    };
+    STORAGE
+        .set(storage)
+        .map_err(|_| "multiple documents in one test process")?;
+    let storage = STORAGE.get().expect("published document data");
+    // ModuleReadyWord is repr(transparent) over AtomicU64. The immutable
+    // image and the separate atomic array both live until process exit.
+    let registry = ModuleRegistry::parse(storage.blob.as_ptr(), storage.ready.as_ptr().cast())
+        .map_err(|error| error.to_string())?;
+    INSTALLED_REGISTRY
+        .set(registry)
+        .map_err(|_| "registry already installed")?;
+    Ok(bodies)
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn check_document_retired() -> Result<(), String> {
+    if let Some(registry) = module_registry()
+        && let Some(id) = registry
+            .ready_words()
+            .iter()
+            .position(|word| word.load(Ordering::Acquire).is_some())
+    {
+        return Err(format!("module ready word {id} survived runtime teardown"));
+    }
+    Ok(())
+}
+
 pub(crate) fn module_registry() -> Option<&'static ModuleRegistry> {
     INSTALLED_REGISTRY.get()
 }
 
 impl ModuleRegistry {
     /// The whole ready block, one word per row.
-    fn ready_words(&self) -> &'static [ModuleReadyWord] {
+    pub(crate) fn ready_words(&self) -> &'static [ModuleReadyWord] {
         if self.count == 0 {
             return &[];
         }
@@ -2861,6 +2936,12 @@ fn dispatch_extension(
     spec: u64,
     module: u64,
 ) -> u64 {
+    #[cfg(test)]
+    if crate::tir_reference::executing_document() {
+        let _baseline = crate::call::ExceptionBaselineGuard::enter_at_current_depth(py);
+        let _scope = crate::concurrency::execution::CompiledScopeGuard::enter(py);
+        return crate::tir_reference::module_body(py, provider, &[spec, module]);
+    }
     let row = registry.row(provider);
     let Some(target) = crate::provenance::abi::function_ptr(row.initializer.bits())
         .filter(|target| !target.is_null())
@@ -2905,6 +2986,14 @@ fn dispatch_module_body(
         && let Some(absence) = crate::builtins::platform::known_import_absence(_py, name)
     {
         crate::builtins::platform::raise_known_import_absence(_py, absence);
+        return;
+    }
+
+    #[cfg(test)]
+    if crate::tir_reference::executing_document() {
+        let _scope = crate::concurrency::execution::CompiledScopeGuard::enter(_py);
+        let result = crate::tir_reference::module_body(_py, id, &[]);
+        dec_ref_bits(_py, result);
         return;
     }
 

@@ -94,6 +94,7 @@ type Literals = RefCell<HashMap<u64, LiteralCells>>;
 // The host never borrows a suspended interpreter's mutable register file.
 struct Image<'doc> {
     program: Program<'doc>,
+    initializers: &'doc [Option<molt_ir::FunctionId>],
     slots: &'doc molt_ir::code_slots::CodeSlotBindings,
     cells: Literals,
     // A frozen operation has one address throughout this observation. The
@@ -197,19 +198,13 @@ impl Image<'_> {
     }
 }
 
-extern "C" fn enter_tir(context: u64, closure: u64, address: u64, count: u64) -> i64 {
-    use crate::provenance::abi;
-    // SAFETY: this entry is published only as the runtime's variadic
-    // trampoline. The runtime supplies its attached context and lends the
-    // complete bound argument slice until return.
-    let py = unsafe { PyToken::from_attached_context(context) };
+/// Compiler callbacks and module loaders share the same failure channel.
+/// A missing body must stop this observation even if guest code catches
+/// the temporary exception used to unwind through the runtime.
+fn callback_result(py: &PyToken<'_>, run: impl FnOnce(&Image<'_>) -> Result<u64, String>) -> u64 {
     let result = Image::current(|image| {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let ptr = abi::const_ptr::<u64>(address).ok_or("invalid argument address")?;
-            let args = unsafe { abi::slice(ptr, count) }.ok_or("invalid argument range")?;
-            image.callback(py, closure, args)
-        }))
-        .unwrap_or_else(|_| Err("panic in interpreted callback".into()));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(image)))
+            .unwrap_or_else(|_| Err("panic in interpreted callback".into()));
         if let Err(reason) = &result {
             image
                 .failure
@@ -219,10 +214,108 @@ extern "C" fn enter_tir(context: u64, closure: u64, address: u64, count: u64) ->
         result
     });
     match result {
-        Ok(bits) => bits as i64,
-        Err(reason) => {
-            crate::raise_exception::<u64>(py, crate::BuiltinExc::SystemError, &reason) as i64
-        }
+        Ok(bits) => bits,
+        Err(reason) => crate::raise_exception::<u64>(py, crate::BuiltinExc::SystemError, &reason),
+    }
+}
+
+pub(crate) fn executing_document() -> bool {
+    !CURRENT.get().is_null()
+}
+
+pub(crate) fn module_body(py: &PyToken<'_>, id: u32, args: &[u64]) -> u64 {
+    callback_result(py, |image| {
+        let body = image
+            .initializers
+            .get(id as usize)
+            .copied()
+            .flatten()
+            .ok_or_else(|| format!("unlinked initializer for module {id}"))?;
+        let mut host = Invocation::new(py, image.slots, &image.cells);
+        let words: Vec<_> = args
+            .iter()
+            .map(|&bits| {
+                crate::inc_ref_bits(py, bits);
+                host.adopt(bits)
+            })
+            .collect();
+        image.invoke(&mut host, body, &words)
+    })
+}
+
+extern "C" fn enter_tir(context: u64, closure: u64, address: u64, count: u64) -> i64 {
+    use crate::provenance::abi;
+    // SAFETY: this entry is published only as the runtime's variadic
+    // trampoline. The runtime supplies its attached context and lends the
+    // complete bound argument slice until return.
+    let py = unsafe { PyToken::from_attached_context(context) };
+    callback_result(py, |image| {
+        let ptr = abi::const_ptr::<u64>(address).ok_or("invalid argument address")?;
+        let args = unsafe { abi::slice(ptr, count) }.ok_or("invalid argument range")?;
+        image.callback(py, closure, args)
+    }) as i64
+}
+
+/// The generator computes byte addresses. Limit its loads to the typed
+/// block borrowed by this operation. Never follow a guest-supplied address.
+struct SlotMemory<'a, 'py, T> {
+    py: &'a PyToken<'py>,
+    words: &'a [T],
+    machine: molt_codegen_abi::boxed_word::Evaluate,
+}
+
+impl<T> SlotMemory<'_, '_, T> {
+    fn at(&self, address: u64, offset: i32) -> &T {
+        let base = self.words.as_ptr().addr();
+        let location = (address as usize)
+            .checked_add_signed(offset as isize)
+            .expect("slot address");
+        let delta = location.checked_sub(base).expect("slot before block");
+        let stride = std::mem::size_of::<T>();
+        assert!(delta.is_multiple_of(stride), "unaligned slot");
+        &self.words[delta / stride]
+    }
+}
+
+impl<T> molt_codegen_abi::word::WordBuilder for SlotMemory<'_, '_, T> {
+    molt_codegen_abi::forward_word_builder!(machine: molt_codegen_abi::boxed_word::Evaluate);
+}
+
+impl<T> molt_codegen_abi::word::BranchBuilder for SlotMemory<'_, '_, T> {
+    fn choose(
+        &mut self,
+        condition: bool,
+        yes: impl FnOnce(&mut Self) -> u64,
+        no: impl FnOnce(&mut Self) -> u64,
+    ) -> u64 {
+        if condition { yes(self) } else { no(self) }
+    }
+}
+
+impl molt_codegen_abi::global_slot::SlotBuilder
+    for SlotMemory<'_, '_, molt_codegen_abi::ModuleReadyWord>
+{
+    fn load_word(&mut self, address: u64, offset: i32) -> u64 {
+        self.at(address, offset)
+            .load(std::sync::atomic::Ordering::Acquire)
+            .map_or(
+                molt_codegen_abi::ModuleReadyWord::EMPTY_BITS,
+                std::num::NonZeroU64::get,
+            )
+    }
+    fn retain(&mut self, word: u64) {
+        crate::inc_ref_bits(self.py, word);
+    }
+}
+
+impl molt_codegen_abi::module_ready::ReadyBuilder
+    for SlotMemory<'_, '_, molt_codegen_abi::ModuleReadyWord>
+{
+    fn add(&mut self, left: u64, right: u64) -> u64 {
+        left.wrapping_add(right)
+    }
+    fn load_acquire(&mut self, address: u64, offset: i32) -> u64 {
+        molt_codegen_abi::global_slot::SlotBuilder::load_word(self, address, offset)
     }
 }
 
@@ -858,6 +951,40 @@ impl ExecutionHost for Invocation<'_, '_> {
                 Effect::One(Object(pending, Source::Stable))
             });
         }
+        if op.opcode == OpCode::ModuleSlot {
+            let registry = crate::builtins::module_table::module_registry()
+                .ok_or("missing module registry")?;
+            let name = op.name(body.names()).ok_or("module slot without owner")?;
+            let id = registry
+                .id_of(name)
+                .ok_or_else(|| format!("missing registry row {name}"))?;
+            return self.finish_call(op, MoltObject::from_int(i64::from(id)).bits());
+        }
+        if op.opcode == OpCode::ModuleImportClosed {
+            use crate::builtins::module_table;
+            let [id] = args else {
+                return Err("expected a closed import coordinate".into());
+            };
+            let registry = module_table::module_registry().ok_or("missing module registry")?;
+            let words = registry.ready_words();
+            MoltObject::from_bits(id.0)
+                .as_int()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| n < words.len())
+                .ok_or("invalid closed import coordinate")?;
+            let mut memory = SlotMemory {
+                py: self.py,
+                words,
+                machine: molt_codegen_abi::boxed_word::Evaluate,
+            };
+            let bits = molt_codegen_abi::module_ready::generate_module_import_closed(
+                &mut memory,
+                words.as_ptr().addr() as u64,
+                id.0,
+                |memory, boxed| module_table::molt_module_ensure_attached_body(memory.py, boxed),
+            );
+            return self.finish_call(op, bits);
+        }
         match op.frame_dispatch_kind() {
             Some(kind) if op.frame_home_index().is_some() => {
                 return self.home_op(body, op, kind, args);
@@ -1405,6 +1532,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
     let input = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let document = molt_ir::BackendIrDocument::from_json_str(&input)?;
     drop(input);
+    let initializers = crate::builtins::module_table::install_document(&document)?;
     let mut reached = std::collections::HashSet::new();
     let mut observations = 0usize;
     let mut difference = None;
@@ -1423,6 +1551,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
         let mut result = Err("runtime transaction did not execute".to_string());
         let image = Image {
             program: Program::new(program)?,
+            initializers: &initializers,
             slots,
             cells: Default::default(),
             methods: RefCell::default(),
@@ -1443,6 +1572,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 })();
             });
         });
+        crate::builtins::module_table::check_document_retired()?;
         reads.clear();
         reads.extend(image.program.into_reads());
         reached.extend(image.reached.into_inner());
