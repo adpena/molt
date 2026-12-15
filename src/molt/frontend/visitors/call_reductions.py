@@ -238,14 +238,7 @@ class CallReductionMixin(GeneratorMixinBase):
             # Exhausted: the loop pops its iterator, then the frame clears.
             self.emit(MoltOp(kind="IF", args=[done], result=MoltValue("none")))
             self._emit_removed_frame_exit(
-                slots=[
-                    dot0,
-                    *(
-                        self._emit_removed_frame_slot_load(slot)
-                        for slot in target_slots
-                    ),
-                ],
-                popped=[iter_obj],
+                outer=dot0, target_slots=target_slots, popped=[iter_obj]
             )
             self.emit(MoltOp(kind="LOOP_BREAK", args=[], result=MoltValue("none")))
             self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
@@ -605,8 +598,7 @@ class CallReductionMixin(GeneratorMixinBase):
         # Exhausted: the loop pops its iterator, then the frame clears.
         self.emit(MoltOp(kind="IF", args=[done], result=MoltValue("none")))
         self._emit_removed_frame_exit(
-            slots=[dot0, self._emit_removed_frame_slot_load(target_slot)],
-            popped=[iter_obj],
+            outer=dot0, target_slots=[target_slot], popped=[iter_obj]
         )
         self.emit(MoltOp(kind="LOOP_BREAK", args=[], result=MoltValue("none")))
         self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
@@ -662,8 +654,7 @@ class CallReductionMixin(GeneratorMixinBase):
         # Short-circuit: the reducer stops while the loop still holds its
         # iterator on the stack, then the frame clears.
         self._emit_removed_frame_exit(
-            slots=[dot0, self._emit_removed_frame_slot_load(target_slot)],
-            stack=[iter_obj],
+            outer=dot0, target_slots=[target_slot], stack=[iter_obj]
         )
         self.emit(MoltOp(kind="LOOP_BREAK", args=[], result=MoltValue("none")))
         self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))

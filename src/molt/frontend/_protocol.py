@@ -977,7 +977,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _emit_removed_frame_exit(
         self,
         *,
-        slots: Sequence[MoltValue],
+        outer: MoltValue,
+        target_slots: Sequence[str],
         stack: Sequence[MoltValue] = ...,
         popped: Sequence[MoltValue] = ...,
     ) -> None: ...
