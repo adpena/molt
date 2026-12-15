@@ -687,7 +687,7 @@ the storage settings are streamlined, standardized and typed.
      still falls short and no other slot is building, it empties the kache
      store and the compile cache with every slot lock held (owner rule,
      2026-12-10). Farm gates run rustc directly (HF-1028), so a farm kache
-     store holds only bytes from before 2026-12-14 and this empties it. A Cargo child pays the build floor at its own spawn
+     store holds only bytes from before 2026-12-14 and this empties it. A Cargo child pays for its output class at spawn
      (`guarded_cargo_volumes`), so a pytest gate that builds nothing pays
      none, and on Darwin it admits above any Lima run's reserved bound
      instead of refusing while one is held;
@@ -1506,7 +1506,21 @@ distinct target inodes at exit, excluding shared caches. No repeat grew its targ
 
 Check and Clippy declare 1 GiB for metadata work, twice the largest observed
 target rounded up to a GiB, plus the 1 GiB declared-write reserve. This is
-an estimate for admission, not a filesystem quota. Code generation keeps
-the unmeasured build floor until the store can declare its missing outputs.
+an estimate for admission, not a filesystem quota.
+
+A test build that stops after linking (`cargo test --no-run`) produces
+proof images. Charge the existing cold proof build estimate (20 GiB,
+the size of a multi-profile cold run) plus the same 1 GiB reserve.
+This conservatively budgets a whole build even for a single profile.
+Execution can create arbitrary additional outputs. It and other
+unmeasured code generation keep the build floor. Parse Cargo options
+only up to `--`. A libtest argument cannot declare a smaller write.
+
+On Lima at cab230c604, run 68377358 admitted the outer proof with
+42,332,397,568 bytes free. The runtime build later saw 25,927,229,440
+bytes available. Replaying the runtime plan on that observation admits
+22,548,578,304 bytes instead of requiring 26,843,545,600. Slot admission
+and the between-gate reserve remain in force while images are sparse.
+
 DX projects the existing pinned SDK for its declared Cargo targets so the
 C ABI build script gets the same plan as a runtime proof.
