@@ -658,6 +658,84 @@ writers or roots. Compare [semi-naive evaluation](https://arxiv.org/abs/2105.144
 and [rustc query validation](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation.html)
 (MIT/Apache-2.0).
 
+#### Corpus work and completeness
+
+On molt-linux `c44be71f2b` (`bedb594e`) verified 65,540 of 153,750 module
+occurrences in 1,625.197 s. Two plain module imports still refused. At
+`3f57f21f0d` (`dbadad6d`) both cleared the import step. One then reached a
+module statement refusal. The latter run verified 65,541 module occurrences
+and had 77,329 statement, 10,879 declaration layout, one expression and
+zero import refusals. Both returned 3,544 partial closures and three
+rejected sources. **0/3,547 fully compiled and compared with CPython.**
+Cold SQLGlot verified 108/181 (37 statement and 36 declaration layout
+refusals). Hello after SQLGlot verified 10/26 (15 and one respectively).
+No product cache, optimization, link or guest execution in these runs.
+
+| Frontend work at `3f57f21f0d` | Differential seconds | Work | Cold SQLGlot seconds | Work |
+|---|---:|---|---:|---|
+| Read | 0.507 | 12,514 captures | 0.006 | 185 |
+| Parse, lexical table and syntax checks | 4.545 | 12,514 parses | 0.069 | 185 |
+| Bind declarations and canonical program | 2.053 | 12,514 admissions | 0.039 | 185 |
+| Provider settlement | 1,329.524 | 1,790,227 requests / 538,041 selected names (3.33×) | 76.366 | 6,093 / 1,254 (4.86×) |
+| Demand | 1,314.124 | 26,985 solves / 33,691 catalog visits | 76.291 | 14 / 16 |
+| Propagation | 644.380 | 148,594,954 visits / 24,764,835 transfers (6.00×) | 40.659 | 845,081 / 106,586 (7.93×) |
+| Local initializer scans | 678.561 | 236,090 | 1.038 | 407 |
+| Owner initializer solves | 61.055 | 30,340 (1,814 contextual) | 0.919 | 366 (64 contextual) |
+| Lower | 47.903 | 96,806 attempts, 56,944 imports reused | 0.142 | 181 attempts |
+| Resolve symbols and lift | 73.910 | 225,135 functions | 1.320 | 3,281 |
+| Verify | 8.486 | 225,135 functions | 0.140 | 3,281 |
+| Serialize | 0.090 | 3,547 rows | ≤0.0003 | Includes hello |
+| Wall through newline | 2,038.708 | 574.77 ms/program | 80.149 | First row |
+| TirOp | 216 bytes | 54,944 ops/program including shared references | 216 bytes | 524,954 ops |
+
+These are overlapping intervals. Provider settlement includes demand, which
+includes propagation and can run local scans. Local scans also run before
+settlement. The provider request count includes queries outside the timer.
+Count names per ordered search context and transfers per demand fixpoint.
+A different writer or activation can require another solve for the same
+module. The counters do not establish distinct cross-program contexts for
+all stages. Wall changed considerably between runs even with similar work.
+
+With equal propagation cost per visit and other intervals fixed, one visit
+per transfer would give 423.38 ms/program and 44.62 s for SQLGlot. Even
+free propagation leaves 393.10 ms/program and 39.49 s. This budget tests
+only that repeat. Comparing Linux fragment time with the 645 ms whole
+product target identifies the scale of remaining work, without qualifying
+the 1,000× cell on another machine or at an earlier compilation boundary.
+
+Run `d6043c34` at `0a6b7a0a7b` changes the unit of propagation. An
+initializer or demanded activation enters the frontier once per solve.
+Unresolved aliases wait for their provider, and only ordinary activations
+grow the literal domain. An initializer transfer stays with its live source
+generation under its observed policy, including callback writes. Anonymous
+evaluations, reachability, writer sets and output publication stay local to
+each operation. Earlier verified-import reuse covered only successful
+lowering in the immediately retained closure, after all these solves.
+
+| Same Linux inputs after the change | Differential | SQLGlot |
+|---|---:|---:|
+| Wall through newline | 1,149.470 s (324.07 ms/program) | 99.681 s |
+| Difference from conditional budget | 99.31 ms/program below | 55.06 s above |
+| Transfer visits / distinct | 24,764,835 / 24,764,835 | 106,586 / 106,586 |
+| Propagation | 514.900 s | 47.111 s |
+| Local initializer scans | 21,679 in 25.123 s | 369 in 1.065 s |
+| Owner initializer solves | 27,981 in 44.964 s | 366 in 1.142 s |
+| Provider settlement | 819.604 s | 95.147 s |
+| Demand solves | 26,985 in 805.549 s | 14 in 95.047 s |
+| Read / parse / bind | 0.371 / 3.872 / 1.802 s | 0.006 / 0.080 / 0.044 s |
+| Lower / lift / verify | 40.931 / 63.650 / 7.211 s | 0.169 / 1.586 / 0.180 s |
+| Serialize | 0.088 s | ≤0.0003 s including hello |
+
+The first 2,750 rows took 954.260 s. All 3,547 rows plus SQLGlot and hello
+matched outside timings and checkout paths, including footprints and
+diagnostic positions. No full program matched CPython. The SQLGlot
+regression falsifies the equal-cost projection. Visiting an already seen
+transfer was cheap relative to rebuilding flow across widening catalogs.
+All 14 solves remain, including those after namespace writer changes.
+A solution must distinguish new reads from withdrawals and check the
+contexts it carries across catalogs. The 99.681 s partial Linux result
+alone is 154.5 times the entire 0.645 s target in the Mac product cell.
+
 Run `051ce80a` at `fd9831c185` on the same host bound fragment callees.
 The first SQLGlot row arrived after 158.804 s, including 156.225 s of discovery.
 This is time to a partial answer. Its 76/181 verified modules and hello’s 4/26
