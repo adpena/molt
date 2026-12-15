@@ -412,54 +412,77 @@ this worker launches no reviewer or other agent.
 
 ### Source selection progress and rollback (2026-12-14)
 
-[The measured inventory](../stdlib_lowering_plan.md#source-first-progress-hf-1166-2026-12-14)
-separates standalone compilation from reachable dependencies. Encodings
-already uses upstream members. At `6e6a9896a8` ordinary SDK lookup still
-consults a selected-member list in `_ModuleResolutionCache._stdlib_source`.
-Bootstrap roots take a separate path through `_ensure_core_stdlib_modules`.
-Both must consult one target inventory, including package initializers.
-A pre-existing ordinary package retains its own child path. An admitted
-upstream identity cannot fall through to a rewrite on missing or changed
-bytes. Resolve only reached members and preserve lazy edges in the image.
+The [control and overlay](../stdlib_lowering_plan.md#source-first-progress-hf-1166-2026-12-14)
+measure different questions. At 6e6a9896a8, hello grew from 26 to 253
+planned modules. The entry reached only itself. Eight bootstrap roots
+reached 242 modules. The machinery closure reached 231, overlapping those
+roots. Time to refusal grew from a successful 31.467 seconds to 174.635
+seconds cold and from 4.813 to 51.193 on retry. The failed build has no
+executable and no successful ready time.
 
-The runtime machinery in `_finalize_runtime_import_closure` takes a third
-path. Run `448f737c` on molt-linux selected upstream for discovery and core
-roots. All five cold builds and their retries refused a second owner for
-`importlib` because runtime machinery independently searched the SDK.
-Keep the conflict check. Resolve the three requests through one inventory.
+**First change, zero custody movement.** Replace the selected-name test in
+`_ModuleResolutionCache._stdlib_source` and `UNAVAILABLE_STDLIB_MODULES`
+with one release index. Ordinary discovery, `_ensure_core_stdlib_modules`
+and `_finalize_runtime_import_closure` ask the same resolver, including on
+negative lookups. Rust discovery takes that contract where Python discovery
+has been retired. Run 448f737c found two owners for importlib when runtime
+machinery bypassed the resolver. Preserve the conflict check. The overlay
+was a measurement input only and must not survive as a product switch.
 
-The release index binds each qualified name to its relative path, package
-role and digest. The authority is the release tree at toolchain assembly.
-An import request selects a name under the established package search
-locations. It cannot supply another digest or change a package into a leaf.
-The release generator now supplies the precise relative path to the resolver,
-Rust rooted capture and the SDK audit. It rejects another file or package
-with the same identity in the SDK. The four target releases retain their
-previous selections and runtime import edges. Reusing the union generator's `version_data` in a synthetic 3.15.2 projection
-gave 753 exact paths including 54 package initializers. That index follows
-CPython's stdlib header. The full source census also includes five frozen
-test sources under two roots omitted from that header. Account for those
-as fixture inputs. The installed catalog must distinguish the two sets.
-[PEP 451](https://peps.python.org/pep-0451/) separates module name, origin
-and package search locations. [Build systems à la carte](https://www.microsoft.com/en-us/research/publication/build-systems-la-carte/)
-(ICFP 2018, paper only) motivates retaining demanded dependencies. Rebuilding
-a path from a dotted name loses package identity.
+An index row binds target release, qualified identity, package role, relative
+path, digest, owner and provider edges. Lookup respects admitted application
+precedence and package locations. Parent and children change custody as a
+closed package unit. Refuse conflicting origins or changed bytes. A migrated
+member cannot fall through to an SDK copy. Bind only the requested target's
+inventory, including its absences. An installed compiler uses the same
+receipts as a checkout. [PEP 451](https://peps.python.org/pep-0451/)
+distinguishes module identity, origin and search locations.
 
-Before deleting further rewrites, compare the current and source-first
-closures for hello world, json, re with collections, the SQLGlot driver
-and the parity_modules differential. Record compiled modules, cold and
-ready wall time, peak memory and binary size. A refusal has no executable
-size or successful build latency. Review the mechanism before switching.
-Each cause bucket lands with its passing native and WASM witnesses and
-deletes its redundant consumers in the same revertible change. Roll back
-the whole change, including the provider selection and deletions together.
-Do not retain a runtime fallback or a list of module exceptions.
+**Provenance.** The pinned generator snapshot at CPython v3.15.2 revision
+`5e58eaad7c58df58dfa8ea549c87996e01dd1077` has 753 Python paths including
+54 package initializers. Comparing the actual release tree to that snapshot
+found no missing path. Of 2,060 Lib files, 693 lie outside test, tests and
+idle_test. The header admits 688 of those and 65 test-tree files. The five
+remaining files under __hello__ and __phello__ are frozen fixtures. There
+are 1,367 test-tree files in total. The 952-provider implementation audit
+counts SDK and extension providers as well. It is neither the source index
+nor a provenance test.
 
-[PyCG](https://arxiv.org/abs/2103.00587) (ICSE 2021, paper only) motivates
-a monotone graph closure. [Native Image](https://www.graalvm.org/latest/reference-manual/native-image/)
-(Graal compiler, GPLv2 with Classpath Exception) illustrates reachable-only
-compilation. Neither a whole-Lib eager build nor an import spelling proves
-a Python binding. No upstream implementation was copied.
+**Demand.** Compute the least reachable set of observable bodies and bootstrap
+effects. A mandatory core name is available without compiling its whole
+dependency tree. Introduce a bootstrap edge only for a reached reader or
+observable effect. Let a sealed summary discharge a read at image construction
+when no reachable writer can change it. Reopen the dependency on a conflicting
+writer. A deferred import retains its target in the image and does not publish
+an initialized-module fact. Bootstrap and PEP 810 share the typed initialization
+obligation. The 27 syntax refusals are a compiler capability gap. The migration
+admits zero patches for them. A separately approved subset patch requires an
+upstream digest, a rule and an expiry witness, and retires when that rule closes.
+Share immutable body inputs across programs. Keep each program's roots, writers
+and live module state separate. See [PyCG](https://arxiv.org/abs/2103.00587)
+(ICSE 2021, paper) and [Native Image](https://www.graalvm.org/latest/reference-manual/native-image/)
+(Graal compiler, GPLv2 with Classpath Exception). Neither import spelling nor
+whole-Lib compilation proves a reached binding.
+
+**Release gates and rollback.** Reproduce 26/27/41/181/47 modules and identical
+output bytes on the five control programs before any custody move. Compare
+same-host release builds for startup, size, peak memory, cold and ready wall
+time. The 1,298 already retired encodings lines still need their matched cost
+pair. The hello ceiling is 26 modules. Other cells may add only dependencies
+justified by the program's own demand. A larger image or slower startup
+requires a named Python observable, and every measurement must meet the
+mandatory memory envelope. A refusal fails the gate.
+
+Track the 654 overlapping SDK paths at the control revision, including five
+identical copies, separately from the 228 SDK-only paths needing provider or
+private-support classification. A bucket is the package closures unblocked by
+one independently verified compiler rule, C provider or demand correction.
+Report remaining counts before and after each change. The integrator reviews
+the unifying diff before the first deletion. Migrate a bucket with its consumer
+deletions only after native and Wasm oracle equality and the cost gates pass.
+Revert dependent buckets newest first, each with its selection and deletions
+together. Finish at zero local Python replacements and zero unclassified SDK
+paths. No alternate provider or per-name fallback remains.
 
 ## Problem and evidence
 
@@ -499,12 +522,10 @@ deletes its Molt Python implementation and every consumer of retired interfaces.
 Installed compilers, repository builds, development and release use the same
 selection and bytes. No generated program uses a host Python interpreter.
 
-This design covers source acquisition, selection, packaging, provenance and the
-first asyncio migration. It does not redesign optimization passes, coroutine
-splitting, image heaps or whole-program summaries. Reserved frontend and compiler
-paths are excluded. A reproducer requiring their change is returned to its owner;
-the affected family cannot be labelled complete. Other independent families may
-proceed after the integrator settles this design.
+This design owns acquisition, selection, packaging, provenance, reachability,
+bootstrap demand, image initialization and sealed summaries. Coordinate changes
+to shared compiler owners with the Rust pipeline. A blocked dependency keeps
+the corresponding custody change open.
 
 There is an explicit admission discrepancy: `CPYTHON_RELEASES` contains all four
 pins, while `target_python_policy.py` admits only 3.12, 3.13 and 3.14 and defaults
