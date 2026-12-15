@@ -126,6 +126,8 @@ static GLOBAL: attestation_probe::CountingMiMalloc = attestation_probe::Counting
 
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod tir_reference;
 
 pub use molt_runtime_core::app_bootstrap::AppBootstrapProvider;
 pub use molt_runtime_core::declare_app_bootstrap;

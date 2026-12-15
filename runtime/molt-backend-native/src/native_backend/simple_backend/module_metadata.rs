@@ -698,47 +698,17 @@ impl NativeFinalFunctions {
         ir: SimpleIR,
         wires: Vec<Option<impl AsRef<[u8]>>>,
     ) -> Result<Self, String> {
-        let mut symbols = BTreeSet::new();
-        if ir
-            .functions
-            .iter()
-            .any(|header| !header.ops.is_empty() || !symbols.insert(&header.name))
-        {
-            return Err("terminal declarations have source operations or duplicate symbols".into());
-        }
-        if ir.functions.len() != wires.len() {
-            return Err(
-                "native terminal body row count differs from the declaration table".to_string(),
-            );
-        }
-        let table = molt_ir::FunctionTable::of(&ir.functions);
-        let by_symbol: BTreeMap<_, _> = table.ids().map(|id| (table.symbol(id), id)).collect();
         let mut bodies = Vec::with_capacity(wires.len());
-        for (declaration, wire) in ir.functions.iter().zip(wires) {
-            let body = match (declaration.is_extern, wire) {
-                (true, None) => {
+        molt_ir::tir::serialize::read_terminal_functions(
+            &ir.functions,
+            wires,
+            |_, declaration, body| {
+                let body = body.unwrap_or_else(|| {
                     crate::tir::lower_from_simple::lower_to_tir(environment, declaration)
-                }
-                (false, Some(bytes)) => {
-                    molt_ir::tir::serialize::deserialize_tir_function(bytes.as_ref(), &|name| {
-                        by_symbol.get(name).copied()
-                    })
-                    .filter(|body| {
-                        body.name == declaration.name
-                            && body.return_abi == declaration.return_abi
-                            && body.param_names == declaration.params
-                    })
-                    .ok_or_else(|| format!("invalid terminal body for `{}`", declaration.name))?
-                }
-                _ => {
-                    return Err(format!(
-                        "native terminal body ownership differs for `{}`",
-                        declaration.name
-                    ));
-                }
-            };
-            bodies.push((declaration.is_extern, body));
-        }
+                });
+                bodies.push((declaration.is_extern, body));
+            },
+        )?;
         Ok(Self::from_final_tir(ir, bodies))
     }
 

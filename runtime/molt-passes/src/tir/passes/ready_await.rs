@@ -61,7 +61,7 @@ fn ready_operand(func: &TirFunction, value: ValueId, ready_bodies: &HashSet<Func
                         .is_some_and(|callee| ready_bodies.contains(&callee))
                 {
                     found_constructor = true;
-                } else if let Some(operand) = super::value_identity::copy_value_source(op) {
+                } else if let Some(operand) = op.copy_value_source() {
                     work.push(operand);
                 } else if op.opcode == OpCode::Copy
                     && op.origin.is_some_and(copy_kind_mints_owned_alias_ref_table)

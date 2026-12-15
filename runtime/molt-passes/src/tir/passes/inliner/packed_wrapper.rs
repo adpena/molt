@@ -403,7 +403,7 @@ fn trace<'a>(
                 } else {
                     events.push(Event::Transport);
                 }
-            } else if let Some(v) = value_identity::copy_value_source(op) {
+            } else if let Some(v) = op.copy_value_source() {
                 let value = *sources.get(&v)?;
                 if op.checked_call_result_source().is_some()
                     && !matches!(value, Source::CallResult(_))

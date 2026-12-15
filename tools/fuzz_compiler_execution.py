@@ -3,9 +3,13 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
-from molt.cli.output import build_output_path, json_command_failure, read_json_payload
+from molt import python_interpreter
+from molt.python_environment_identity import PythonIdentityVerifier
+from tools.compat.backends import BackendResult, TirCorpus
+from tools.compat.comparison import Outputs
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,23 +37,86 @@ def fuzz_build_env() -> dict[str, str]:
     return env
 
 
-def run_cpython(source_path: str, timeout: float) -> tuple[str, str, int | None]:
-    env = {**os.environ, "PYTHONHASHSEED": "0"}
+def resolve_fuzz_oracle() -> tuple[str, ...]:
+    """Bind the pinned target once for generation and all reduction probes."""
+    with PythonIdentityVerifier() as verifier:
+        return python_interpreter.resolve_target_python_command(
+            python_interpreter.parse_target_python_version(None),
+            verifier=verifier,
+            override=os.environ.get("MOLT_DIFF_PYTHON", "").strip() or None,
+            cwd=_repo_root(),
+        )
+
+
+def run_guest(
+    command: list[str], timeout: float, env: dict[str, str]
+) -> tuple[str, str, int | None]:
     guard = _harness_memory_guard()
     limits = guard.limits_from_env("MOLT_TEST_SUITE", env)
     try:
-        result = guard.guarded_completed_process(
-            [sys.executable, source_path],
+        process = guard.guarded_completed_process(
+            command,
             prefix="MOLT_TEST_SUITE",
             capture_output=True,
-            text=True,
+            text=False,
             timeout=timeout,
             env=env,
             limits=limits,
         )
-        return result.stdout, result.stderr, result.returncode
     except subprocess.TimeoutExpired:
         return "", "", None
+    result = BackendResult.from_process(process)
+    if result.timed_out:
+        return "", result.stderr, None
+    if (
+        process.cancelled
+        or not process.descendants_closed
+        or result.infrastructure_failure is not None
+        or result.rss_limit_exceeded
+        or result.guard_signal is not None
+        or result.stdout is None
+    ):
+        raise RuntimeError(f"Fuzz guest did not complete: {command!r} {result.stderr}")
+    return result.stdout, result.child_stderr or "", result.returncode
+
+
+def run_fuzz_targets(
+    source_path: str,
+    oracle: tuple[str, ...],
+    profile: str,
+    timeout: float,
+    targets: tuple[str, ...],
+    reference: tuple[TirCorpus, Outputs] | None = None,
+) -> dict[str, BackendResult]:
+    """Use the corpus adapters, compiler selection and per-target deadlines."""
+    from tests import molt_diff
+    from tools.compat.backends import BackendAvailability, ItemBudget, TimeoutPolicy
+
+    if not targets:
+        raise ValueError("no comparison targets")
+    policy = TimeoutPolicy(timeout, tuple((name, timeout, timeout) for name in targets))
+    budget = ItemBudget.start(policy, targets, cpython=False)
+    context = molt_diff._backend_execution_context(
+        source_path, oracle, profile, None, budget=budget
+    )
+    context = replace(
+        context, reference=reference, batch_build=molt_diff._cross_batch_build
+    )
+    results: dict[str, BackendResult] = {}
+    for name in targets:
+        result = molt_diff._run_backend_for_diff(
+            backend=name, file_path=source_path, context=context
+        )
+        if isinstance(result, BackendAvailability):
+            raise RuntimeError(f"{name} unavailable: {result.reason}")
+        if (
+            result.infrastructure_failure
+            or result.resource_failure
+            or result.guard_signal
+        ):
+            raise RuntimeError(f"{name} did not complete: {result.stderr}")
+        results[name] = result
+    return results
 
 
 def compile_molt(
@@ -58,67 +125,39 @@ def compile_molt(
     timeout: float,
     env: dict[str, str],
 ) -> tuple[str | None, str]:
-    cmd = [
-        sys.executable,
-        "-m",
-        "molt.cli",
-        "build",
-        "--profile",
-        profile,
-        "--deterministic",
-        "--json",
-        source_path,
-    ]
-    guard = _harness_memory_guard()
-    limits = guard.limits_from_env("MOLT_TEST_SUITE", env)
+    """Compile through the same persistent compiler used for comparison."""
+    from tests import molt_diff
+    from tools.compat.backends import BackendExecutionContext, ItemBudget, TimeoutPolicy
+
+    policy = TimeoutPolicy(timeout, (("native", timeout, timeout),))
+    budget = ItemBudget.start(policy, ("native",), cpython=False)
+    context = BackendExecutionContext(
+        target_python=python_interpreter.parse_target_python_version(None),
+        molt_cli_python=sys.executable,
+        build_profile=profile,
+        capabilities=molt_diff._diff_capabilities(env),
+        environment=env,
+        budget=budget,
+    )
+    source = Path(source_path).resolve()
+    binary = source.with_suffix(".bin")
     try:
-        result = guard.guarded_completed_process(
-            cmd,
-            prefix="MOLT_TEST_SUITE",
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=env,
-            cwd=str(_repo_root()),
-            limits=limits,
+        result = molt_diff._cross_batch_build(
+            "native", str(source), source.parent, binary, context, env
         )
     except subprocess.TimeoutExpired:
         return None, "Molt build timed out"
-
-    if result.returncode != 0:
-        return (
-            None,
-            f"Molt build failed (rc={result.returncode}): "
-            f"{json_command_failure(result.stdout, result.stderr)}",
-        )
-    try:
-        binary = build_output_path(read_json_payload(result.stdout))
-    except ValueError as exc:
-        return None, f"Molt build output: {exc}"
-
-    if not Path(binary).exists():
-        return None, f"Binary not found at {binary}"
-
-    return binary, ""
-
-
-def run_molt_binary(
-    binary_path: str,
-    timeout: float,
-    env: dict[str, str],
-) -> tuple[str, str, int | None]:
-    guard = _harness_memory_guard()
-    limits = guard.limits_from_env("MOLT_TEST_SUITE", env)
-    try:
-        result = guard.guarded_completed_process(
-            [binary_path],
-            prefix="MOLT_TEST_SUITE",
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=env,
-            limits=limits,
-        )
-        return result.stdout, result.stderr, result.returncode
-    except subprocess.TimeoutExpired:
-        return "", "", None
+    if result.timed_out:
+        return None, "Molt build timed out"
+    if (
+        result.infrastructure_failure
+        or result.resource_failure
+        or result.guard_signal
+        or result.returncode == 127
+    ):
+        raise RuntimeError(f"batch compiler failed: {result.stderr}")
+    if result.returncode:
+        return None, f"Molt build failed (rc={result.returncode}): {result.stderr}"
+    if not binary.is_file():
+        raise RuntimeError(f"missing batch compiler output at {binary}")
+    return str(binary), ""

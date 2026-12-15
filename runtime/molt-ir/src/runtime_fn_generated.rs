@@ -12702,12 +12702,9 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         params: 3,
         param_types: PARAMS_WWW,
         result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFD4CD956AC3,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
+        callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -12719,12 +12716,9 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         params: 1,
         param_types: PARAMS_W,
         result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF5F7EA348A7,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
+        callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -15608,7 +15602,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
             trampoline: Some(RuntimeCallableTrampolineAbi::CallFrame),
         }),
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -18672,7 +18666,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -22900,7 +22894,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -24036,7 +24030,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -24050,7 +24044,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -24064,7 +24058,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -24140,7 +24134,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -24250,7 +24244,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -24264,7 +24258,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -38870,7 +38864,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: None,
         callable: None,
         result: RuntimeReturnContract::Void,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::Void),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -39864,7 +39858,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -41701,7 +41695,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -41783,7 +41777,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::BorrowedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::BorrowedValue),
         effects: RuntimeEffects::NothrowRead,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -52015,7 +52009,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: None,
         callable: None,
         result: RuntimeReturnContract::Void,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::Void),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -53896,7 +53890,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "31dc06acf471d3fcfc741c558b3148f9a77faa834b7166269666eeabb0f5ebfa";
+    "3bfc81265c1b08338152c1c9419b23f89ecdc1ca8fbb49055f377c6aa07a0f9a";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {
@@ -53908,6 +53902,29 @@ pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> 
 pub fn runtime_raw_abi(symbol: &str, arity: usize) -> Option<RuntimeFn> {
     let function = RuntimeFn::from_symbol(symbol)?;
     (function.form() == RuntimeCallForm::RawCall && function.params() == arity).then_some(function)
+}
+/// The code-slot operand preceding a helper's borrowed objects.
+pub const fn code_slot_prefix(kind: crate::OpKind) -> Option<crate::code_slots::CodeSlotPrefix> {
+    match kind {
+        crate::OpKind::FunctionInitCompiled => Some(crate::code_slots::CodeSlotPrefix::Slot),
+        crate::OpKind::NamespaceCodeCompiled => Some(crate::code_slots::CodeSlotPrefix::Slot),
+        crate::OpKind::CodeSlotSet => Some(crate::code_slots::CodeSlotPrefix::Slot),
+        crate::OpKind::CodeSlotsInit => Some(crate::code_slots::CodeSlotPrefix::Count),
+        _ => None,
+    }
+}
+
+pub const CODE_SLOT_MAX_WORDS: usize = 7;
+
+/// Fixed sequence constructors take a borrowed word range.
+pub const fn fixed_sequence_constructor(kind: crate::OpKind) -> Option<RuntimeFn> {
+    match kind {
+        crate::OpKind::BuildList => Some(RuntimeFn::ListFromValues),
+        crate::OpKind::BuildTuple => Some(RuntimeFn::TupleFromValues),
+        crate::OpKind::ListNew => Some(RuntimeFn::ListFromValues),
+        crate::OpKind::TupleNew => Some(RuntimeFn::TupleFromValues),
+        _ => None,
+    }
 }
 
 /// Explicitly admitted positional op calls; every target consumes this mapping.
@@ -54099,7 +54116,6 @@ pub const fn preserved_op_runtime_fn(kind: crate::OpKind) -> Option<RuntimeFn> {
         crate::OpKind::DictNew => Some(RuntimeFn::DictNew),
         crate::OpKind::DictPop => Some(RuntimeFn::DictPop),
         crate::OpKind::DictPopitem => Some(RuntimeFn::DictPopitem),
-        crate::OpKind::DictSet => Some(RuntimeFn::DictSet),
         crate::OpKind::DictSetdefault => Some(RuntimeFn::DictSetdefault),
         crate::OpKind::DictSetdefaultEmptyList => Some(RuntimeFn::DictSetdefaultEmptyList),
         crate::OpKind::DictStrIntInc => Some(RuntimeFn::DictStrIntInc),
@@ -54150,7 +54166,6 @@ pub const fn preserved_op_runtime_fn(kind: crate::OpKind) -> Option<RuntimeFn> {
         crate::OpKind::FunctionInitCompiled => Some(RuntimeFn::FunctionInitCompiled),
         crate::OpKind::Ge => Some(RuntimeFn::Ge),
         crate::OpKind::GetAttrName => Some(RuntimeFn::GetAttrName),
-        crate::OpKind::GetAttrNameDefault => Some(RuntimeFn::GetAttrNameDefault),
         crate::OpKind::Getframe => Some(RuntimeFn::Getframe),
         crate::OpKind::GpuBarrier => Some(RuntimeFn::GpuBarrier),
         crate::OpKind::GpuBlockDim => Some(RuntimeFn::GpuBlockDim),
@@ -54213,18 +54228,8 @@ pub const fn preserved_op_runtime_fn(kind: crate::OpKind) -> Option<RuntimeFn> {
         crate::OpKind::Matmul => Some(RuntimeFn::Matmul),
         crate::OpKind::Missing => Some(RuntimeFn::Missing),
         crate::OpKind::Mod => Some(RuntimeFn::Mod),
-        crate::OpKind::ModuleCacheDel => Some(RuntimeFn::ModuleCacheDel),
-        crate::OpKind::ModuleCacheGet => Some(RuntimeFn::ModuleCacheGet),
-        crate::OpKind::ModuleCacheSet => Some(RuntimeFn::ModuleCacheSet),
-        crate::OpKind::ModuleDelGlobal => Some(RuntimeFn::ModuleDelGlobal),
-        crate::OpKind::ModuleDelGlobalIfPresent => Some(RuntimeFn::ModuleDelGlobalIfPresent),
-        crate::OpKind::ModuleGetAttr => Some(RuntimeFn::ModuleGetAttr),
-        crate::OpKind::ModuleGetGlobal => Some(RuntimeFn::ModuleGetGlobal),
-        crate::OpKind::ModuleGetName => Some(RuntimeFn::ModuleGetName),
-        crate::OpKind::ModuleImportFrom => Some(RuntimeFn::ModuleImportFrom),
         crate::OpKind::ModuleImportStar => Some(RuntimeFn::ModuleImportStar),
         crate::OpKind::ModuleNew => Some(RuntimeFn::ModuleNew),
-        crate::OpKind::ModuleSetAttr => Some(RuntimeFn::ModuleSetAttr),
         crate::OpKind::Mul => Some(RuntimeFn::Mul),
         crate::OpKind::NamespaceCodeCompiled => Some(RuntimeFn::NamespaceCodeCompiled),
         crate::OpKind::Ne => Some(RuntimeFn::Ne),
@@ -54234,14 +54239,12 @@ pub const fn preserved_op_runtime_fn(kind: crate::OpKind) -> Option<RuntimeFn> {
         crate::OpKind::ObjectNewBound => Some(RuntimeFn::ObjectNewBound),
         crate::OpKind::OperatorIndex => Some(RuntimeFn::OperatorIndex),
         crate::OpKind::Ord => Some(RuntimeFn::Ord),
-        crate::OpKind::OrdAt => Some(RuntimeFn::OrdAt),
         crate::OpKind::Pos => Some(RuntimeFn::Pos),
         crate::OpKind::Pow => Some(RuntimeFn::Pow),
         crate::OpKind::PowMod => Some(RuntimeFn::PowMod),
         crate::OpKind::PrintNewline => Some(RuntimeFn::PrintNewline),
         crate::OpKind::PropertyNew => Some(RuntimeFn::PropertyNew),
         crate::OpKind::Raise => Some(RuntimeFn::Raise),
-        crate::OpKind::RangeNew => Some(RuntimeFn::RangeNew),
         crate::OpKind::ReprFromObj => Some(RuntimeFn::ReprFromObj),
         crate::OpKind::Round => Some(RuntimeFn::Round),
         crate::OpKind::Rshift => Some(RuntimeFn::Rshift),
@@ -54269,7 +54272,6 @@ pub const fn preserved_op_runtime_fn(kind: crate::OpKind) -> Option<RuntimeFn> {
         crate::OpKind::StringEq => Some(RuntimeFn::StringEq),
         crate::OpKind::StringFind => Some(RuntimeFn::StringFind),
         crate::OpKind::StringFindSlice => Some(RuntimeFn::StringFindSlice),
-        crate::OpKind::StringFormat => Some(RuntimeFn::StringFormat),
         crate::OpKind::StringJoin => Some(RuntimeFn::StringJoin),
         crate::OpKind::StringLower => Some(RuntimeFn::StringLower),
         crate::OpKind::StringLstrip => Some(RuntimeFn::StringLstrip),

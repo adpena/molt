@@ -5,9 +5,16 @@
 > Current authorities: `docs/design/foundation/call_anatomy.md` and `78_whole_program_type_flow.md`.
 
 
-Status: implemented 2026-10-11 (HF-87 follow-up). Owner: compiler midend. Each pass in the table
-retires when TIR covers its fact family and backends consume typed IR
-([77_architecture_convergence.md](77_architecture_convergence.md)).
+## Retirement on 2026-12-14
+
+The rest of this document records the October 2026 design. Commit
+`e605908087` removed the shared SimpleIR optimization pipeline. Its
+name-based reference-count skip calculation had no remaining caller.
+HF-214 removes that calculation and the unused SimpleIR constant map.
+Counted loops read their typed SSA constants in
+`runtime/molt-passes/src/tir/passes/counted_loop/facts.rs`.
+See [architecture convergence](77_architecture_convergence.md) and
+[HF-214](../../agent/V1_HANDOFF_FINDINGS.md) for remaining validation.
 
 ## Problem
 

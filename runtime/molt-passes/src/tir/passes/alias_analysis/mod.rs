@@ -84,12 +84,13 @@ use regions::typed_slot_obj_offset;
 // classifiers are re-exported so external consumers keep using the
 // `alias_analysis::classify_copy_kind` (etc.) paths. The remaining helpers are
 // consumed only by this module's own region/alias logic.
+use copy_kind::copy_kind_is_memory_inert;
 pub use copy_kind::copy_kind_reaches_no_incref_passthrough;
 pub(crate) use copy_kind::{
     CopyLowering, classify_copy_kind, copy_kind_is_exception_creation_ref,
-    copy_kind_is_explicit_no_heap_move, copy_kind_mints_owned_value, copy_kind_raw_carrier_type,
+    copy_kind_mints_owned_value, copy_kind_raw_carrier_type,
 };
-use copy_kind::{copy_kind_is_memory_inert, copy_original_kind};
+use molt_ir::tir::ops::copy_kind_is_explicit_no_heap_move;
 
 // ===========================================================================
 // AliasUnionFind — transparent-copy alias roots
@@ -432,9 +433,7 @@ impl AliasAnalysisResult {
     }
 
     fn copy_region(op: &TirOp) -> MemRegion {
-        if copy_kind_is_explicit_no_heap_move(copy_original_kind(op))
-            || copy_kind_is_memory_inert(op)
-        {
+        if copy_kind_is_explicit_no_heap_move(op.origin) || copy_kind_is_memory_inert(op) {
             MemRegion::ScalarRegister
         } else {
             MemRegion::GenericHeap

@@ -4,6 +4,11 @@
 //! converts, and how the walk visits a function, lives here once for every
 //! native backend.
 
+#[path = "../../../molt-passes/src/tir/semantics/abi/bindings.rs"]
+mod bindings;
+#[path = "../../../molt-passes/src/tir/semantics/abi/word.rs"]
+mod word;
+
 mod buffer;
 pub(crate) mod builder;
 pub(crate) mod callable;

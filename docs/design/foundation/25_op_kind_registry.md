@@ -446,7 +446,12 @@ Closed in the current audit: the repr-identity ops (`cast`, `widen`, `copy_var`)
 
 **`classifier_silent_fallthrough = 0` — CLOSED.** The 207 table-visible transparent-alias decisions now live in `classifier_transparent_alias`, a generated table distinct from `classifier_no_heap_move`. This preserves the same leak-safe drop-insertion behavior (`TransparentAlias`, never `OwnedValue`) while making each known decision explicit: a future ownership promotion must move the kind out of the transparent-alias table and into `classifier_owned_value` with matching backend evidence, rather than hiding behind the `_ => TransparentAlias` default.
 
-**`mapped_never_emitted` — frontend-only mapper dormancy.** The module phase re-lifts post-pipeline SimpleIR on every build, so `kind_to_opcode` MUST recognize generated round-trip spellings even when the *frontend* never emits them. Verified round-trip outputs (benign): `build_list`, `get_attr`, `set_attr`, `for_iter`, `yield`, `yield_from`, `checked_add`, `checked_mul`, `exception_pending`, `iter_next_unboxed`, … The prior `floordiv`/`floor_div` schism is closed in the live registry: canonical spelling is frontend `floordiv`, `floor_div` remains a table-visible alias, and `lower_to_simple` emits `floordiv` so round-trip output no longer recreates the old split. The remaining entries are alias arms such as `load_attr`/`store_attr`/`get_iter`/`const_int`/`call_function` plus generated round-trip vocabulary; they are benign as long as the alias set stays explicit and generated.
+**`mapped_never_emitted` measures frontend emission.** The production
+module phase operates on TIR. It does not project every function back to
+SimpleIR and lift it again. An alias or transport test can explain why a
+mapper accepts a spelling. Neither establishes a production source. The
+registry spells floor division `floordiv` and identifies `floor_div` as an
+alias. The transport emits the canonical spelling.
 
 D5 and D6 measure absence from the Python serialization handlers. They do not
 enumerate typed pass producers. For example, terminal ownership in
@@ -919,7 +924,7 @@ test module owns this API. It retains only the baseline answers. The branch
 test now returns different values on its two edges. The boxed-add test
 uses the same function fixture as the generator. The observer visits
 mutations even if a pass forgets to report a change. The typed observation
-point identifies the SimpleIR round trip, pass position within a specific
+point identifies the pass position within a specific
 pipeline, optional snapshot restoration, late stage, cleanup or exit.
 Repeated passes can share a name. The name is only a diagnostic.
 
@@ -935,10 +940,10 @@ injects a sign loss and checks that replay after a text round trip keeps
 that error, refuses a different pass position and discards a redundant
 positive sign. This is a local minimum over the tried edits.
 
-The wire round trip projects the input through the actual SimpleIR producer
-and consumer before late expansion. A branch with arguments exercises
-the transport's slot stores and loads. After lifting, an immutable
-result follows the SSA operand identified by `copy_value_source`. The
+The judge executes the supplied TIR directly. Its scalar transformation
+test used to project through SimpleIR to check transport aliases and
+operand order. Wire tests belong to the transport itself. An immutable
+result follows the SSA operand identified by `TirOp::copy_value_source`. The
 registry's explicit no-heap move classification replaces a repeated
 list of five operation kinds in that query. A different Copy can still
 denote an arbitrary runtime operation. Forwarding a value grants no
@@ -995,7 +1000,7 @@ test -s "$scratch/python.out"
 
 #### Beyond immutable observations
 
-The remaining test host needs the real isolate. Linking it into the normal
+The runtime test host uses the real isolate. Linking it into the normal
 pass library would join the compiler and runtime dependency graphs. Keep
 the host in a test target that can already own an attached runtime. The
 stepper must borrow an isolate for the lifetime of its handles. Bind
@@ -1003,6 +1008,42 @@ stepper must borrow an isolate for the lifetime of its handles. Bind
 with arguments in the entry's physical order. An address without that
 signature cannot be called. Do not infer the callee from the expected
 expansion or turn arbitrary runtime addresses into Rust function pointers.
+For mixed machine helpers the import declares each argument in `word_params`.
+An owned result follows the normal call protocol. A raw result requires
+`raw_result` to distinguish an integer predicate from a discarded status.
+Only borrowed objects and exact integer words are admissible. The generated
+binding checks arity and converts a zero or one predicate to a TIR integer
+without adopting a reference. Other raw helpers remain unavailable.
+The `CodeIs` primitive reads the live function entry. Document functions
+share a trampoline, so both this comparison and callback dispatch resolve
+the current code object's slot to a document function ID. A missing binding
+refuses execution. A native builtin has a different entry.
+A boxed call returning `poll_result` yields the pending immediate or an
+owned ready result. Only `runtime_poll` entries take a frame address and
+are excluded from the generated object-call targets for that reason. The
+`IsPending` primitive compares the word with the ABI sentinel. A compiled activation owns its source location and binding homes. The
+judge uses its linked record even while an inline class body has another
+record on top. Writing the enclosing location into the class record lost
+the class traceback after frame location placement. CPython and native
+both kept the second traceback frame for a class body evaluating `1 // 0`.
+An explicit raise in the class body was the unaffected control.
+
+Taking a local suspends its borrowed views. Only the owned result of
+that take can restore the original publication to the same slot. A view
+still checks that the slot holds its original word. A fresh store of an
+equal word cannot restore the publication. Returning the owned result
+ends its link to that frame.
+
+The `TaskWait` primitive lends the current poll frame and a pollable
+child to the runtime scheduler. A missing frame or invalid child refuses
+execution. The `raw_attribute_targets` rows join each cached
+attribute access to its typed runtime entry. Both consumers use the same
+borrowed UTF-8 name and site. The ABI
+generator checks the machine signature and owned result.
+Binary owned
+selections declare `select_right_when_truthy`. Native lowering and reference
+execution use the same generated pair of operand indices. Both test operand
+zero once and retain only the selected result.
 
 Each comparison needs two fresh executions constructed from one input
 graph. Preserve shared references inside a graph, including the case
@@ -1042,7 +1083,7 @@ with `-I -S -B`. The earlier front-half-unit experiment took 52.3 and
 20 ms respectively. These times exclude compilation (26.64 s for the
 trunk-based passes test build).
 
-The second corpus runs both target plans and the SimpleIR round trip. In
+The historical second corpus ran both target plans and the then-active SimpleIR round trip. In
 a 2,574-case run both standalone dev builds reproduced every line of the
 CPython output. Cranelift took 150.901 s to build and 122 ms to run. LLVM
 took 134.225 s and 97 ms. These build times include rebuilding the compiler
@@ -1588,6 +1629,250 @@ with uv CPython `-I`. Their
 output belongs in the slice 1 receipt. No timing in this section was
 re-measured.
 
+#### Corpus lifetime and independent checks (2026-12-14)
+
+For a repeatable development sample, pass
+`--tir-reference --tir-sample --files-from <corpus>` to `tests/molt_diff.py`.
+After normal discovery, rank repository-relative paths by SHA-256 within
+each suite and merge by the fraction already sampled, up to 200 programs.
+This keeps discovery order and prior verdicts out of selection. Report the
+sample separately from the full run. On molt-linux select the
+`tir.reference.sample` cell for a development change and
+`tir.reference.corpus` for background measurement. Both use
+`--files-from tests/differential/tir_suites.txt` and the suite-owned
+discovery rules. The original 3,472 programs and the HF-829 witness
+give 3,473 at `231eedf46e`. Report the selected count on each revision.
+
+In debug builds the pass manager checks structural validity and async
+work coverage against the last checked body under the same target and
+environment. Exact typed equality reuses those results. Even a pass
+declared read-only with zero counters must reestablish them if it changed
+the body. The observer still sees every pass boundary, including unchanged
+ones. The final pipeline checks remain independent.
+
+Use the same differential entry for three questions on a file list.
+
+* Route with `--tir-reference --tir-scope final --json-output before.json`.
+  Execute the accepted module at FinalizeDrops. Compare stdout, stderr
+  and exit against both CPython and the compiled guest. Report a TIR
+  difference, disagreement below matching TIR, or a common wrong answer.
+  That last class includes shared runtime and stdlib faults. It cannot
+  locate the defect uniquely. Missing executions remain unresolved.
+  Read each target's route on its TIR output line as the program finishes.
+  The JSON table collects the same routes at the end of the run.
+* Name the first differing stage with `--tir-reference --tir-scope passes`
+  (the default scope). Replay accepted transformations in order. A final
+  observation alone cannot name the first differing pass.
+* Check the same corpus after a change with
+  `--tir-reference --tir-baseline before.json --json-output after.json`.
+  Compare the SHA-256 of each length-prefixed byte stream followed by the
+  exit status, per target. List changed and unresolved paths separately.
+  The comparison cannot see the order between stdout and stderr or an
+  unprinted finalizer.
+
+Deadline rows name the phase that stopped. A compiler deadline can
+prevent TIR execution entirely. A compiled program deadline preserves
+any TIR observations already made. Neither provides a backend verdict.
+The judge reports its own step and callback budgets separately.
+
+One serial stream is the default. With an explicit `--jobs N` the
+differential pool schedules the selected paths across up to N workers
+under the suite memory guard. The parent builds the reference executable
+once. Each worker owns a judge and a batch compiler for its lifetime.
+The parent checks worker closure and merges results by repository path.
+
+The scheduled native cell reserves 8 GiB per shard through the existing
+differential scheduler. On 2026-12-15 ten shards at `3e17535107` crossed
+the 37.40 GiB tree limit at 37.45 GiB. The largest process reached
+4.18 GiB. Allow that peak alongside one shard's share of the observed
+tree (3.75 GiB), rounded up. At the same budget the scheduler admits four
+shards. It can admit fewer under pressure. The stopped run retained 693
+visible observations in 78.76 slot minutes. Worker output for successes
+was suppressed, so this cannot establish a rate or an agreement count.
+The parent now publishes the typed observation at each completion before
+filtering detailed worker output. Only a closed run establishes coverage.
+
+The comparison unit is a program on one selected backend. Each stream owns
+one guarded reference process and the differential batch compiler. A
+request carries the actual backend document, target pipeline, capabilities,
+module roots, guest command name, oracle executable, exit status and both
+byte lengths. Replay runs inside the adapter's output lease. Native and LLVM
+supply the path they launch and WASI supplies its program name. The
+differential adapters pass no trailing guest arguments. The runtime takes
+separate lists for sys.argv and sys.orig_argv from that invocation. Reading
+the test process arguments can change branches before the first pass.
+Each transaction installs the guest inputs before publishing the runtime.
+Empty roots explicitly clear the search input for that request. HF-954
+shows why inheriting the corpus process's roots can misroute a difference.
+Replies use a separate channel so guest bytes cannot impersonate an
+observation. Consume one reply before retiring
+that document. Report a refused execution separately from a differing
+observation. A matching prefix alone earns no agreement. A backend-only
+difference requires completed reference replay against pinned CPython 3.15.
+
+The linked runtime publishes static references into its registry. Its
+test image therefore retains immutable registry backing until the corpus
+process exits, bounded by 16,384 images and 512 MiB for blobs, ready words
+and the per-image array of unbound slots. Registry validation measures the
+widest global layout while checking names. Admission reserves that width
+before the first foreign-globals lookup needs storage. Switch only
+between runtime transactions, after checking ready words. Each observation owns a fresh heap transaction, frame stack, slot
+bindings and fuel. There is no cross-program guest state reuse.
+
+For seed 821, case 246, the validator counted ten retired definitions as
+weaker integer carriers. The reduced pass input is `%0 = ConstInt 1`,
+`%1 = Copy %0`, `return %1`, with both definitions typed I64. After
+forwarding, only %0 exists. Profiling the retained type annotation for
+%1 fabricated a default carrier. Compare the intersection of actual SSA
+definitions. The same test must still reject a surviving %0 that widens.
+Input refinement derives the return type from the return operands before
+optimization, so a generator return hint cannot explain this transition.
+
+[Monty](https://github.com/pydantic/monty/tree/1bb5b87fbb9003e9edf6e45e6770ec44ee253e67)
+([MIT](https://github.com/pydantic/monty/blob/1bb5b87fbb9003e9edf6e45e6770ec44ee253e67/LICENSE),
+Pydantic Services Inc.) is design evidence only. Its
+[resource types](https://github.com/pydantic/monty/blob/1bb5b87fbb9003e9edf6e45e6770ec44ee253e67/crates/monty-types/src/resource.rs)
+distinguish time, memory and recursion exhaustion. Budget exhaustion
+cannot establish a semantic difference. Its
+[resumable execution](https://github.com/pydantic/monty/blob/1bb5b87fbb9003e9edf6e45e6770ec44ee253e67/crates/monty/src/run_progress.rs)
+keeps the executor, suspended VM, heap and pending operations together.
+A Molt restart from the last agreeing boundary would also require owned
+handles, exception state, delayed releases, runtime globals, consumed
+input and committed output. Copying registers alone would share writes
+and duplicate effects. Until all of those can be restored, replay from
+entry and skip only unobserved row changes. Monty's
+[CPython exclusions](https://github.com/pydantic/monty/blob/1bb5b87fbb9003e9edf6e45e6770ec44ee253e67/crates/monty-datatest/vendor/cpython/skips.toml)
+give each exclusion a reason. Molt retains the verified subset contract
+as its sole behavior authority and CPython as sole oracle. No judge-local
+exceptions or output normalization.
+
+#### Execution evidence for HF-1029 and HF-214
+
+Use the generating registry's ProofKind and the allocation's typed
+definition. The old ledger list predates BoundsChecked and the retirement
+of the old closed-field key. Do not make that list a second registry.
+The reference host inspects operands before the effect, holds the witness
+on the suspended caller and checks results before their first use.
+Checking a result after an exception would read the exception sentinel.
+Count entries through nested TIR calls, check pending state on both
+edges and compare successful scalar tags, ranges and inline limits.
+Recompute signed add, subtract and multiply in i128 before execution.
+A claimed exact sum outside i64 fails even when later code discards it.
+Read list and tuple storage before an indexed mutation.
+
+Observe the class statement through the runtime stamp while the object
+is pinned. Watch terminal release without retaining the instance, checking
+live weak references and finalizers before storage retires. This samples
+allocation and death. Intermediate class changes, transitive releases,
+global observers and reliance after a producer has disappeared still need
+checks at each use. A checked edge establishes only that execution.
+Report unchecked observations separately, including non-arithmetic
+I64Exact producers and deaths that were never seen. Refused paths,
+unreached proofs and discarded operations provide no positive evidence.
+
+The old SimpleIR constant folders and name-based pairing are absent from
+the current pipeline. For their successors compare the result on each
+side of a rewrite and test the asserted precondition even when results
+agree. A changed claim names the stage where execution first contradicts
+it. Neither the number of checks nor a matching final answer discharges
+a missing reliance edge.
+
+#### Judge boundaries and first migration
+
+One operation row selects a primitive or a late-TIR body. Generate the
+selection for execution, folding and lowering from `op_kinds.toml`.
+StringFormat now uses a runtime_call row. The two borrowed arguments
+go to FormatBuiltin with an owned result and a pending exception edge.
+The generated contract takes precedence over export spelling in both
+the judge and the shared backend walker. The old spelling lookup picked
+a different helper and stopped 119 corpus programs.
+
+RangeNew, GetAttrNameDefault, Abs, FrameLocals and generator send, throw
+and close use the same generated call contract. For these preserved
+operations the ABI supplies arity and custody. OrdAt uses its typed
+opcode until terminal expansion to CallRuntime. The judge uses the same
+entry on either side of expansion. The checked-loop pass emits
+ShortAsciiSnapshot directly as CallRuntime. Its compiler-only import
+declares a boxed argument and a borrowed result in `runtime_abi.toml`.
+The generated invocation accepts both the inline integer and None
+without exposing a new Python callable.
+
+A builtin with a dedicated wire kind selects that entry before generic
+builtin lookup. Method cache sites belong to the immutable execution
+image, so distinct cloned operations retain distinct sites. Stateful
+locals belong to a poll function, identified by its entry address in a
+compiled image and by its function slot when a trampoline is shared.
+The task kind selects one ABI layout in the shared bindings module.
+The layout sets the argument start, minimum frame size and completion
+rule. A generator returns the allocated task. A coroutine or future
+registers the current cancellation token. An async generator returns
+a wrapper and releases the constructor's reference to its inner task.
+The interpreter records the poll owner before completion can re-enter.
+A poll borrows its receiver from the scheduler for the invocation. This
+borrow permits reads. Every transfer or explicit release of the receiver
+must consume a separate retained reference, including when the input SSA
+value still names the original borrow.
+Check release claims before the runtime clears weak references or runs
+finalizers. A constructor can return a shared object, so keep distinct
+claims per object and retire them only at committed death. Generator finalization can
+resume the poll and a resurrected object still owns its original frame.
+
+The `activation_slot` rows define reservation and observation of a
+spliced frame identity. The verifier and judge read the same generated
+roles. The activation owns a stable word per reservation. Registers carry
+its SSA identity. Only the runtime link borrows the address. On capture
+or pop, retire exactly the linked suffix. Finish clears the word before
+releasing its payload. A refusal unwinds links before freeing storage.
+This lets the judge follow [spliced frames](spliced_frames.md) without
+using a native stack address as a Python integer. Ten observed programs
+stopped at reservation, including `basic/tuple_loop_unroll.py`. Replay
+must check whether each reaches its next observation.
+
+On refusal unwind open class bodies before the activation that opened
+them. During exception cleanup, publication of the requested literal
+establishes success even when an earlier exception remains pending.
+
+* For register moves the judge uses `TirOp::copy_value_source` directly.
+  The registry names the move kinds. A bare move or admitted kind with
+  one result and at least one operand forwards the value only when all
+  operands name that same value. This judgment uses no alias analysis.
+  The scalar judge currently calls SCCP's evaluator. The boxed judge has
+  separate dispatch. Keep only pure primitives on explicit state with
+  typed failure. Isolate runtime calls at the execution boundary.
+* Today the verdict trusts the stepper, typed call bindings, the scalar
+  folder, shared runtime and byte comparator. The interpreter inspects
+  operands and terminator values itself to retire a discarded or published
+  call temporary before drops. It uses no DCE analysis. Pass scheduling,
+  guarded targets and lowering produce candidates. Check generated meanings
+  independently against CPython.
+* Require equal ordered observable traces across stages. Keep permitted
+  differences in one data table, initially empty. Today separate stdout,
+  stderr and exit comparisons miss interleaving and unprinted effects.
+  Record compiler diagnostics separately. Shared runtime errors can make
+  compiled and interpreted traces agree while both differ from CPython.
+* Count refusals, missing meanings and never-fired rules separately.
+  A stop before execution supplies no verdict. Today's callback site
+  identifies the last entered operation and may precede the actual fault.
+  The test runtime and the image share one first-failure record for the
+  observation. A worker with no attached image records its callback kind
+  there before raising the temporary exception. Catching that exception
+  cannot convert a refusal into a guest result. Only the record crosses
+  threads. The interpreter image and its borrowed values stay local.
+
+Reuse the corpus entry, debug prefix bisect and pass deltas for routing,
+first difference and before/after comparisons. The SimpleIR solver tool
+has separate registered consumers and supplies no TIR verdict.
+
+Count a historical fault only when the unchanged source program agrees
+with pinned CPython on the control and differs after restoring the faulty
+compiler decision in isolation. Preserve identical oracle bytes and replay
+both emitted documents in the same judge. Missing executions and limits
+remain unscored. HF-875 in the findings ledger records the first such pair.
+
+Later work includes representation and exception coverage, independent
+boundary and metamorphic checks, additional historical mutations by family, stable
+site selection, ownership permissions and observable use of generated values.
+
 #### Additional prior art
 
 Reviewed as design sources only. No external source or dependency was
@@ -1809,5 +2094,5 @@ lowering.
 
 Shared TIR `value_identity::no_heap_alias_source` validates the declared semantic
 read count and projects the source into alias union, ownership and container
-provenance. Pure-copy emission uses `copy_value_source`. An alias fact alone
+provenance. Pure-copy emission uses `TirOp::copy_value_source`. An alias fact alone
 never authorizes removing an operation's effects.

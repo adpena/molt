@@ -13,7 +13,7 @@ use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 use super::builder::{CodegenBuilder, SiteBody};
 use super::function::FunctionCx;
 use super::value_table::HeldCarrier;
-use crate::tir::ops::{OpCode, OpPayload, TirOp};
+use crate::tir::ops::{OpCode, TirOp, Unpack};
 use crate::tir::types::TirType;
 
 /// One borrowed word range in an entry array this operation owns: its
@@ -214,9 +214,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// Lower a fixed container literal: `BuildList`, `BuildTuple`,
     /// `BuildDict` or `BuildSlice`.
     pub(crate) fn container_op(&mut self, b: &mut B, op: &TirOp) {
+        if let Some(constructor) = op.fixed_sequence_constructor() {
+            return self.fixed_sequence(b, op, constructor);
+        }
         match op.opcode {
-            OpCode::BuildList => self.fixed_sequence(b, op, RuntimeFn::ListFromValues),
-            OpCode::BuildTuple => self.fixed_sequence(b, op, RuntimeFn::TupleFromValues),
             OpCode::BuildDict => self.dict_literal(b, op),
             OpCode::BuildSlice => self.slice_literal(b, op),
             other => unreachable!("{other:?} is not a container literal"),
@@ -411,6 +412,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// availability and result custody. Answers false for a kind this family
     /// does not own, or for a malformed op the caller then refuses.
     pub(crate) fn container_preserved_op(&mut self, b: &mut B, op: &TirOp, kind: OpKind) -> bool {
+        if let Some(constructor) = op.fixed_sequence_constructor() {
+            self.fixed_sequence(b, op, constructor);
+            return true;
+        }
         match kind {
             OpKind::IterNextUnboxed => {
                 self.iterator_out_words(b, op, RuntimeFn::IterNextUnboxed, 1, "iter_next_unboxed")
@@ -432,14 +437,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 self.boxed_runtime_call(b, op, abi);
                 true
             }
-            OpKind::ListNew => {
-                self.fixed_sequence(b, op, RuntimeFn::ListFromValues);
-                true
-            }
-            OpKind::TupleNew => {
-                self.fixed_sequence(b, op, RuntimeFn::TupleFromValues);
-                true
-            }
             OpKind::DictNew => {
                 self.dict_literal(b, op);
                 true
@@ -457,32 +454,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             OpKind::UnpackSequence | OpKind::UnpackStar => self.unpack_op(b, op),
             _ => false,
         }
-    }
-}
-
-/// Which unpack entry an unpack op calls.
-#[derive(Clone, Copy)]
-enum Unpack {
-    /// `UnpackSequence`: exactly one target per result.
-    Exact,
-    /// `UnpackStar`: `before` targets, the starred list, then `after`.
-    Star { before: usize, after: usize },
-}
-
-impl Unpack {
-    /// The shape of `op`, or None for a malformed op. The verifier admits a
-    /// star only on `UnpackStar`; an exact unpack is the opcode or, for an
-    /// op the lift preserved, its origin kind.
-    fn of(op: &TirOp) -> Option<Self> {
-        if let OpPayload::Star(shape) = op.payload {
-            return Some(Self::Star {
-                before: shape.before as usize,
-                after: shape.after(op.results.len())?,
-            });
-        }
-        (matches!(op.payload, OpPayload::None)
-            && (op.opcode == OpCode::UnpackSequence || op.origin == Some(OpKind::UnpackSequence)))
-        .then_some(Self::Exact)
     }
 }
 

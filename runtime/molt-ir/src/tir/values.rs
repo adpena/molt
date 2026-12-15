@@ -16,8 +16,9 @@ pub enum ValueKind {
 
 impl ValueKind {
     pub fn of_definition(op: &super::ops::TirOp) -> Self {
-        match op.opcode {
-            super::ops::OpCode::SplicedFrameSlot => Self::ActivationPlace,
+        use super::op_kinds_generated::{ActivationSlot, activation_slot};
+        match activation_slot(op.opcode) {
+            Some(ActivationSlot::Reserve) => Self::ActivationPlace,
             _ => Self::Data,
         }
     }

@@ -646,48 +646,60 @@ pub(crate) fn molt_func_new_builtin_named_attached_body(
     arity: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        let trace = runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_BUILTIN_FUNC);
-        let Some(name) = string_obj_to_owned(obj_from_bits(name_bits)) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "builtin name must be str");
-        };
-        // The frontend distinguishes a public declaration name from an
-        // explicit executable runtime symbol. Only the former resolves the
-        // active namespace; raw targets cannot refill a missing public alias.
-        if runtime_callables::python_builtin_function_info(&name).is_some() {
-            let resolved = match lookup_builtin_name(_py, &name) {
-                Ok(value) => value,
-                Err(()) => return MoltObject::none().bits(),
-            };
-            if let Some(func_bits) = resolved {
-                if trace {
-                    eprintln!("molt builtin_func named: resolved python builtin {}", name);
-                }
-                return func_bits;
-            }
-            return crate::builtins::exceptions::raise_name_error(_py, &name);
-        }
-        {
-            match crate::intrinsics::registry::try_resolve_intrinsic_func(_py, &name, false) {
-                Ok(Some(func_bits)) => {
-                    if trace {
-                        eprintln!("molt builtin_func named: resolved intrinsic {}", name);
-                    }
-                    return func_bits;
-                }
-                Ok(None) => {}
-                Err(()) => return MoltObject::none().bits(),
-            }
-        }
-        if trace {
-            let name = string_obj_to_owned(obj_from_bits(name_bits))
-                .unwrap_or_else(|| "<non-str>".to_string());
-            eprintln!("molt builtin_func named: fallback {}", name);
-        }
-        molt_func_new_builtin_raw_impl(_py, key, target, trampoline_ptr, arity)
+        resolve_named_builtin(_py, name_bits).unwrap_or_else(|| {
+            molt_func_new_builtin_raw_impl(_py, key, target, trampoline_ptr, arity)
+        })
     })
+}
+
+/// A public or intrinsic declaration resolves before any code address is
+/// needed. Only a raw runtime target requires the compiled trampoline.
+pub(crate) fn resolve_named_builtin(_py: &crate::PyToken<'_>, name_bits: u64) -> Option<u64> {
+    if exception_pending(_py) {
+        return Some(MoltObject::none().bits());
+    }
+    let trace = runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_BUILTIN_FUNC);
+    let Some(name) = string_obj_to_owned(obj_from_bits(name_bits)) else {
+        return Some(raise_exception::<_>(
+            _py,
+            BuiltinExc::TypeError,
+            "builtin name must be str",
+        ));
+    };
+    // The frontend distinguishes a public declaration name from an
+    // explicit executable runtime symbol. Only the former resolves the
+    // active namespace; raw targets cannot refill a missing public alias.
+    if runtime_callables::python_builtin_function_info(&name).is_some() {
+        let resolved = match lookup_builtin_name(_py, &name) {
+            Ok(value) => value,
+            Err(()) => return Some(MoltObject::none().bits()),
+        };
+        if let Some(func_bits) = resolved {
+            if trace {
+                eprintln!("molt builtin_func named: resolved python builtin {}", name);
+            }
+            return Some(func_bits);
+        }
+        return Some(crate::builtins::exceptions::raise_name_error(_py, &name));
+    }
+    {
+        match crate::intrinsics::registry::try_resolve_intrinsic_func(_py, &name, false) {
+            Ok(Some(func_bits)) => {
+                if trace {
+                    eprintln!("molt builtin_func named: resolved intrinsic {}", name);
+                }
+                return Some(func_bits);
+            }
+            Ok(None) => {}
+            Err(()) => return Some(MoltObject::none().bits()),
+        }
+    }
+    if trace {
+        let name = string_obj_to_owned(obj_from_bits(name_bits))
+            .unwrap_or_else(|| "<non-str>".to_string());
+        eprintln!("molt builtin_func named: fallback {}", name);
+    }
+    None
 }
 
 pub(crate) fn molt_func_new_closure_attached_body(
@@ -891,7 +903,7 @@ pub(crate) unsafe fn function_type_new_from_args(_py: &PyToken<'_>, args: &[u64]
             Ok(storage) => storage,
             Err(()) => return MoltObject::none().bits(),
         };
-        let Some(globals_ptr) = globals else {
+        let Some(_) = globals else {
             if exception_pending(_py) {
                 return MoltObject::none().bits();
             }
@@ -1063,28 +1075,20 @@ pub(crate) unsafe fn function_type_new_from_args(_py: &PyToken<'_>, args: &[u64]
             crate::call::class_init::function_set_attr_name(_py, func_ptr, name, value_bits)
         };
 
-        let module_bits = {
-            let Some(module_name_bits) = crate::NameId::DunderName.owned_bits(_py) else {
-                dec_ref_bits(_py, MoltObject::from_ptr(func_ptr).bits());
-                return MoltObject::none().bits();
-            };
-            let bits = dict_get_in_place(_py, globals_ptr, module_name_bits);
-            dec_ref_bits(_py, module_name_bits);
-            match bits {
-                Ok(bits) => bits.unwrap_or(none_bits),
-                Err(()) => {
-                    dec_ref_bits(_py, MoltObject::from_ptr(func_ptr).bits());
-                    return MoltObject::none().bits();
-                }
-            }
+        let Ok(module_bits) = crate::builtins::frames::globals_module_name(_py, args[1]) else {
+            dec_ref_bits(_py, MoltObject::from_ptr(func_ptr).bits());
+            return MoltObject::none().bits();
         };
+        // SAFETY: globals_module_name transfers one reference.
+        let module =
+            crate::object::seq_access::PinnedSequenceItem::from_owned_bits(_py, module_bits);
 
         if !set_attr(crate::NameId::DunderName, name_bits)
             || !set_attr(
                 crate::NameId::DunderQualname,
                 crate::object::layout::code_qualname_bits(code_ptr),
             )
-            || !set_attr(crate::NameId::DunderModule, module_bits)
+            || !set_attr(crate::NameId::DunderModule, module.bits())
             || !set_attr(crate::NameId::DunderDefaults, defaults_bits)
             || !set_attr(crate::NameId::DunderKwdefaults, kwdefaults_bits)
             || !set_attr(

@@ -20,12 +20,9 @@ use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use molt_codegen_abi::inline_refcount::RefcountOperation;
-use molt_codegen_abi::method_site::{
-    MethodSiteLookup, SpecialMethod, method_site_record_size, write_method_site_record_image,
-};
+use molt_codegen_abi::method_site::{method_site_record_size, write_method_site_record_image};
 use molt_codegen_abi::word::WordComparison;
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
-use molt_ir::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
 use molt_ir::tir::ops::BuiltinCallTarget;
 
 /// The runtime's fixed-arity loaded-method calls, the cold path of a method
@@ -110,16 +107,6 @@ fn call_func_words<B: CodegenBuilder>(b: &mut B, callable: B::Word, args: &[B::W
 }
 
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
-    /// Call a staged runtime contract by its boxed ABI.
-    pub(crate) fn contract_runtime_call(
-        &mut self,
-        b: &mut B,
-        op: &TirOp,
-        call: molt_ir::runtime_calls::RuntimeCall,
-    ) {
-        self.boxed_runtime_call(b, op, call.boxed_abi());
-    }
-
     /// Lower a preserved op through its admitted boxed runtime ABI. Both
     /// bound and discarded calls execute: owned results are bound or
     /// released, void calls produce no value. Generated semantic facts, not
@@ -127,30 +114,18 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// refused (`false`), and an entry with no positional boxed ABI at this
     /// arity is a fatal diagnostic.
     pub(crate) fn preserved_runtime_call(&mut self, b: &mut B, op: &TirOp, kind: OpKind) -> bool {
-        if let Some(call) = molt_ir::runtime_calls::RuntimeCall::from_op(kind) {
-            self.contract_runtime_call(b, op, call);
-            return true;
-        }
-        if let Some(abi) = molt_ir::runtime_fn_generated::runtime_boxed_op_abi(kind) {
-            self.boxed_runtime_call(b, op, abi);
-            return true;
-        }
-        let Some(function) = molt_ir::runtime_fn_generated::preserved_op_runtime_fn(kind) else {
-            return false;
-        };
-        let Some(abi) = function
-            .boxed_abi()
-            .filter(|abi| abi.arity() == op.operands.len())
-        else {
-            if !self.runtime.contains(function) {
-                return false;
-            }
-            self.fatal(format!(
-                "preserved SimpleIR op `{kind}` maps to runtime entry `{}`, \
+        let abi = match op.preserved_boxed_abi(kind) {
+            Ok(Some(abi)) => abi,
+            Ok(None) => return false,
+            Err(function) if !self.runtime.contains(function) => return false,
+            Err(function) => {
+                self.fatal(format!(
+                    "preserved SimpleIR op `{kind}` maps to runtime entry `{}`, \
                  but that entry has no positional boxed-value ABI classification at this arity",
-                function.symbol()
-            ));
-            return true;
+                    function.symbol()
+                ));
+                return true;
+            }
         };
         self.boxed_runtime_call(b, op, abi);
         true
@@ -406,15 +381,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             let entry = b.runtime_callee(RuntimeFn::CallClassCandidateOwned);
             b.call(entry, &[callable, args, nargs, slot, code])
         } else {
-            let key = op
-                .definition_facts()
-                .runtime_candidate
-                .map_or(0, |candidate| {
-                    candidate
-                        .callable()
-                        .expect("verified runtime candidate")
-                        .key
-                });
+            let key = op.runtime_candidate_key();
             let key = b.constant(key);
             let key = b.word_value(key);
             let entry = b.runtime_callee(RuntimeFn::CallFuncOwned);
@@ -461,7 +428,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             let name = self.func.names().resolve(name);
             let literal = super::constants::literal(
                 b,
-                molt_codegen_abi::literal_cell::LiteralKind::Str,
+                molt_ir::literal_cell::LiteralKind::Str,
                 name.as_bytes(),
             );
             spilled.push(b.expect_word(literal));
@@ -505,10 +472,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.fatal("class call candidate requires its captured callable");
             return;
         }
-        if op.opcode == OpCode::CallClassCandidate
-            || (matches!(origin, Some(OpKind::CallFunc | OpKind::CallFunction))
-                && !op.operands.is_empty())
-        {
+        if op.is_positional_source_call() {
             // An ordinary source call adopted its callable and arguments.
             let result = if op.argument_custody().is_some() {
                 self.call_func_owned_runtime(b, op)
@@ -519,21 +483,9 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.bind_owned(b, op, result);
             return;
         }
-        if matches!(origin, Some(OpKind::CallBind | OpKind::CallIndirect)) && op.operands.len() >= 2
-        {
-            let (lane, function) = if origin == Some(OpKind::CallIndirect) {
-                ("call_indirect", RuntimeFn::CallIndirectIc)
-            } else {
-                ("call_bind", RuntimeFn::CallBindIc)
-            };
-            // An ordinary call (a stack-form builder) adopted its callable as
-            // well as the builder; one owned entry serves both spellings.
-            let owned_callable = op.operand_custody(0) == ParameterCustody::Transferred;
-            let function = if owned_callable {
-                RuntimeFn::CallBindIcOwned
-            } else {
-                function
-            };
+        if let Some((kind, function)) = op.builder_call() {
+            let lane = kind.as_str();
+            let owned_callable = function == RuntimeFn::CallBindIcOwned;
             let result = self.builder_consuming_call(
                 b,
                 op.operands[0],
@@ -1119,25 +1071,12 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         b: &mut B,
         site: molt_ir::tir::op_routing::MethodSiteId,
     ) -> Option<B::Word> {
-        let names = self.func.names();
         let (name, lookup) = self
             .func
             .blocks()
             .flat_map(|block| &block.ops)
             .filter(|op| op.method_site() == Some(site))
-            .find_map(|op| {
-                let name = op.name_id()?;
-                let lookup = match opcode_method_lookup_rule_table(op.opcode) {
-                    MethodLookupRule::Own => MethodSiteLookup::Ordinary,
-                    MethodLookupRule::Special => MethodSiteLookup::Special(
-                        SpecialMethod::ALL
-                            .into_iter()
-                            .find(|method| names.find(method.name()) == Some(name))?,
-                    ),
-                    MethodLookupRule::None | MethodLookupRule::ZeroArgumentSuper => return None,
-                };
-                Some((names.resolve(name), lookup))
-            })?;
+            .find_map(|op| super::bindings::binding(self.func, op))?;
         let mut image = vec![0u8; method_site_record_size(name.len())];
         write_method_site_record_image(name.as_bytes(), lookup, &mut image);
         let symbol = format!("__molt_method_site_{}_{site}", self.func.name);
@@ -1278,12 +1217,12 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.fatal("malformed CallBuiltin identity or argument contract");
             return;
         };
-        if matches!(call.wire_kind, OpKind::Print | OpKind::BuiltinPrint) {
+        if let Some(display) = call.display_entry() {
             // The frontend joined a multi-argument print into one display
             // string with explicit newline behavior. Each argument is
             // borrowed by its print call; a failed box skips every later
             // print.
-            let print = b.runtime_callee(RuntimeFn::PrintObj);
+            let print = b.runtime_callee(display);
             let view = self.operands();
             let mut custody = view.begin(b, call.arguments, "print");
             for &argument in call.arguments {
@@ -1294,27 +1233,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             view.finish(b, custody, none, "print_result", |_| {});
             self.bind_none(b, op);
-        } else if call.wire_kind == OpKind::RangeNew {
-            // `range(...)` is its own frontend op, never a builtin lookup:
-            // `molt_call_builtin` would reach the builtins module cache, which
-            // a call before its population fails. The frontend materializes
-            // all three bounds, which the constructor borrows (it copies
-            // their values).
-            let callee = b.runtime_callee(RuntimeFn::RangeNew);
-            let bounds: Vec<RuntimeArg<B::Value>> = call
-                .arguments
-                .iter()
-                .map(|&bound| RuntimeArg::Operand(bound))
-                .collect();
-            self.runtime_call(
-                b,
-                op,
-                CallTarget::Callee(callee),
-                &bounds,
-                ResultCustody::canonical(RuntimeFn::RangeNew, 3),
-                "range_new",
-                "range_new",
-            );
+        } else if let Some(entry) = molt_ir::runtime_calls::RuntimeCall::from_op(call.wire_kind) {
+            self.boxed_runtime_call(b, op, entry.boxed_abi());
         } else {
             // Build arguments only after a synthesized name is admitted. The
             // dynamic-name lane borrows its existing SSA operand instead.

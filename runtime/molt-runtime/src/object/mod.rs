@@ -546,9 +546,21 @@ fn fatal_refcount_overflow(label: &str, current: u32, count: usize) -> ! {
 
 #[cold]
 #[inline(never)]
+fn stop_invalid_decref() -> ! {
+    if runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_INVALID_DECREF) {
+        eprintln!(
+            "molt invalid dec_ref backtrace:\n{}",
+            std::backtrace::Backtrace::force_capture()
+        );
+    }
+    std::process::abort()
+}
+
+#[cold]
+#[inline(never)]
 fn fatal_invalid_release(label: &str, previous: u32) -> ! {
     eprintln!("molt fatal: invalid refcount release in {label} (previous={previous})");
-    std::process::abort()
+    stop_invalid_decref()
 }
 
 /// Flags in this class directly coordinate cross-thread state or object
@@ -4346,13 +4358,7 @@ fn fatal_invalid_dec_ref_header(ptr: *mut u8, type_id: u32) -> ! {
          (use-after-free or corrupted header)",
         ptr as usize, type_id
     );
-    if runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_INVALID_DECREF) {
-        eprintln!(
-            "molt invalid dec_ref backtrace:\n{}",
-            std::backtrace::Backtrace::force_capture()
-        );
-    }
-    std::process::abort()
+    stop_invalid_decref()
 }
 
 /// The rc->0 transaction of `dec_ref_ptr`: the finalizer and weakref revival
@@ -4370,6 +4376,8 @@ unsafe fn dec_ref_ptr_terminal(
     header_aux: ObjectAuxStorage,
 ) -> Option<u64> {
     unsafe {
+        #[cfg(test)]
+        crate::tir_reference::observe_release(py, ptr, header_flags);
         if type_id == TYPE_ID_OBJECT
             && free_plain_leaf(py, ptr, header_flags, header_size_class, header_aux)
         {
@@ -4426,6 +4434,8 @@ unsafe fn free_plain_leaf(
         {
             return false;
         }
+        #[cfg(test)]
+        crate::tir_reference::retire_object(ptr);
         // Only an accounted allocation has GC state to retire.
         if header_flags & HEADER_FLAG_GC_ACCOUNTED != 0 {
             gc::gc_untrack(py, ptr, TYPE_ID_OBJECT, gc::GcUntrackReason::Deallocation);
@@ -4672,6 +4682,8 @@ unsafe fn dec_ref_ptr_terminal_body(
                 std::process::abort();
             }
         }
+        #[cfg(test)]
+        crate::tir_reference::retire_object(ptr);
         if type_id == TYPE_ID_EXCEPTION
             && crate::builtins::exceptions::memory_error::try_recycle(py, ptr)
         {

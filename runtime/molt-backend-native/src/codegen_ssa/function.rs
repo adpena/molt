@@ -193,6 +193,18 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         );
     }
 
+    /// Bind the registry's reference action to the physical carrier.
+    pub(crate) fn apply_reference_effect(&mut self, b: &mut B, op: &TirOp) -> bool {
+        use molt_ir::tir::op_kinds_generated::RefcountBalanceRole;
+        let operation = match op.reference_effect() {
+            RefcountBalanceRole::Increment => RefcountOperation::Retain,
+            RefcountBalanceRole::Decrement => RefcountOperation::Release,
+            RefcountBalanceRole::NotRefcountBalance => return false,
+        };
+        self.refcount_op(b, op, operation);
+        true
+    }
+
     /// `IncRef`/`DecRef`. Reference counting consumes the held carrier,
     /// never an annotation or a freshly boxed view: a raw full-width integer's
     /// payload bits must not reach the object reference-count ABI.

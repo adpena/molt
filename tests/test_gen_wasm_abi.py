@@ -306,6 +306,14 @@ def test_runtime_callable_abi_preserves_target_neutral_callable_contracts() -> N
             "arity": arity,
             "trampoline_abi": trampoline,
         }
+    # The C extension entry receives a closure, address and count. Its
+    # callable arity once admitted it as three positional Python objects.
+    frames = {
+        name for name, spec in symbols.items() if spec["trampoline_abi"] == "call_frame"
+    }
+    assert frames.isdisjoint(
+        spec["runtime_name"] for spec in manifest.runtime_boxed_call_specs(data)
+    )
     # A native provider's ABI survives the separate WASM availability projection.
     assert "sqlite3_connect" not in {entry["name"] for entry in data["import"]}
     assert "locale_getdefaultlocale" not in {entry["name"] for entry in data["import"]}

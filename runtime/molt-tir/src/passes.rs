@@ -9,7 +9,6 @@ mod dead_functions;
 mod link_projection;
 mod megafunction_split;
 mod profile_order;
-mod rc_coalescing;
 mod runtime_roots;
 
 #[cfg(test)]
@@ -25,7 +24,6 @@ pub use self::megafunction_split::{
     split_megafunctions_with_custody, split_megafunctions_with_filter,
 };
 pub use self::profile_order::{apply_profile_order, apply_profile_order_with};
-pub use self::rc_coalescing::{build_const_int_map, compute_rc_coalesce_skips};
 pub use molt_ir::addressed_program::{
     AppCallableKind, AppCallableManifest, AppCallableRequirements, admit_app_callable_requirements,
     collect_app_callable_requirements, compute_app_callable_manifest,

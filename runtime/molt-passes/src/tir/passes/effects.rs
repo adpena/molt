@@ -27,7 +27,7 @@ pub(crate) fn op_effects_with_types(
         // Reuse the single value-identity authority: only a shape/spelling that
         // it proves forwards one SSA value is semantically pure. Everything
         // else retains the conservative generated Copy floor.
-        if super::value_identity::copy_value_source(op).is_some() {
+        if op.copy_value_source().is_some() {
             return crate::tir::op_kinds_generated::OPCODE_EFFECTS_PURE;
         }
         if let Some(kind) = op.origin {

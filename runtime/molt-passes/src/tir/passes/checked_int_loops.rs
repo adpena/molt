@@ -94,7 +94,7 @@ use crate::tir::op_kinds_generated::{
 };
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::value_identity::{
-    ScalarFacts, build_copy_map, copy_value_source, forwarded_python_value_source, resolve_copy,
+    ScalarFacts, build_copy_map, forwarded_python_value_source, resolve_copy,
 };
 use crate::tir::passes::value_range::ValueRange;
 use crate::tir::ssa_update::{self, RepairRefusal, Variable};
@@ -910,8 +910,9 @@ fn select(
                 && !inline_safe.contains(&result)
             {
                 call_results.insert(result, (bid, index));
-            } else if let Some(source) =
-                copy_value_source(op).or_else(|| forwarded_python_value_source(op))
+            } else if let Some(source) = op
+                .copy_value_source()
+                .or_else(|| forwarded_python_value_source(op))
                 && let [result] = op.results[..]
                 && is_int(&result)
             {
@@ -1129,7 +1130,7 @@ fn packed_numeric_demand(
             // frame home. Restrict to structural copies, using their shared
             // shape authority (including repeated identical operands).
             if matches!(op.origin, None | Some(molt_ir::OpKind::Copy))
-                && copy_value_source(op).is_some()
+                && op.copy_value_source().is_some()
                 && capable.contains(&op.results[0])
             {
                 predecessors

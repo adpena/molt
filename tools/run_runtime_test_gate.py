@@ -94,6 +94,7 @@ ISOLATED = (
 # lifecycle policy and does not use this host partition.
 ISOLATED_UNIX = (
     "state::runtime_state::tests::relative_output_sink_capture_failure_disables_without_fallback",
+    "tir_reference::guest_output_survives_optimization",
 )
 PROBES = (
     "builtins::functools::tests::lru_cache_cost_probe",

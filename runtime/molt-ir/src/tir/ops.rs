@@ -1153,6 +1153,16 @@ pub struct BuiltinCallView<'a, T> {
 }
 
 impl<'a, T> BuiltinCallView<'a, T> {
+    /// The frontend has already composed the displayed objects and
+    /// delimiters. Each operand is a borrowed call to this entry.
+    pub fn display_entry(&self) -> Option<crate::runtime_fn_generated::RuntimeFn> {
+        matches!(
+            self.wire_kind,
+            crate::OpKind::Print | crate::OpKind::BuiltinPrint
+        )
+        .then_some(crate::runtime_fn_generated::RuntimeFn::PrintObj)
+    }
+
     pub fn named_target(&self) -> Option<&'a str> {
         match &self.target {
             BuiltinCallTarget::Named(name) => Some(*name),
@@ -1235,6 +1245,39 @@ pub fn alloc_task_operands<T>(operands: &[T]) -> (&T, &[T]) {
     operands
         .split_first()
         .expect("alloc_task names the function whose code the task runs")
+}
+
+/// Which unpack entry an unpack op calls.
+#[derive(Clone, Copy)]
+pub enum Unpack {
+    /// `UnpackSequence`: exactly one target per result.
+    Exact,
+    /// `UnpackStar`: `before` targets, the starred list, then `after`.
+    Star { before: usize, after: usize },
+}
+
+impl Unpack {
+    /// The shape of `op`, or None for a malformed op. The verifier admits a
+    /// star only on `UnpackStar`; an exact unpack is the opcode or, for an
+    /// op the lift preserved, its origin kind.
+    pub fn of(op: &TirOp) -> Option<Self> {
+        if let OpPayload::Star(shape) = op.payload {
+            return Some(Self::Star {
+                before: shape.before as usize,
+                after: shape.after(op.results.len())?,
+            });
+        }
+        (matches!(op.payload, OpPayload::None)
+            && (op.opcode == OpCode::UnpackSequence
+                || op.origin == Some(crate::OpKind::UnpackSequence)))
+        .then_some(Self::Exact)
+    }
+}
+
+/// A bare SSA move has no heap effect. Preserved operations must carry
+/// the registry's explicit move classification before they can forward.
+pub fn copy_kind_is_explicit_no_heap_move(kind: Option<crate::OpKind>) -> bool {
+    kind.is_none_or(super::op_kinds_generated::copy_kind_is_explicit_no_heap_move_table)
 }
 
 impl TirOp {
@@ -1432,7 +1475,8 @@ impl TirOp {
     pub fn spliced_frame_identity_operand(&self) -> Option<usize> {
         use crate::runtime_fn_generated::RuntimeFn;
 
-        if self.opcode == OpCode::SplicedFrameObserved {
+        use super::op_kinds_generated::{ActivationSlot, activation_slot};
+        if activation_slot(self.opcode) == Some(ActivationSlot::Occupied) {
             return Some(0);
         }
         match self.runtime {
@@ -1573,6 +1617,38 @@ impl TirOp {
         match self.payload {
             OpPayload::FieldOffset(offset) => Some(offset),
             _ => None,
+        }
+    }
+
+    /// Explicit object credit, including source lifetime boundaries and
+    /// preserved aliases. The balance table alone describes optimizer pairs.
+    pub fn reference_effect(&self) -> super::op_kinds_generated::RefcountBalanceRole {
+        use super::op_kinds_generated::{
+            RefcountBalanceRole, copy_kind_mints_owned_alias_ref_table,
+            opcode_refcount_balance_role_table,
+        };
+        use crate::OpKind;
+        match (self.opcode, self.origin) {
+            (OpCode::DelBoundary, _) | (OpCode::Copy, Some(OpKind::Release)) => {
+                RefcountBalanceRole::Decrement
+            }
+            (OpCode::Copy, Some(kind))
+                if kind == OpKind::Borrow || copy_kind_mints_owned_alias_ref_table(kind) =>
+            {
+                RefcountBalanceRole::Increment
+            }
+            _ => opcode_refcount_balance_role_table(self.opcode),
+        }
+    }
+
+    /// Frame operations can retain their source identity on a Copy.
+    pub fn frame_dispatch_kind(&self) -> Option<crate::OpKind> {
+        if self.opcode == OpCode::FrameSetLocation {
+            Some(crate::OpKind::FrameSetLocation)
+        } else if self.opcode == OpCode::Copy {
+            self.origin
+        } else {
+            None
         }
     }
 
@@ -2173,6 +2249,20 @@ impl TirOp {
             ..self.exception_frame_metadata()
         });
         true
+    }
+
+    /// The register carried by a transparent copy. Repeated operands from
+    /// stack-machine lowering must all denote the same value. A preserved
+    /// operation with an unknown origin never establishes that identity.
+    pub fn copy_value_source(&self) -> Option<ValueId> {
+        if self.opcode != OpCode::Copy
+            || self.results.len() != 1
+            || !copy_kind_is_explicit_no_heap_move(self.origin)
+        {
+            return None;
+        }
+        let (&source, rest) = self.operands.split_first()?;
+        rest.iter().all(|&id| id == source).then_some(source)
     }
 
     /// True only for a structural SSA value copy.

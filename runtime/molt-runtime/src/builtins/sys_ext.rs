@@ -788,30 +788,9 @@ pub(crate) fn molt_sys_builtin_module_names_attached_body(_py: &crate::PyToken<'
 
 /// `sys.orig_argv` -> original argv from process start
 pub(crate) fn molt_sys_orig_argv_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let args: Vec<String> = std::env::args().collect();
-        let mut bits_vec: Vec<u64> = Vec::with_capacity(args.len());
-        for arg in &args {
-            let ptr = alloc_string(_py, arg.as_bytes());
-            if ptr.is_null() {
-                for &b in &bits_vec {
-                    dec_ref_bits(_py, b);
-                }
-                return MoltObject::none().bits();
-            }
-            bits_vec.push(MoltObject::from_ptr(ptr).bits());
-        }
-        let ptr = alloc_list(_py, &bits_vec);
-        // alloc_list inc_refs each element, so dec_ref our locals
-        for &b in &bits_vec {
-            dec_ref_bits(_py, b);
-        }
-        if ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(ptr).bits()
-        }
-    })
+    // Snapshot the admitted guest invocation in a distinct list. Later Python
+    // mutation of sys.argv cannot affect sys.orig_argv.
+    crate::object::ops_sys::molt_getargv_attached_body(_py)
 }
 
 /// `sys.copyright` -> Molt copyright string

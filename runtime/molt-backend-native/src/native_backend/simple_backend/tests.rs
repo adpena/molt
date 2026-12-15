@@ -42,8 +42,17 @@ fn acquire_backend_env_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn trace_probe_backend() -> SimpleBackend {
+    SimpleBackend::with_compiler_resources(
+        None,
+        full_runtime_fixture(),
+        Default::default(),
+        Default::default(),
+    )
+}
+
 fn compile_trace_probe_object(execution_context: crate::ir::ExecutionContextPolicy) -> Vec<u8> {
-    SimpleBackend::new(None, Default::default())
+    trace_probe_backend()
         .compile(trace_probe_ir(execution_context))
         .bytes
 }

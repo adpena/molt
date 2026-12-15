@@ -6354,7 +6354,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_TRACE_INVALID_DECREF",
       "output_neutral": false,
       "owner": "runtime/molt-runtime/src/object/mod.rs",
-      "summary": "Set to 1 to print a captured backtrace after the molt fatal: invalid object header message when dec_ref meets a corrupted or freed object, just before the process aborts; read once per process, and unset or any other value prints no backtrace.",
+      "summary": "Set to 1 to print a backtrace when a reference decrement finds an invalid header or release count. The runtime reads the flag once per process.",
       "values": []
     },
     {

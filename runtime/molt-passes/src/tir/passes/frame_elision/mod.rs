@@ -227,11 +227,27 @@ pub fn run_module(
     module: &mut crate::tir::function::TirModule,
     tti: &crate::tir::target_info::TargetInfo,
 ) -> Vec<molt_ir::FunctionId> {
+    run_observed(environment, module, tti, &mut |_| {})
+}
+
+pub(in crate::tir) fn run_observed(
+    environment: &BackendEnvironment,
+    module: &mut crate::tir::function::TirModule,
+    tti: &crate::tir::target_info::TargetInfo,
+    observe: &mut impl FnMut(crate::tir::module_phase::ModuleStep<'_>),
+) -> Vec<molt_ir::FunctionId> {
     let mut elided = Vec::new();
-    for (func, &id) in module.functions.iter_mut().zip(&module.ids) {
-        if run(func) {
-            let _ = super::reoptimize(environment, func, tti);
-            elided.push(id);
+    for index in 0..module.functions.len() {
+        if run(&mut module.functions[index]) {
+            super::reoptimize_row(
+                environment,
+                module,
+                index,
+                tti,
+                crate::tir::module_phase::ModuleBoundary::FrameElision,
+                observe,
+            );
+            elided.push(module.ids[index]);
         }
     }
     elided.sort_unstable();

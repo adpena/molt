@@ -206,6 +206,27 @@ pub fn run_inliner(
     tti: &TargetInfo,
     non_inlinable: &HashSet<String>,
 ) -> InlinerStats {
+    run_observed(
+        environment,
+        module,
+        call_graph,
+        summaries,
+        tti,
+        non_inlinable,
+        &mut |_| {},
+    )
+}
+
+pub(in crate::tir) fn run_observed(
+    environment: &BackendEnvironment,
+    module: &mut TirModule,
+    call_graph: &CallGraph,
+    summaries: &ModuleSummaries,
+    tti: &TargetInfo,
+    non_inlinable: &HashSet<String>,
+    observe: &mut impl FnMut(crate::tir::module_phase::ModuleStep<'_>),
+) -> InlinerStats {
+    use crate::tir::module_phase::{Candidate, ModuleBoundary, ModuleStep};
     let mut stats = InlinerStats::default();
 
     let index_of = module.body_index();
@@ -565,13 +586,30 @@ pub fn run_inliner(
                     // lowerers and the post-inline representation-fact rebuild
                     // need every changed body fully refined, and the caller's
                     // async-work polls were placed on its first entry.
-                    let caller = &mut module.functions[caller_idx];
-                    let _ = super::super::reoptimize(environment, caller, tti);
+                    observe(ModuleStep::Candidate(Candidate::Begin));
+                    super::super::reoptimize_row(
+                        environment,
+                        module,
+                        caller_idx,
+                        tti,
+                        ModuleBoundary::Inliner,
+                        observe,
+                    );
                     // The re-optimized caller's facts can prove a bracketed
                     // operation of a spliced frame callback-free; its frame state
                     // goes, and the caller is optimized again (spliced_frames.md 4.4).
-                    if super::super::spliced_frame::prune_brackets(caller) != 0 {
-                        let _ = super::super::reoptimize(environment, caller, tti);
+                    if super::super::spliced_frame::prune_brackets(
+                        &mut module.functions[caller_idx],
+                    ) != 0
+                    {
+                        super::super::reoptimize_row(
+                            environment,
+                            module,
+                            caller_idx,
+                            tti,
+                            ModuleBoundary::Inliner,
+                            observe,
+                        );
                     }
                 }
                 if let Some((original, original_stats)) = unspliced.as_ref()
@@ -593,6 +631,9 @@ pub fn run_inliner(
                             crate::tir::printer::print_function(&module.functions[caller_idx])
                         );
                     }
+                    if changed_this_fn {
+                        observe(ModuleStep::Candidate(Candidate::Discard));
+                    }
                     module.functions[caller_idx] = original.clone();
                     stats = original_stats.clone();
                     if retain_retry_sites(&mut admitted, &observable_sites) {
@@ -603,6 +644,8 @@ pub fn run_inliner(
                         }
                         continue;
                     }
+                } else if changed_this_fn {
+                    observe(ModuleStep::Candidate(Candidate::Commit));
                 }
                 break;
             }

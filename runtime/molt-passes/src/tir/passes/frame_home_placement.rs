@@ -1712,7 +1712,7 @@ fn is_home_kind(kind: OpKind) -> bool {
 /// The value a Copy forwards unchanged: a value-identity copy, a binding
 /// alias (which only retains), or a home store's view of its operand.
 fn value_source(op: &TirOp) -> Option<ValueId> {
-    if let Some(source) = super::value_identity::copy_value_source(op) {
+    if let Some(source) = op.copy_value_source() {
         return Some(source);
     }
     (op.opcode == OpCode::Copy

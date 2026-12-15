@@ -5,12 +5,19 @@ use crate::tir::target_info::TargetKind;
 #[test]
 fn runtime_call_contract_preserves_python_meaning_and_result_custody() {
     // Independent obligations: GetIter raises and returns a fresh owned iterator;
-    // the dict-storage primitive returns the original borrowed dict.
+    // dict storage returns the original borrowed dict. Formatting may run a
+    // Python __format__ and binds its owned result through the builtin.
     for (call, function, arity, result) in [
         (
             RuntimeCall::Iter,
             RuntimeFn::IterChecked,
             1,
+            RuntimeBoxedReturn::OwnedValue,
+        ),
+        (
+            RuntimeCall::StringFormat,
+            RuntimeFn::FormatBuiltin,
+            2,
             RuntimeBoxedReturn::OwnedValue,
         ),
         (

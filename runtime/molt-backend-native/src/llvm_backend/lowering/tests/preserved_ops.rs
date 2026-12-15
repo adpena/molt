@@ -135,7 +135,8 @@ fn lower_preserved_passthrough_class_routes_to_runtime() {
     ];
     for &(kind, nops, with_result, s_value, sym) in cases {
         let ctx = Context::create();
-        let backend = make_backend(&ctx);
+        let mut backend = make_backend(&ctx);
+        admit_runtime_entry(&mut backend, sym);
         let ir = lower_preserved_kind_ir(&backend, kind, nops, with_result, s_value)
             .unwrap_or_else(|e| {
                 panic!(
@@ -562,7 +563,7 @@ fn dedicated_runtime_results_preserve_borrowed_and_owned_custody() {
 
 #[test]
 fn retired_exact_runtime_kinds_take_the_admitted_boxed_route() {
-    // Kinds whose runtime entry is exactly `molt_<kind>` with a generated row
+    // Kinds whose runtime entry is selected by a generated boxed ABI
     // have no dedicated arm: a raw integer operand is boxed once, owned through
     // the call and released after it, and an unavailable symbol fails closed.
     for (kind, arity) in [
@@ -573,7 +574,13 @@ fn retired_exact_runtime_kinds_take_the_admitted_boxed_route() {
         (OpKind::StrFromObj, 1),
         (OpKind::IntFromObj, 3),
         (OpKind::Ord, 1),
+        (OpKind::Abs, 1),
+        (OpKind::GenSend, 2),
+        (OpKind::GenThrow, 2),
+        (OpKind::GenClose, 1),
         (OpKind::StringJoin, 2),
+        (OpKind::StringFormat, 2),
+        (OpKind::GetAttrNameDefault, 3),
         (OpKind::ModuleSetAttr, 3),
         (OpKind::CallargsPushPos, 2),
         (OpKind::CallargsExpandStar, 2),
@@ -583,7 +590,10 @@ fn retired_exact_runtime_kinds_take_the_admitted_boxed_route() {
         (OpKind::VecMin, 3),
         (OpKind::VecMax, 3),
     ] {
-        let symbol = format!("molt_{kind}");
+        let symbol = molt_ir::runtime_calls::RuntimeCall::from_op(kind).map_or_else(
+            || format!("molt_{kind}"),
+            |call| call.function().symbol().to_owned(),
+        );
         for admitted in [false, true] {
             let ctx = Context::create();
             let mut backend = make_backend(&ctx);
@@ -656,47 +666,11 @@ fn dedicated_object_abi_arms_box_raw_operands_and_keep_raw_words() {
             "(i64 %boxed_int, i64 %rc_admission)",
         ),
         (
-            OpKind::GetAttrNameDefault,
-            3,
-            None,
-            "molt_get_attr_name_default",
-            "(i64 %boxed_int, i64 %boxed_int, i64 %boxed_int)",
-        ),
-        (
-            OpKind::GenSend,
-            2,
-            None,
-            "molt_generator_send",
-            "(i64 %boxed_int, i64 %boxed_int)",
-        ),
-        (
-            OpKind::GenThrow,
-            2,
-            None,
-            "molt_generator_throw",
-            "(i64 %boxed_int, i64 %boxed_int)",
-        ),
-        (
-            OpKind::GenClose,
-            1,
-            None,
-            "molt_generator_close",
-            "(i64 %boxed_int)",
-        ),
-        (OpKind::Abs, 1, None, "molt_abs_builtin", "(i64 %boxed_int)"),
-        (
             OpKind::ExceptionStackExit,
             1,
             None,
             "molt_exception_stack_exit",
             "(i64 %boxed_int)",
-        ),
-        (
-            OpKind::StringFormat,
-            2,
-            None,
-            "molt_format_builtin",
-            "(i64 %boxed_int, i64 %boxed_int)",
         ),
         (
             OpKind::ExceptionMatchBuiltin,
@@ -1344,7 +1318,7 @@ fn lower_preserved_resultless_side_effect_routes_to_runtime() {
     let cases: &[(OpKind, usize, &str)] = &[
         (OpKind::PrintNewline, 0, "molt_print_newline"),
         (OpKind::SetUpdate, 2, "molt_set_update"),
-        (OpKind::Abs, 1, "molt_abs"),
+        (OpKind::Abs, 1, "molt_abs_builtin"),
         (
             OpKind::StringSplitFieldLen,
             3,
@@ -1879,7 +1853,8 @@ fn lower_preserved_aiter_calls_runtime() {
 #[test]
 fn lower_preserved_gen_send_calls_runtime() {
     let ctx = Context::create();
-    let backend = make_backend(&ctx);
+    let mut backend = make_backend(&ctx);
+    admit_runtime_entry(&mut backend, "molt_generator_send");
     let mut func = TirFunction::new(
         "gen_send_preserved".into(),
         vec![],

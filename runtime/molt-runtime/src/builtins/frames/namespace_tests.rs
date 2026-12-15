@@ -966,6 +966,11 @@ fn invocation_retains_exact_code_when_a_later_definition_replaces_the_slot() {
                 .code_bits,
             original
         );
+        assert_eq!(
+            super::records::top().unwrap().executing_function(),
+            Some(function),
+            "runtime entry must preserve the executing function as well as its code"
+        );
         crate::builtins::frames::compiled_entry::exit(py);
         drop(invocation);
         dec_ref_bits(py, MoltObject::from_ptr(function).bits());

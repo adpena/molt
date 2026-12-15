@@ -141,8 +141,10 @@ fn local_raises(func: &TirFunction) -> Vec<LocalRaise> {
 
 pub fn run(func: &mut TirFunction, target: &crate::tir::target_info::TargetInfo) -> PassStats {
     let mut stats = PassStats::default();
-    transfer_local_raises(func, &mut stats);
-    prepare::specialize(func, target, &mut stats);
+    let poll_returns = target.supports_pending_call_eval_breaker_poll()
+        && func.execution_kind.polls_call_returns();
+    transfer_local_raises(func, poll_returns, &mut stats);
+    prepare::specialize(func, poll_returns, &mut stats);
     stats
 }
 
@@ -158,7 +160,15 @@ pub fn virtualize_local_raises(
     stats
 }
 
-fn transfer_local_raises(func: &mut TirFunction, stats: &mut PassStats) {
+// HF-1213: the check follows the replacement producer. An unwind check
+// can become a call-return observation even if it had no poll on entry.
+fn observe_call_return(call: &TirOp, check: &mut TirOp, poll_returns: bool) {
+    if poll_returns && super::async_work_poll::is_call_return_poll(call) {
+        check.mark_async_work_poll();
+    }
+}
+
+fn transfer_local_raises(func: &mut TirFunction, poll_returns: bool, stats: &mut PassStats) {
     let sites = local_raises(func);
     if sites.is_empty() {
         return;
@@ -185,7 +195,7 @@ fn transfer_local_raises(func: &mut TirFunction, stats: &mut PassStats) {
             Some((continuation, arity, prologue.pushes))
         });
         if let Some((continuation, arity, pushes)) = *continuation {
-            transfer(func, &site, continuation, arity, pushes);
+            transfer(func, &site, continuation, arity, pushes, poll_returns);
             stats.ops_removed += 1;
             stats.ops_added += 2;
         }
@@ -270,7 +280,14 @@ fn split_handler(
     });
 }
 
-fn transfer(func: &mut TirFunction, site: &LocalRaise, h2: BlockId, arity: usize, pushes: bool) {
+fn transfer(
+    func: &mut TirFunction,
+    site: &LocalRaise,
+    h2: BlockId,
+    arity: usize,
+    pushes: bool,
+    poll_returns: bool,
+) {
     let chained = func.fresh_value();
     func.value_types.insert(chained, TirType::DynBox);
     let block = func.get_block_mut(site.block).expect("raise block");
@@ -289,10 +306,12 @@ fn transfer(func: &mut TirFunction, site: &LocalRaise, h2: BlockId, arity: usize
     }
     let mut try_end = TirOp::new(OpCode::TryEnd, vec![], vec![]);
     try_end.set_exception_label(Some(site.label));
-    block.ops[site.raise] = chain;
     // The check now observes the chain call: an error it raises originates
     // here, so the edge is an origin edge that records this frame.
-    block.ops[site.raise + 1].set_exception_edge_kind(ExceptionEdgeKind::Origin);
+    let check = &mut block.ops[site.raise + 1];
+    check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
+    observe_call_return(&chain, check, poll_returns);
+    block.ops[site.raise] = chain;
     if pushes {
         // The handler's prologue opens the try's level; this raise enters
         // after it, so it opens the level itself, inside the region.
@@ -389,7 +408,7 @@ mod tests {
         }
 
         let mut stats = PassStats::default();
-        transfer_local_raises(&mut func, &mut stats);
+        transfer_local_raises(&mut func, true, &mut stats);
         assert_eq!(stats.ops_removed, 2);
         let Terminator::Branch {
             target: inner_body,
@@ -402,6 +421,8 @@ mod tests {
         let body = func.block(*inner_body);
         assert_eq!(body.ops[0].operands[0], body.args[1].id);
         assert_eq!(body.ops[1].runtime, Some(RuntimeFn::ExceptionChainContext));
+        assert!(body.ops[2].is_async_work_poll());
+        assert!(func.block(entry).ops[2].is_async_work_poll());
         let Terminator::Branch {
             target: outer_body,
             args: forwarded,

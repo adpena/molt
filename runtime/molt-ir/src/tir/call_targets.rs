@@ -3,7 +3,221 @@ use super::op_kinds_generated::{SimpleIrCallTargetRole, simpleir_call_target_rol
 use super::ops::{OpCode, TirOp};
 use super::types::TirType;
 use crate::ir::GuardedDispatch;
-use crate::runtime_fn_generated::RuntimeFn;
+use crate::runtime_fn_generated::{RuntimeBoxedAbi, RuntimeFn};
+
+/// How a named attribute reaches the runtime. Physical slots and guarded
+/// field operations carry other evidence and do not use this contract.
+#[derive(Clone, Copy)]
+pub enum AttributeName<'a> {
+    Operand,
+    Literal(&'a str),
+    Site(crate::OpKind, &'a str),
+}
+
+impl TirOp {
+    pub fn named_attribute<'a>(
+        &self,
+        names: &'a super::names::TirNameInterner,
+    ) -> Option<(RuntimeFn, AttributeName<'a>)> {
+        use super::op_kinds_generated::{
+            RuntimeArgumentRule as Rule, opcode_runtime_argument_rule_table,
+        };
+        use crate::OpKind;
+        if let Some(kind) = self.origin
+            && let Some((opcode, entry)) = kind.raw_attribute_target()
+        {
+            if self.opcode != opcode {
+                return None;
+            }
+            let name = self.name(names)?;
+            return Some((entry, AttributeName::Site(kind, name)));
+        }
+        let (function, dynamic, count) =
+            match (opcode_runtime_argument_rule_table(self.opcode), self.origin) {
+                (
+                    Rule::GetAttr,
+                    Some(
+                        OpKind::Load
+                        | OpKind::GuardedLoad
+                        | OpKind::GuardedFieldGet
+                        | OpKind::ExceptionFieldGet,
+                    ),
+                )
+                | (Rule::SetAttr, Some(OpKind::Store | OpKind::GuardedFieldSet)) => return None,
+                (Rule::GetAttr, _) => (RuntimeFn::GetAttrName, OpKind::GetAttrName, 2),
+                (Rule::SetAttr, _) => (RuntimeFn::SetAttrName, OpKind::SetAttrName, 3),
+                (Rule::DelAttr, _) => (RuntimeFn::DelAttrName, OpKind::DelAttrName, 2),
+                (
+                    Rule::None | Rule::Unary | Rule::ReadItem | Rule::WriteItem | Rule::DeleteItem,
+                    _,
+                ) => return None,
+            };
+        let name = if self.origin == Some(dynamic) && self.operands.len() == count {
+            AttributeName::Operand
+        } else {
+            AttributeName::Literal(self.name(names)?)
+        };
+        Some((function, name))
+    }
+
+    /// Both executors use the item protocol selected by the operation.
+    /// Only a read carrying the bounds proof may omit the check.
+    pub fn item_runtime(&self) -> Option<RuntimeFn> {
+        use super::op_kinds_generated::{
+            ProofKind, RuntimeArgumentRule as Rule, opcode_runtime_argument_rule_table,
+        };
+        match opcode_runtime_argument_rule_table(self.opcode) {
+            Rule::ReadItem if self.has_proof(ProofKind::BoundsChecked) => {
+                Some(RuntimeFn::GetitemUnchecked)
+            }
+            Rule::ReadItem => Some(RuntimeFn::GetitemMethod),
+            Rule::WriteItem => Some(RuntimeFn::SetitemMethod),
+            Rule::DeleteItem => Some(RuntimeFn::DelitemMethod),
+            Rule::None | Rule::Unary | Rule::GetAttr | Rule::SetAttr | Rule::DelAttr => None,
+        }
+    }
+
+    /// Direct unary operations select their attached entry by the same
+    /// generated binding as a preserved operation.
+    pub fn unary_runtime_abi(&self) -> Option<RuntimeBoxedAbi> {
+        use super::op_kinds_generated::{RuntimeArgumentRule, opcode_runtime_argument_rule_table};
+        if opcode_runtime_argument_rule_table(self.opcode) != RuntimeArgumentRule::Unary {
+            return None;
+        }
+        let kind = super::op_kinds_generated::opcode_canonical_kind_table(self.opcode)?;
+        self.preserved_boxed_abi(kind)
+            .ok()
+            .flatten()
+            .filter(|abi| abi.arity() == 1)
+    }
+
+    /// Classify the positional ABI before either lowering or executing a
+    /// preserved operation. A known runtime entry of a different form is
+    /// distinct from an operation with no runtime binding.
+    pub fn preserved_boxed_abi(
+        &self,
+        kind: crate::OpKind,
+    ) -> Result<Option<RuntimeBoxedAbi>, RuntimeFn> {
+        use crate::runtime_fn_generated::{preserved_op_runtime_fn, runtime_boxed_op_abi};
+        if let Some(abi) = crate::runtime_calls::RuntimeCall::from_op(kind)
+            .map(|call| call.boxed_abi())
+            .or_else(|| runtime_boxed_op_abi(kind))
+        {
+            return Ok(Some(abi));
+        }
+        let Some(function) = preserved_op_runtime_fn(kind) else {
+            return Ok(None);
+        };
+        function
+            .boxed_abi()
+            .filter(|abi| abi.arity() == self.operands.len())
+            .map(Some)
+            .ok_or(function)
+    }
+
+    /// The declaration's Python arity excludes its hidden environment.
+    /// Callers and code constructors bind the same document row.
+    pub fn compiled_callable(&self) -> Option<(crate::FunctionId, usize, bool)> {
+        if self.opcode != OpCode::Copy {
+            return None;
+        }
+        let closure = match self.origin? {
+            crate::OpKind::FuncNew => false,
+            crate::OpKind::FuncNewClosure => true,
+            _ => return None,
+        };
+        let arity = usize::try_from(self.payload.callable_arity().unwrap_or(0)).ok()?;
+        Some((self.callee?, arity, closure))
+    }
+
+    /// The target must admit both construction and subsequent invocation.
+    /// Validate it before resolving a mutable public name, even on a hit.
+    pub fn builtin_callable(
+        &self,
+    ) -> Result<
+        (
+            RuntimeFn,
+            u64,
+            crate::runtime_callable_abi_generated::RuntimeCallableTrampolineAbi,
+        ),
+        String,
+    > {
+        let function = self
+            .runtime
+            .ok_or("builtin_func has no admitted runtime entry")?;
+        let Some((key, trampoline)) = function
+            .callable()
+            .and_then(|callable| callable.trampoline.map(|abi| (callable.key, abi)))
+        else {
+            return Err(format!(
+                "builtin_func target `{}` has no runtime callable ABI; use func_new for compiled functions",
+                function.symbol()
+            ));
+        };
+        let arity = self.payload.callable_arity().unwrap_or(0);
+        if usize::try_from(arity) != Ok(function.params()) {
+            return Err(format!(
+                "builtin_func arity mismatch for `{}`: manifest requires {}, got {arity}",
+                function.symbol(),
+                function.params()
+            ));
+        }
+        Ok((function, key, trampoline))
+    }
+
+    /// Both forms consume the builder. An ordinary call also adopts the
+    /// callable. Expanded arguments retain their own keyword mapping.
+    pub fn builder_call(&self) -> Option<(crate::OpKind, RuntimeFn)> {
+        use crate::OpKind;
+        let kind = self.origin?;
+        if self.opcode != OpCode::Call || self.operands.len() < 2 {
+            return None;
+        }
+        let borrowed = match kind {
+            OpKind::CallBind => RuntimeFn::CallBindIc,
+            OpKind::CallIndirect => RuntimeFn::CallIndirectIc,
+            _ => return None,
+        };
+        Some((
+            kind,
+            if self.operand_custody(0) == crate::ir::ParameterCustody::Transferred {
+                RuntimeFn::CallBindIcOwned
+            } else {
+                borrowed
+            },
+        ))
+    }
+
+    pub fn is_positional_source_call(&self) -> bool {
+        use crate::OpKind;
+        self.opcode == OpCode::CallClassCandidate
+            || (self.opcode == OpCode::Call
+                && matches!(self.origin, Some(OpKind::CallFunc | OpKind::CallFunction))
+                && !self.operands.is_empty())
+    }
+
+    pub fn runtime_candidate_key(&self) -> u64 {
+        self.definition_facts()
+            .runtime_candidate
+            .map_or(0, |candidate| {
+                candidate
+                    .callable()
+                    .expect("verified runtime candidate")
+                    .key
+            })
+    }
+
+    /// Both the preserved SimpleIR constructor and first-class TIR pass
+    /// the same contiguous range of borrowed object words to the runtime.
+    pub fn fixed_sequence_constructor(&self) -> Option<RuntimeFn> {
+        let kind = if self.opcode == OpCode::Copy {
+            self.origin?
+        } else {
+            super::op_kinds_generated::opcode_canonical_kind_table(self.opcode)?
+        };
+        crate::runtime_fn_generated::fixed_sequence_constructor(kind)
+    }
+}
 
 /// One identity/result authority for lifting and every TIR GPU call consumer.
 const GPU_RUNTIME_INTRINSICS: &[(crate::OpKind, RuntimeFn, TirType)] = &[

@@ -86,6 +86,7 @@ mod attrs;
 mod clone;
 mod decline;
 mod driver;
+pub(in crate::tir) use self::driver::run_observed;
 mod frame_states;
 mod linearize;
 mod recognize;
