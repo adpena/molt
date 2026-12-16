@@ -62,4 +62,31 @@ try:
 except ZeroDivisionError:
     print("caught sum")
 
+print("traceback-frames")
+
+
+def frames(exc):
+    """Each traceback entry's code name, and the raising frame's ``x``."""
+    names = []
+    tb = exc.__traceback__
+    while tb is not None:
+        names.append(tb.tb_frame.f_code.co_name)
+        last = tb
+        tb = tb.tb_next
+    return names, last.tb_frame.f_locals.get("x")
+
+
+try:
+    any(1 // (x - 2) == 9 for x in range(5))
+except ZeroDivisionError as exc:
+    print("any", frames(exc))
+try:
+    all(1 // (x - 2) for x in range(5))
+except ZeroDivisionError as exc:
+    print("all", frames(exc))
+try:
+    sum(1 // (x - 2) for x in range(5))
+except ZeroDivisionError as exc:
+    print("sum", frames(exc))
+
 print("end")
