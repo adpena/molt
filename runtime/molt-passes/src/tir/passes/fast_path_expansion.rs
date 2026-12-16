@@ -214,8 +214,9 @@ impl UnprovenIterable {
 /// tuple or unit range (`molt_codegen_abi::iter_step`), whose step runs no
 /// Python, so nothing can observe a frame there: the bracket and the step's
 /// own check cover the miss alone (spliced_frames.md 4.4). A check that also
-/// services asynchronous work stays in the join. A free-threaded build keeps
-/// every step on the runtime (iter_step G5) and expands nothing.
+/// services asynchronous work stays in the join. The expansion holds in every
+/// concurrency mode: a free-threaded runtime's site emits only the miss
+/// (iter_step G5), so every step takes the miss arm.
 ///
 /// With `TIR_OPT_STATS=1` it reports, per site, why the iterable stays
 /// unproven and whether the step was expanded. A proven list or range loop
@@ -243,11 +244,6 @@ pub fn expand_iter_steps(environment: &BackendEnvironment, func: &mut TirFunctio
     });
     if environment.enabled(BackendEnv::TIR_OPT_STATS) {
         report_iter_steps(func, &sites, &placement);
-    }
-    if molt_codegen_abi::list_item::ListLocking::BUILD
-        == molt_codegen_abi::list_item::ListLocking::FreeThreaded
-    {
-        return stats;
     }
     sites.retain(|&(block, _)| placement.contains(block));
     if sites.is_empty() {

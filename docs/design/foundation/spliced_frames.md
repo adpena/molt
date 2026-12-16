@@ -164,10 +164,11 @@ whose inline arm steps those iterators (`molt_codegen_abi::iter_step`), and a mi
 holds the runtime step, its bracket and its own Origin check. The representation test that
 chooses the arm is the one every unproven loop already pays; no second guard and no loop
 versioning exist. A step whose iterable is proven never reaches the stage: `iter_devirt` and
-`range_devirt` make it an index loop with no check. A free-threaded build keeps every step on
-the runtime (`iter_step` G5), so there the bracket runs on every iteration and fusion refuses
-the splice (`RepeatedIteratorFrame`, which names the cause). A boxed `IterNext` has no inline
-arm either and refuses the same way.
+`range_devirt` make it an index loop with no check. A boxed `IterNext` has no inline arm, so
+its bracket runs on every iteration and fusion refuses the splice (`RepeatedIteratorFrame`).
+A free-threaded runtime emits only the miss (`iter_step` G5), so there every step pays the
+bracket. The passes cannot refuse that case until the target plan carries the concurrency mode
+(HF-1260); today no product cell builds free-threaded.
 
 When a hot observer bracket survives, restore the caller and inlining statistics before
 trying a reduced set of call sites. A retry must remove at least one admitted site and
