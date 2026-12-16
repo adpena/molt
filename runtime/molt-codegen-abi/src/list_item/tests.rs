@@ -87,7 +87,7 @@ impl Machine {
             index,
             containers,
             ListLocking::Gil,
-            |m| {
+            |m, ()| {
                 m.events.push(Event::Cold);
                 COLD
             },
@@ -256,7 +256,7 @@ fn everything_but_an_exact_list_at_an_inline_int_takes_the_runtime() {
             int(0),
             ItemContainers::ListsOrTuple,
             ListLocking::Gil,
-            |_| COLD
+            |_, ()| COLD
         ),
         COLD,
         "a non-pointer container"
@@ -309,7 +309,7 @@ fn a_free_threaded_build_always_takes_the_runtime() {
         int(0),
         ItemContainers::ListsOrTuple,
         ListLocking::FreeThreaded,
-        |_| COLD,
+        |_, ()| COLD,
     );
     assert_eq!((read, m.events.len()), (COLD, 0));
 }

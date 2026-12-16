@@ -115,19 +115,26 @@ impl<'ctx> LlvmBackend<'ctx> {
                 let &[sequence, index] = words else {
                     unreachable!("the item read helper's parameters")
                 };
-                generate_list_item_get(b, sequence, index, containers, ListLocking::BUILD, |b| {
-                    b.words
-                        .builder
-                        .build_execution_call(
-                            cold_fn,
-                            &[sequence.into(), index.into()],
-                            "item_get_miss",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .unwrap_basic()
-                        .into_int_value()
-                })
+                generate_list_item_get(
+                    b,
+                    sequence,
+                    index,
+                    containers,
+                    ListLocking::BUILD,
+                    |b, ()| {
+                        b.words
+                            .builder
+                            .build_execution_call(
+                                cold_fn,
+                                &[sequence.into(), index.into()],
+                                "item_get_miss",
+                            )
+                            .unwrap()
+                            .try_as_basic_value()
+                            .unwrap_basic()
+                            .into_int_value()
+                    },
+                )
             },
         )
     }

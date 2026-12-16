@@ -63,7 +63,7 @@ use crate::boxed_word::{
     BoxTag, generate_box_inline_int, generate_has_tag, generate_inline_int_fits,
     generate_lacks_tag, generate_unbox_inline_int,
 };
-use crate::frame_record::FrameBuilder;
+use crate::frame_record::{AttemptExit, FrameBuilder};
 use crate::word::WordComparison;
 use crate::{
     HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_ABI_VIEW,
@@ -181,7 +181,70 @@ pub(crate) fn load_header_flags<B: FrameBuilder>(b: &mut B, object: B::Word) -> 
     (pointer, flags)
 }
 
-fn exact_sequence_header<B: FrameBuilder>(b: &mut B, sequence: B::Word) -> (B::Word, B::Word) {
+/// Where a sequence fast path left: an exit of its `attempt`.
+#[derive(Clone, Copy)]
+pub enum SequenceMiss<W> {
+    /// The path proved nothing the miss can use.
+    Unproven,
+    /// The receiver is an object with a class edge: its header flags and
+    /// non-zero class bits, as `object_lifecycle::require_class_edge`
+    /// answers them.
+    ClassEdge { header: W, class: W },
+}
+
+impl<W: Copy> AttemptExit<W> for SequenceMiss<W> {
+    const ARITY: &'static [usize] = &[0, 2];
+    fn index(&self) -> usize {
+        match self {
+            Self::Unproven => 0,
+            Self::ClassEdge { .. } => 1,
+        }
+    }
+    fn word(&self, slot: usize) -> W {
+        match (self, slot) {
+            (Self::ClassEdge { header, .. }, 0) => *header,
+            (Self::ClassEdge { class, .. }, 1) => *class,
+            _ => unreachable!("a sequence miss carries the words its arity names"),
+        }
+    }
+    fn rebuild(index: usize, words: &[W]) -> Self {
+        match (index, words) {
+            (0, []) => Self::Unproven,
+            (1, &[header, class]) => Self::ClassEdge { header, class },
+            _ => unreachable!("a sequence miss is rebuilt from its own arity"),
+        }
+    }
+}
+
+/// An exit of a sequence fast path: [`SequenceMiss`], or `()` for a miss
+/// that uses no fact of the path.
+pub trait SequenceExit<W: Copy>: AttemptExit<W> {
+    const UNPROVEN: Self;
+    fn class_edge(header: W, class: W) -> Self;
+}
+
+impl<W: Copy> SequenceExit<W> for () {
+    const UNPROVEN: Self = ();
+    fn class_edge(_header: W, _class: W) -> Self {}
+}
+
+impl<W: Copy> SequenceExit<W> for SequenceMiss<W> {
+    const UNPROVEN: Self = Self::Unproven;
+    fn class_edge(header: W, class: W) -> Self {
+        Self::ClassEdge { header, class }
+    }
+}
+
+/// Inside an `attempt` whose exits are `E`: continue only when `sequence`'s
+/// header admits an exact builtin; answer its payload and header flags. A
+/// receiver with a class edge leaves by `E::class_edge`, so its miss reads
+/// neither word again.
+///
+/// Requires: `sequence` carries the pointer tag.
+fn exact_sequence_header<B: FrameBuilder, E: SequenceExit<B::Word>>(
+    b: &mut B,
+    sequence: B::Word,
+) -> (B::Word, B::Word) {
     let (pointer, header) = load_header_flags(b, sequence);
     require_clear(b, header, HEADER_ADMISSION_MASK);
     // The class lane is set for ClassInline and Sidecar, and both keep the
@@ -190,7 +253,9 @@ fn exact_sequence_header<B: FrameBuilder>(b: &mut B, sequence: B::Word) -> (B::W
     let may_carry_class = crate::object_lifecycle::generate_may_carry_class(b, header);
     b.if_then(may_carry_class, |b| {
         let class_word = crate::object_lifecycle::load_inline_aux_word(b, pointer, header);
-        require_clear(b, class_word, HEADER_CLASS_WORD_BITS_MASK);
+        let class = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
+        let exact = compare_immediate(b, WordComparison::Equal, class, 0);
+        b.leaving(E::class_edge(header, class), |b| b.require(exact));
     });
     (pointer, header)
 }
@@ -212,7 +277,7 @@ pub fn generate_list_length<B: TargetUsizeBuilder>(
         |b| {
             let is_ptr = generate_has_tag(b, list, BoxTag::Ptr);
             b.require(is_ptr);
-            let (pointer, _) = exact_sequence_header(b, list);
+            let (pointer, _) = exact_sequence_header::<B, ()>(b, list);
             let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
             let not_boxed =
                 compare_immediate(b, WordComparison::NotEqual, kind, u64::from(TYPE_ID_LIST));
@@ -236,11 +301,11 @@ pub fn generate_list_length<B: TargetUsizeBuilder>(
     b.get(result)
 }
 
-/// Every test of the fast path, inside an `attempt`, then `body` with the
-/// admitted element's slot address and what it holds; a failed test has
-/// branched to its cold path. Each admitted kind runs its own `body`, so no
-/// later test re-derives the kind.
-fn with_element<B: TargetUsizeBuilder>(
+/// Every test of the fast path, inside an `attempt` whose exits are `E`,
+/// then `body` with the admitted element's slot address and what it holds;
+/// a failed test has branched to its cold path. Each admitted kind runs its
+/// own `body`, so no later test re-derives the kind.
+fn with_element<B: TargetUsizeBuilder, E: SequenceExit<B::Word>>(
     b: &mut B,
     sequence: B::Word,
     index: B::Word,
@@ -252,7 +317,7 @@ fn with_element<B: TargetUsizeBuilder>(
     let is_int = generate_has_tag(b, index, BoxTag::Int);
     b.require(is_int);
     let raw = generate_unbox_inline_int(b, index);
-    let (pointer, _) = exact_sequence_header(b, sequence);
+    let (pointer, _) = exact_sequence_header::<B, E>(b, sequence);
     let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
     let mut element = |b: &mut B, (len, data): (B::Word, B::Word), slot: Slot| {
         let adjusted = b.local();
@@ -305,24 +370,29 @@ fn with_element<B: TargetUsizeBuilder>(
 /// it is a boxed word), or what `cold` returns, the runtime entry that owns
 /// every other case and every error.
 ///
+/// `cold` receives the exit the fast path left by: `()` for a miss that
+/// uses none of its facts, or a [`SequenceMiss`]. A code generator runs it
+/// once per exit.
+///
 /// Requires: `sequence` and `index` are borrowed boxed words. Ensures: the
 /// result is owned by the caller; the fast path runs no Python code and
 /// changes only the element's refcount.
-pub fn generate_list_item_get<B: TargetUsizeBuilder>(
+pub fn generate_list_item_get<B: TargetUsizeBuilder, E: SequenceExit<B::Word>>(
     b: &mut B,
     sequence: B::Word,
     index: B::Word,
     containers: ItemContainers,
     locking: ListLocking,
-    cold: impl FnOnce(&mut B) -> B::Word,
+    mut cold: impl FnMut(&mut B, E) -> B::Word,
 ) -> B::Word {
     if locking == ListLocking::FreeThreaded {
-        return cold(b);
+        return cold(b, E::UNPROVEN);
     }
     let result = b.local();
-    b.attempt(
+    b.attempt_exits(
+        E::UNPROVEN,
         |b| {
-            with_element(b, sequence, index, containers, |b, slot, address| {
+            with_element::<B, E>(b, sequence, index, containers, |b, slot, address| {
                 let word = b.load_word(address, 0);
                 let item = match slot {
                     Slot::Boxed => {
@@ -335,8 +405,8 @@ pub fn generate_list_item_get<B: TargetUsizeBuilder>(
                 b.set(result, item);
             });
         },
-        |b| {
-            let item = cold(b);
+        |b, exit| {
+            let item = cold(b, exit);
             b.set(result, item);
         },
     );
@@ -369,7 +439,7 @@ pub fn generate_list_item_set<B: TargetUsizeBuilder>(
             // A compact int list stores only an inline int; any other value
             // converts the storage in the runtime.
             let is_inline = generate_has_tag(b, value, BoxTag::Int);
-            with_element(b, list, index, ItemContainers::Lists, |b, slot, address| {
+            with_element::<B, ()>(b, list, index, ItemContainers::Lists, |b, slot, address| {
                 match slot {
                     Slot::Boxed => {
                         let old = b.load_word(address, 0);
@@ -450,7 +520,7 @@ pub fn generate_list_append<B: TargetUsizeBuilder>(
         |b| {
             let is_ptr = generate_has_tag(b, list, BoxTag::Ptr);
             b.require(is_ptr);
-            let (pointer, header) = exact_sequence_header(b, list);
+            let (pointer, header) = exact_sequence_header::<B, ()>(b, list);
             let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
             let is_list =
                 compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_LIST));

@@ -43,7 +43,7 @@ pub(crate) fn emit_list_item_get(
     sequence: Value,
     index: Value,
     containers: ItemContainers,
-    cold: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
+    mut cold: impl FnMut(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
     let mut b = list_item_builder(builder, sites);
     generate_list_item_get(
@@ -52,7 +52,7 @@ pub(crate) fn emit_list_item_get(
         index,
         containers,
         ListLocking::BUILD,
-        |b| cold(&mut *b.words.builder),
+        |b, ()| cold(&mut *b.words.builder),
     )
 }
 

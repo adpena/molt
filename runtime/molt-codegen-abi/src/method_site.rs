@@ -477,27 +477,35 @@ pub fn generate_special_site_call<B: MethodSiteBuilder>(
 }
 
 /// An item read `sequence[index]` at an operator site, owned. The list arm
-/// is the shared list item read, unchanged. Where it misses, the site holds
-/// one test inline and makes one call:
+/// is the shared list item read, unchanged. Where it misses, it leaves by a
+/// typed exit (`list_item::SequenceMiss`), and the site makes one call:
 ///
 /// ```text
 ///   exact list or tuple, inline int    -> the shared list item read
-///   miss: not an object                -> generic(sequence, index)
-///   miss: no class edge                -> generic       ; no record word read
-///   miss: a class edge                 -> stub(record, sequence, index)
+///   exit ClassEdge{header, class}      -> stub(record, header, class)
+///   exit Unproven:
+///     not an object                    -> generic(sequence, index)
+///     no class edge                    -> generic       ; no record word read
+///     a class edge                     -> stub(record, header, class)
 /// ```
+///
+/// A receiver with a class edge and an inline int index leaves by
+/// `ClassEdge`, and its miss tests and reads nothing again. `Unproven`
+/// covers a non-object receiver, an index that is not an inline int, a
+/// header the list arm does not admit and a build with no list arm (free
+/// threading); its miss makes the edge test (`require_class_edge`).
 ///
 /// `generic` is the operation's generic read (`molt_getitem_method(sequence,
 /// index)`). `stub`, given the record's address and the header flags and
 /// class bits the edge test read, calls the program's one operator item miss
 /// (`generate_operator_item_miss`), which reads the record and reads neither
-/// word again. A loop that reads items sees the same cold path as a site-free
-/// read: one call whose inputs are the sequence and the index, plus the
-/// record's address made in the block that calls. The edge test reads the
-/// class edge where the record hit reads it (`require_record_class`), the
-/// inline aux word's address, which a sidecar object shares. An exact
-/// builtin, which the record can never hold, takes `generic` and leaves
-/// the record as it was. Both words are borrowed.
+/// word again. A loop that reads items sees the same cold path as a
+/// site-free read: one call whose inputs are the sequence and the index,
+/// plus the record's address made in the block that calls. Both exits read
+/// the class edge where the record hit reads it (`require_record_class`),
+/// the inline aux word's address, which a sidecar object shares. An exact
+/// builtin, which the record can never hold, takes `generic` and leaves the
+/// record as it was. Both words are borrowed.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::TargetUsizeBuilder>(
     b: &mut B,
@@ -506,29 +514,42 @@ pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::Targe
     index: B::Word,
     containers: crate::list_item::ItemContainers,
     locking: crate::list_item::ListLocking,
-    generic: impl FnOnce(&mut B) -> B::Word,
-    stub: impl FnOnce(&mut B, B::Word, B::Word, B::Word) -> B::Word,
+    mut generic: impl FnMut(&mut B) -> B::Word,
+    mut stub: impl FnMut(&mut B, B::Word, B::Word, B::Word) -> B::Word,
 ) -> B::Word {
-    use crate::list_item::{generate_list_item_get, load_header_flags};
-    generate_list_item_get(b, sequence, index, containers, locking, |b| {
-        let read = b.local();
-        b.attempt(
-            |b| {
-                let is_object = generate_has_tag(b, sequence, BoxTag::Ptr);
-                b.require(is_object);
-                let (pointer, flags) = load_header_flags(b, sequence);
-                let class = crate::object_lifecycle::require_class_edge(b, pointer, flags);
+    use crate::list_item::{SequenceMiss, generate_list_item_get, load_header_flags};
+    generate_list_item_get(
+        b,
+        sequence,
+        index,
+        containers,
+        locking,
+        |b, exit| match exit {
+            SequenceMiss::ClassEdge { header, class } => {
                 let record = b.record_address(record);
-                let returned = stub(b, record, flags, class);
-                b.set(read, returned);
-            },
-            |b| {
-                let returned = generic(b);
-                b.set(read, returned);
-            },
-        );
-        b.get(read)
-    })
+                stub(b, record, header, class)
+            }
+            SequenceMiss::Unproven => {
+                let read = b.local();
+                b.attempt(
+                    |b| {
+                        let is_object = generate_has_tag(b, sequence, BoxTag::Ptr);
+                        b.require(is_object);
+                        let (pointer, header) = load_header_flags(b, sequence);
+                        let class = crate::object_lifecycle::require_class_edge(b, pointer, header);
+                        let record = b.record_address(record);
+                        let returned = stub(b, record, header, class);
+                        b.set(read, returned);
+                    },
+                    |b| {
+                        let returned = generic(b);
+                        b.set(read, returned);
+                    },
+                );
+                b.get(read)
+            }
+        },
+    )
 }
 
 /// The program's one operator item miss, for a receiver whose header

@@ -157,3 +157,21 @@ try:
 except KeyError as error:
     print("KeyError", error.args)
 print(read_first_dict(base, 19), read_first_dict((5, 6), -1), read_first_dict(table, "a"))
+
+
+# A tuple subclass too large for any size class keeps its class edge in a
+# sidecar; a small one keeps it inline. One site serves both, with an int
+# key and with a key that is not one.
+class Window(tuple):
+    def __getitem__(self, key):
+        return ("window", key, len(self))
+
+
+def read_window(container, key):
+    return container[key]
+
+
+small = Window(range(3))
+large = Window(range(100_000))
+print(read_window(small, 1), read_window(large, 2), read_window(small, 3))
+print(read_window(large, "k"), read_window(large, -1), read_window((7, 8), 1))
