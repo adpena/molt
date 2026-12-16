@@ -1230,6 +1230,24 @@ for the rest of the run. Neither a flip-flop nor a class seen once at start-up p
 miss per call. A bounded polymorphic state between `Mono` and `Generic` needs a census of
 sites that see exactly 2 to 4 classes; without that count it is not built.
 
+**Census (2026-12-16): no polymorphic state.** Every subscript load `a[k]` in the program
+and in every pinned CPython 3.15.2 Lib module imported from source was rewritten to record
+`type(a)`, and the programs ran under CPython 3.15.2. A class counts for the record only
+when it reaches the record, that is when the list and tuple arms do not serve it, and only
+when a record can hold its entry (an exact `dict` or a class outside `builtins`):
+
+| Corpus | Loads | Reach the record | Sites with 1 class | Sites with 2 to 4 | Loads off the dominant class |
+| --- | --- | --- | --- | --- | --- |
+| `tests/benchmarks`, 68 programs | 3,024,431 | 745,637 (24.7%) | 19 | 0 | 0 |
+| `tests/differential` stdlib, basic and pyperformance, 3,463 programs | 711,124 | 371,422 (52.2%) | 2,263 | 8 | 23 (0.003%) |
+
+The 2-to-4 sites are tests that feed one site several mapping classes on purpose
+(`string.Template` lookups, `copy` memos, this section's own differential). A polymorphic
+state would serve 23 loads in 711,124. The count is not material, so `Generic` stays the
+second state. The census did not run Django, SQLGlot, Jinja2 or tinygrad, which are not
+installed in a CPython 3.15.2 environment here; four Molt-only benchmarks and the two
+application benchmarks did not run under CPython.
+
 `molt_codegen_abi::method_site::generate_operator_item_get` composes the list item read
 with the state check and `generate_special_site_call`, so both native backends and the
 LLVM wasm32 target emit the same body. The miss is not `molt_method_site_load`.
