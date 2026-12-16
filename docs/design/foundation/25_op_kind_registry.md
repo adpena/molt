@@ -1240,9 +1240,16 @@ One Linux stream at `d49238bee9` agreed with native and CPython 3.15 on
 all five environment witnesses. The symbol hash and time-zone constants
 for Kolkata, St Johns, Sydney and UTC required no output normalization.
 
-A shared runtime worker borrows its observation only while executing
-and releasing its call. The runtime origin already owns admission and
-cleanup. Each thread installs its own callback stack, entry count and
+A runtime worker borrows its observation from the admitted runtime
+origin through worker cleanup. Shared threads use their call lifetime.
+Joined services use the retained service lifetime, including finalizers
+in TLS teardown. At `abf7a1cfd6` the shared thread cases ran but
+`asyncio_idle_wait_threadsafe_wakeups.py` and
+`asyncio_to_thread_propagation.py` still reached an unattached callback.
+At `6f92912342`, eleven of twelve further worker replays agreed.
+The remaining program, `threading_timeout_protocol.py`, also invokes
+ThreadPoolExecutor. Service workers enter through `run_runtime_worker`.
+Each thread has its own callback stack, entry count and
 diagnostic site. Function admission, literal and namespace cells, method
 sites, task identities, allocation obligations and the fuel budget belong
 to the whole observation. The owner revokes access and drains readers

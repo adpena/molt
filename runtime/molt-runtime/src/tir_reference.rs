@@ -207,8 +207,14 @@ pub(crate) struct WorkerDocument {
 
 impl WorkerDocument {
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn with_thread<T>(&self, run: impl FnOnce() -> T) -> T {
-        let lease = self.image.read().expect("document publication failed");
+    pub(crate) fn with_thread<T>(
+        origin: &crate::state::runtime_state::RuntimeState,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        let Some(document) = origin.reference_document.get() else {
+            return run();
+        };
+        let lease = document.image.read().expect("document publication failed");
         let ptr = lease.load(Ordering::Relaxed);
         assert!(!ptr.is_null(), "runtime worker outlived its document");
         // SAFETY: with_workers pins a Sync image for the whole read lease.
