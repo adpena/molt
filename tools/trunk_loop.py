@@ -332,6 +332,14 @@ def provision_script(host, *, repository: str, commit: str) -> str:
 
     uv = host_uv(host)
     uv_version = tool_release("uv", _REPO_ROOT).version
+    # Resolve after checkout and sync. The controller may pin a different
+    # release, and a tier-1-only selection misses worker-requested oracles.
+    oracle_pins = (
+        "from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS as versions; "
+        "from molt.python_interpreter import parse_target_python_version, target_release_request; "
+        "pins = [target_release_request(parse_target_python_version(v)).selector for v in versions]; "
+        "print(*pins, sep=chr(10))"
+    )
     checkout = host.checkout
     if host.is_windows and not (host.target or "").startswith("x86_64-"):
         # The vswhere query below names the x64 MSVC component; an ARM64 host
@@ -390,6 +398,10 @@ Set-Location -LiteralPath {ps(checkout)}
 & rustup show active-toolchain
 if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
 & $uv sync --locked --group dev
+if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
+$pins = @(& $uv run --locked python -B -c {ps(oracle_pins)})
+if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
+& $uv python install --no-bin @pins
 if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
 & $uv run --locked molt doctor --json --strict
 if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
@@ -462,6 +474,8 @@ git -C {shlex.quote(checkout)} checkout --quiet --detach {commit}
 cd {shlex.quote(checkout)}
 rustup show active-toolchain
 "$uv" sync --locked --group dev
+pins=$("$uv" run --locked python -B -c {shlex.quote(oracle_pins)})
+"$uv" python install --no-bin $pins
 "$uv" run --locked molt doctor --json --strict
 """
 
@@ -1024,11 +1038,15 @@ SERVICE_TERMINAL_RECORD: Final = "terminal.json.pending"
 ORPHANED_RUN_AGE = timedelta(hours=12)
 
 
-def farm_service(stage: str) -> str:
+def stage_nonce(stage: str) -> str:
     match = re.fullmatch(r"molt-cross-([0-9a-f]{32})", PurePosixPath(stage).name)
     if match is None:
         raise ValueError("farm service requires a nonce-owned stage")
-    return f"molt-trunk-{match[1]}.service"
+    return match[1]
+
+
+def farm_service(stage: str) -> str:
+    return f"molt-trunk-{stage_nonce(stage)}.service"
 
 
 def user_service_environment() -> str:
@@ -1039,6 +1057,76 @@ def user_service_environment() -> str:
         "--property=RuntimePath --value)\n"
         'test -n "$XDG_RUNTIME_DIR"\n'
         "export XDG_RUNTIME_DIR\n"
+    )
+
+
+def slot_workspace(host: cross_run.Host, index: int, stage: str) -> PurePosixPath:
+    """One service owns exactly one private directory in its numbered mount."""
+    if not host.custody_root or index not in range(host.max_workers):
+        raise ValueError(f"{host.name}: invalid worker slot {index}")
+    return PurePosixPath(host.custody_root, "slots", str(index), stage_nonce(stage))
+
+
+def place_slot_outputs(
+    host: cross_run.Host, index: int, stage: Path, checkout: Path, env: dict[str, str]
+) -> Path:
+    from molt.dx import SCRATCH_STORAGE_ENV, scratch_root
+
+    workspace = Path(slot_workspace(host, index, str(stage)))
+    mount = workspace.parent
+    device = mount.stat().st_dev
+    loop = Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}")
+    image = mount.parent / ".images" / f"slot-{index}.img"
+    if (
+        mount.resolve() != mount
+        or not mount.is_mount()
+        or not (loop / "loop/backing_file").is_file()
+        or (loop / "loop/backing_file").read_text(encoding="utf-8").strip()
+        != str(image)
+        or image.stat().st_size != host.slot_image_bytes
+        or int((loop / "size").read_text(encoding="ascii")) * 512
+        != host.slot_image_bytes
+    ):
+        raise ValueError(
+            f"{host.name} slot {index}: expected {host.slot_image_bytes} byte "
+            f"image {image} mounted at {mount}"
+        )
+    workspace.mkdir(mode=0o700)
+    target = str(workspace / "cargo")
+    env.update(
+        CARGO_TARGET_DIR=target,
+        MOLT_DIFF_CARGO_TARGET_DIR=target,
+        MOLT_RUN_WORKSPACE=str(workspace),
+    )
+    env[SCRATCH_STORAGE_ENV] = f"disk:{workspace}"
+    scratch = scratch_root(checkout, env, create=True)
+    # DX already created the artifact's scratch container inside this
+    # private run. Unix socket names cannot also afford the checkout key.
+    temporary = scratch.parent
+    if not temporary.is_relative_to(workspace):
+        raise ValueError(f"slot scratch outside its workspace: {temporary}")
+    env.update(
+        TMPDIR=str(temporary),
+        TEMP=str(temporary),
+        TMP=str(temporary),
+        MOLT_DIFF_ROOT=str(scratch / "diff"),
+        MOLT_DIFF_TMPDIR=str(temporary),
+    )
+    return workspace
+
+
+def slot_retirement(host: cross_run.Host, stage: str) -> str:
+    """Remove only this service's directory, after its descendants close."""
+    if host.slot_image_bytes is None:
+        return ":"
+    marker = shlex.quote(str(PurePosixPath(stage) / "worker-slot.json"))
+    cases = " ".join(
+        f"{i}) rm -rf --one-file-system -- {shlex.quote(str(slot_workspace(host, i, stage)))} ;;"
+        for i in range(host.max_workers)
+    )
+    return (
+        f"if test -f {marker}; then case $(cat {marker}) in "
+        f"{cases} null) ;; *) exit 1 ;; esac; fi"
     )
 
 
@@ -1070,9 +1158,11 @@ exec {shlex.join(argv)}
     terminal = shlex.quote(str(stage_path / TERMINAL_RECORD))
     # ExecStopPost runs after the worker and its descendants have stopped.
     # A collector using the launcher PID can also trust this publication.
-    publish = shlex.join(
-        ["/bin/sh", "-c", f"if test -f {pending}; then mv -- {pending} {terminal}; fi"]
-    )
+    finish = f"if test -f {pending}; then mv -- {pending} {terminal}; fi"
+    # Publish first so a slow removal cannot lose a result. Collection
+    # observes the service stop, then retries an interrupted retirement.
+    finish = f"set -eu; {finish}; {slot_retirement(host, stage)}"
+    publish = shlex.join(["/bin/sh", "-c", finish])
     return [
         "systemd-run",
         "--user",
@@ -1366,25 +1456,13 @@ def prepare_checkouts(
         ["git", "-C", host.checkout, "worktree", "add", "--detach", path, commit]
         for path, commit in ((checkout, subject), (control, controller))
     ]
-    if host.is_windows:
-        # PowerShell's argv wrapper already exits on the first command failure.
-        script = "\n".join(
-            [*(remote_argv(host, argv) for argv in (*imports, *adds)), then]
-        )
-    else:
-        # The two worktrees are independent checkouts: add them together.
-        script = "\n".join(
-            [
-                "set -e",
-                *(remote_argv(host, argv) for argv in imports),
-                *(
-                    f"({remote_argv(host, argv)}) >&2 & a{i}=$!"
-                    for i, argv in enumerate(adds)
-                ),
-                "r=0; wait $a0 || r=$?; wait $a1 || r=$?; test $r -eq 0",
-                then,
-            ]
-        )
+    # Both adds mutate one worktree registry. A sibling Git process
+    # can read commondir between creation and its first write.
+    commands = [remote_argv(host, argv) for argv in (*imports, *adds)]
+    if not host.is_windows:
+        # Reserve stdout for the description even when an import prints ids.
+        commands = ["set -e", *[f"({command}) >&2" for command in commands]]
+    script = "\n".join([*commands, then])
     raw = transport.shell_command(script, timeout=180 * (len(imports) + 3))
     lines = raw.splitlines()
     if not lines:
@@ -2960,7 +3038,9 @@ def _retire_allocations(
             transport.pull("worker.log", log)
     script = worktree_retirement_script(host, allocations)
     if not never_launched:
-        script = slot_retirement_script(record, allocations, script)
+        script = slot_retirement_script(
+            record, allocations, slot_retirement(host, record["stage"]) + "\n" + script
+        )
         result = transport.shell_command(
             script + transport.cleanup_script() + "\nprintf '%s\\n' retired\n",
             timeout=_RETIREMENT_TIMEOUT_S,
@@ -3787,7 +3867,7 @@ def require_worker_capacity(
         paths, env=env, artifact_root=root, measure_free_bytes=measure
     )
     if not isinstance(admission, DiskCapacityError):
-        if admission.below_reclaim_target(target, env):
+        if admission.below_reclaim_target(stage, env):
             collect_farm_targets(
                 host,
                 required_free_bytes=reclaim_target_bytes(env),
@@ -4216,6 +4296,7 @@ def worker(record_path: Path) -> int:
     lock = None
     target = None
     env = None
+    workspace: Path | None = None
     slot_acquired_at: datetime | None = None
     unresolved_child = False
     # A landing waits for the host's integration slot before it takes a
@@ -4330,6 +4411,10 @@ def worker(record_path: Path) -> int:
                 lock.file.truncate(0)
                 lock.file.write(marker.encode("ascii"))
             write_json(stage / "worker-slot.json", slot.index)
+            if slot.index is not None and host.slot_image_bytes is not None:
+                workspace = place_slot_outputs(
+                    host, slot.index, stage, Path(record["checkout"]), env
+                )
         from molt.file_publication import resolve_owned_path
 
         if slot.index is not None and not inherited_slot:
@@ -4527,7 +4612,12 @@ def worker(record_path: Path) -> int:
                 terminal=terminal,
                 slot_acquired_at=slot_acquired_at,
             )
-            if inherited_slot and env is not None:
+            if workspace is not None:
+                print(
+                    f"slot workspace end: {workspace} used={disk_usage(workspace).used}",
+                    flush=True,
+                )
+            elif inherited_slot and env is not None:
                 try:
                     release_farm_run_scratch(Path(record["checkout"]), env)
                 except (OSError, ValueError) as error:
