@@ -1471,6 +1471,12 @@ impl TirOp {
         self.routing().task_kind
     }
 
+    /// The result denotes stack storage owned by the activation.
+    pub fn reserves_activation_place(&self) -> bool {
+        use super::op_kinds_generated::{ActivationSlot, activation_slot};
+        activation_slot(self.opcode) == Some(ActivationSlot::Reserve)
+    }
+
     /// Operand that borrows a spliced activation's identity slot.
     pub fn spliced_frame_identity_operand(&self) -> Option<usize> {
         use crate::runtime_fn_generated::RuntimeFn;

@@ -37,6 +37,7 @@ from molt.backend_protocol_generated import (
 from molt.cli.syntax_facts import (
     close_producer_host,
 )
+from molt.cli.module_graph import _upstream_lib
 from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
 from molt.cli.module_resolution import _stdlib_root_path
 from molt._stdlib_members_generated import STDLIB_INDEX
@@ -221,13 +222,23 @@ def _unlisted(name: str) -> Row:
     return ("absent", None, False, ())
 
 
+def _resolution_roots(
+    target: TargetPythonVersion, roots: list[Path]
+) -> list[tuple[ProgramRootKind, Path]]:
+    return [
+        *(("program", root.resolve()) for root in roots),
+        ("stdlib", _stdlib_root_path()),
+        ("upstream", _upstream_lib(target).lib),
+    ]
+
+
 def _rust(
     target: TargetPythonVersion,
     names: list[str],
     roots: list[Path],
 ) -> dict[str, Row]:
-    stdlib = _stdlib_root_path()
-    bases = [(root.resolve(), "root") for root in roots] + [(stdlib, "stdlib")]
+    search = _resolution_roots(target, roots)
+    bases = [(path, "root" if kind == "program" else "stdlib") for kind, path in search]
 
     def tag(path: Path) -> str:
         real = path.resolve()
@@ -239,10 +250,6 @@ def _rust(
     # Provider selection and reachability are separate claims. Constructing
     # an executable with every module as an import forces the entire Lib
     # call graph into memory before answering a single location query.
-    search: list[tuple[ProgramRootKind, Path]] = [
-        *(("program", root.resolve()) for root in roots),
-        ("stdlib", stdlib),
-    ]
     if not names:
         return {}
     result = discover_filesystem(target, tuple(names), search)
@@ -457,10 +464,7 @@ def test_program_closure_contains_cpython_imports(
     stdlib, edges = json.loads(
         _cpython(target, _CLOSURE_ORACLE, "\0".join(argv), site=False)
     )
-    roots: list[tuple[ProgramRootKind, Path]] = [
-        ("program", entry.parent),
-        ("stdlib", _stdlib_root_path()),
-    ]
+    roots = _resolution_roots(target, [entry.parent])
     try:
         result = discover_filesystem(target, entry, roots)
     finally:

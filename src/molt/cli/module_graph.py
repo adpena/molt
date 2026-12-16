@@ -269,6 +269,9 @@ class _UpstreamLib(NamedTuple):
     lib: Path
     modules: tuple[str, ...]
 
+    def declaration(self, root: int) -> UpstreamStdlib:
+        return UpstreamStdlib(release=self.release, root=root, modules=self.modules)
+
 
 @typed_cache(maxsize=None)
 def _upstream_lib(target_python: TargetPythonVersion) -> _UpstreamLib:
@@ -447,11 +450,7 @@ def _filesystem_inputs(
             sorted(import_admission_policy.admitted_external_packages)
         ),
         stdlib_members=_sdk_members(stdlib_root),
-        upstream_stdlib=UpstreamStdlib(
-            release=upstream.release,
-            root=len(directories) + len(alias_roots),
-            modules=upstream.modules,
-        ),
+        upstream_stdlib=upstream.declaration(len(directories) + len(alias_roots)),
         explicit_roots=tuple(include_modules),
         core_roots=_module_stdlib_policy._core_stdlib_module_names_for_profile(
             stdlib_profile

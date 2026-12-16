@@ -402,6 +402,25 @@ starvation](https://www.sqlite.org/wal.html#avoiding_excessively_large_wal_files
 In one oracle cache, 6,754 import-scan rows held 1,734 distinct results, and 53%
 of payload bytes copied the key's namespace premise.
 
+**Writer bound (2026-12-15, HF-1113).** On Lima, the 50 GiB source-record
+directory held compilation results. Each body selection and lowering context
+can give one module a different key. A new sample found 17,959 module
+lowerings across six frontend generations. The two largest generations
+held 4,048,002,061 and 2,974,308,195 payload bytes. Allow 8 GiB including
+indexes under the compile-cache budget. Every SQLite publisher shares one
+transaction for immediate and queued puts. It reuses pages in least-recently
+used order and rolls back eviction on a failed publication. SQLite enforces
+[the page limit](https://sqlite.org/pragma.html#pragma_max_page_count).
+Older oversized databases cannot grow or admit puts until reclamation.
+
+[Checkpoint starvation](https://sqlite.org/wal.html#avoiding_excessively_large_wal_files)
+also affects renewals. At 64 MiB plus at most one bounded publication,
+a pinned WAL stops cache writes until checkpoint can reclaim it. Readers
+continue. In a 12 MiB probe, 300 × 256 KiB puts kept the newest 43 records
+in 11,341,824 database bytes. A held snapshot stopped publication at
+67,357,912 WAL bytes. Releasing it allowed the next put at 32,992 WAL
+bytes. Retire this SQLite policy with its last two producers in slice 3.
+
 Design, in three slices that land separately:
 
 1. A query's key holds exactly what it reads. The import scan reads its premise

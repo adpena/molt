@@ -1134,8 +1134,12 @@ them and the doc records them so they are canonical, not tribal.
   ```bash
   uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py lane start <slug> --owner <agent> --rows HF-n
   ```
-  It prints the worktree path. A second lane needs `--separate`; a worker
-  never holds more than two (`docs/design/landing_queue.md` section 4a).
+  It prints the worktree path. A worker may open two ordinary lanes with
+  `--separate` on the second. Landing repairs and inherited work are exempt.
+  For a committed lane missing its record or moved to another slot, run
+  `molt_dev.py lane dispatch <slug> --adopt <agent> --rows HF-n` with the
+  appropriate dispatch reason. The checkout must be clean and unlocked.
+  See `docs/design/landing_queue.md` section 4a.
   The landing retires the lane, and every landing's sweep retires merged
   lanes.
 - **DX env before any build.** Export the RunContext facts at the start of a

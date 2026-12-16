@@ -184,6 +184,15 @@ impl TirFunction {
         self.blocks.values()
     }
 
+    /// Stack places belong to the activation, including across link and finish.
+    /// The instruction result identifies the place, not its current payload.
+    pub fn activation_places(&self) -> impl Iterator<Item = ValueId> + '_ {
+        self.blocks()
+            .flat_map(|block| &block.ops)
+            .filter(|op| op.reserves_activation_place())
+            .flat_map(|op| op.results.iter().copied())
+    }
+
     pub fn blocks_mut(&mut self) -> impl Iterator<Item = &mut TirBlock> {
         self.blocks.values_mut()
     }
