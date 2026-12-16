@@ -397,7 +397,7 @@ PYTHON_GUARD_CONTRACTS: tuple[TokenContract, ...] = (
     TokenContract(
         "src/sitecustomize.py",
         (
-            "ensure_python_test_memory_guard",
+            "observe_site_guard",
             "molt.pytest_memory_guard_bootstrap",
         ),
         "project-managed Python startup must guard uv-run direct tests without "
@@ -405,7 +405,7 @@ PYTHON_GUARD_CONTRACTS: tuple[TokenContract, ...] = (
     ),
     TokenContract(
         "sitecustomize.py",
-        ("ensure_python_test_memory_guard",),
+        ("observe_site_guard",),
         "Python startup must enter pytest or direct tests/** script memory "
         "custody before test code can run outside the guard",
     ),

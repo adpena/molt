@@ -14,6 +14,7 @@ import shlex
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -32,7 +33,7 @@ bind_repository_imports(__file__)
 
 from tools.cross_run import FarmPurpose, Host, HostOS, parse_inventory  # noqa: E402
 from tools.driver_errors import CandidateFailure, DriverError, GateStopped  # noqa: E402
-from tools.molt_dev_gates import GateMemoryObservation  # noqa: E402
+from tools.molt_dev_gates import GateHistory, GateObservation  # noqa: E402
 from tools.molt_dev_policy import (  # noqa: E402
     FAST_LANDING_BUDGET,
     GateConfig,
@@ -41,8 +42,10 @@ from tools.molt_dev_policy import (  # noqa: E402
     backend_prebuild_command,
 )
 from tools.proof_receipts import SourceTreeState  # noqa: E402
+from tools.trunk_loop import RunLimit as RunLimit  # noqa: E402
 
 if TYPE_CHECKING:
+    from molt.disk_capacity import BatchReservation
     from molt.host_capacity import Lease
     from tools.molt_dev_gates import GateRuntime
 
@@ -303,13 +306,15 @@ def place_when_free(
     purpose: FarmPurpose,
     gates: Sequence[SelectedGate],
     *,
+    limit: RunLimit = RunLimit(),
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[str, dict]:
     """Place the run, waiting while every eligible host is held by another
     run, up to FARM_HOLDER_WAIT_SECONDS. Any other refusal raises at once."""
+
     return wait_for_holder(
-        lambda: place_run(repo, purpose, gates), clock=clock, sleep=sleep
+        lambda: place_run(repo, purpose, gates), limit=limit, clock=clock, sleep=sleep
     )
 
 
@@ -336,6 +341,7 @@ def _volume_holders(lock: Path) -> str:
 def wait_for_holder(
     admit: Callable[[], _Result],
     *,
+    limit: RunLimit = RunLimit(),
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> _Result:
@@ -345,6 +351,8 @@ def wait_for_holder(
     notice = clock()
     deadline = notice + FARM_HOLDER_WAIT_SECONDS
     while True:
+        if limit.stopped():
+            raise RemoteGateSuperseded("controller stopped farm admission")
         try:
             return admit()
         except (FarmHeld, BuildVolumeHeld) as held:
@@ -362,7 +370,41 @@ def wait_for_holder(
             remaining = deadline - clock()
             if remaining <= 0:
                 raise
-            sleep(min(FARM_HOLDER_POLL_SECONDS, remaining))
+            sleep(limit.remaining(min(FARM_HOLDER_POLL_SECONDS, remaining)))
+
+
+def _farm_history(repo: Path, host: str) -> GateHistory:
+    from molt.dx import artifact_root
+    from tools.molt_dev_gates import recorded_gate_history
+
+    return recorded_gate_history(
+        (artifact_root(repo) / "evidence" / "trunk-loop").glob(
+            f"*/{host}/landing/*/proof.heavy.json"
+        )
+    )
+
+
+def _observations(
+    repo: Path,
+    gates: Sequence[SelectedGate],
+    purpose: FarmPurpose,
+    history: GateHistory,
+) -> tuple[GateObservation | None, ...]:
+    from tools.molt_dev_gates import (
+        _local_command,
+        backend_cargo_profile,
+        gate_cost_key,
+    )
+
+    return tuple(
+        history.resources.get(
+            (
+                gate_cost_key(_local_command(0, gate, "", repo=repo).argv),
+                backend_cargo_profile(gate, landing_mode(purpose)),
+            )
+        )
+        for gate in gates
+    )
 
 
 def place_run(
@@ -390,7 +432,6 @@ def place_run(
     floor = build_floor if demand.builds else scratch
     # Temporary outputs share the guest volume with Cargo. Preserve the
     # floor for the next child. A target-free run already budgets scratch.
-    transient = scratch if demand.builds else 0
     candidates = [
         h for h in _pinned_hosts(_inventory_path(repo)) if purpose in h.gate_purposes
     ]
@@ -418,7 +459,16 @@ def place_run(
                     below_floor=True,
                 )
                 continue
+            if gates and demand.builds:
+                observed = _observations(
+                    repo, gates, purpose, _farm_history(repo, host.name)
+                )
+                demand = FarmDemand.from_gates(
+                    gates,
+                    [item.build_growth_bytes if item else None for item in observed],
+                )
             growth = demand.backing_bytes(host)
+            transient = growth + scratch if demand.builds else 0
             if purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT):
                 if state.protects_postsubmit():
                     facts[host.name] = dict(
@@ -459,7 +509,7 @@ def place_run(
                     backing = host.wsl_disk_gb * 1024**3 - state.used_bytes - growth
             # Peak minimum of independent phases. Actual groups size to
             # the live worker lease, including the pytest worker limit.
-            work = [_gate_work_demand(g, repo, max(1, state.cpus // 2)) for g in gates]
+            work = [_gate_work_demand(g, repo, 1) for g in gates]
             memory = max((w.memory_for(1) for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
             try:
@@ -482,7 +532,7 @@ def place_run(
                 asdict(state),
                 backing_margin=backing,
                 minimum_memory=memory,
-                requested_cpus=cpus,
+                minimum_cpus=cpus,
                 growth_bytes=growth,
                 reclaim_first=bool(score[0]),
                 guest_margin_after_scratch=state.free_bytes - floor - transient,
@@ -547,7 +597,7 @@ def landing_request(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
-    gate_memory: Sequence[GateMemoryObservation | None] = (),
+    gate_resources: Sequence[GateObservation | None] = (),
 ) -> dict[str, object]:
     """The selected gates of one exact commit, as the landing executor reads them.
 
@@ -563,11 +613,11 @@ def landing_request(
         "keep_going": keep_going,
         "purpose": purpose.value,
     }
-    if any(gate_memory):
-        if len(gate_memory) != len(gates) or purpose is not FarmPurpose.POSTSUBMIT:
-            raise DriverError("gate memory requires the ordered postsubmit selection")
-        request["gate_memory"] = [
-            asdict(item) if item else None for item in gate_memory
+    if any(gate_resources):
+        if len(gate_resources) != len(gates):
+            raise DriverError("gate observations require the ordered selection")
+        request["gate_resources"] = [
+            asdict(item) if item else None for item in gate_resources
         ]
     return request
 
@@ -782,12 +832,21 @@ def run_remote(
     *,
     config: GateConfig,
     purpose: FarmPurpose,
+    expected_seconds: int | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> "RemoteRun":
     """Run ``gates`` on ``host``, stopping at the first failure; the result
     holds each gate's seconds, the collected ``gate-NNN`` logs in request
     order, and the gates the host deferred to the caller."""
     return _remote_run(
-        repo, commit, gates, config=config, keep_going=False, purpose=purpose
+        repo,
+        commit,
+        gates,
+        config=config,
+        keep_going=False,
+        purpose=purpose,
+        expected_seconds=expected_seconds,
+        limit=limit,
     )
 
 
@@ -848,7 +907,7 @@ def run_remote_keep_going(
     *,
     config: GateConfig,
     purpose: FarmPurpose,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> RemoteRun:
     """Run independent gates on ``host`` after a failure: a red run
     returns its logs and failure so the caller attributes every failing test."""
@@ -859,7 +918,7 @@ def run_remote_keep_going(
         config=config,
         keep_going=True,
         purpose=purpose,
-        superseded=superseded,
+        limit=limit,
     )
 
 
@@ -871,11 +930,12 @@ def _remote_run(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
-    superseded: Callable[[], bool] | None = None,
+    expected_seconds: int | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> RemoteRun:
     from molt.disk_capacity import DiskCapacityError
 
-    host, placement = place_when_free(repo, purpose, gates)
+    host, placement = place_when_free(repo, purpose, gates, limit=limit)
     try:
         return _run_remote(
             repo,
@@ -886,7 +946,8 @@ def _remote_run(
             config=config,
             keep_going=keep_going,
             purpose=purpose,
-            superseded=superseded,
+            expected_seconds=expected_seconds,
+            limit=limit,
         )
     except DiskCapacityError as exc:
         raise GateStopped(f"remote landing capacity refused on {host}: {exc}") from exc
@@ -981,7 +1042,8 @@ def _run_remote(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
-    superseded: Callable[[], bool] | None = None,
+    expected_seconds: int | None = None,
+    limit: RunLimit = RunLimit(),
     reclaim_bytes: int | None = None,
     placement: dict | None = None,
 ) -> RemoteRun:
@@ -992,7 +1054,6 @@ def _run_remote(
         cost_order,
         gate_cost_key,
         recorded_gate_history,
-        backend_cargo_profile,
     )
 
     inventory_path = _inventory_path(repo)
@@ -1000,36 +1061,19 @@ def _run_remote(
     # The farm keeps no run history, so this Mac orders the request from the
     # host's collected receipts: cheap gates first, within each rule's order.
     # The farm keeps the order it is sent (an unseen gate counts as 0 s).
-    history = recorded_gate_history(
-        (artifact_root(repo) / "evidence" / "trunk-loop").glob(
-            f"*/{host}/landing/*/proof.heavy.json"
+    history = _farm_history(repo, host) if gates else recorded_gate_history(())
+    costs = {
+        gate: history.seconds.get(
+            gate_cost_key(_local_command(0, gate, "", repo=repo).argv), 0.0
         )
-        if gates
-        else ()
-    )
+        for gate in gates
+    }
     order = [
         ordinal
-        for ordinal, _gate in cost_order(
-            list(enumerate(gates)),
-            lambda gate: history.seconds.get(
-                gate_cost_key(_local_command(0, gate, "", repo=repo).argv), 0.0
-            ),
-        )
+        for ordinal, _gate in cost_order(list(enumerate(gates)), costs.__getitem__)
     ]
     gates = [gates[ordinal] for ordinal in order]
-    gate_memory = (
-        tuple(
-            history.memory.get(
-                (
-                    gate_cost_key(_local_command(0, gate, "", repo=repo).argv),
-                    backend_cargo_profile(gate, LandingMode.POSTSUBMIT),
-                )
-            )
-            for gate in gates
-        )
-        if purpose is FarmPurpose.POSTSUBMIT
-        else ()
-    )
+    gate_resources = _observations(repo, gates, purpose, history)
     tree = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", commit + "^{tree}"])
     request = landing_request(
         commit,
@@ -1038,7 +1082,7 @@ def _run_remote(
         config=config,
         keep_going=keep_going,
         purpose=purpose,
-        gate_memory=gate_memory,
+        gate_resources=gate_resources,
     )
     if reclaim_bytes is not None:
         request["reclaim_bytes"] = reclaim_bytes
@@ -1055,16 +1099,17 @@ def _run_remote(
             inventory=inventory,
             inventory_path=inventory_path,
             owner=owner,
+            limit=limit,
             placement=placement,
             host=host,
             commit=commit,
             cell=["landing"],
+            expected_seconds=math.ceil(sum(costs[g] for g in gates))
+            or expected_seconds,
         )
         record_path = trunk_loop.start(args, landing=request, repo=repo)
         try:
-            rc = trunk_loop.collect(
-                record_path, inventory=inventory, superseded=superseded
-            )
+            rc = trunk_loop.collect(record_path, inventory=inventory, limit=limit)
         except trunk_loop.RunSuperseded as exc:
             # The collector's lease is released before it closes its own run.
             # A disconnected caller leaves the detached worker available to collect.
@@ -1168,7 +1213,13 @@ def landing_result(request: dict) -> dict:
     }
 
 
-def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
+def execute(
+    record: dict,
+    output: Path,
+    *,
+    slot_fd: int | None = None,
+    reservation: BatchReservation | None = None,
+) -> int:
     from tools import molt_dev as drv, trunk_loop
     from tools.molt_dev_gates import admit_selected_output_capacity, run_selected_gates
     from tools.proof_command_argv import staged_pytest_timing_directory
@@ -1210,13 +1261,17 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 held_slot_fd=slot_fd,
             )
 
-        measurements = request.get("gate_memory", [None] * len(gates))
+        if reservation is None and (
+            slot_fd is not None or trunk_loop.FarmDemand.from_gates(gates).builds
+        ):
+            raise DriverError("farm worker did not reserve the selected batch")
+        if reservation is not None:
+            result["reserved_bytes"] = reservation.bytes
+        measurements = request.get("gate_resources", [None] * len(gates))
         if not isinstance(measurements, list) or len(measurements) != len(gates):
-            raise DriverError(
-                "remote post-submit memory measurements differ from gate selection"
-            )
-        measured_memory = {
-            gate: GateMemoryObservation(**measurement)
+            raise DriverError("remote resource observations differ from gate selection")
+        observations = {
+            gate: GateObservation(**measurement)
             for gate, measurement in zip(gates, measurements, strict=True)
             if measurement is not None
         }
@@ -1251,7 +1306,9 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 + "; ".join(item.diagnostic() for item in prepared.deferred)
             )
         outputs = config.cargo_outputs(prepared.environments, runnable)
-        capacity = admit_selected_output_capacity(outputs, prepared.environments)
+        capacity = admit_selected_output_capacity(
+            outputs, prepared.environments, reservation=reservation
+        )
         for environment in prepared.environments.values():
             RunContext(repo).materialize_environment(
                 environment.environment, protected_python_root=environment.python_root
@@ -1285,7 +1342,6 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                     if request["keep_going"]
                     else None
                 ),
-                capture_limit_bytes=256 * 1024,
             )
             # Farm exec accepts arbitrary commands, including scripts outside the
             # checked tree (HF-1123). Only the consumer gate's declared importer
@@ -1300,7 +1356,7 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 receipt_path=output / "proof.json",
                 output_dir=output,
                 pytest_timing_dir=staged_pytest_timing_directory(output, env),
-                measured_memory=measured_memory,
+                observations=observations,
                 recover_farm_capacity=recover_farm_capacity
                 if slot_fd is not None
                 else None,
@@ -1308,7 +1364,10 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 # its caller can decide whether to repeat the command.
                 retry_failures=purpose
                 not in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT)
-                and not (request["keep_going"] and purpose.integration),
+                and not (
+                    request["keep_going"]
+                    and purpose in (FarmPurpose.LANDING, FarmPurpose.PRECHECK)
+                ),
                 integration=purpose.integration,
                 work_class=purpose.work_class,
             )
@@ -1387,6 +1446,7 @@ def exec_remote(argv: Sequence[str]) -> int:
         choices=[value.value for value in CargoTargetAccess],
         help="the command's declared target effect, including none for a toolchain probe",
     )
+    trunk_loop.add_cost_argument(parser)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -1419,6 +1479,7 @@ def exec_remote(argv: Sequence[str]) -> int:
             [gate],
             config=config,
             purpose=purpose,
+            expected_seconds=args.expected_seconds,
         )
         seconds, logs = run.seconds, run.logs
         if run.deferred:
@@ -1482,6 +1543,9 @@ def main() -> int:
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--record", type=Path, required=True)
+    from molt.disk_capacity import BatchReservation
+
+    parser.add_argument("--reserved-bytes", type=int)
     parser.add_argument("--slot-fd", type=int)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -1489,6 +1553,9 @@ def main() -> int:
         json.loads(args.record.read_text(encoding="utf-8")),
         args.output,
         slot_fd=args.slot_fd,
+        reservation=BatchReservation(args.reserved_bytes)
+        if args.reserved_bytes is not None
+        else None,
     )
 
 

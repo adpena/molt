@@ -16,8 +16,8 @@ takeover, 2026-11-07).
 | Differential programs against CPython | ~0 | ~0% |
 
 The full receipt history: 1,382 gates, 235 gate-hours, 274 candidate failures, 6 flakes.
-The differential corpus (1,061 basic, 2,099 stdlib, 19 proof-generated programs) runs only in
-the nightly family (`nightly.differential.aggregate`, 16 shards). About 40% of presubmit tests
+At that measurement the differential corpus (1,061 basic, 2,099 stdlib, 19 proof-generated
+programs) ran only in the nightly family (`nightly.differential.aggregate`, 16 shards). About 40% of presubmit tests
 our own apparatus; one WASM test costs 131 s and 6.53 GB, most of it JIT-compiling an 89 MB
 linked module that a 30-line program pulls in.
 
@@ -222,7 +222,11 @@ wall time and gate-hours before and after from the yield table.
    narrow the rule globs that match `tools/proof_plan.py` and `tools/molt_dev.py`.
 7. Yield (was E). Key records per test and per phase (try run vs batch), attribute failures
    per test (not per `--maxfail=1` cohort), and exempt gates that also run before commit.
-8. Postsubmit owner of the full corpus: the nightly family plus bisection.
+8. Farm post-submit owns the full native corpus through `native-differential-corpus`
+   (572d4aadb3). The earlier green tree 46aa4d0cf4 never ran this gate.
+   A resolved failure fails the command even if the same program failed earlier.
+   The [keyed reader](foundation/25_op_kind_registry.md) protects prior passes
+   at landing. Only a passing selection advances [last green](landing_queue.md).
 
 ## Test result cache (owner approval 2026-11-30)
 
@@ -245,8 +249,9 @@ a later presubmit that computes the same key reuses the pass and does not run th
   and host identity (`molt.build_record.request_key`, as `observation_context` uses); the pytest
   options of the cohort; and the Git blob ids of the file's transitive dependency closure in
   `tools/test_dependency_graph` (imports, data paths, conftest and fixture closure,
-  `pyproject.toml`, `-p` plugins, generator provenance), the same relation postsubmit selection
-  already trusts.
+  `pyproject.toml`, `-p` plugins, generator provenance). An exact anchored path or literal
+  under a repository root keeps its edge when missing. The absent blob id `-` makes deletion
+  and recreation change the key and select the reader in postsubmit.
 - **Compiler surface.** Every key also covers the blob ids of every tracked file under `src/`,
   `runtime/`, `vendor/rust/` and `config/`, plus `Cargo.lock`, `Cargo.toml`,
   `rust-toolchain.toml`, `.python-version` and `uv.lock`: most expensive files spawn the compiler,
@@ -484,6 +489,13 @@ source nodes, and it caches its facts by blob id. This page proposes no second g
 
 ### 1. Build once per selection
 
+A corpus worker keeps its compiler, shared inputs and live caches. After
+each build response it closes the capture buffers and collects unreachable
+compiler cycles before reading the next request. The one-shot compiler
+relies on exit for that work. On Lima, CPython 3.15.2 retained 5,606,144
+unreachable objects over four builds (a54bc040). The first collection took
+6.566 s. The next two took 0.427 and 0.254 s.
+
 For runtime libtests, separate construction from execution as in
 [nextest archives](https://nexte.st/docs/ci-features/archiving/). Apply the
 input distinction in [Build Systems à la Carte](https://www.microsoft.com/en-us/research/publication/build-systems-la-carte/).
@@ -494,7 +506,12 @@ Unverified worktrees build privately. Every reader verifies file digests,
 Cargo target and feature evidence and the ABI before discovery. A hit provides
 no test verdict. Allocation observers and semantic tests retain separate builds.
 
-The consumer and landing selectors use the same test dependency graph. On an exact
+Consumer and landing share the test dependency graph. A direct import names
+the defining object through re-exports and inherited methods. A lazy package's
+type declaration can name that object without making every type-only import
+a runtime dependency. Ordinary calls across modules remain transitive.
+Gate 28 on 7ceb947971 missed five failures by stopping at the package.
+On an exact
 checkout, importer selection reuses the graph of the proposed Git tree. A checkout
 with additional changes needs a live graph. A fixture name stored as module data
 does not request the fixture. Explicit requests, fixture dependencies and dynamic
@@ -514,6 +531,23 @@ prebuild only when product admission can schedule the cold producer separately a
 the build records show a single writer per identity across workers. Measure distinct
 builds from those records and elapsed time from receipts. Overlapping fixture waits
 are not additive.
+
+#### Compiler request lifetime
+
+On Lima, CPython 3.15.2 run `57c1b067`
+traced 27,674 unreachable objects after `async_generator_finalization.py`.
+The local `AssignCollector` class in `frontend/lowering/analysis_collect_static.py`
+owns an MRO tuple containing the class. Its initializer captures `outer`,
+keeping the `SimpleTIRGenerator` and its operations and values alive. Separately,
+`compiler_analysis/python_imports.py` creates a recursive `flow_statements`
+closure whose cell points back to the function and retains import states.
+Both graphs expire when the worker finishes writing the response, including
+an error response. This is why e8a7223f31 collects at that boundary. Removing
+either edge alone would leave the other graph. Replay `779d3505` finished
+79 programs with a 5,712,101,376-byte tree peak, 78 passes and 1 oracle failure.
+The Rust front end can borrow visitor inputs and pass state to recursive
+functions explicitly. Drop the request graph on return and remove the
+collection with the Python worker.
 
 ### 2. One schedule for the set
 

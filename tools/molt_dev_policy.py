@@ -2093,6 +2093,10 @@ def select_landing_gates(
         mode=mode,
         recent_failures=recent_failures,
     )
+    # The full corpus publishes program outcomes independently of trunk
+    # qualification. Split before inferring the verdict's backend producers.
+    if mode is LandingMode.POSTSUBMIT:
+        gates = [gate for gate in gates if not gate.native_corpus]
     # A synthetic trigger set or another checkout cannot prove the absence
     # of writes at the selector's actual base and tip. Preserve its budget.
     if (
