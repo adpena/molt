@@ -207,8 +207,14 @@ pub(crate) struct WorkerDocument {
 
 impl WorkerDocument {
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn with_thread<T>(&self, run: impl FnOnce() -> T) -> T {
-        let lease = self.image.read().expect("document publication failed");
+    pub(crate) fn with_thread<T>(
+        origin: &crate::state::runtime_state::RuntimeState,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        let Some(document) = origin.reference_document.get() else {
+            return run();
+        };
+        let lease = document.image.read().expect("document publication failed");
         let ptr = lease.load(Ordering::Relaxed);
         assert!(!ptr.is_null(), "runtime worker outlived its document");
         // SAFETY: with_workers pins a Sync image for the whole read lease.
@@ -3334,7 +3340,9 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             ));
         }
         let metadata = file.metadata().map_err(|e| e.to_string())?;
-        if difference.is_none() && len > 0 && metadata.is_file() && metadata.nlink() == 0 {
+        // The row owns the comparison now. Keeping mismatched output in
+        // these anonymous files would accumulate every failure in a shard.
+        if len > 0 && metadata.is_file() && metadata.nlink() == 0 {
             file.set_len(start).map_err(|e| e.to_string())?;
             file.seek(io::SeekFrom::Start(start))
                 .map_err(|e| e.to_string())?;
@@ -3547,12 +3555,18 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                     }
                     hex
                 });
-                if let Some(reason) = first.or(second).or_else(|| {
-                    (exit != actual_exit)
-                        .then(|| format!("expected exit {exit}, got {actual_exit}"))
-                }) {
+                // Keep the first mismatch in each channel at this boundary.
+                // A short stdout prefix often accompanies an exceptional exit.
+                let status = (exit != actual_exit)
+                    .then(|| format!("expected exit {exit}, got {actual_exit}"));
+                let mismatches = [first, second, status];
+                if mismatches.iter().any(Option::is_some) {
                     difference = Some(format!("{stage:?}"));
-                    return Err(reason);
+                    return Err(mismatches
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(", "));
                 }
                 observations += 1;
                 Ok(())
