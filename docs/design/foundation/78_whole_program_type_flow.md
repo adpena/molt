@@ -1256,22 +1256,38 @@ points: `None` (no writer outside the class bodies), `Known(ops)` (a finite set 
 attributed ops) and `Open(op)` (an op whose target or name the program does not name).
 The join is set union, and `Open` absorbs everything.
 
-**Consumers.** First, the diagnostic view: the type-flow report prints one
-`[type-flow-guard]` line per operator site's method. It names the writer ops that keep
+**Consumers.** First, the diagnostic view: under `MOLT_INLINE_STATS=1` the type-flow
+report prints one `[type-flow-guard]` line per operator method
+(`type_flow/writers.rs`). It names the writer ops that keep
 the layout-version check, or the op that opened the set. Second, the proven tier
 (not built in this slice): `None` on a closed family lets an operator site whose receiver
 is proven in `F` drop the layout-version check. The record is shaped for it now: keyed by
 `(ClassId, OperatorMethod)`, with the op identity of each writer.
 
-**Keys are typed.** The method is the `OperatorMethod` enum and the class is `ClassId`. A
-store is matched by its `TirNameId` against the interned name of `m`, which is interned
-once per program. The pass never compares strings. These writers open the set, each named
-by its op:
+**Keys are typed.** The method is the generated `OperatorSiteMethod` enum and the class is
+`ClassId`. The op_kinds schema spells each method's name once
+(`OperatorSiteMethod::special_name`). The site record's image and this fact both read
+that name, so `molt-codegen-abi` holds no second spelling. Each body looks the name up in
+its interner once, and each store is matched by `TirNameId`. These writers open the set,
+each named by its op:
 
-- a `setattr` or `delattr` call whose name operand is not a constant;
-- a call of `type.__setattr__` or `type.__delattr__`;
-- a store on a class with a custom metaclass that defines `__setattr__` or `__delattr__`;
-- a call into native extension code that receives a class or instance of `F`.
+- a store or delete whose name is computed: `setattr` or `delattr` with a name that is not
+  constant lowers to `SetAttrName` or `DelAttrName`;
+- a builtin call through a dynamic target;
+- a call that no proof names a callee for. It may be `type.__setattr__`, a metaclass
+  `__setattr__` or `__delattr__`, or code that writes through `setattr`;
+- a native call.
+
+A call whose callee is a compiled body opens nothing. That body is folded too, so its
+writes count where they occur. The class-creation hooks fall under these rules:
+
+- `__set_name__` runs on each descriptor with the owner class. A write it makes is an op
+  in its compiled body, so it is covered; native code there is a native call.
+- `__init_subclass__` runs with the new class. Its writes are ops in its body, so it is
+  covered.
+- A class decorator receives the built class. Its writes are ops in its body, so it is
+  covered. When it returns another object, the name binds that object, and the decorated
+  class's family keeps its own writers.
 
 A class-dict write through `vars(C)` or `C.__dict__` is not a writer: CPython returns a
 read-only `mappingproxy`, and the write raises `TypeError`.
@@ -1283,6 +1299,13 @@ kind, `ClassObject(ClassId)`, on the existing exact proof. Its producer is the c
 statement's result, and module cells carry it once section 5.12 slice 1 lands. With it,
 `Base.__getitem__ = f` contributes only to the family of `Base`. A `__class__` store
 contributes to the families of both the old class and the new class.
+
+The coarse result is acceptable for this slice only because nothing reads `None` yet: the
+guarded operator site keeps its layout-version check whatever this fact says. The report
+counts how many families are open and why. Those counts on `html5_document` and a
+dataclasses program are the measured case for `ClassObject(ClassId)`. That proof is the
+next slice of this fact. It comes after the container proof (HF-1141 part 1) lands, and
+module cells carry it (section 5.12).
 
 **Mechanism.** It is a fold over the program's ops, beside `FieldFacts::solve`
 (`type_flow/fields.rs`), in the same module phase. It is not a fixpoint: a writer set
@@ -1297,12 +1320,15 @@ then.
 `analysis_collect_static.py`), at a finer key. The front answers per class, for every
 name; this answers per class family and method. Until the front is deleted, both exist.
 The Rust fact must agree with the front on the differential corpus: Rust never reports
-`None` for a family that the front marks exposed or mutated. The type-flow report checks
-this against the class stamp's closed bit and names any class where the two disagree.
+`None` for a family that the front marks exposed or mutated. The families are exactly
+the classes the front stamps closed (`ExactMembers`), so every family the report shows as
+known or open is a class where the two disagree. The report gives that count and names
+the first class.
 The front's three fields are deleted with the front (section 5.12, "What each front end
 must emit"); they are not ported.
 
-**What it deletes.** Nothing in this slice. The proven tier deletes the layout-version
+**What it deletes.** In this slice, the second spelling of each operator method's name
+(`OperatorMethod::name` in `molt-codegen-abi`). The proven tier deletes the layout-version
 load and compare at every proven operator site. The class-object proof, when added,
 replaces the front's `_class_mutation_targets` receiver resolution.
 

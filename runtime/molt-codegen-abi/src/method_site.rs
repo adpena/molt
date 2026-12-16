@@ -74,15 +74,6 @@ pub enum OperatorMethod {
     GetItem,
 }
 
-impl OperatorMethod {
-    /// The attribute the method is, which the record's name bytes spell.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::GetItem => "__getitem__",
-        }
-    }
-}
-
 /// The lookup a method site performs: CPython's `LOAD_ATTR` in method form,
 /// `LOAD_SPECIAL`'s type-only lookup of a special method, which an
 /// instance attribute never intercepts, or an operator's type-only lookup. A special site's record never holds

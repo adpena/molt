@@ -40984,6 +40984,20 @@ pub fn opcode_operator_site_method_table(opcode: OpCode) -> OperatorSiteMethod {
     }
 }
 
+impl OperatorSiteMethod {
+    /// Every method an operator site can call.
+    pub const ALL: [Self; 1] = [Self::GetItem];
+
+    /// The special method's name, which a site record's image spells;
+    /// None for an op that is no operator site.
+    pub const fn special_name(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::GetItem => Some("__getitem__"),
+        }
+    }
+}
+
 /// A result held by another owner.
 #[inline]
 pub fn opcode_is_ownership_held_view_table(opcode: OpCode) -> bool {

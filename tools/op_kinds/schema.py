@@ -337,6 +337,11 @@ _METHOD_LOOKUP_RULES = {
 _OPERATOR_SITE_METHODS = {
     "get_item": "GetItem",
 }
+# The special method each operator-site rule calls: the one spelling of the
+# name, which the site record's image and the writer fact read.
+_OPERATOR_SITE_METHOD_NAMES = {
+    "get_item": "__getitem__",
+}
 _METHOD_PAIR_USES = {
     "pair": "Pair",
     "self_word": "SelfWord",
@@ -563,6 +568,7 @@ __all__ = (
     "_METHOD_LOOKUP_RULES",
     "_METHOD_PAIR_USES",
     "_OPERATOR_SITE_METHODS",
+    "_OPERATOR_SITE_METHOD_NAMES",
     "_CHECKED_INT_LOOP_RULES",
     "_CLASSIFIER_SETS",
     "_COUNTED_LOOP_COMPARISON_ROLES",

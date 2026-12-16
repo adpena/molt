@@ -124,7 +124,7 @@ fn exact_facts(func: &TirFunction) -> HashMap<ValueId, TirType> {
     )
 }
 
-fn site(func: &TirFunction, op: &TirOp) -> String {
+pub(super) fn site(func: &TirFunction, op: &TirOp) -> String {
     op.source_site().map_or_else(
         || func.name.clone(),
         |site| format!("{}:{}", func.name, site.line),

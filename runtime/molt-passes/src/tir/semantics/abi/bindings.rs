@@ -25,12 +25,13 @@ pub fn exception_field(
 /// carries this meaning before the numbering pass allocates storage.
 pub fn binding<'a>(func: &'a TirFunction, op: &TirOp) -> Option<(&'a str, MethodSiteLookup)> {
     // An operator's site names its special method by opcode, not by operand.
-    let operator = match opcode_operator_site_method_table(op.opcode) {
+    let operator = opcode_operator_site_method_table(op.opcode);
+    let lookup = match operator {
         OperatorSiteMethod::GetItem => Some(OperatorMethod::GetItem),
         OperatorSiteMethod::None => None,
     };
-    if let Some(method) = operator {
-        return Some((method.name(), MethodSiteLookup::Operator(method)));
+    if let (Some(method), Some(name)) = (lookup, operator.special_name()) {
+        return Some((name, MethodSiteLookup::Operator(method)));
     }
     let names = func.names();
     let name = op.name_id()?;
