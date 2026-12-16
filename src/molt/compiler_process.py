@@ -41,6 +41,15 @@ def configure() -> None:
         gc.set_threshold(*GC_THRESHOLDS)
 
 
+def finish_batch_item() -> None:
+    """Release compiler cycles before accepting another program.
+
+    The one-shot thresholds assume process exit will free the old generation.
+    A batch keeps the interpreter and its live caches across builds.
+    """
+    gc.collect()
+
+
 def worker_context() -> BaseContext:
     """Use fresh heaps/locks and the current parent's environment per pool.
 

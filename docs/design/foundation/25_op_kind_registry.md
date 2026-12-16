@@ -1724,6 +1724,9 @@ Use the same differential entry for three questions on a file list.
   change. Reclaim each anonymous file range after its comparison,
   including on disagreement. Reporting stdout before stderr
   does not establish temporal order between the streams.
+  On an exit mismatch, include the pending exception type seen before
+  main reports it. Read stored metadata without invoking guest formatting.
+  Only the observed streams and status contribute to the fingerprint.
 * Check the same corpus after a change with
   `--tir-reference --tir-baseline before.json --json-output after.json`.
   Compare the SHA-256 of each length-prefixed byte stream followed by the
@@ -1731,10 +1734,22 @@ Use the same differential entry for three questions on a file list.
   The comparison cannot see the order between stdout and stderr or an
   unprinted finalizer.
 
+When a copy or operation reads a stale operand, the refusal identifies
+the operand position, SSA value and source of its lifetime. An expired
+binding, cell, activation slot or receiver is distinct from a retired
+ownership generation. A credit for matching bits is diagnostic only.
+It cannot establish identity after storage reuse or renew a borrow.
+
 Deadline rows name the phase that stopped. A compiler deadline can
 prevent TIR execution entirely. A compiled program deadline preserves
 any TIR observations already made. Neither provides a backend verdict.
 The judge reports its own step and callback budgets separately.
+The default is 1,000,000 steps per observation. To distinguish a long
+finite program from a possible stalled loop, replay the limited paths
+with `--tir-steps N` (a positive 32-bit integer). Each stage starts fresh.
+Calls and callbacks draw from the same allowance. The summary records
+the requested allowance. Increasing it leaves the callback depth guard
+and the wall deadline unchanged. A second limit is still inconclusive.
 
 One serial stream is the default. With an explicit `--jobs N` the
 differential pool schedules the selected paths across up to N workers
@@ -1786,6 +1801,30 @@ the union of reached late opcodes was 97. Of 43 differences, 42 matched
 the native result and one diverged from both native and CPython on
 `time_zone_constants_kolkata.py`. Fourteen worker callbacks lacked the
 document, four executions exhausted fuel and two hit the callback bound.
+
+At `02a2110afa` the Linux service-worker replay removed four missing
+document refusals. The thread-safe wakeup, context propagation and
+thread pool surface programs agreed with both native and CPython.
+The fourth, `stdlib/threading_timeout_protocol.py`, matched native and
+differed from CPython at stdout byte 70. The runtime made the same
+comparison in both Molt executions. The POP3 client stopped the stream
+before the timeout program ran, so only the previously unstarted program
+was selected for the second receipt.
+
+The next 400 programs at `abf7a1cfd6` on Linux used four shards and
+finished in 5,122.45 seconds of gate time (4.69 programs per minute).
+Of these, 138 agreed and 261 differed with matching TIR and native
+traces. The remaining probe imported `unittest.__main__`, which runs
+the test entry point during import and reached the host callback limit.
+The gate log retained only a prefix and a suffix. Count the typed
+summary after checking its complete input set against the selection.
+
+The host callback limit bounds reentry on a native stack independently
+of the guest recursion limit. When the next entry would exceed it, report
+the caller's last entered operation with its origin and runtime entry.
+A callback before the first operation has no caller site. Keep both as
+limits. The site locates the refused transition and does not establish
+that the program recurses forever.
 
 A failed proof must identify the operation that supplied it. On the
 HF-1029 tee witness, an integer claim on a string result named only
@@ -1897,6 +1936,20 @@ ShortAsciiSnapshot directly as CallRuntime. Its compiler-only import
 declares a boxed argument and a borrowed result in `runtime_abi.toml`.
 The generated invocation accepts both the inline integer and None
 without exposing a new Python callable.
+
+The word table also selects raw `FloatSqrt` for both judge hosts and
+the backend walker. A raw f64 carries its own word. The concrete
+primitive checks that representation before computing the IEEE root.
+The late-TIR domain branch owns Python's negative-input exception.
+Previously the immutable judge repeated that branch and the runtime
+judge sought a boxed call for this instruction in
+`basic/closed_world_math_direct.py`.
+
+The wire table assigns `ExceptionFieldIndex` to a proven exception
+member load. Both the walker and the runtime judge decode that payload
+in the shared ABI bindings. The judge calls the site's existing
+`exception_field_get` body for the owned result or pending exception.
+A proven member has no name lookup or positional Python call.
 
 A builtin with a dedicated wire kind selects that entry before generic
 builtin lookup. Method cache sites belong to the immutable execution

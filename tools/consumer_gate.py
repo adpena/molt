@@ -37,7 +37,8 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -632,8 +633,8 @@ def admit_importer_groups(
     return session.environment, tests, refused, prepared.fingerprints
 
 
-def _importer_demand(argv: Sequence[str], files: int, *, root: Path) -> Demand:
-    """The host share an importer run asks for (``molt.host_capacity``): one
+def _pytest_demand(argv: Sequence[str], files: int, *, root: Path) -> Demand:
+    """The host share a pytest session asks for (``molt.host_capacity``): one
     worker per test file, and never less than half the host, since one file
     can hold thousands of tests (tests/test_molt_dev.py holds about 2,700).
     Run with the available share while other admitted work holds capacity.
@@ -648,6 +649,55 @@ def _importer_demand(argv: Sequence[str], files: int, *, root: Path) -> Demand:
     return host_capacity.Demand(
         cpus=max(half, files), bytes_per_cpu=bytes_per_worker, minimum_cpus=1
     )
+
+
+@contextmanager
+def _pytest_session(
+    root: Path,
+    argv: list[str],
+    files: int,
+    session: Mapping[str, str],
+    *,
+    explicit: bool = False,
+) -> Iterator[tuple[list[str], dict[str, str]]]:
+    """Own tests and their importers share one admission rule."""
+    from molt import host_capacity
+
+    demand = None if explicit else _pytest_demand(argv, files, root=root)
+    with host_capacity.host_work_slot(
+        host_capacity.host_work_dir(root),
+        label=f"consumer gate ({root.name}, {files} test files)",
+        work=host_capacity.HostWorkClass.DEVELOPMENT,
+        say=lambda message: print(message, flush=True),
+        demand=demand,
+    ) as admission:
+        if admission.waited_seconds >= 1:
+            print(
+                f"consumer-gate: admitted after {admission.waited_seconds:.0f} s",
+                flush=True,
+            )
+        # The tests are the holder's job: a test that runs a
+        # consumer gate in a child is admitted inside this slot.
+        env = {**session, **host_capacity.held_slot_environment()}
+        if (lease := admission.lease) is not None:
+            from tools.proof_command_argv import allocated_pytest_argv
+
+            # The lease's limit, not its share, is the tree's kill limit:
+            # the share sizes -n, and a worker over its declared unit
+            # runs on while the memory free at admission holds.
+            if lease.limit_bytes is not None:
+                env[host_capacity.MEMORY_SLICE_ENV] = str(lease.limit_bytes)
+            allocated, workers = allocated_pytest_argv(
+                argv, root=root, cpus=lease.cpus, environment=env
+            )
+            argv = list(allocated)
+            print(
+                f"consumer-gate: leased {lease.cpus} worker(s) and "
+                f"{lease.memory_bytes / 1024**3:.1f} GiB, limit "
+                f"{(lease.limit_bytes or 0) / 1024**3:.1f} GiB; running {workers}",
+                flush=True,
+            )
+        yield argv, env
 
 
 def format_failures(root: Path, changed: Sequence[str]) -> list[str]:
@@ -702,7 +752,6 @@ def first_checks(
     format only. Return the failure, if any, and the own tests that ran,
     which the importer run then skips."""
     from tools.molt_dev_policy import pytest_needs_backend
-    from tools.proof_plan import local_pytest_argv
 
     started = time.monotonic()
     if failed := format_failures(root, changed):
@@ -723,39 +772,32 @@ def first_checks(
     if not owned:
         return None, []
     started = time.monotonic()
-    command = local_pytest_argv(
-        owned,
-        ("--skip-slow",),
-        memory_units=config.pytest_memory_units if config else None,
-    )
     print(
         f"consumer-gate: {len(owned)} own test file(s) first: " + " ".join(owned),
         flush=True,
     )
-    if _COMMANDS.run(
-        [sys.executable, *command[1:]],
-        cwd=root,
-        env=proof_child_environment(os.environ, root=root),
-        timeout=IMPORTER_RUN_TIMEOUT_S,
-    ).returncode:
-        return "consumer-gate: the change's own tests failed", owned
+    with _pytest_session(
+        root,
+        presubmit_pytest_argv(owned, config),
+        len(owned),
+        proof_child_environment(os.environ, root=root),
+    ) as (argv, env):
+        if _COMMANDS.run(
+            argv, cwd=root, env=env, timeout=IMPORTER_RUN_TIMEOUT_S
+        ).returncode:
+            return "consumer-gate: the change's own tests failed", owned
     print(f"consumer-gate: own tests passed in {time.monotonic() - started:.0f} s")
     return None, owned
 
 
-def presubmit_pytest_argv(
-    root: Path, tests: Sequence[str], config: GateConfig | None = None
-) -> list[str]:
-    """The importer run as presubmit makes it: the landing's own formatter
+def presubmit_pytest_argv(tests: Sequence[str], config: GateConfig | None) -> list[str]:
+    """The pytest session as presubmit makes it: the landing's own formatter
     (``local_pytest_argv``: ``-n auto``, the tests' declared worker memory)
     with ``--skip-slow``, so a `slow` test runs in postsubmit, as it does for
     the landing, and never holds a commit."""
-    from tools.molt_dev_policy import GateConfig
     from tools.proof_plan import local_pytest_argv
 
-    units = (
-        config or GateConfig.load(root / "tools" / "proof_plan.toml")
-    ).pytest_memory_units
+    units = config.pytest_memory_units if config is not None else None
     command = local_pytest_argv(tests, ("--skip-slow",), memory_units=units)
     assert command[0] == "python", command
     return [sys.executable, *command[1:]]
@@ -1055,7 +1097,7 @@ def run(
     for index, shard in enumerate(shards):
         started = time.monotonic()
         argv = (
-            presubmit_pytest_argv(root, shard, config)
+            presubmit_pytest_argv(shard, config)
             if pytest_args is None
             else [sys.executable, "-m", "pytest", "-q", *pytest_args, *shard]
         )
@@ -1075,49 +1117,9 @@ def run(
             print(f"consumer-gate: importers reused {key} from {reused['path']}")
             importer_argv.extend(argv if len(shards) == 1 else [shlex.join(argv)])
             continue
-        from molt import host_capacity
-
-        # The importer run takes a share of the host's development capacity:
-        # one pytest worker per test file, each of the files' declared memory.
-        # A small gate leaves room beside it; a large one takes the class.
-        demand = (
-            _importer_demand(argv, len(shard), root=root)
-            if pytest_args is None
-            else None
-        )
-        with host_capacity.host_work_slot(
-            host_capacity.host_work_dir(root),
-            label=f"consumer gate ({root.name}, {len(shard)} test files)",
-            work=host_capacity.HostWorkClass.DEVELOPMENT,
-            say=lambda message: print(message, flush=True),
-            demand=demand,
-        ) as admission:
-            if admission.waited_seconds >= 1:
-                print(
-                    f"consumer-gate: admitted after {admission.waited_seconds:.0f} s",
-                    flush=True,
-                )
-            # The importer tests are the holder's job: a test that runs a
-            # consumer gate in a child is admitted inside this slot.
-            env = {**session, **host_capacity.held_slot_environment()}
-            if (lease := admission.lease) is not None:
-                from tools.proof_command_argv import allocated_pytest_argv
-
-                # The lease's limit, not its share, is the tree's kill limit:
-                # the share sizes -n, and a worker over its declared unit
-                # runs on while the memory free at admission holds.
-                if lease.limit_bytes is not None:
-                    env[host_capacity.MEMORY_SLICE_ENV] = str(lease.limit_bytes)
-                argv, workers = allocated_pytest_argv(
-                    argv, root=root, cpus=lease.cpus, environment=env
-                )
-                argv = list(argv)
-                print(
-                    f"consumer-gate: leased {lease.cpus} worker(s) and "
-                    f"{lease.memory_bytes / 1024**3:.1f} GiB, limit "
-                    f"{(lease.limit_bytes or 0) / 1024**3:.1f} GiB; running {workers}",
-                    flush=True,
-                )
+        with _pytest_session(
+            root, argv, len(shard), session, explicit=pytest_args is not None
+        ) as (argv, env):
             # The backend the tests' fixtures admit builds first, as at landing
             # (molt_dev_policy.with_backend_prebuild), outside any test timeout.
             # Explicit pytest arguments are a caller's own session.
@@ -1334,7 +1336,7 @@ def _run_importers_on_farm(
 
     config = config or GateConfig.load(root / "tools" / "proof_plan.toml")
     commands = [
-        ["python", *presubmit_pytest_argv(root, files, config)[1:]]
+        ["python", *presubmit_pytest_argv(files, config)[1:]]
         for files in groups.values()
     ]
     head = _git(root, "rev-parse", "HEAD^{commit}")
