@@ -1380,7 +1380,6 @@ fn step(
         {
             immutable_word(code, v)?
         }
-        (FloatSqrt, [Float(n)]) if *n >= 0.0 => Float(n.sqrt()),
         (Pos, [v @ (Int(_) | Float(_))]) => v.clone(),
         (BitNot, [Int(n)]) => Int(!n),
         (BitAnd | BitOr | BitXor, [a, b]) => {

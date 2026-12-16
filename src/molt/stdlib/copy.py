@@ -170,7 +170,7 @@ def _deepcopy(x, memo, d, cls):
         y = copier(x, memo)
     else:
         if issubclass(cls, type):
-            y = _deepcopy_atomic(x, memo)
+            y = x
         else:
             copier = getattr(x, "__deepcopy__", None)
             if copier is not None:

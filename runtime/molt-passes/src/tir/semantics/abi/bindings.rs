@@ -6,7 +6,17 @@ use molt_codegen_abi::method_site::{MethodSiteLookup, SpecialMethod};
 use molt_ir::OpKind;
 use molt_ir::tir::function::TirFunction;
 use molt_ir::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
-use molt_ir::tir::ops::TirOp;
+use molt_ir::tir::ops::{OpPayload, TirOp};
+
+/// The generated member ID of a proven exception field.
+pub fn exception_field(
+    op: &TirOp,
+) -> Option<molt_codegen_abi::exception_layout::ExceptionTypedField> {
+    let OpPayload::ExceptionFieldIndex(tag) = op.payload else {
+        return None;
+    };
+    molt_codegen_abi::exception_layout::ExceptionTypedField::from_u8(u8::try_from(tag).ok()?)
+}
 
 /// Bind a site's lookup policy to its interned name. The operation
 /// carries this meaning before the numbering pass allocates storage.

@@ -16,7 +16,7 @@ use super::constants::{fill_literal_cell, literal_cell};
 use super::custody::{CallTarget, RuntimeArg};
 use super::function::{FunctionCx, ResultCustody};
 use super::value_table::HeldCarrier;
-use crate::tir::ops::{OpCode, OpPayload, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -282,7 +282,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             // operands = [exception]; `value` is the member's typed id
             // (call_anatomy.md 4.5a, "Builtin layouts").
             let callee = CallTarget::Site(SiteBody::BuiltinFieldGet {
-                field: exception_field(op),
+                field: super::bindings::exception_field(op)
+                    .expect("a proven exception member carries its typed id"),
             });
             let admission = b.refcount_admission();
             let args = [
@@ -641,17 +642,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             "del_index",
             runtime.symbol(),
         );
-    }
-}
-
-/// The generated member ID of a proven exception field.
-fn exception_field(op: &TirOp) -> molt_codegen_abi::exception_layout::ExceptionTypedField {
-    match op.payload {
-        OpPayload::ExceptionFieldIndex(tag) => u8::try_from(tag)
-            .ok()
-            .and_then(molt_codegen_abi::exception_layout::ExceptionTypedField::from_u8)
-            .expect("a proven exception member carries its typed id"),
-        _ => panic!("a proven exception member carries its typed id"),
     }
 }
 
