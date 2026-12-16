@@ -981,8 +981,9 @@ parameter IDs, filters and prerequisite admission remain unchanged. Each
 `-k`/`-m` selection stays separate. The largest owning target envelope still sizes
 each cohort's host-derived worker count.
 
-Shared-target writers retain one serial chain. Audited private-target or
-non-mutating pytest cohorts may overlap that chain within the same executor's
+Shared-target writers keep their rule order. On the farm each target ends
+at guard closure or at the last reader of an ordered rule product. Independent
+writers and non-mutating pytest cohorts may overlap within the executor's
 session, worker and memory limits; failure cancellation and source fences still
 cover the whole block. This follows [Cargo's separate target-directory storage](https://doc.rust-lang.org/cargo/reference/build-cache.html)
 and the existing [LLVM lit private test-output convention](https://llvm.org/docs/CommandGuide/lit.html).
@@ -1010,9 +1011,9 @@ the output volumes of `shared` writers. A `shared-child` selector keeps
 the shared-target order and host reservation. Only the Cargo children it
 actually launches admit output capacity. A cache hit has no child. Transitive Cargo availability for read-only metadata is not a build
 requirement. Python-only
-and dry-run plans acquire no new disk requirement. This is readiness against
-the existing floor: remaining campaign growth is unknown and no bytes are
-reserved. Canonical probes before and after shared-target gates retain signed
+and dry-run plans acquire no new disk requirement. Local readiness reserves no bytes. The farm reserves the
+batch at slot acquisition and passes each gate's growth estimate through
+to its children under the [storage contract](../design/storage_authority.md). Canonical probes before and after shared-target gates retain signed
 raw free-byte changes; these are interval observations, not exclusive gate
 allocations. Diagnostic probe failure cannot replace the original gate result.
 Actual child output admission remains mandatory. This development telemetry

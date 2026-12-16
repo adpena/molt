@@ -2359,6 +2359,15 @@ owner = "src/molt/cli/build_inputs.py"
 summary = "Enables frontend phase timing output in molt build when non-empty; 1, true, yes or all report every phase, a number reports only phases slower than that many seconds, and other values report every phase."
 
 [[variable]]
+name = "MOLT_GATE_BUILD_BYTES"
+output_neutral = true
+audience = "internal"
+kind = "int"
+default = ""
+owner = "src/molt/disk_capacity.py"
+summary = "Estimated Cargo growth for one farm gate on its mounted slot, in bytes. Nested builds share the gate estimate."
+
+[[variable]]
 name = "MOLT_GIT_GUARD_OVERRIDE"
 audience = "developer"
 kind = "bool"

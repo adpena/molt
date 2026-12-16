@@ -614,7 +614,8 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         "gates": gate_records([producer, *tests]),
         "gate_resources": [{"build_growth_bytes": size} for size in (30, 70, 40)],
     }
-    assert trunk_loop.FarmDemand.selected(["landing"], mixed).backing_bytes(host) == 100
+    # Independent targets can overlap up to the executor's Cargo limit.
+    assert trunk_loop.FarmDemand.selected(["landing"], mixed).backing_bytes(host) == 140
     assert 0 < demand.backing_bytes(host) < 25 * 1024**3
     light = trunk_loop._acquire_worker_slot(
         tmp_path,

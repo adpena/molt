@@ -1696,26 +1696,30 @@ class FarmDemand:
         cls, gates: Sequence[SelectedGate], sizes: Sequence[int | None] | None = None
     ) -> FarmDemand:
         from tools.proof_plan import CargoTargetAccess
-        from tools.molt_dev_gates import disposable_build
+        from tools.molt_dev_gates import (
+            LOCAL_CARGO_GATES,
+            cargo_product_groups,
+            gate_build_bytes,
+        )
 
         if not gates:
             return cls(CargoTargetAccess.SHARED)
-        # Cold product estimate rounds up the largest measured individual
-        # build (1.348 GB). Keep producers until the run ends. Private
-        # products are released on guard closure and reuse the same space.
-        retained = peak = 0
-        for gate, size in zip(
-            gates, sizes if sizes is not None else [None] * len(gates), strict=True
-        ):
-            if gate.cargo_target_access is CargoTargetAccess.NONE:
-                continue
-            if size is None:
-                size = 1_350_000_000
-            if type(size) is not int or size <= 0:
-                raise ValueError("invalid gate build growth")
-            peak = max(peak, retained + size)
-            if not disposable_build(gate):
+        # Shared chains can be live between launches. Independent targets
+        # end at guard closure. The executor overlaps at most LOCAL_CARGO_GATES
+        # compiler commands, plus pytest sessions in their own resource class.
+        if sizes is not None and len(gates) != len(sizes):
+            raise ValueError("growth observations differ from gate selection")
+        retained = 0
+        independent: list[int] = []
+        for group in cargo_product_groups(gates):
+            size = sum(
+                gate_build_bytes(sizes[i] if sizes is not None else None) for i in group
+            )
+            if len(group) > 1 or gates[next(iter(group))].pytest:
                 retained += size
+            else:
+                independent.append(size)
+        peak = retained + sum(sorted(independent, reverse=True)[:LOCAL_CARGO_GATES])
         return cls(
             CargoTargetAccess.union([gate.cargo_target_access for gate in gates]),
             build_bytes=peak,
