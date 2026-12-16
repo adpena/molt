@@ -1103,6 +1103,22 @@ consumer is the integer add: `r += x` with both cells `int` takes the inline int
   (`statement_scope.py`). The gate refuses a whole module for any def, class, lambda or
   comprehension. That is a syntactic shape, not a fact.
 
+**Order (coordinator ruling 2026-12-16).** Two steps come before any slot client.
+
+1. Exact container proofs (HF-1141 part 1). The consumer above needs `List(int)`, and a
+   cell or field fact can carry only what `exact_result_proof` can name. Before this step
+   it names scalars, `str`, `None` and class instances, so a slot that holds a list has
+   no fact to carry. The step adds the outer kinds `List`, `Tuple`, `Dict` and `Set` to
+   the proof, to the exact solver (builders produce them; joins keep the outer kind) and
+   to `exact_field_type`. The kind claims that the class is exactly the builtin, never a
+   subclass, and claims nothing about contents or storage. It pays twice: a field fact
+   makes `self._items` an exact list inside `Ints.__getitem__`, and a cell fact needs it
+   for `xs`. The element type stays a later fact.
+2. The executed-frequency census (p9) chooses the first slot client. Module-level loops
+   are 38 of 1,113 loops in `src/molt/stdlib` (3.4%). If executed iterations agree, the
+   special-method and instance-attribute slot comes first and module cells second. The
+   p7 kernel measured a module loop by accident of where we ran it; it does not choose.
+
 **Measurement.** The p7 kernel at module level, LLVM and Cranelift release, callgrind
 instructions per item ((Ir at 220,000 - Ir at 20,000) / 200,000), with output equal to
 CPython:

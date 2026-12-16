@@ -50487,7 +50487,7 @@ pub enum ProofKind {
     Nothrow,
     /// The op runs no Python code.
     CallbackFree,
-    /// The result has this exact scalar family or class.
+    /// The result has this exact scalar family, class, or builtin container class (never a subclass).
     ExactResult,
     /// The exact integer result lies in this range.
     ExactResultRange,
@@ -50626,7 +50626,9 @@ impl ProofKind {
         match self {
             ProofKind::Nothrow => "The op cannot raise.",
             ProofKind::CallbackFree => "The op runs no Python code.",
-            ProofKind::ExactResult => "The result has this exact scalar family or class.",
+            ProofKind::ExactResult => {
+                "The result has this exact scalar family, class, or builtin container class (never a subclass)."
+            }
             ProofKind::ExactResultRange => "The exact integer result lies in this range.",
             ProofKind::InlineInt => "Every integer result fits the inline int47 window.",
             ProofKind::I64Exact => "The machine op on raw operands cannot wrap.",

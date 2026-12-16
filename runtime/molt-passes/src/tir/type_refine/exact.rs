@@ -20,7 +20,8 @@ use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::dominators::executable_reverse_postorder;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
-    comparison_scalar_domain, opcode_exact_scalar_result_tir_type,
+    TypeRefineOperandTypeRule, comparison_scalar_domain, opcode_exact_scalar_result_tir_type,
+    opcode_operand_independent_result_tir_type, opcode_type_refine_operand_type_rule_table,
 };
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
@@ -44,6 +45,10 @@ fn exact_or_bottom(ty: TirType) -> TirType {
     {
         return TirType::BigInt;
     }
+    if let Some(outer) = ty.exact_container_outer() {
+        // An exact builtin container keeps its kind, never its contents.
+        return outer;
+    }
     if ty == TirType::Never
         || comparison_scalar_domain(&ty).is_some()
         || matches!(ty, TirType::Class(_))
@@ -52,6 +57,21 @@ fn exact_or_bottom(ty: TirType) -> TirType {
     } else {
         TirType::DynBox
     }
+}
+
+/// A builder's result is exactly its builtin container: `BuildList`,
+/// `BuildDict` and `BuildSet` by their fixed result type, `BuildTuple` by its
+/// refine rule. No builder makes a subclass instance.
+fn exact_container_builder(op: &TirOp) -> Option<TirType> {
+    if op.results.len() != 1 {
+        return None;
+    }
+    if opcode_type_refine_operand_type_rule_table(op.opcode)
+        == TypeRefineOperandTypeRule::BuildTuple
+    {
+        return Some(TirType::Tuple(Vec::new()));
+    }
+    opcode_operand_independent_result_tir_type(op.opcode, 0)?.exact_container_outer()
 }
 
 /// Permission to interpret a producer's scalar payload. Only the exact SSA
@@ -709,6 +729,8 @@ impl<'a> ExactScalarPlan<'a> {
                 crate::tir::passes::value_identity::forwarded_python_value_source(op)
             {
                 vec![facts.get(&source).cloned().unwrap_or(TirType::DynBox)]
+            } else if let Some(container) = exact_container_builder(op) {
+                vec![container]
             } else if let Some(class) = super::result_inference::exact_allocation_class(op) {
                 // An allocation's result is exactly its class statement's
                 // instance (I6, C1).

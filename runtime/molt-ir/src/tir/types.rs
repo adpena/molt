@@ -58,6 +58,20 @@ impl TirType {
         ty
     }
 
+    /// The outer builtin container kind of an exact list, tuple, dict or set,
+    /// with no claim about its contents or storage: the one form an exact
+    /// container proof carries. Every other type has none.
+    pub fn exact_container_outer(&self) -> Option<TirType> {
+        let unknown = || Box::new(TirType::DynBox);
+        match self {
+            TirType::List(_) => Some(TirType::List(unknown())),
+            TirType::Tuple(_) => Some(TirType::Tuple(Vec::new())),
+            TirType::Dict(_, _) => Some(TirType::Dict(unknown(), unknown())),
+            TirType::Set(_) => Some(TirType::Set(unknown())),
+            _ => None,
+        }
+    }
+
     /// Lattice meet for SSA join points.
     ///
     /// Returns the most specific common supertype of `self` and `other`.
