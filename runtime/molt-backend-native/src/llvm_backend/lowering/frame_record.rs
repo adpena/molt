@@ -536,6 +536,7 @@ impl<'ctx> FrameBuilder for LlvmFrameBuilder<'_, 'ctx> {
         let weight = |index: usize| (cases.len() - index) as u32 * UNIT;
         let (&last, earlier) = cases.split_last().expect("a dispatch has a case");
         let join = self.block("dispatch_join");
+        let mut first_arm_end = None;
         for (index, &case) in earlier.iter().enumerate() {
             let case = self.constant(case);
             let hit = self.compare(WordComparison::Equal, value, case);
@@ -550,6 +551,7 @@ impl<'ctx> FrameBuilder for LlvmFrameBuilder<'_, 'ctx> {
             self.weigh(branch, weight(index), rest);
             self.words.builder.position_at_end(arm_block);
             arm(self, index);
+            first_arm_end.get_or_insert(self.words.builder.get_insert_block().unwrap());
             self.words.builder.build_unconditional_branch(join).unwrap();
             self.words.builder.position_at_end(next);
         }
@@ -558,6 +560,10 @@ impl<'ctx> FrameBuilder for LlvmFrameBuilder<'_, 'ctx> {
         self.leave_unless(hit, Some((weight(earlier.len()), 1)));
         arm(self, earlier.len());
         self.words.builder.build_unconditional_branch(join).unwrap();
+        // The continuation follows the most likely arm, which falls into it.
+        let first_arm_end =
+            first_arm_end.unwrap_or_else(|| self.words.builder.get_insert_block().unwrap());
+        join.move_after(first_arm_end).unwrap();
         self.words.builder.position_at_end(join);
     }
     fn if_then(&mut self, condition: Self::Predicate, then: impl FnOnce(&mut Self)) {
