@@ -671,10 +671,11 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     _release_file_lock(third.lock)
 
 
+@pytest.mark.parametrize("proactive", [True, False])
 def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proactive: bool
 ) -> None:
-    from molt import cache_eviction
+    from molt import cache_eviction, disk_capacity, dx
     from molt.default_paths import shared_stdlib_cache_entry
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
@@ -705,12 +706,35 @@ def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing
     handle = _try_acquire_file_lock(held_lock)
     assert handle is not None
     try:
-        trunk_loop.collect_farm_targets(
-            host,
-            required_free_bytes=1 << 20,
-            measure_free=lambda _: 0 if expired.exists() else 1 << 30,
-            environ={"MOLT_CACHE": str(cache)},
-        )
+        env = {"MOLT_CACHE": str(cache)}
+        if proactive:
+            # d25c2d7611 admitted above the ordinary watermark, then
+            # exhausted the next child's floor during the same run.
+            free = 46_317_842_432
+            target = tmp_path / "target"
+            floor = disk_capacity.minimum_headroom_bytes(env)
+            receipt = disk_capacity.DiskCapacityReceipt(
+                floor, (disk_capacity.DiskCapacityProbe(target, tmp_path, free, floor),)
+            )
+            monkeypatch.setattr(
+                dx, "canonical_toolchain_root", lambda *_a, **_k: tmp_path
+            )
+            monkeypatch.setattr(
+                disk_capacity, "build_capacity_shortfall", lambda *_a, **_k: receipt
+            )
+            monkeypatch.setattr(
+                disk_capacity,
+                "_default_measure_free_bytes",
+                lambda _: free if expired.exists() else 64 << 30,
+            )
+            trunk_loop.require_worker_capacity(host, tmp_path, tmp_path, target, env)
+        else:
+            trunk_loop.collect_farm_targets(
+                host,
+                required_free_bytes=1 << 20,
+                measure_free=lambda _: 0 if expired.exists() else 1 << 30,
+                environ=env,
+            )
     finally:
         _release_file_lock(handle)
     assert old.is_dir() and used.is_dir()

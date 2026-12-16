@@ -98,12 +98,12 @@ class DiskCapacityReceipt:
     required_bytes: int
     probes: tuple[DiskCapacityProbe, ...]
 
-    def below_reclaim_target(self, path: Path, env: Mapping[str, str]) -> bool:
+    def below_reclaim_target(self, path: Path, target_bytes: int) -> bool:
         """Use the admitted volume observation without another disk probe."""
         return any(
             probe.requested_path == path
             and probe.available_bytes is not None
-            and probe.available_bytes < reclaim_target_bytes(env)
+            and probe.available_bytes < target_bytes
             for probe in self.probes
         )
 

@@ -3505,7 +3505,7 @@ def collect_farm_targets(
             else before
         )
         env = os.environ if environ is None else environ
-        if not proactive and free < required_free_bytes and host.checkout is not None:
+        if free < required_free_bytes and host.checkout is not None:
             cache = _default_molt_cache(environ=env, cwd=Path(host.checkout))
             if (
                 cache.is_relative_to(custody)
@@ -3519,7 +3519,7 @@ def collect_farm_targets(
                     measure_free=measure,
                     environ=env,
                 )
-                if free < required_free_bytes:
+                if not proactive and free < required_free_bytes:
                     from molt.build_record import records_root, trim_if_due
 
                     with contextlib.suppress(FileNotFoundError, ValueError):
@@ -3530,7 +3530,7 @@ def collect_farm_targets(
                         ):
                             trim_if_due(records)
                             free = measure(custody)
-            if free < required_free_bytes:
+            if not proactive and free < required_free_bytes:
                 from molt.uv_environment import retire_checkout_bytecode
 
                 retired = retire_checkout_bytecode(
@@ -3722,7 +3722,7 @@ def require_worker_capacity(
     Admit once after the worker takes its slot and before provisioning. A
     capacity observation before slot acquisition can expire while waiting.
 
-    At the reclaim watermark retire superseded partitions and units only.
+    Before consuming the space the next child needs, prune idle cache entries.
     Below the floor run the full collector and remeasure before admitting work.
     """
     from molt.disk_capacity import (
@@ -3732,6 +3732,7 @@ def require_worker_capacity(
         minimum_headroom_bytes,
         reclaim_target_bytes,
         require_build_capacity,
+        scratch_budget_bytes,
     )
     from molt.dx import canonical_toolchain_root
 
@@ -3771,11 +3772,20 @@ def require_worker_capacity(
     admission = build_capacity_shortfall(
         paths, env=env, artifact_root=root, measure_free_bytes=measure
     )
+    # Each Cargo child checks the floor again after earlier gates have
+    # written their products. Use the declared growth and transient scratch
+    # as a collection goal only. Admission still uses the measured floor.
+    goal = max(
+        reclaim_target_bytes(env),
+        minimum_headroom_bytes(env)
+        + host.proof_build_gb * 1024**3
+        + scratch_budget_bytes(env),
+    )
     if not isinstance(admission, DiskCapacityError):
-        if admission.below_reclaim_target(target, env):
+        if admission.below_reclaim_target(target, goal):
             collect_farm_targets(
                 host,
-                required_free_bytes=reclaim_target_bytes(env),
+                required_free_bytes=goal,
                 environ=env,
                 held_slot_fd=held_slot_fd,
                 proactive=True,
@@ -3797,7 +3807,7 @@ def require_worker_capacity(
 
     collect_farm_targets(
         host,
-        required_free_bytes=reclaim_target_bytes(env),
+        required_free_bytes=goal,
         measure_free=wsl_room if measure is not None else None,
         environ=env,
         held_slot_fd=held_slot_fd,

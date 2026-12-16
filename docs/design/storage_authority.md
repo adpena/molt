@@ -709,8 +709,10 @@ the storage settings are streamlined, standardized and typed.
    - an admission shortfall: reclaim, measure again, then admit, or refuse
      and name the record that blocked. A farm run decides once, when its
      worker takes the slot (`trunk_loop.require_worker_capacity`): below
-     the reclaim target the host's collector runs, below the floor the full
-     collector runs before the floor admits or refuses. When the collector
+     the greater of the reclaim target and the child floor plus declared
+     proof growth and scratch, prune idle cache generations under their
+     reader locks. This watermark never raises the admission floor. Below
+     the floor the full collector runs before remeasurement. When the collector
      still falls short and no other slot is building, it empties the kache
      store and the compile cache with every slot lock held (owner rule,
      2026-12-10). Farm gates run rustc directly (HF-1028), so a farm kache
