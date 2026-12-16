@@ -19,7 +19,7 @@ use molt_codegen_abi::{
     METHOD_SITE_FUNCTION_OFFSET, METHOD_SITE_LOOKUP_OFFSET, METHOD_SITE_MAX_DEFAULTS,
     METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET, METHOD_SITE_NAME_OFFSET,
     METHOD_SITE_NO_DICT, METHOD_SITE_REGISTERED_OFFSET, METHOD_SITE_SHAPE_OFFSET,
-    METHOD_SITE_VERSION_OFFSET,
+    METHOD_SITE_TYPE_ID_OFFSET, METHOD_SITE_VERSION_OFFSET,
 };
 use std::sync::Mutex;
 
@@ -62,6 +62,22 @@ impl Record {
         }
     }
 
+    /// The record names no class a receiver can still match: it is empty, or
+    /// its class's layout changed since the fill. A builtin type's record
+    /// stays occupied: nothing writes its special methods. An item site fills
+    /// only a vacant record, so a site that meets a second class keeps its
+    /// first and serves the second through the operation's generic entry.
+    unsafe fn vacant(self) -> bool {
+        unsafe {
+            let class_bits = self.word(METHOD_SITE_CLASS_OFFSET);
+            class_bits == METHOD_SITE_EMPTY_CLASS
+                || (class_bits != 0
+                    && obj_from_bits(class_bits).as_ptr().is_none_or(|class| {
+                        class_layout_version_bits(class) != self.word(METHOD_SITE_VERSION_OFFSET)
+                    }))
+        }
+    }
+
     /// Every owned edge, in the order the record holds them.
     unsafe fn owned_edges(self) -> [u64; 2 + METHOD_SITE_MAX_DEFAULTS] {
         unsafe {
@@ -87,6 +103,7 @@ impl Record {
             let previous = self.owned_edges();
             self.set(METHOD_SITE_CLASS_OFFSET, fill.class_bits);
             self.set(METHOD_SITE_SHAPE_OFFSET, fill.shape);
+            self.set(METHOD_SITE_TYPE_ID_OFFSET, fill.type_id);
             self.set(METHOD_SITE_VERSION_OFFSET, fill.version);
             self.set(METHOD_SITE_DICT_OFFSET, fill.dict_offset);
             self.set(METHOD_SITE_FUNCTION_OFFSET, fill.func_bits);
@@ -179,8 +196,10 @@ struct CallPlan {
 
 /// A record's new contents. Every edge is owned.
 struct Fill {
+    /// Zero for a builtin type, which `type_id` names.
     class_bits: u64,
     shape: u64,
+    type_id: u64,
     version: u64,
     dict_offset: u64,
     func_bits: u64,
@@ -394,7 +413,8 @@ unsafe fn fill(
         inc_ref_bits(py, info.func_bits);
         let previous = record.replace(&Fill {
             class_bits: info.class_bits,
-            shape: method_site_header_shape(header.size_class),
+            shape: method_site_header_shape(header.aux_kind, header.size_class),
+            type_id: u64::from(object_type_id(recv_ptr)),
             version: info.class_version,
             dict_offset,
             func_bits: info.func_bits,
@@ -533,12 +553,58 @@ unsafe fn operator_function(
     }
 }
 
+/// Fill a vacant item-site record for an exact builtin receiver: its type
+/// id and shape, class zero and the type's own subscript entry. The shape's
+/// auxiliary kind must hold no class edge, so the type id alone names the
+/// class and no subclass instance shares the shape.
+///
+/// # Safety
+/// `recv_ptr` is live; the GIL is held.
+unsafe fn fill_exact_builtin(
+    py: &PyToken<'_>,
+    record: Record,
+    recv_ptr: *mut u8,
+    kind: crate::object::ops::ExactSubscript,
+) {
+    unsafe {
+        let header = &*header_from_obj_ptr(recv_ptr);
+        if !runtime_fills_records(py)
+            || !record.vacant()
+            || !matches!(
+                header.aux_kind,
+                molt_codegen_abi::HeaderAuxKind::None
+                    | molt_codegen_abi::HeaderAuxKind::StateInline
+            )
+        {
+            return;
+        }
+        let Some(entry) = kind.site_entry() else {
+            return;
+        };
+        let previous = record.replace(&Fill {
+            class_bits: 0,
+            shape: method_site_header_shape(header.aux_kind, header.size_class),
+            type_id: u64::from(object_type_id(recv_ptr)),
+            version: 0,
+            dict_offset: METHOD_SITE_NO_DICT,
+            func_bits: 0,
+            plan: CallPlan {
+                entry,
+                arity: 2,
+                ..CallPlan::default()
+            },
+        });
+        record.register(py);
+        release_edges(py, previous);
+    }
+}
+
 /// C-ABI entry for an item-read site's miss: CPython's `BINARY_SUBSCR` after
-/// its `__getitem__` specialization missed (design 78 section 5.13). A
-/// receiver that is neither foreign nor a builtin receiver reaches the type's
-/// `__getitem__` next in `index_impl`; when that is a plain function, this
-/// entry fills the record and calls it with no bound method. Every other
-/// receiver takes `molt_index` unchanged.
+/// its specialization missed (design 78 section 5.13). A vacant record takes
+/// the receiver's class: an exact builtin container's own subscript, or a
+/// class whose type holds a plain `__getitem__` function, which this entry
+/// then calls with no bound method. Every other receiver takes `molt_index`
+/// unchanged.
 pub(crate) fn molt_item_site_miss_attached_body(
     _py: &crate::PyToken<'_>,
     record_bits: u64,
@@ -554,18 +620,24 @@ pub(crate) fn molt_item_site_miss_attached_body(
             );
         };
         if let Some(recv_ptr) = obj_from_bits(recv_bits).as_ptr()
-            && unsafe { object_type_id(recv_ptr) } != crate::TYPE_ID_FOREIGN
-            && !unsafe { crate::object::iterable::builtin_receiver(_py, recv_ptr) }
+            && unsafe { record.vacant() }
         {
-            match unsafe { operator_function(_py, record, recv_ptr) } {
-                Ok(Some(func_bits)) => {
-                    let result =
-                        unsafe { crate::call_callable2(_py, func_bits, recv_bits, key_bits) };
-                    dec_ref_bits(_py, func_bits);
-                    return result;
+            let type_id = unsafe { object_type_id(recv_ptr) };
+            if unsafe { crate::object::iterable::builtin_receiver(_py, recv_ptr) } {
+                if let Some(kind) = crate::object::ops::ExactSubscript::of_type_id(type_id) {
+                    unsafe { fill_exact_builtin(_py, record, recv_ptr, kind) };
                 }
-                Ok(None) => {}
-                Err(()) => return MoltObject::none().bits(),
+            } else if type_id != crate::TYPE_ID_FOREIGN {
+                match unsafe { operator_function(_py, record, recv_ptr) } {
+                    Ok(Some(func_bits)) => {
+                        let result =
+                            unsafe { crate::call_callable2(_py, func_bits, recv_bits, key_bits) };
+                        dec_ref_bits(_py, func_bits);
+                        return result;
+                    }
+                    Ok(None) => {}
+                    Err(()) => return MoltObject::none().bits(),
+                }
             }
         }
         crate::molt_index_attached_body(_py, recv_bits, key_bits)

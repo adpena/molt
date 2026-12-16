@@ -25,6 +25,10 @@ const COLD: u64 = 0xC01D;
 const RESULT: u64 = 0x5E5;
 const LIMIT_AT: u64 = 0x8_0000;
 const DEPTH: u64 = 7;
+/// The header type id of an instance of a class, and of a builtin type.
+const INSTANCE_TYPE_ID: u64 = 100;
+const BUILTIN_TYPE_ID: u64 = 10;
+const KEY: u64 = 0xBEE0;
 
 fn boxed(address: u64) -> u64 {
     crate::box_ptr_bits(address) as u64
@@ -62,6 +66,9 @@ impl Machine {
             bailed: false,
         };
         machine.write_header(HeaderAuxKind::ClassInline);
+        // The refcount shares the type id's word.
+        machine.write(OBJECT, HEADER_TYPE_ID_OFFSET, (3 << 32) | INSTANCE_TYPE_ID);
+        machine.write(RECORD, METHOD_SITE_TYPE_ID_OFFSET, INSTANCE_TYPE_ID);
         // The class word carries an ownership tag in its low bits.
         machine.write(
             OBJECT,
@@ -74,7 +81,7 @@ impl Machine {
         machine.write(
             RECORD,
             METHOD_SITE_SHAPE_OFFSET,
-            method_site_header_shape(SIZE_CLASS),
+            method_site_header_shape(HeaderAuxKind::ClassInline, SIZE_CLASS),
         );
         machine.write(RECORD, METHOD_SITE_VERSION_OFFSET, VERSION);
         machine.write(RECORD, METHOD_SITE_DICT_OFFSET, DICT_AT);
@@ -288,7 +295,7 @@ fn an_absent_dictionary_reads_as_zero_or_none_and_no_dict_skips_the_read() {
 #[test]
 fn every_changed_identity_takes_the_runtime_load() {
     type Mutation = fn(&mut Machine);
-    let cases: [(&str, Mutation); 6] = [
+    let cases: [(&str, Mutation); 7] = [
         ("an instance dictionary shadows", |m| {
             m.write(OBJECT, DICT_AT as i32, boxed(0x8_0000));
         }),
@@ -307,10 +314,15 @@ fn every_changed_identity_takes_the_runtime_load() {
         }),
         ("the record is empty", |m| {
             m.write(RECORD, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_EMPTY_CLASS);
+            m.write(RECORD, METHOD_SITE_TYPE_ID_OFFSET, 0);
         }),
         ("an empty record meets a classless header", |m| {
             m.write(RECORD, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_EMPTY_CLASS);
+            m.write(RECORD, METHOD_SITE_TYPE_ID_OFFSET, 0);
             m.write(OBJECT, crate::inline_aux_payload_offset(true), 0);
+        }),
+        ("another type id", |m| {
+            m.write(OBJECT, HEADER_TYPE_ID_OFFSET, BUILTIN_TYPE_ID);
         }),
     ];
     for (case, mutate) in cases {
@@ -457,4 +469,48 @@ fn the_record_image_is_empty_and_carries_its_name_and_lookup() {
         assert!(image[at + name.len()..].iter().all(|&b| b == 0));
         assert_eq!(image.len() % 8, 0);
     }
+}
+
+/// A record that names a builtin type (class zero) calls the type's own
+/// primitive, which borrows its words and runs no frame. It never matches an
+/// instance of a class with the same type id: that header holds a class
+/// edge, so its shape differs.
+#[test]
+fn a_builtin_record_calls_its_primitive_and_matches_no_class_instance() {
+    let builtin = |m: &mut Machine| {
+        m.write(RECORD, METHOD_SITE_CLASS_OFFSET, 0);
+        m.write(RECORD, METHOD_SITE_TYPE_ID_OFFSET, BUILTIN_TYPE_ID);
+        m.write(
+            RECORD,
+            METHOD_SITE_SHAPE_OFFSET,
+            method_site_header_shape(HeaderAuxKind::None, SIZE_CLASS),
+        );
+        m.write(RECORD, METHOD_SITE_VERSION_OFFSET, 0);
+        m.write(RECORD, METHOD_SITE_FUNCTION_OFFSET, 0);
+        m.write(OBJECT, HEADER_TYPE_ID_OFFSET, BUILTIN_TYPE_ID);
+    };
+    let site = |m: &mut Machine| {
+        generate_special_site_call(m, THREAD, RECORD, boxed(OBJECT), &[KEY], |b| {
+            b.events.push(Event::Cold);
+            COLD
+        })
+    };
+    let mut m = Machine::new();
+    builtin(&mut m);
+    m.write_header(HeaderAuxKind::None);
+    m.words
+        .remove(&OBJECT.wrapping_add_signed(crate::inline_aux_payload_offset(true).into()));
+    assert_eq!(site(&mut m), RESULT);
+    assert_eq!(
+        m.events,
+        [Event::Call(ENTRY, vec![boxed(OBJECT), KEY], OUTER, DEPTH)]
+    );
+    let mut m = Machine::new();
+    builtin(&mut m);
+    assert_eq!(
+        site(&mut m),
+        COLD,
+        "a class instance of the builtin type id"
+    );
+    assert_eq!(m.events, [Event::Cold]);
 }

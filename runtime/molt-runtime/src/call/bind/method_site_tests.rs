@@ -99,7 +99,7 @@ fn a_miss_fills_the_record_that_compiled_code_repeats() {
         let header = unsafe { &*header_from_obj_ptr(receiver_ptr) };
         assert_eq!(
             site.word(METHOD_SITE_SHAPE_OFFSET),
-            method_site_header_shape(header.size_class)
+            method_site_header_shape(header.aux_kind, header.size_class)
         );
         let dict_slot = unsafe { crate::object::instance_dict_bits_ptr(receiver_ptr) };
         assert_eq!(

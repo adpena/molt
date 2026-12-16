@@ -130,3 +130,30 @@ try:
     read(object(), 0)
 except TypeError as error:
     print("TypeError", error.args)
+
+
+# A site whose first receiver is an exact dict names the dict type and calls
+# its own read. A dict subclass shares the type id but not the record; a
+# missing key raises as before; other receivers keep the generic path.
+def read_first_dict(container, key):
+    return container[key]
+
+
+class Defaulting(dict):
+    def __getitem__(self, key):
+        return ("subclass", key)
+
+
+class Missing(dict):
+    def __missing__(self, key):
+        return ("missing", key)
+
+
+table = {"a": 1, 2: "two"}
+print(read_first_dict(table, "a"), read_first_dict(table, 2))
+print(read_first_dict(Defaulting(a=1), "a"), read_first_dict(Missing(), "z"))
+try:
+    read_first_dict(table, "absent")
+except KeyError as error:
+    print("KeyError", error.args)
+print(read_first_dict(base, 19), read_first_dict((5, 6), -1), read_first_dict(table, "a"))

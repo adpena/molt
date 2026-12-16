@@ -79,7 +79,7 @@ pub(super) use equality::{
     call_binary_dunder, call_inplace_dunder, call_numeric_dunder, call_numeric_dunder_sides,
     call_sequence_dunder, eq_bool_from_bits,
 };
-pub(crate) use subscript::{index_impl, value_supports_mp_subscript};
+pub(crate) use subscript::{ExactSubscript, index_impl, value_supports_mp_subscript};
 pub(crate) use subscript::{
     molt_contains_builtin, molt_contains_builtin_attached_body, molt_delitem_builtin_attached_body,
     molt_delitem_builtin_method, molt_getitem_builtin, molt_getitem_builtin_attached_body,

@@ -277,7 +277,7 @@ impl SpecialWriters {
                 }
             };
             report.push(format!(
-                "[type-flow-guard] {name}: {families} family(ies) the frontend closes (first {first}) are {state}; openers: {counts}",
+                "[type-flow-guard] {name}: {families} family(ies) the frontend closes (first {first}) are {state}; a builtin type has no writer (immutable), so its site record carries no version; openers: {counts}",
             ));
         }
     }

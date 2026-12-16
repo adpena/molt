@@ -33,15 +33,16 @@ use crate::thread_record::{
 use crate::word::WordComparison;
 use crate::{
     CLASS_LAYOUT_VERSION_OFFSET, HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAGS_OFFSET,
-    HEADER_FLAGS_SIZE_CLASS_SHIFT, HEADER_SIZE_CLASS_AUX_KIND_SHIFT, HeaderAuxKind,
-    METHOD_SITE_ARITY_OFFSET, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_DEFAULT_COUNT_OFFSET,
-    METHOD_SITE_DEFAULTS_OFFSET, METHOD_SITE_DICT_OFFSET, METHOD_SITE_EMPTY_CLASS,
-    METHOD_SITE_ENTRY_OFFSET, METHOD_SITE_FUNCTION_OFFSET, METHOD_SITE_LOOKUP_ENTER,
-    METHOD_SITE_LOOKUP_EXIT, METHOD_SITE_LOOKUP_GETITEM, METHOD_SITE_LOOKUP_OFFSET,
-    METHOD_SITE_LOOKUP_ORDINARY, METHOD_SITE_MAX_DEFAULTS, METHOD_SITE_NAME_BYTES_OFFSET,
-    METHOD_SITE_NAME_LEN_OFFSET, METHOD_SITE_NAME_OFFSET, METHOD_SITE_NO_DICT,
-    METHOD_SITE_RECORD_BYTES, METHOD_SITE_REGISTERED_OFFSET, METHOD_SITE_SHAPE_OFFSET,
-    METHOD_SITE_VERSION_OFFSET, THREAD_RECORD_PENDING_INVOCATION_OFFSET,
+    HEADER_FLAGS_SIZE_CLASS_SHIFT, HEADER_SIZE_CLASS_AUX_KIND_SHIFT, HEADER_TYPE_ID_OFFSET,
+    HeaderAuxKind, METHOD_SITE_ARITY_OFFSET, METHOD_SITE_CLASS_OFFSET,
+    METHOD_SITE_DEFAULT_COUNT_OFFSET, METHOD_SITE_DEFAULTS_OFFSET, METHOD_SITE_DICT_OFFSET,
+    METHOD_SITE_EMPTY_CLASS, METHOD_SITE_ENTRY_OFFSET, METHOD_SITE_FUNCTION_OFFSET,
+    METHOD_SITE_LOOKUP_ENTER, METHOD_SITE_LOOKUP_EXIT, METHOD_SITE_LOOKUP_GETITEM,
+    METHOD_SITE_LOOKUP_OFFSET, METHOD_SITE_LOOKUP_ORDINARY, METHOD_SITE_MAX_DEFAULTS,
+    METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET, METHOD_SITE_NAME_OFFSET,
+    METHOD_SITE_NO_DICT, METHOD_SITE_RECORD_BYTES, METHOD_SITE_REGISTERED_OFFSET,
+    METHOD_SITE_SHAPE_OFFSET, METHOD_SITE_TYPE_ID_OFFSET, METHOD_SITE_VERSION_OFFSET,
+    THREAD_RECORD_PENDING_INVOCATION_OFFSET,
 };
 
 /// A special method a special site loads: a typed identity, never a spelled
@@ -115,10 +116,9 @@ impl MethodSiteLookup {
     }
 }
 
-/// The shape word of an object whose auxiliary word holds its class inline.
-pub const fn method_site_header_shape(size_class: u16) -> u64 {
-    ((HeaderAuxKind::ClassInline.code() as u64) << HEADER_SIZE_CLASS_AUX_KIND_SHIFT)
-        | size_class as u64
+/// The shape word of an object with this auxiliary kind and size class.
+pub const fn method_site_header_shape(aux_kind: HeaderAuxKind, size_class: u16) -> u64 {
+    ((aux_kind.code() as u64) << HEADER_SIZE_CLASS_AUX_KIND_SHIFT) | size_class as u64
 }
 
 /// The size of the record of a site whose attribute name is `name_len`
@@ -232,35 +232,54 @@ pub fn generate_method_site_load<B: MethodSiteBuilder>(
     b.get(callable)
 }
 
-/// Require that `receiver` is an object whose header shape and class equal
-/// the record's and whose class is at the record's layout version; answer
-/// the object's address. The class word covers `__class__` assignment on the
-/// instance. The layout version covers a write to the class's namespace or
-/// to any base's: `class_bump_layout_version` bumps every subclass (HF-812).
+/// Require that `receiver` is an object of the record's class; answer the
+/// object's address. The record names the class as the header does:
+///
+/// - a class edge: the header's inline class word equals the record's class
+///   and the class is at the record's layout version. The class word covers
+///   `__class__` assignment on the instance. The version covers a write to the
+///   class's namespace or to any base's: `class_bump_layout_version` bumps
+///   every subclass (HF-812). Its writers are the special-method writers of
+///   design 78 section 5.14.
+/// - class zero: the builtin type the header's type id selects, with no class
+///   edge (the shape's auxiliary kind holds none). A builtin type is
+///   immutable, so nothing can write its special methods: the record carries
+///   no version.
+///
+/// The type id comes first: an empty record's is zero, which no object has,
+/// so no other word of an empty record is read against a receiver.
 fn require_record_class<B: MethodSiteBuilder>(
     b: &mut B,
     record: B::Word,
     receiver: B::Word,
 ) -> B::Word {
-    use WordComparison::Equal;
+    use WordComparison::{Equal, NotEqual};
     let is_object = generate_has_tag(b, receiver, BoxTag::Ptr);
     b.require(is_object);
     let object = crate::boxed_word::generate_ptr_payload(b, receiver);
+    let type_id = b.load_header_u32(object, HEADER_TYPE_ID_OFFSET);
+    let expected_type_id = b.load_word(record, METHOD_SITE_TYPE_ID_OFFSET);
+    let same_type_id = b.compare(Equal, type_id, expected_type_id);
+    b.require(same_type_id);
     let header = b.load_word(object, HEADER_FLAGS_OFFSET);
     let shape = b.shift_right_arithmetic(header, HEADER_FLAGS_SIZE_CLASS_SHIFT);
     let expected_shape = b.load_word(record, METHOD_SITE_SHAPE_OFFSET);
     let same_shape = b.compare(Equal, shape, expected_shape);
     b.require(same_shape);
-    let class_word = crate::object_lifecycle::load_inline_aux_word(b, object, header);
-    let class = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
     let expected_class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
-    let same_class = b.compare(Equal, class, expected_class);
-    b.require(same_class);
-    let class_object = crate::boxed_word::generate_ptr_payload(b, class);
-    let version = b.load_word(class_object, CLASS_LAYOUT_VERSION_OFFSET);
-    let expected_version = b.load_word(record, METHOD_SITE_VERSION_OFFSET);
-    let same_version = b.compare(Equal, version, expected_version);
-    b.require(same_version);
+    let zero = b.constant(0);
+    let has_edge = b.compare(NotEqual, expected_class, zero);
+    b.if_then(has_edge, |b| {
+        let class_word = crate::object_lifecycle::load_inline_aux_word(b, object, header);
+        let class = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
+        let same_class = b.compare(Equal, class, expected_class);
+        b.require(same_class);
+        let class_object = crate::boxed_word::generate_ptr_payload(b, class);
+        let version = b.load_word(class_object, CLASS_LAYOUT_VERSION_OFFSET);
+        let expected_version = b.load_word(record, METHOD_SITE_VERSION_OFFSET);
+        let same_version = b.compare(Equal, version, expected_version);
+        b.require(same_version);
+    });
     object
 }
 
@@ -381,15 +400,18 @@ pub fn generate_method_site_call<B: MethodSiteBuilder>(
 /// are borrowed.
 ///
 /// ```text
-///   hit:  receiver's shape, class and layout version equal the record's;
-///         the record holds an admitted entry
+///   hit:  receiver's class is the record's (`require_record_class`)
+///     builtin class (no function): the type's own slot primitive
+///           -> entry(context, receiver, args..)    (borrows; no type dispatch)
+///     compiled function: the record holds an admitted entry
 ///           -> entry(context, receiver, args..)    (no lookup, no bound method)
 ///   miss: cold(), the operation's generic runtime entry, which fills the record
 /// ```
 ///
 /// Ensures: on the inline path the receiver, the arguments and the record's
 /// function are retained only after every check passed, so the miss sees
-/// its inputs as the call left them.
+/// its inputs as the call left them. A builtin primitive borrows its words,
+/// as the generic entry does, and runs no frame.
 pub fn generate_special_site_call<B: MethodSiteBuilder>(
     b: &mut B,
     thread: B::Word,
@@ -398,20 +420,31 @@ pub fn generate_special_site_call<B: MethodSiteBuilder>(
     args: &[B::Word],
     cold: impl FnOnce(&mut B) -> B::Word,
 ) -> B::Word {
+    use WordComparison::{Equal, NotEqual};
     let result = b.local();
     b.attempt(
         |b| {
             require_record_class(b, record, receiver);
-            let (entry, appended) = admit_record_entry(b, thread, record, args.len() + 1);
             let function = b.load_word(record, METHOD_SITE_FUNCTION_OFFSET);
-            b.retain(function);
-            b.retain(receiver);
-            for &arg in args {
-                b.retain(arg);
-            }
-            dispatch_record_entry(
-                b, thread, record, entry, appended, function, receiver, args, result,
-            );
+            let zero = b.constant(0);
+            let primitive = b.compare(Equal, function, zero);
+            b.if_then(primitive, |b| {
+                let entry = b.load_word(record, METHOD_SITE_ENTRY_OFFSET);
+                let returned = b.call_entry(entry, receiver, args, &[]);
+                b.set(result, returned);
+            });
+            let compiled = b.compare(NotEqual, function, zero);
+            b.if_then(compiled, |b| {
+                let (entry, appended) = admit_record_entry(b, thread, record, args.len() + 1);
+                b.retain(function);
+                b.retain(receiver);
+                for &arg in args {
+                    b.retain(arg);
+                }
+                dispatch_record_entry(
+                    b, thread, record, entry, appended, function, receiver, args, result,
+                );
+            });
         },
         |b| {
             let returned = cold(b);

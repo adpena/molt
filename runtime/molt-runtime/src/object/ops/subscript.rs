@@ -153,6 +153,118 @@ unsafe fn store_exact_list_item(
     }
 }
 
+/// The builtin containers whose exact instances a subscript reads first, on
+/// one type-id switch: an exact tuple or list read at an inline int in range
+/// is one bounds check and one load; an exact dict reads its table. An exact
+/// builtin is a builtin receiver, neither foreign nor a native tuple, so no
+/// protocol check applies to it.
+///
+/// The switch is the one authority for which builtin types own a subscript
+/// primitive. An item site's record names such a type by its type id and
+/// calls [`ExactSubscript::site_entry`], so a hit skips the switch (design 78
+/// section 5.13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExactSubscript {
+    Tuple,
+    List,
+    Dict,
+}
+
+impl ExactSubscript {
+    pub(crate) fn of_type_id(type_id: u32) -> Option<Self> {
+        match type_id {
+            TYPE_ID_TUPLE => Some(Self::Tuple),
+            TYPE_ID_LIST => Some(Self::List),
+            TYPE_ID_DICT => Some(Self::Dict),
+            _ => None,
+        }
+    }
+
+    /// The read of an exact instance, or None when the receiver is not exact
+    /// or the key or index takes the protocol. Err: an exception is pending.
+    ///
+    /// # Safety
+    /// `ptr` is a live object of this type id; the GIL is held.
+    #[inline(always)]
+    unsafe fn read(
+        self,
+        py: &PyToken<'_>,
+        ptr: *mut u8,
+        key_bits: u64,
+        normalize_negative: bool,
+    ) -> Option<Result<u64, ()>> {
+        unsafe {
+            match self {
+                Self::Tuple => obj_from_bits(key_bits)
+                    .as_int()
+                    .and_then(|index| exact_tuple_item(py, ptr, index, normalize_negative))
+                    .map(Ok),
+                Self::List => obj_from_bits(key_bits)
+                    .as_int()
+                    .and_then(|index| exact_list_item(py, ptr, index, normalize_negative))
+                    .map(Ok),
+                Self::Dict if object_is_exact_builtin_dict(py, ptr) => {
+                    Some(match dict_get_in_place(py, ptr, key_bits) {
+                        Ok(Some(val)) => {
+                            if obj_from_bits(val).as_ptr().is_some() {
+                                inc_ref_bits(py, val);
+                            }
+                            Ok(val)
+                        }
+                        Ok(None) => {
+                            raise_key_error_with_key::<()>(py, key_bits);
+                            Err(())
+                        }
+                        Err(()) => Err(()),
+                    })
+                }
+                Self::Dict => None,
+            }
+        }
+    }
+
+    /// The entry an item site's record holds for this type: the compiled
+    /// entry ABI, `(context, receiver, key) -> owned`, borrowing both words,
+    /// with the type's own read and no type switch. None on wasm32: there a
+    /// record's entry indexes the compiled module's table, which holds no
+    /// runtime function.
+    pub(crate) fn site_entry(self) -> Option<u64> {
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
+        let entry: unsafe extern "C" fn(u64, u64, u64) -> u64 = match self {
+            Self::Tuple => tuple_site_entry,
+            Self::List => list_site_entry,
+            Self::Dict => dict_site_entry,
+        };
+        Some(entry as usize as u64)
+    }
+}
+
+/// `x[k]` for an item site whose record names `kind`: the type's read, then
+/// the protocol for any other key or index.
+#[inline(always)]
+unsafe fn site_subscript(kind: ExactSubscript, context: u64, obj_bits: u64, key_bits: u64) -> u64 {
+    let py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(context as usize) };
+    let read = obj_from_bits(obj_bits)
+        .as_ptr()
+        .and_then(|ptr| unsafe { kind.read(py, ptr, key_bits, true) });
+    read.unwrap_or_else(|| index_impl(py, obj_bits, key_bits, false, true))
+        .unwrap_or_else(|()| MoltObject::none().bits())
+}
+
+unsafe extern "C" fn tuple_site_entry(context: u64, obj_bits: u64, key_bits: u64) -> u64 {
+    unsafe { site_subscript(ExactSubscript::Tuple, context, obj_bits, key_bits) }
+}
+
+unsafe extern "C" fn list_site_entry(context: u64, obj_bits: u64, key_bits: u64) -> u64 {
+    unsafe { site_subscript(ExactSubscript::List, context, obj_bits, key_bits) }
+}
+
+unsafe extern "C" fn dict_site_entry(context: u64, obj_bits: u64, key_bits: u64) -> u64 {
+    unsafe { site_subscript(ExactSubscript::Dict, context, obj_bits, key_bits) }
+}
+
 pub(crate) fn index_impl(
     _py: &PyToken<'_>,
     obj_bits: u64,
@@ -160,47 +272,13 @@ pub(crate) fn index_impl(
     builtin_only: bool,
     normalize_negative: bool,
 ) -> Result<u64, ()> {
+    if let Some(obj_ptr) = obj_from_bits(obj_bits).as_ptr()
+        && let Some(kind) = ExactSubscript::of_type_id(unsafe { object_type_id(obj_ptr) })
+        && let Some(read) = unsafe { kind.read(_py, obj_ptr, key_bits, normalize_negative) }
     {
-        // The exact builtin containers first, on one type-id switch: an exact
-        // tuple or list read at an inline int in range is one bounds check
-        // and one load; an exact dict reads its table. An exact builtin is a
-        // builtin receiver, neither foreign nor a native tuple, so no check
-        // below applies to it. Any other receiver, key or index takes the
-        // protocol.
-        if let Some(obj_ptr) = obj_from_bits(obj_bits).as_ptr() {
-            match unsafe { object_type_id(obj_ptr) } {
-                TYPE_ID_TUPLE => {
-                    if let Some(index) = obj_from_bits(key_bits).as_int()
-                        && let Some(item) =
-                            unsafe { exact_tuple_item(_py, obj_ptr, index, normalize_negative) }
-                    {
-                        return Ok(item);
-                    }
-                }
-                TYPE_ID_LIST => {
-                    if let Some(index) = obj_from_bits(key_bits).as_int()
-                        && let Some(item) =
-                            unsafe { exact_list_item(_py, obj_ptr, index, normalize_negative) }
-                    {
-                        return Ok(item);
-                    }
-                }
-                TYPE_ID_DICT if unsafe { object_is_exact_builtin_dict(_py, obj_ptr) } => {
-                    if let Some(val) = match unsafe { dict_get_in_place(_py, obj_ptr, key_bits) } {
-                        Ok(value) => value,
-                        Err(()) => return Err(()),
-                    } {
-                        if obj_from_bits(val).as_ptr().is_some() {
-                            inc_ref_bits(_py, val);
-                        }
-                        return Ok(val);
-                    }
-                    raise_key_error_with_key::<()>(_py, key_bits);
-                    return Err(());
-                }
-                _ => {}
-            }
-        }
+        return read;
+    }
+    {
         if let Some(obj_ptr) = obj_from_bits(obj_bits).as_ptr() {
             unsafe {
                 if !builtin_only && object_type_id(obj_ptr) == crate::TYPE_ID_FOREIGN {

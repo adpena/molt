@@ -3862,6 +3862,7 @@ pub const METHOD_SITE_LOOKUP_GETITEM: u64 = 3;
 struct MethodSiteRecord {
     class: u64,
     shape: u64,
+    type_id: u64,
     version: u64,
     dict: u64,
     function: u64,
@@ -3877,6 +3878,8 @@ struct MethodSiteRecord {
 
 pub const METHOD_SITE_CLASS_OFFSET: i32 = ::core::mem::offset_of!(MethodSiteRecord, class) as i32;
 pub const METHOD_SITE_SHAPE_OFFSET: i32 = ::core::mem::offset_of!(MethodSiteRecord, shape) as i32;
+pub const METHOD_SITE_TYPE_ID_OFFSET: i32 =
+    ::core::mem::offset_of!(MethodSiteRecord, type_id) as i32;
 pub const METHOD_SITE_VERSION_OFFSET: i32 =
     ::core::mem::offset_of!(MethodSiteRecord, version) as i32;
 pub const METHOD_SITE_DICT_OFFSET: i32 = ::core::mem::offset_of!(MethodSiteRecord, dict) as i32;
@@ -3909,6 +3912,7 @@ pub const METHOD_SITE_LAYOUT_ABI: u64 = crate::fingerprint_words([
     METHOD_SITE_NAME_LEN_OFFSET as u64,
     METHOD_SITE_REGISTERED_OFFSET as u64,
     METHOD_SITE_SHAPE_OFFSET as u64,
+    METHOD_SITE_TYPE_ID_OFFSET as u64,
     METHOD_SITE_VERSION_OFFSET as u64,
     METHOD_SITE_RECORD_BYTES as u64,
     METHOD_SITE_MAX_DEFAULTS as u64,
@@ -7374,13 +7378,13 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x4a49c23159860dc4;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 82;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x83fe1b1b31a2f545;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 83;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_4a49c23159860dc4_", $mode, "_v82")
+        concat!("molt_generated_object_abi_83fe1b1b31a2f545_", $mode, "_v83")
     };
 }
