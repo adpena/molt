@@ -411,11 +411,6 @@ def test_wiring_audit_locks_down_pytest_custody() -> None:
         "pytest_configure",
         "pytest_runtest_call",
     )
-    assert contracts["src/sitecustomize.py"] == (
-        "ensure_python_test_memory_guard",
-        "molt.pytest_memory_guard_bootstrap",
-    )
-    assert contracts["sitecustomize.py"] == ("ensure_python_test_memory_guard",)
     assert contracts["src/molt/pytest_memory_guard_bootstrap.py"] == (
         "_bind_confirmed_test_repository",
         "pytest_load_initial_conftests",

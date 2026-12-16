@@ -670,6 +670,51 @@ def _iter_marker_paths(
                 yield Path(entry.path)
 
 
+def _read_listed_marker(path: Path, active_dir: Path) -> MarkerRecord | None:
+    """Follow a concurrent retirement only with proof of the exact generation.
+
+    The publisher moves a terminal record to retired/<pid> under its original
+    token. Only a failed active read can need the history lookup. A family
+    scan visits that history after the active scan, so it sees the row once.
+    """
+    record = read_marker_record(path)
+    if record.error is None:
+        return record
+    if path.parent != active_dir:
+        # Old archive writers put the entire nested census in the receipt.
+        # A family scan needs only a publisher to exclude a different birth.
+        # Spend at most one extra marker of decode space on this cold path,
+        # retaining neither the oversized body nor any authority to retire it.
+        if record.identity is None:
+            try:
+                if path.lstat().st_size > _MAX_MARKER_BYTES:
+                    payload = read_exact(
+                        path, max_bytes=2 * _MAX_MARKER_BYTES, label="retired guard"
+                    )
+                    return replace(record, guard=_parse_guard_identity(path, payload))
+            except (OSError, ValueError):
+                pass
+        return record
+    match = _MARKER_NAME.fullmatch(path.name)
+    if match is None:
+        return record
+    retired = retired_guard_marker_pid_dir(active_dir, match[1]) / path.name
+    try:
+        if not _direct_directory(retired.parent, role="retired marker"):
+            return record
+    except (OSError, ActiveCustodyError):
+        return record
+    if not read_marker_record(retired).terminal:
+        return record
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return record
+    return record
+
+
 def iter_marker_records(active_dir: Path) -> Generator[MarkerRecord]:
     """Stream full payloads in directory order; consumers own stable ordering.
 
@@ -678,7 +723,9 @@ def iter_marker_records(active_dir: Path) -> Generator[MarkerRecord]:
     """
     with closing(_iter_marker_paths(active_dir, role="active marker")) as paths:
         for path in paths:
-            yield read_marker_record(path)
+            if (record := _read_listed_marker(path, active_dir)) is not None:
+                yield record
+                del record  # Release the full payload before capturing the next one.
 
 
 def guard_marker_records(
@@ -705,14 +752,10 @@ def guard_marker_records(
             for name in sorted(names)
         ),
     ):
-        records.extend(
-            read_marker_record(path)
-            for path in sorted(
-                path
-                for path in _iter_marker_paths(directory, role=role)
-                if path.name.split("-", 2)[1] in names
-            )
-        )
+        paths = _iter_marker_paths(directory, role=role)
+        for path in sorted(p for p in paths if p.name.split("-", 2)[1] in names):
+            if (record := _read_listed_marker(path, active_dir)) is not None:
+                records.append(record)
     return tuple(records)
 
 

@@ -1605,17 +1605,6 @@ def render_discovery_rust(schema: Schema) -> str:
         )
     lines.append("    }\n}\n")
     lines.append(
-        "\n/// The builtin a module-level name reads when no binding shadows it,\n"
-        "/// with the `builtins` member that guards it (`BUILTIN_IDENTITIES`).\n"
-        "pub fn builtin_identity(name: &str) -> Option<(PythonIdentity, PythonMember)> {\n"
-        "    Some(match name {\n"
-    )
-    lines.extend(
-        f'        "{row.name}" => (PythonIdentity::{row.identity}, PythonMember::{row.guard}),\n'
-        for row in schema.builtins
-    )
-    lines.append("        _ => return None,\n    })\n}\n")
-    lines.append(
         "\n/// The identity an import of a standard module yields when the import\n"
         "/// system is canonical (`CANONICAL_IMPORT_IDENTITIES`).\n"
         "pub fn canonical_import_identity(module: &str) -> Option<PythonIdentity> {\n"
@@ -1920,6 +1909,17 @@ def render_identity_rust(schema: Schema) -> str:
             f'            Self::{member} => "{member}",\n' for member, _ in rows
         )
         lines.append("        }\n    }\n}\n\n")
+    lines.append(
+        "/// The builtin a module-level name reads when no binding shadows it,\n"
+        "/// with the `builtins` member that guards it (`BUILTIN_IDENTITIES`).\n"
+        "pub fn builtin_identity(name: &str) -> Option<(PythonIdentity, PythonMember)> {\n"
+        "    Some(match name {\n"
+    )
+    lines.extend(
+        f'        "{row.name}" => (PythonIdentity::{row.identity}, PythonMember::{row.guard}),\n'
+        for row in schema.builtins
+    )
+    lines.append("        _ => return None,\n    })\n}\n")
     return "".join(lines).rstrip("\n") + "\n"
 
 
