@@ -758,6 +758,7 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
     """Chromium's auto-revert rule: a culprit that fails twice while its parent
     passes is reverted on current main; an unconfirmed one is only reported."""
     from tools import molt_dev_queue as queue
+    from tools.molt_dev import Git
 
     origin, work = origin_and_clone
     green = _git(work, "rev-parse", "HEAD").stdout.strip()
@@ -793,6 +794,22 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
 
     monkeypatch.setattr(queue, "_culprit_environment", lambda *_args: environment)
     monkeypatch.setattr(queue, "_tests_fail_at", fails)
+    original_run = drv.Git._run
+    lock = drv._integration_lock_path(work)
+
+    def observe_writer(
+        repo: Git, args: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] in {"fetch", "push"}:
+            competing = drv._try_acquire_file_lock(lock)
+            if competing is not None:
+                drv._release_file_lock(competing)
+                pytest.fail(
+                    f"automatic revert reached {args[0]} without writer custody"
+                )
+        return original_run(repo, args, **kwargs)
+
+    monkeypatch.setattr(drv.Git, "_run", observe_writer)
     git = drv.Git(work)
     outcome = queue.find_and_revert_culprit(
         git,
@@ -7866,20 +7883,25 @@ def _origin_tree(work: Path) -> set[str]:
 
 
 def test_queue_lands_ready_lanes_in_one_batch_with_one_gate_run(
-    drv, origin_and_clone, tmp_path, monkeypatch
-):
+    drv: ModuleType, origin_and_clone: tuple[Path, Path], tmp_path: Path
+) -> None:
+    from tools import molt_dev_queue as queue
+
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
-    _counting_policy(work, counter)
+    _counting_policy(work, counter, check="test -f repair.txt")
     heads = [_lane(work, name, {f"{name}.py": f"{name} = 1\n"}) for name in "abc"]
     paths, requests = _enqueue(drv, work, *heads)
 
+    # A failed batch left a singleton. A repair arrived before its turn.
+    queue._write_plan(paths, [[requests[0].id]])
+    repair = _commit_file(work.parent / "lane-a", "repair.txt", "ok\n", "repair")
+    requests.append(queue.enqueue(paths, head=repair, worktree=work, branch=None))
     assert _run_queue(drv, work) == EXIT_OK
 
-    assert _statuses(paths, requests) == ["landed"] * 3
+    assert _statuses(paths, requests) == ["landed"] * len(requests)
     assert counter.read_text(encoding="utf-8").splitlines() == ["run"]
     assert {"a.py", "b.py", "c.py"} <= _origin_tree(work)
-    from tools import molt_dev_queue as queue
 
     landed = {queue.read_result(paths, r.id)["landed"] for r in requests}
     assert landed == {_git(work, "rev-parse", "origin/main").stdout.strip()}
@@ -11897,7 +11919,14 @@ def test_detached_run_refuses_live_duplicate_and_never_kills(drv, tmp_path, caps
     assert "second" in (state / "run.log").read_text(encoding="utf-8")
 
 
-def test_detached_verify_detects_died_silent(drv, tmp_path, capsys):
+def test_detached_verify_detects_died_silent(
+    drv: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import molt_dev_detached
+
     # Fabricate the hazard-11 signature: a pid that is GONE and no rc file.
     dead_pid = 999_999_999
     state = tmp_path / "detached" / "ghost"
@@ -11909,6 +11938,15 @@ def test_detached_verify_detects_died_silent(drv, tmp_path, capsys):
     )
     assert vrc == EXIT_FAIL
     assert verdict["status"] == "died-silent"
+
+    def finish_during_probe(pid: int) -> dict[str, int | bool]:
+        (state / "rc").write_text("7", encoding="utf-8")
+        return {"pid": pid, "alive": False}
+
+    monkeypatch.setattr(molt_dev_detached, "probe_pid", finish_during_probe)
+    vrc, verdict = _verify_json(drv, capsys, _dv_ns(drv, "ghost", state.parent))
+    assert vrc == EXIT_FAIL
+    assert verdict["status"] == "done" and verdict["rc"] == 7
 
 
 def test_detached_verify_too_young_is_not_trusted(drv, tmp_path, capsys):

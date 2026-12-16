@@ -674,6 +674,7 @@ _FILES = {
 
         def test_reads():
             assert Path("config/other.toml").exists()
+            assert not Path("config/removed.toml").exists()
             assert "tests/test_core.py"
     """,
     "tests/test_generator_sync.py": "def test_sync():\n    pass\n",
@@ -730,6 +731,8 @@ def test_path_constants_bind_their_readers_at_use_sites(graph):
     # A directory a tool scans stands for every file under it.
     assert _select(graph, "runtime/crate/src/b.rs") == {"tests/test_scan.py"}
     assert _select(graph, "config/other.toml") == {"tests/test_literal.py"}
+    assert _select(graph, "config/removed.toml") == {"tests/test_literal.py"}
+    assert "config/removed.toml" in graph.dependencies("tests/test_literal.py")
 
 
 def test_a_test_file_edit_selects_only_that_test(graph):

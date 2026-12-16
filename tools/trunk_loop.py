@@ -1783,9 +1783,10 @@ def start(
             "cells": args.cell,
             "run_id": run_id,
             "created_at": datetime.now(UTC).isoformat(),
-            "cost_seconds": getattr(args, "expected_seconds", None) or 0,
             "state": RunState.PREPARING.value,
         }
+        if (estimate := getattr(args, "expected_seconds", None)) is not None:
+            record["cost_seconds"] = estimate
         record_path = run_root / "run.json"
         if landing is not None:
             record["landing"] = landing
@@ -4376,11 +4377,14 @@ def worker(record_path: Path) -> int:
                 durable_remove_path(resident)
                 print(f"{host.name}: retired resident target {resident}", flush=True)
 
+        # A work estimate is optional. Only the ticket owner assigns the
+        # priority of a request with no measured or declared duration.
+        cost_seconds = record.get("cost_seconds", 0)
         slot = _acquire_worker_slot(
             stage.parent,
             worker_slot_locks(host),
             numbered=demand.shared or not inherited_slot,
-            cost_seconds=record["cost_seconds"],
+            cost_seconds=cost_seconds,
             purpose=purpose,
             arrival_ns=int(
                 datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
@@ -4391,7 +4395,7 @@ def worker(record_path: Path) -> int:
         slot_acquired_at = datetime.now(UTC)
         print(
             f"farm admission: purpose={purpose} rank={purpose.slot_rank} target={demand.access.value} "
-            f"cost_seconds={record['cost_seconds']} slot={slot.index} admitted={slot_acquired_at.isoformat()}",
+            f"cost_seconds={cost_seconds} slot={slot.index} admitted={slot_acquired_at.isoformat()}",
             flush=True,
         )
         from molt.file_locks import _release_file_lock

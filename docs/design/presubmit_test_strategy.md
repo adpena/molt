@@ -245,8 +245,9 @@ a later presubmit that computes the same key reuses the pass and does not run th
   and host identity (`molt.build_record.request_key`, as `observation_context` uses); the pytest
   options of the cohort; and the Git blob ids of the file's transitive dependency closure in
   `tools/test_dependency_graph` (imports, data paths, conftest and fixture closure,
-  `pyproject.toml`, `-p` plugins, generator provenance), the same relation postsubmit selection
-  already trusts.
+  `pyproject.toml`, `-p` plugins, generator provenance). An exact anchored path or literal
+  under a repository root keeps its edge when missing. The absent blob id `-` makes deletion
+  and recreation change the key and select the reader in postsubmit.
 - **Compiler surface.** Every key also covers the blob ids of every tracked file under `src/`,
   `runtime/`, `vendor/rust/` and `config/`, plus `Cargo.lock`, `Cargo.toml`,
   `rust-toolchain.toml`, `.python-version` and `uv.lock`: most expensive files spawn the compiler,

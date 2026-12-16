@@ -14,7 +14,7 @@ tracked sources, never restated by hand:
   Type-only declarations can identify a lazy export without running the import.
 * Repository paths. String literals and constant path joins (``ROOT / "a" /
   "b"``, ``os.path.join``, ``joinpath``, ``Path(...)``, f-string prefixes) that
-  name a tracked file or a tracked directory below the top level, read from the
+  name a repository file (even absent) or a tracked subdirectory, read from the
   repository root or from the module's directory or one of its ancestors. A
   named ``.py`` file executes (``import_file``, ``python tools/x.py``); any
   other named file or directory is data, and a directory stands for every file
@@ -1642,8 +1642,6 @@ class _Resolver:
         # argv); a tool, library or helper names one as data (a file list).
         for base in bases:
             candidate = f"{base}/{text}" if base else text
-            if candidate not in self.files and candidate not in self.directories:
-                continue
             if is_test_file(candidate):
                 # A test file is code pytest runs, never another test's data:
                 # naming one (a selection oracle, an ownership list) reads the
@@ -1654,10 +1652,20 @@ class _Resolver:
                     execs.add(candidate)
                 else:
                     files.add(candidate)
-            elif candidate in self.directories and "/" in candidate:
+            elif candidate in self.directories:
                 # A top-level directory names a whole subsystem, not an input.
-                if anchor != JOINED:
+                if "/" in candidate and anchor != JOINED:
                     directories.add(candidate)
+            elif glob is None and (
+                anchor not in (UNKNOWN, JOINED)
+                or (
+                    not base
+                    and "/" in text
+                    and text.partition("/")[0] in self.directories
+                )
+            ):
+                # A missing repository path is an input to an existence check.
+                files.add(candidate)
         return execs, files, directories
 
 
