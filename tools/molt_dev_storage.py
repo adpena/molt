@@ -1587,9 +1587,12 @@ def migrate(
     legacy_temp: Path | None = None,
     repository_only: bool = False,
 ) -> list[dict[str, object]]:
-    from tools.coordination_records import load_records, active_task_references
-
-    from tools.disk_guard import _guard_protection
+    from tools.coordination_records import (
+        LOG_ROOT,
+        load_records,
+        active_task_references,
+    )
+    from tools.disk_guard import _guard_protection, registered_worktree_roots
 
     guards = _guard_protection((repo, artifact_root(repo, environment)))
     result = []
@@ -1641,9 +1644,19 @@ def migrate(
                     repo, item.source, item.destination, apply=False
                 )
             elif apply:
-                with checkout_state_retirement(item.source) as exclusive:
+                checkouts: tuple[Path, ...] = ()
+                if item.kind == "replaced-lane-evidence" and item.action == "compact":
+                    checkout = item.source.parents[2]
+                    checkouts = registered_worktree_roots(checkout) or (checkout,)
+                # A task and any number of registries can share one physical
+                # stripe. The retirement planner binds and locks the union once.
+                with checkout_state_retirement(
+                    item.source, *(owner / LOG_ROOT for owner in checkouts)
+                ) as exclusive:
                     if not exclusive:
-                        row["status"] = "state-in-use"
+                        row["status"] = (
+                            "registry-in-use" if checkouts else "state-in-use"
+                        )
                     elif item.last_use is not None and _legacy_activity(
                         item.source, read_access=item.action != "retire-worktree"
                     ) != (item.last_use, False):
@@ -1687,23 +1700,6 @@ def migrate(
                             )
                         keep = []
                         if item.kind == "replaced-lane-evidence":
-                            from tools.disk_guard import registered_worktree_roots
-                            from tools.coordination_records import LOG_ROOT
-
-                            checkout = item.source.parents[2]
-                            checkouts = registered_worktree_roots(checkout) or (
-                                checkout,
-                            )
-                            admitted = [
-                                stack.enter_context(
-                                    checkout_state_retirement(owner / LOG_ROOT)
-                                )
-                                for owner in checkouts
-                            ]
-                            if not all(admitted):
-                                row["status"] = "registry-in-use"
-                                result.append(row)
-                                continue
                             records = [
                                 record
                                 for owner in checkouts

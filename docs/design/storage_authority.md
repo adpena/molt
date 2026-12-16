@@ -103,6 +103,14 @@ every record; moving them out of the active namespace bounds active-reader
 cost without deleting history or scanning it on each retirement.
 Generic cleanup preserves evidence, unrecognized provider caches and selected
 user installations; an extra path cannot escape its declared build outputs.
+Evidence compaction admits each task and the referencing registries
+together. Lock stripes have finite cardinality. A task and a registry can
+therefore need the same exclusive lock. One retirement plan validates
+every logical owner and acquires each physical stripe once. A live reader
+still blocks publication. The daily collector holds the union for one
+bounded task inventory and publication and rechecks raw writes before
+the move (HF-702).
+
 Explicit checkout retirement holds registry/package leases, refuses live
 coordination and guarded source, verifies an archive when ignored/WIP payload
 exists, and publishes a recovery index in the surviving common Git directory.
