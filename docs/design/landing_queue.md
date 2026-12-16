@@ -227,10 +227,23 @@ Cancelled work can still
 repeat; independent-collection scheduling remains a separate optimization.
 Postsubmit shares the development class in batches of consecutive heavy gates
 with the same declared memory demand. That class and a landing's integration
-class never wait for each other, so postsubmit's grants come from half the
-host's CPUs and memory (`_postsubmit_budget`): the other half stays free for one
-landing beside it. It releases the grant at each batch
-boundary so a waiting build can acquire capacity that later gates do not need.
+class never wait for each other. Reserve half the CPUs and one Cargo tree
+(8 GiB, at most half the usable memory) for a landing beside post-submit.
+The host reserve and live free-memory check still apply. Release the grant
+at each batch boundary so a waiting build can acquire capacity that later
+gates do not need.
+
+**Native corpus (2026-12-15).** Give the batch its own grant. The existing
+process pool distributes the files across at most the granted CPUs. Each
+worker closes its compiler before exit. The differential scheduler may
+reduce concurrency for memory or disk pressure. A replay alone requests
+one worker. Keep the single keyed result stream and item deadline.
+Lima measurement e45f34e3 peaked at 21,222,116 KiB for 4 workers across
+585 items (12 passed, 573 failed). Use 7 GiB per worker after the 25%
+margin and rounding up. The single-worker 7e3be5c2 stopped at 11.12 GiB
+against 11.03 GiB after 68 passes. On the 25,198,284,800-byte WSL host
+the new ceiling is 15,096,453,120 bytes for up to 2 workers. This is
+an admission estimate. An aggregate peak cannot certify a per-item limit.
 Subsequent batches use the same numbered receipt namespaces as retries and
 retain the original gate ordinals. Pytest
 writes JUnit beside each gate's logs, using its built-in `--junitxml` and xunit1
