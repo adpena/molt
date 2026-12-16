@@ -6398,7 +6398,9 @@ def test_landing_gate_executor_projects_the_live_host_grant(
             path.open("x").close()
         env = environment.environment
         if "tests/molt_diff.py" in command:
-            corpus_workers.append(env.get("MOLT_DIFF_MAX_JOBS"))
+            corpus_workers.append(
+                (env["MOLT_DIFF_MAX_JOBS"], env["MOLT_DIFF_MEM_PER_JOB_GB"])
+            )
         calls.append(
             (
                 tuple(command),
@@ -6452,14 +6454,23 @@ def test_landing_gate_executor_projects_the_live_host_grant(
         [],
     )
     assert isinstance(lease, host_capacity.Lease)
-    assert lease.cpus == 2
+    # A 14.06 GiB grant cannot hold two compilers (16.12 GiB in 230778ff).
+    assert lease.cpus == 1
+    assert lease.memory_bytes == 14 << 30
+    wider = host_capacity.admit(
+        host_capacity.HostBudget(12, 28 << 30),
+        molt_dev_gates._gate_work_demand(corpus, tmp_path, 12),
+        [],
+    )
+    assert isinstance(wider, host_capacity.Lease)
+    assert wider.cpus == 2
     (tmp_path / "corpus").mkdir()
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path / "corpus", [corpus], run),
         host_lease=lease,
     )
     molt_dev_gates.run_selected_gates([corpus], runtime, [], host_limit=lambda: 12)
-    assert corpus_workers == ["2"]
+    assert corpus_workers == [("1", "14")]
 
 
 @pytest.fixture
