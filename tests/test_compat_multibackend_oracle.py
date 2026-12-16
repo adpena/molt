@@ -1857,6 +1857,7 @@ def test_cpython_timeout_cannot_become_semantic_parity(
     [
         ("", ""),
         ("", "TimeoutError: timed out"),
+        ("", "RuntimeError: msgpack is required for parse_msgpack fallback"),
         ("listening", "ConnectionRefusedError"),
         ("listening", ""),
     ],

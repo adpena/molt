@@ -39,6 +39,7 @@ def test_outcomes_name_why_each_test_did_not_pass() -> None:
         _test("slow.py", "fail"),
         _test("xpass.py", "fail", raw="pass", tag="xpass"),
         _test("oom.py", "oom"),
+        _test("oracle.py", "uncalibrated", tag="no_oracle"),
         _test("infra.py", "uncalibrated", tag="infrastructure_error"),
         _test("skip.py", "skip", exclusion_reason="platform"),
     ]
@@ -54,6 +55,7 @@ def test_outcomes_name_why_each_test_did_not_pass() -> None:
         "slow.py": ("failed", "timeout", ""),
         "xpass.py": ("failed", "xpass", ""),
         "oom.py": ("errors", "resources", ""),
+        "oracle.py": ("errors", "no_oracle", ""),
         "infra.py": ("errors", "infrastructure", ""),
         "skip.py": ("skipped", "platform", ""),
     }

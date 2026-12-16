@@ -4325,14 +4325,6 @@ def diff_test(
             record["raw_status"] = "oom"
             record["resolved_status"] = "oom"
             return
-        if cp_ret != 0 and (
-            "msgpack is required for parse_msgpack fallback" in cp_err
-            or "cbor2 is required for parse_cbor fallback" in cp_err
-        ):
-            print(f"[SKIP] {file_path} (missing msgpack/cbor2 in CPython env)")
-            record["raw_status"] = "skip"
-            record["resolved_status"] = "skip"
-            return
         record["cpython_stdout_sha256"] = hashlib.sha256(
             cp_out.encode("utf-8", errors="surrogateescape")
         ).hexdigest()
