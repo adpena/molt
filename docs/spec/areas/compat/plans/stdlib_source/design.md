@@ -643,6 +643,21 @@ explicit open defects, never fallback providers for migrated names. At the final
 outcome there are no not-yet-migrated Python rows and `src/molt/stdlib` contains
 only C glue or compiler-private support with a documented producer.
 
+**Candidate lookup (HF-1166, 2026-12-16).** A runtime demand may
+carry a string that cannot name a file in the portable source domain.
+Empty components, separators, a drive separator or NUL exclude that
+candidate before search. An explicit module entry still needs a
+`ModuleName`. A valid string import may name a non-identifier file.
+A missing provider does not prove the import succeeds at run time.
+
+Linux probe 6969aa10 staged 418 verified release files for 68 package
+roots in a temporary SDK. The managed ensurepip initializer differed
+from the release, so the probe used the pinned bytes. The 6 GiB process
+guard stopped the session after 85 of 322 rows. A control and 82 imports
+had partial lowering (7,533 diagnostics). Two import graphs refused at
+provider admission because a widget command reached lookup. This is
+front-end evidence only. No module changed owner.
+
 **Namespace evidence (HF-1166, 2026-12-16).** Comparing module-level
 imports with the 3.15.2 AST across the 321 failing Python-owned providers
 found 113 local sources importing `annotations` from `__future__` where

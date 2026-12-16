@@ -77,7 +77,6 @@ pub struct FileEntry {
 
 #[derive(Debug)]
 pub enum LookupError {
-    InvalidName,
     InvalidPackageRule(String),
     InvalidPackageAlias(String),
     NonUtf8Path(PathBuf),
@@ -92,7 +91,6 @@ pub enum LookupError {
 impl fmt::Display for LookupError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidName => out.write_str("invalid qualified Python module name"),
             Self::InvalidPackageRule(name) => write!(out, "invalid lookup package root {name:?}"),
             Self::InvalidPackageAlias(name) => write!(out, "invalid lookup package alias {name:?}"),
             Self::NonUtf8Path(path) => write!(out, "non-UTF-8 resolver path {}", path.display()),
@@ -522,7 +520,15 @@ impl PlannedSearch<'_> {
     }
 
     pub fn resolve(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
-        if package_prefixes(name).any(|prefix| self.withheld.contains(prefix)) {
+        // A demand may be a possible runtime string, not a module entry.
+        // Outside the provider domain there is nothing to probe. Decide
+        // before opening any parent, alias or search environment. Explicit
+        // entry points still require a parsed ModuleName.
+        if name
+            .split('.')
+            .any(|component| component.is_empty() || component.contains(['/', '\\', ':', '\0']))
+            || package_prefixes(name).any(|prefix| self.withheld.contains(prefix))
+        {
             return Ok(FilesystemProvider::Absent);
         }
         let alias = self.resolve_alias(name)?;
@@ -621,9 +627,6 @@ impl<'db> FilesystemSearch<'db> {
         let mut roots = Cow::Borrowed(self.roots.as_ref());
         let mut components = name.split('.').peekable();
         while let Some(component) = components.next() {
-            if component.is_empty() || component.contains(['/', '\\', ':', '\0']) {
-                return Err(LookupError::InvalidName);
-            }
             let provider = self.component(&roots, component)?;
             if components.peek().is_none() {
                 return Ok(provider);
@@ -640,7 +643,7 @@ impl<'db> FilesystemSearch<'db> {
                 _ => return Ok(FilesystemProvider::Absent),
             };
         }
-        Err(LookupError::InvalidName)
+        Ok(FilesystemProvider::Absent)
     }
 
     fn component(&self, roots: &[PathBuf], name: &str) -> Result<FilesystemProvider, LookupError> {
@@ -911,6 +914,21 @@ mod tests {
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
 
         let search = resolver.search_plan(&plan);
+        for candidate in [
+            "",
+            ".child",
+            "app.",
+            "alpha..x",
+            "alpha.bad:name",
+            "bad/path",
+            "bad\\path",
+            "bad\0name",
+        ] {
+            assert_eq!(
+                search.resolve(candidate).unwrap(),
+                FilesystemProvider::Absent
+            );
+        }
         assert_eq!(search.default.resolver.contexts.borrow().len(), 0);
         assert_eq!(
             search.resolve("app").unwrap(),
