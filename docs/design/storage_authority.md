@@ -1534,6 +1534,13 @@ launch, update or reconciliation. An oversized update leaves the prior record
 intact. A 64,555-generation closure that blocked post-submit on 38a93059f7
 produced a 17,668,352-byte marker. Replaying its update took 798,766 bytes.
 
+On December 16 the archived original still blocked a new guard after PID
+reuse (HF-479). For an oversized retired record, a family scan may spend
+up to two marker extents on one stable, exact JSON decode to identify the
+publisher by filename, token, PID and birth. Only a proven different birth
+can exclude it. The size error stays, and the body grants no closure or
+retirement authority. Live markers retain the original bound.
+
 
 ### Cargo output classes (2026-12-15, S2, HF-1047)
 
