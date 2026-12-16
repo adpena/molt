@@ -97,9 +97,28 @@ pub enum PollRefusal {
     /// The consumer uses the generator's iterator through an op whose role
     /// in `generator_fusion_iter_use_roles` does not accept it: an escape, a
     /// method dispatch, a store, a second next or a non-None identity test.
-    IteratorUse(OpCode),
+    /// `at` is the refused op's site; `first_next` is the accepted next use
+    /// already seen, if any, so a second next names both steps.
+    IteratorUse {
+        opcode: OpCode,
+        at: IterUseSite,
+        first_next: Option<IterUseSite>,
+    },
     /// A terminator passes the generator's iterator to another block.
     IteratorTerminatorUse,
+}
+
+/// One op of the consumer: its block and its index in that block.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IterUseSite {
+    pub block: BlockId,
+    pub index: usize,
+}
+
+impl std::fmt::Display for IterUseSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "bb{}[{}]", self.block.0, self.index)
+    }
 }
 
 /// An allocation whose splice the recognizer refuses, with the reason.
@@ -140,11 +159,19 @@ impl std::fmt::Display for PollRefusal {
                 f.write_str("an inner iterator step still publishes its frame on every iteration")
             }
             Self::NestedSplice => f.write_str("the body holds a spliced frame state"),
-            Self::IteratorUse(opcode) => {
+            Self::IteratorUse {
+                opcode,
+                at,
+                first_next,
+            } => {
                 write!(
                     f,
-                    "the consumer's {opcode:?} use of the iterator has no accepting role"
-                )
+                    "the consumer's {opcode:?} use of the iterator at {at} has no accepting role"
+                )?;
+                match first_next {
+                    Some(first) => write!(f, " (the accepted next use is at {first})"),
+                    None => Ok(()),
+                }
             }
             Self::IteratorTerminatorUse => f.write_str("a terminator passes the iterator on"),
         }
@@ -401,9 +428,12 @@ fn accepted_iter_uses(
     iter_val: ValueId,
     none_values: &HashSet<ValueId>,
 ) -> Result<bool, PollRefusal> {
-    let mut saw_next = false;
-    for block in caller.blocks() {
-        for op in &block.ops {
+    let mut first_next: Option<IterUseSite> = None;
+    let mut block_ids: Vec<BlockId> = caller.block_ids().collect();
+    block_ids.sort_unstable();
+    for block_id in block_ids {
+        let block = caller.block(block_id);
+        for (index, op) in block.ops.iter().enumerate() {
             let uses_it = op.operands.contains(&iter_val);
             // The defining GetIter/iter op has iter_val in `results`, not a use.
             if op.results.contains(&iter_val) {
@@ -414,9 +444,12 @@ fn accepted_iter_uses(
             }
             match opcode_generator_fusion_iter_use_role_table(op.opcode) {
                 GeneratorFusionIterUseRole::NextUse
-                    if op.operands.first() == Some(&iter_val) && !saw_next =>
+                    if op.operands.first() == Some(&iter_val) && first_next.is_none() =>
                 {
-                    saw_next = true
+                    first_next = Some(IterUseSite {
+                        block: block_id,
+                        index,
+                    })
                 }
                 GeneratorFusionIterUseRole::NoneGuard
                     if matches!(op.operands.as_slice(), [a, b]
@@ -424,14 +457,23 @@ fn accepted_iter_uses(
                             || (*b == iter_val && none_values.contains(a))) => {}
                 GeneratorFusionIterUseRole::ExitRelease if op.operands.as_slice() == [iter_val] => {
                 }
-                _ => return Err(PollRefusal::IteratorUse(op.opcode)),
+                _ => {
+                    return Err(PollRefusal::IteratorUse {
+                        opcode: op.opcode,
+                        at: IterUseSite {
+                            block: block_id,
+                            index,
+                        },
+                        first_next,
+                    });
+                }
             }
         }
         if terminator_uses(&block.terminator, iter_val) {
             return Err(PollRefusal::IteratorTerminatorUse);
         }
     }
-    Ok(saw_next)
+    Ok(first_next.is_some())
 }
 
 /// True if a terminator references `v` in any of its value slots.

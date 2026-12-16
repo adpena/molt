@@ -109,6 +109,17 @@ pub(in crate::tir) fn run_observed(
                 None => break,
                 Some(Ok(candidate)) => candidate,
                 Some(Err(site)) => {
+                    // The body the recognizer refused, as it saw it.
+                    if environment.get(BackendEnv::MOLT_DUMP_IR).is_some()
+                        || environment.get(BackendEnv::TIR_DUMP).is_some()
+                    {
+                        crate::tir::pass_manager::dump_tir_artifact(
+                            environment,
+                            &module.functions[caller_idx],
+                            "fusion_refused",
+                            &[],
+                        );
+                    }
                     if let Some(poll) = poll_bodies.get(&site.poll) {
                         stats.refused_polls.push((poll.name.clone(), site.refusal));
                     }
