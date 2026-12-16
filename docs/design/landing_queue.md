@@ -927,7 +927,9 @@ One runner owns main. Agents enqueue and continue.
   changed-crate Clippy; `tools/molt_dev_precheck.py`) within
   `PRECHECK_BUDGET` (the static gates run to their verdict outside it; the
   budget clock starts with the try run; repairs are unbounded and outside the
-  try-run budget), so a lint, format, generator, policy or direct-reader
+  try-run budget). One submitting clock covers the remote request and
+  remaining local gates. On expiry the collector closes the exact service
+  before the queue takes its unproven gates. A lint, format or direct-reader
   test failure costs that lane alone instead of a batch run; GitHub's merge
   queue likewise admits only changes whose required checks passed, Zuul runs
   its check pipeline before its gate pipeline, and Chromium's commit queue and

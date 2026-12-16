@@ -44,16 +44,40 @@ bind_repository_imports(__file__)
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
-    from molt.disk_capacity import BuildVolume, LimaSlotPool
+    from molt.disk_capacity import (
+        BatchReservation,
+        BuildVolume,
+        LimaSlotPool,
+        DiskCapacityReceipt,
+    )
     from molt.file_locks import _FileLockHandle
     from tools import cross_run
     from tools.proof_plan import CargoTargetAccess
     from tools.molt_dev_policy import SelectedGate
+    from tools.molt_dev_gates import TryRunClock
 
 # v4: the record's host snapshot carries gate_purposes and lima_vm, not
 # default_gate. A controller reads only its own schema's records: another
 # version's host snapshot does not construct its Host.
 SCHEMA = "molt.trunk-run.v4"
+
+
+@dataclass(frozen=True)
+class RunLimit:
+    """One stop condition across admission, launch and collection."""
+
+    superseded: Callable[[], bool] | None = None
+    budget: TryRunClock | None = None
+
+    def remaining(self, maximum: float) -> float:
+        if self.budget is None:
+            return maximum
+        return min(maximum, max(0.0, self.budget.seconds - self.budget.elapsed()))
+
+    def stopped(self) -> bool:
+        return (self.budget is not None and self.budget.expired()) or (
+            self.superseded is not None and self.superseded()
+        )
 
 
 class RunState(StrEnum):
@@ -1763,6 +1787,13 @@ def start(
         from molt.disk_capacity import require_scratch_capacity
 
         require_scratch_capacity((run_root,), artifact_root=artifact)
+    from tools.git_identity import merge_base
+
+    base = merge_base(
+        subject,
+        "origin/main",
+        run_git=lambda args: checked(["git", "-C", str(repo), *args]),
+    )
     run_root.mkdir(parents=True, exist_ok=False)
     # A synchronous caller holds the starter lease through collection.
     # Releasing it by any exit path hands the run to its detached owner.
@@ -1774,6 +1805,7 @@ def start(
         record = {
             "schema": SCHEMA,
             "commit": subject,
+            "base_commit": base,
             "controller_commit": controller,
             "host": asdict(host),
             "nonce": transport._nonce,
@@ -1815,7 +1847,9 @@ def start(
                 growth = demand.backing_bytes(host)
 
                 def reserve() -> None:
-                    wait_for_holder(try_reserve)
+                    wait_for_holder(
+                        try_reserve, limit=getattr(args, "limit", RunLimit())
+                    )
 
                 def try_reserve() -> None:
                     backing.reserve_lima(
@@ -2586,7 +2620,7 @@ def collect(
     *,
     wait: bool = True,
     inventory: tuple[cross_run.Host, ...] | None = None,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> int:
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if not RUN_TRANSITIONS[RunState(record["state"])]:
@@ -2622,7 +2656,7 @@ def collect(
                     record,
                     wait=wait,
                     inventory=inventory,
-                    superseded=superseded,
+                    limit=limit,
                 )
 
 
@@ -2632,7 +2666,7 @@ def _collect_live(
     *,
     wait: bool = False,
     inventory: tuple[cross_run.Host, ...] | None = None,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> int:
     host, transport = transfer_for_record(record)
     launched = (
@@ -2656,10 +2690,12 @@ def _collect_live(
 
     while True:
         check_cancellation()
-        if superseded is not None and superseded():
-            raise RunSuperseded(f"main advanced beyond postsubmit {record['commit']}")
+        if limit.stopped():
+            raise RunSuperseded(
+                f"controller stopped {record['run_id']} at {record['commit']}"
+            )
         try:
-            wait_s = REMOTE_WAIT_S if wait else 0
+            wait_s = int(limit.remaining(REMOTE_WAIT_S)) if wait else 0
             if linux:
                 if fence_nonce is None:
                     alive, terminal = observe_farm_service(
@@ -2693,7 +2729,7 @@ def _collect_live(
                 f"({failure_text(exc)[:200]}); the run continues there",
                 flush=True,
             )
-            time.sleep(UNREACHABLE_POLL_S)
+            time.sleep(limit.remaining(UNREACHABLE_POLL_S))
             continue
         blind_since = None
         check_cancellation()
@@ -3812,7 +3848,7 @@ def require_worker_capacity(
     *,
     held_slot_fd: int | None = None,
     builds: bool = True,
-) -> None:
+) -> BatchReservation:
     """The run's build capacity: its stage, checkout and toolchain volumes.
 
     Admit once after the worker takes its slot and before provisioning. A
@@ -3822,7 +3858,7 @@ def require_worker_capacity(
     Below the floor run the full collector and remeasure before admitting work.
     """
     from molt.disk_capacity import (
-        DISK_GUARD_HIGH_WATER_ENV,
+        BatchReservation,
         DiskCapacityError,
         build_capacity_shortfall,
         minimum_headroom_bytes,
@@ -3843,8 +3879,6 @@ def require_worker_capacity(
     if host.wsl_distribution:
         if host.wsl_vhdx is None:
             raise ValueError(f"{host.name}: WSL capacity requires the admitted VHDX")
-        if host.proof_build_gb * 1024**3 > minimum_headroom_bytes(env):
-            env = {**env, DISK_GUARD_HIGH_WATER_ENV: str(host.proof_build_gb)}
         wsl_mount = Path("/mnt/c")
         paths.append(wsl_mount)
         measure = wsl_host_room(host.wsl_vhdx)
@@ -3858,24 +3892,45 @@ def require_worker_capacity(
                 host, required_free_bytes=reclaim_target_bytes(env), environ=env
             )
             require_scratch_capacity(paths, env=env, measure_free_bytes=measure)
-        return
+        return BatchReservation(scratch_budget_bytes(env))
+    growth = host.proof_build_gb * 1024**3 + scratch_budget_bytes(env)
     if host.os is not authorities().HostOS.LINUX:
-        require_build_capacity(paths, env=env, measure_free_bytes=measure)
-        return
+        require_build_capacity(
+            paths, env=env, measure_free_bytes=measure, committed_bytes=growth
+        )
+        return BatchReservation(growth)
     if host.custody_root is None:
         raise ValueError(f"{host.name}: no admitted farm custody root")
     root = Path(host.custody_root)
-    admission = build_capacity_shortfall(
-        paths, env=env, artifact_root=root, measure_free_bytes=measure
-    )
-    # Each Cargo child checks the floor again after earlier gates have
-    # written their products. Use the declared growth and transient scratch
-    # as a collection goal only. Admission still uses the measured floor.
+    # A numbered lease commits its growth before the first gate. Another
+    # holder has already paid for its own workspace, but shares our backing.
+    peers = 0
+    if held_slot_fd is not None:
+        from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+        own = os.fstat(held_slot_fd)
+        for lock in worker_slot_locks(host):
+            if not lock.exists() or os.path.samestat(own, lock.lstat()):
+                continue
+            handle = _try_acquire_file_lock(lock, create=False)
+            if handle is None:
+                peers += 1
+            else:
+                _release_file_lock(handle)
+
+    def batch_capacity() -> DiskCapacityReceipt | DiskCapacityError:
+        return build_capacity_shortfall(
+            paths,
+            env=env,
+            artifact_root=root,
+            measure_free_bytes=measure,
+            committed_bytes=growth,
+            backing_commitment_bytes=peers * growth,
+        )
+
+    admission = batch_capacity()
     goal = max(
-        reclaim_target_bytes(env),
-        minimum_headroom_bytes(env)
-        + host.proof_build_gb * 1024**3
-        + scratch_budget_bytes(env),
+        reclaim_target_bytes(env), minimum_headroom_bytes(env) + growth * (1 + peers)
     )
     if not isinstance(admission, DiskCapacityError):
         if admission.below_reclaim_target(stage, goal):
@@ -3886,7 +3941,7 @@ def require_worker_capacity(
                 held_slot_fd=held_slot_fd,
                 proactive=True,
             )
-        return
+        return BatchReservation(growth)
     device = root.stat().st_dev
     for probe in admission.rejected:
         if probe.error is not None or probe.measured_path is None:
@@ -3908,11 +3963,10 @@ def require_worker_capacity(
         environ=env,
         held_slot_fd=held_slot_fd,
     )
-    second = build_capacity_shortfall(
-        paths, env=env, artifact_root=root, measure_free_bytes=measure
-    )
+    second = batch_capacity()
     if isinstance(second, DiskCapacityError):
         raise second
+    return BatchReservation(growth)
 
 
 def check_worker_toolchains(
@@ -4440,6 +4494,7 @@ def worker(record_path: Path) -> int:
             )
         checkout = Path(record["checkout"])
         slot_fd = lock.file.fileno() if inherited_slot else None
+        reservation = None
         if demand.reclaim_bytes is not None:
             from molt.disk_capacity import (
                 _default_measure_free_bytes,
@@ -4459,7 +4514,7 @@ def worker(record_path: Path) -> int:
                 backing_deficit=deficit > 0,
             )
         else:
-            require_worker_capacity(
+            reservation = require_worker_capacity(
                 host,
                 checkout,
                 stage,
@@ -4503,6 +4558,7 @@ def worker(record_path: Path) -> int:
         )
         (stage / "trunk_timings.py").write_text(TIMINGS_PLUGIN, encoding="utf-8")
         env["PYTHONPATH"] += os.pathsep + str(stage)
+        env["MOLT_FARM_RUN_RECORD"] = str(record_path.resolve())
         status = TerminalStatus.SUCCESS
         for cell in record["cells"]:
             directory = stage / cell
@@ -4528,6 +4584,8 @@ def worker(record_path: Path) -> int:
                     "--output",
                     str(directory),
                 ]
+                if reservation is not None:
+                    argv.extend(("--reserved-bytes", str(reservation.bytes)))
                 if slot_fd is not None:
                     argv.extend(("--slot-fd", str(slot_fd)))
             with cell_resources(record, cell, purpose, argv, child):

@@ -720,7 +720,6 @@ def run_captured_gate(
     streams: tuple[Path, Path] | None = None,
     *,
     timeout: float | None = None,
-    capture_limit_bytes: int | None = None,
 ) -> GateOutcome:
     """Run one landing gate in ``run_gate``'s environment, writing its streams
     to ``streams`` while it runs, under the executor's cancellation."""
@@ -750,7 +749,6 @@ def run_captured_gate(
         label=f"gate {argv_head(cmd.split() if isinstance(cmd, str) else cmd)}",
         timeout=timeout,
         memory_lease=context.memory_lease,
-        capture_limit_bytes=capture_limit_bytes,
     )
     return GateOutcome(result)
 
@@ -1016,7 +1014,6 @@ def _gate_runtime(
     cancel_reason: CancelReason | None = None,
     deferred: tuple[Deferred, ...] = (),
     gate_timeout: float | None = None,
-    capture_limit_bytes: int | None = None,
 ) -> GateRuntime:
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
     from tools.proof_plan import load_toolchain_policies
@@ -1045,16 +1042,6 @@ def _gate_runtime(
         stopped: Callable[[], bool],
         streams: tuple[Path, Path] | None,
     ) -> GateOutcome:
-        if capture_limit_bytes is not None:
-            return run_captured_gate(
-                command,
-                cwd,
-                environment,
-                stopped,
-                streams,
-                timeout=gate_timeout,
-                capture_limit_bytes=capture_limit_bytes,
-            )
         if gate_timeout is None:
             return run_captured_gate(command, cwd, environment, stopped, streams)
         return run_captured_gate(

@@ -92,6 +92,17 @@ class DiskCapacityProbe:
 
 
 @dataclass(frozen=True, slots=True)
+class BatchReservation:
+    """Private bytes committed for the lifetime of a farm worker lease."""
+
+    bytes: int
+
+    def __post_init__(self) -> None:
+        if self.bytes <= 0:
+            raise ValueError("farm reservation must be positive")
+
+
+@dataclass(frozen=True, slots=True)
 class DiskCapacityReceipt:
     """Successful admission with a base requirement and per-path observations."""
 
@@ -640,6 +651,7 @@ def build_capacity_shortfall(
     artifact_root: Path | None = None,
     measure_free_bytes: FreeSpaceMeasurement | None = None,
     committed_bytes: int = 0,
+    backing_commitment_bytes: int = 0,
     growth_bytes: int | None = None,
 ) -> DiskCapacityReceipt | DiskCapacityError:
     """The one build-capacity predicate: the receipt, or the rejection.
@@ -653,7 +665,7 @@ def build_capacity_shortfall(
     try:
         return _require_capacity(
             paths,
-            required_bytes=charge + committed_bytes,
+            required_bytes=charge + committed_bytes + backing_commitment_bytes,
             purpose="build",
             workspace_bytes=write + committed_bytes,
             remedy=_BUILD_REMEDY,

@@ -735,22 +735,27 @@ def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing
             # exhausted the next child's floor during the same run.
             free = 46_317_842_432
             target = tmp_path / "target"
-            floor = disk_capacity.minimum_headroom_bytes(env)
-            receipt = disk_capacity.DiskCapacityReceipt(
-                floor,
-                (disk_capacity.DiskCapacityProbe(tmp_path, tmp_path, free, floor),),
+            monkeypatch.setattr(
+                disk_capacity,
+                "_darwin_important_usage_bytes",
+                lambda _: free if expired.exists() else 64 << 30,
             )
             monkeypatch.setattr(
                 dx, "canonical_toolchain_root", lambda *_a, **_k: tmp_path
-            )
-            monkeypatch.setattr(
-                disk_capacity, "build_capacity_shortfall", lambda *_a, **_k: receipt
             )
             monkeypatch.setattr(
                 disk_capacity,
                 "_default_measure_free_bytes",
                 lambda _: free if expired.exists() else 64 << 30,
             )
+            with monkeypatch.context() as blocked:
+                blocked.setattr(
+                    trunk_loop, "collect_farm_targets", lambda *a, **k: None
+                )
+                with pytest.raises(disk_capacity.DiskCapacityError):
+                    trunk_loop.require_worker_capacity(
+                        host, tmp_path, tmp_path, target, env
+                    )
             trunk_loop.require_worker_capacity(host, tmp_path, tmp_path, target, env)
         else:
             trunk_loop.collect_farm_targets(

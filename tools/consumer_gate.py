@@ -803,6 +803,32 @@ def presubmit_pytest_argv(tests: Sequence[str], config: GateConfig | None) -> li
     return [sys.executable, *command[1:]]
 
 
+def _consumer_base(root: Path, requested: str) -> str:
+    """A guest has the submitted objects but no current upstream refs."""
+    from tools.git_identity import require_git_object_id
+
+    path = os.environ.get("MOLT_FARM_RUN_RECORD")
+    if not path:
+        if os.environ.get("MOLT_RUN_WORKSPACE") and root.resolve() == ROOT:
+            raise ValueError("farm run has no submitter base record")
+        return requested
+    record = json.loads(Path(path).read_text(encoding="utf-8"))
+    if Path(record["checkout"]).resolve() != root.resolve():
+        # A test repository has its own history.
+        return requested
+    head = _git(root, "rev-parse", "HEAD")
+    if head != record["commit"]:
+        raise ValueError(
+            f"farm checkout {head} differs from submitted {record['commit']}"
+        )
+    base = require_git_object_id(record.get("base_commit"), label="submitted base")
+    if requested not in ("HEAD", base):
+        raise ValueError(
+            f"farm base {requested} differs from submitted {base} for {head}"
+        )
+    return base
+
+
 def run(
     root: Path,
     paths: list[str],
@@ -830,6 +856,11 @@ def run(
     from tools.molt_dev_gates import display
     from tools.test_dependency_graph import git_blob_reader, load_graph
 
+    try:
+        base = _consumer_base(root, base)
+    except (KeyError, OSError, ValueError) as exc:
+        print(f"consumer-gate: {exc}", file=sys.stderr)
+        return 1
     stack_base = base != "HEAD"
     base = _git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
     tree = commit_tree(root, paths)
@@ -1658,8 +1689,8 @@ def main(argv: list[str] | None = None) -> int:
         "--base",
         default="HEAD",
         help=(
-            "run: the commit the change is measured from (default HEAD, the "
-            "work about to be committed); a committed stack names its main"
+            "run: measure from HEAD locally or the submitter's merge base on the "
+            "farm. A farm override must equal the submitted full commit ID."
         ),
     )
     parser.add_argument(

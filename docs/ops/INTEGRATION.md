@@ -601,16 +601,15 @@ hosts, their worker slots and the purposes each host takes.
 [trunk_loop.md](../design/trunk_loop.md#remote-landing-gates) owns the routing.
 
 To gate a farm toolchain-admission change, declare both compiler providers
-in the outer farm request. The scheduler selects the worker. Set
-`base` to the stack's full base commit and list the changed admission paths
-after `--`. For a change in `tools/trunk_loop.py`:
+in the outer farm request. The submitter records the merge base of the
+subject and its local `origin/main` in the run record. Nested consumer gates
+use that commit. The guest never resolves an upstream ref. For example,
 
 ```sh
 uv run --no-project python -B tools/venv_exec.py python tools/trunk_landing.py exec \
   --repo "$PWD" --toolchain uv --toolchain cargo \
   --toolchain hosted-clang --toolchain llvm-sdk -- \
-  bash -c 'uv run --no-project python -B tools/venv_exec.py python tools/consumer_gate.py run --base "$1" -- tools/trunk_loop.py' \
-  _ "$base"
+  python tools/consumer_gate.py run -- tools/trunk_loop.py
 ```
 
 Linux farm gates use the farm's disk scratch. The worker retires its

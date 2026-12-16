@@ -44,6 +44,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import shutil
 import tempfile
 import threading
 import time
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
     from _thread import LockType
 
     from molt.disk_capacity import (
+        BatchReservation,
         CapacityShortfall,
         DiskCapacityProbe,
     )
@@ -166,6 +168,27 @@ class GateOutcome:
         return None if peak is None else peak.rss_kb * 1024
 
 
+@dataclass(frozen=True, slots=True)
+class Passed:
+    status = "success"
+
+
+@dataclass(frozen=True, slots=True)
+class Failed:
+    cause: str
+    status = "failure"
+
+    def __post_init__(self) -> None:
+        if not self.cause:
+            raise ValueError("a failed gate requires its cause")
+
+
+@dataclass(frozen=True, slots=True)
+class InfrastructureStopped:
+    cause: str
+    status = "failure"
+
+
 def _classify_gate(
     outcome: GateOutcome,
     policies: tuple[ToolchainPolicy, ...],
@@ -262,16 +285,19 @@ def _classify_gate(
                         f"changed-crate {result['admission']} admission stopped",
                     )
     cancelled = reason == "executor cancellation"
+    verdict_type: Passed | Failed | InfrastructureStopped
+    if scope == "global" or cancelled:
+        verdict_type = InfrastructureStopped(reason or "guard stopped")
+    elif guard.returncode:
+        verdict_type = Failed(reason or f"child exited {guard.returncode}")
+    else:
+        verdict_type = Passed()
     return {
-        "status": (
-            "cancelled"
-            if cancelled
-            else "failure"
-            if scope == "global" or guard.returncode != 0
-            else "success"
-        ),
+        "status": "cancelled" if cancelled else verdict_type.status,
         "failure_scope": scope,
-        "failure_reason": reason,
+        "failure_reason": reason
+        if isinstance(verdict_type, Passed)
+        else verdict_type.cause,
         "cancellation_cleanup": (
             _guard_closure_failure(verdict, helpers) if cancelled else None
         ),
@@ -557,6 +583,69 @@ class GateRuntime:
         return context
 
 
+class GateWorkspace:
+    """Own one gate directory until closure or transfer to the service fence."""
+
+    def __init__(self, owner: Path):
+        self.path = Path(tempfile.mkdtemp(prefix="g-", dir=owner))
+        self.closed = True
+
+    def __enter__(self) -> GateWorkspace:
+        return self
+
+    def __exit__(
+        self, kind: object, error: BaseException | None, trace: object
+    ) -> None:
+        if self.closed and getattr(error, "owned_process", None) is None:
+            shutil.rmtree(self.path)
+
+
+def _run_gate_workspace(
+    runtime: GateRuntime,
+    gate: SelectedGate,
+    argv: str | tuple[str, ...],
+    environment: GateEnvironment,
+    cancelled: Callable[[], bool],
+    streams: tuple[Path, Path] | None,
+) -> GateOutcome:
+    """End private writes at guard closure. Keep producer outputs for dependent gates."""
+    from molt.default_paths import run_workspace
+    from molt.dx import SCRATCH_STORAGE_ENV
+
+    owner = run_workspace(environment.environment)
+    if owner is None:
+        return runtime.run_captured_gate(
+            argv, runtime.repo, environment, cancelled, streams
+        )
+    owner.mkdir(parents=True, exist_ok=True)
+    with GateWorkspace(owner) as guard:
+        work = guard.path
+        temporary = str(work)
+        overrides = {
+            "MOLT_RUN_WORKSPACE": temporary,
+            SCRATCH_STORAGE_ENV: f"disk:{temporary}",
+            "TMPDIR": temporary,
+            "TMP": temporary,
+            "TEMP": temporary,
+            "MOLT_DIFF_ROOT": str(work / "diff"),
+            "MOLT_DIFF_TMPDIR": temporary,
+        }
+        # Test executables and selector builds have no downstream reader.
+        # Producer commands (notably runtime-wasm-signatures) still publish
+        # to the run target until their dependent checks finish.
+        if gate.cargo_target_access in (
+            CargoTargetAccess.SHARED_CHILD,
+            CargoTargetAccess.ISOLATED,
+        ) or gate.argv[:2] == ("cargo", "test"):
+            target = str(work / "cargo")
+            overrides.update(CARGO_TARGET_DIR=target, MOLT_DIFF_CARGO_TARGET_DIR=target)
+        outcome = runtime.run_captured_gate(
+            argv, runtime.repo, environment.overlay(overrides), cancelled, streams
+        )
+        guard.closed = outcome.guard_result.descendants_closed is True
+    return outcome
+
+
 def gate_runs_pytest(gate: SelectedGate, *, repo: Path) -> bool:
     """Structured cohorts and literal rule commands share the argv authority."""
     import shlex
@@ -693,6 +782,23 @@ def gate_details(ordinal: int, gate: SelectedGate) -> dict[str, object]:
     }
 
 
+def failure_lines(stream: Iterable[str]) -> Iterator[str]:
+    """Read failure diagnostics from the evidence file without loading passing output."""
+    section = False
+    for raw in stream:
+        line = raw.rstrip("\n")
+        if _FAILURE_SECTION.match(line) or " panicked at " in line:
+            section = True
+        elif line.startswith(("=====", "test result:", "test ")) or not line:
+            section = False
+        if (
+            section
+            or _FAILURE_NAME.match(line)
+            or line.startswith(("E   ", "error:", "assertion "))
+        ):
+            yield line
+
+
 def gate_failure(
     rc: int | None,
     elapsed: float,
@@ -706,18 +812,40 @@ def gate_failure(
     The failure's names and first report travel in the message, so a farm
     receipt carries them to its caller whole."""
     kept = (
-        f"    full stderr: {record['stderr_path']}\n"
+        f"    full stdout: {record['stdout_path']}\n    full stderr: {record['stderr_path']}\n"
         if record and "stderr_path" in record
         else ""
     )
     summary = ""
     if outcome is not None:
-        names, first = failure_summary(f"{outcome.stdout}\n{outcome.stderr}")
-        summary = "".join(f"{line[:FAILURE_TAIL_WIDTH]}\n" for line in (*names, *first))
+        if record and "stdout_path" in record:
+            reports = []
+            for key in ("stdout_path", "stderr_path"):
+                try:
+                    with Path(record[key]).open(
+                        encoding="utf-8", errors="replace"
+                    ) as stream:
+                        reports.extend(failure_lines(stream))
+                except OSError as exc:
+                    # Preserve the original exit and expose missing evidence.
+                    reports.append(f"unavailable {key}: {exc}")
+                    reports.extend(
+                        failure_lines(
+                            (
+                                outcome.stdout
+                                if key == "stdout_path"
+                                else outcome.stderr
+                            ).splitlines()
+                        )
+                    )
+            summary = "".join(f"{line}\n" for line in reports)
+        else:
+            names, first = failure_summary(f"{outcome.stdout}\n{outcome.stderr}")
+            summary = "".join(f"{line}\n" for line in (*names, *first))
+    verdict = Failed(summary + kept or f"child exited {rc}\n")
     failure = GateFailure(
         f"gate failed (exit {rc}) after {elapsed:.1f} s: {shown}\n"
-        + summary
-        + kept
+        + verdict.cause
         + gate_time_summary(gate_seconds)
         + "\n    Integration halts before push; fix the gate and re-run."
     )
@@ -816,6 +944,8 @@ def _report_reclaim(shortfall: CapacityShortfall, result: ReclaimResult) -> None
 def admit_selected_output_capacity(
     outputs: dict[tuple[str, ...], tuple[Path, ...]],
     environments: dict[tuple[str, ...], GateEnvironment],
+    *,
+    reservation: BatchReservation | None = None,
 ) -> dict[tuple[str, ...], int]:
     """Observe output capacity, reclaim once per short root, then recheck."""
     from molt.disk_capacity import minimum_headroom_bytes
@@ -841,13 +971,15 @@ def admit_selected_output_capacity(
                 {
                     **receipt.as_dict(),
                     "scope": "current Cargo-capable selected outputs",
-                    "remaining_campaign_growth_bytes": None,
-                    "reserved_bytes": 0,
+                    "remaining_campaign_growth_bytes": reservation.bytes
+                    if reservation
+                    else None,
+                    "reserved_bytes": reservation.bytes if reservation else 0,
                 },
                 sort_keys=True,
             )
         )
-    if outputs:
+    if outputs and reservation is None:
         _say("    remaining campaign growth unknown; capacity is not reserved")
     return requirements
 
@@ -1270,7 +1402,7 @@ def _collected_failure(failures: Sequence[CandidateFailure]) -> CandidateFailure
     lines = []
     for each in failures:
         # A collected block's failure names its other failed gates.
-        lines.append(str(each).splitlines()[0])
+        lines.append(str(each))
         lines.extend(f"gate failed: {name}" for name in each.shown[1:])
     failure = CandidateFailure(f"{len(shown)} gate(s) failed:\n" + "\n".join(lines))
     failure.shown = shown
@@ -1660,8 +1792,8 @@ def _run_heavy_gates(
     failed a lane outright after 905 s. A failed changed-crate-tests gate
     whose last line names its failed tests reruns only those, alone
     (``_isolate_cargo_tests``): on 2026-11-15 a whole rerun spent 808.2 s to
-    fail the same two tests again. Any other failed gate reruns whole and
-    alone, in the first round only; a memory stop does so in any round, with
+    fail the same two tests again. An incomplete result stops immediately.
+    Only a measured memory stop reruns the whole gate alone, with
     the host's free memory as its share (``_retry_whole_gates``). Custody, closure,
     cancellation and runner faults stop at once: a retry must never hide
     them, so a failure retries only with a clean closure. The one exception
@@ -1736,9 +1868,7 @@ def _run_heavy_gates(
                     _isolate_cargo_tests(
                         ordinal, gate, rerun, failure, runtime, gate_seconds
                     )
-                elif (
-                    rounds == 0 or isinstance(failure, GateMemoryPressure)
-                ) and not tests_only:
+                elif isinstance(failure, GateMemoryPressure):
                     whole.append((ordinal, gate))
                 else:
                     raise
@@ -1755,7 +1885,7 @@ def _run_heavy_gates(
 
 def _retry_whole_gates(
     failed: list[tuple[int, SelectedGate]],
-    first: GateFailure | GateMemoryPressure,
+    first: GateMemoryPressure,
     runtime: GateRuntime,
     gate_seconds: list[tuple[float, str]],
     rounds: int = 0,
@@ -2191,9 +2321,10 @@ def _run_serial_gate(
     if streams is not None:
         environment = gate_result_environment(gate, environment, streams[0])
     try:
-        outcome = runtime.run_captured_gate(
+        outcome = _run_gate_workspace(
+            runtime,
+            gate,
             cmd,
-            runtime.repo,
             environment,
             runtime.cancelled,
             streams,
@@ -2739,9 +2870,10 @@ def _run_executor_block(
             share = declared.memory_bytes
             lease = None if ledger is None else ledger.lease(command.id, share)
             try:
-                outcome = runtime.run_captured_gate(
+                outcome = _run_gate_workspace(
+                    runtime,
+                    command.gate,
                     argv,
-                    runtime.repo,
                     replace(environment, memory_lease=lease),
                     lambda: cancel.is_set() or runtime.cancelled(),
                     streams,

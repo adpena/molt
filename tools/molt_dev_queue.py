@@ -1173,7 +1173,7 @@ def _run_postsubmit_farm_share(
     """
     from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY, display, gate_time_summary
     from tools.cross_run import FarmPurpose
-    from tools.trunk_landing import run_remote_keep_going
+    from tools.trunk_landing import RunLimit, run_remote_keep_going
 
     run = run_remote_keep_going(
         repo,
@@ -1181,7 +1181,7 @@ def _run_postsubmit_farm_share(
         gates,
         config=config,
         purpose=FarmPurpose.POSTSUBMIT,
-        superseded=superseded,
+        limit=RunLimit(superseded),
     )
     shutil.copytree(run.logs, output / FARM_EVIDENCE_DIRECTORY)
     failure = run.failure

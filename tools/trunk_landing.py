@@ -42,8 +42,10 @@ from tools.molt_dev_policy import (  # noqa: E402
     backend_prebuild_command,
 )
 from tools.proof_receipts import SourceTreeState  # noqa: E402
+from tools.trunk_loop import RunLimit as RunLimit  # noqa: E402
 
 if TYPE_CHECKING:
+    from molt.disk_capacity import BatchReservation
     from molt.host_capacity import Lease
     from tools.molt_dev_gates import GateRuntime
 
@@ -304,13 +306,15 @@ def place_when_free(
     purpose: FarmPurpose,
     gates: Sequence[SelectedGate],
     *,
+    limit: RunLimit = RunLimit(),
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[str, dict]:
     """Place the run, waiting while every eligible host is held by another
     run, up to FARM_HOLDER_WAIT_SECONDS. Any other refusal raises at once."""
+
     return wait_for_holder(
-        lambda: place_run(repo, purpose, gates), clock=clock, sleep=sleep
+        lambda: place_run(repo, purpose, gates), limit=limit, clock=clock, sleep=sleep
     )
 
 
@@ -337,6 +341,7 @@ def _volume_holders(lock: Path) -> str:
 def wait_for_holder(
     admit: Callable[[], _Result],
     *,
+    limit: RunLimit = RunLimit(),
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> _Result:
@@ -346,6 +351,8 @@ def wait_for_holder(
     notice = clock()
     deadline = notice + FARM_HOLDER_WAIT_SECONDS
     while True:
+        if limit.stopped():
+            raise RemoteGateSuperseded("controller stopped farm admission")
         try:
             return admit()
         except (FarmHeld, BuildVolumeHeld) as held:
@@ -363,7 +370,7 @@ def wait_for_holder(
             remaining = deadline - clock()
             if remaining <= 0:
                 raise
-            sleep(min(FARM_HOLDER_POLL_SECONDS, remaining))
+            sleep(limit.remaining(min(FARM_HOLDER_POLL_SECONDS, remaining)))
 
 
 def place_run(
@@ -391,7 +398,6 @@ def place_run(
     floor = build_floor if demand.builds else scratch
     # Temporary outputs share the guest volume with Cargo. Preserve the
     # floor for the next child. A target-free run already budgets scratch.
-    transient = scratch if demand.builds else 0
     candidates = [
         h for h in _pinned_hosts(_inventory_path(repo)) if purpose in h.gate_purposes
     ]
@@ -420,6 +426,7 @@ def place_run(
                 )
                 continue
             growth = demand.backing_bytes(host)
+            transient = growth + scratch if demand.builds else 0
             if purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT):
                 if state.protects_postsubmit():
                     facts[host.name] = dict(
@@ -784,6 +791,7 @@ def run_remote(
     config: GateConfig,
     purpose: FarmPurpose,
     expected_seconds: int | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> "RemoteRun":
     """Run ``gates`` on ``host``, stopping at the first failure; the result
     holds each gate's seconds, the collected ``gate-NNN`` logs in request
@@ -796,6 +804,7 @@ def run_remote(
         keep_going=False,
         purpose=purpose,
         expected_seconds=expected_seconds,
+        limit=limit,
     )
 
 
@@ -856,7 +865,7 @@ def run_remote_keep_going(
     *,
     config: GateConfig,
     purpose: FarmPurpose,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> RemoteRun:
     """Run independent gates on ``host`` after a failure: a red run
     returns its logs and failure so the caller attributes every failing test."""
@@ -867,7 +876,7 @@ def run_remote_keep_going(
         config=config,
         keep_going=True,
         purpose=purpose,
-        superseded=superseded,
+        limit=limit,
     )
 
 
@@ -880,11 +889,11 @@ def _remote_run(
     keep_going: bool,
     purpose: FarmPurpose,
     expected_seconds: int | None = None,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> RemoteRun:
     from molt.disk_capacity import DiskCapacityError
 
-    host, placement = place_when_free(repo, purpose, gates)
+    host, placement = place_when_free(repo, purpose, gates, limit=limit)
     try:
         return _run_remote(
             repo,
@@ -896,7 +905,7 @@ def _remote_run(
             keep_going=keep_going,
             purpose=purpose,
             expected_seconds=expected_seconds,
-            superseded=superseded,
+            limit=limit,
         )
     except DiskCapacityError as exc:
         raise GateStopped(f"remote landing capacity refused on {host}: {exc}") from exc
@@ -992,7 +1001,7 @@ def _run_remote(
     keep_going: bool,
     purpose: FarmPurpose,
     expected_seconds: int | None = None,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
     reclaim_bytes: int | None = None,
     placement: dict | None = None,
 ) -> RemoteRun:
@@ -1063,6 +1072,7 @@ def _run_remote(
             inventory=inventory,
             inventory_path=inventory_path,
             owner=owner,
+            limit=limit,
             placement=placement,
             host=host,
             commit=commit,
@@ -1072,9 +1082,7 @@ def _run_remote(
         )
         record_path = trunk_loop.start(args, landing=request, repo=repo)
         try:
-            rc = trunk_loop.collect(
-                record_path, inventory=inventory, superseded=superseded
-            )
+            rc = trunk_loop.collect(record_path, inventory=inventory, limit=limit)
         except trunk_loop.RunSuperseded as exc:
             # The collector's lease is released before it closes its own run.
             # A disconnected caller leaves the detached worker available to collect.
@@ -1178,7 +1186,13 @@ def landing_result(request: dict) -> dict:
     }
 
 
-def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
+def execute(
+    record: dict,
+    output: Path,
+    *,
+    slot_fd: int | None = None,
+    reservation: BatchReservation | None = None,
+) -> int:
     from tools import molt_dev as drv, trunk_loop
     from tools.molt_dev_gates import admit_selected_output_capacity, run_selected_gates
     from tools.proof_command_argv import staged_pytest_timing_directory
@@ -1220,6 +1234,12 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 held_slot_fd=slot_fd,
             )
 
+        if reservation is None and (
+            slot_fd is not None or trunk_loop.FarmDemand.from_gates(gates).builds
+        ):
+            raise DriverError("farm worker did not reserve the selected batch")
+        if reservation is not None:
+            result["reserved_bytes"] = reservation.bytes
         measurements = request.get("gate_resources", [None] * len(gates))
         if not isinstance(measurements, list) or len(measurements) != len(gates):
             raise DriverError("remote resource observations differ from gate selection")
@@ -1259,7 +1279,9 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 + "; ".join(item.diagnostic() for item in prepared.deferred)
             )
         outputs = config.cargo_outputs(prepared.environments, runnable)
-        capacity = admit_selected_output_capacity(outputs, prepared.environments)
+        capacity = admit_selected_output_capacity(
+            outputs, prepared.environments, reservation=reservation
+        )
         for environment in prepared.environments.values():
             RunContext(repo).materialize_environment(
                 environment.environment, protected_python_root=environment.python_root
@@ -1293,7 +1315,6 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                     if request["keep_going"]
                     else None
                 ),
-                capture_limit_bytes=256 * 1024,
             )
             # Farm exec accepts arbitrary commands, including scripts outside the
             # checked tree (HF-1123). Only the consumer gate's declared importer
@@ -1316,7 +1337,10 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 # its caller can decide whether to repeat the command.
                 retry_failures=purpose
                 not in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT)
-                and not (request["keep_going"] and purpose.integration),
+                and not (
+                    request["keep_going"]
+                    and purpose in (FarmPurpose.LANDING, FarmPurpose.PRECHECK)
+                ),
                 integration=purpose.integration,
                 work_class=purpose.work_class,
             )
@@ -1492,6 +1516,9 @@ def main() -> int:
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--record", type=Path, required=True)
+    from molt.disk_capacity import BatchReservation
+
+    parser.add_argument("--reserved-bytes", type=int)
     parser.add_argument("--slot-fd", type=int)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -1499,6 +1526,9 @@ def main() -> int:
         json.loads(args.record.read_text(encoding="utf-8")),
         args.output,
         slot_fd=args.slot_fd,
+        reservation=BatchReservation(args.reserved_bytes)
+        if args.reserved_bytes is not None
+        else None,
     )
 
 
