@@ -658,6 +658,14 @@ had partial lowering (7,533 diagnostics). Two import graphs refused at
 provider admission because a widget command reached lookup. This is
 front-end evidence only. No module changed owner.
 
+The control reached 195 modules and lowered 126. All 82 partial import
+graphs repeated the control's 69 first diagnostics. Of these, 19 stopped
+at deletion and 15 at assignment (eight pinned sources and 26 SDK sources
+in total). The initializer had a names-only assignment traversal and
+excluded module deletion. Both now use the shared target traversal in the
+Rust front end. Count a module as lowered only after its entire body
+verifies, since a later statement can still refuse.
+
 **Namespace evidence (HF-1166, 2026-12-16).** Comparing module-level
 imports with the 3.15.2 AST across the 321 failing Python-owned providers
 found 113 local sources importing `annotations` from `__future__` where

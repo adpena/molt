@@ -484,7 +484,7 @@ pub fn lower_module_initializer(
     });
     for &statement in statements {
         emit.statement(statement)
-            .map_err(|reason| refused(statement, reason))?;
+            .map_err(|reason| refused(emit.refusal_node.unwrap_or(statement), reason))?;
     }
 
     emit.check(SOURCE_FAILURE);
@@ -1235,9 +1235,29 @@ mod tests {
     }
 
     #[test]
+    fn initializer_failures_use_the_active_frame_unwind() {
+        let initializer = script(concat!(
+            "if unavailable:\n    raise ImportError(reason)\n",
+            "assert compatible, reason\n",
+        ))
+        .unwrap();
+        let ops = &initializer.function.ops;
+        let raises: Vec<_> = ops
+            .windows(2)
+            .filter(|pair| pair[0].kind == OpKind::Raise)
+            .collect();
+        assert_eq!(raises.len(), 2);
+        for pair in raises {
+            assert_eq!(pair[1].kind, OpKind::CheckException);
+            assert_eq!(pair[1].value, Some(SOURCE_FAILURE));
+            assert_eq!(pair[1].exception_edge, Some(ExceptionEdgeKind::Unwind));
+        }
+    }
+
+    #[test]
     fn module_initializer_refuses_debug_binding_on_all_supported_targets() {
         for target in TargetMinor::ALL {
-            let source = ProgramSource::parse("\n__debug__ = 1\n", target);
+            let source = ProgramSource::parse("if condition:\n    __debug__ = 1\n", target);
             if target.minor() >= 14 {
                 assert!(source.is_err());
                 continue;
@@ -1433,7 +1453,12 @@ mod tests {
 
     #[test]
     fn chained_module_stores_take_one_rhs_value_in_source_order() {
-        let initializer = script("left = right = compute()\n").unwrap();
+        let initializer = script(concat!(
+            "left = obj.field = mapping[key] = right = compute()\n",
+            "a, b = left\n",
+            "del left, mapping[key], obj.field\n",
+        ))
+        .unwrap();
         let ops = &initializer.function.ops;
         let mut calls = ops.iter().filter(|op| op.kind == OpKind::CallFunc);
         let value = calls.next().unwrap().out.as_deref().unwrap();
@@ -1454,6 +1479,20 @@ mod tests {
             })
             .collect();
         assert_eq!(stored, ["left", "right"]);
+        let expected = [
+            OpKind::SetAttrGenericObj,
+            OpKind::StoreIndex,
+            OpKind::UnpackSequence,
+            OpKind::ModuleDelGlobal,
+            OpKind::DelIndex,
+            OpKind::DelAttrGenericObj,
+        ];
+        let effects: Vec<_> = ops
+            .iter()
+            .map(|op| op.kind)
+            .filter(|kind| expected.contains(kind))
+            .collect();
+        assert_eq!(effects, expected);
     }
 
     #[test]

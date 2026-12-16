@@ -962,6 +962,7 @@ impl<'t> Emitter<'t> {
     fn statement_node(&mut self, id: NodeId) -> Lowered<StatementExit> {
         let pos = self.statement_line(id)?;
         let suite = self.callable_scope.is_some() || self.class_namespace.is_some();
+        let framed = suite || self.module.is_some();
         match self.tree.node(id) {
             Node::Expr { value } => {
                 if let Some((receiver, pairs)) = self.dictionary_update(*value) {
@@ -975,31 +976,14 @@ impl<'t> Emitter<'t> {
             }
             Node::Match { subject, cases } => self.match_statement(*subject, cases, pos),
             Node::Pass => Ok(StatementExit::Normal),
-            Node::Global { .. } | Node::Nonlocal { .. } if self.module.is_some() || suite => {
-                Ok(StatementExit::Normal)
-            }
-            Node::Delete { targets }
-                if (self.callable_scope.is_some() || self.class_namespace.is_some())
-                    && self.stateful.is_none() =>
-            {
+            Node::Global { .. } | Node::Nonlocal { .. } if framed => Ok(StatementExit::Normal),
+            Node::Delete { targets } if framed && self.stateful.is_none() => {
                 for &target in targets {
                     self.delete_target(target, pos)?;
                 }
                 Ok(StatementExit::Normal)
             }
             Node::Assign { targets, value, .. } => {
-                // The initializer's entire statement either belongs to this
-                // emitter or is refused. Evaluate the value exactly once.
-                if self.class_namespace.is_none()
-                    && let Some(module) = self.module.clone()
-                {
-                    let operand = self.expression(*value)?;
-                    for &target in targets {
-                        let name = self.assignment_name(target)?;
-                        self.store_source_name(&module, name, operand.name.clone(), Some(pos));
-                    }
-                    return Ok(StatementExit::Normal);
-                }
                 self.assign(targets, *value, pos)?;
                 Ok(StatementExit::Normal)
             }
@@ -1092,11 +1076,11 @@ impl<'t> Emitter<'t> {
                 self.exit(result, Some(pos))?;
                 Ok(StatementExit::Return)
             }
-            Node::Raise { exc, cause } if suite => {
+            Node::Raise { exc, cause } if framed => {
                 self.raise_statement(*exc, *cause, Some(pos))?;
                 Ok(StatementExit::Return)
             }
-            Node::Assert { test, msg } if suite => {
+            Node::Assert { test, msg } if framed => {
                 let truth = self.condition(*test)?;
                 let failed = self.emit_value(OpKind::Not, [truth.name], Some(pos));
                 self.begin_if(failed, Some(pos));
@@ -1420,9 +1404,12 @@ impl<'t> Emitter<'t> {
     }
 
     fn delete_global(&mut self, name: &str, pos: Option<Position>) {
-        let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
+        let module = self
+            .module
+            .clone()
+            .unwrap_or_else(|| self.value(OpIR::new(OpKind::ConstNone), None).name);
         let key = self.string(name);
-        self.emit_effect(OpKind::ModuleDelGlobal, [active, key], pos);
+        self.emit_effect(OpKind::ModuleDelGlobal, [module, key], pos);
     }
 
     // A PEP 709 target occupies a host slot even if the same name
@@ -1623,7 +1610,13 @@ impl<'t> Emitter<'t> {
                     }
                     return Ok(());
                 }
-                let (scopes, scope) = self.callable_scope.ok_or(BodyRefusal::DeclarationLayout)?;
+                let (scopes, scope) = match self.callable_scope {
+                    Some(owner) => owner,
+                    None if self.module.is_some() => {
+                        (self.source.lexical_scopes(), ScopeId::MODULE)
+                    }
+                    None => return Err(BodyRefusal::DeclarationLayout),
+                };
                 match scopes.storage(scope, name) {
                     Storage::Global => {
                         self.delete_global(name, pos);

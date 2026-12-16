@@ -3243,6 +3243,22 @@ origins and its outstanding obligations. While an obligation remains, the read r
 the runtime namespace and initialization protocol. This includes imports of partially
 initialized modules and failed providers that may be retried.
 
+Module initializers and callable bodies use one assignment traversal. Evaluate
+the right side once and visit targets left to right. Each unpack finishes
+before its child stores start. A later failure leaves earlier stores visible.
+Only the name destination depends on lexical storage. At module scope a
+deletion consumes the live globals mapping, including its static cells,
+and raises on an absent binding. Attribute and subscript targets evaluate
+their addresses at the point of mutation. The chained module stores witness
+in `source_bodies/module_initializer.rs` exercises these effects together.
+
+Once the module frame is entered, an explicit raise and the failure arm
+of an assertion use the same exception origin and unwind as a callable.
+The initializer owns cache removal on failed imports and leaves the frame
+once. In the HF-1033 probe the outer module-name check in `test.support`
+obscured the refused raise. The initializer now publishes the first inner
+refusal recorded by the shared emitter, as callable lowering does.
+
 Precompiled standard-library code follows the same rule. Code and checked import
 summaries can be shared by content. A mutable Python object created by an initializer
 belongs to that interpreter's initialized namespace. The pinned upstream
