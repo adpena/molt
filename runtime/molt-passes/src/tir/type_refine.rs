@@ -243,8 +243,15 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
                         //     Everything else (transparent aliases) propagates
                         //     operand 0's type.
                         let result_type_override = if op.has_valid_shape() {
-                            crate::tir::op_semantics::op_instance_facts_for_op(op, &exact)
-                                .and_then(|facts| facts.result_type)
+                            // An exact container proof (a field or cell
+                            // read) names the builtin class; the scalar map
+                            // `exact` holds no containers.
+                            op.exact_result_proof()
+                                .and_then(|ty| ty.exact_container_outer())
+                                .or_else(|| {
+                                    crate::tir::op_semantics::op_instance_facts_for_op(op, &exact)
+                                        .and_then(|facts| facts.result_type)
+                                })
                                 .or_else(|| attr_result_type_override(op, &op.operands))
                         } else {
                             None
