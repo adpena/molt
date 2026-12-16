@@ -11,6 +11,8 @@ from .schema import (
     _RUNTIME_ARGUMENT_RULES,
     _METHOD_LOOKUP_RULES,
     _METHOD_PAIR_USES,
+    _OPERATOR_SITE_METHODS,
+    _OPERATOR_SITE_METHOD_NAMES,
     _CHECKED_INT_LOOP_RULES,
     _COUNTED_LOOP_COMPARISON_ROLES,
     _EXACT_COPY_RESULT_TYPES,
@@ -847,6 +849,33 @@ def _render_module_slot_promotion_roles(opcodes: list[dict], data: dict) -> str:
     return "".join(lines)
 
 
+def _render_operator_site_method_names() -> str:
+    if set(_OPERATOR_SITE_METHOD_NAMES) != set(_OPERATOR_SITE_METHODS):
+        raise ValueError("every operator site method needs exactly one name")
+    rules = sorted(_OPERATOR_SITE_METHODS)
+    lines = [
+        "\n",
+        "impl OperatorSiteMethod {\n",
+        "    /// Every method an operator site can call.\n",
+        f"    pub const ALL: [Self; {len(rules)}] = [\n",
+        *(f"        Self::{_OPERATOR_SITE_METHODS[rule]},\n" for rule in rules),
+        "    ];\n\n",
+        "    /// The special method's name, which a site record's image spells;\n",
+        "    /// None for an op that is no operator site.\n",
+        "    pub const fn special_name(self) -> Option<&'static str> {\n",
+        "        match self {\n",
+        "            Self::None => None,\n",
+        *(
+            f'            Self::{_OPERATOR_SITE_METHODS[rule]} => Some("{_OPERATOR_SITE_METHOD_NAMES[rule]}"),\n'
+            for rule in rules
+        ),
+        "        }\n",
+        "    }\n",
+        "}\n",
+    ]
+    return "".join(lines)
+
+
 def _render_simple_opcode_rule_table(
     opcodes: list[dict],
     data: dict,
@@ -1047,5 +1076,20 @@ def _render_residual_tir_semantic_roles(opcodes: list[dict], data: dict) -> str:
                 "self_or_null word. verify.rs owns the pair verification.",
             ],
         ),
+        "\n",
+        _render_simple_opcode_rule_table(
+            opcodes,
+            data,
+            table_key="operator_site_methods",
+            enum_name="OperatorSiteMethod",
+            fn_name="opcode_operator_site_method_table",
+            variants=_OPERATOR_SITE_METHODS,
+            docs=[
+                "The special method an operator calls on operand 0's type, which",
+                "a method-site record serves (design 78 section 5.13):",
+                "method_sites.rs numbers the site; the walker emits it.",
+            ],
+        ),
+        _render_operator_site_method_names(),
     ]
     return "".join(parts)

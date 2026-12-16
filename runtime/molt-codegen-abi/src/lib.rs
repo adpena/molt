@@ -657,6 +657,14 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 29 binds GC membership geometry and the head encoding.
 /// Revision 81 binds every object-header bit position, including the
 /// refcount-custody flags that no other word names, one appended word.
+/// Revision 82 binds the `__getitem__` method-site lookup discriminant.
+/// Revision 83 binds the method-site record's receiver type id word, which
+/// names a builtin class with no class edge.
+/// Revision 84 binds the generic method-site state, a terminal class word.
+/// Revision 85 removes the type id word: no record names a builtin type.
+/// Revision 86 moves the sidecar's class edge to its last field, the
+/// inline aux word's address, so every class-lane header keeps its edge
+/// at one address.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",

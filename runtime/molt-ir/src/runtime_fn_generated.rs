@@ -1564,6 +1564,7 @@ pub enum RuntimeFn {
     IsTruthyIntNogil,
     Isinstance,
     Issubclass,
+    ItemSiteMiss,
     IterBuiltin,
     IterChecked,
     IterNext,
@@ -4437,6 +4438,7 @@ impl RuntimeFn {
         Self::IsTruthyIntNogil,
         Self::Isinstance,
         Self::Issubclass,
+        Self::ItemSiteMiss,
         Self::IterBuiltin,
         Self::IterChecked,
         Self::IterNext,
@@ -5877,7 +5879,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2869;
+    pub const COUNT: usize = 2870;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -29698,6 +29700,20 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         }),
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_item_site_miss",
+        linker_symbol: "molt_item_site_miss__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 3,
+        param_types: PARAMS_WWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -53772,7 +53788,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "321723023a94a8137ff46af7cde953472e7eb8357876e125a2dbc566b862a9ef";
+    "8cd8e2bda3fbad761ee6341044b3613a6e09b0ba13cf410bbcff78cc121556d6";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

@@ -527,10 +527,61 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         }
     }
 
+    /// Whether an item read of `container` may call a user class's
+    /// `__getitem__`: its refined type names no builtin kind. The answer only
+    /// chooses code; every receiver keeps its behavior on the generic miss.
+    fn item_read_may_call_class(&self, container: ValueId) -> bool {
+        matches!(
+            self.func.value_types.get(&container),
+            None | Some(TirType::DynBox | TirType::Class(_) | TirType::Union(_))
+        )
+    }
+
     fn index(&mut self, b: &mut B, op: &TirOp) {
         let runtime = op.item_runtime().expect("item read");
         let containers = self.item_read_containers(op.operands[0]);
+        // The generic protocol read of a receiver that may be a user class
+        // instance takes the operator site (design 78 section 5.13): its
+        // builtin arms are the item read's, and its miss fills the record.
+        if runtime == RuntimeFn::GetitemMethod
+            && self.item_read_may_call_class(op.operands[0])
+            && let (Some(site), Some(containers)) = (op.method_site(), containers)
+        {
+            self.operator_item_get(b, op, site, containers);
+            return;
+        }
         self.item_get(b, op, containers, runtime);
+    }
+
+    /// `sequence[index]` at operator site `site`: the record's
+    /// `__getitem__` call behind the builtin arms. Operands are borrowed.
+    fn operator_item_get(
+        &mut self,
+        b: &mut B,
+        op: &TirOp,
+        site: molt_ir::tir::op_routing::MethodSiteId,
+        containers: ItemContainers,
+    ) {
+        let Some(record) = self.method_site_record(b, site) else {
+            self.fatal(format!("{op:?}: operator site {site} has no record"));
+            return;
+        };
+        let admission = b.refcount_admission();
+        let args = [
+            RuntimeArg::Operand(op.operands[0]),
+            RuntimeArg::Operand(op.operands[1]),
+            RuntimeArg::Word(b.word_value(admission)),
+        ];
+        let callee = CallTarget::Site(SiteBody::OperatorItemGet { containers, record });
+        let word = self.operands().call(
+            b,
+            callee,
+            &args,
+            false,
+            "operator_item_get",
+            RuntimeFn::ItemSiteMiss.symbol(),
+        );
+        self.bind_owned(b, op, b.word_value(word));
     }
 
     pub(crate) fn item_get(
@@ -693,9 +744,6 @@ fn call_named<B: CodegenBuilder>(
 /// frees without a runtime call; its miss is `molt_dec_ref_obj`.
 pub(crate) struct ReleaseTerminalBody;
 
-/// The helper's name; one per program.
-pub(crate) const RELEASE_TERMINAL_HELPER: &str = "molt_release_terminal";
-
 impl super::builder::HelperBody for ReleaseTerminalBody {
     fn build<H: super::task::TaskPlacement>(&self, h: &mut H, params: &[H::Word]) -> H::Word {
         let &[bits] = params else {
@@ -708,15 +756,34 @@ impl super::builder::HelperBody for ReleaseTerminalBody {
     }
 }
 
+/// The body of the program's one operator item miss
+/// (`SiteBody::OperatorItemMiss`): every operator item site calls it for a
+/// receiver whose header carries a class edge, so the site's loop holds one
+/// cold call, as a site-free item read does. Its words are the record's
+/// address, the sequence, the header flags and class bits the site's edge
+/// test read, and the index.
+pub(crate) struct OperatorItemMissBody;
+
+impl super::builder::HelperBody for OperatorItemMissBody {
+    fn build<H: super::task::TaskPlacement>(&self, h: &mut H, params: &[H::Word]) -> H::Word {
+        let &[record, sequence, header, class, index] = params else {
+            unreachable!("the operator item miss takes five words")
+        };
+        let thread = h.thread_record_word();
+        let admission = h.refcount_admission();
+        let args = [thread, record, sequence, header, class, index, admission]
+            .map(|word| h.word_value(word));
+        let answer = h.site(SiteBody::OperatorItemMiss, &args);
+        h.expect_word(answer)
+    }
+}
+
 /// The body of the program's one field-release helper: the terminal release
 /// of an instance whose fields may hold references calls it out of line
 /// (`object_lifecycle::generate_release_fields`), so the release of an
 /// instance without references keeps a lean path. Its words are the dying
 /// instance's data address and its field count.
 pub(crate) struct ReleaseFieldsBody;
-
-/// The helper's name; one per program.
-pub(crate) const RELEASE_FIELDS_HELPER: &str = "molt_release_fields";
 
 impl super::builder::HelperBody for ReleaseFieldsBody {
     fn build<H: super::task::TaskPlacement>(&self, h: &mut H, params: &[H::Word]) -> H::Word {

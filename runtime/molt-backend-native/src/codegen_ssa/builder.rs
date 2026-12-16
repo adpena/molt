@@ -60,9 +60,25 @@ pub(crate) enum FloatBinary {
     Remainder,
 }
 
+/// A site record a backend declared in the function being compiled
+/// (`CodegenBuilder::site_record`), before any instruction makes its
+/// address. Only the backend that made it reads its index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SiteRecord(u32);
+
+impl SiteRecord {
+    pub(crate) fn new(index: u32) -> Self {
+        Self(index)
+    }
+    pub(crate) fn index(self) -> u32 {
+        self.0
+    }
+}
+
 /// A site body: one access the `molt_codegen_abi` generators write, whose
 /// miss calls a runtime entry. Its words are listed per variant; the refcount
-/// admission follows them.
+/// admission follows them. A method site body names its `record`; the shared
+/// generator decides where the record's address is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SiteBody {
     /// `object.<field at offset>`, owned (`generate_field_slot_get`); words
@@ -95,6 +111,23 @@ pub(crate) enum SiteBody {
         containers: ItemContainers,
         cold: RuntimeFn,
     },
+    /// `sequence[index]` at an operator site, owned
+    /// (`molt_codegen_abi::method_site::generate_operator_item_get`): the
+    /// `containers` read; for a receiver with a class edge, one call to the
+    /// program's operator item miss (`OperatorItemMiss`); else
+    /// `molt_getitem_method(sequence, index)`. Words `[sequence, index]`.
+    OperatorItemGet {
+        containers: ItemContainers,
+        record: SiteRecord,
+    },
+    /// The program's one operator item miss, owned
+    /// (`molt_codegen_abi::method_site::generate_operator_item_miss`): the
+    /// record's `__getitem__` call, or `molt_getitem_method` once the record
+    /// is Generic; words `[thread, record, sequence, header, class, index]`,
+    /// `record` the record's address and `header` and `class` the receiver's
+    /// header flags and class bits as the site's edge test read them;
+    /// the miss is `molt_item_site_miss(record, sequence, index)`.
+    OperatorItemMiss,
     /// `list[index] = value` (`generate_list_item_set`); words `[list,
     /// index, value]`; the miss is `molt_setitem_method`.
     ListItemSet,
@@ -124,13 +157,17 @@ pub(crate) enum SiteBody {
     /// `molt_module_ensure`.
     ModuleImportClosed,
     /// A method site's load (`generate_method_site_load`), owned; words
-    /// `[record, receiver, self_out]`; the miss is `molt_method_site_load`.
-    MethodSiteLoad,
+    /// `[receiver, self_out]`; the miss is `molt_method_site_load`.
+    MethodSiteLoad { record: SiteRecord },
     /// A method site's call with `arguments` arguments after `self`
     /// (`generate_method_site_call`), adopting every word; words `[thread,
-    /// record, callable, self_or_null, args...]`; the miss is `cold`, the
-    /// runtime's fixed-arity loaded-method call.
-    MethodSiteCall { arguments: usize, cold: RuntimeFn },
+    /// callable, self_or_null, args...]`; the miss is `cold`, the runtime's
+    /// fixed-arity loaded-method call.
+    MethodSiteCall {
+        arguments: usize,
+        cold: RuntimeFn,
+        record: SiteRecord,
+    },
     /// The owned word in a closure payload (`generate_closure_load`); words
     /// `[owner_address, offset]`; it never misses.
     ClosureLoad,
@@ -182,6 +219,30 @@ pub(crate) enum RecursionCharge {
 /// body is generic over the builder the backend makes for it, never the
 /// caller's. Each backend's helper builder places tasks too, so a task
 /// trampoline is a helper body like any other.
+/// A private function every backend defines at most once per program, and
+/// whose body the shared lowering owns. Its one symbol is the authority both
+/// backends define and call; private program functions spell `__molt_`, so
+/// no helper reads as a runtime entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProgramHelper {
+    /// The release of an object whose count read 1 (`ReleaseTerminalBody`).
+    ReleaseTerminal,
+    /// The out-of-line field release of a dying instance (`ReleaseFieldsBody`).
+    ReleaseFields,
+    /// An operator item site's class-edge path (`OperatorItemMissBody`).
+    OperatorItemMiss,
+}
+
+impl ProgramHelper {
+    pub(crate) fn symbol(self) -> &'static str {
+        match self {
+            Self::ReleaseTerminal => "__molt_release_terminal",
+            Self::ReleaseFields => "__molt_release_fields",
+            Self::OperatorItemMiss => "__molt_operator_item_miss",
+        }
+    }
+}
+
 pub(crate) trait HelperBody {
     /// Build the body over the helper's word parameters and answer its word.
     fn build<H: super::task::TaskPlacement>(&self, h: &mut H, params: &[H::Word]) -> H::Word;
@@ -370,11 +431,15 @@ pub(crate) trait CodegenBuilder: BranchBuilder {
     /// data, as a `MachineKind::Address` value. `prefix` and `suffix` name
     /// it where the backend names data; a backend may ignore them.
     fn bytes_constant(&mut self, bytes: &[u8], prefix: &str, suffix: &str) -> Self::Value;
-    /// The address of the program's private, writable, 8-byte-aligned data
-    /// object `symbol`, as a `MachineKind::Address` value: a site's record,
-    /// which the site's code updates. The first request creates it with
-    /// `image`; a later one answers the same object.
-    fn site_record(&mut self, symbol: &str, image: &[u8]) -> Self::Value;
+    /// The program's private, writable, 8-byte-aligned data object `symbol`:
+    /// a site's record, which the site's code updates. The first request
+    /// creates it with `image`; a later one answers the same object. This
+    /// emits no instruction; `site_record_address` or a site body makes the
+    /// address where the code reads the record.
+    fn site_record(&mut self, symbol: &str, image: &[u8]) -> SiteRecord;
+    /// The address of `record`, emitted here, as a `MachineKind::Address`
+    /// value.
+    fn site_record_address(&mut self, record: SiteRecord) -> Self::Value;
     /// The address of `module`'s static cell block (one word per layout
     /// name), resolved when the program links.
     fn static_cell_block(&mut self, module: &str) -> Self::Value;

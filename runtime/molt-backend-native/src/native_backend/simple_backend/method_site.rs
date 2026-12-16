@@ -3,9 +3,27 @@
 //! in the function being compiled, against a record in writable local data.
 
 use super::*;
+use crate::codegen_ssa::SiteRecord;
+use cranelift_codegen::ir::GlobalValue;
+use molt_codegen_abi::list_item::{ItemContainers, ListLocking, TargetUsizeBuilder};
 use molt_codegen_abi::method_site::{
     MethodSiteBuilder, generate_method_site_call, generate_method_site_load,
+    generate_operator_item_get, generate_operator_item_miss,
 };
+
+/// The record `CodegenBuilder::site_record` declared in this function.
+pub(crate) fn site_record_global(record: SiteRecord) -> GlobalValue {
+    GlobalValue::from_u32(record.index())
+}
+
+/// The address of site record `record`, emitted at the builder's position.
+/// Native targets address data with a 64-bit word.
+pub(crate) fn emit_site_record_address(
+    builder: &mut FunctionBuilder<'_>,
+    record: GlobalValue,
+) -> Value {
+    builder.ins().symbol_value(types::I64, record)
+}
 
 struct NativeMethodSiteBuilder<'a, 'b> {
     frames: NativeFrameBuilder<'a, 'b>,
@@ -24,6 +42,18 @@ impl molt_codegen_abi::thread_record::RecordWordBuilder for NativeMethodSiteBuil
     }
     fn load_shared_word(&mut self, address: Value, offset: i32) -> Value {
         self.frames.load_shared_word(address, offset)
+    }
+}
+
+impl TargetUsizeBuilder for NativeMethodSiteBuilder<'_, '_> {
+    fn load_target_usize(&mut self, address: Value, offset: i32) -> Value {
+        self.frames.load_target_usize(address, offset)
+    }
+    fn store_target_usize(&mut self, address: Value, offset: i32, value: Value) {
+        self.frames.store_target_usize(address, offset, value)
+    }
+    fn target_pointer_width(&self) -> molt_codegen_abi::PointerWidth {
+        self.frames.target_pointer_width()
     }
 }
 
@@ -105,6 +135,11 @@ impl molt_codegen_abi::frame_record::FrameBuilder for NativeMethodSiteBuilder<'_
 }
 
 impl MethodSiteBuilder for NativeMethodSiteBuilder<'_, '_> {
+    type Record = GlobalValue;
+
+    fn record_address(&mut self, record: GlobalValue) -> Value {
+        emit_site_record_address(self.frames.words.builder, record)
+    }
     fn call_entry(
         &mut self,
         entry: Value,
@@ -133,11 +168,11 @@ impl MethodSiteBuilder for NativeMethodSiteBuilder<'_, '_> {
 
 /// A method load at the site whose record is `record`: the shared load body,
 /// whose miss calls `cold` (`molt_method_site_load(record, receiver,
-/// self_out)`).
+/// self_out)`). The generator makes the record's address.
 pub(crate) fn emit_method_site_load(
     builder: &mut FunctionBuilder<'_>,
     sites: NativeFrameSites,
-    record: Value,
+    record: GlobalValue,
     receiver: Value,
     self_out: Value,
     cold: FuncRef,
@@ -150,7 +185,7 @@ pub(crate) fn emit_method_site_load(
             tasks: None,
         },
     };
-    generate_method_site_load(&mut emitter, record, receiver, self_out, |b| {
+    generate_method_site_load(&mut emitter, record, receiver, self_out, |b, record| {
         let call = b
             .frames
             .words
@@ -168,7 +203,7 @@ pub(crate) fn emit_method_site_call(
     builder: &mut FunctionBuilder<'_>,
     sites: NativeFrameSites,
     thread: Value,
-    record: Value,
+    record: GlobalValue,
     words: &[Value],
     cold: FuncRef,
 ) -> Value {
@@ -189,6 +224,115 @@ pub(crate) fn emit_method_site_call(
         &words[2..],
         |b| {
             let call = b.frames.words.builder.ins().call(cold, words);
+            b.frames.words.builder.inst_results(call)[0]
+        },
+    )
+}
+
+/// `sequence[index]` at an operator site whose record is `record`: the
+/// shared operator read, whose generic state calls `generic`
+/// (`molt_getitem_method(sequence, index)`) and whose class-edge path calls
+/// `stub`, the program's operator item miss, with the record's address, the
+/// sequence, the header flags and class bits the edge test read, and the
+/// index. Both words are borrowed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_operator_item_get(
+    builder: &mut FunctionBuilder<'_>,
+    sites: NativeFrameSites,
+    record: GlobalValue,
+    sequence: Value,
+    index: Value,
+    containers: ItemContainers,
+    generic: FuncRef,
+    stub: FuncRef,
+) -> Value {
+    let mut emitter = NativeMethodSiteBuilder {
+        frames: NativeFrameBuilder {
+            words: NativeWords { builder },
+            sites,
+            attempts: Vec::new(),
+
+            tasks: None,
+        },
+    };
+    generate_operator_item_get(
+        &mut emitter,
+        record,
+        sequence,
+        index,
+        containers,
+        ListLocking::BUILD,
+        |b| {
+            let call = b
+                .frames
+                .words
+                .builder
+                .ins()
+                .call(generic, &[sequence, index]);
+            b.frames.words.builder.inst_results(call)[0]
+        },
+        |b, record, header, class| {
+            let call = b
+                .frames
+                .words
+                .builder
+                .ins()
+                .call(stub, &[record, sequence, header, class, index]);
+            b.frames.words.builder.inst_results(call)[0]
+        },
+    )
+}
+
+/// The program's operator item miss over the record at `record`: the shared
+/// miss, whose generic state calls `generic` (`molt_getitem_method(sequence,
+/// index)`) and whose miss calls `cold` (`molt_item_site_miss(record,
+/// sequence, index)`). Both words are borrowed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_operator_item_miss(
+    builder: &mut FunctionBuilder<'_>,
+    sites: NativeFrameSites,
+    thread: Value,
+    record: Value,
+    sequence: Value,
+    header: Value,
+    class: Value,
+    index: Value,
+    generic: FuncRef,
+    cold: FuncRef,
+) -> Value {
+    let mut emitter = NativeMethodSiteBuilder {
+        frames: NativeFrameBuilder {
+            words: NativeWords { builder },
+            sites,
+            attempts: Vec::new(),
+
+            tasks: None,
+        },
+    };
+    generate_operator_item_miss(
+        &mut emitter,
+        thread,
+        record,
+        sequence,
+        header,
+        class,
+        index,
+        |b| {
+            let call = b
+                .frames
+                .words
+                .builder
+                .ins()
+                .call(generic, &[sequence, index]);
+            b.frames.words.builder.inst_results(call)[0]
+        },
+        |b, record| {
+            let call = b
+                .frames
+                .words
+                .builder
+                .ins()
+                .call(cold, &[record, sequence, index]);
             b.frames.words.builder.inst_results(call)[0]
         },
     )

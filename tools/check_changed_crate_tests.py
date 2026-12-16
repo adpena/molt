@@ -1455,7 +1455,6 @@ def _main(argv: list[str] | None) -> int:
     parser.add_argument(
         "--mode",
         choices=LANDING_MODES,
-        required=True,
         help="presubmit reuses a cell pass by the Cargo cell surface; "
         "postsubmit only by the identical root tree",
     )
@@ -1476,6 +1475,8 @@ def _main(argv: list[str] | None) -> int:
     args = parser.parse_args(argv)
     if args.rerun_failed is not None:
         return rerun_failed(args.rerun_failed)
+    if args.mode is None:
+        parser.error("--mode is required unless rerunning failed tests")
     selection = selection_for(args.base)
     for line in describe(selection):
         print(line)

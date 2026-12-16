@@ -253,6 +253,8 @@ primitive_operator_effect_cases = [
 #   - method_lookup_rules - the lookup each method load performs (ordinary,
 #                  or zero-argument super() with the __class__ cell first);
 #                  exact_receiver_fields.rs owns the exact-receiver selection.
+#   - operator_site_methods - the special method an operator calls on its
+#                  receiver's type; method_sites.rs numbers the site.
 #   - module_concurrency_marker_source_roles - opcode-role facts consumed by
 #                  module_slot_promotion.rs when scanning for threading
 #                  reachability; the pass owns string policy and attr values.
@@ -1428,6 +1430,12 @@ method_lookup_rules = [
     { opcode = "LoadMethod", rule = "own" },
     { opcode = "LoadSpecialMethod", rule = "special" },
     { opcode = "LoadSuperMethod", rule = "zero_argument_super" },
+]
+
+# The special method an operator calls on operand 0's type: a method-site
+# record serves the call (design 78 section 5.13).
+operator_site_methods = [
+    { opcode = "Index", rule = "get_item" },
 ]
 
 # The consumers of a method load's (callable, self_or_null) pair. `pair`:

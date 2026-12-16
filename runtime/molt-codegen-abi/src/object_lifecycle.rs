@@ -213,14 +213,20 @@ pub(crate) fn require_class_edge<B: FrameBuilder>(
     payload: B::Word,
     flags: B::Word,
 ) -> B::Word {
-    let class_lane = b.and(flags, CLASS_LANE);
-    let carries_class = compare_immediate(b, WordComparison::NotEqual, class_lane, 0);
+    let carries_class = generate_may_carry_class(b, flags);
     b.require(carries_class);
     let class_word = load_inline_aux_word(b, payload, flags);
     let class_bits = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
     let has_class = compare_immediate(b, WordComparison::NotEqual, class_bits, 0);
     b.require(has_class);
     class_bits
+}
+
+/// Whether the header's aux kind can carry a class edge: an inline class
+/// word or a sidecar. An object without one is an exact builtin.
+pub(crate) fn generate_may_carry_class<B: FrameBuilder>(b: &mut B, flags: B::Word) -> B::Predicate {
+    let class_lane = b.and(flags, CLASS_LANE);
+    compare_immediate(b, WordComparison::NotEqual, class_lane, 0)
 }
 
 /// The aux-kind bit set exactly for the kinds that can carry a class edge.

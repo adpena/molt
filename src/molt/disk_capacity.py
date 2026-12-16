@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
 
 # The thresholds and their overrides: molt.storage_settings.
+GATE_BUILD_BYTES_ENV = "MOLT_GATE_BUILD_BYTES"
 DISK_GUARD_HIGH_WATER_ENV = "MOLT_DISK_GUARD_HIGH_WATER_GB"
 DISK_GUARD_TARGET_ENV = "MOLT_DISK_GUARD_TARGET_GB"
 SCRATCH_BUDGET_ENV = "MOLT_SCRATCH_BUDGET_GB"
@@ -518,12 +519,16 @@ def _capacity_roots(
     artifact = artifact_root.expanduser().resolve()
     hot = hot_state(artifact)
     workspace = run_workspace(env)
-    if workspace is not None and not (
-        workspace.parent.is_relative_to(artifact)
-        and workspace.parent.is_mount()
-        and workspace.parent != artifact
-    ):
-        workspace = None
+    # A gate owns a child of the run directory. Resolve the run boundary
+    # at the mounted slot so a reader can also use a sibling's target.
+    while workspace is not None:
+        parent = workspace.parent
+        if parent == artifact or not parent.is_relative_to(artifact):
+            workspace = None
+        elif parent.is_mount():
+            break
+        else:
+            workspace = parent
     return CapacityRoots(
         artifact,
         None if hot is None else replace(hot, root=hot.root.resolve()),
@@ -662,6 +667,16 @@ def build_capacity_shortfall(
     """
     write = HOST_STORAGE.declared_write_reserve.bytes + (growth_bytes or 0)
     charge = minimum_headroom_bytes(env) if growth_bytes is None else write
+    roots = _capacity_roots(env, artifact_root)
+    if roots.workspace is not None:
+        view = os.environ if env is None else env
+        estimate = view.get(GATE_BUILD_BYTES_ENV)
+        if estimate is not None:
+            if not estimate.isdecimal() or not 0 < int(estimate) <= MAX_SUPPORTED_BYTES:
+                raise ValueError(f"invalid {GATE_BUILD_BYTES_ENV}")
+            # The gate owns the whole build, including nested Cargo profiles.
+            # Keep the independent backing and peer charges on the host.
+            write = HOST_STORAGE.declared_write_reserve.bytes + int(estimate)
     try:
         return _require_capacity(
             paths,
@@ -670,7 +685,7 @@ def build_capacity_shortfall(
             workspace_bytes=write + committed_bytes,
             remedy=_BUILD_REMEDY,
             measure_free_bytes=measure_free_bytes,
-            roots=_capacity_roots(env, artifact_root),
+            roots=roots,
         )
     except DiskCapacityError as error:
         return error

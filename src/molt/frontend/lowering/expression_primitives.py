@@ -83,12 +83,12 @@ class ExpressionPrimitivesMixin(GeneratorMixinBase):
             Diagnostic.SYNTAX_FORM, "Comparison operator not supported"
         )
 
-    def _can_inline_any_all_genexpr(self, node: ast.GeneratorExp) -> bool:
-        return (
-            self._comprehension_frame_can_fuse(node)
-            and len(node.generators) == 1
-            and not node.generators[0].is_async
-            and isinstance(node.generators[0].target, ast.Name)
+    def _reducer_steps_generator(self, node: ast.GeneratorExp) -> bool:
+        """A reducer steps a synchronous generator expression in a consumer
+        loop; an asynchronous one goes to the builtin, which raises."""
+        return not (
+            self._lexical_dependencies().summary(node).contains_await
+            or any(comp.is_async for comp in node.generators)
         )
 
     def _emit_call_bound_or_func(

@@ -720,8 +720,16 @@ the storage settings are streamlined, standardized and typed.
      declared build growth and scratch to the slot and protect the child
      floor plus outstanding slot commitments on the backing volume. On
      shortfall collect under reader locks and remeasure before gate one.
-     Private test targets and scratch end at guard closure. Ordered build
-     producers keep their shared outputs through the run. When the collector
+     Farm scratch and Cargo targets end at guard closure. Commands sharing
+     a rule's mutable target keep it through the last reader, including retries.
+     The backend publishes its host tool separately. Budget overlapping targets
+     using each gate's maximum recorded growth on that host, including closed
+     failed builds, or 1,350,000,000 bytes for an unseen gate. These intervals
+     can include concurrent writes. Nested Cargo children charge the same gate
+     estimate plus the declared write reserve inside the slot. Run 72ec9c1b
+     lost that boundary one directory below the run and charged the backing
+     floor against 26,681,253,888 free slot bytes during gate 33.
+     When the collector
      still falls short and no other slot is building, it empties the kache
      store and the compile cache with every slot lock held (owner rule,
      2026-12-10). Farm gates run rustc directly (HF-1028), so a farm kache

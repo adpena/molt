@@ -172,15 +172,22 @@ pub(crate) fn list_storage<B: TargetUsizeBuilder>(
     (len, data)
 }
 
+/// The header flags word of a heap object.
+///
+/// Requires: `object` carries the pointer tag.
+pub(crate) fn load_header_flags<B: FrameBuilder>(b: &mut B, object: B::Word) -> (B::Word, B::Word) {
+    let pointer = crate::boxed_word::generate_ptr_payload(b, object);
+    let flags = b.load_word(pointer, HEADER_FLAGS_OFFSET);
+    (pointer, flags)
+}
+
 fn exact_sequence_header<B: FrameBuilder>(b: &mut B, sequence: B::Word) -> (B::Word, B::Word) {
-    let pointer = crate::boxed_word::generate_ptr_payload(b, sequence);
-    let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
+    let (pointer, header) = load_header_flags(b, sequence);
     require_clear(b, header, HEADER_ADMISSION_MASK);
     // The class lane is set for ClassInline and Sidecar, and both keep the
     // class edge at the inline aux word's address: one load decides
     // exactness whatever storage the allocator chose.
-    let class_lane = b.and(header, CLASS_LANE);
-    let may_carry_class = compare_immediate(b, WordComparison::NotEqual, class_lane, 0);
+    let may_carry_class = crate::object_lifecycle::generate_may_carry_class(b, header);
     b.if_then(may_carry_class, |b| {
         let class_word = crate::object_lifecycle::load_inline_aux_word(b, pointer, header);
         require_clear(b, class_word, HEADER_CLASS_WORD_BITS_MASK);

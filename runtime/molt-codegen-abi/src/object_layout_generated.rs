@@ -3852,10 +3852,12 @@ pub const BUILTIN_TYPE_TAGS_ABI: u64 = crate::fingerprint_words([
 
 pub const METHOD_SITE_MAX_DEFAULTS: usize = 2;
 pub const METHOD_SITE_EMPTY_CLASS: u64 = 1;
+pub const METHOD_SITE_GENERIC_CLASS: u64 = 3;
 pub const METHOD_SITE_NO_DICT: u64 = u64::MAX;
 pub const METHOD_SITE_LOOKUP_ORDINARY: u64 = 0;
 pub const METHOD_SITE_LOOKUP_ENTER: u64 = 1;
 pub const METHOD_SITE_LOOKUP_EXIT: u64 = 2;
+pub const METHOD_SITE_LOOKUP_GETITEM: u64 = 3;
 
 #[repr(C)]
 struct MethodSiteRecord {
@@ -3912,10 +3914,12 @@ pub const METHOD_SITE_LAYOUT_ABI: u64 = crate::fingerprint_words([
     METHOD_SITE_RECORD_BYTES as u64,
     METHOD_SITE_MAX_DEFAULTS as u64,
     METHOD_SITE_EMPTY_CLASS,
+    METHOD_SITE_GENERIC_CLASS,
     METHOD_SITE_NO_DICT,
     METHOD_SITE_LOOKUP_ORDINARY,
     METHOD_SITE_LOOKUP_ENTER,
     METHOD_SITE_LOOKUP_EXIT,
+    METHOD_SITE_LOOKUP_GETITEM,
 ]);
 
 /// No table entry supplies this allocation's extent.
@@ -7383,13 +7387,13 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xd18b758b8b8f4e2e;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 82;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x13efbb9a68531816;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 86;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_d18b758b8b8f4e2e_", $mode, "_v82")
+        concat!("molt_generated_object_abi_13efbb9a68531816_", $mode, "_v86")
     };
 }
