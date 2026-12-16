@@ -1196,30 +1196,52 @@ takes the generic entry.
                                       a site-free item read emits
   where that read misses:
     receiver is not an object      -> molt_getitem_method(receiver, key)
-    header carries no class edge   -> molt_getitem_method(receiver, key)
+    no inline class edge           -> molt_getitem_method(receiver, key)
                                       (no record word read, no record address made)
+    an inline class edge           -> __molt_operator_item_miss(record, receiver,
+                                      header, class, key), one call
+  in __molt_operator_item_miss, one function per program:
     record in the generic state    -> molt_getitem_method(receiver, key)
     hit:  shape, class word and layout version equal the record's; the record holds an
           admitted entry -> entry(context, receiver, args..)  (no lookup, no bound method)
     miss: molt_item_site_miss(record, receiver, key), one state step, then the read
 ```
 
-Every site word lives in the miss. The shared generator makes the record's address
-(`MethodSiteBuilder::record_address`) in the block that first reads the record; the backend
-supplies only how to emit a data symbol's address. The first form made the address before
-the list arm: a value used only in the cold miss, live across the hot read. On Cranelift
-that cost 13 spill and reload instructions per item of a list loop (dynlist, 238.2 to
-252.2 Ir per item; LLVM +1.0, where the address is a constant). Method loads and method
-calls read the record first on their hit, so they make the address where their hit starts.
+**Why the miss is out of line.** A loop's register pressure is set by what is live across
+every call the loop can reach, executed or not. Base's miss is one call with two inputs.
+An inline miss (record load, class compare, depth save and restore, the special call, the
+miss handler) adds values and call sites to the loop's interference graph although it never
+runs for a list. Measured (molt-linux, callgrind Ir per item, (Ir at 220,000 - Ir at
+20,000) / 200,000, list loop `r += c[i]` over a list the compiler cannot see, base
+1314e7535a): with the miss inline, Cranelift went from 238.2 to 252.2. Making the record's
+address in the miss instead of before the list arm did not move it (252.2): the spills came
+from the inline miss, not from one operand. With the miss as one call to one program helper
+(`generate_operator_item_miss`, `ProgramHelper::OperatorItemMiss`), the list loop is 237.2
+on Cranelift and 130.3 on LLVM, against base 238.2 and 130.2. The site passes the header
+flags and class bits its edge test read, so the helper reads neither again. The helper's
+LLVM body is 115 instructions per class-edge read: its own frame (15), the record checks
+(15), entry admission (5), the dispatch on the entry's argument form (6), the recursion
+depth check, count and release (10), the callee's function handoff (3), ownership of the
+function, receiver and key (51) and the call with its moves (10). The callee's entry does
+not count the depth or load the thread again. A tail call to the held entry would remove the frame, but the caller still
+restores the handoff, the depth and the callable after the call (the ledger's caller-side
+epilogue row). On the Sequence mixin count the outlined form costs +25.0 (LLVM) and +25.9
+(Cranelift) per item over the inline form, against -4,117 over base.
 
-**Which receivers the record sees.** A record holds an entry only for a receiver whose
-header carries a class edge. One bit test of the header word in the miss (the auxiliary
-kind's class lane) decides it. An exact builtin (`dict`, `str`, `range`)
-has no class edge: it takes the generic read and never reads or moves the record. A first
-design filled the record with the builtin type's own subscript entry. Measured on the farm,
-that hit removed at most 12 instructions per read (the `molt_index` wrapper and its type
-switch) and its guard cost about 23, so the builtin entry was deleted with the record's
-type id word (ABI revision 85).
+**Which receivers the record sees.** A record holds an entry only for a receiver with an
+inline class edge: the ClassInline auxiliary kind with a class word set
+(`object_lifecycle::require_inline_class_edge`, which the field slot's missing-class check
+shares). The record's hit reads only that word, so a receiver the record can never hold
+takes the generic read and never reads or moves the record: an exact builtin (`dict`,
+`str`, `range`) and a sidecar object, such as an exact tuple too large for a size class. A
+first test took the class lane alone, which is set for a sidecar too; a 220,000-item tuple
+then reached the helper on every read (+14 Ir per item on a loop that alternates a tuple and
+a dict). The test costs a shift, a compare and a branch on a builtin's miss, plus a header
+reload where the list arm's header read does not reach the miss (+4.0 Ir per item on the
+startup read, LLVM) or one more stack reload in the loop (+6.1 on a dict read, LLVM). A first design filled the record with the builtin
+type's own subscript entry. Measured on the farm, that hit removed at most 12 instructions
+per read (the `molt_index` wrapper and its type switch) and its guard cost about 23, so the
+builtin entry was deleted with the record's type id word (ABI revision 85).
 
 **The record's states** (`molt_codegen_abi::method_site::MethodSiteState`, read from the
 class word; `runtime_abi.toml` owns both sentinels):
