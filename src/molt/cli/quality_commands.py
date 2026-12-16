@@ -39,6 +39,7 @@ def _internal_batch_build_server(
     verbose: bool = False,
     build_fn: Callable[[BuildRequest], int] | None = None,
 ) -> int:
+    from molt import compiler_process
     from molt.backend_daemon_suite_custody import LEASE_ENV
 
     del json_output
@@ -107,38 +108,31 @@ def _internal_batch_build_server(
         # The server inherits its guard's lease at launch. A request can carry
         # a stale environment snapshot across a server restart.
         env_overrides = ProcessEnvironment(env_overrides_raw).without((LEASE_ENV,))
-        stdout_buf = io.StringIO()
-        stderr_buf = io.StringIO()
-        try:
-            with _temporary_env_overrides(env_overrides):
-                with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+        with io.StringIO() as stdout_buf, io.StringIO() as stderr_buf:
+            try:
+                with (
+                    _temporary_env_overrides(env_overrides),
+                    redirect_stdout(stdout_buf),
+                    redirect_stderr(stderr_buf),
+                ):
                     if build_fn is None:
                         from molt.cli import build_command
 
-                        active_build_fn = build_command.build
-                    else:
-                        active_build_fn = build_fn
-                    rc = active_build_fn(build_request)
-        except Exception as exc:  # pragma: no cover - defensive server hardening
+                        build_fn = build_command.build
+                    rc = build_fn(build_request)
+            except Exception as exc:
+                result = {"ok": False, "error": f"batch build server exception: {exc}"}
+            else:
+                result = {"ok": rc == 0, "returncode": rc}
             _emit_response(
                 {
                     "id": req_id,
-                    "ok": False,
-                    "error": f"batch build server exception: {exc}",
+                    **result,
                     "stdout": stdout_buf.getvalue(),
                     "stderr": stderr_buf.getvalue(),
                 }
             )
-            continue
-        _emit_response(
-            {
-                "id": req_id,
-                "ok": rc == 0,
-                "returncode": rc,
-                "stdout": stdout_buf.getvalue(),
-                "stderr": stderr_buf.getvalue(),
-            }
-        )
+        compiler_process.finish_batch_item()
     return 0
 
 

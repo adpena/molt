@@ -232,9 +232,9 @@ Heavy work therefore takes a slot of its class first
 install's shared control state (`host_work_dir`, `control_state_dir(...,
 "host-work")`). A landing batch takes the integration slot (`heavy.lock`),
 after a landing lock it holds from the moment it queues. Development work
-takes the development slot (`development.lock`): the consumer gate's importer
-run, a lane's try run (before its budget clock starts), postsubmit and a
-receipt rerun. The two classes never wait for each other: a lane's checks
+shares the development slot (`development.lock`). It covers the consumer
+gate's own tests and importers, lane try runs before their budget clocks
+start, postsubmit and receipt reruns. The two classes never wait for each other: a lane's checks
 never stop the landing queue (2026-11-13: a consumer gate held every landing
 for 19 minutes), and a batch never stops a lane's try run (2026-11-14: try
 runs waited 17 and 39 minutes for batches). A second job of a class waits and
@@ -269,7 +269,7 @@ publishes its own when it is admitted, so two admissions never read the same
 free capacity. Pytest's `-n` then follows the lease's CPUs
 (`allocated_pytest_argv`), and the lease's limit is exported as
 `MOLT_HOST_MEMORY_SLICE_BYTES`. The consumer gate asks for one worker per
-importer test file and never less than half the host (one file can hold
+test file for both sessions and never less than half the host (one file can hold
 thousands of tests): two gates of up to 9 files run together on this 18-CPU
 host, a 13-file gate holds 13 CPUs, and a 942-file gate asks for all 18 and
 waits for the class. Work that declares no
@@ -314,8 +314,10 @@ Four mechanisms admit work, each from its own live sample (file:line at
    (`src/molt/cli/cargo_execution.py:40`) with flock slots (:571-588).
    Cargo jobs: 2 GiB per job plus 2 GiB headroom
    (`src/molt/cargo_execution_policy.py:711-716`), and `cargo_job_groups_fit`
-   (:731). Gate demand: a Cargo gate is 1 worker of 8 GiB
-   (`tools/molt_dev_gates.py:76`), other gates 1 GiB (:82). The host-work
+   (:731). Cargo gate demand uses the command’s recorded CPU use with
+   one memory floor for the tree. In farm run `7c4689b9`, gate 38 used
+   6,138.036499 child CPU seconds in 787.601 s, a request for 8 CPUs.
+   The host-work
    grant (`HostWorkBudget`, `src/molt/host_capacity.py:722`) reads live
    available memory less the reserve at the queue head.
 2. **Memory shares and the guard.** The executor gives each command
@@ -618,23 +620,31 @@ from 284,541,583,360 to 91,268,055,040 bytes with the reserve included.
 A numbered request needs 69,793,218,560 bytes. The independent guest
 capacity check remains in force.
 
-The Mac's Cargo output and Lima image occupy separate APFS volumes in
-the same container. Local builds share its lock. Lima takes it exclusively
-to measure capacity and publish a reservation. A local build blocked
-admission with both farm slots idle on 14 December 2026. The farm now
-waits for a live holder under the same 3,600 s bound as placement, names
-the holder each minute and rechecks capacity under the lock. A shortfall,
-invalid reservation or changed device still goes to the capacity decision
-immediately.
+A local build shares a lock with Lima admission only when it uses the
+same backing device. On the Mac the Vertigo target now has a different
+device from the Lima image. On a shared device the queue names a live
+holder each minute, waits up to 3,600 s and rechecks under the lock.
 
-Rollout. Older controllers write no slot record and still admit a later
-peer by free space alone. A newer worker treats their held slots as
-unknown and waits. An older worker ignores the records. Ticket names changed with the bounded head start: a new name
-begins with the 20-digit priority, an old one with its rank. An old
-rank-0 ticket sorts before every new ticket. An old rank-1 ticket sorts
-after them, so an old postsubmit waiter can wait out its full timeout
-while newer arrivals pass. Replace every farm host's worker before
-relying on either ordering or the overlap check.
+**Direct proof cells (2026-12-15).** At 19:29:51 Lima had both numbered
+locks held. Only 0ab292ca held a development grant (1 CPU, 8,589,934,592
+bytes). The other service, be9ac85b, had reached 17,671,389,184 bytes
+of cgroup memory and asked for 10 TIR workers at 8 GiB each. The grant
+reader had no evidence of that demand. All four scheduled farm commands
+have zero dependencies. The instruction cells use the Cargo tree demand.
+The two TIR cells declare memory per compiler. Admission uses the same
+demand calculation as a landing and passes the granted worker count
+to the executor and differential scheduler, including explicit jobs.
+An unmeasured child can exceed its share up to the existing tree limit.
+No filesystem quota or CPU isolation follows from a lease.
+
+| State | Transition and independent evidence |
+|---|---|
+| Queued | Projected finish orders the held slot ticket. An unlocked ticket has no claimant. |
+| Writer admitted | A numbered lock grants a build workspace through service stop. A target-free service holds the run lock only. |
+| Resource wait | A direct cell requests development capacity. A landing delegates the request to its batch executor. Neither charges the other path. |
+| Running | The OS holds the grant lock. Its adjacent record names the holder and share. The child receives the grant. |
+| Child ended | The parent releases its grant when the executor returns. The next reader removes an unlocked grant after a crash. |
+| Service stopped | The service closes its descriptors. The controller collects a terminal result or reports missing evidence. A free slot never proves a pass. |
 
 A probe is advisory. The worker holds the service lifetime lock through
 descendant closure, rechecks actual capacity and acquires live CPU and memory
