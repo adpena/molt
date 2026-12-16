@@ -44,16 +44,40 @@ bind_repository_imports(__file__)
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
-    from molt.disk_capacity import BuildVolume, LimaSlotPool
+    from molt.disk_capacity import (
+        BatchReservation,
+        BuildVolume,
+        LimaSlotPool,
+        DiskCapacityReceipt,
+    )
     from molt.file_locks import _FileLockHandle
     from tools import cross_run
     from tools.proof_plan import CargoTargetAccess
     from tools.molt_dev_policy import SelectedGate
+    from tools.molt_dev_gates import TryRunClock
 
 # v4: the record's host snapshot carries gate_purposes and lima_vm, not
 # default_gate. A controller reads only its own schema's records: another
 # version's host snapshot does not construct its Host.
 SCHEMA = "molt.trunk-run.v4"
+
+
+@dataclass(frozen=True)
+class RunLimit:
+    """One stop condition across admission, launch and collection."""
+
+    superseded: Callable[[], bool] | None = None
+    budget: TryRunClock | None = None
+
+    def remaining(self, maximum: float) -> float:
+        if self.budget is None:
+            return maximum
+        return min(maximum, max(0.0, self.budget.seconds - self.budget.elapsed()))
+
+    def stopped(self) -> bool:
+        return (self.budget is not None and self.budget.expired()) or (
+            self.superseded is not None and self.superseded()
+        )
 
 
 class RunState(StrEnum):
@@ -332,6 +356,14 @@ def provision_script(host, *, repository: str, commit: str) -> str:
 
     uv = host_uv(host)
     uv_version = tool_release("uv", _REPO_ROOT).version
+    # Resolve after checkout and sync. The controller may pin a different
+    # release, and a tier-1-only selection misses worker-requested oracles.
+    oracle_pins = (
+        "from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS as versions; "
+        "from molt.python_interpreter import parse_target_python_version, target_release_request; "
+        "pins = [target_release_request(parse_target_python_version(v)).selector for v in versions]; "
+        "print(*pins, sep=chr(10))"
+    )
     checkout = host.checkout
     if host.is_windows and not (host.target or "").startswith("x86_64-"):
         # The vswhere query below names the x64 MSVC component; an ARM64 host
@@ -390,6 +422,10 @@ Set-Location -LiteralPath {ps(checkout)}
 & rustup show active-toolchain
 if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
 & $uv sync --locked --group dev
+if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
+$pins = @(& $uv run --locked python -B -c {ps(oracle_pins)})
+if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
+& $uv python install --no-bin @pins
 if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
 & $uv run --locked molt doctor --json --strict
 if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
@@ -462,6 +498,8 @@ git -C {shlex.quote(checkout)} checkout --quiet --detach {commit}
 cd {shlex.quote(checkout)}
 rustup show active-toolchain
 "$uv" sync --locked --group dev
+pins=$("$uv" run --locked python -B -c {shlex.quote(oracle_pins)})
+"$uv" python install --no-bin $pins
 "$uv" run --locked molt doctor --json --strict
 """
 
@@ -1024,11 +1062,15 @@ SERVICE_TERMINAL_RECORD: Final = "terminal.json.pending"
 ORPHANED_RUN_AGE = timedelta(hours=12)
 
 
-def farm_service(stage: str) -> str:
+def stage_nonce(stage: str) -> str:
     match = re.fullmatch(r"molt-cross-([0-9a-f]{32})", PurePosixPath(stage).name)
     if match is None:
         raise ValueError("farm service requires a nonce-owned stage")
-    return f"molt-trunk-{match[1]}.service"
+    return match[1]
+
+
+def farm_service(stage: str) -> str:
+    return f"molt-trunk-{stage_nonce(stage)}.service"
 
 
 def user_service_environment() -> str:
@@ -1039,6 +1081,76 @@ def user_service_environment() -> str:
         "--property=RuntimePath --value)\n"
         'test -n "$XDG_RUNTIME_DIR"\n'
         "export XDG_RUNTIME_DIR\n"
+    )
+
+
+def slot_workspace(host: cross_run.Host, index: int, stage: str) -> PurePosixPath:
+    """One service owns exactly one private directory in its numbered mount."""
+    if not host.custody_root or index not in range(host.max_workers):
+        raise ValueError(f"{host.name}: invalid worker slot {index}")
+    return PurePosixPath(host.custody_root, "slots", str(index), stage_nonce(stage))
+
+
+def place_slot_outputs(
+    host: cross_run.Host, index: int, stage: Path, checkout: Path, env: dict[str, str]
+) -> Path:
+    from molt.dx import SCRATCH_STORAGE_ENV, scratch_root
+
+    workspace = Path(slot_workspace(host, index, str(stage)))
+    mount = workspace.parent
+    device = mount.stat().st_dev
+    loop = Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}")
+    image = mount.parent / ".images" / f"slot-{index}.img"
+    if (
+        mount.resolve() != mount
+        or not mount.is_mount()
+        or not (loop / "loop/backing_file").is_file()
+        or (loop / "loop/backing_file").read_text(encoding="utf-8").strip()
+        != str(image)
+        or image.stat().st_size != host.slot_image_bytes
+        or int((loop / "size").read_text(encoding="ascii")) * 512
+        != host.slot_image_bytes
+    ):
+        raise ValueError(
+            f"{host.name} slot {index}: expected {host.slot_image_bytes} byte "
+            f"image {image} mounted at {mount}"
+        )
+    workspace.mkdir(mode=0o700)
+    target = str(workspace / "cargo")
+    env.update(
+        CARGO_TARGET_DIR=target,
+        MOLT_DIFF_CARGO_TARGET_DIR=target,
+        MOLT_RUN_WORKSPACE=str(workspace),
+    )
+    env[SCRATCH_STORAGE_ENV] = f"disk:{workspace}"
+    scratch = scratch_root(checkout, env, create=True)
+    # DX already created the artifact's scratch container inside this
+    # private run. Unix socket names cannot also afford the checkout key.
+    temporary = scratch.parent
+    if not temporary.is_relative_to(workspace):
+        raise ValueError(f"slot scratch outside its workspace: {temporary}")
+    env.update(
+        TMPDIR=str(temporary),
+        TEMP=str(temporary),
+        TMP=str(temporary),
+        MOLT_DIFF_ROOT=str(scratch / "diff"),
+        MOLT_DIFF_TMPDIR=str(temporary),
+    )
+    return workspace
+
+
+def slot_retirement(host: cross_run.Host, stage: str) -> str:
+    """Remove only this service's directory, after its descendants close."""
+    if host.slot_image_bytes is None:
+        return ":"
+    marker = shlex.quote(str(PurePosixPath(stage) / "worker-slot.json"))
+    cases = " ".join(
+        f"{i}) rm -rf --one-file-system -- {shlex.quote(str(slot_workspace(host, i, stage)))} ;;"
+        for i in range(host.max_workers)
+    )
+    return (
+        f"if test -f {marker}; then case $(cat {marker}) in "
+        f"{cases} null) ;; *) exit 1 ;; esac; fi"
     )
 
 
@@ -1070,9 +1182,11 @@ exec {shlex.join(argv)}
     terminal = shlex.quote(str(stage_path / TERMINAL_RECORD))
     # ExecStopPost runs after the worker and its descendants have stopped.
     # A collector using the launcher PID can also trust this publication.
-    publish = shlex.join(
-        ["/bin/sh", "-c", f"if test -f {pending}; then mv -- {pending} {terminal}; fi"]
-    )
+    finish = f"if test -f {pending}; then mv -- {pending} {terminal}; fi"
+    # Publish first so a slow removal cannot lose a result. Collection
+    # observes the service stop, then retries an interrupted retirement.
+    finish = f"set -eu; {finish}; {slot_retirement(host, stage)}"
+    publish = shlex.join(["/bin/sh", "-c", finish])
     return [
         "systemd-run",
         "--user",
@@ -1366,25 +1480,13 @@ def prepare_checkouts(
         ["git", "-C", host.checkout, "worktree", "add", "--detach", path, commit]
         for path, commit in ((checkout, subject), (control, controller))
     ]
-    if host.is_windows:
-        # PowerShell's argv wrapper already exits on the first command failure.
-        script = "\n".join(
-            [*(remote_argv(host, argv) for argv in (*imports, *adds)), then]
-        )
-    else:
-        # The two worktrees are independent checkouts: add them together.
-        script = "\n".join(
-            [
-                "set -e",
-                *(remote_argv(host, argv) for argv in imports),
-                *(
-                    f"({remote_argv(host, argv)}) >&2 & a{i}=$!"
-                    for i, argv in enumerate(adds)
-                ),
-                "r=0; wait $a0 || r=$?; wait $a1 || r=$?; test $r -eq 0",
-                then,
-            ]
-        )
+    # Both adds mutate one worktree registry. A sibling Git process
+    # can read commondir between creation and its first write.
+    commands = [remote_argv(host, argv) for argv in (*imports, *adds)]
+    if not host.is_windows:
+        # Reserve stdout for the description even when an import prints ids.
+        commands = ["set -e", *[f"({command}) >&2" for command in commands]]
+    script = "\n".join([*commands, then])
     raw = transport.shell_command(script, timeout=180 * (len(imports) + 3))
     lines = raw.splitlines()
     if not lines:
@@ -1482,7 +1584,7 @@ def host_status(
     lines = [f"{host.name} (max_workers {host.max_workers})"]
     for lock, held in sorted(holders.items()):
         lines.append(f"  {lock}: {held}")
-    # Ticket names sort by rank, then arrival: the order waiters admit in.
+    # Ticket names sort by projected finish, then arrival.
     for ticket in sorted(tickets, key=lambda item: Path(item).name):
         lines.append(f"  queued {ticket}")
     lines += [f"  last finished {stream}" for stream in streams]
@@ -1608,6 +1710,20 @@ class FarmDemand:
         return host.proof_build_gb * 1024**3
 
 
+def add_cost_argument(parser: argparse.ArgumentParser) -> None:
+    def positive_seconds(value: str) -> int:
+        seconds = int(value)
+        if seconds < 1:
+            raise argparse.ArgumentTypeError("expected seconds must be positive")
+        return seconds
+
+    parser.add_argument(
+        "--expected-seconds",
+        type=positive_seconds,
+        help="estimate the work of an unseen command for worker slot ordering",
+    )
+
+
 def start(
     args: argparse.Namespace,
     *,
@@ -1671,6 +1787,13 @@ def start(
         from molt.disk_capacity import require_scratch_capacity
 
         require_scratch_capacity((run_root,), artifact_root=artifact)
+    from tools.git_identity import merge_base
+
+    base = merge_base(
+        subject,
+        "origin/main",
+        run_git=lambda args: checked(["git", "-C", str(repo), *args]),
+    )
     run_root.mkdir(parents=True, exist_ok=False)
     # A synchronous caller holds the starter lease through collection.
     # Releasing it by any exit path hands the run to its detached owner.
@@ -1682,6 +1805,7 @@ def start(
         record = {
             "schema": SCHEMA,
             "commit": subject,
+            "base_commit": base,
             "controller_commit": controller,
             "host": asdict(host),
             "nonce": transport._nonce,
@@ -1693,6 +1817,8 @@ def start(
             "created_at": datetime.now(UTC).isoformat(),
             "state": RunState.PREPARING.value,
         }
+        if (estimate := getattr(args, "expected_seconds", None)) is not None:
+            record["cost_seconds"] = estimate
         record_path = run_root / "run.json"
         if landing is not None:
             record["landing"] = landing
@@ -1721,7 +1847,9 @@ def start(
                 growth = demand.backing_bytes(host)
 
                 def reserve() -> None:
-                    wait_for_holder(try_reserve)
+                    wait_for_holder(
+                        try_reserve, limit=getattr(args, "limit", RunLimit())
+                    )
 
                 def try_reserve() -> None:
                     backing.reserve_lima(
@@ -2492,7 +2620,7 @@ def collect(
     *,
     wait: bool = True,
     inventory: tuple[cross_run.Host, ...] | None = None,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> int:
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if not RUN_TRANSITIONS[RunState(record["state"])]:
@@ -2528,7 +2656,7 @@ def collect(
                     record,
                     wait=wait,
                     inventory=inventory,
-                    superseded=superseded,
+                    limit=limit,
                 )
 
 
@@ -2538,7 +2666,7 @@ def _collect_live(
     *,
     wait: bool = False,
     inventory: tuple[cross_run.Host, ...] | None = None,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> int:
     host, transport = transfer_for_record(record)
     launched = (
@@ -2562,10 +2690,12 @@ def _collect_live(
 
     while True:
         check_cancellation()
-        if superseded is not None and superseded():
-            raise RunSuperseded(f"main advanced beyond postsubmit {record['commit']}")
+        if limit.stopped():
+            raise RunSuperseded(
+                f"controller stopped {record['run_id']} at {record['commit']}"
+            )
         try:
-            wait_s = REMOTE_WAIT_S if wait else 0
+            wait_s = int(limit.remaining(REMOTE_WAIT_S)) if wait else 0
             if linux:
                 if fence_nonce is None:
                     alive, terminal = observe_farm_service(
@@ -2599,7 +2729,7 @@ def _collect_live(
                 f"({failure_text(exc)[:200]}); the run continues there",
                 flush=True,
             )
-            time.sleep(UNREACHABLE_POLL_S)
+            time.sleep(limit.remaining(UNREACHABLE_POLL_S))
             continue
         blind_since = None
         check_cancellation()
@@ -2945,7 +3075,9 @@ def _retire_allocations(
             transport.pull("worker.log", log)
     script = worktree_retirement_script(host, allocations)
     if not never_launched:
-        script = slot_retirement_script(record, allocations, script)
+        script = slot_retirement_script(
+            record, allocations, slot_retirement(host, record["stage"]) + "\n" + script
+        )
         result = transport.shell_command(
             script + transport.cleanup_script() + "\nprintf '%s\\n' retired\n",
             timeout=_RETIREMENT_TIMEOUT_S,
@@ -3505,7 +3637,7 @@ def collect_farm_targets(
             else before
         )
         env = os.environ if environ is None else environ
-        if not proactive and free < required_free_bytes and host.checkout is not None:
+        if free < required_free_bytes and host.checkout is not None:
             cache = _default_molt_cache(environ=env, cwd=Path(host.checkout))
             if (
                 cache.is_relative_to(custody)
@@ -3519,7 +3651,7 @@ def collect_farm_targets(
                     measure_free=measure,
                     environ=env,
                 )
-                if free < required_free_bytes:
+                if not proactive and free < required_free_bytes:
                     from molt.build_record import records_root, trim_if_due
 
                     with contextlib.suppress(FileNotFoundError, ValueError):
@@ -3530,7 +3662,7 @@ def collect_farm_targets(
                         ):
                             trim_if_due(records)
                             free = measure(custody)
-            if free < required_free_bytes:
+            if not proactive and free < required_free_bytes:
                 from molt.uv_environment import retire_checkout_bytecode
 
                 retired = retire_checkout_bytecode(
@@ -3716,22 +3848,23 @@ def require_worker_capacity(
     *,
     held_slot_fd: int | None = None,
     builds: bool = True,
-) -> None:
+) -> BatchReservation:
     """The run's build capacity: its stage, checkout and toolchain volumes.
 
     Admit once after the worker takes its slot and before provisioning. A
     capacity observation before slot acquisition can expire while waiting.
 
-    At the reclaim watermark retire superseded partitions and units only.
+    Before consuming the space the next child needs, prune idle cache entries.
     Below the floor run the full collector and remeasure before admitting work.
     """
     from molt.disk_capacity import (
-        DISK_GUARD_HIGH_WATER_ENV,
+        BatchReservation,
         DiskCapacityError,
         build_capacity_shortfall,
         minimum_headroom_bytes,
         reclaim_target_bytes,
         require_build_capacity,
+        scratch_budget_bytes,
     )
     from molt.dx import canonical_toolchain_root
 
@@ -3746,8 +3879,6 @@ def require_worker_capacity(
     if host.wsl_distribution:
         if host.wsl_vhdx is None:
             raise ValueError(f"{host.name}: WSL capacity requires the admitted VHDX")
-        if host.proof_build_gb * 1024**3 > minimum_headroom_bytes(env):
-            env = {**env, DISK_GUARD_HIGH_WATER_ENV: str(host.proof_build_gb)}
         wsl_mount = Path("/mnt/c")
         paths.append(wsl_mount)
         measure = wsl_host_room(host.wsl_vhdx)
@@ -3761,26 +3892,56 @@ def require_worker_capacity(
                 host, required_free_bytes=reclaim_target_bytes(env), environ=env
             )
             require_scratch_capacity(paths, env=env, measure_free_bytes=measure)
-        return
+        return BatchReservation(scratch_budget_bytes(env))
+    growth = host.proof_build_gb * 1024**3 + scratch_budget_bytes(env)
     if host.os is not authorities().HostOS.LINUX:
-        require_build_capacity(paths, env=env, measure_free_bytes=measure)
-        return
+        require_build_capacity(
+            paths, env=env, measure_free_bytes=measure, committed_bytes=growth
+        )
+        return BatchReservation(growth)
     if host.custody_root is None:
         raise ValueError(f"{host.name}: no admitted farm custody root")
     root = Path(host.custody_root)
-    admission = build_capacity_shortfall(
-        paths, env=env, artifact_root=root, measure_free_bytes=measure
+    # A numbered lease commits its growth before the first gate. Another
+    # holder has already paid for its own workspace, but shares our backing.
+    peers = 0
+    if held_slot_fd is not None:
+        from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+        own = os.fstat(held_slot_fd)
+        for lock in worker_slot_locks(host):
+            if not lock.exists() or os.path.samestat(own, lock.lstat()):
+                continue
+            handle = _try_acquire_file_lock(lock, create=False)
+            if handle is None:
+                peers += 1
+            else:
+                _release_file_lock(handle)
+
+    def batch_capacity() -> DiskCapacityReceipt | DiskCapacityError:
+        return build_capacity_shortfall(
+            paths,
+            env=env,
+            artifact_root=root,
+            measure_free_bytes=measure,
+            committed_bytes=growth,
+            backing_commitment_bytes=peers * growth,
+        )
+
+    admission = batch_capacity()
+    goal = max(
+        reclaim_target_bytes(env), minimum_headroom_bytes(env) + growth * (1 + peers)
     )
     if not isinstance(admission, DiskCapacityError):
-        if admission.below_reclaim_target(target, env):
+        if admission.below_reclaim_target(stage, goal):
             collect_farm_targets(
                 host,
-                required_free_bytes=reclaim_target_bytes(env),
+                required_free_bytes=goal,
                 environ=env,
                 held_slot_fd=held_slot_fd,
                 proactive=True,
             )
-        return
+        return BatchReservation(growth)
     device = root.stat().st_dev
     for probe in admission.rejected:
         if probe.error is not None or probe.measured_path is None:
@@ -3797,16 +3958,15 @@ def require_worker_capacity(
 
     collect_farm_targets(
         host,
-        required_free_bytes=reclaim_target_bytes(env),
+        required_free_bytes=goal,
         measure_free=wsl_room if measure is not None else None,
         environ=env,
         held_slot_fd=held_slot_fd,
     )
-    second = build_capacity_shortfall(
-        paths, env=env, artifact_root=root, measure_free_bytes=measure
-    )
+    second = batch_capacity()
     if isinstance(second, DiskCapacityError):
         raise second
+    return BatchReservation(growth)
 
 
 def check_worker_toolchains(
@@ -3985,6 +4145,7 @@ def _acquire_worker_slot(
     purpose: cross_run.FarmPurpose,
     arrival_ns: int,
     numbered: bool,
+    cost_seconds: int = 0,
     retire_idle: Callable[[int], None] = lambda _index: None,
 ) -> WorkerSlot:
     """Take one of the host's worker locks, waiting for a free one.
@@ -3993,7 +4154,7 @@ def _acquire_worker_slot(
     count bounds the host's concurrent memory (``max_workers`` in
     tools/cross_hosts.toml). A busy host queues the run, as a remote
     execution scheduler queues actions, instead of refusing it. Waiters take
-    slots by creation time adjusted for the purpose's finite head start.
+    slots by projected finish with a finite head start for each purpose.
     When the first poller won, a run waited
     4,807 s while younger runs took slots (2026-12-07). A dead waiter's ticket unlocks and leaves the queue.
 
@@ -4026,7 +4187,15 @@ def _acquire_worker_slot(
             time.sleep(1)
         return WorkerSlot(handle, None)
     queue = stage_root / "trunk-worker.queue"
-    ticket, held = _take_ticket(queue, purpose.slot_rank, arrival_ns=arrival_ns)
+    if type(cost_seconds) is not int or cost_seconds < 0:
+        raise ValueError("invalid farm work estimate")
+    # No job can consume more than the worker service lifetime.
+    ticket, held = _take_ticket(
+        queue,
+        purpose.slot_rank,
+        arrival_ns=arrival_ns,
+        cost_seconds=min(cost_seconds, int(ORPHANED_RUN_AGE.total_seconds())),
+    )
     try:
         while True:
             if _first_in_line(queue, ticket):
@@ -4134,6 +4303,50 @@ def launch_worker(record_path: Path) -> int:
             raise
 
 
+@contextlib.contextmanager
+def cell_resources(
+    record: dict,
+    cell: str,
+    purpose: cross_run.FarmPurpose,
+    argv: list[str],
+    child: dict[str, str],
+) -> Iterator[None]:
+    """Own the CPU and memory grant through the proof child's exit.
+
+    A landing has its own per-batch scheduler. A direct plan command
+    previously took a numbered writer lock but no development lease.
+    """
+    if "landing" in record:
+        yield
+        return
+    from molt import host_capacity
+    from tools.molt_dev_gates import cell_work_demand
+    from tools.proof_plan import ProofCommand
+
+    checkout = Path(record["checkout"])
+    command = ProofCommand(cell, record["selection"]["commands"][cell])
+    with host_capacity.host_work_slot(
+        host_capacity.host_work_dir(checkout, child),
+        label=f"proof {cell} ({record['run_id']})",
+        work=purpose.work_class,
+        demand=cell_work_demand(command, checkout, host_capacity.execution_cpu_count()),
+        say=lambda line: print(line, flush=True),
+    ) as admission:
+        lease = admission.lease
+        if lease is not None:
+            argv.extend(("--cpu-grant", str(lease.cpus)))
+            child.update(host_capacity.held_slot_environment())
+            child["MOLT_DIFF_MAX_JOBS"] = str(lease.cpus)
+            if lease.limit_bytes is not None:
+                child[host_capacity.MEMORY_SLICE_ENV] = str(lease.limit_bytes)
+            print(
+                f"farm lease: {cell} cpus={lease.cpus} bytes={lease.memory_bytes} "
+                f"limit={lease.limit_bytes} waited={admission.waited_seconds:.3f}s",
+                flush=True,
+            )
+        yield
+
+
 def worker(record_path: Path) -> int:
     stage = record_path.parent
     # Bind standard streams before loading repository authorities. No
@@ -4148,6 +4361,7 @@ def worker(record_path: Path) -> int:
     lock = None
     target = None
     env = None
+    workspace: Path | None = None
     slot_acquired_at: datetime | None = None
     unresolved_child = False
     # A landing waits for the host's integration slot before it takes a
@@ -4227,10 +4441,14 @@ def worker(record_path: Path) -> int:
                 durable_remove_path(resident)
                 print(f"{host.name}: retired resident target {resident}", flush=True)
 
+        # A work estimate is optional. Only the ticket owner assigns the
+        # priority of a request with no measured or declared duration.
+        cost_seconds = record.get("cost_seconds", 0)
         slot = _acquire_worker_slot(
             stage.parent,
             worker_slot_locks(host),
             numbered=demand.shared or not inherited_slot,
+            cost_seconds=cost_seconds,
             purpose=purpose,
             arrival_ns=int(
                 datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
@@ -4241,7 +4459,7 @@ def worker(record_path: Path) -> int:
         slot_acquired_at = datetime.now(UTC)
         print(
             f"farm admission: purpose={purpose} rank={purpose.slot_rank} target={demand.access.value} "
-            f"slot={slot.index} admitted={slot_acquired_at.isoformat()}",
+            f"cost_seconds={cost_seconds} slot={slot.index} admitted={slot_acquired_at.isoformat()}",
             flush=True,
         )
         from molt.file_locks import _release_file_lock
@@ -4261,6 +4479,10 @@ def worker(record_path: Path) -> int:
                 lock.file.truncate(0)
                 lock.file.write(marker.encode("ascii"))
             write_json(stage / "worker-slot.json", slot.index)
+            if slot.index is not None and host.slot_image_bytes is not None:
+                workspace = place_slot_outputs(
+                    host, slot.index, stage, Path(record["checkout"]), env
+                )
         from molt.file_publication import resolve_owned_path
 
         if slot.index is not None and not inherited_slot:
@@ -4272,6 +4494,7 @@ def worker(record_path: Path) -> int:
             )
         checkout = Path(record["checkout"])
         slot_fd = lock.file.fileno() if inherited_slot else None
+        reservation = None
         if demand.reclaim_bytes is not None:
             from molt.disk_capacity import (
                 _default_measure_free_bytes,
@@ -4291,7 +4514,7 @@ def worker(record_path: Path) -> int:
                 backing_deficit=deficit > 0,
             )
         else:
-            require_worker_capacity(
+            reservation = require_worker_capacity(
                 host,
                 checkout,
                 stage,
@@ -4335,6 +4558,7 @@ def worker(record_path: Path) -> int:
         )
         (stage / "trunk_timings.py").write_text(TIMINGS_PLUGIN, encoding="utf-8")
         env["PYTHONPATH"] += os.pathsep + str(stage)
+        env["MOLT_FARM_RUN_RECORD"] = str(record_path.resolve())
         status = TerminalStatus.SUCCESS
         for cell in record["cells"]:
             directory = stage / cell
@@ -4360,28 +4584,37 @@ def worker(record_path: Path) -> int:
                     "--output",
                     str(directory),
                 ]
+                if reservation is not None:
+                    argv.extend(("--reserved-bytes", str(reservation.bytes)))
                 if slot_fd is not None:
                     argv.extend(("--slot-fd", str(slot_fd)))
-            write_json(
-                directory / "cmd.json",
-                {"argv": argv, "commit": record["commit"], "cwd": record["checkout"]},
-            )
-            from tools.detached_execution import _exec_wait_rc
-
-            with (
-                chdir(record["checkout"]),
-                (directory / "run.log").open("w", encoding="utf-8", buffering=1) as log,
-            ):
-                returncode = _exec_wait_rc(
-                    argv,
-                    child,
-                    log,
-                    pass_fds=(
-                        (slot_fd,)
-                        if slot_fd is not None and "landing" in record
-                        else ()
-                    ),
+            with cell_resources(record, cell, purpose, argv, child):
+                write_json(
+                    directory / "cmd.json",
+                    {
+                        "argv": argv,
+                        "commit": record["commit"],
+                        "cwd": record["checkout"],
+                    },
                 )
+                from tools.detached_execution import _exec_wait_rc
+
+                with (
+                    chdir(record["checkout"]),
+                    (directory / "run.log").open(
+                        "w", encoding="utf-8", buffering=1
+                    ) as log,
+                ):
+                    returncode = _exec_wait_rc(
+                        argv,
+                        child,
+                        log,
+                        pass_fds=(
+                            (slot_fd,)
+                            if slot_fd is not None and "landing" in record
+                            else ()
+                        ),
+                    )
             (directory / "rc").write_text(str(returncode) + "\n", encoding="ascii")
             receipt_path = directory / "receipt.json"
             if not receipt_path.is_file():
@@ -4451,7 +4684,12 @@ def worker(record_path: Path) -> int:
                 terminal=terminal,
                 slot_acquired_at=slot_acquired_at,
             )
-            if inherited_slot and env is not None:
+            if workspace is not None:
+                print(
+                    f"slot workspace end: {workspace} used={disk_usage(workspace).used}",
+                    flush=True,
+                )
+            elif inherited_slot and env is not None:
                 try:
                     release_farm_run_scratch(Path(record["checkout"]), env)
                 except (OSError, ValueError) as error:
@@ -4603,6 +4841,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--host", required=True)
     run.add_argument("--commit", required=True)
     run.add_argument("--cell", action="append", required=True)
+    add_cost_argument(run)
     run.add_argument("--no-wait", action="store_true")
     run.add_argument(
         "--if-idle",
