@@ -5127,22 +5127,34 @@ def _assert_reducer_loop_over_generator(ops: list[MoltOp]) -> None:
 def _reduction_frame(
     expression: str, *parameters: str
 ) -> tuple[SimpleTIRGenerator, ast.Call]:
-    """Use the source's own iteration proof for generator exception exits."""
+    """Use the source's own iteration proof for generator exception exits.
+
+    The frame takes its code slots from the compiler's name layout of the
+    same source, so an inlined comprehension's target has its frame home.
+    """
+    source = (
+        f"def admitted_reduction({', '.join(parameters)}):\n    return {expression}\n"
+    )
+    function = ast.parse(source).body[0]
+    assert isinstance(function, ast.FunctionDef)
     gen = SimpleTIRGenerator()
+    layout = gen._collect_callable_name_layout(
+        posonly_params=[],
+        pos_or_kw_params=list(parameters),
+        kwonly_params=[],
+        vararg=None,
+        varkw=None,
+        body=function.body,
+    )
     gen.start_function(
         "admitted_reduction",
         params=list(parameters),
         param_types=["Any"] * len(parameters),
-        code_slots=_parameter_slots(*parameters),
+        code_slots=CodeSlotDeclaration(parameters, tuple(layout.varnames), (), ()),
     )
     for parameter in parameters:
         gen.locals[parameter] = MoltValue(parameter, type_hint="Any")
-    source = (
-        f"def admitted_reduction({', '.join(parameters)}):\n    return {expression}\n"
-    )
     gen.python_binding_index = analyze_source_bindings(source)
-    function = ast.parse(source).body[0]
-    assert isinstance(function, ast.FunctionDef)
     ret = function.body[0]
     assert isinstance(ret, ast.Return)
     node = ret.value
@@ -5186,9 +5198,12 @@ def test_admitted_sum_generator_expr_tuple_target_steps_the_generator() -> None:
         "sum((a in b) * 3 for a, b in ((1, (1,)), (3, (2, 3))) if a > 2)"
     )
     ops = gen.current_ops
+    (task,) = [op for op in ops if op.kind == "ALLOC_TASK"]
+    body = gen.funcs_map[task.args[0]]["ops"]
 
-    assert any(op.kind == "UNPACK_SEQUENCE" for op in ops)
-    assert any(op.kind == "MUL" for op in ops)
+    # The generator's own body unpacks the target and scales the item.
+    assert any(op.kind == "UNPACK_SEQUENCE" for op in body)
+    assert any(op.kind == "MUL" for op in body)
     assert any(op.kind == "ADD" for op in ops)
     _assert_reducer_loop_over_generator(ops)
 
