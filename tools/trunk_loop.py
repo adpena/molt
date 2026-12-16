@@ -1218,7 +1218,7 @@ def acknowledge(raw: str) -> tuple[int, ProcessProbe | None]:
 
 def checked(argv: list[str], *, cwd: Path = _REPO_ROOT, timeout: int = 180) -> str:
     result = _COMMANDS.run(
-        argv, cwd=cwd, timeout=timeout, capture_output=True, text=True
+        argv, cwd=cwd, timeout=timeout, capture_output=True, text=True, encoding="utf-8"
     )
     if result.returncode:
         raise RuntimeError(
@@ -1498,6 +1498,7 @@ def host_status(
         capture_output=True,
         text=True,
         timeout=180,
+        encoding="utf-8",
     ).stdout.strip()
     if green:
         ahead = checked([*git, "rev-list", "--count", f"{green}..origin/main"])
