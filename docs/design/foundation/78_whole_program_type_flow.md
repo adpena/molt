@@ -1332,6 +1332,56 @@ must emit"); they are not ported.
 load and compare at every proven operator site. The class-object proof, when added,
 replaces the front's `_class_mutation_targets` receiver resolution.
 
+### 5.15 Fact-loss inventory (first version, 2026-12-16)
+
+**Owner rule, 2026-12-16:** "It should not be losing facts or IR. It should be fully
+leveraging all." This section lists every place where the compiler has a fact and a
+later stage does not use it. Each row is one mechanism, with all of its sites. A row
+names the fix mechanism only; no row is a fix. "Measured" means a run produced the
+number. "Read-only" means the row comes from reading the code at b47fa4140b. Rows are
+ranked by executed cost where we have it, then by static site count.
+
+| # | Fact | Producer | Boundary where it is lost | What the consumer does instead | Evidence | Mechanism that carries it | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | The value a slot holds: a module cell, a class attribute, a special method, or an instance attribute on a receiver that is not exact | Every writer of the slot. Type flow joins them only for exact instance fields (`type_flow/fields.rs`) | `StaticCellLoad`, `GlobalSlotGet` and class-attribute loads produce `DynBox` | Generic iterator step, generic binary op, `lookup_special_method` + `descriptor_bind` + `call_callableN` | Module list loop 1,606.2 Ir/item against 71.6 in a function (p7). Mixin 8,984 Ir/item, 4,236 of them on one special-method call (p4c). 38 of 1,113 stdlib loops and 3 of 160 census loops are module-level | The slot writer-set rule (sections 5.12 to 5.14) on the fact framework | Measured |
+| 2 | One loop consumes the generator object | Generator fusion's recognizer (`generator_fusion/recognize.rs:70`, `PollRefusal`) | Recognition refuses the poll | It allocates the generator and polls it once per item | r1 census at e9c4cb1e9e: 596 refused polls, 20 fused. No GetIter 418, repeated iterator frame 60, boxed IterNext 42, try/except handler 36, missing async-work observation 16, AllocTask 10, cell prologue 6. These are static site counts | A consumer that is not a `for` loop (`any`, `all`, `sum`, `list(...)`) gets a consumer loop; that is the held front slice 3d280385b6. The other classes each need their own fact (handler-region and observation facts) | Measured (static) |
+| 3 | No writer outside the class bodies changes the method | The class stamp's closed bit; section 5.14 `SpecialWriters` | The method-site guard does not read either one | Each call checks the class word and the layout version | Mixin: attribute lookup and bind 2,371 Ir/item, call dispatch 957 (p4c) | The proven tier: an empty writer set on a closed family drops the version check (section 5.14) | Measured (cost); read-only (cause) |
+| 4 | Exact container kind of an argument | `ExactResult` proof, which now covers List, Tuple, Dict and Set (HF-1141 part 1) | `ArgKind::of` maps every container to `Dyn` (`type_flow/sites.rs:262-287`). `ArgKind::meet` maps any two different kinds to `Dyn` | The callee clone takes the generic path for each container parameter | Read-only. No site count yet | Add the container kinds to `ArgKind`, from the same lattice as `ExactResult` (HF-1141 part 2) | Read-only |
+| 5 | The callee's result type, at a call to a body that cannot be specialized | Type flow's context solve | `decide` takes the callee's return type only when the callee is specializable or its result is not used. Otherwise it uses the caller's own result fact (`type_flow/mod.rs:433-441`) | The result stays as wide as the caller's local fact | Read-only | One return summary per body, read at every call site, cloned or not | Read-only |
+| 6 | The callee cannot raise, runs no callback, allocates nothing, and does not retain an argument | The callee's body; `FunctionSummary` (`no_alloc`, `noncapturing_parameters`) | `CallFacts::no_throw` comes from the operation's contract, never from the callee. The precise table is built only for FactGraph: "Ordinary code generation does not build these tables" (`call_facts.rs:3-6`, `:17-21`) | A pending-exception check after every compiled call; reference counts kept around the call | Read-only | Bottom-up callee summaries written onto the call op as `Nothrow` and `CallbackFree` proofs, through the one solver | Read-only |
+| 7 | Type at a join of more than three types, or of two different classes | Each incoming value's exact type | `TirType::meet` widens a union of more than 3 members to `DynBox` and keeps no common base (`types.rs:83-165`). Union order is by `Debug` text | Generic ops after the join | Read-only | A class-family lattice element (the common closed base) and a bounded union that keeps the outer kind | Read-only |
+| 8 | Per-attribute writers of a class; layout facts from the Python front | `definition_exposed`, `mutated_classes`, `custom_metaclass` (front) | They reach TIR as one closed bit on the class stamp. A name hint is never class identity (D6, `types.rs:212-221`), which is correct | Whole-class decisions; per-slot facts are re-derived in Rust (section 5.14) | Read-only | The Rust front emits typed slot stamps. The front's fields are deleted at the cutover (section 5.12) | Read-only |
+| 9 | Releasing an instance runs no finalizer, when a field holds a builtin container or a union | `ExactResult` container proofs; field facts | `release_observability.rs:294-303`: any field type other than a quiet class or a scalar is `HoldsInexactValue` | The DecRef keeps the observable release path | Read-only | A quiet-class rule over container kinds. A builtin container is quiet when its element fact is quiet, and the element fact is a later fact (section 5.12, step 1) | Read-only |
+| 10 | The proofs on a TIR op, after the optimizer | Every pass that marks a proof | `finalize_simple_ir_drops_with_tir_custody` re-lifts SimpleIR to TIR when a body is missing from custody (`drop_phase.rs:1413-1434`). `OpIR` has no field for `ExactResult`, `ExactResultRange`, `InlineInt`, `Nothrow`, `CallbackFree`, `I64Exact` or `ReleaseUnobservable`. It keeps `type_hint` text, `bce_safe` and `stable_instance_class` (`op_fields_generated.rs:12-36`) | The re-lifted body starts again from hints | Read-only. When a body misses custody is not counted | Final TIR is the only carrier to the backends; delete the SimpleIR carrier and the re-lift | Read-only |
+| 11 | Whether a proof holds, in the checked build | Every proof | The witness checks `ExactResult` only for Bool, None and F64 (`proof_witness.rs:189-200`). `no_overflow`, `release_unobservable` and `index_in_bounds` are "pending" (`op_kinds.toml` `[[proof_witness]]`) | A false proof of a class, str, big int or container kind, a no-overflow claim, a release claim or a bounds claim goes unchecked | Read-only | Class-word witnesses (the same load the method-site guard makes) and length-word witnesses | Read-only |
+| 12 | A method load's callee, at a receiver that is exact | `exact_receiver_fields` (`Refusal`: 13 kinds, `exact_receiver_fields.rs:58`) | The load is refused (`NotPublished`, `NoCellStorage`, `PairShared`, `StampBeforePublication`, ...) | Runtime method lookup and bind | Read-only. The per-site report exists (`MOLT_INLINE_STATS`); counts were not collected | One count per refusal kind in the census; then a mechanism per leading kind | Read-only |
+| 13 | A field's type | `FieldFacts::solve` (`FieldRefusal`: 13 kinds, `type_flow/fields.rs:57`) | The field load stays `DynBox` | Generic ops on the loaded value | Read-only. Counts not collected | The same as row 12 | Read-only |
+| 14 | SSA values across a module chunk boundary | Megafunction split (`SplitRefusal`, `megafunction_split.rs:514-525`) and the front's chunking switch, which turns module deferral off (`statement_scope.py`) | Values cross a chunk as cell writes and reads | A cell write per iteration and a cell read with no fact (row 1) | r1 placed 6 of its lost fusion sites in module-level chunks | Cells as frame homes (section 5.12, slice 2) and row 1's facts across chunks | Read-only |
+
+**Refusal families not yet walked by count.** Each pass already names its refusals in a
+typed enum, so each enum is one row's site list. The count is still to come:
+`FrameStateRefusal` (21 kinds, `call_facts/model.rs:91`), `EscapeRefusal` (23,
+`partial_escape/mod.rs:224`), `checked_int_loops::Refusal` (8), `poll_strip_mining::Refusal`
+(15), `tuple_unroll::Refusal` (10), `pair_unpack::Refusal` (6),
+`local_raise_transfer::Refusal` (9), `KeywordRefusal` (9), `captured::Refusal` (5),
+`LoopFactRefusal` (3), `CheckedResultRefusal` (3) and `RepairRefusal` (5). Next step: one
+census run prints each enum's count per program, with no new tool, through the existing
+reports. Each family whose count ranks gets its own row.
+
+**Walked with no loss found.** TIR serialization in the pipeline cache: no op or function
+fact is `serde(skip)`, so a cached body keeps its proofs (`pipeline_cache.rs:1245`).
+
+**Not walked yet.**
+- LLVM against Cranelift: which proofs each backend reads. Outside the checked-build
+  witness, the shared walker tests only `I64Exact` by proof kind (`codegen_ssa/numeric.rs:87`).
+  Other facts may reach it through op flags or value types; that path is not traced.
+- The WASM target.
+- Runtime entries beyond method sites that re-check a proven kind (for example
+  `molt_index` at a proven list).
+- Module-level type-flow outcomes on a cache hit (`class_fields`, clones).
+- The frontend's emitted hints, by count (`Any` and empty hints).
+- Async and generator state machines past fusion (`FrameStateRefusal`).
+
 ## 6. Expected effect, stated as removed runtime calls
 
 The measure is runtime calls executed per iteration in a sampled profile (AGENTS.md, closed
