@@ -106,6 +106,22 @@ pub enum PollRefusal {
     },
     /// A terminator passes the generator's iterator to another block.
     IteratorTerminatorUse,
+    /// The caller allocates this generator, but its poll body is not
+    /// fusable; the poll's own refusal says why, or the poll holds no yield.
+    PollNotFusable,
+    /// The generator object has a use besides the one `GetIter`.
+    FrameUses(usize),
+    /// No `GetIter` takes the generator object.
+    NoGetIter,
+    /// The iterator has no next use: no loop consumes it.
+    NoNextUse,
+    /// The next use is not one step followed by its Origin check and a
+    /// branch chain to the done test.
+    StepShape,
+    /// The done flag has another use besides the loop's test.
+    DoneUses(usize),
+    /// The step's Origin check names no handler block.
+    NoHandler,
 }
 
 /// One op of the consumer: its block and its index in that block.
@@ -174,6 +190,17 @@ impl std::fmt::Display for PollRefusal {
                 }
             }
             Self::IteratorTerminatorUse => f.write_str("a terminator passes the iterator on"),
+            Self::PollNotFusable => f.write_str("the allocated generator's poll is not fusable"),
+            Self::FrameUses(count) => {
+                write!(f, "the generator object has {count} uses, not one GetIter")
+            }
+            Self::NoGetIter => f.write_str("no GetIter takes the generator object"),
+            Self::NoNextUse => f.write_str("no loop steps the iterator"),
+            Self::StepShape => f.write_str(
+                "the step is not one IterNextUnboxed, its Origin check and a chain to the done test",
+            ),
+            Self::DoneUses(count) => write!(f, "the done flag has {count} uses, not one"),
+            Self::NoHandler => f.write_str("the step's Origin check names no handler block"),
         }
     }
 }
@@ -316,51 +343,54 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
             let Some(poll) = poll_callee(op) else {
                 continue;
             };
-            if !poll_bodies.contains_key(&poll) {
-                continue;
-            }
             let Some(&alloc_val) = op.results.first() else {
                 continue;
             };
             if declined.contains(&alloc_val) {
                 continue;
             }
+            let decline = |refusal| {
+                Some(Err(DeclinedSite {
+                    alloc_val,
+                    poll,
+                    refusal,
+                }))
+            };
+            if !poll_bodies.contains_key(&poll) {
+                return decline(PollRefusal::PollNotFusable);
+            }
             let (&function, _) = crate::tir::ops::alloc_task_operands(&op.operands);
 
             // The frame value must have exactly one use: the GetIter.
-            if use_counts.get(&alloc_val).copied().unwrap_or(0) != 1 {
-                continue;
+            let frame_uses = use_counts.get(&alloc_val).copied().unwrap_or(0);
+            if frame_uses != 1 {
+                return decline(PollRefusal::FrameUses(frame_uses));
             }
             let Some((get_iter_block, iter_val)) = find_single_get_iter_use(caller, alloc_val)
             else {
-                continue;
+                return decline(PollRefusal::NoGetIter);
             };
 
             // Every use of the iterator value needs an accepting role.
             match accepted_iter_uses(caller, iter_val, &none_values) {
                 Ok(true) => {}
-                Ok(false) => continue,
-                Err(refusal) => {
-                    return Some(Err(DeclinedSite {
-                        alloc_val,
-                        poll,
-                        refusal,
-                    }));
-                }
+                Ok(false) => return decline(PollRefusal::NoNextUse),
+                Err(refusal) => return decline(refusal),
             }
             let Some(next) = recognize_iteration(caller, iter_val) else {
-                continue;
+                return decline(PollRefusal::StepShape);
             };
             // The done flag drives the loop alone: it retires with the test.
-            if use_counts.get(&next.done).copied() != Some(1) {
-                continue;
+            let done_uses = use_counts.get(&next.done).copied().unwrap_or(0);
+            if done_uses != 1 {
+                return decline(PollRefusal::DoneUses(done_uses));
             }
             let Some(handler) = caller
                 .label_id_map
                 .iter()
                 .find_map(|(&block, &label)| (label == next.check_label).then_some(BlockId(block)))
             else {
-                continue;
+                return decline(PollRefusal::NoHandler);
             };
             let call_location = super::super::frame_location_placement::reaching_locations(caller)
                 .get(&(next.block, next.index))
