@@ -146,7 +146,7 @@ impl Machine {
             words,
             ListLocking::Gil,
             |m, bytes| {
-                if m.bailed {
+                if m.exits.failed() {
                     return 0;
                 }
                 m.events.push(Event::Call("heap_alloc", std::vec![bytes]));
@@ -206,13 +206,13 @@ impl Machine {
             ListLocking::Gil,
             storage,
             |m, object| {
-                if !m.bailed {
+                if !m.exits.failed() {
                     m.events.push(Event::Call("heap_free", std::vec![object]));
                 }
             },
             |m, pointer, fields| {
                 generate_release_fields(m, pointer, fields, |m, child| {
-                    if !m.bailed {
+                    if !m.exits.failed() {
                         m.events.push(Event::Call("dec_ref", std::vec![child]));
                     }
                 })

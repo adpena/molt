@@ -139,6 +139,107 @@ impl FrameOwner {
     }
 }
 
+/// The failure exits of one [`FrameBuilder::attempt_exits`]. Each value names
+/// one exit and carries the words its fast arm proved. A code generator passes
+/// them as block arguments, so the exit's cold code uses them instead of
+/// re-testing or reloading them: facts flow one way along the edge.
+pub trait AttemptExit<W: Copy>: Sized {
+    /// How many words each exit carries, by exit index.
+    const ARITY: &'static [usize];
+    /// This exit's index into [`Self::ARITY`].
+    fn index(&self) -> usize;
+    /// Word `slot` of this exit, `slot < ARITY[self.index()]`.
+    fn word(&self, slot: usize) -> W;
+    /// The exit `index` carrying `words`, `ARITY[index]` of them.
+    fn rebuild(index: usize, words: &[W]) -> Self;
+}
+
+/// The exit of an attempt whose cold path needs no fact of its fast arm.
+impl<W: Copy> AttemptExit<W> for () {
+    const ARITY: &'static [usize] = &[0];
+    fn index(&self) -> usize {
+        0
+    }
+    fn word(&self, _slot: usize) -> W {
+        unreachable!("the unit exit carries no word")
+    }
+    fn rebuild(_index: usize, _words: &[W]) -> Self {}
+}
+
+/// The most words an interpreted exit carries.
+#[cfg(test)]
+const MAX_EXIT_WORDS: usize = 4;
+
+/// An exit as an interpreter records it: its index and words.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct InterpretedExit {
+    index: usize,
+    words: [u64; MAX_EXIT_WORDS],
+}
+
+#[cfg(test)]
+impl InterpretedExit {
+    pub(crate) fn of<E: AttemptExit<u64>>(exit: &E) -> Self {
+        let index = exit.index();
+        assert!(E::ARITY[index] <= MAX_EXIT_WORDS);
+        let mut words = [0; MAX_EXIT_WORDS];
+        for (slot, word) in words.iter_mut().enumerate().take(E::ARITY[index]) {
+            *word = exit.word(slot);
+        }
+        Self { index, words }
+    }
+
+    pub(crate) fn rebuild<E: AttemptExit<u64>>(self) -> E {
+        E::rebuild(self.index, &self.words[..E::ARITY[self.index]])
+    }
+}
+
+/// An interpreter's open attempts: the exit in force, innermost last, and
+/// the exit the failed `require` took.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct InterpretedExits {
+    in_force: std::vec::Vec<InterpretedExit>,
+    taken: Option<InterpretedExit>,
+}
+
+#[cfg(test)]
+impl InterpretedExits {
+    pub(crate) fn open<E: AttemptExit<u64>>(&mut self, entry: &E) {
+        assert!(
+            self.taken.is_none(),
+            "an attempt nested in a failed fast path"
+        );
+        self.in_force.push(InterpretedExit::of(entry));
+    }
+
+    pub(crate) fn enter<E: AttemptExit<u64>>(&mut self, exit: &E) {
+        self.in_force.push(InterpretedExit::of(exit));
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.in_force.pop().expect("a region left twice");
+    }
+
+    /// A `require` failed: the first failure of the fast path decides.
+    pub(crate) fn fail(&mut self) {
+        if self.taken.is_none() {
+            self.taken = Some(*self.in_force.last().expect("require outside an attempt"));
+        }
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.taken.is_some()
+    }
+
+    /// End the fast path: the exit taken, if a `require` failed.
+    pub(crate) fn close<E: AttemptExit<u64>>(&mut self) -> Option<E> {
+        self.in_force.pop().expect("an attempt closed twice");
+        self.taken.take().map(InterpretedExit::rebuild)
+    }
+}
+
 /// Backend instruction spelling for frame transitions, extending the
 /// backend's one `RecordWordBuilder`. Control flow and layout are owned by
 /// the generators below.
@@ -176,11 +277,37 @@ pub trait FrameBuilder: RecordWordBuilder {
     /// `molt_frame_record_exit(base)`.
     fn exit_slow(&mut self, base: Self::Word);
 
-    /// Run `fast`; a failed [`Self::require`] inside it continues in `slow`,
-    /// which is cold. Both end in one continuation.
-    fn attempt(&mut self, fast: impl FnOnce(&mut Self), slow: impl FnOnce(&mut Self));
-    /// Inside [`Self::attempt`]'s `fast`: continue only when `condition`
-    /// holds.
+    /// Run `fast`. A failed [`Self::require`] inside it leaves by the exit
+    /// in force: `entry`, or the exit of the innermost [`Self::leaving`].
+    /// `slow` is cold and receives the exit with the words its arm proved. A
+    /// code generator runs `slow` once per exit some `require` can take, each
+    /// in its own cold block; an interpreter runs it once, for the exit taken.
+    /// Every path ends in one continuation.
+    fn attempt_exits<E: AttemptExit<Self::Word>>(
+        &mut self,
+        entry: E,
+        fast: impl FnOnce(&mut Self),
+        slow: impl FnMut(&mut Self, E),
+    );
+    /// [`Self::attempt_exits`] with one exit that carries nothing.
+    fn attempt(&mut self, fast: impl FnOnce(&mut Self), slow: impl FnOnce(&mut Self)) {
+        let mut slow = Some(slow);
+        self.attempt_exits((), fast, |b, ()| {
+            (slow
+                .take()
+                .expect("an attempt with one exit leaves by it once"))(b)
+        });
+    }
+    /// Inside `fast`: every failed `require` in `region` leaves by `exit`,
+    /// which must be an exit of the innermost attempt. Words `exit` carries
+    /// are values `region` and the cold path both see unchanged.
+    fn leaving<E: AttemptExit<Self::Word>, R>(
+        &mut self,
+        exit: E,
+        region: impl FnOnce(&mut Self) -> R,
+    ) -> R;
+    /// Inside [`Self::attempt_exits`]'s `fast`: continue only when
+    /// `condition` holds.
     fn require(&mut self, condition: Self::Predicate);
     fn if_then(&mut self, condition: Self::Predicate, then: impl FnOnce(&mut Self));
     /// Run `body` with `index` counting 0, 1, .. `count - 1`, or down from

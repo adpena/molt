@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::codegen_ssa::frame::{self, FrameBody, FramePlacement};
-use molt_codegen_abi::frame_record::{FrameBuilder, FrameProbe};
+use molt_codegen_abi::frame_record::{AttemptExit, FrameBuilder, FrameProbe};
 use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_codegen_abi::list_item::TargetUsizeBuilder;
 use molt_codegen_abi::thread_record::RecordWordBuilder;
@@ -28,8 +28,8 @@ pub(crate) struct NativeFrameSites {
 pub(crate) struct NativeFrameBuilder<'a, 'b> {
     pub(crate) words: NativeWords<'a, 'b>,
     pub(crate) sites: NativeFrameSites,
-    /// The cold block of each open `attempt`, innermost last.
-    pub(crate) slow_blocks: Vec<Block>,
+    /// Each open `attempt`, innermost last.
+    pub(crate) attempts: Vec<NativeAttempt>,
     /// Set only for a task construction (`task_site.rs`).
     pub(crate) tasks: Option<NativeTaskSites>,
 }
@@ -75,18 +75,84 @@ pub(crate) fn emit_frame_probe(
     let mut b = NativeFrameBuilder {
         words: NativeWords { builder },
         sites,
-        slow_blocks: Vec::new(),
+        attempts: Vec::new(),
         tasks: None,
     };
     molt_codegen_abi::frame_record::generate_frame_probe(&mut b, thread, function, code, probe)
 }
 
+/// One open `attempt`: the cold block of each exit some `require` took,
+/// made on first use, and the exit in force with its words, innermost last.
+pub(crate) struct NativeAttempt {
+    arity: &'static [usize],
+    exits: Vec<Option<Block>>,
+    in_force: Vec<(usize, Vec<Value>)>,
+}
+
+fn exit_words<E: AttemptExit<Value>>(exit: &E) -> (usize, Vec<Value>) {
+    let index = exit.index();
+    (
+        index,
+        (0..E::ARITY[index]).map(|slot| exit.word(slot)).collect(),
+    )
+}
+
+/// The one Cranelift spelling of `FrameBuilder::attempt_exits`, for every
+/// builder that wraps a `NativeFrameBuilder` (`frames` reaches it).
+pub(crate) fn native_attempt_exits<'a, 'b, S, E: AttemptExit<Value>>(
+    s: &mut S,
+    frames: for<'s> fn(&'s mut S) -> &'s mut NativeFrameBuilder<'a, 'b>,
+    entry: E,
+    fast: impl FnOnce(&mut S),
+    mut slow: impl FnMut(&mut S, E),
+) {
+    frames(s).attempts.push(NativeAttempt {
+        arity: E::ARITY,
+        exits: vec![None; E::ARITY.len()],
+        in_force: vec![exit_words(&entry)],
+    });
+    fast(s);
+    let attempt = frames(s).attempts.pop().expect("attempt closed twice");
+    let done = frames(s).words.builder.create_block();
+    frames(s).words.builder.ins().jump(done, &[]);
+    // Every `require` of the fast path has branched to its exit by now.
+    for (index, exit) in attempt.exits.into_iter().enumerate() {
+        let Some(exit) = exit else { continue };
+        frames(s).enter_block(exit);
+        let words = frames(s).words.builder.block_params(exit).to_vec();
+        slow(s, E::rebuild(index, &words));
+        frames(s).words.builder.ins().jump(done, &[]);
+    }
+    frames(s).enter_block(done);
+}
+
 impl NativeFrameBuilder<'_, '_> {
-    fn enter_block(&mut self, block: Block) {
+    pub(crate) fn enter_block(&mut self, block: Block) {
         // Every block here is private to the generator and entered once all
         // its predecessors exist.
         self.words.builder.switch_to_block(block);
         self.words.builder.seal_block(block);
+    }
+
+    pub(crate) fn open_exit_region<E: AttemptExit<Value>>(&mut self, exit: &E) {
+        let attempt = self
+            .attempts
+            .last_mut()
+            .expect("an exit region outside a frame attempt");
+        assert_eq!(attempt.arity, E::ARITY, "an exit of another attempt");
+        attempt.in_force.push(exit_words(exit));
+    }
+
+    pub(crate) fn close_exit_region(&mut self) {
+        let attempt = self
+            .attempts
+            .last_mut()
+            .expect("an exit region closed outside a frame attempt");
+        attempt.in_force.pop();
+        assert!(
+            !attempt.in_force.is_empty(),
+            "closed the attempt's entry exit"
+        );
     }
 }
 
@@ -142,30 +208,54 @@ impl FrameBuilder for NativeFrameBuilder<'_, '_> {
     fn exit_slow(&mut self, base: Value) {
         self.words.builder.ins().call(self.sites.exit, &[base]);
     }
-    fn attempt(&mut self, fast: impl FnOnce(&mut Self), slow: impl FnOnce(&mut Self)) {
-        let slow_block = self.words.builder.create_block();
-        let done = self.words.builder.create_block();
-        self.words.builder.set_cold_block(slow_block);
-        self.slow_blocks.push(slow_block);
-        fast(self);
-        self.slow_blocks.pop();
-        self.words.builder.ins().jump(done, &[]);
-        // Every `require` of the fast path has branched here by now.
-        self.enter_block(slow_block);
-        slow(self);
-        self.words.builder.ins().jump(done, &[]);
-        self.enter_block(done);
+    fn attempt_exits<E: AttemptExit<Value>>(
+        &mut self,
+        entry: E,
+        fast: impl FnOnce(&mut Self),
+        slow: impl FnMut(&mut Self, E),
+    ) {
+        native_attempt_exits(self, |b| b, entry, fast, slow);
+    }
+    fn leaving<E: AttemptExit<Value>, R>(
+        &mut self,
+        exit: E,
+        region: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.open_exit_region(&exit);
+        let result = region(self);
+        self.close_exit_region();
+        result
     }
     fn require(&mut self, condition: Value) {
-        let slow_block = *self
-            .slow_blocks
-            .last()
+        let attempt = self
+            .attempts
+            .last_mut()
             .expect("require outside a frame attempt");
+        let (index, words) = attempt
+            .in_force
+            .last()
+            .expect("an attempt has an entry exit");
+        let index = *index;
+        let args: Vec<BlockArg> = words.iter().copied().map(BlockArg::Value).collect();
+        let exit = match attempt.exits[index] {
+            Some(exit) => exit,
+            None => {
+                let builder = &mut *self.words.builder;
+                let exit = builder.create_block();
+                builder.set_cold_block(exit);
+                for &word in words {
+                    let ty = builder.func.dfg.value_type(word);
+                    builder.append_block_param(exit, ty);
+                }
+                attempt.exits[index] = Some(exit);
+                exit
+            }
+        };
         let next = self.words.builder.create_block();
         self.words
             .builder
             .ins()
-            .brif(condition, next, &[], slow_block, &[]);
+            .brif(condition, next, &[], exit, &args);
         self.enter_block(next);
     }
     fn if_then(&mut self, condition: Value, then: impl FnOnce(&mut Self)) {
@@ -268,8 +358,7 @@ impl<'a, 'b> NativeFramePlacement<'a, 'b> {
             frames: NativeFrameBuilder {
                 words: NativeWords { builder },
                 sites,
-                slow_blocks: Vec::new(),
-
+                attempts: Vec::new(),
                 tasks: None,
             },
             thread_record,

@@ -57,19 +57,23 @@ impl molt_codegen_abi::frame_record::FrameBuilder for NativeMethodSiteBuilder<'_
     fn exit_slow(&mut self, base: Value) {
         self.frames.exit_slow(base)
     }
-    fn attempt(&mut self, fast: impl FnOnce(&mut Self), slow: impl FnOnce(&mut Self)) {
-        // The frame builder's attempt, run on this wrapper: the same blocks.
-        let slow_block = self.frames.words.builder.create_block();
-        let done = self.frames.words.builder.create_block();
-        self.frames.words.builder.set_cold_block(slow_block);
-        self.frames.slow_blocks.push(slow_block);
-        fast(self);
-        self.frames.slow_blocks.pop();
-        self.frames.words.builder.ins().jump(done, &[]);
-        enter_private_block(self.frames.words.builder, slow_block);
-        slow(self);
-        self.frames.words.builder.ins().jump(done, &[]);
-        enter_private_block(self.frames.words.builder, done);
+    fn attempt_exits<E: molt_codegen_abi::frame_record::AttemptExit<Value>>(
+        &mut self,
+        entry: E,
+        fast: impl FnOnce(&mut Self),
+        slow: impl FnMut(&mut Self, E),
+    ) {
+        super::frame_record::native_attempt_exits(self, |b| &mut b.frames, entry, fast, slow);
+    }
+    fn leaving<E: molt_codegen_abi::frame_record::AttemptExit<Value>, R>(
+        &mut self,
+        exit: E,
+        region: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.frames.open_exit_region(&exit);
+        let result = region(self);
+        self.frames.close_exit_region();
+        result
     }
     fn require(&mut self, condition: Value) {
         self.frames.require(condition)
@@ -82,10 +86,10 @@ impl molt_codegen_abi::frame_record::FrameBuilder for NativeMethodSiteBuilder<'_
             .builder
             .ins()
             .brif(condition, then_block, &[], done, &[]);
-        enter_private_block(self.frames.words.builder, then_block);
+        self.frames.enter_block(then_block);
         then(self);
         self.frames.words.builder.ins().jump(done, &[]);
-        enter_private_block(self.frames.words.builder, done);
+        self.frames.enter_block(done);
     }
     fn counted_loop(
         &mut self,
@@ -95,13 +99,6 @@ impl molt_codegen_abi::frame_record::FrameBuilder for NativeMethodSiteBuilder<'_
     ) {
         unreachable!("a method site has no loop")
     }
-}
-
-/// Every block a generator opens is private to it and entered once all its
-/// predecessors exist.
-fn enter_private_block(builder: &mut FunctionBuilder<'_>, block: Block) {
-    builder.switch_to_block(block);
-    builder.seal_block(block);
 }
 
 impl MethodSiteBuilder for NativeMethodSiteBuilder<'_, '_> {
@@ -146,8 +143,7 @@ pub(crate) fn emit_method_site_load(
         frames: NativeFrameBuilder {
             words: NativeWords { builder },
             sites,
-            slow_blocks: Vec::new(),
-
+            attempts: Vec::new(),
             tasks: None,
         },
     };
@@ -177,8 +173,7 @@ pub(crate) fn emit_method_site_call(
         frames: NativeFrameBuilder {
             words: NativeWords { builder },
             sites,
-            slow_blocks: Vec::new(),
-
+            attempts: Vec::new(),
             tasks: None,
         },
     };

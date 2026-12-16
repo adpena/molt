@@ -18,8 +18,7 @@ fn list_item_builder<'a, 'b>(
     NativeFrameBuilder {
         words: NativeWords { builder },
         sites,
-        slow_blocks: Vec::new(),
-
+        attempts: Vec::new(),
         tasks: None,
     }
 }

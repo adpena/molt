@@ -204,7 +204,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             release: self.ensure_refcount_helper(RefcountOperation::Release),
             enter: self.runtime_import(RuntimeFn::FrameRecordEnter),
             exit: self.runtime_import(RuntimeFn::FrameRecordExit),
-            slow_blocks: Vec::new(),
+            attempts: Vec::new(),
             task_imports: None,
         };
         let result = body(&mut sites, &words[..params - 1]);

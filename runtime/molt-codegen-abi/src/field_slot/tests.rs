@@ -92,7 +92,7 @@ impl Machine {
 
 impl FieldSlotBuilder for Machine {
     fn or_header_flag(&mut self, pointer: u64, flag: u32) {
-        if self.bailed {
+        if self.exits.failed() {
             return;
         }
         let flags = self.read_bytes(pointer, HEADER_FLAGS_OFFSET, 4) as u32;

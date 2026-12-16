@@ -28,7 +28,7 @@ pub(crate) struct Machine {
     pub(crate) bytes: HashMap<u64, u8>,
     pub(crate) locals: Vec<u64>,
     pub(crate) events: Vec<Event>,
-    pub(crate) bailed: bool,
+    pub(crate) exits: crate::frame_record::InterpretedExits,
     /// What `molt_task_new` returns (`task_site::TaskSiteBuilder`).
     pub(crate) task_new_result: u64,
 }
@@ -101,13 +101,13 @@ impl WordBuilder for Machine {
 
 impl crate::thread_record::RecordWordBuilder for Machine {
     fn load_word(&mut self, address: u64, offset: i32) -> u64 {
-        if self.bailed {
+        if self.exits.failed() {
             return 0;
         }
         self.read_bytes(address, offset, 8)
     }
     fn store_word(&mut self, address: u64, offset: i32, value: u64) {
-        if !self.bailed {
+        if !self.exits.failed() {
             self.write_word(address, offset, value);
         }
     }
@@ -138,7 +138,7 @@ impl FrameBuilder for Machine {
         self.locals.len() - 1
     }
     fn set(&mut self, local: usize, value: u64) {
-        if !self.bailed {
+        if !self.exits.failed() {
             self.locals[local] = value;
         }
     }
@@ -146,7 +146,7 @@ impl FrameBuilder for Machine {
         self.locals[local]
     }
     fn load_header_u32(&mut self, pointer: u64, offset: i32) -> u64 {
-        if self.bailed {
+        if self.exits.failed() {
             return 0;
         }
         self.read_bytes(pointer, offset, 4)
@@ -155,12 +155,12 @@ impl FrameBuilder for Machine {
         left.wrapping_add(right)
     }
     fn retain(&mut self, bits: u64) {
-        if !self.bailed {
+        if !self.exits.failed() {
             self.events.push(Event::Retain(bits));
         }
     }
     fn release(&mut self, bits: u64) {
-        if !self.bailed {
+        if !self.exits.failed() {
             self.events.push(Event::Release(bits));
         }
     }
@@ -170,25 +170,40 @@ impl FrameBuilder for Machine {
     fn exit_slow(&mut self, _base: u64) {
         unreachable!("the modeled sites pop no frame")
     }
-    fn attempt(&mut self, fast: impl FnOnce(&mut Self), slow: impl FnOnce(&mut Self)) {
-        assert!(!self.bailed, "an attempt nested in a failed fast path");
+    fn attempt_exits<E: crate::frame_record::AttemptExit<u64>>(
+        &mut self,
+        entry: E,
+        fast: impl FnOnce(&mut Self),
+        mut slow: impl FnMut(&mut Self, E),
+    ) {
+        self.exits.open(&entry);
         fast(self);
-        if std::mem::take(&mut self.bailed) {
-            slow(self);
+        if let Some(exit) = self.exits.close::<E>() {
+            slow(self, exit);
         }
+    }
+    fn leaving<E: crate::frame_record::AttemptExit<u64>, R>(
+        &mut self,
+        exit: E,
+        region: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.exits.enter(&exit);
+        let result = region(self);
+        self.exits.leave();
+        result
     }
     fn require(&mut self, condition: bool) {
         if !condition {
-            self.bailed = true;
+            self.exits.fail();
         }
     }
     fn if_then(&mut self, condition: bool, then: impl FnOnce(&mut Self)) {
-        if condition && !self.bailed {
+        if condition && !self.exits.failed() {
             then(self);
         }
     }
     fn counted_loop(&mut self, count: u64, descending: bool, mut body: impl FnMut(&mut Self, u64)) {
-        if self.bailed {
+        if self.exits.failed() {
             return;
         }
         for step in 0..count {
