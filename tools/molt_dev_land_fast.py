@@ -98,12 +98,19 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
     progress = _Progress()
     landing = not (args.no_push or args.dry_run or args.keep_going)
     try:
+        subject = (args.subject or "").strip()
+        if args.keep_going and not args.no_push:
+            raise DriverError("--keep-going reports and never lands: add --no-push")
+        if landing and not subject:
+            raise DriverError(
+                "land --fast needs --subject: the landing commit's first line"
+            )
         with (
             _driver().integration_lease(Path(args.repo).resolve(), wait=True)
             if landing
             else nullcontext()
         ):
-            code = _land_fast(args, progress)
+            code = _land_fast(args, progress, subject)
     except DriverError as exc:
         if landing:
             reason = (
@@ -594,7 +601,7 @@ def _differential_regressions(
     return keyed_results.regressions(prior, candidate)
 
 
-def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
+def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> int:
     drv = _driver()
     from tools.molt_dev_controller import integration_controller
     from tools.molt_dev_lanes import validate_lane_handoff
@@ -617,13 +624,6 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
     lane = git.symbolic_head()
     if lane is None:
         raise DriverError("land --fast merges into a branch; this checkout is detached")
-    subject = (args.subject or "").strip()
-    if args.keep_going and not args.no_push:
-        raise DriverError("--keep-going reports and never lands: add --no-push")
-    if not (args.no_push or args.dry_run) and not subject:
-        raise DriverError(
-            "land --fast needs --subject: the landing commit's first line"
-        )
     common_dir = drv._git_common_directory(repo)
     if common_dir is None:
         raise DriverError("cannot resolve the Git common directory")
