@@ -4331,7 +4331,7 @@ mod tests {
             let int = |value| MoltObject::from_int(value).bits();
             let none = MoltObject::none().bits();
             let value = iterator_owned_list(py, &[1]);
-            let sequence = MoltObject::from_ptr(crate::alloc_tuple(py, &[value, value])).bits();
+            let sequence = MoltObject::from_ptr(crate::alloc_tuple(py, &[value; 4])).bits();
             let pair = MoltObject::from_ptr(crate::alloc_tuple(py, &[value, value])).bits();
             let args = MoltObject::from_ptr(crate::alloc_tuple(py, &[pair, pair])).bits();
             let callback =
@@ -4482,24 +4482,28 @@ mod tests {
                     ),
                 };
                 assert!(!crate::exception_pending(py));
+                // Hold one completed row so a reusable cache is shared.
+                // This forces the same allocation boundary for every consumer.
+                let next = || match mode {
+                    0 => {
+                        crate::molt_itertools_batched_next_attached_body(py.core_token(), consumer)
+                    }
+                    1 => crate::molt_itertools_zip_longest_next_attached_body(
+                        py.core_token(),
+                        consumer,
+                    ),
+                    _ => {
+                        crate::molt_itertools_pairwise_next_attached_body(py.core_token(), consumer)
+                    }
+                };
+                let held = next();
+                assert!(!crate::exception_pending(py));
+                assert_ne!(held, none);
                 {
                     let _budget = DenyKwdMarkAllocations::enter();
-                    let result = match mode {
-                        0 => crate::molt_itertools_batched_next_attached_body(
-                            py.core_token(),
-                            consumer,
-                        ),
-                        1 => crate::molt_itertools_zip_longest_next_attached_body(
-                            py.core_token(),
-                            consumer,
-                        ),
-                        _ => crate::molt_itertools_pairwise_next_attached_body(
-                            py.core_token(),
-                            consumer,
-                        ),
-                    };
-                    assert_eq!(result, none);
+                    assert_eq!(next(), none);
                 }
+                dec_ref_bits(py, held);
                 assert_kwd_mark_memory_error(py);
                 let error = kwd_mark_error_identity(py);
                 unsafe {

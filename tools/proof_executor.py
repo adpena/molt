@@ -738,12 +738,15 @@ def execute_commands[CommandT: ReceiptCommand](
             if record.get("executor_error"):
                 reason = f"{reason}: {record['executor_error']}"
             print(f"proof-plan: failed {record['id']}: {reason}", file=sys.stderr)
-        if not failures:
-            for reason in execution["global_stop_reasons"]:
-                print(f"proof-plan: stopped: {reason}", file=sys.stderr)
+        outcome = (
+            f"failed={len(failures)}"
+            if failures
+            else f"stopped={'; '.join(execution['global_stop_reasons']) or 'execution incomplete'} "
+            f"cancelled={execution['cancelled_commands']} skipped={execution['skipped_commands']}"
+        )
         print(
             f"proof-plan: family={receipt['family']} status=failure "
-            f"failed={len(failures)}; receipt={receipt_path}",
+            f"{outcome}; receipt={receipt_path}",
             file=sys.stderr,
         )
     if custody_errors:

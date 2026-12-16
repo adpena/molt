@@ -1798,6 +1798,10 @@
       "context": "Attached",
       "physical_symbol": "__molt_collections_index_i64_with_overflow__molt_context_66fa900595616b00"
     },
+    "__molt_collections_index_ssize": {
+      "context": "Attached",
+      "physical_symbol": "__molt_collections_index_ssize__molt_context_66fa900595616b00"
+    },
     "__molt_collections_is_truthy": {
       "context": "Attached",
       "physical_symbol": "__molt_collections_is_truthy__molt_context_66fa900595616b00"
@@ -13622,6 +13626,18 @@
       "context": "Attached",
       "physical_symbol": "molt_resource_on_free__molt_context_66fa900595616b00"
     },
+    "molt_result_cache_initial": {
+      "context": "Attached",
+      "physical_symbol": "molt_result_cache_initial__molt_context_66fa900595616b00"
+    },
+    "molt_result_cache_step": {
+      "context": "Attached",
+      "physical_symbol": "molt_result_cache_step__molt_context_66fa900595616b00"
+    },
+    "molt_result_cache_store": {
+      "context": "Attached",
+      "physical_symbol": "molt_result_cache_store__molt_context_66fa900595616b00"
+    },
     "molt_reversed_builtin": {
       "context": "Attached",
       "physical_symbol": "molt_reversed_builtin__molt_context_66fa900595616b00"
@@ -18281,6 +18297,7 @@
     "__molt_collections_exception_pending__molt_context_66fa900595616b00": "__molt_collections_exception_pending__molt_context_66fa900595616b00",
     "__molt_collections_inc_ref_bits__molt_context_66fa900595616b00": "__molt_collections_inc_ref_bits__molt_context_66fa900595616b00",
     "__molt_collections_index_i64_with_overflow__molt_context_66fa900595616b00": "__molt_collections_index_i64_with_overflow__molt_context_66fa900595616b00",
+    "__molt_collections_index_ssize__molt_context_66fa900595616b00": "__molt_collections_index_ssize__molt_context_66fa900595616b00",
     "__molt_collections_is_truthy__molt_context_66fa900595616b00": "__molt_collections_is_truthy__molt_context_66fa900595616b00",
     "__molt_collections_object_type_id": "__molt_collections_object_type_id",
     "__molt_collections_raise_exception__molt_context_66fa900595616b00": "__molt_collections_raise_exception__molt_context_66fa900595616b00",
@@ -23867,6 +23884,9 @@
     "molt_require_intrinsic_runtime__molt_context_66fa900595616b00": "molt_require_intrinsic_runtime__molt_context_66fa900595616b00",
     "molt_resource_on_allocate__molt_context_66fa900595616b00": "molt_resource_on_allocate__molt_context_66fa900595616b00",
     "molt_resource_on_free__molt_context_66fa900595616b00": "molt_resource_on_free__molt_context_66fa900595616b00",
+    "molt_result_cache_initial__molt_context_66fa900595616b00": "molt_result_cache_initial__molt_context_66fa900595616b00",
+    "molt_result_cache_step__molt_context_66fa900595616b00": "molt_result_cache_step__molt_context_66fa900595616b00",
+    "molt_result_cache_store__molt_context_66fa900595616b00": "molt_result_cache_store__molt_context_66fa900595616b00",
     "molt_reversed_builtin__molt_context_66fa900595616b00": "molt_reversed_builtin__molt_context_66fa900595616b00",
     "molt_rlock_acquire__molt_context_66fa900595616b00": "molt_rlock_acquire__molt_context_66fa900595616b00",
     "molt_rlock_acquire_restore__molt_context_66fa900595616b00": "molt_rlock_acquire_restore__molt_context_66fa900595616b00",

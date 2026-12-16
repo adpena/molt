@@ -2548,13 +2548,25 @@ fn run_shared_thread(
     touch_tls_guard();
     let cleaned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let execution = crate::concurrency::RuntimeExecutionGuard::enter_with_worker_cleanup();
-        let payload_failed =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(payload)).is_err();
-        handle.release_call(execution.token());
-        crate::state::thread_state::detach_current(
-            execution.token(),
-            crate::runtime_state(execution.token()),
-        );
+        let run = || {
+            let payload_failed =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(payload)).is_err();
+            handle.release_call(execution.token());
+            crate::state::thread_state::detach_current(
+                execution.token(),
+                crate::runtime_state(execution.token()),
+            );
+            payload_failed
+        };
+        #[cfg(test)]
+        let run = || match crate::runtime_state(execution.token())
+            .reference_document
+            .get()
+        {
+            Some(document) => document.with_thread(run),
+            None => run(),
+        };
+        let payload_failed = run();
         drop(execution);
         payload_failed
     }));
