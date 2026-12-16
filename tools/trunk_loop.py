@@ -1672,6 +1672,7 @@ class FarmDemand:
 
     access: CargoTargetAccess
     reclaim_bytes: int | None = None
+    build_bytes: int | None = None
 
     @classmethod
     def selected(cls, cells: list[str], landing: dict | None) -> FarmDemand:
@@ -1683,16 +1684,41 @@ class FarmDemand:
             return cls(CargoTargetAccess.NONE, landing["reclaim_bytes"])
         if cells != ["landing"] or not landing or not landing.get("gates"):
             return cls(CargoTargetAccess.SHARED)
-        return cls.from_gates(decode_gates(landing["gates"]))
+        gates = decode_gates(landing["gates"])
+        measurements = landing.get("gate_resources", [None] * len(gates))
+        return cls.from_gates(
+            gates,
+            [item.get("build_growth_bytes") if item else None for item in measurements],
+        )
 
     @classmethod
-    def from_gates(cls, gates: Sequence[SelectedGate]) -> FarmDemand:
+    def from_gates(
+        cls, gates: Sequence[SelectedGate], sizes: Sequence[int | None] | None = None
+    ) -> FarmDemand:
         from tools.proof_plan import CargoTargetAccess
+        from tools.molt_dev_gates import disposable_build
 
         if not gates:
             return cls(CargoTargetAccess.SHARED)
+        # Cold product estimate rounds up the largest measured individual
+        # build (1.348 GB). Keep producers until the run ends. Private
+        # products are released on guard closure and reuse the same space.
+        retained = peak = 0
+        for gate, size in zip(
+            gates, sizes if sizes is not None else [None] * len(gates), strict=True
+        ):
+            if gate.cargo_target_access is CargoTargetAccess.NONE:
+                continue
+            if size is None:
+                size = 1_350_000_000
+            if type(size) is not int or size <= 0:
+                raise ValueError("invalid gate build growth")
+            peak = max(peak, retained + size)
+            if not disposable_build(gate):
+                retained += size
         return cls(
-            CargoTargetAccess.union([gate.cargo_target_access for gate in gates])
+            CargoTargetAccess.union([gate.cargo_target_access for gate in gates]),
+            build_bytes=peak,
         )
 
     @property
@@ -1717,7 +1743,11 @@ class FarmDemand:
             return 0
         if not self.builds:
             return scratch_budget_bytes({})
-        return host.proof_build_gb * 1024**3
+        return (
+            self.build_bytes
+            if self.build_bytes is not None
+            else host.proof_build_gb * 1024**3
+        )
 
 
 def add_cost_argument(parser: argparse.ArgumentParser) -> None:
@@ -1883,6 +1913,9 @@ def start(
                         deficit=deficit,
                     )
                     reserve()
+            # Transfer custody before even the first worktree can be created.
+            if owner is not None:
+                start_retirement(record_path, inventory_path=args.inventory_path)
             script = _prepare_launch(
                 args,
                 host,
@@ -1893,10 +1926,6 @@ def start(
                 repo,
                 landing,
             )
-            if owner is not None:
-                # A worker may start only once its independent collector is
-                # armed. OS lease release transfers custody even on SIGKILL.
-                start_retirement(record_path, inventory_path=args.inventory_path)
         except BaseException as exc:
             # No worker was launched: the run is over, with its reason.
             transition(
@@ -3153,8 +3182,11 @@ test "$(cat {owner})" = {shlex.quote(record["nonce"])}
 
 
 def worktree_retirement_script(host, allocations: list[tuple[str, str]]) -> str:
-    """Remove each worktree only when git registers that exact path at the run's
-    commit; anything else at the path is retained and fails the retirement."""
+    """A detached gate may check out another revision before cancellation.
+
+    Bind to the registered path and birth of its private HEAD reflog.
+    Never remove an attached branch or an unrelated registration.
+    """
     if host.is_windows:
         rows = ",".join(f"@({ps(path)},{ps(commit)})" for path, commit in allocations)
         return (
@@ -3166,7 +3198,10 @@ def worktree_retirement_script(host, allocations: list[tuple[str, str]]) -> str:
             " $path=$row[0]; $head=$row[1]; $found=$false; $tree=$null\n"
             " foreach ($line in $listing) {\n"
             "  if ($line.StartsWith('worktree ')) { $tree=$line.Substring(9).Replace('/','\\') }\n"
-            "  elseif ($line.StartsWith('HEAD ') -and $tree -ieq $path -and $line.Substring(5) -ceq $head) { $found=$true }\n"
+            "  elseif ($line -eq 'detached' -and $tree -ieq $path) {\n"
+            "   $birth=git -C $path reflog show --format=%H HEAD | Select-Object -Last 1\n"
+            "   if (!$LASTEXITCODE -and $birth -ceq $head) { $found=$true }\n"
+            "  }\n"
             " }\n"
             " if ($found) { git -C $repo worktree remove --force $path; if ($LASTEXITCODE) { exit $LASTEXITCODE } }\n"
             ' elseif (Test-Path -LiteralPath $path) { throw "$path is not this run\'s registered worktree at $head; retained" }\n'
@@ -3180,8 +3215,10 @@ def worktree_retirement_script(host, allocations: list[tuple[str, str]]) -> str:
     for path, commit in allocations:
         lines.append(
             f"path={shlex.quote(path)}; head={shlex.quote(commit)}\n"
-            'if printf \'%s\\n\' "$listing" | awk -v p="$path" -v c="$head" '
-            '\'$1=="worktree" {w=substr($0, 10)} $1=="HEAD" {if (w==p && $2==c) f=1} END {exit !f}\'; then\n'
+            'if printf \'%s\\n\' "$listing" | awk -v p="$path" '
+            '\'$1=="worktree" {w=substr($0, 10)} $1=="detached" && w==p {f=1} END {exit !f}\' &&\n'
+            '   test ! -L "$path" &&\n'
+            '   test "$(git -C "$path" reflog show --format=%H HEAD | tail -1)" = "$head"; then\n'
             ' git -C "$repo" worktree remove --force "$path"\n'
             'elif [ -e "$path" ] || [ -L "$path" ]; then\n'
             ' echo "$path is not this run\'s registered worktree at $head; retained" >&2; exit 3\n'
@@ -3855,6 +3892,7 @@ def require_worker_capacity(
     *,
     held_slot_fd: int | None = None,
     builds: bool = True,
+    build_bytes: int | None = None,
 ) -> BatchReservation:
     """The run's build capacity: its stage, checkout and toolchain volumes.
 
@@ -3900,7 +3938,9 @@ def require_worker_capacity(
             )
             require_scratch_capacity(paths, env=env, measure_free_bytes=measure)
         return BatchReservation(scratch_budget_bytes(env))
-    growth = host.proof_build_gb * 1024**3 + scratch_budget_bytes(env)
+    growth = (
+        build_bytes if build_bytes is not None else host.proof_build_gb * 1024**3
+    ) + scratch_budget_bytes(env)
     if host.os is not authorities().HostOS.LINUX:
         require_build_capacity(
             paths, env=env, measure_free_bytes=measure, committed_bytes=growth
@@ -3921,7 +3961,19 @@ def require_worker_capacity(
                 continue
             handle = _try_acquire_file_lock(lock, create=False)
             if handle is None:
-                peers += 1
+                # A peer may still be publishing its intent, or running an
+                # older controller. Never substitute our own build for it.
+                try:
+                    marker, amount = lock.read_text(encoding="ascii").splitlines()
+                    _, pid, fd = marker.split()
+                    if (
+                        not lock.samefile(f"/proc/{int(pid)}/fd/{int(fd)}")
+                        or int(amount) <= 0
+                    ):
+                        raise ValueError("unbound slot")
+                    peers += int(amount)
+                except (OSError, ValueError):
+                    peers += host.proof_build_gb * 1024**3 + scratch_budget_bytes(env)
             else:
                 _release_file_lock(handle)
 
@@ -3932,13 +3984,11 @@ def require_worker_capacity(
             artifact_root=root,
             measure_free_bytes=measure,
             committed_bytes=growth,
-            backing_commitment_bytes=peers * growth,
+            backing_commitment_bytes=peers,
         )
 
     admission = batch_capacity()
-    goal = max(
-        reclaim_target_bytes(env), minimum_headroom_bytes(env) + growth * (1 + peers)
-    )
+    goal = max(reclaim_target_bytes(env), minimum_headroom_bytes(env) + growth + peers)
     if not isinstance(admission, DiskCapacityError):
         if admission.below_reclaim_target(stage, goal):
             collect_farm_targets(
@@ -4477,6 +4527,11 @@ def worker(record_path: Path) -> int:
                 # The next holder may be a controller that does not write
                 # its purpose. Bind this hint to our live descriptor.
                 marker = f"{purpose.value} {os.getpid()} {lock.file.fileno()}\n"
+                from molt.disk_capacity import scratch_budget_bytes
+
+                # Keep the descriptor-bound purpose on the first line.
+                commitment = demand.backing_bytes(host) + scratch_budget_bytes(env)
+                marker += f"{commitment}\n"
                 lock.file.truncate(0)
                 lock.file.write(marker.encode("ascii"))
             write_json(stage / "worker-slot.json", slot.index)
@@ -4523,6 +4578,7 @@ def worker(record_path: Path) -> int:
                 env,
                 held_slot_fd=slot_fd if slot.index is not None else None,
                 builds=demand.builds,
+                build_bytes=demand.build_bytes,
             )
         if target is not None:
             root = target.parent.parent

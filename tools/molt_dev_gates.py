@@ -149,6 +149,7 @@ class Progress(Protocol):
 @dataclass(frozen=True)
 class GateOutcome:
     guard_result: harness_memory_guard.GuardedCompletedProcess[str]
+    build_growth_bytes: int | None = None
 
     @property
     def returncode(self) -> int:
@@ -583,6 +584,14 @@ class GateRuntime:
         return context
 
 
+def disposable_build(gate: SelectedGate) -> bool:
+    """These products have no reader beyond the gate guard."""
+    return gate.cargo_target_access in (
+        CargoTargetAccess.SHARED_CHILD,
+        CargoTargetAccess.ISOLATED,
+    ) or gate.argv[:2] == ("cargo", "test")
+
+
 class GateWorkspace:
     """Own one gate directory until closure or transfer to the service fence."""
 
@@ -633,16 +642,29 @@ def _run_gate_workspace(
         # Test executables and selector builds have no downstream reader.
         # Producer commands (notably runtime-wasm-signatures) still publish
         # to the run target until their dependent checks finish.
-        if gate.cargo_target_access in (
-            CargoTargetAccess.SHARED_CHILD,
-            CargoTargetAccess.ISOLATED,
-        ) or gate.argv[:2] == ("cargo", "test"):
+        if disposable_build(gate):
             target = str(work / "cargo")
             overrides.update(CARGO_TARGET_DIR=target, MOLT_DIFF_CARGO_TARGET_DIR=target)
+        # Sample the existing workspace volume before guard cleanup. This
+        # interval can include peers, and is not an allocation guarantee.
+        free = None
+        if gate.cargo_target_access is not CargoTargetAccess.NONE:
+            try:
+                free = shutil.disk_usage(work).free
+            except OSError:
+                pass
         outcome = runtime.run_captured_gate(
             argv, runtime.repo, environment.overlay(overrides), cancelled, streams
         )
         guard.closed = outcome.guard_result.descendants_closed is True
+        if free is not None and guard.closed:
+            try:
+                growth = free - shutil.disk_usage(work).free
+            except OSError:
+                pass
+            else:
+                if growth > 0:
+                    outcome = replace(outcome, build_growth_bytes=growth)
     return outcome
 
 
@@ -1209,6 +1231,7 @@ def gate_cost_key(argv: Sequence[str]) -> str:
 class GateObservation:
     peak_bytes: int
     cpus: int | None
+    build_growth_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.peak_bytes) is not int or self.peak_bytes < 1:
@@ -1273,8 +1296,14 @@ def recorded_gate_history(candidates: Iterable[Path]) -> GateHistory:
                 and math.isfinite(cpu / wall)
             ):
                 cpus = max(cpus or 1, math.ceil(cpu / wall))
+            growth = record.get("build_growth_bytes")
+            prior = previous.build_growth_bytes if previous else None
             resources[key, profile] = GateObservation(
-                max(peak, previous.peak_bytes) if previous else peak, cpus
+                max(peak, previous.peak_bytes) if previous else peak,
+                cpus,
+                max(prior or 0, growth)
+                if type(growth) is int and growth > 0
+                else prior,
             )
     return GateHistory(seconds, resources)
 
@@ -2903,6 +2932,8 @@ def _run_executor_block(
             record["child_cpu_seconds"] = outcome.guard_result.child_cpu_seconds
             record["duration_seconds"] = round(time.monotonic() - started, 6)
             record["peak_rss_bytes"] = outcome.peak_rss_bytes
+            if outcome.build_growth_bytes is not None:
+                record["build_growth_bytes"] = outcome.build_growth_bytes
             record["returncode"] = outcome.returncode
             record["dropped_output_bytes"] = outcome.guard_result.dropped_output_bytes
             launched = False

@@ -605,6 +605,16 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     request = {"gates": gate_records([SelectedGate(("python", "-V"), ("python",))])}
     demand = trunk_loop.FarmDemand.selected(["landing"], request)
     assert not demand.builds
+    tests = [
+        SelectedGate(("cargo", "test", "-p", name), ("cargo",))
+        for name in ("one", "two")
+    ]
+    producer = SelectedGate(("cargo", "build"), ("cargo",))
+    mixed = {
+        "gates": gate_records([producer, *tests]),
+        "gate_resources": [{"build_growth_bytes": size} for size in (30, 70, 40)],
+    }
+    assert trunk_loop.FarmDemand.selected(["landing"], mixed).backing_bytes(host) == 100
     assert 0 < demand.backing_bytes(host) < 25 * 1024**3
     light = trunk_loop._acquire_worker_slot(
         tmp_path,
