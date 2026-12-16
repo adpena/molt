@@ -729,6 +729,15 @@ class BuildVolumeHeld(DiskCapacityError):
         )
 
 
+@dataclass(frozen=True, slots=True)
+class LimaSlotPool:
+    """Holds proven to compete for the same numbered worker locks."""
+
+    workers: int
+    reservations: frozenset[tuple[str, str]]
+    incoming_shared: bool
+
+
 @dataclass(frozen=True, order=True, slots=True)
 class BuildVolume:
     """The filesystem or APFS container that supplies build capacity."""
@@ -827,8 +836,16 @@ class BuildVolume:
         finally:
             _release_file_lock(handle)
 
-    def _committed_bytes(self) -> int:
-        committed = 0
+    def _committed_bytes(
+        self, growth: int = 0, pool: LimaSlotPool | None = None
+    ) -> int:
+        # Only the largest concurrently executable set can write together.
+        # A new or unknown hold outside the validated snapshot pays in full.
+        numbered = []
+        committed = growth
+        if pool is not None and pool.incoming_shared:
+            numbered.append(growth)
+            committed = 0
         for active in self._reservations():
             try:
                 reserved = int(active.read_bytes())
@@ -837,7 +854,15 @@ class BuildVolume:
                 continue
             if reserved < 0:
                 raise self._busy(f"an invalid Lima reservation at {active}")
-            committed += reserved
+            commit, _, owner = active.stem.partition(".")
+            if pool is not None and (commit, owner) in pool.reservations:
+                numbered.append(reserved)
+            else:
+                committed += reserved
+        if pool is not None:
+            if pool.workers < 1:
+                raise ValueError("Lima needs a positive slot count")
+            committed += sum(sorted(numbered, reverse=True)[: pool.workers])
         return committed
 
     def lima_room(
@@ -846,13 +871,14 @@ class BuildVolume:
         growth_bytes: int,
         *,
         kind: StorageClass,
+        pool: LimaSlotPool | None = None,
         measure_free_bytes: FreeSpaceMeasurement | None = None,
     ) -> DiskCapacityReceipt:
         """Advisory for placement. Repeat under the reservation lock to admit."""
         return require_storage_capacity(
             (path,),
             kind=kind,
-            additional_bytes=self._committed_bytes() + growth_bytes,
+            additional_bytes=self._committed_bytes(growth_bytes, pool),
             measure_free_bytes=measure_free_bytes,
         )
 
@@ -864,6 +890,7 @@ class BuildVolume:
         growth_bytes: int,
         *,
         kind: StorageClass = "cargo-target",
+        pool: LimaSlotPool | None = None,
         measure_free_bytes: FreeSpaceMeasurement | None = None,
     ) -> None:
         from molt.file_locks import _release_file_lock, _try_acquire_file_lock
@@ -879,7 +906,11 @@ class BuildVolume:
                 raise self._busy("a replaced backing device")
             reservation = self._reservation(commit, owner)
             self.lima_room(
-                path, growth_bytes, kind=kind, measure_free_bytes=measure_free_bytes
+                path,
+                growth_bytes,
+                kind=kind,
+                pool=pool,
+                measure_free_bytes=measure_free_bytes,
             )
             atomic_write_bytes(
                 reservation, str(growth_bytes).encode("ascii"), exclusive=True
