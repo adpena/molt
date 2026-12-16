@@ -1236,6 +1236,9 @@ the next observation. Changing the time zone requires refreshing the
 platform's local time conversion state on both transitions. Wall time,
 entropy and external state can still affect a guest. A mismatch on an
 uncontrolled input requires investigation before attribution.
+One Linux stream at `d49238bee9` agreed with native and CPython 3.15 on
+all five environment witnesses. The symbol hash and time-zone constants
+for Kolkata, St Johns, Sydney and UTC required no output normalization.
 
 A shared runtime worker borrows its observation only while executing
 and releasing its call. The runtime origin already owns admission and
@@ -1694,11 +1697,26 @@ Use the same differential entry for three questions on a file list.
   difference, disagreement below matching TIR, or a common wrong answer.
   That last class includes shared runtime and stdlib faults. It cannot
   locate the defect uniquely. Missing executions remain unresolved.
+  A TIR difference with a different compiled trace still requires the
+  native comparison. Both can share a wrong prefix. In HF-1245 at
+  `30e08d818e`, frontend TIR and native first differed from CPython at
+  stdout byte 244 on the same memo lookup. The oracle then stopped at
+  a missing private default. The fixture now iterates exposed defaults.
+  Native matched CPython on
+  `stdlib/statistics_full_surface_intrinsics_basic.py` while frontend
+  TIR first differed at stdout byte 1,884. Neither witness first
+  diverged at a later optimization pass.
   Read each target's route on its TIR output line as the program finishes.
   The JSON table collects the same routes at the end of the run.
 * Name the first differing stage with `--tir-reference --tir-scope passes`
   (the default scope). Replay accepted transformations in order. A final
   observation alone cannot name the first differing pass.
+  At the first failing boundary, report the first differing byte or
+  length for each output stream and the exit status if different.
+  A stdout mismatch previously hid any concurrent diagnostic or exit
+  change. Reclaim each anonymous file range after its comparison,
+  including on disagreement. Reporting stdout before stderr
+  does not establish temporal order between the streams.
 * Check the same corpus after a change with
   `--tir-reference --tir-baseline before.json --json-output after.json`.
   Compare the SHA-256 of each length-prefixed byte stream followed by the
@@ -1942,8 +1960,9 @@ establishes success even when an earlier exception remains pending.
   The test runtime and the image share one first-failure record for the
   observation. A worker with no attached image records its callback kind
   there before raising the temporary exception. Catching that exception
-  cannot convert a refusal into a guest result. Only the record crosses
-  threads. The interpreter image and its borrowed values stay local.
+  cannot convert a refusal into a guest result. Shared runtime workers
+  borrow the document under the scoped publication described above.
+  Each worker keeps its activation stack and runtime token local.
 
 Reuse the corpus entry, debug prefix bisect and pass deltas for routing,
 first difference and before/after comparisons. The SimpleIR solver tool
