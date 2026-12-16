@@ -325,14 +325,6 @@ class SerializationObjectAttrOpsMixin(GeneratorMixinBase):
                     "out": op.result.name,
                 }
             )
-        elif op.kind == FrontendKinds.DEC_REF:
-            ctx.json_ops.append(
-                {
-                    "kind": "dec_ref",
-                    "args": [arg.name for arg in op.args],
-                    "out": op.result.name,
-                }
-            )
         elif op.kind == FrontendKinds.IDENTITY_ALIAS:
             if (
                 op.args

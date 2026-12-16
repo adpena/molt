@@ -244,6 +244,8 @@ primitive_operator_effect_cases = [
 #   - temporary_release_opcodes - opcode-only callback-cause fact: the only
 #                  Python callback is finalizing a drop-inserted temporary.
 #                  Frame-location placement does not treat it as a read.
+#   - custody_end_opcodes - opcode-only def-use fact: the op ends Python's
+#                  custody of its operands and reads none of them.
 #   - inliner_numeric_raw_lane_consumer_opcodes - opcode-only fact for direct
 #                  call results that feed scalar numeric consumers. The inliner
 #                  owns call/result shape and safety gates; this registry owns
@@ -313,10 +315,10 @@ pass_delta_generic_call_opcodes = [
 pass_delta_direct_call_opcodes = ["Call"]
 pass_delta_method_call_opcodes = ["CallMethod", "CallLoadedMethod"]
 pass_delta_runtime_helper_call_opcodes = ["CallBuiltin"]
-pass_delta_rc_event_opcodes = ["IncRef", "DecRef", "DelBoundary"]
+pass_delta_rc_event_opcodes = ["IncRef", "DecRef", "CustodyEnd"]
 pass_delta_inc_ref_opcodes = ["IncRef"]
 pass_delta_dec_ref_opcodes = ["DecRef"]
-pass_delta_del_boundary_opcodes = ["DelBoundary"]
+pass_delta_custody_end_opcodes = ["CustodyEnd"]
 pass_delta_exception_event_opcodes = [
     "Raise",
     "CheckException",
@@ -404,7 +406,7 @@ simpleir_exception_semantics_kinds = [
 ]
 simpleir_deterministic_lifetime_semantics_kinds = [
     "inc_ref", "dec_ref", "borrow", "release",
-    "free", "del_boundary", "delete_var",
+    "free", "custody_end", "delete_var",
 ]
 # Terminal drop-phase completion markers prove pipeline state but perform no
 # runtime lifetime action. They need explicit neutral classification because
@@ -579,7 +581,7 @@ simpleir_iterable_protocol_semantics_kinds = [
     "string_join", "unpack_sequence", "unpack_star", "list_fill_new",
     "for_iter", "iter_next", "iter_next_unboxed", "iter_next_unpack2",
     "callargs_expand_star",
-    "iter", "get_iter", "for_iter_start", "for_iter_end",
+    "iter", "for_iter_start", "for_iter_end",
 ]
 simpleir_object_model_semantics_kinds = [
     "const_none", "const_bytes",
@@ -988,7 +990,6 @@ classifier_owned_value = [
     "is_native_awaitable",
     "isinstance",
     "issubclass",
-    "iter",
     "len",
     "list_append",
     "list_clear",
@@ -1170,7 +1171,7 @@ canonicalize_binary_rules = [
 opcode_has_local_only_operands_opcodes = [
     "CheckException",
     "DecRef",
-    "DelBoundary",
+    "CustodyEnd",
     "DeleteVar",
     "AsyncWorkPending",
     "ExceptionPending",
@@ -1294,16 +1295,15 @@ generator_fusion_poll_reject_opcodes = [
 
 # generator_fusion_iter_use_roles: allowed uses of the raw iterator value while
 # proving a generator poll can be fused. IterNextUnboxed is the required consuming next
-# use; Is is the tolerated not-iterable/None guard; DecRef is the loop exit's
-# release of its iterator (CPython's END_FOR/POP_TOP, HF-492), which the splice
+# use; CustodyEnd is the loop
+# exit's custody end of its iterator (CPython's END_FOR/POP_TOP, HF-492), which the splice
 # deletes because the elided frame has no object and its promoted slots are
 # released by their own SSA lifetimes. Any other use is a recorded refusal
 # (PollRefusal::IteratorUse). generator_fusion still verifies operand position
 # and terminator non-use.
 generator_fusion_iter_use_roles = [
     { opcode = "IterNextUnboxed", role = "next_use" },
-    { opcode = "Is", role = "none_guard" },
-    { opcode = "DecRef", role = "exit_release" },
+    { opcode = "CustodyEnd", role = "exit_release" },
 ]
 
 # state_machine_opcodes: generator/async/coroutine suspension machinery that
@@ -1321,6 +1321,15 @@ generator_fusion_iter_use_roles = [
 # finalizer as a location read (call_anatomy.md, "Location publication cost",
 # M2.1). Every member must have may_call_python = true.
 temporary_release_opcodes = ["DecRef"]
+
+# custody_end_opcodes: a custody end states that Python's reference to its
+# operand ends at this point (`del x`, a rebinding, a loop's END_FOR, a
+# protected region's exit). It is not a reader. A value that only its own
+# custody ends name is unobserved, and a pass that retires the value retires
+# its custody ends with it. Drop insertion is the one consumer that turns a
+# custody end into a release (DecRef when the root is pass-owned, nothing
+# otherwise); no custody end reaches codegen (HF-492).
+custody_end_opcodes = ["CustodyEnd"]
 
 state_machine_opcodes = [
     "AllocTask",
@@ -2012,9 +2021,11 @@ alias_slot_typed_store_opcodes = [
     "StoreAttr",
 ]
 
+# A custody end becomes a DecRef or nothing, so it observes no slot either.
 alias_slot_never_observer_opcodes = [
     "CheckException",
     "DecRef",
+    "CustodyEnd",
     "IncRef",
 ]
 
@@ -2703,7 +2714,7 @@ opcode = "DeleteVar"
 operand = 1
 
 [[explicit_release_operand]]
-opcode = "DelBoundary"
+opcode = "CustodyEnd"
 operand = "all"
 
 # ===========================================================================
@@ -4133,7 +4144,7 @@ result_absorbs_operands = false
 # The drop phase normalizes it to DecRef when the root is pass-owned and deletes
 # it otherwise, so backend lowerings never need a second release authority.
 [[opcode]]
-name = "DelBoundary"
+name = "CustodyEnd"
 integer_operand_use = "never"
 may_call_python = true
 may_throw = false
@@ -5362,9 +5373,9 @@ aliases = ["release"]
 mapper_opcode = "DecRef"
 
 [[kind]]
-canonical = "del_boundary"
+canonical = "custody_end"
 aliases = []
-mapper_opcode = "DelBoundary"
+mapper_opcode = "CustodyEnd"
 
 [[kind]]
 canonical = "build_list"
@@ -5391,8 +5402,10 @@ canonical = "build_slice"
 aliases = []
 mapper_opcode = "BuildSlice"
 
+# Both fronts and the runtime call name unary iteration `iter`; it is the one
+# spelling of GetIter.
 [[kind]]
-canonical = "get_iter"
+canonical = "iter"
 aliases = []
 mapper_opcode = "GetIter"
 
@@ -6876,9 +6889,11 @@ opcode = "Is"
 kind = "IS_NOT"
 opcode = "IsNot"
 
+# A custody end never raises: its release runs a finalizer whose exception
+# CPython reports as unraisable.
 [[frontend_check_exception_skip]]
-kind = "DEC_REF"
-opcode = "DecRef"
+kind = "CUSTODY_END"
+opcode = "CustodyEnd"
 
 [[frontend_check_exception_skip]]
 kind = "TUPLE_NEW"
@@ -7259,6 +7274,9 @@ mapper_opcode = "TaskWait"
 # Stage-1 runtime-call meaning. Function signatures and result custody belong to
 # runtime/runtime_abi.toml. Native/JIT/LLVM use its generic entrypoint;
 # source backends must check their declared carrier specialization.
+# molt_iter_checked raises TypeError for a non-iterable and returns None only
+# with that exception pending, so the exception check that follows iteration
+# start, before any read of the result, is the only test a front emits.
 [[runtime_call]]
 kind = "abs"
 function = "molt_abs_builtin"

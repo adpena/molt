@@ -346,7 +346,6 @@ _EXCEPTION_REGION_NESTING_ROLES = {
 _GENERATOR_FUSION_ITER_USE_ROLES = {
     "none": "None",
     "next_use": "NextUse",
-    "none_guard": "NoneGuard",
     "exit_release": "ExitRelease",
 }
 _FUZZ_TIR_ATTR_PAYLOAD_RULES = {
@@ -472,7 +471,7 @@ _PASS_DELTA_FACT_FIELDS = (
     ("pass_delta_rc_event_opcodes", "rc_event"),
     ("pass_delta_inc_ref_opcodes", "inc_ref"),
     ("pass_delta_dec_ref_opcodes", "dec_ref"),
-    ("pass_delta_del_boundary_opcodes", "del_boundary"),
+    ("pass_delta_custody_end_opcodes", "custody_end"),
     ("pass_delta_exception_event_opcodes", "exception_event"),
     ("pass_delta_heap_alloc_opcodes", "heap_alloc"),
 )
@@ -501,6 +500,7 @@ _OPCODE_FACT_SETS = (
     "generator_fusion_poll_reject_opcodes",
     "state_machine_opcodes",
     "temporary_release_opcodes",
+    "custody_end_opcodes",
     "async_work_poll_after_opcodes",
     "inliner_numeric_raw_lane_consumer_opcodes",
     "ownership_held_view_opcodes",

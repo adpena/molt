@@ -956,7 +956,7 @@ mod tests {
             edges,
             [
                 (OpKind::CheckException, Some(ExceptionEdgeKind::Origin)),
-                (OpKind::DecRef, None),
+                (OpKind::CustodyEnd, None),
                 (OpKind::CheckException, Some(ExceptionEdgeKind::Origin)),
             ]
         );

@@ -407,7 +407,7 @@ fn splice_unwind_preserves_physical_result_reads_outside_the_success_continuatio
             }
             Use::HandlerOperand => {
                 caller.block_mut(handler).ops.push(TirOp::new(
-                    OpCode::DelBoundary,
+                    OpCode::CustodyEnd,
                     vec![result],
                     vec![],
                 ));
@@ -428,7 +428,7 @@ fn splice_unwind_preserves_physical_result_reads_outside_the_success_continuatio
                 caller.insert_block(TirBlock {
                     id: cleanup,
                     args: vec![],
-                    ops: vec![TirOp::new(OpCode::DelBoundary, vec![result], vec![])],
+                    ops: vec![TirOp::new(OpCode::CustodyEnd, vec![result], vec![])],
                     terminator: Terminator::Unwind,
                 });
             }
@@ -553,7 +553,7 @@ fn splice_binds_parameters_by_custody_and_clears_them_at_every_exit() {
         };
         let releases_of = |value: ValueId| {
             ops.iter()
-                .filter(|op| op.opcode == OpCode::DelBoundary && op.operands == [value])
+                .filter(|op| op.opcode == OpCode::CustodyEnd && op.operands == [value])
                 .count()
         };
         let bindings = aliases_of(argument);
@@ -747,7 +747,7 @@ fn refused_closure_splices_preserve_the_complete_caller() {
             },
         };
         if matches!(refusal, Refusal::PreparedDrops) {
-            callee.drop_placement.complete = true;
+            callee.drop_placement.releases = crate::tir::function::ReleasePlacement::Placed;
         }
 
         let mut caller = TirFunction::new(
@@ -870,7 +870,7 @@ fn closure_argument_custody_skips_the_environment_parameter() {
         caller
             .blocks()
             .flat_map(|block| &block.ops)
-            .any(|op| { op.opcode == OpCode::DelBoundary && op.operands.contains(&owned) }),
+            .any(|op| { op.opcode == OpCode::CustodyEnd && op.operands.contains(&owned) }),
         "the activation must clear its adopted argument reference"
     );
 }
@@ -1201,7 +1201,7 @@ fn fresh_sequence_moves_one_reference_to_the_existing_frame_clear() {
         assert_eq!(retained.len(), usize::from(!moved), "{shape:?}");
         let target = retained.first().map_or(object, |op| op.results[0]);
         assert_eq!(
-            ops.filter(|op| op.opcode == OpCode::DelBoundary && op.operands == [target])
+            ops.filter(|op| op.opcode == OpCode::CustodyEnd && op.operands == [target])
                 .count(),
             1,
             "{shape:?}: one original frame clear"

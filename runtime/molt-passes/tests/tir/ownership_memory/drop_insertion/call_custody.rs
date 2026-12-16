@@ -532,7 +532,7 @@ fn rebinding_a_transferred_parameter_releases_the_argument_at_the_store() {
     let param = parameter(&func, 0);
     let replacement = owned(&mut func);
     let mut ops = Vec::from(bind_local(replacement));
-    ops.extend([op(OpCode::DelBoundary, vec![param], vec![]), marker()]);
+    ops.extend([op(OpCode::CustodyEnd, vec![param], vec![]), marker()]);
     body(&mut func, ops, done(vec![]));
     insert(&mut func);
     assert_eq!(
@@ -561,7 +561,7 @@ fn captured_read_moves_into_the_call_that_its_rebinding_precedes() {
     let mut ops = vec![capture(param, read)];
     ops.extend(bind_local(replacement));
     ops.extend([
-        op(OpCode::DelBoundary, vec![param], vec![]),
+        op(OpCode::CustodyEnd, vec![param], vec![]),
         transfer(vec![read, replacement]),
         marker(),
     ]);
@@ -587,7 +587,7 @@ fn captured_read_outlives_its_rebinding_until_its_consumer() {
         let mut ops = vec![capture(param, read)];
         ops.extend(bind_local(replacement));
         ops.extend([
-            op(OpCode::DelBoundary, vec![param], vec![]),
+            op(OpCode::CustodyEnd, vec![param], vec![]),
             op(consumer, vec![read, replacement], vec![combined]),
             marker(),
         ]);
@@ -621,8 +621,8 @@ fn return_captured_before_frame_teardown_survives_it() {
     let mut ops = Vec::from(bind_local(local));
     ops.extend([
         capture(param, returned),
-        op(OpCode::DelBoundary, vec![local], vec![]),
-        op(OpCode::DelBoundary, vec![param], vec![]),
+        op(OpCode::CustodyEnd, vec![local], vec![]),
+        op(OpCode::CustodyEnd, vec![param], vec![]),
         marker(),
     ]);
     body(&mut func, ops, done(vec![returned]));
@@ -968,7 +968,7 @@ fn inlined_del_of_an_owned_parameter_releases_it_there() {
         &mut callee,
         vec![
             read(vec![param]),
-            op(OpCode::DelBoundary, vec![param], vec![]),
+            op(OpCode::CustodyEnd, vec![param], vec![]),
             marker(),
         ],
         done(vec![]),
@@ -1060,7 +1060,7 @@ fn inlined_borrowed_parameter_lives_to_the_end_of_the_helper() {
         &mut callee,
         vec![
             read(vec![param]),
-            op(OpCode::DelBoundary, vec![param], vec![]),
+            op(OpCode::CustodyEnd, vec![param], vec![]),
             marker(),
         ],
         done(vec![]),
@@ -1130,7 +1130,7 @@ fn inlined_local_equal_to_a_caller_local_keeps_its_own_reference() {
         vec![
             op(OpCode::Add, vec![param, param], vec![local]),
             read(vec![local]),
-            op(OpCode::DelBoundary, vec![local], vec![]),
+            op(OpCode::CustodyEnd, vec![local], vec![]),
             marker(),
         ],
         done(vec![]),

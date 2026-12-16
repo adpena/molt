@@ -289,7 +289,7 @@ fn mixed_handler_releases_explicit_local_only_where_its_entry_defines_it() {
     ));
     func.insert_block(returning_block(
         returning,
-        vec![marker(), op(OpCode::DelBoundary, vec![local], vec![])],
+        vec![marker(), op(OpCode::CustodyEnd, vec![local], vec![])],
     ));
     func.insert_block(branching_block(handler, vec![marker()], exit));
     func.insert_block(returning_block(exit, vec![]));
@@ -426,7 +426,7 @@ fn loop_body_exception_releases_the_initialized_iterator_value() {
 
 /// A comprehension variable in module code (HF-1055). Each bound store
 /// replaces the binding the header carries, and the lift releases that one
-/// with a `DelBoundary`. An exception raised in the body abandons the binding
+/// with a `CustodyEnd`. An exception raised in the body abandons the binding
 /// that the store just made: no later store or exit release reaches it.
 #[test]
 fn loop_body_exception_releases_the_carried_binding() {
@@ -511,7 +511,7 @@ fn loop_body_exception_releases_the_carried_binding() {
         args: vec![],
         ops: vec![
             python_local_store(vec![value], vec![binding]),
-            op(OpCode::DelBoundary, vec![carried], vec![]),
+            op(OpCode::CustodyEnd, vec![carried], vec![]),
             original_copy_with_operands(molt_ir::OpKind::BindingAlias, vec![binding], vec![alias]),
             external_call(vec![alias], vec![tag]),
             check(2),
@@ -525,7 +525,7 @@ fn loop_body_exception_releases_the_carried_binding() {
     });
     func.insert_block(returning_block(
         finished,
-        vec![op(OpCode::DelBoundary, vec![carried], vec![])],
+        vec![op(OpCode::CustodyEnd, vec![carried], vec![])],
     ));
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 

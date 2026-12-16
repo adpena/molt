@@ -961,7 +961,10 @@ fn phase_only_functions_preserve_markers_without_phantom_exact_facts() {
         assert!(tir.block_count() == 0);
         assert!(crate::tir::type_refine::extract_exact_scalar_map(&tir).is_empty());
         assert!(crate::tir::type_refine::extract_proven_map(&tir).is_empty());
-        assert_eq!(tir.drop_placement.complete, markers.contains(&DropInserted));
+        assert_eq!(
+            tir.drop_placement.is_placed(),
+            markers.contains(&DropInserted)
+        );
         assert_eq!(
             tir.drop_placement.exception_regions,
             markers.contains(&ExceptionRegionDropsInserted)
@@ -1120,7 +1123,7 @@ fn exception_region_drop_marker_round_trips_without_full_drop_gate() {
 
     assert!(tir.drop_placement.exception_regions);
     assert!(
-        !tir.drop_placement.complete,
+        !tir.drop_placement.is_placed(),
         "exception-only marker must not be promoted to the native full-RC gate"
     );
     assert!(

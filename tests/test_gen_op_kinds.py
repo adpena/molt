@@ -647,7 +647,7 @@ def test_explicit_release_operand_contract_covers_python_release_ops() -> None:
         row["opcode"]: row["operand"]
         for row in data.get("explicit_release_operand", [])
     }
-    assert release_rows == {"DecRef": "all", "DeleteVar": 1, "DelBoundary": "all"}
+    assert release_rows == {"DecRef": "all", "DeleteVar": 1, "CustodyEnd": "all"}
 
     rendered = gen.render_rs(data)
     selected_block = rendered.split(
@@ -896,7 +896,7 @@ def test_verify_result_arity_delegates_to_generated_table() -> None:
         "Yield": "zero",
         "YieldFrom": "zero",
         "Free": "zero",
-        "DelBoundary": "zero",
+        "CustodyEnd": "zero",
         "ExceptionPending": "one",
         "FunctionDefaultsVersion": "one",
         "TryStart": "zero",
@@ -2575,7 +2575,7 @@ def test_local_only_operand_authority_is_generated_and_fail_closed() -> None:
         "IncRef",
         "DecRef",
         "DeleteVar",
-        "DelBoundary",
+        "CustodyEnd",
         "Free",
         "CheckException",
         "ExceptionPending",
@@ -2676,9 +2676,8 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
     # 9ee9c7776f: the fused poll consumes the unboxed next.
     iter_use_roles = [
         {"opcode": "IterNextUnboxed", "role": "next_use"},
-        {"opcode": "Is", "role": "none_guard"},
-        # HF-492's loop-exit release of the iterator, deleted with the frame.
-        {"opcode": "DecRef", "role": "exit_release"},
+        # HF-492's loop-exit custody end of the iterator, deleted with the frame.
+        {"opcode": "CustodyEnd", "role": "exit_release"},
     ]
     assert data["generator_fusion_iter_use_roles"] == iter_use_roles
 
@@ -2703,9 +2702,10 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
         in iter_use_block
     )
     assert "OpCode::IterNext => GeneratorFusionIterUseRole::None," in iter_use_block
-    assert "OpCode::Is => GeneratorFusionIterUseRole::NoneGuard," in iter_use_block
+    assert "OpCode::Is => GeneratorFusionIterUseRole::None," in iter_use_block
     assert (
-        "OpCode::DecRef => GeneratorFusionIterUseRole::ExitRelease," in iter_use_block
+        "OpCode::CustodyEnd => GeneratorFusionIterUseRole::ExitRelease,"
+        in iter_use_block
     )
     assert "OpCode::Add => GeneratorFusionIterUseRole::None," in iter_use_block
 
@@ -2728,7 +2728,6 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
     )[0]
     assert "opcode_generator_fusion_iter_use_role_table(op.opcode)" in iter_body
     assert "GeneratorFusionIterUseRole::NextUse" in iter_body
-    assert "GeneratorFusionIterUseRole::NoneGuard" in iter_body
     assert "GeneratorFusionIterUseRole::ExitRelease" in iter_body
     # A use with no accepting role is a recorded refusal, never a silent skip.
     assert "PollRefusal::IteratorUse(op.opcode)" in iter_body
@@ -2743,13 +2742,13 @@ def test_generator_fusion_iter_use_role_validation_rejects_drift() -> None:
     opcodes = {row["name"] for row in data["opcode"]}
 
     bad_role = json.loads(json.dumps(data))
-    bad_role["generator_fusion_iter_use_roles"][0]["role"] = "none_guard"
+    bad_role["generator_fusion_iter_use_roles"][0]["role"] = "exit_release"
     try:
         gen._validate_generator_fusion_iter_use_roles(bad_role, opcodes)
     except gen.OpKindTableError as exc:
-        assert "reserved for OpCode::Is" in str(exc)
+        assert "requires a custody_end_opcodes member" in str(exc)
     else:
-        raise AssertionError("IterNext was accepted with the Is guard role")
+        raise AssertionError("IterNextUnboxed was accepted as a custody end")
 
     duplicate_role = json.loads(json.dumps(data))
     duplicate_role["generator_fusion_iter_use_roles"].append(
@@ -2855,7 +2854,7 @@ def test_drop_insertion_return_deferral_barriers_delegate_to_generated_table() -
 
     expected = {"DecRef", "Free", "IncRef"}
     assert set(data["drop_insertion_return_deferral_barrier_opcodes"]) == expected
-    assert "DelBoundary" not in expected
+    assert "CustodyEnd" not in expected
     assert expected.isdisjoint(data["lowered_state_machine_body_opcodes"])
 
     table_block = rendered.split(
@@ -3480,7 +3479,7 @@ def test_alias_slot_observation_delegates_to_generated_table() -> None:
     }
     expected_typed_store = {"StoreAttr"}
     expected_transparent = {"Copy"}
-    expected_never = {"CheckException", "DecRef", "IncRef"}
+    expected_never = {"CheckException", "CustodyEnd", "DecRef", "IncRef"}
     assert set(data["alias_slot_direct_observer_opcodes"]) == expected_direct
     assert set(data["alias_slot_typed_store_opcodes"]) == expected_typed_store
     assert set(data["alias_transparent_copy_opcodes"]) == {"Copy"}
@@ -4216,7 +4215,7 @@ def test_generated_python_canonicalizes_rc_aliases_for_analysis() -> None:
         py.BINARY_IMAGE_STACK_ALLOC_ROOT_KINDS
     )
     assert "list_new" in py.BINARY_IMAGE_HEAP_ALLOC_ROOT_KINDS
-    assert "del_boundary" in py.BINARY_IMAGE_REF_RELEASE_KINDS
+    assert "custody_end" in py.BINARY_IMAGE_REF_RELEASE_KINDS
 
 
 def test_binary_image_analysis_consumes_generated_allocation_sets() -> None:
@@ -6912,7 +6911,7 @@ def test_preserved_iterator_requires_the_generated_iterable_protocol():
     data = _gen().load_table()
     namespace = {}
     exec(_gen().render_py(data), namespace)
-    for kind in ("iter", "get_iter", "iter_next", "iter_next_unboxed", "for_iter"):
+    for kind in ("iter", "iter_next", "iter_next_unboxed", "for_iter"):
         assert kind in data["simpleir_iterable_protocol_semantics_kinds"]
         assert kind not in data["simpleir_runtime_neutral_semantics_kinds"]
         assert namespace["SIMPLEIR_RUNTIME_KIND_REQUIREMENTS"][kind] & (1 << 5)

@@ -125,22 +125,30 @@ pub(super) fn apply_transform(
 }
 
 /// Remove `value`'s producer when no operation or terminator reads `value`.
+/// A custody end is not a reader; the producer's custody ends retire with it.
 pub(super) fn remove_if_unused(func: &mut TirFunction, value: ValueId, stats: &mut PassStats) {
     let read = func.blocks().any(|block| {
-        block.ops.iter().any(|op| op.operands.contains(&value)) || {
-            let mut used = false;
-            block.terminator.for_each_value(|v| used |= v == value);
-            used
-        }
+        block
+            .ops
+            .iter()
+            .any(|op| !op.is_custody_end() && op.operands.contains(&value))
+            || {
+                let mut used = false;
+                block.terminator.for_each_value(|v| used |= v == value);
+                used
+            }
     });
     if read {
         return;
     }
     for block in func.blocks_mut() {
-        if let Some(index) = block.ops.iter().position(|op| op.results == [value]) {
-            block.ops.remove(index);
-            stats.ops_removed += 1;
-            return;
+        let before = block.ops.len();
+        for op in block.ops.iter_mut().filter(|op| op.is_custody_end()) {
+            op.operands.retain(|&operand| operand != value);
         }
+        block
+            .ops
+            .retain(|op| op.results != [value] && !(op.is_custody_end() && op.operands.is_empty()));
+        stats.ops_removed += before - block.ops.len();
     }
 }

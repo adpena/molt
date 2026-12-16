@@ -220,7 +220,7 @@ pub enum LoweringOp {
     MatchKeys,
     MatchClass,
     // Lifetimes and diagnostics.
-    DelBoundary,
+    CustodyEnd,
     WarnCompile,
 }
 
@@ -402,7 +402,7 @@ impl LoweringOp {
             }
             L::MatchKeys => Emit::Runtime(crate::runtime_fn_generated::RuntimeFn::MatchKeys),
             L::MatchClass => Emit::Runtime(crate::runtime_fn_generated::RuntimeFn::MatchClass),
-            L::DelBoundary => op(OpCode::DelBoundary),
+            L::CustodyEnd => op(OpCode::CustodyEnd),
             L::WarnCompile => op(OpCode::WarnStderr),
         }
     }
@@ -563,7 +563,7 @@ impl LoweringOp {
         Self::MatchMappingTest,
         Self::MatchKeys,
         Self::MatchClass,
-        Self::DelBoundary,
+        Self::CustodyEnd,
         Self::WarnCompile,
     ];
 

@@ -65,7 +65,7 @@
 //!    `IncRef`/`DecRef` of its own. Its activation (`activation.rs`) binds each
 //!    parameter the activation owns through an owned `binding_alias`, ends each
 //!    exit with the frame clear DropInsertion plans for the callee's `Return`
-//!    (as `DelBoundary`s), and captures a returned frame binding first; the
+//!    (as `CustodyEnd`s), and captures a returned frame binding first; the
 //!    caller's DropInsertion places all of them. A caller that does
 //!    `IncRef(arg)` immediately before the `Call` hands the callee a reference
 //!    that no custody names, so [`splice_call_site`] refuses any site with an

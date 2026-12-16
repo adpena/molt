@@ -2198,7 +2198,7 @@ travel through ordinary opaque calls; no parallel spelling classifier is needed.
 Explicit Python release operands have one generated projection in the ownership
 module. `PythonLifetimeFacts` records canonical release roots once; lexical drop
 placement consumes that set, and point availability consumes the same per-op
-projection. `DecRef`, `DeleteVar` old-slot operands, and `DelBoundary` therefore
+projection. `DecRef`, `DeleteVar` old-slot operands, and `CustodyEnd` therefore
 cannot drift between release placement and lifetime facts. Terminal activation
 lowering exposes yield/pending exits as Returns before shared ownership analysis;
 there is no separate suspension-retain classification lane.

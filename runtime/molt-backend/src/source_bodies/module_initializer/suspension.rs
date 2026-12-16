@@ -544,7 +544,7 @@ impl<'t> Emitter<'t> {
         // The error edge captures the await origin before cleanup can run.
         // The ready path releases the invocation's acquired awaiter here.
         self.check(self.exception_label);
-        let mut drop_awaiter = OpIR::new(OpKind::DecRef);
+        let mut drop_awaiter = OpIR::new(OpKind::CustodyEnd);
         drop_awaiter.args = Some(vec![awaiter]);
         self.push(drop_awaiter, pos);
         self.check(self.exception_label);

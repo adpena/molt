@@ -10,7 +10,7 @@
 //!   proof, part 2) replaces a field value;
 //! * a fixed-offset load of a known field becomes an owned alias of the value;
 //! * a copy or an owned alias (`binding_alias`) names the same object, and a
-//!   lifetime boundary (`DelBoundary`) of a quiet object goes;
+//!   lifetime boundary (`CustodyEnd`) of a quiet object goes;
 //! * an edge passes the object to a block parameter every edge of which
 //!   passes the same web of objects or `None` (a header carrying a lazy home
 //!   binding, part 3): the parameter becomes one parameter per field;
@@ -612,7 +612,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
             // lifetime: the boundary goes like a copy.
             if op.copy_value_source().is_some()
                 || super::value_identity::forwarded_python_value_source(op).is_some()
-                || op.opcode == OpCode::DelBoundary
+                || op.is_custody_end()
             {
                 uses.insert((bid, index), Use::Copy);
                 continue;

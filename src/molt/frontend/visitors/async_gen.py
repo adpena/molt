@@ -805,7 +805,7 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
             )
             # Canonical exception-edge drops release this owner after Origin
             # capture when the handler wins; this is its normal-path boundary.
-            self._emit_drop_owned_value(awaiter)
+            self._emit_custody_end(awaiter)
             self._emit_raise_if_pending()
         return result
 

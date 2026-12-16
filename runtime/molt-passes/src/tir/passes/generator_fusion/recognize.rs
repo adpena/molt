@@ -266,15 +266,6 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
 ) -> Option<Result<FusionCandidate, DeclinedSite>> {
     let use_counts = build_use_counts(caller);
 
-    // An Is use is an identity observation unless its other value is None.
-    // The splice replaces each non-escaping iterator with the same sentinel.
-    let none_values: HashSet<_> = caller
-        .blocks()
-        .flat_map(|block| &block.ops)
-        .filter(|op| op.opcode == OpCode::ConstNone)
-        .flat_map(|op| op.results.iter().copied())
-        .collect();
-
     let mut block_ids: Vec<BlockId> = caller.block_ids().collect();
     block_ids.sort_by_key(|b| b.0);
 
@@ -310,7 +301,7 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
             };
 
             // Every use of the iterator value needs an accepting role.
-            match accepted_iter_uses(caller, iter_val, &none_values) {
+            match accepted_iter_uses(caller, iter_val) {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(refusal) => {
@@ -391,16 +382,11 @@ fn find_single_get_iter_use(
 
 /// Check each use of `iter_val` against its role in
 /// `generator_fusion_iter_use_roles`. Accepted uses: the one
-/// `IterNextUnboxed` (`NextUse`), an `Is(iter, None)` not-iterable guard
-/// (`NoneGuard`, which folds False on the splice's non-None sentinel), and the
-/// loop exit's `DecRef(iter)` (`ExitRelease`, deleted with the frame).
+/// `IterNextUnboxed` (`NextUse`) and the loop exit's custody end of `iter`
+/// (`ExitRelease`, deleted with the frame).
 /// `Ok(false)` means no next use: not a `for` consumer. Any use no role
 /// accepts is `Err`, naming the op.
-fn accepted_iter_uses(
-    caller: &TirFunction,
-    iter_val: ValueId,
-    none_values: &HashSet<ValueId>,
-) -> Result<bool, PollRefusal> {
+fn accepted_iter_uses(caller: &TirFunction, iter_val: ValueId) -> Result<bool, PollRefusal> {
     let mut saw_next = false;
     for block in caller.blocks() {
         for op in &block.ops {
@@ -418,10 +404,6 @@ fn accepted_iter_uses(
                 {
                     saw_next = true
                 }
-                GeneratorFusionIterUseRole::NoneGuard
-                    if matches!(op.operands.as_slice(), [a, b]
-                        if (*a == iter_val && none_values.contains(b))
-                            || (*b == iter_val && none_values.contains(a))) => {}
                 GeneratorFusionIterUseRole::ExitRelease if op.operands.as_slice() == [iter_val] => {
                 }
                 _ => return Err(PollRefusal::IteratorUse(op.opcode)),

@@ -6,7 +6,7 @@ use crate::tir::type_refine::{ExactScalarPlan, exact_scalar_map_from_plan};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use molt_ir::deterministic_hash::HashMap;
-use molt_ir::tir::decline::{RangeLoopDecline, RangeLoopRefusal as Refusal};
+use molt_ir::tir::decline::{IterableKind, RangeLoopDecline, RangeLoopRefusal as Refusal};
 
 use super::super::iterator_loop::{StepLoop, StepLoopFacts};
 
@@ -67,16 +67,71 @@ pub(super) fn find_candidates(
     let exact = std::cell::OnceCell::new();
     let mut candidates = Vec::new();
     let mut declines = Vec::new();
-    for (site, outcome) in facts.step_loop_outcomes(func) {
-        let decided = outcome
-            .map_err(Refusal::Step)
-            .and_then(|step| candidate(func, &facts, &exact, step));
+    for step in facts.step_loop_outcomes(func) {
+        let decided = step
+            .outcome
+            .map_err(|refusal| Refusal::Step {
+                iterable: step
+                    .iterable
+                    .map_or(IterableKind::NoConstructor, |iterable| {
+                        match classify(func, &facts, iterable) {
+                            Ok(Iterable::Constructor { .. }) => IterableKind::RangeConstructor,
+                            Ok(Iterable::TupleSelection { .. }) => IterableKind::TupleSelection,
+                            Err(kind) => kind,
+                        }
+                    }),
+                refusal,
+            })
+            .and_then(|loop_step| candidate(func, &facts, &exact, loop_step));
         match decided {
             Ok(candidate) => candidates.push(candidate),
-            Err(reason) => declines.push(RangeLoopDecline { site, reason }),
+            Err(reason) => declines.push(RangeLoopDecline {
+                site: step.site,
+                reason,
+            }),
         }
     }
     (candidates, declines)
+}
+
+/// An iterable that range devirtualization can read, by its root producer.
+enum Iterable<'f> {
+    Constructor {
+        range: ValueId,
+        arguments: [ValueId; 3],
+    },
+    /// `tuple[index]` over a fresh tuple.
+    TupleSelection { tuple: &'f TirOp, index: ValueId },
+}
+
+/// What `iterable` is: one classification for candidates and for the
+/// `iterable` of a step refusal.
+fn classify<'f>(
+    func: &'f TirFunction,
+    facts: &StepLoopFacts,
+    iterable: ValueId,
+) -> Result<Iterable<'f>, IterableKind> {
+    let producer = facts
+        .def_use
+        .root_op(func, iterable)
+        .ok_or(IterableKind::Unproduced)?;
+    if let Some((range, arguments)) = range_constructor(func, producer) {
+        return Ok(Iterable::Constructor { range, arguments });
+    }
+    let [tuple, index] = *producer.operands.as_slice() else {
+        return Err(IterableKind::NotRange);
+    };
+    if producer.opcode != OpCode::Index || producer.results != [iterable] {
+        return Err(IterableKind::NotRange);
+    }
+    let tuple = facts
+        .def_use
+        .root_op(func, tuple)
+        .ok_or(IterableKind::NotRange)?;
+    if !matches!(tuple.fresh_container(), Some(FreshContainer::Tuple(_))) {
+        return Err(IterableKind::NotRange);
+    }
+    Ok(Iterable::TupleSelection { tuple, index })
 }
 
 fn candidate(
@@ -85,66 +140,53 @@ fn candidate(
     exact: &std::cell::OnceCell<HashMap<ValueId, TirType>>,
     step: StepLoop,
 ) -> Result<RangeLoopCandidate, Refusal> {
-    let producer = facts
-        .def_use
-        .root_op(func, step.iterable)
-        .ok_or(Refusal::IterableUnproduced)?;
     let constant = |value| literal(facts.def_use.root_op(func, value)?);
-    let (bounds, step_const) = if let Some((range, arguments)) = range_constructor(func, producer) {
+    let (bounds, step_const) = match classify(func, facts, step.iterable) {
+        Err(IterableKind::Unproduced) => return Err(Refusal::IterableUnproduced),
+        Err(_) => return Err(Refusal::IterableNotRange),
         // The source primitive already materialized all three bounds.
-        (
+        Ok(Iterable::Constructor { range, arguments }) => (
             RangeBounds::Constructor { range, arguments },
             constant(arguments[2]).ok_or(Refusal::StepNotConstant)?,
-        )
-    } else {
-        let [tuple, index] = *producer.operands.as_slice() else {
-            return Err(Refusal::IterableNotRange);
-        };
-        if producer.opcode != OpCode::Index || producer.results != [step.iterable] {
-            return Err(Refusal::IterableNotRange);
+        ),
+        Ok(Iterable::TupleSelection { tuple, index }) => {
+            let arguments = |&value| {
+                let (_, [start, stop, stride]) =
+                    range_constructor(func, facts.def_use.root_op(func, value)?)?;
+                Some([constant(start)?, constant(stop)?, constant(stride)?])
+            };
+            let (first, rest) = tuple
+                .operands
+                .split_first()
+                .ok_or(Refusal::IterableNotRange)?;
+            let bounds @ [start, stop, stride] =
+                arguments(first).ok_or(Refusal::TupleBoundsNotUniform)?;
+            if !bounds
+                .iter()
+                .all(|&value| IntRange::point(value).fits_inline_int())
+                || !rest.iter().all(|value| arguments(value) == Some(bounds))
+            {
+                return Err(Refusal::TupleBoundsNotUniform);
+            }
+            // The last latch computes one value beyond the final item.
+            // Keep it inline too, so it cannot introduce a boxed integer.
+            let inline = python_range_len(start, stop, stride)
+                .and_then(|len| len.checked_add(1))
+                .and_then(|counter_values| affine_iv_hull(start, stride, counter_values))
+                .is_some_and(|hull| hull.fits_inline_int());
+            if !inline {
+                return Err(Refusal::TupleBoundsNotUniform);
+            }
+            let exact =
+                exact.get_or_init(|| exact_scalar_map_from_plan(ExactScalarPlan::new(func)));
+            if !matches!(
+                exact.get(&index),
+                Some(TirType::I64 | TirType::BigInt | TirType::Bool)
+            ) {
+                return Err(Refusal::TupleIndexNotExact);
+            }
+            (RangeBounds::UniformTuple(bounds), bounds[2])
         }
-        let tuple = facts
-            .def_use
-            .root_op(func, tuple)
-            .ok_or(Refusal::IterableNotRange)?;
-        if !matches!(tuple.fresh_container(), Some(FreshContainer::Tuple(_))) {
-            return Err(Refusal::IterableNotRange);
-        }
-        let arguments = |&value| {
-            let (_, [start, stop, stride]) =
-                range_constructor(func, facts.def_use.root_op(func, value)?)?;
-            Some([constant(start)?, constant(stop)?, constant(stride)?])
-        };
-        let (first, rest) = tuple
-            .operands
-            .split_first()
-            .ok_or(Refusal::IterableNotRange)?;
-        let bounds @ [start, stop, stride] =
-            arguments(first).ok_or(Refusal::TupleBoundsNotUniform)?;
-        if !bounds
-            .iter()
-            .all(|&value| IntRange::point(value).fits_inline_int())
-            || !rest.iter().all(|value| arguments(value) == Some(bounds))
-        {
-            return Err(Refusal::TupleBoundsNotUniform);
-        }
-        // The last latch computes one value beyond the final item.
-        // Keep it inline too, so it cannot introduce a boxed integer.
-        let inline = python_range_len(start, stop, stride)
-            .and_then(|len| len.checked_add(1))
-            .and_then(|counter_values| affine_iv_hull(start, stride, counter_values))
-            .is_some_and(|hull| hull.fits_inline_int());
-        if !inline {
-            return Err(Refusal::TupleBoundsNotUniform);
-        }
-        let exact = exact.get_or_init(|| exact_scalar_map_from_plan(ExactScalarPlan::new(func)));
-        if !matches!(
-            exact.get(&index),
-            Some(TirType::I64 | TirType::BigInt | TirType::Bool)
-        ) {
-            return Err(Refusal::TupleIndexNotExact);
-        }
-        (RangeBounds::UniformTuple(bounds), bounds[2])
     };
     // The sign picks the comparison. `range_new` still raises for zero.
     if step_const == 0 {

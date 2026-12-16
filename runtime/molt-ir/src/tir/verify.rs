@@ -197,6 +197,16 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
             });
         }
         for (op_index, op) in block.ops.iter().enumerate() {
+            // Drop insertion is the one consumer of custody ends. A body it
+            // has completed, and so every body at code generation, has none.
+            if func.drop_placement.is_placed() && op.is_custody_end() {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    "a drop-complete body carries a custody end",
+                ));
+                continue;
+            }
             if op.name_id().is_some() && !super::ops::operation_carries_name(op.opcode, op.origin) {
                 errors.push(VerifyError::op(
                     *bid,

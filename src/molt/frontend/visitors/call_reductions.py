@@ -673,7 +673,7 @@ class CallReductionMixin(GeneratorMixinBase):
 
         if cell is not None and saved_cell_val is not None:
             self._emit_cell_set(cell, saved_cell_val)
-            self._emit_drop_owned_value(saved_cell_val)
+            self._emit_custody_end(saved_cell_val)
 
         final_res = MoltValue(self.next_var(), type_hint="bool")
         self.emit(

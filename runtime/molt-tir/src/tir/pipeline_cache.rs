@@ -2262,7 +2262,7 @@ mod tests {
             for index in 0..ir.functions.len() {
                 let id = FunctionId::from_index(index);
                 assert!(cache.contains_function(id));
-                assert!(!cache.optimized_tir[&id].drop_placement.complete);
+                assert!(!cache.optimized_tir[&id].drop_placement.is_placed());
             }
             let signatures = molt_ir::linkage_abi::document_signatures(&ir.functions);
             let final_module = run_owned_module_pipeline_from_cached_tir(
@@ -2279,7 +2279,7 @@ mod tests {
             );
             for (_, body) in final_module.functions {
                 assert!(
-                    body.drop_placement.complete,
+                    body.drop_placement.is_placed(),
                     "{} must receive its own terminal drop plan",
                     body.name
                 );

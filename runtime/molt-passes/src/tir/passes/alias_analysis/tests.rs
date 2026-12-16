@@ -666,7 +666,6 @@ fn copy_lowering_classes_are_total_and_disjoint() {
         Some(molt_ir::OpKind::ClassmethodNew),
         Some(molt_ir::OpKind::CodeNew),
         Some(molt_ir::OpKind::StrFromObj),
-        Some(molt_ir::OpKind::Iter),
         Some(molt_ir::OpKind::Aiter),
         Some(molt_ir::OpKind::Enumerate),
         Some(molt_ir::OpKind::FuncNew),

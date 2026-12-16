@@ -617,6 +617,19 @@ def _render_rs_unformatted(data: dict) -> str:
     out.append(_render_opcode_bool_arms(opcodes, temporary_release_opcodes))
     out.append("    }\n}\n\n")
 
+    custody_end_opcodes = list(data.get("custody_end_opcodes", []))
+    out.append(
+        "/// Whether an opcode only ends Python's custody of its operands. A\n"
+        "/// custody end is not a reader: a value only its custody ends name is\n"
+        "/// unobserved, and a pass that retires the value retires them with it.\n"
+        "/// EXHAUSTIVE over OpCode.\n"
+        "#[inline]\n"
+        "pub fn opcode_is_custody_end_table(opcode: OpCode) -> bool {\n"
+        "    match opcode {\n"
+    )
+    out.append(_render_opcode_bool_arms(opcodes, custody_end_opcodes))
+    out.append("    }\n}\n\n")
+
     out.append(_render_module_slot_promotion_roles(opcodes, data))
     out.append("\n")
     out.append(_render_residual_tir_semantic_roles(opcodes, data))

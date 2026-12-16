@@ -394,7 +394,7 @@ class LocalBindingMixin(GeneratorMixinBase):
             if init.name == self.parameter_bindings.get(name):
                 self.emit(
                     MoltOp(
-                        kind="DEL_BOUNDARY",
+                        kind="CUSTODY_END",
                         args=[init],
                         result=MoltValue("none"),
                         metadata={"var": name},

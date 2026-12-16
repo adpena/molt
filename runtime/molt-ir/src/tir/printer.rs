@@ -467,10 +467,10 @@ mod tests {
         op.origin = Some(crate::OpKind::Len);
         let length = print_function(&function);
         function.blocks.get_mut(&function.entry_block).unwrap().ops[0].origin =
-            Some(crate::OpKind::Iter);
+            Some(crate::OpKind::Aiter);
         let iteration = print_function(&function);
         assert!(length.contains("origin=len"));
-        assert!(iteration.contains("origin=iter"));
+        assert!(iteration.contains("origin=aiter"));
         assert_ne!(length, iteration);
     }
 

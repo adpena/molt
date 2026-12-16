@@ -47,20 +47,17 @@ fn closed_refcount_cfg_emits_identical_object_bytes() {
         return_abi: molt_ir::FunctionReturnAbi::Value,
         params: vec!["value".into(), "condition".into()],
         ops: vec![
+            // A front body: drop insertion places the releases on both arms.
             OpIR {
                 out: Some("alias".into()),
                 ..operand(OpKind::BindingAlias, "value")
             },
             operand(OpKind::If, "condition"),
-            operand(OpKind::IncRef, "alias"),
-            operand(OpKind::DecRef, "alias"),
             OpIR::new(OpKind::Else),
             OpIR {
                 out: Some("singleton".into()),
                 ..OpIR::new(OpKind::ConstNone)
             },
-            operand(OpKind::IncRef, "singleton"),
-            operand(OpKind::DecRef, "singleton"),
             OpIR::new(OpKind::EndIf),
             operand(OpKind::Ret, "alias"),
         ],
@@ -1123,14 +1120,6 @@ fn dynamic_br_if_releases_non_entry_owner_on_both_successors() {
                     .with_cold(|cold| {
                         cold.task_kind = Some("generator".into());
                     }),
-                    OpIR {
-                        args: Some(vec!["condition".into()]),
-                        ..OpIR::new(OpKind::IncRef)
-                    },
-                    OpIR {
-                        args: Some(vec!["condition".into()]),
-                        ..OpIR::new(OpKind::DecRef)
-                    },
                     OpIR {
                         args: Some(vec!["condition".into()]),
                         value: Some(2),
@@ -2698,6 +2687,8 @@ fn proven_none_aliases_and_explicit_rc_need_no_transition_or_admission() {
             name: "proven_immortal_rc".into(),
             return_abi: molt_ir::FunctionReturnAbi::Value,
             ops: vec![
+                // Explicit RC on a drop-complete body: placed, not stated.
+                OpIR::new(OpKind::DropInserted),
                 OpIR {
                     out: Some("immortal".into()),
                     ..OpIR::new(OpKind::ConstNone)

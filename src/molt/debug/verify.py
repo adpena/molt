@@ -58,7 +58,6 @@ class VerificationFinding:
 FRONTEND_LOWERING_LANES: Mapping[FrontendOpKind, str] = MappingProxyType(
     {
         "CALL_INDIRECT": "call_indirect",
-        "DEC_REF": "dec_ref",
         # Conversions keep their dedicated lanes.
     }
 )

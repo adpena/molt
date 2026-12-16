@@ -756,7 +756,7 @@ fn terminal_drops_cleanup_matrix_links_and_executes_once() {
                 cleanup_br_if("condition", 30),
                 OpIR {
                     args: Some(vec!["owner".into()]),
-                    ..OpIR::new(OpKind::DecRef)
+                    ..OpIR::new(OpKind::CustodyEnd)
                 },
                 cleanup_jump(40),
                 cleanup_label(30),

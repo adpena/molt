@@ -279,7 +279,7 @@ fn drop_inserted_lowering_rejects_a_hidden_suspension() {
         molt_ir::FunctionReturnAbi::Value,
     );
     func.param_names[0] = "frame".into();
-    func.drop_placement.complete = true;
+    func.drop_placement.releases = molt_ir::tir::function::ReleasePlacement::Placed;
     let first = func.fresh_block();
     let resume = func.fresh_block();
     let none = func.fresh_value();

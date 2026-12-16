@@ -228,9 +228,15 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
             }
             OpCode::BoxVal => self.box_op(b, op),
             OpCode::UnboxVal => self.unbox_op(b, op),
-            OpCode::IncRef | OpCode::DelBoundary | OpCode::DecRef => {
+            OpCode::IncRef | OpCode::DecRef => {
                 assert!(self.apply_reference_effect(b, op));
             }
+            // No opcode table names the backend's lowering set, so this stays
+            // an assertion; the check is the verifier at entry (walk.rs
+            // verify_operation_shapes), which refuses a custody end here.
+            OpCode::CustodyEnd => self.fatal(
+                "a custody end reached code generation; drop insertion resolves every custody end",
+            ),
             OpCode::LoadAttr
             | OpCode::ProbeInlineField
             | OpCode::StoreAttr
