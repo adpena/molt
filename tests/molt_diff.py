@@ -1458,9 +1458,6 @@ def _default_jobs() -> int:
     count = host_capacity.cpu_count()
     guard = _diff_memory_guard_config()
     count = min(count, _memory_guard_max_jobs(guard))
-    max_jobs = os.environ.get("MOLT_DIFF_MAX_JOBS", "").strip()
-    if max_jobs.isdigit():
-        count = min(count, max(1, int(max_jobs)))
     return max(1, count)
 
 
@@ -1519,7 +1516,9 @@ def _diff_resource_pressure_plan(
 
 
 def _memory_guard_max_jobs(config: _DiffMemoryGuardConfig) -> int:
-    return _diff_resource_pressure_plan(config).diff_max_jobs
+    count = _diff_resource_pressure_plan(config).diff_max_jobs
+    maximum = os.environ.get("MOLT_DIFF_MAX_JOBS", "").strip()
+    return min(count, max(1, int(maximum))) if maximum.isdigit() else count
 
 
 def _config_payload(config: _DiffMemoryGuardConfig) -> dict[str, object]:
@@ -1686,7 +1685,7 @@ def _open_log_file(path: Path | None):
 @dataclass(frozen=True, slots=True)
 class _ShardJudge:
     binary: Path
-    scope: compat_backends.ReplayScope
+    policy: compat_backends.ReplayPolicy
     active: Any
     stop_admission: Callable[[], None]
 
@@ -1743,7 +1742,7 @@ def _install_worker_state(
         resources = contextlib.ExitStack()
         _WORKER_TIR = resources.enter_context(
             tir_corpus(
-                judge.scope, binary=judge.binary, stop_admission=judge.stop_admission
+                judge.policy, binary=judge.binary, stop_admission=judge.stop_admission
             )
         )
         with judge.active.get_lock():
@@ -3662,7 +3661,7 @@ class _InterruptedReplay(RuntimeError):
 
 @contextlib.contextmanager
 def tir_corpus(
-    scope: compat_backends.ReplayScope = compat_backends.ReplayScope.PASSES,
+    policy: compat_backends.ReplayPolicy = compat_backends.ReplayPolicy(),
     *,
     binary: Path | None = None,
     stop_admission: Callable[[], None] | None = None,
@@ -3757,7 +3756,7 @@ def tir_corpus(
                         ) from exc
 
                 try:
-                    yield compat_backends.TirCorpus(exchange, scope)
+                    yield compat_backends.TirCorpus(exchange, policy)
                 finally:
                     if not cancelled.is_set():
                         channel.shutdown(socket.SHUT_WR)
@@ -3799,7 +3798,7 @@ def _replay_tir(
     guest_out = guest_err = b""
     guest = None
     if (
-        corpus.scope == ReplayScope.FINAL
+        corpus.policy.scope == ReplayScope.FINAL
         and compiled.stdout is not None
         and not compiled.build_failed
     ):
@@ -3819,7 +3818,7 @@ def _replay_tir(
             "argv0": argv0,
         },
         (expected.returncode, len(out), len(err)),
-        corpus.scope,
+        (corpus.policy.scope, corpus.policy.steps),
         guest,
     )
     request = b"".join(
@@ -3865,11 +3864,11 @@ def _replay_tir(
             if (
                 not isinstance(fingerprint, str)
                 or not re.fullmatch("[0-9a-f]{64}", fingerprint)
-                or corpus.scope != ReplayScope.FINAL
+                or corpus.policy.scope != ReplayScope.FINAL
             ):
                 return refuse("invalid final observation digest")
             fingerprints = ((backend, fingerprint),)
-        elif corpus.scope == ReplayScope.FINAL and error is None:
+        elif corpus.policy.scope == ReplayScope.FINAL and error is None:
             return refuse("missing final observation digest")
         matched = payload["compiled_match"]
         routes = ()
@@ -4710,7 +4709,7 @@ def run_diff(
     warm_cache: bool = False,
     deadline_s: float | None = None,
     oracle_version: str | None = None,
-    tir_scope: compat_backends.ReplayScope | None = None,
+    tir_policy: compat_backends.ReplayPolicy | None = None,
     tir_sample: bool = False,
 ) -> dict:
     admission = _AdmissionDeadline.for_run(deadline_s, targets)
@@ -4766,7 +4765,7 @@ def run_diff(
     ) -> None:
         # Workers capture stdout. Publish every completed observation from the
         # parent, independently of guest failure logging and summary closure.
-        if tir_scope is None:
+        if tir_policy is None:
             return
         if not isinstance(trace, compat_backends.TirObservation):
             trace = compat_backends.TirObservation.refused(
@@ -4789,7 +4788,7 @@ def run_diff(
     if tir_sample:
         test_files = _judge_sample(test_files)
     if jobs is None:
-        jobs = _default_jobs() if tir_scope is None and len(test_files) > 1 else 1
+        jobs = _default_jobs() if tir_policy is None and len(test_files) > 1 else 1
     run_id = _diff_run_id()
     os.environ["MOLT_DIFF_RUN_ID"] = run_id
     guard_config = _diff_memory_guard_config()
@@ -4822,7 +4821,7 @@ def run_diff(
     # writes its summary instead of waiting out their budgets (HF-232).
     worker_context = compiler_process.worker_context()
     suite_stop = worker_context.RawValue("i", 0)
-    interrupted = worker_context.Event() if tir_scope is not None else None
+    interrupted = worker_context.Event() if tir_policy is not None else None
 
     def admits() -> bool:
         return (interrupted is None or not interrupted.is_set()) and admission.admits()
@@ -4887,7 +4886,7 @@ def run_diff(
             atexit.register(close_suite_sentinel)
         os.environ.setdefault("CARGO_TARGET_DIR", str(_diff_cargo_target_root()))
         test_files = _order_test_files(test_files, jobs)
-        if warm_cache and tir_scope is None:
+        if warm_cache and tir_policy is None:
             shared_cache = os.environ.get("MOLT_CACHE")
             if not shared_cache:
                 shared_cache = str(_diff_cache_root())
@@ -4928,8 +4927,8 @@ def run_diff(
         if jobs <= 1:
             with (
                 (
-                    tir_corpus(tir_scope, stop_admission=interrupted.set)
-                    if tir_scope is not None and interrupted is not None
+                    tir_corpus(tir_policy, stop_admission=interrupted.set)
+                    if tir_policy is not None and interrupted is not None
                     else contextlib.nullcontext()
                 ) as tir_reference,
                 _open_log_file(log_file) as log_handle,
@@ -4994,10 +4993,10 @@ def run_diff(
                 with _open_log_file(log_aggregate) as aggregate_handle:
                     executor_kwargs: dict[str, int] = {"max_workers": jobs}
                     judge = None
-                    if tir_scope is not None and interrupted is not None:
+                    if tir_policy is not None and interrupted is not None:
                         judge = _ShardJudge(
                             build_tir_reference(),
-                            tir_scope,
+                            tir_policy,
                             worker_context.Value("i", 0),
                             interrupted.set,
                         )
@@ -5195,7 +5194,7 @@ def run_diff(
                 run_id, limit if _diff_measure_rss() else 0, phase="build"
             )
         ]
-        if tir_scope is not None:
+        if tir_policy is not None:
             agreed = sum(row["agreed"] for row in tir_by_path.values())
             reached = sorted(
                 {op for row in tir_by_path.values() for op in row["opcodes"]}
@@ -5208,14 +5207,15 @@ def run_diff(
                 {
                     "tir": {
                         "selected": len(test_files),
-                        "scope": tir_scope,
+                        "scope": tir_policy.scope,
+                        "steps": tir_policy.steps,
                         "targets": targets,
                         "jobs": jobs,
                         "agreed": agreed,
                         "opcodes": reached,
                     }
                 }
-                if tir_scope is not None
+                if tir_policy is not None
                 else {}
             ),
             "discovered": discovered,
@@ -5256,7 +5256,7 @@ def run_diff(
                                 str(not_run_cause)
                             ).row()
                         }
-                        if tir_scope is not None
+                        if tir_policy is not None
                         else {}
                     ),
                 }
@@ -5297,7 +5297,7 @@ def run_diff(
                 )
                 or "",
                 "warm_cache": warm_cache,
-                "batch_compile_server": tir_scope is not None
+                "batch_compile_server": tir_policy is not None
                 or _diff_batch_compile_server_enabled(),
                 "memory_guard": {
                     "enabled": True,
@@ -5429,6 +5429,11 @@ if __name__ == "__main__":
         help="Compare final TIR observations with a prior --json-output summary",
     )
     parser.add_argument(
+        "--tir-steps",
+        type=int,
+        help="Maximum TIR steps per observation, shared by nested calls",
+    )
+    parser.add_argument(
         "--tir-scope",
         choices=list(compat_backends.ReplayScope),
         type=compat_backends.ReplayScope,
@@ -5551,6 +5556,8 @@ if __name__ == "__main__":
         ):
             parser.error("--tir-reference requires the pinned CPython target")
 
+    if args.tir_steps is not None and not args.tir_reference:
+        parser.error("--tir-steps requires --tir-reference")
     if args.tir_scope and not args.tir_reference:
         parser.error("--tir-scope requires --tir-reference")
     if args.tir_sample and not args.tir_reference:
@@ -5601,11 +5608,17 @@ if __name__ == "__main__":
         Path(args.failures_output).expanduser() if args.failures_output else None
     )
 
-    tir_scope = (
-        (args.tir_scope or compat_backends.ReplayScope.PASSES)
-        if args.tir_reference
-        else None
-    )
+    tir_policy = None
+    if args.tir_reference:
+        scope = args.tir_scope or compat_backends.ReplayScope.PASSES
+        try:
+            tir_policy = (
+                compat_backends.ReplayPolicy(scope)
+                if args.tir_steps is None
+                else compat_backends.ReplayPolicy(scope, args.tir_steps)
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
     if target_paths:
         targets = [Path(path) for path in target_paths]
         try:
@@ -5614,7 +5627,7 @@ if __name__ == "__main__":
                 python_exe,
                 build_profile=build_profile,
                 targets=backend_targets,
-                tir_scope=tir_scope,
+                tir_policy=tir_policy,
                 tir_sample=args.tir_sample,
                 target_python=args.molt_target_python,
                 jobs=args.jobs,
@@ -5657,7 +5670,7 @@ if __name__ == "__main__":
             python_exe,
             build_profile=build_profile,
             targets=backend_targets,
-            tir_scope=tir_scope,
+            tir_policy=tir_policy,
             target_python=args.molt_target_python,
             jobs=args.jobs,
             log_dir=log_dir,

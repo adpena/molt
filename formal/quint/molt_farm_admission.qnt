@@ -31,8 +31,10 @@ module molt_farm_admission {
   }
 
   // A landing that arrives after the priority window cannot suppress post.
-  pure def priority(arrival: int, rank: int): int = arrival + rank
-  val contenders = if (priority(tick, 0) <= priority(0, 1) or not(pending.contains(post)))
+  pure def cost(job: int): int = if (job == post) 3 else 1
+  pure def priority(arrival: int, rank: int, job: int): int = arrival + rank + cost(job)
+  pure val window = 1 + cost(post) - cost(landing)
+  val contenders = if (priority(tick, 0, landing) < priority(0, 1, post) or not(pending.contains(post)))
     pending.union(Set(landing)) else pending
 
   // tools/trunk_loop.py _acquire_worker_slot: a lone writer may proceed to
@@ -47,7 +49,7 @@ module molt_farm_admission {
       running' = running.union(Set(job)),
       owed' = owed.set(job, growth(job)),
       free' = free,
-      overtaken' = (overtaken or (job == landing and pending.contains(post) and tick > 1)),
+      overtaken' = (overtaken or (job == landing and pending.contains(post) and tick >= window)),
       tick' = tick + 1
     }
   }
@@ -85,7 +87,7 @@ module molt_farm_admission {
   val Inv = and {
     running.size() >= 2 implies free - committed >= floor,
     not(overtaken),
-    (pending.contains(post) and tick > 1) implies not(contenders.contains(landing)),
+    (pending.contains(post) and tick >= window) implies not(contenders.contains(landing)),
     committed >= 0
   }
 }

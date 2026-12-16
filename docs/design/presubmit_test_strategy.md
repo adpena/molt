@@ -249,8 +249,9 @@ a later presubmit that computes the same key reuses the pass and does not run th
   and host identity (`molt.build_record.request_key`, as `observation_context` uses); the pytest
   options of the cohort; and the Git blob ids of the file's transitive dependency closure in
   `tools/test_dependency_graph` (imports, data paths, conftest and fixture closure,
-  `pyproject.toml`, `-p` plugins, generator provenance), the same relation postsubmit selection
-  already trusts.
+  `pyproject.toml`, `-p` plugins, generator provenance). An exact anchored path or literal
+  under a repository root keeps its edge when missing. The absent blob id `-` makes deletion
+  and recreation change the key and select the reader in postsubmit.
 - **Compiler surface.** Every key also covers the blob ids of every tracked file under `src/`,
   `runtime/`, `vendor/rust/` and `config/`, plus `Cargo.lock`, `Cargo.toml`,
   `rust-toolchain.toml`, `.python-version` and `uv.lock`: most expensive files spawn the compiler,
@@ -488,6 +489,13 @@ source nodes, and it caches its facts by blob id. This page proposes no second g
 
 ### 1. Build once per selection
 
+A corpus worker keeps its compiler, shared inputs and live caches. After
+each build response it closes the capture buffers and collects unreachable
+compiler cycles before reading the next request. The one-shot compiler
+relies on exit for that work. On Lima, CPython 3.15.2 retained 5,606,144
+unreachable objects over four builds (a54bc040). The first collection took
+6.566 s. The next two took 0.427 and 0.254 s.
+
 For runtime libtests, separate construction from execution as in
 [nextest archives](https://nexte.st/docs/ci-features/archiving/). Apply the
 input distinction in [Build Systems à la Carte](https://www.microsoft.com/en-us/research/publication/build-systems-la-carte/).
@@ -498,7 +506,12 @@ Unverified worktrees build privately. Every reader verifies file digests,
 Cargo target and feature evidence and the ABI before discovery. A hit provides
 no test verdict. Allocation observers and semantic tests retain separate builds.
 
-The consumer and landing selectors use the same test dependency graph. On an exact
+Consumer and landing share the test dependency graph. A direct import names
+the defining object through re-exports and inherited methods. A lazy package's
+type declaration can name that object without making every type-only import
+a runtime dependency. Ordinary calls across modules remain transitive.
+Gate 28 on 7ceb947971 missed five failures by stopping at the package.
+On an exact
 checkout, importer selection reuses the graph of the proposed Git tree. A checkout
 with additional changes needs a live graph. A fixture name stored as module data
 does not request the fixture. Explicit requests, fixture dependencies and dynamic

@@ -166,6 +166,7 @@ wsl_swap_gb = 4
 wsl_engine_version = "3.0.3"
 # Owner approval 2026-11-04: provision may apt-install the declared guest packages.
 install_system_packages = true
+slot_image_bytes = 36_000_000_000
 proof_build_gb = 20
 
 # The Lima image is sparse. Account for reservations on the backing
@@ -187,4 +188,5 @@ proof_cells = ["portability.cargo-custody.linux", "portability.queue.linux", "ti
 # waited 2,368 s on molt-gate behind a post-submit while this host idled.
 gate_purposes = ["precheck", "exec", "measurement"]
 max_workers = 2
+slot_image_bytes = 48_000_000_000
 proof_build_gb = 20

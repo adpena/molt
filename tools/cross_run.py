@@ -356,11 +356,8 @@ class FarmPurpose(StrEnum):
     """Why a farm run exists; the host schedules it by this, and the
     inventory routes it (``Host.gate_purposes``).
 
-    Every farm run held the host's exclusive integration slot, so three
-    worker slots ran one run at a time, and a queued landing held a worker
-    slot while it waited (2026-12-07). Only the integrator's landing and a
-    worker's precheck of one take the integration slot; post-submit and lane
-    work run as development work beside it, within the host's memory budget.
+    Only publication holds the integration slot. A precheck takes a
+    priority try-run share, just as it does on the submitting host.
     """
 
     LANDING = "landing"
@@ -377,7 +374,7 @@ class FarmPurpose(StrEnum):
 
         return {
             FarmPurpose.LANDING: HostWorkClass.INTEGRATION,
-            FarmPurpose.PRECHECK: HostWorkClass.INTEGRATION,
+            FarmPurpose.PRECHECK: HostWorkClass.TRY_RUN,
             FarmPurpose.POSTSUBMIT: HostWorkClass.POSTSUBMIT,
             FarmPurpose.EXEC: HostWorkClass.DEVELOPMENT,
             FarmPurpose.MEASUREMENT: HostWorkClass.MEASUREMENT,
@@ -390,7 +387,7 @@ class FarmPurpose(StrEnum):
     @property
     def integration(self) -> bool:
         """Whether the run holds the host's integration slot."""
-        return self in (FarmPurpose.LANDING, FarmPurpose.PRECHECK)
+        return self is FarmPurpose.LANDING
 
 
 @dataclasses.dataclass
@@ -424,6 +421,7 @@ class Host:
     wsl_engine_version: str | None = None
     # Owner approval for provision to apt-install the declared guest packages.
     install_system_packages: bool = False
+    slot_image_bytes: int | None = None
     proof_build_gb: int = HOST_STORAGE.farm_proof_build.bytes // GIB
     # Eligible work. Placement uses the current resources of all candidates.
     gate_purposes: tuple[FarmPurpose, ...] = ()
@@ -539,6 +537,7 @@ def parse_inventory(path: Path) -> list[Host]:
             wsl_swap_gb=entry.get("wsl_swap_gb"),
             wsl_engine_version=entry.get("wsl_engine_version"),
             install_system_packages=entry.get("install_system_packages", False),
+            slot_image_bytes=entry.get("slot_image_bytes"),
             proof_build_gb=entry.get(
                 "proof_build_gb", HOST_STORAGE.farm_proof_build.bytes // GIB
             ),
@@ -567,6 +566,13 @@ def parse_inventory(path: Path) -> list[Host]:
             raise ValueError(
                 f"host {name!r}: Python is owned by uv; remove inventory python"
             )
+        if host.slot_image_bytes is not None and (
+            host.os is not HostOS.LINUX
+            or not host.custody_root
+            or type(host.slot_image_bytes) is not int
+            or host.slot_image_bytes <= HOST_STORAGE.farm_proof_build.bytes
+        ):
+            raise ValueError(f"host {name!r}: invalid Linux slot image budget")
         least = HOST_STORAGE.farm_proof_build.bytes // GIB
         if type(host.proof_build_gb) is not int or host.proof_build_gb < least:
             raise ValueError(

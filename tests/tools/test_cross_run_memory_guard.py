@@ -2340,7 +2340,9 @@ def test_start_closes_a_failed_preparation_and_keeps_a_failed_launch_collectable
     monkeypatch.setattr(trunk_loop, "authorities", lambda: Authorities)
     monkeypatch.setattr(trunk_loop, "selected_host", lambda *_a, **_k: host)
     monkeypatch.setattr(trunk_loop, "exact_commit", lambda name, _repo: "1" * 40)
-    monkeypatch.setattr(trunk_loop, "checked", lambda *_a, **_k: "")
+    monkeypatch.setattr(
+        trunk_loop, "checked", lambda argv: "2" * 40 if argv[3] == "merge-base" else ""
+    )
     monkeypatch.setattr(
         trunk_loop, "host_paths", lambda _host, nonce: ("/w/trunk-" + nonce, "/w/c")
     )
@@ -2364,6 +2366,7 @@ def test_start_closes_a_failed_preparation_and_keeps_a_failed_launch_collectable
         trunk_loop.start(args, repo=tmp_path)
     (record_path,) = tmp_path.glob("evidence/trunk-loop/*/host/runs/*/run.json")
     record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert record["base_commit"] == "2" * 40
     if failure == "preparation":
         assert record["state"] == trunk_loop.RunState.ABANDONED
         assert record["abandoned"]["error"] == "OSError: bundle transfer failed"

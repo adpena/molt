@@ -149,25 +149,24 @@ only the targets a BUILD-file edit changes for the same reason.
 The inventory declares eligible execution purposes. The planner supplies
 effects before [placement](host_capacity.md#farm-placement-and-admission).
 Landing and precheck have rank zero, postsubmit one, worker proofs two
-and measurements three. For both a numbered build slot and a CPU and
-memory grant, each ticket sorts by arrival plus one minute per rank, then
-actual arrival. Thus a newer landing can pass a
-postsubmit for one minute. After that, later arrivals cannot pass it. This
-bounds overtaking given finite holders and a polling worker. It gives no
-wall-clock completion bound. The minute is a policy choice comparable to
-the measured 85 s shared-target wait. The numbered lock budgets concurrent
-builds. Worker placement preserves the build floor of a live landing or
-precheck after charging the incoming run's declared growth. Each Linux
-run owns its mutable target through stage retirement.
-A separate integration lock preserves
-publication order. A command-free collector tries the host collector lock,
-even while every numbered slot is occupied, and skips protected targets.
+and measurements three. Tickets sort by arrival plus one minute per
+rank, then actual arrival. Numbered worker slots also charge estimated
+work seconds before breaking ties. Use the sum of the latest passing
+durations on that host, from the same keys that order the gates. For
+unmeasured work, `trunk_landing.py exec` and `trunk_loop.py run` accept
+`--expected-seconds`. A producer sends a duration only when known. The worker charges zero for an absent estimate.
+No new arrival can pass an older job after its priority window. A running
+job keeps its grant. The numbered lock budgets concurrent
+builds. The [host capacity transition table](host_capacity.md#farm-placement-and-admission)
+separates workspace admission, resource grants and publication. A separate
+integration lock preserves publication order. A command-free collector
+tries the host collector lock even while every numbered slot is occupied
+and skips protected targets.
 
-The small Quint model in `formal/quint/molt_farm_admission.qnt` checks
-that two overlapping numbered writers keep the floor once their declared
-growth is written, the lone-writer exemption and the late-arrival
-boundary. Real flocks, resource probes, process closure, growth beyond
-the declared bound and unbounded liveness remain execution obligations.
+The priority check in `formal/quint/molt_farm_admission.qnt` covers the
+late-arrival boundary. Its historical growth model assumes each writer
+declares a bound. It cannot establish physical isolation for sparse images.
+Storage authority owns the backing allocation and overrun proofs.
 
 ### Postsubmit mechanics
 
@@ -233,7 +232,15 @@ The host reserve and live free-memory check still apply. Release the grant
 at each batch boundary so a waiting build can acquire capacity that later
 gates do not need.
 
-**Native corpus (2026-12-15).** Give the batch its own grant. The existing
+**Native corpus (2026-12-16).** The full corpus is a separate keyed action.
+The trunk verdict keeps changed-program comparisons and the selected smoke
+tests. Split out the full run before scheduling their backend producers.
+Its command still fails on any resolved failure. Compare published program
+outcomes with the previous measured commit. A newly lost pass stops the line
+and identifies the intervening commits. Existing failures stay red in the
+ledger. A partial result cannot replace a completed measurement.
+
+Give the batch its own grant. The existing
 process pool distributes the files across at most the granted CPUs. Each
 worker closes its compiler before exit. The differential scheduler may
 reduce concurrency for memory or disk pressure. A replay alone requests
@@ -520,8 +527,8 @@ The driver creates, provisions and retires each lane.
   still consumes an active WIP position. Detach is the availability commit
   point: a new lane may claim the slot while the old lane finishes deleting its
   refs and closing its record, with no further checkout mutation by retirement.
-  `lane retire <slug>` accepts a landed lane, or an abandoned
-  one after it writes a Git bundle. It deletes the branches, detaches the
+  `lane retire <slug>` requires landing or supersession evidence (§4a).
+  It deletes the branches, detaches the
   clean slot at main and closes the record; the slot keeps its checkout state
   for the next lane (HF-491). A long-lived monorepo checkout and Bazel's
   per-workspace output base keep build state the same way: the build keys it
@@ -760,8 +767,6 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
 - Every terminal exit names its evidence: a main commit, a Record row, or
   the replacing Change.
 - A terminal Change holds no branch, no workspace lease and no hidden ref.
-  `abandoned` keeps its tip only as the bundle its Record row cites
-  (Archive is debt, above).
 - Quint invariants: every terminal state has evidence; no terminal Change
   holds a lease; each workspace has at most one writer; no Change enters
   `enrolled` while its owner holds a write lease.
@@ -930,7 +935,9 @@ One runner owns main. Agents enqueue and continue.
   changed-crate Clippy; `tools/molt_dev_precheck.py`) within
   `PRECHECK_BUDGET` (the static gates run to their verdict outside it; the
   budget clock starts with the try run; repairs are unbounded and outside the
-  try-run budget), so a lint, format, generator, policy or direct-reader
+  try-run budget). One submitting clock covers the remote request and
+  remaining local gates. On expiry the collector closes the exact service
+  before the queue takes its unproven gates. A lint, format or direct-reader
   test failure costs that lane alone instead of a batch run; GitHub's merge
   queue likewise admits only changes whose required checks passed, Zuul runs
   its check pipeline before its gate pipeline, and Chromium's commit queue and
@@ -1093,11 +1100,14 @@ exercise real temporary repositories and the committed generated bytes.
   row first, then every other request (`CODE` and closing `LEDGER`), each in
   enqueue order. A closing request keeps its place, so it cannot overtake a
   code request that still cites the row, and no citation scan is needed. A
-  fresh batch takes every ready request in order. Both publication paths
-  hold the same integration lease from base selection through publication.
-  Only a failed candidate splits the batch. A bisection plan's group
-  never consults the order. `next_batch` stays free of Git: it takes the
-  precomputed `RequestOrder` map.
+  fresh batch takes every ready request in order. The queue and fast landing
+  hold the repository lease from base selection through publication.
+  Postsubmit investigates without it, then takes it and rechecks the red
+  head before publishing a confirmed revert.
+  Only failure splits a batch. Before fresh selection or replay, Git
+  `merge-base --independent` identifies tips containing all ready changes.
+  An ancestor stays pending until publication proves containment. If the
+  descendant fails or conflicts, the ancestor becomes eligible again.
 - **One writer.** Only the integrator writes ledger-only lanes; a code lane
   that fixes a finding still closes its own row in the same change. `land`
   refuses, immediately before it queues (also with `--no-precheck`), a
@@ -1220,11 +1230,8 @@ Steps:
    (`_assert_integration_source`); a managed `lane/` branch also passes
    `validate_lane_handoff`, as `land` requires. A pending queue request for
    the lane refuses (the existing `EnrolledLaneRefusal`).
-2. **Lock (publication only).** The repository integration lock
-   (`integrate`'s) is taken for steps 10 and 11 only, so the queue is never
-   blocked by a fast landing's tests. When the queue publishes during the
-   tests, step 12 re-merges and re-tests (optimistic, as bors retries a
-   batch whose base moved).
+2. **Writer lease.** Acquire the queue's integration lease before selecting
+   the base. Hold it through the gates and publication. Reports take no lease.
    Before the first attempt, one **first-launch probe** copies the running
    interpreter to a new path and times one `-I -S -V` launch. Over 10 s
    (`FIRST_LAUNCH_LIMIT_SECONDS`; clear hosts measure 0.25-0.5 s) refuses
@@ -1521,6 +1528,14 @@ cell's build and packages, only its failed targets, `--test-threads=1
 `--rerun-failed <stdout log>` instead of the whole gate: on 2026-11-15 a whole
 rerun spent 808.2 s to fail the same two tests again. A build failure or a
 missing summary still reruns the whole gate once.
+
+A refused build has no test verdict. The changed-crate executor stops
+admitting cells even under `--keep-going`, drains the active cells and
+reports a disk or toolchain refusal on its terminal JSON line with exit 2.
+The gate executor requires the selected command, that exit and the typed
+stop together after checking guard closure. This goes through the existing
+infrastructure stop path. A completed cell failure still fails the matrix,
+and an incomplete matrix cannot narrow the retry to named tests.
 
 **Cost by reach class.** A leaf crate change runs its own cells. A shared
 crate (`molt-ir`: 9 members) runs about 8 cells. A root Cargo input or
@@ -1914,25 +1929,25 @@ additional profiler or per-test write is introduced by this handoff.
 
 ## Migration
 
-### Implementation progress on 2026-12-14
+### Implementation progress on 2026-12-15
 
-At 717d32d242 the runner owns a lock, `next_batch` resumes a persisted
-split, `bisect` isolates failures, and the push hook checks a tree and base
-receipt. The pinned controller, checkout provisioning, Change-Id, managed
-slots, generated merges and ledger ordering are in use. Two callers still
-publish, `_land_one_batch` and `land_fast`. Move the latter's callers onto
-the same leased request and keep its synchronous result. Every published
-head needs its own post-submit result. Selecting the newest pending head
-can skip a publication. A passing landing cannot advance last green.
+A fresh batch takes every ready request. Only bisection persists a split.
+Queue, synchronous landing and confirmed reverts share the repository
+writer lease. The revert probes first and rechecks the exact failing tip
+under the lease. Status and session start name the holder or missing runner
+after 30 minutes without publication. Post-submit still needs a verdict
+per published head. Selecting the newest pending head can skip a publication.
+Only post-submit advances last green.
 
-Section 4a is partial. `_owned_open_lanes` counts active coordination records
-on existing lane branches and enforces two at lane start. The slug and slot
-locks serialize creation. They do not lease the workspace for its lifetime.
+Section 4a is partial. Dispatch can adopt a committed lane without a record.
+Lane start enforces two active Changes per owner except landing repairs.
+The slug and slot locks serialize creation. They do not lease the workspace
+for its lifetime.
 There is no reference-transaction hook, owner index, probe creation path
 or generated Change custody model. Enforce these at creation, release the
 enrollment on failed and stale requests, and check overlap and staleness
 from live records. Retiring an abandoned lane no longer creates a bundle.
-Adoption, harvest and removal of obsolete claim tools remain open. Hidden
+Harvest and removal of obsolete claim tools remain open. Hidden
 ref deletion still requires separate authority.
 
 Four of 14 jobs reported on 14 December lost their result. Since
@@ -1956,8 +1971,7 @@ batches and bisection, which replaces every private landing wrapper.
 2. The queue on this host uses typed presubmit/postsubmit selection and health
    receipts; cross-host qualification remains separate.
 3. Linux and Windows cells on the farm.
-4. Rollups and bisection are implemented. Result reuse remains deferred under
-   the observed-input design.
+4. Rollups and bisection reuse passes by declared input identity.
 
 ## Executor-owned landing budget and stall evidence (HF-623, HF-779, HF-780)
 
@@ -2000,11 +2014,12 @@ Consecutive try-run gates with the same declared memory demand share one
 development grant. The grant ends with that group. A Cargo gate's envelope
 therefore stops reserving memory when a later Python-only group starts.
 Each pytest command can reserve its requested workers even in a group of
-one. The host caps those workers by CPU and memory. Cargo reserves one
-process-tree envelope per build command. A pytest session that builds through
-Cargo still counts its workers at their declared memory: the backend prebuild
-runs first. Until 2026-12-10 such a session counted as one 8 GiB Cargo tree and
-ran at `-n 1` (b744c26b72: 32 sessions, 6,824 s, tree peaks 0.17-1.77 GiB).
+one. The host caps those workers by CPU and memory. Cargo shares one
+memory envelope across its jobs. For each command and profile, request the
+highest observed average CPU use rounded up (child CPU seconds divided by
+wall seconds) within the existing host receipt history. A cold command asks
+for the worker limit. Divide granted CPUs among simultaneous Cargo gates.
+A pytest session uses its declared worker memory even when it builds.
 Admission wait for each group is outside the execution budget. The passing
 attempt's log retains its original gate ordinal in that group's evidence.
 The enclosing cancellation still wins over a child deadline or retry. Diagnostic

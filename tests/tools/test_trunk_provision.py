@@ -5,7 +5,9 @@ import io
 import json
 import os
 from pathlib import Path, PureWindowsPath, PurePosixPath
+import shlex
 import subprocess
+import sys
 import tarfile
 from types import SimpleNamespace
 
@@ -562,8 +564,12 @@ def test_worker_capacity_admits_the_stage_checkout_and_tool_volume(
         )
         # The Windows drive's room credits the WSL image's own slack.
         assert (kwargs["measure_free_bytes"] is not None) is wsl
-        if wsl:
-            assert disk_capacity.minimum_headroom_bytes(kwargs["env"]) == 40 * 1024**3
+        assert kwargs["committed_bytes"] == (
+            40 << 30
+        ) + disk_capacity.scratch_budget_bytes({})
+        assert disk_capacity.minimum_headroom_bytes(
+            kwargs["env"]
+        ) == disk_capacity.minimum_headroom_bytes({})
         raise RuntimeError("physical capacity refused")
 
     monkeypatch.setattr(disk_capacity, "build_capacity_shortfall", capacity)
@@ -713,6 +719,8 @@ def _user_uv(root: Path) -> Path:
 @pytest.mark.parametrize("doctor_error", [False, True])
 @pytest.mark.skipif(os.name == "nt", reason="POSIX bootstrap script execution")
 def test_existing_posix_install_does_no_bootstrap_work(tmp_path, name, doctor_error):
+    from molt._python_release_generated import CPYTHON_RELEASES
+    from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS
     from tests.process_guard_common import run_custody_subject_process
 
     root = tmp_path / "host"
@@ -735,6 +743,8 @@ def test_existing_posix_install_does_no_bootstrap_work(tmp_path, name, doctor_er
         uv,
         '[ -z "${UV_PROJECT_ENVIRONMENT:-}${VIRTUAL_ENV:-}${MOLT_VENV:-}" ] || exit 93\n'
         f'[ "$*" = "--version" ] && {{ echo "uv {version} (pinned)"; exit 0; }}\n'
+        # Run the selected interpreter query. Fake only the installer and doctor.
+        f'if [ "$3" = python ]; then shift 3; exec {shlex.quote(sys.executable)} "$@"; fi\n'
         'printf "%s\\n" "uv $*" >> "$HOME/calls"\n'
         + (
             'if [ "$*" = "run --locked molt doctor --json --strict" ]; then exit 7; fi\n'
@@ -762,6 +772,10 @@ def test_existing_posix_install_does_no_bootstrap_work(tmp_path, name, doctor_er
         )
         assert result.returncode == (7 if doctor_error else 0), result.stderr
     calls = log.read_text(encoding="utf-8").splitlines()
+    pins = [
+        ".".join(map(str, CPYTHON_RELEASES[v][:3]))
+        for v in SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS
+    ]
     assert (
         calls
         == [
@@ -770,6 +784,7 @@ def test_existing_posix_install_does_no_bootstrap_work(tmp_path, name, doctor_er
             f"git -C {checkout} checkout --quiet --detach {commit}",
             "rustup show active-toolchain",
             "uv sync --locked --group dev",
+            "uv python install --no-bin " + " ".join(pins),
             "uv run --locked molt doctor --json --strict",
         ]
         * 2
@@ -1039,8 +1054,7 @@ def test_prepare_checkouts_adds_both_worktrees_and_returns_the_description(
     for path, commit in ((subject, old), (control, new)):
         head = run(["git", "-C", str(path), "rev-parse", "HEAD"], check=True)
         assert head.stdout.strip() == commit
-    # A failed add stops the script before ``then``, even with the other
-    # add still running: the run never starts on a missing checkout.
+    # A failed registration stops the script before the run can start.
     with pytest.raises(RuntimeError):
         trunk_loop.prepare_checkouts(
             host,
