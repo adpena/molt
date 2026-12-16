@@ -1306,7 +1306,9 @@ def test_a_failed_start_in_a_reused_slot_detaches_it_again(
     assert _ref(main, "refs/heads/lane/second") is None
 
 
-def test_lane_retire_refuses_an_unlanded_lane(family: Path) -> None:
+def test_lane_retire_refuses_an_unlanded_lane(
+    family: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     worktree = _start(family, "unlanded")
     tip = _commit_file(worktree, "work.txt", "work\n", "unlanded work")
 
@@ -1323,7 +1325,29 @@ def test_lane_retire_refuses_an_unlanded_lane(family: Path) -> None:
         lanes.cmd_lane_retire(retire)
     _git(receiver, "merge", "--ff-only", tip)
     witness = _commit_file(receiver, "next.txt", "next\n", "continue locally")
-    assert lanes.cmd_lane_retire(retire) == EXIT_OK
+    # Exercise the actual fetch. The successor is local and has no remote ref.
+    from tools import molt_dev_controller as controller
+
+    main = family / "molt-src"
+    argv = [
+        "lane",
+        "retire",
+        "unlanded",
+        "--branch",
+        "lane/receiver",
+        "--repo",
+        str(main),
+    ]
+    args = molt_dev.build_parser().parse_args(argv)
+    monkeypatch.setattr(controller, "pinned_controller", lambda repo, common, tip: tip)
+
+    def handoff(tip, arguments, *, repo):
+        assert repo == main and tip == _ref(main, "refs/remotes/origin/main")
+        assert arguments == argv
+        return lanes.cmd_lane_retire(args)
+
+    monkeypatch.setattr(controller, "run_controller", handoff)
+    assert controller.run_from_pinned_controller(args, argv) == EXIT_OK
     assert _ref(family / "molt-src", "refs/heads/lane/receiver") == witness
     assert _ref(family / "molt-src", "refs/heads/lane/unlanded") is None
     record = _record(family, "unlanded")
