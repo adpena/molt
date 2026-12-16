@@ -119,7 +119,7 @@ impl Machine {
 
     fn load(&mut self, receiver: u64) -> u64 {
         self.write(SELF_OUT, 0, 0);
-        generate_method_site_load(self, RECORD, receiver, SELF_OUT, |b| {
+        generate_method_site_load(self, RECORD, receiver, SELF_OUT, |b, _| {
             b.events.push(Event::Cold);
             b.write(SELF_OUT, 0, crate::loaded_method_null_bits() as u64);
             COLD
@@ -248,6 +248,10 @@ impl FrameBuilder for Machine {
 }
 
 impl MethodSiteBuilder for Machine {
+    type Record = u64;
+    fn record_address(&mut self, record: u64) -> u64 {
+        record
+    }
     fn call_entry(&mut self, entry: u64, self_word: u64, args: &[u64], defaults: &[u64]) -> u64 {
         if self.bailed {
             return 0;

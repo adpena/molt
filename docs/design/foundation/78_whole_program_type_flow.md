@@ -1192,20 +1192,29 @@ takes the generic entry.
 **Consumer.** The emitted site, per op:
 
 ```text
-  receiver is not an object        -> molt_getitem_method(receiver, key)
-  list or tuple arms of the item read, on the header word they load
-  header carries no class edge     -> molt_getitem_method(receiver, key)
-                                      (one test of the loaded header word more than no site;
-                                       no record word read)
-  record in the generic state      -> molt_getitem_method(receiver, key)
-  hit:  shape, class word and layout version equal the record's; the record holds an
-        admitted entry -> entry(context, receiver, args..)  (no lookup, no bound method)
-  miss: molt_item_site_miss(record, receiver, key), one state step, then the read
+  exact list or tuple, inline int  -> the shared list item read, byte for byte the read
+                                      a site-free item read emits
+  where that read misses:
+    receiver is not an object      -> molt_getitem_method(receiver, key)
+    header carries no class edge   -> molt_getitem_method(receiver, key)
+                                      (no record word read, no record address made)
+    record in the generic state    -> molt_getitem_method(receiver, key)
+    hit:  shape, class word and layout version equal the record's; the record holds an
+          admitted entry -> entry(context, receiver, args..)  (no lookup, no bound method)
+    miss: molt_item_site_miss(record, receiver, key), one state step, then the read
 ```
 
+Every site word lives in the miss. The shared generator makes the record's address
+(`MethodSiteBuilder::record_address`) in the block that first reads the record; the backend
+supplies only how to emit a data symbol's address. The first form made the address before
+the list arm: a value used only in the cold miss, live across the hot read. On Cranelift
+that cost 13 spill and reload instructions per item of a list loop (dynlist, 238.2 to
+252.2 Ir per item; LLVM +1.0, where the address is a constant). Method loads and method
+calls read the record first on their hit, so they make the address where their hit starts.
+
 **Which receivers the record sees.** A record holds an entry only for a receiver whose
-header carries a class edge. The list arm has already loaded that header word, so one bit
-test (the auxiliary kind's class lane) decides it. An exact builtin (`dict`, `str`, `range`)
+header carries a class edge. One bit test of the header word in the miss (the auxiliary
+kind's class lane) decides it. An exact builtin (`dict`, `str`, `range`)
 has no class edge: it takes the generic read and never reads or moves the record. A first
 design filled the record with the builtin type's own subscript entry. Measured on the farm,
 that hit removed at most 12 instructions per read (the `molt_index` wrapper and its type

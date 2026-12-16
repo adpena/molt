@@ -16,6 +16,7 @@ use super::refcount::{INLINE_REFCOUNT_SITES_PER_FUNCTION, LlvmRefcountSite};
 use super::{LlvmBranchWords, LlvmWords, llvm_choose};
 use crate::codegen_ssa::{
     CheckedBinary, CodegenBuilder, FloatBinary, IntBinary, MachineKind, RichCompareOp, SiteBody,
+    SiteRecord,
 };
 use crate::llvm_backend::LlvmBackend;
 use crate::llvm_backend::execution_abi::ExecutionBuilderExt;
@@ -38,6 +39,8 @@ pub(in crate::llvm_backend) struct LlvmFunctionState<'ctx> {
     inline_fast_paths: bool,
     /// Private byte constants named so far, which numbers the next one.
     byte_constants: Cell<usize>,
+    /// The site records this function declared, indexed by `SiteRecord`.
+    site_records: RefCell<Vec<inkwell::values::GlobalValue<'ctx>>>,
     /// The pending-work word's address the record lends, loaded once in the
     /// entry right after the record; only functions that poll read it.
     pending_work_ptr: Cell<Option<PointerValue<'ctx>>>,
@@ -53,6 +56,7 @@ impl LlvmFunctionState<'_> {
             refcount_sites: Cell::new(0),
             inline_fast_paths,
             byte_constants: Cell::new(0),
+            site_records: RefCell::new(Vec::new()),
             pending_work_ptr: Cell::new(None),
             profile_enabled: Cell::new(None),
         }
@@ -829,9 +833,15 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
         global.as_pointer_value().into()
     }
 
-    fn site_record(&mut self, symbol: &str, image: &[u8]) -> Self::Value {
-        self.backend
-            .site_record(symbol, image)
+    fn site_record(&mut self, symbol: &str, image: &[u8]) -> SiteRecord {
+        let global = self.backend.site_record(symbol, image);
+        let mut records = self.state.site_records.borrow_mut();
+        records.push(global);
+        SiteRecord::new(u32::try_from(records.len() - 1).expect("site records fit u32"))
+    }
+
+    fn site_record_address(&mut self, record: SiteRecord) -> Self::Value {
+        self.state.site_records.borrow()[record.index() as usize]
             .as_pointer_value()
             .into()
     }
@@ -981,6 +991,20 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
     /// One always-inlined internal body per site body (`site_helper`), so
     /// the body's blocks never split the caller's block.
     fn site(&mut self, body: SiteBody, args: &[Self::Value]) -> Self::Value {
+        // A method site body takes its record's address as its first word.
+        let args: Vec<Self::Value> = match body {
+            SiteBody::OperatorItemGet { record, .. }
+            | SiteBody::MethodSiteLoad { record }
+            | SiteBody::MethodSiteCall { record, .. } => {
+                let address = self.site_record_address(record);
+                let word = self.address_to_word(address);
+                std::iter::once(word.into())
+                    .chain(args.iter().copied())
+                    .collect()
+            }
+            _ => args.to_vec(),
+        };
+        let args = args.as_slice();
         let helper = match body {
             SiteBody::FieldGet { offset } => self.backend.field_slot_get_helper(offset),
             SiteBody::FieldProbe { offset } => self.backend.field_slot_probe_helper(offset),
@@ -992,7 +1016,7 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
             SiteBody::ItemGet { containers, cold } => {
                 self.backend.list_item_get_helper(containers, cold)
             }
-            SiteBody::OperatorItemGet { containers } => {
+            SiteBody::OperatorItemGet { containers, .. } => {
                 self.backend.operator_item_get_helper(containers)
             }
             SiteBody::ListItemSet => self.backend.list_item_set_helper(),
@@ -1010,10 +1034,10 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
             SiteBody::ClosureStore => self.backend.closure_store_helper(),
             SiteBody::GlobalSlotRead { index } => self.backend.global_slot_read_helper(index),
             SiteBody::ModuleImportClosed => self.backend.module_import_closed_helper(),
-            SiteBody::MethodSiteLoad => self.backend.method_site_load_helper(),
-            SiteBody::MethodSiteCall { arguments, cold } => {
-                self.backend.method_site_call_helper(arguments, cold)
-            }
+            SiteBody::MethodSiteLoad { .. } => self.backend.method_site_load_helper(),
+            SiteBody::MethodSiteCall {
+                arguments, cold, ..
+            } => self.backend.method_site_call_helper(arguments, cold),
             SiteBody::StaticCellStore { index } => {
                 // The store body returns nothing; its answer is None.
                 let helper = self.backend.static_cell_store_helper(index);

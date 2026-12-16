@@ -570,12 +570,11 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let admission = b.refcount_admission();
         let args = [
             RuntimeArg::Word(b.word_value(thread)),
-            RuntimeArg::Word(b.word_value(record)),
             RuntimeArg::Operand(op.operands[0]),
             RuntimeArg::Operand(op.operands[1]),
             RuntimeArg::Word(b.word_value(admission)),
         ];
-        let callee = CallTarget::Site(SiteBody::OperatorItemGet { containers });
+        let callee = CallTarget::Site(SiteBody::OperatorItemGet { containers, record });
         let word = self.operands().call(
             b,
             callee,

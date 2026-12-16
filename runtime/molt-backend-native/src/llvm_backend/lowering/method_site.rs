@@ -19,6 +19,14 @@ use molt_codegen_abi::method_site::{
 };
 
 impl<'ctx> MethodSiteBuilder for LlvmFrameBuilder<'_, 'ctx> {
+    /// A site helper takes its record's address as a parameter; inlined,
+    /// it is the record global's constant address.
+    type Record = IntValue<'ctx>;
+
+    fn record_address(&mut self, record: IntValue<'ctx>) -> IntValue<'ctx> {
+        record
+    }
+
     fn call_entry(
         &mut self,
         entry: IntValue<'ctx>,
@@ -68,7 +76,7 @@ impl<'ctx> MethodSiteBuilder for LlvmFrameBuilder<'_, 'ctx> {
 
 impl<'ctx> LlvmBackend<'ctx> {
     /// The method site call body with `nargs` arguments
-    /// (`SiteBody::MethodSiteCall`): words `[thread, record, callable, self,
+    /// (`SiteBody::MethodSiteCall`): words `[record, thread, callable, self,
     /// args..., admission]`, whose miss is `cold`.
     pub(super) fn method_site_call_helper(
         &self,
@@ -80,7 +88,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             &format!("__molt_method_site_call_{nargs}"),
             4 + nargs + 1,
             |b, words| {
-                let (thread, record, callable, self_word) =
+                let (record, thread, callable, self_word) =
                     (words[0], words[1], words[2], words[3]);
                 let args = &words[4..];
                 generate_method_site_call(b, thread, record, callable, self_word, args, |b| {
@@ -101,7 +109,7 @@ impl<'ctx> LlvmBackend<'ctx> {
 
 impl<'ctx> LlvmBackend<'ctx> {
     /// The operator item read over the `containers` a site's proof admits
-    /// (`SiteBody::OperatorItemGet`): words `[thread, record, sequence,
+    /// (`SiteBody::OperatorItemGet`): words `[record, thread, sequence,
     /// index, admission]`, whose generic state is `molt_getitem_method(sequence,
     /// index)` and whose miss is `molt_item_site_miss(record, sequence, index)`.
     pub(super) fn operator_item_get_helper(
@@ -119,7 +127,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             &format!("__molt_operator_item_get_{kinds}"),
             5,
             |b, words| {
-                let &[thread, record, sequence, index] = words else {
+                let &[record, thread, sequence, index] = words else {
                     unreachable!("the operator item read helper's parameters")
                 };
                 generate_operator_item_get(
@@ -143,7 +151,7 @@ impl<'ctx> LlvmBackend<'ctx> {
                             .unwrap_basic()
                             .into_int_value()
                     },
-                    |b| {
+                    |b, record| {
                         b.words
                             .builder
                             .build_execution_call(
@@ -170,7 +178,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             let &[record, receiver, self_out] = words else {
                 unreachable!("the load helper's parameters")
             };
-            generate_method_site_load(b, record, receiver, self_out, |b| {
+            generate_method_site_load(b, record, receiver, self_out, |b, record| {
                 b.words
                     .builder
                     .build_execution_call(

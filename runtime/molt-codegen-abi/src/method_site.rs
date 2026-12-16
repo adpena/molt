@@ -201,6 +201,13 @@ const _: () = {
 /// `FrameBuilder` operation keeps its meaning; `enter_slow` and `exit_slow`
 /// are not used.
 pub trait MethodSiteBuilder: FrameBuilder {
+    /// A site's record as the backend names it before any instruction reads
+    /// it: a data symbol, or a word the backend already holds.
+    type Record: Copy;
+    /// The address of `record`, emitted at this point. A generator asks for
+    /// it in the block that first reads the record, so the address is live
+    /// only on the paths that use it.
+    fn record_address(&mut self, record: Self::Record) -> Self::Word;
     /// Call the fixed-arity compiled entry `entry` with the execution
     /// context, then `self_word`, `args` and `defaults` in that order, each a
     /// boxed word; the result is the entry's owned word.
@@ -217,16 +224,18 @@ pub trait MethodSiteBuilder: FrameBuilder {
 /// the `self_or_null` word is stored at `self_out`. Both words are owned.
 ///
 /// Requires: `receiver` is borrowed and live; `self_out` is writable.
-/// `cold` is the site's runtime miss, which writes `self_out` and returns
-/// the callable.
+/// `cold` is the site's runtime miss, given the record's address, which
+/// writes `self_out` and returns the callable.
 pub fn generate_method_site_load<B: MethodSiteBuilder>(
     b: &mut B,
-    record: B::Word,
+    record: B::Record,
     receiver: B::Word,
     self_out: B::Word,
-    cold: impl FnOnce(&mut B) -> B::Word,
+    cold: impl FnOnce(&mut B, B::Word) -> B::Word,
 ) -> B::Word {
     use WordComparison::{Equal, NotEqual};
+    // The hit's first check reads the record.
+    let record = b.record_address(record);
     let callable = b.local();
     b.attempt(
         |b| {
@@ -252,7 +261,7 @@ pub fn generate_method_site_load<B: MethodSiteBuilder>(
             b.set(callable, function);
         },
         |b| {
-            let loaded = cold(b);
+            let loaded = cold(b, record);
             b.set(callable, loaded);
         },
     );
@@ -374,7 +383,7 @@ fn dispatch_record_entry<B: MethodSiteBuilder>(
 pub fn generate_method_site_call<B: MethodSiteBuilder>(
     b: &mut B,
     thread: B::Word,
-    record: B::Word,
+    record: B::Record,
     callable: B::Word,
     self_word: B::Word,
     args: &[B::Word],
@@ -387,6 +396,7 @@ pub fn generate_method_site_call<B: MethodSiteBuilder>(
             let null = b.constant(crate::loaded_method_null_bits() as u64);
             let has_self = b.compare(NotEqual, self_word, null);
             b.require(has_self);
+            let record = b.record_address(record);
             let function = b.load_word(record, METHOD_SITE_FUNCTION_OFFSET);
             let same_function = b.compare(Equal, callable, function);
             b.require(same_function);
@@ -462,21 +472,23 @@ pub fn generate_special_site_call<B: MethodSiteBuilder>(
 /// ```
 ///
 /// `generic` is the operation's generic read (`molt_getitem_method(sequence,
-/// index)`). `cold` is `molt_item_site_miss(record, sequence, index)`, which
-/// moves the record along `MethodSiteState`. A record never sees an exact
-/// builtin, so a builtin read leaves the state as it was. `record` and
-/// `thread` are read only on the class-edge path. Both words are borrowed.
+/// index)`). `cold`, given the record's address, is
+/// `molt_item_site_miss(record, sequence, index)`, which moves the record
+/// along `MethodSiteState`. A record never sees an exact builtin, so a
+/// builtin read leaves the state as it was. The record's address is made
+/// and `thread` is read only on the class-edge path, so neither is live
+/// across the list arm. Both words are borrowed.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::TargetUsizeBuilder>(
     b: &mut B,
     thread: B::Word,
-    record: B::Word,
+    record: B::Record,
     sequence: B::Word,
     index: B::Word,
     containers: crate::list_item::ItemContainers,
     locking: crate::list_item::ListLocking,
     generic: impl FnOnce(&mut B) -> B::Word,
-    cold: impl FnOnce(&mut B) -> B::Word,
+    cold: impl FnOnce(&mut B, B::Word) -> B::Word,
 ) -> B::Word {
     use crate::list_item::{generate_list_item_get, generate_may_carry_class, load_header_flags};
     generate_list_item_get(b, sequence, index, containers, locking, |b| {
@@ -488,12 +500,15 @@ pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::Targe
                 let (_, flags) = load_header_flags(b, sequence);
                 let may_carry_class = generate_may_carry_class(b, flags);
                 b.require(may_carry_class);
+                let record = b.record_address(record);
                 let class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
                 let terminal = b.constant(METHOD_SITE_GENERIC_CLASS);
                 let specialized = b.compare(WordComparison::NotEqual, class, terminal);
                 b.require(specialized);
                 let returned =
-                    generate_special_site_call(b, thread, record, sequence, &[index], cold);
+                    generate_special_site_call(b, thread, record, sequence, &[index], |b| {
+                        cold(b, record)
+                    });
                 b.set(read, returned);
             },
             |b| {
