@@ -1,7 +1,9 @@
-//! One builder-parametric generator for a compiled sequence-iterator step: an
-//! `IterNextUnboxed` whose iterator no type proves (call_anatomy.md 4.5a,
-//! "Sequence iterator steps"). The meaning lives here once (G1); a backend
-//! places it as a site helper, as it places the list item read.
+//! One builder-parametric generator for a compiled sequence-iterator step: the
+//! inline arm of a `SequenceIterStep` whose iterator no type proves
+//! (call_anatomy.md 4.5a, "Sequence iterator steps"). The meaning lives here
+//! once (G1); a backend places it as a site helper, as it places the list item
+//! read. Late TIR places the runtime step on the miss, so a frame bracket the
+//! step needs covers only the miss (spliced_frames.md 4.4).
 //!
 //! ```text
 //!   attempt {
@@ -20,7 +22,7 @@
 //!     store_usize [p + ITER_INDEX_OFFSET] = i + 1; store [out] = item
 //!     done = False
 //!   } else {
-//!     done = cold()                             ; molt_iter_next_unboxed
+//!     done = cold()                             ; the caller's miss word
 //!   }
 //! ```
 //!

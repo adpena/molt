@@ -331,6 +331,40 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         self.bind_constructed(b, op, word);
     }
 
+    /// The inline arm of an unproven sequence iterator's step
+    /// (`SequenceIterStep`): the shared site body over a one-word entry array.
+    /// Binds the item, owned after a step and None on a miss, and the raw hit
+    /// bit. The miss calls nothing: late TIR put the runtime step on the miss
+    /// edge.
+    pub(crate) fn sequence_iter_step(&mut self, b: &mut B, op: &TirOp) {
+        let (&[iterator], &[item, hit]) = (op.operands.as_slice(), op.results.as_slice()) else {
+            panic!("SequenceIterStep takes one iterator and answers [item, hit]");
+        };
+        let operands = self.operands();
+        assert_eq!(
+            operands.held(iterator),
+            HeldCarrier::Boxed,
+            "SequenceIterStep steps a boxed iterator"
+        );
+        let iterator = operands.resolve(b, iterator);
+        let array = b.entry_slot_array(1, "sequence_iter_step_words");
+        let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
+        b.store_slot_at(array, 0, none);
+        let pointer = b.slot_pointer(array);
+        let pointer = b.address_to_word(pointer);
+        let admission = b.refcount_admission();
+        let answer = b.site(
+            SiteBody::IterStep,
+            &[iterator, b.word_value(pointer), b.word_value(admission)],
+        );
+        let answer = b.expect_word(answer);
+        let not_done = b.constant(molt_codegen_abi::box_bool_bits(0) as u64);
+        let stepped = b.compare(WordComparison::Equal, answer, not_done);
+        let word = b.load_slot_at(array, 0);
+        self.bind(item, b.word_value(word), HeldCarrier::Boxed);
+        self.bind(hit, b.bit_value(stepped), HeldCarrier::RawBool);
+    }
+
     /// An iterator entry that writes `words` owned words to an entry array
     /// as its last action and returns the done flag (`molt_iter_next_unboxed`:
     /// one word; `molt_iter_next_unpack2`: two). Binds `op`'s results to the
@@ -363,19 +397,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             name.to_string()
         };
         let args = [b.word_value(iterator), b.word_value(pointer)];
-        // Where the late stage placed it, an unproven sequence iterator steps
-        // inline (`molt_codegen_abi::iter_step`); its miss is this entry.
-        let inline_step = function == RuntimeFn::IterNextUnboxed
-            && op.has_flag(molt_ir::tir::op_flags::TirOpFlag::InlineIterStep);
-        let done = if inline_step {
-            let admission = b.refcount_admission();
-            let admission = b.word_value(admission);
-            b.site(SiteBody::IterStep, &[args[0], args[1], admission])
-        } else {
-            let entry = b.runtime_callee(function);
-            b.call(entry, &args)
-                .unwrap_or_else(|| panic!("{} returns its done flag", function.symbol()))
-        };
+        let entry = b.runtime_callee(function);
+        let done = b
+            .call(entry, &args)
+            .unwrap_or_else(|| panic!("{} returns its done flag", function.symbol()));
         b.set_name(done, &call_name);
         let done = b.expect_word(done);
         // An iterator that could not be boxed was never advanced: its words
