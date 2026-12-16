@@ -1035,7 +1035,9 @@ def test_presubmit_tracks_reexported_class_bases(tmp_path: Path) -> None:
             "tests/test_other.py": "from pkg.base import distinct",
         },
     )
-    (root / path).write_text("class Parent:\n    def run(self): return 2")
+    (root / path).write_text(
+        "class Parent:\n    def run(self): return 2", encoding="utf-8"
+    )
     graph = build_graph(RepositoryTree.from_worktree(root), cache=None)
     readers = graph.direct_readers([path], before=git_blob_reader(root, "HEAD"))
     assert readers.importers == ("tests/test_public.py",)
