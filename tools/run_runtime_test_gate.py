@@ -1563,8 +1563,8 @@ def _runtime_images(
                     Path(files[destination.name]["path"]).read_bytes()
                 )
             images = _admit_images(
-                transcript.read_text(),
-                metadata_path.read_text(),
+                transcript.read_text(encoding="utf-8"),
+                metadata_path.read_text(encoding="utf-8"),
                 Path(product["root"]),
                 policy,
                 profile,
@@ -1585,7 +1585,7 @@ def _runtime_images(
         images = compile_images()
         metadata = loads_exact(metadata_path.read_text(encoding="utf-8"))
         reads = cargo_build_reads(
-            transcript.read_text(),
+            transcript.read_text(encoding="utf-8"),
             workspace_root=ROOT,
             dep_info_base=ROOT,
             product_roots=(
