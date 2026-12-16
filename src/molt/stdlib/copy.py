@@ -1,5 +1,6 @@
 # Adapted from CPython 3.12 Lib/copy.py: copy, deepcopy, _keep_alive and
-# _reconstruct. Copyright Python Software Foundation; PSF-2.0, see
+# _reconstruct, with the 3.13–3.15 Lib/copy.py memo protocols.
+# Copyright Python Software Foundation; PSF-2.0, see
 # collections/LICENSE.cpython. replace follows CPython 3.13 Lib/copy.py. Molt
 # uses exact-builtin runtime primitives; protocol dispatch and memo remain Python.
 """Generic (shallow and deep) copying operations.
@@ -124,25 +125,46 @@ d[bytearray] = bytearray.copy
 
 del d, t
 
-_deepcopy_sentinel = []
+_atomic_types = {types.NoneType, types.EllipsisType, types.NotImplementedType,
+                 int, float, bool, complex, bytes, str, types.CodeType, type,
+                 range, types.BuiltinFunctionType, types.FunctionType,
+                 weakref.ref, property}
+
+if _sys.version_info >= (3, 15):
+    _atomic_types = frozenset(_atomic_types)
+    _deepcopy_sentinel = None
+
+    def deepcopy(x, memo=None):
+        """Deep copy operation on arbitrary Python objects."""
+        cls = type(x)
+        if cls in _atomic_types:
+            return x
+        d = id(x)
+        if memo is None:
+            memo = {}
+        elif d in memo:
+            return memo[d]
+        return _deepcopy(x, memo, d, cls)
+
+else:
+    _deepcopy_sentinel = []
+
+    def deepcopy(x, memo=None, _nil=_deepcopy_sentinel):
+        """Deep copy operation on arbitrary Python objects."""
+        cls = type(x)
+        if _sys.version_info >= (3, 14) and cls in _atomic_types:
+            return x
+        d = id(x)
+        if memo is None:
+            memo = {}
+        else:
+            y = memo.get(d, _nil)
+            if y is not _nil:
+                return y
+        return _deepcopy(x, memo, d, cls)
 
 
-def deepcopy(x, memo=None, _nil=_deepcopy_sentinel):
-    """Deep copy operation on arbitrary Python objects.
-
-    See the module's __doc__ string for more info.
-    """
-
-    if memo is None:
-        memo = {}
-
-    d = id(x)
-    y = memo.get(d, _nil)
-    if y is not _nil:
-        return y
-
-    cls = type(x)
-
+def _deepcopy(x, memo, d, cls):
     copier = _deepcopy_dispatch.get(cls)
     if copier is not None:
         y = copier(x, memo)
@@ -181,24 +203,13 @@ def deepcopy(x, memo=None, _nil=_deepcopy_sentinel):
 
 _deepcopy_dispatch = d = {}
 
-def _deepcopy_atomic(x, memo):
-    return x
-d[types.NoneType] = _deepcopy_atomic
-d[types.EllipsisType] = _deepcopy_atomic
-d[types.NotImplementedType] = _deepcopy_atomic
-d[int] = _deepcopy_atomic
-d[float] = _deepcopy_atomic
-d[bool] = _deepcopy_atomic
-d[complex] = _deepcopy_atomic
-d[bytes] = _deepcopy_atomic
-d[str] = _deepcopy_atomic
-d[types.CodeType] = _deepcopy_atomic
-d[type] = _deepcopy_atomic
-d[range] = _deepcopy_atomic
-d[types.BuiltinFunctionType] = _deepcopy_atomic
-d[types.FunctionType] = _deepcopy_atomic
-d[weakref.ref] = _deepcopy_atomic
-d[property] = _deepcopy_atomic
+if _sys.version_info < (3, 14):
+    def _deepcopy_atomic(x, memo):
+        return x
+
+    for t in _atomic_types:
+        d[t] = _deepcopy_atomic
+    del t
 
 def _deepcopy_list(x, memo, deepcopy=deepcopy):
     if type(memo) is dict:
