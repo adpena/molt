@@ -1236,10 +1236,20 @@ the next observation. Changing the time zone requires refreshing the
 platform's local time conversion state on both transitions. Wall time,
 entropy and external state can still affect a guest. A mismatch on an
 uncontrolled input requires investigation before attribution.
+One Linux stream at `d49238bee9` agreed with native and CPython 3.15 on
+all five environment witnesses. The symbol hash and time-zone constants
+for Kolkata, St Johns, Sydney and UTC required no output normalization.
 
-A shared runtime worker borrows its observation only while executing
-and releasing its call. The runtime origin already owns admission and
-cleanup. Each thread installs its own callback stack, entry count and
+A runtime worker borrows its observation from the admitted runtime
+origin through worker cleanup. Shared threads use their call lifetime.
+Joined services use the retained service lifetime, including finalizers
+in TLS teardown. At `abf7a1cfd6` the shared thread cases ran but
+`asyncio_idle_wait_threadsafe_wakeups.py` and
+`asyncio_to_thread_propagation.py` still reached an unattached callback.
+At `6f92912342`, eleven of twelve further worker replays agreed.
+The remaining program, `threading_timeout_protocol.py`, also invokes
+ThreadPoolExecutor. Service workers enter through `run_runtime_worker`.
+Each thread has its own callback stack, entry count and
 diagnostic site. Function admission, literal and namespace cells, method
 sites, task identities, allocation obligations and the fuel budget belong
 to the whole observation. The owner revokes access and drains readers
@@ -1694,11 +1704,29 @@ Use the same differential entry for three questions on a file list.
   difference, disagreement below matching TIR, or a common wrong answer.
   That last class includes shared runtime and stdlib faults. It cannot
   locate the defect uniquely. Missing executions remain unresolved.
+  A TIR difference with a different compiled trace still requires the
+  native comparison. Both can share a wrong prefix. In HF-1245 at
+  `30e08d818e`, frontend TIR and native first differed from CPython at
+  stdout byte 244 on the same memo lookup. The oracle then stopped at
+  a missing private default. The fixture now iterates exposed defaults.
+  Native matched CPython on
+  `stdlib/statistics_full_surface_intrinsics_basic.py` while frontend
+  TIR first differed at stdout byte 1,884. Neither witness first
+  diverged at a later optimization pass.
   Read each target's route on its TIR output line as the program finishes.
   The JSON table collects the same routes at the end of the run.
 * Name the first differing stage with `--tir-reference --tir-scope passes`
   (the default scope). Replay accepted transformations in order. A final
   observation alone cannot name the first differing pass.
+  At the first failing boundary, report the first differing byte or
+  length for each output stream and the exit status if different.
+  A stdout mismatch previously hid any concurrent diagnostic or exit
+  change. Reclaim each anonymous file range after its comparison,
+  including on disagreement. Reporting stdout before stderr
+  does not establish temporal order between the streams.
+  On an exit mismatch, include the pending exception type seen before
+  main reports it. Read stored metadata without invoking guest formatting.
+  Only the observed streams and status contribute to the fingerprint.
 * Check the same corpus after a change with
   `--tir-reference --tir-baseline before.json --json-output after.json`.
   Compare the SHA-256 of each length-prefixed byte stream followed by the
@@ -1724,6 +1752,10 @@ the Linux full run lost the stream during
 `stdlib/signal_dispatch_safepoints.py`. The prior exception path bypassed
 publication after 408 visible observations. The closed channel alone
 does not identify a signal or attribute a defect to the program.
+A single Linux stream at `f6a41c7aba` then returned three rows.
+`signal_basic.py` agreed. Both `signal_dispatch_safepoints.py` and
+`signal_inline_backedge.py` exhausted the step budget. The stream
+survived the middle request, so this run did not exercise early closure.
 
 The scheduled native cell reserves 8 GiB per shard through the existing
 differential scheduler. On 2026-12-15 ten shards at `3e17535107` crossed
@@ -1750,7 +1782,43 @@ remaining program declared a time zone missing from its replay inputs.
 Both scheduled cells now use the same 8,400 s deadline inside the
 9,000 s shipping budget. This preserves every per-item reservation.
 The two receipts establish coverage only for their combined selection.
-A fresh single run is needed to check admission under the revised budget.
+At `5235b01144` one four-worker Linux run admitted and reported all 200
+in 2,328.08 seconds excluding queue time (5.15 programs and 4.64
+comparisons per minute). The sample remained red. Of 137 agreements,
+the union of reached late opcodes was 97. Of 43 differences, 42 matched
+the native result and one diverged from both native and CPython on
+`time_zone_constants_kolkata.py`. Fourteen worker callbacks lacked the
+document, four executions exhausted fuel and two hit the callback bound.
+
+At `02a2110afa` the Linux service-worker replay removed four missing
+document refusals. The thread-safe wakeup, context propagation and
+thread pool surface programs agreed with both native and CPython.
+The fourth, `stdlib/threading_timeout_protocol.py`, matched native and
+differed from CPython at stdout byte 70. The runtime made the same
+comparison in both Molt executions. The POP3 client stopped the stream
+before the timeout program ran, so only the previously unstarted program
+was selected for the second receipt.
+
+The next 400 programs at `abf7a1cfd6` on Linux used four shards and
+finished in 5,122.45 seconds of gate time (4.69 programs per minute).
+Of these, 138 agreed and 261 differed with matching TIR and native
+traces. The remaining probe imported `unittest.__main__`, which runs
+the test entry point during import and reached the host callback limit.
+The gate log retained only a prefix and a suffix. Count the typed
+summary after checking its complete input set against the selection.
+
+The host callback limit bounds reentry on a native stack independently
+of the guest recursion limit. When the next entry would exceed it, report
+the caller's last entered operation with its origin and runtime entry.
+A callback before the first operation has no caller site. Keep both as
+limits. The site locates the refused transition and does not establish
+that the program recurses forever.
+
+A failed proof must identify the operation that supplied it. On the
+HF-1029 tee witness, an integer claim on a string result named only
+`Call`. Report the function, block, operation index, source span and
+callee identity when available. When a call returns, resolve this site
+in the suspended caller before resuming its register file.
 
 The comparison unit is a program on one selected backend. Each stream owns
 one guarded reference process and the differential batch compiler. A
@@ -1857,6 +1925,20 @@ declares a boxed argument and a borrowed result in `runtime_abi.toml`.
 The generated invocation accepts both the inline integer and None
 without exposing a new Python callable.
 
+The word table also selects raw `FloatSqrt` for both judge hosts and
+the backend walker. A raw f64 carries its own word. The concrete
+primitive checks that representation before computing the IEEE root.
+The late-TIR domain branch owns Python's negative-input exception.
+Previously the immutable judge repeated that branch and the runtime
+judge sought a boxed call for this instruction in
+`basic/closed_world_math_direct.py`.
+
+The wire table assigns `ExceptionFieldIndex` to a proven exception
+member load. Both the walker and the runtime judge decode that payload
+in the shared ABI bindings. The judge calls the site's existing
+`exception_field_get` body for the owned result or pending exception.
+A proven member has no name lookup or positional Python call.
+
 A builtin with a dedicated wire kind selects that entry before generic
 builtin lookup. Method cache sites belong to the immutable execution
 image, so distinct cloned operations retain distinct sites. Stateful
@@ -1926,8 +2008,9 @@ establishes success even when an earlier exception remains pending.
   The test runtime and the image share one first-failure record for the
   observation. A worker with no attached image records its callback kind
   there before raising the temporary exception. Catching that exception
-  cannot convert a refusal into a guest result. Only the record crosses
-  threads. The interpreter image and its borrowed values stay local.
+  cannot convert a refusal into a guest result. Shared runtime workers
+  borrow the document under the scoped publication described above.
+  Each worker keeps its activation stack and runtime token local.
 
 Reuse the corpus entry, debug prefix bisect and pass deltas for routing,
 first difference and before/after comparisons. The SimpleIR solver tool

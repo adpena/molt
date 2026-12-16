@@ -2835,9 +2835,11 @@ that lends no slot, or a singleton not yet created, calls `molt_missing`. The
 singleton is immortal, so the word binds unowned and moves no reference; the
 plain-instance allocation reads its field initializer through the same
 helper. Every `missing` site in every program takes the site, on Cranelift,
-LLVM and wasm32. A `next` of a reader whose tee iterates a `range_new` result
-also carries the exact result proof `int` (`passes/tee_readers.rs`): the
-readers' shared iterator is the range's own and no other code holds it.
+LLVM and wasm32. A `range_new` input proves that a tee reader yields exact
+integers. The `next` call inherits this fact only when its default resolves
+to the missing sentinel. Exhaustion then raises. A supplied default can
+be any object and still goes through the same reader step and runtime
+miss path (`passes/tee_readers.rs`, HF-1029).
 
 Measured (release, macOS arm64, `itertools_tee`, slope 0 -> 200,000, three
 interleaved pairs, output identical, against 0aa84fa199): LLVM native 421.8 ->

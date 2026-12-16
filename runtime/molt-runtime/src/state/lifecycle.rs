@@ -1146,6 +1146,19 @@ pub(crate) fn run_runtime_worker<R>(
 ) -> R {
     origin.install();
     touch_tls_guard();
+    let run = || run_installed_worker(origin, worker);
+    #[cfg(test)]
+    let run = || crate::tir_reference::WorkerDocument::with_thread(origin.state(), run);
+    run()
+}
+
+// The retained origin covers both the worker body and finalizers during
+// TLS cleanup, including when the body unwinds.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_installed_worker<R>(
+    origin: crate::state::runtime_state::RuntimeWorkerOrigin,
+    worker: impl FnOnce() -> R,
+) -> R {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(worker));
     let cleanup = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let gil = GilGuard::new();

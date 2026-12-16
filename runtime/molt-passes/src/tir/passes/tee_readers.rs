@@ -15,7 +15,8 @@
 //! A reader of a tee whose iterable is a `range_new` result yields only that
 //! range's items: the runtime builds the readers' shared iterator from the
 //! range itself, so no other code holds it, and a range's items are exact
-//! ints. Such a `next` also carries the exact result proof `int`
+//! ints. Exhaustion can return a caller-supplied default of any type.
+//! Only an omitted default makes the item proof a result proof
 //! ([`TirOp::mark_exact_result_proof`]), so the exact solver types its
 //! result and integer arithmetic on it takes the checked raw lane.
 
@@ -39,14 +40,15 @@ pub fn mark_function(func: &mut TirFunction) -> usize {
             .or_else(|| forwarded_python_value_source(op))
     });
     // Each reader, and whether its tee iterates a `range_new` result.
-    let readers: HashMap<ValueId, bool> = {
+    let steps = {
         let producers: HashMap<ValueId, &TirOp> = func
             .blocks()
             .flat_map(|block| &block.ops)
             .flat_map(|op| op.results.iter().map(move |&result| (result, op)))
             .collect();
         let producer = |value: ValueId| producers.get(&resolve_copy(&copies, value)).copied();
-        func.blocks()
+        let readers: HashMap<ValueId, bool> = func
+            .blocks()
             .flat_map(|block| &block.ops)
             .filter(|op| op.opcode == OpCode::UnpackSequence && op.operands.len() == 1)
             .filter_map(|op| {
@@ -65,25 +67,43 @@ pub fn mark_function(func: &mut TirFunction) -> usize {
                 Some(op.results.iter().map(move |&reader| (reader, over_range)))
             })
             .flatten()
-            .collect()
-    };
-    if readers.is_empty() {
-        return 0;
-    }
-    let mut marked = 0;
-    for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
-        if op.runtime != Some(RuntimeFn::NextBuiltin) || op.operands.len() != 2 {
-            continue;
+            .collect();
+        if readers.is_empty() {
+            return 0;
         }
-        let Some(&over_range) = readers.get(&resolve_copy(&copies, op.operands[0])) else {
-            continue;
-        };
+        let mut steps = Vec::new();
+        for block in func.blocks() {
+            for (index, op) in block.ops.iter().enumerate() {
+                if op.runtime != Some(RuntimeFn::NextBuiltin) {
+                    continue;
+                }
+                let [reader, default] = op.operands.as_slice() else {
+                    continue;
+                };
+                let Some(&over_range) = readers.get(&resolve_copy(&copies, *reader)) else {
+                    continue;
+                };
+                // A miss calls next_builtin with the original default. With
+                // Missing the exhaustion edge raises, so only items return.
+                let exact_int = over_range
+                    && producer(*default).is_some_and(|source| {
+                        source.origin == Some(molt_ir::OpKind::Missing)
+                            && source.operands.is_empty()
+                    });
+                steps.push((block.id, index, exact_int));
+            }
+        }
+        steps
+    };
+    let mut marked = 0;
+    for (block, index, exact_int) in steps {
+        let op = &mut func.block_mut(block).ops[index];
         let mut changed = false;
         if !op.has_flag(TirOpFlag::InlineTeeStep) {
             op.set_flag(TirOpFlag::InlineTeeStep, true);
             changed = true;
         }
-        if over_range && op.exact_result_proof() != Some(TirType::I64) {
+        if exact_int && op.exact_result_proof() != Some(TirType::I64) {
             changed |= op.mark_exact_result_proof(&TirType::I64);
         }
         marked += usize::from(changed);
@@ -155,11 +175,10 @@ mod tests {
         assert!(written.is_empty());
     }
 
-    /// A reader over a `range_new` result yields exact ints; a reader over
-    /// any other iterable steps inline with no result proof.
+    /// The item type guarantees the result type only if exhaustion raises.
     #[test]
     fn next_of_a_reader_over_a_range_proves_an_exact_int() {
-        let ops = |source: serde_json::Value| {
+        let ops = |source: serde_json::Value, fallback: &str| {
             json!([
                 {"kind":"const", "value":0, "out":"zero"},
                 {"kind":"const", "value":1, "out":"one"},
@@ -168,8 +187,9 @@ mod tests {
                 {"kind":"call", "s_value":RuntimeFn::ItertoolsTee.symbol(), "args":["src","n"], "out":"pair"},
                 {"kind":"unpack_sequence", "args":["pair","a","b"], "value":2},
                 {"kind":"missing", "out":"m"},
+                {"kind":"const_str", "s_value":"done", "out":"stop"},
                 {"kind":"call", "s_value":RuntimeFn::NextBuiltin.symbol(), "args":["a","m"], "out":"x"},
-                {"kind":"call", "s_value":RuntimeFn::NextBuiltin.symbol(), "args":["b","m"], "out":"y"},
+                {"kind":"call", "s_value":RuntimeFn::NextBuiltin.symbol(), "args":["b",fallback], "out":"y"},
                 {"kind":"ret", "args":["x"]}
             ])
         };
@@ -180,9 +200,8 @@ mod tests {
                 .map(|op| op.exact_result_proof())
                 .collect::<Vec<_>>()
         };
-        let mut over_range = function(ops(
-            json!({"kind":"range_new", "args":["zero","it","one"], "out":"src"}),
-        ));
+        let range = || json!({"kind":"range_new", "args":["zero","it","one"], "out":"src"});
+        let mut over_range = function(ops(range(), "m"));
         assert_eq!(mark_function(&mut over_range), 2);
         assert_eq!(marked(&over_range), 2);
         assert_eq!(
@@ -192,7 +211,14 @@ mod tests {
         // A second run changes nothing.
         assert_eq!(mark_function(&mut over_range), 0);
 
-        let mut over_iterator = function(ops(json!({"kind":"iter", "args":["it"], "out":"src"})));
+        let mut with_default = function(ops(range(), "stop"));
+        assert_eq!(mark_function(&mut with_default), 2);
+        assert_eq!(marked(&with_default), 2);
+        assert_eq!(proofs(&with_default), [Some(TirType::I64), None]);
+        assert_eq!(mark_function(&mut with_default), 0);
+
+        let mut over_iterator =
+            function(ops(json!({"kind":"iter", "args":["it"], "out":"src"}), "m"));
         assert_eq!(mark_function(&mut over_iterator), 2);
         assert_eq!(proofs(&over_iterator), [None, None]);
     }

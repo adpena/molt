@@ -1,4 +1,4 @@
-//! Exact-builtin traversal for CPython 3.12 Lib/copy.py's _deepcopy_list,
+//! Exact-builtin traversal for CPython 3.12–3.15 Lib/copy.py's _deepcopy_list,
 //! _deepcopy_tuple, _deepcopy_dict and _keep_alive. Python owns protocol dispatch.
 use crate::*;
 use molt_runtime_core::ProtectedRuntimeValue as Value;
@@ -12,12 +12,21 @@ fn owned<'a>(py: &'a PyToken<'_>, bits: u64) -> Result<Value<'a>, u64> {
     }
 }
 
+/// CPython moved exact atoms ahead of the memo in 3.14 and replaced
+/// the sentinel lookup with membership followed by subscription in 3.15.
+#[derive(Clone, Copy)]
+enum MemoProtocol {
+    MemoFirst(u64),
+    AtomicFirst(u64),
+    Membership,
+}
+
 struct DeepCopy<'a, 'py> {
     py: &'a PyToken<'py>,
     memo: *mut u8,
     memo_bits: u64,
     copier: u64,
-    sentinel: u64,
+    protocol: MemoProtocol,
 }
 
 impl<'a> DeepCopy<'a, '_> {
@@ -82,6 +91,9 @@ impl<'a> DeepCopy<'a, '_> {
     fn copy(&self, obj: u64) -> Result<Value<'a>, u64> {
         let value = obj_from_bits(obj);
         if value.as_ptr().is_none() {
+            let MemoProtocol::MemoFirst(sentinel) = self.protocol else {
+                return Ok(Value::retain(self.py.core_token(), obj));
+            };
             // molt_id uses the signed immediate word here. Its often-large
             // Python integer need only be materialized on a hash candidate;
             // preseeded/user-equal keys still use the shared rich lookup.
@@ -91,7 +103,7 @@ impl<'a> DeepCopy<'a, '_> {
             .map_err(|()| MoltObject::none().bits())?;
             return Ok(Value::retain(
                 self.py.core_token(),
-                cached.filter(|&bits| bits != self.sentinel).unwrap_or(obj),
+                cached.filter(|&bits| bits != sentinel).unwrap_or(obj),
             ));
         }
         let ptr = value.as_ptr().unwrap();
@@ -99,15 +111,13 @@ impl<'a> DeepCopy<'a, '_> {
         // Do not perform a second memo lookup or builtin-class test for a
         // child that Python's protocol must handle anyway. In particular,
         // ordinary instances never enter native reconstruction here.
-        let native_kind = matches!(
+        let container = matches!(
             kind,
-            TYPE_ID_TYPE
-                | TYPE_ID_LIST
-                | TYPE_ID_LIST_INT
-                | TYPE_ID_LIST_BOOL
-                | TYPE_ID_DICT
-                | TYPE_ID_TUPLE
-                | TYPE_ID_STRING
+            TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL | TYPE_ID_DICT | TYPE_ID_TUPLE
+        );
+        let atomic = matches!(
+            kind,
+            TYPE_ID_STRING
                 | TYPE_ID_BYTES
                 | TYPE_ID_RANGE
                 | TYPE_ID_NOT_IMPLEMENTED
@@ -116,41 +126,36 @@ impl<'a> DeepCopy<'a, '_> {
                 | TYPE_ID_BIGINT
                 | TYPE_ID_FLOAT
         );
-        if !native_kind {
+        if !(container || atomic)
+            || !unsafe { crate::object::iterable::builtin_receiver(self.py, ptr) }
+        {
             return owned(self.py, unsafe {
                 call_callable2(self.py, self.copier, obj, self.memo_bits)
             });
         }
-        let exact = kind == TYPE_ID_TYPE
-            || unsafe { crate::object::iterable::builtin_receiver(self.py, ptr) };
-        if !exact {
-            return owned(self.py, unsafe {
-                call_callable2(self.py, self.copier, obj, self.memo_bits)
-            });
+        if atomic && !matches!(self.protocol, MemoProtocol::MemoFirst(_)) {
+            return Ok(Value::retain(self.py.core_token(), obj));
         }
-        // Even atomic objects can have a user-supplied memo entry.
         let key = owned(self.py, molt_id_attached_body(self.py, obj))?;
-        if let Some(result) = self
-            .memo_get(key.bits())?
-            .filter(|result| result.bits() != self.sentinel)
-        {
-            return Ok(result);
+        if let Some(result) = self.memo_get(key.bits())? {
+            match self.protocol {
+                MemoProtocol::Membership => {
+                    // Fetch again: user-defined keys can observe or change
+                    // the mapping during the membership comparison.
+                    drop(result);
+                    return owned(
+                        self.py,
+                        crate::molt_index_attached_body(self.py, self.memo_bits, key.bits()),
+                    );
+                }
+                MemoProtocol::MemoFirst(nil) | MemoProtocol::AtomicFirst(nil) => {
+                    if result.bits() != nil {
+                        return Ok(result);
+                    }
+                }
+            }
         }
-        if kind == TYPE_ID_TYPE
-            || (exact
-                && (value.as_float().is_some()
-                    || to_i64(value).is_some()
-                    || matches!(
-                        kind,
-                        TYPE_ID_STRING
-                            | TYPE_ID_BYTES
-                            | TYPE_ID_RANGE
-                            | TYPE_ID_NOT_IMPLEMENTED
-                            | TYPE_ID_ELLIPSIS
-                            | TYPE_ID_COMPLEX
-                            | TYPE_ID_BIGINT
-                    )))
-        {
+        if atomic {
             return Ok(Value::retain(self.py.core_token(), obj));
         }
         // CPython charges each nested _deepcopy_list/_dict/_tuple frame to the
@@ -160,18 +165,12 @@ impl<'a> DeepCopy<'a, '_> {
             return Err(MoltObject::none().bits());
         };
         let result = match kind {
-            TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL if exact => {
+            TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL => {
                 self.list(obj, ptr, key.bits())?
             }
-            TYPE_ID_DICT if exact => self.dict(obj, key.bits())?,
-            TYPE_ID_TUPLE if exact => self.tuple(obj, ptr)?,
-            // Subclasses and every other type return to the ONE Python copy
-            // protocol, including copyreg and hooks. Never return self here.
-            _ => {
-                return owned(self.py, unsafe {
-                    call_callable2(self.py, self.copier, obj, self.memo_bits)
-                });
-            }
+            TYPE_ID_DICT => self.dict(obj, key.bits())?,
+            TYPE_ID_TUPLE => self.tuple(obj, ptr)?,
+            _ => unreachable!("only exact containers enter traversal"),
         };
         if result.bits() != obj {
             self.memo_put(key.bits(), result.bits())?;
@@ -303,7 +302,15 @@ pub(crate) fn molt_copy_deepcopy_attached_body(
                 memo: ptr,
                 memo_bits: memo,
                 copier,
-                sentinel,
+                protocol: match crate::object::ops_sys::runtime_target_python_info(runtime_state(
+                    py,
+                ))
+                .minor
+                {
+                    ..=13 => MemoProtocol::MemoFirst(sentinel),
+                    14 => MemoProtocol::AtomicFirst(sentinel),
+                    _ => MemoProtocol::Membership,
+                },
             };
             let Some(obj_ptr) = obj_from_bits(obj).as_ptr() else {
                 return Err(raise_exception::<u64>(
