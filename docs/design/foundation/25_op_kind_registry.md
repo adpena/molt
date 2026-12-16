@@ -1734,6 +1734,12 @@ Use the same differential entry for three questions on a file list.
   The comparison cannot see the order between stdout and stderr or an
   unprinted finalizer.
 
+When a copy or operation reads a stale operand, the refusal identifies
+the operand position, SSA value and source of its lifetime. An expired
+binding, cell, activation slot or receiver is distinct from a retired
+ownership generation. A credit for matching bits is diagnostic only.
+It cannot establish identity after storage reuse or renew a borrow.
+
 Deadline rows name the phase that stopped. A compiler deadline can
 prevent TIR execution entirely. A compiled program deadline preserves
 any TIR observations already made. Neither provides a backend verdict.
