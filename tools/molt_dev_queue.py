@@ -2288,14 +2288,6 @@ def _warn_donors(git: Git, head: str, upstream: str) -> None:
 
 
 def cmd_land(args: argparse.Namespace) -> int:
-    if args.direct:
-        from tools.molt_dev_land_fast import cmd_land_direct
-
-        if args.subject is not None or args.no_push or args.keep_going:
-            raise DriverError(
-                "--subject, --no-push and --keep-going belong to land --fast"
-            )
-        return cmd_land_direct(args)
     if args.fast:
         from tools.molt_dev_land_fast import cmd_land_fast
 
@@ -3132,13 +3124,6 @@ def add_queue_arguments(
         "and complete try run on the merged tree, write a landing receipt, and push "
         "one landing commit with a lease (docs/design/landing_queue.md, section 9)",
     )
-    precheck.add_argument(
-        "--direct",
-        action="store_true",
-        help="the integrator's direct push: fast-forward main to this committed "
-        "stack after the consumer gate passes on it against main, then follow "
-        "main, start postsubmit and retire the landed branch",
-    )
     p_land.add_argument(
         "--subject",
         help="land --fast: the landing commit's first line; the receipt writes the rest",
@@ -3159,7 +3144,7 @@ def add_queue_arguments(
         "--dry-run",
         action="store_true",
         help="land --fast: print the merge and the static, try-run and deferred "
-        "gates; land --direct: everything before the push",
+        "gates without publishing",
     )
     add_pinned_controller_arguments(p_land)
     p_land.set_defaults(func=cmd_land)
