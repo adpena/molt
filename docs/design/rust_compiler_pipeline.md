@@ -3267,11 +3267,15 @@ same module on every handler exit, including a break through the handler.
 An initializer still cannot return from a function. The module handler
 witness checks both the destination of cleanup and absence of a local home.
 
-Linux 011370ad at 26ac582fda lowered 164/195 modules in the staged source
-control, up from 126 with no losses. It produced 867,312 ops across 4,885
-functions in 12.498 s cold. This remains a partial front-end result. Of 31
-first refusals, 11 try statements, seven for loops and one while loop reached
-the callable-only restriction on regions.
+Linux 86a0a1a8 at f0578f5d3d lowered 187/195 modules in the staged source
+control, up from 164 with no losses. It produced 1,209,674 ops across 6,218
+functions in 11.457 s cold. This remains a partial front-end result.
+A place is evaluated once before reading its old value and evaluating the
+right operand. A module writes the result through the same lexical
+destination as assignment. Deletion checks a suspended local in its
+activation before publishing the missing value there. The next resume
+and a frame proxy observe the same slot. Attribute and subscript deletion
+use the captured receiver and key regardless of suspension.
 
 PEP 709 puts a comprehension target in the enclosing code object's
 `co_varnames` even at module scope. A captured target also contributes

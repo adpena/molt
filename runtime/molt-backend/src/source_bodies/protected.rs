@@ -557,8 +557,7 @@ impl<'t> Emitter<'t> {
             Some(HandlerName::Task(offset)) => {
                 let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
                 self.store_task_word(offset, none, pos);
-                let missing = self.value(OpIR::new(OpKind::Missing), None).name;
-                self.store_task_word(offset, missing, pos);
+                self.clear_task_local(offset, pos);
             }
             Some(HandlerName::Home(slot)) => {
                 let none = self.value(OpIR::new(OpKind::ConstNone), None).name;

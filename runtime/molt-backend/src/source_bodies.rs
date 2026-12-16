@@ -980,7 +980,7 @@ impl<'t> Emitter<'t> {
             Node::Match { subject, cases } => self.match_statement(*subject, cases, pos),
             Node::Pass => Ok(StatementExit::Normal),
             Node::Global { .. } | Node::Nonlocal { .. } if framed => Ok(StatementExit::Normal),
-            Node::Delete { targets } if framed && self.stateful.is_none() => {
+            Node::Delete { targets } if framed => {
                 for &target in targets {
                     self.delete_target(target, pos)?;
                 }
@@ -1005,9 +1005,7 @@ impl<'t> Emitter<'t> {
                 }
                 Ok(StatementExit::Normal)
             }
-            Node::AugAssign { target, op, value }
-                if self.callable_scope.is_some() || self.class_namespace.is_some() =>
-            {
+            Node::AugAssign { target, op, value } if framed => {
                 let place = self.place(*target)?;
                 let old = self.read_place(*target, &place)?;
                 let old = self.capture(old, *target)?;
@@ -1496,6 +1494,23 @@ impl<'t> Emitter<'t> {
             self.load_free_cell(name, cell, pos)
         }
     }
+    fn task_local_offset(&self, name: &str) -> Lowered<Option<i64>> {
+        let Some(frame) = &self.stateful else {
+            return Ok(None);
+        };
+        self.slots
+            .get(name)
+            .and_then(|&slot| frame.lexical_offsets.get(slot))
+            .copied()
+            .map(Some)
+            .ok_or(BodyRefusal::DeclarationLayout)
+    }
+
+    fn clear_task_local(&mut self, offset: i64, pos: Option<Position>) {
+        let missing = self.value(OpIR::new(OpKind::Missing), pos).name;
+        self.store_task_word(offset, missing, pos);
+    }
+
     fn store_callable_name(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {
         match self.callable_storage(name) {
             Some(Storage::Global) => {
@@ -1514,13 +1529,7 @@ impl<'t> Emitter<'t> {
             }
             Some(Storage::Fast) | None => {}
         }
-        if let Some(frame) = &self.stateful {
-            let offset = self
-                .slots
-                .get(name)
-                .and_then(|&slot| frame.lexical_offsets.get(slot))
-                .copied()
-                .ok_or(BodyRefusal::DeclarationLayout)?;
+        if let Some(offset) = self.task_local_offset(name)? {
             self.store_task_word(offset, value, Some(pos));
         } else {
             self.store_fast_name(name, value, Some(pos));
@@ -1638,6 +1647,12 @@ impl<'t> Emitter<'t> {
                     Storage::ClassNamespace => {
                         return Err(BodyRefusal::DeclarationLayout);
                     }
+                }
+                if let Some(offset) = self.task_local_offset(name)? {
+                    // As with a local read, deletion must reject an already empty slot.
+                    self.load_task_local(name, offset, pos);
+                    self.clear_task_local(offset, pos);
+                    return Ok(());
                 }
                 let slot = self.local_slot(name);
                 if self.writable_frame || self.homes[slot] == Home::MaybeUnbound {

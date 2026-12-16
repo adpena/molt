@@ -985,6 +985,7 @@ mod tests {
                 concat!(
                     "async def read(pending, /):\n",
                     "    value = await pending\n",
+                    "    del pending\n",
                     "    return value\n",
                     "class Owner:\n",
                     "    def walk(self, values, /, *, bonus=2):\n",
@@ -995,6 +996,7 @@ mod tests {
                     "        try:\n",
                     "            yield await pending\n",
                     "        finally:\n",
+                    "            del self.buffer[:1]\n",
                     "            self.done = True\n",
                 ),
                 TargetMinor::Py315,
@@ -1517,6 +1519,7 @@ mod tests {
         let initializer = script(concat!(
             "left = obj.field = mapping[key] = right = compute()\n",
             "a, b = left\n",
+            "right += a\n",
             "del left, mapping[key], obj.field\n",
         ))
         .unwrap();
@@ -1544,6 +1547,7 @@ mod tests {
             OpKind::SetAttrGenericObj,
             OpKind::StoreIndex,
             OpKind::UnpackSequence,
+            OpKind::InplaceAdd,
             OpKind::ModuleDelGlobal,
             OpKind::DelIndex,
             OpKind::DelAttrGenericObj,

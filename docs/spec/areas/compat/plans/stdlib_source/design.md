@@ -671,7 +671,10 @@ deletion witnesses, 30 cleared and four stopped at a later loop. Eight
 others cleared through frame and exception handling. The 31 remaining
 refusals split into 19 protected or loop suites, six declaration layouts,
 four lazy imports, one annotation and one function definition. This
-experiment staged 418 files. It changed no production source selection.
+experiment staged 418 files. With those same files, f0578f5d3d (Linux
+86a0a1a8) reached 187/195 including http.client. Eight first refusals
+remain across four lazy imports, two function definitions, one annotated
+assignment and one augmented assignment. It changed no production source selection.
 
 **Namespace evidence (HF-1166, 2026-12-16).** Comparing module-level
 imports with the 3.15.2 AST across the 321 failing Python-owned providers
