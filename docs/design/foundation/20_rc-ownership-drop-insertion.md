@@ -631,13 +631,54 @@ has no accepting role"), so the real frame ran and no measured program
 reaches a fused exit. A counted `range` sum has no observable frame (its
 items are ints and the range has no finalizer).
 
-Open. An exception out of the predicate under `any()` or `all()` does not
-replay the clear: drop insertion releases the frame's values on the
-exception edge, before the handler runs, while CPython keeps the frame
-with the traceback until the except clause ends
-(`genexpr_exception_exit_teardown.py`, HF-1204). On targets 3.13 and 3.14
-the short-circuit rows print a, b although the builder releases the item
-before the iterator (HF-1206).
+On targets 3.13 and 3.14 the short-circuit rows print a, b although the
+builder releases the item before the iterator (HF-1206).
+
+#### A removed frame's exception exit
+
+CPython attaches a raising frame to the traceback. Its slots clear when the
+handler drops the exception, after the handler body. A rewrite that removes
+the frame has no traceback entry to hold them: drop insertion ends the
+frame's values on the exception edge, before the handler runs
+(`genexpr_exception_exit_teardown.py`: Molt printed `a`, `caught`, `b`;
+CPython prints `caught`, then the clear).
+
+The rule, for every rewrite that removes or elides a frame: either the
+raised exception owns the removed frame's references until it is dropped,
+or the rewrite is refused unless an exception cannot leave the region, or
+no reference the frame holds at a raising point can run Python code when
+released. Molt takes the second branch everywhere today.
+
+- The TIR inliner already takes it. Its observable splice refuses a callee
+  whose frame state is live at a callback point, and a raise is one
+  (target 3.15 and 3.13, native, all match CPython, 0 sites inlined):
+  locals made in the callee, refused at `CallClassCandidate` (molt-linux
+  `20261215T092349Z-f606f480`); locals popped from a list argument, refused
+  at `LoadMethod` (`20261215T093635Z-55298963`); locals that are only
+  parameters, refused at `ExceptionPrepareRaise`, the raise itself
+  (`20261215T094243Z-a940a8ee`).
+- The Python front's reductions (`any()`, `all()`, `sum()`; no other
+  reducer removes a generator frame) take it in one admission function,
+  `_comprehension_frame_can_fuse`, through
+  `_removed_frame_exception_exit_refusal`. The front has no no-raise facts
+  (they are TIR facts), so it proves the other condition: the binding
+  analysis's iteration fact for the comprehension shows that releasing the
+  iterable (`release_effects`) and releasing an item the target binds
+  (`element_result.release_may_call`) run no code. A missing fact refuses.
+  A refusal keeps the real generator frame and names the site and reason
+  in the build's frontend fallback diagnostics
+  (`closed_world_binding_fallbacks`, `MOLT_BUILD_DIAGNOSTICS`).
+- `range`, `str`, `bytes` and `bytearray` iterables are admitted: their
+  items are reference-free. A tuple or list of user objects is refused.
+- `sum()` was green on its raise section by accident: it inlined only exact
+  int elements, and that section's element was a call. An exact int element
+  that raises (`len(x.name)` on a finalizable `x`) took the inline form with
+  `x` live at the raise; the rule now refuses it (section
+  `sum-raise-exact-int`).
+
+The first branch (the exception owns the removed frame's state) and moving
+the admission to TIR, where no-raise facts would admit more sites, are
+later work under their own row (HF-1234).
 
 ---
 

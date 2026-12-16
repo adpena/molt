@@ -1,13 +1,17 @@
-"""Purpose: an exception out of a generator expression under any() or all()
+"""Purpose: an exception out of a generator expression under any(), all() or sum()
 keeps the expression's frame until the traceback goes.
 
 CPython attaches the generator frame to the traceback. The frame clears when
 the except clause drops the exception, after the handler body runs, so
 "caught" prints before either finalizer (3.13: a, b; 3.14 and 3.15: b, a,
-the frame clear direction). Molt removes the frame for any() and all() and
-releases its references on the exception edge, before the handler runs.
+the frame clear direction). Molt inlines any(), all() and sum() over a
+generator expression, which removes the frame. The rewrite keeps the real
+frame unless the binding analysis proves that neither `.0`
+nor an item it binds can run a finalizer when released (design 20, "A
+removed frame's exception exit"). The tuples of finalizable objects below
+keep the frame; the `range` sections are admitted and raise from the
+removed frame with nothing to finalize.
 """
-# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=HF-1204 expect_molt_returncode=0 expect_molt_stdout_sha256=5242ffa4baf2f43035d8209ed0de0a6386b3a2bdd8d1c8d0be1457de0d619525
 
 
 class T:
@@ -39,5 +43,25 @@ try:
     all(not stop_at_b(x) for x in (T("a"), T("b")))
 except Stop:
     print("caught")
+
+print("sum-raise-exact-int")
+try:
+    sum(len(x.name) for x in (T("a"), T(None)))
+except TypeError:
+    print("caught")
+
+print("range-raise")
+try:
+    all(1 // (x - 2) for x in range(5))
+except ZeroDivisionError:
+    print("caught all")
+try:
+    any(0 * (1 // (x - 2)) for x in range(5))
+except ZeroDivisionError:
+    print("caught any")
+try:
+    sum(1 // (x - 2) for x in range(5))
+except ZeroDivisionError:
+    print("caught sum")
 
 print("end")
