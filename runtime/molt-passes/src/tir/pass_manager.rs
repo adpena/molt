@@ -807,7 +807,7 @@ pub(super) fn lower_observed(
     observe(LoweringBoundary::ForwardedIdentity, func);
     let expanded = passes::fast_path_expansion::run(environment, func, targets).total_changes();
     observe(LoweringBoundary::FastPathExpansion, func);
-    let placed = passes::fast_path_expansion::mark_iter_steps(environment, func).total_changes();
+    let placed = passes::fast_path_expansion::expand_iter_steps(environment, func).total_changes();
     observe(LoweringBoundary::IteratorPlacement, func);
     // Iterator placement diagnostics follow GetIter back to its producer.
     let calls = passes::native_call_expansion::lower_positional_runtime_calls(func);

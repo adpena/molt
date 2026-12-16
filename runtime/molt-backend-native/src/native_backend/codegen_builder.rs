@@ -857,11 +857,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                 })
             }
             (SiteBody::IterStep, &[iterator, out, _]) => {
-                let cold = self.runtime_callee(RuntimeFn::IterNextUnboxed);
-                emit_iter_step(self.words.builder, sites, iterator, out, |builder| {
-                    let call = builder.ins().call(cold, &[iterator, out]);
-                    builder.inst_results(call)[0]
-                })
+                emit_iter_step(self.words.builder, sites, iterator, out)
             }
             (SiteBody::TeeNext, &[reader, default, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::NextBuiltin);

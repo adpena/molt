@@ -137,6 +137,7 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
                 self.iterator_out_words(b, op, RuntimeFn::IterNextUnboxed, 1, "iter_next_unboxed"),
                 "IterNextUnboxed requires exactly one iterator operand"
             ),
+            OpCode::SequenceIterStep => self.sequence_iter_step(b, op),
             OpCode::IterNextUnpack2 => assert!(
                 op.results.len() == 3
                     && self.iterator_out_words(

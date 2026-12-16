@@ -299,13 +299,28 @@ pub(crate) fn hot_observer_bracket(
 
 /// A splice that still publishes a frame around every inner iterator step
 /// replaces an already published activation with repeated frame setup.
+///
+/// The bracket protects one observable: a Python `__next__` (a class's
+/// `tp_iternext`, or a generator) that runs during the step and reads frames
+/// (`sys._getframe`, an `f_back` walk, or the traceback of an exception the
+/// step raises, which shows the spliced `<genexpr>` entry). That `__next__` is
+/// the writer. A runtime sequence iterator runs no Python. The late stage
+/// gives an unboxed step in a loop an inline arm for those iterators and puts
+/// the bracket on its miss alone (`fast_path_expansion::expand_iter_steps`),
+/// so only a step that keeps no inline arm pays the bracket on every
+/// iteration: a boxed `IterNext`, or any step of a free-threaded build (G5 of
+/// `molt_codegen_abi::iter_step`).
 pub(crate) fn repeated_iterator_bracket(func: &TirFunction, first_new_value: u32) -> bool {
     use crate::tir::analysis::{Analysis, LoopForest};
+    use molt_codegen_abi::list_item::ListLocking;
 
+    let inline_arm = ListLocking::BUILD == ListLocking::Gil;
     let mut loops = None;
     func.blocks().any(|block| {
-        operation_in_bracket(block, first_new_value, |op| {
-            matches!(op.opcode, OpCode::IterNext | OpCode::IterNextUnboxed)
+        operation_in_bracket(block, first_new_value, |op| match op.opcode {
+            OpCode::IterNext => true,
+            OpCode::IterNextUnboxed => !inline_arm,
+            _ => false,
         })
         .is_some()
             && loops
