@@ -1680,6 +1680,7 @@ tests/differential/stdlib/runpy_compiled_namespace/__main__.py
 tests/differential/stdlib/runpy_compiled_package/__init__.py
 tests/differential/stdlib/runpy_compiled_package/__main__.py
 tests/differential/stdlib/runpy_compiled_package_no_main/__init__.py
+tests/differential/stdlib/runpy_imported_body.py
 tests/differential/stdlib/runpy_path_resolution_errors.py
 tests/differential/stdlib/runpy_run_module_alter_sys_intrinsic.py
 tests/differential/stdlib/runpy_run_module_basic.py

@@ -630,7 +630,11 @@ def load_table(table_path: Path = TABLE) -> dict:
     qualified_callables = data.get("simpleir_runtime_qualified_callable", [])
     if not isinstance(qualified_callables, list) or not all(
         isinstance(row, dict)
-        and set(row) == {"qualified", "symbol"}
+        and set(row) <= {"qualified", "symbol", "namespace_source"}
+        and (
+            "namespace_source" not in row
+            or row["namespace_source"] in ("Factory", "Callback", "PrivateExecution")
+        )
         and isinstance(row.get("qualified"), str)
         and row["qualified"]
         and isinstance(row.get("symbol"), str)

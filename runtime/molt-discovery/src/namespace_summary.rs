@@ -20,9 +20,9 @@ use ruff_python_ast::{CmpOp, Operator, UnaryOp};
 use crate::TargetMinor;
 use crate::catalog_generated::{
     BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES, BUILTIN_TYPE_TEST_IDENTITIES, BuiltinContainer,
-    BuiltinMethodEffect, CODE_EXECUTION_CALL_IDENTITIES, FRAME_LOCALS, FrameSource,
-    IMPORT_SPEC_ATTRIBUTES, IMPORT_SPEC_INITIALIZING, MappingWriteScope, builtin_method_effect,
-    canonical_import_identity, frame_source,
+    BuiltinMethodEffect, CODE_EXECUTION_CALL_IDENTITIES, FRAME_LOCALS, IMPORT_SPEC_ATTRIBUTES,
+    IMPORT_SPEC_INITIALIZING, MappingWriteScope, NamespaceSource, builtin_method_effect,
+    namespace_members, namespace_source,
 };
 use crate::lexical::{self, AnnotationExecution, RegionKind};
 use crate::tree::{Constant, Ctx, Node, NodeId, SourceKey, Tree};
@@ -765,8 +765,8 @@ impl MappingFlow {
         tree: &Tree,
         assignment: NodeId,
         name: &str,
-        kind: FrameSource,
-        pending: &mut Vec<(NodeId, FrameSource)>,
+        kind: NamespaceSource,
+        pending: &mut Vec<(NodeId, NamespaceSource)>,
     ) -> bool {
         let Some(scope) = self.enclosing(tree, assignment) else {
             return false;
@@ -1514,8 +1514,8 @@ impl<'t> Collector<'t> {
                 );
             }
             let (module_name, member) = spelling.rsplit_once('.').unwrap_or(("", &spelling));
-            if let Some(source) = frame_source(Some(module_name), member) {
-                self.frame_source_use(site, source);
+            if let Some(source) = namespace_source(Some(module_name), member) {
+                self.namespace_source_use(site, source);
             }
             if module_name == "builtins"
                 && let Some(accessor) = namespace_accessor(member)
@@ -2058,7 +2058,22 @@ impl<'t> Collector<'t> {
     /// a saved factory or frame is no more a locals write than the same
     /// read on a fresh call. A capture, indirect call or unclassified use
     /// exposes the frame. Reassignments and loops join all local uses.
-    fn frame_source_use(&mut self, site: Site, source: FrameSource) {
+    fn namespace_source_use(&mut self, site: Site, source: NamespaceSource) {
+        // Private execution selects a registry body by a runtime value.
+        // Its globals belong to that execution, even when the ordinary
+        // import already ran. Until a target is proved, any admitted body
+        // can be selected. The returned mapping need not escape for the
+        // second execution to overwrite the first execution's cells.
+        if source == NamespaceSource::PrivateExecution {
+            self.record(
+                None,
+                None,
+                WriteConstruct::Reflection,
+                site,
+                RecordExtra::default(),
+            );
+            return;
+        }
         if self.target < TargetMinor::Py313 {
             return;
         }
@@ -2072,7 +2087,7 @@ impl<'t> Collector<'t> {
             if !visited.insert((value, kind)) {
                 continue;
             }
-            if kind != FrameSource::Callback {
+            if kind != NamespaceSource::Callback {
                 match tree.node(parent) {
                     Node::Expr { .. } => continue,
                     Node::Compare { .. } if mapping_observation(tree, value, Some(parent)) => {
@@ -2095,8 +2110,10 @@ impl<'t> Collector<'t> {
                             continue;
                         }
                     }
-                    Node::Call { func, .. } if kind == FrameSource::Factory && *func == value => {
-                        pending.push((parent, FrameSource::Link));
+                    Node::Call { func, .. }
+                        if kind == NamespaceSource::Factory && *func == value =>
+                    {
+                        pending.push((parent, NamespaceSource::Link));
                         continue;
                     }
                     Node::Call {
@@ -2115,7 +2132,7 @@ impl<'t> Collector<'t> {
                             continue;
                         }
                         if identity == Some(PythonIdentity::BUILTIN_GETATTR)
-                            && kind != FrameSource::Factory
+                            && kind != NamespaceSource::Factory
                             && (args
                                 .get(1)
                                 .is_some_and(|&key| literal_string(tree, Some(key)).is_some())
@@ -2130,11 +2147,11 @@ impl<'t> Collector<'t> {
                         value: receiver,
                         ctx: Ctx::Load,
                         ..
-                    } if kind != FrameSource::Factory && *receiver == value => continue,
+                    } if kind != NamespaceSource::Factory && *receiver == value => continue,
                     // Forwarding the frame of a suspended activation does
                     // not select the locals of its caller. An access to
                     // its locals or a back-link is inventoried separately.
-                    Node::Return { .. } if kind == FrameSource::Suspension => continue,
+                    Node::Return { .. } if kind == NamespaceSource::Suspension => continue,
                     _ => {}
                 }
             }
@@ -2185,27 +2202,29 @@ impl<'t> Collector<'t> {
             return;
         }
         let attribute = literal_string(tree, Some(args[1]));
-        let module = name_id(tree, args[0])
-            .and_then(|name| self.references.get(name))
-            .map(AsRef::as_ref);
+        let (_, receiver) = self.module_receiver(args[0]);
+        let module = receiver.as_deref();
         let spelling = string_spelling(tree, NameArg::Expr(args[1]));
         match spelling {
             Spelling::Exact(name) => {
-                if let Some(source) = frame_source(module, &name) {
-                    self.frame_source_use(site, source);
+                if let Some(source) = namespace_source(module, &name) {
+                    self.namespace_source_use(site, source);
                 }
                 if attribute.is_none() && name.as_ref() == FRAME_LOCALS {
                     self.frame_locals_use(site);
                 }
             }
             other => {
-                // Selecting an unknown attribute from a frame provider can
-                // expose both factories and callback registration.
-                if matches!(
-                    module.and_then(canonical_import_identity),
-                    Some(PythonIdentity::SYS_MODULE | PythonIdentity::INSPECT_MODULE)
-                ) {
-                    self.frame_source_use(site, FrameSource::Callback);
+                // A computed selector can acquire any admitted member of
+                // this provider. Use the same effects as an exact lookup.
+                if let Some(module) = module {
+                    for &member in namespace_members(module) {
+                        if !matches!(&other, Spelling::Bound(bound) if !bound.admits(member))
+                            && let Some(effect) = namespace_source(Some(module), member)
+                        {
+                            self.namespace_source_use(site, effect);
+                        }
+                    }
                 }
                 if !matches!(other,Spelling::Bound(bound) if !bound.admits(FRAME_LOCALS)) {
                     self.computed_proxy_use(site);
@@ -2659,8 +2678,8 @@ impl<'t> Collector<'t> {
             return;
         }
         let module = name_id(tree, value).and_then(|name| self.references.get(name));
-        if let Some(source) = frame_source(module.map(AsRef::as_ref), attr) {
-            self.frame_source_use(site, source);
+        if let Some(source) = namespace_source(module.map(AsRef::as_ref), attr) {
+            self.namespace_source_use(site, source);
         }
         if attr == "FunctionType"
             && self.reference(value).as_deref() == Some("types")

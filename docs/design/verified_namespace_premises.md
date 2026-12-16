@@ -198,6 +198,15 @@ receiver behavior.
    reflected, or reaches its own mapping, keeps its dictionary namespace.
    An `importlib.import_module(...)` result is a module receiver like a `sys.modules` entry: a
    positional literal names it, any other name (keyword, starred, relative) reaches any module.
+   **Private module execution (HF-956).** The proof of one namespace
+   per body fails when a caller can select a body for private execution.
+   The namespace capability catalog uses the runtime loader protocol and
+   the qualified callable rows for module and path execution. An activated
+   owner contributes a reflection row for an unknown module, since its
+   argument can select any admitted body. Even discarding the result
+   cannot make a second execution safe over process-wide storage. This
+   read grants no write to the public namespace and adds no import root.
+
    **Dormant reflection (HF-900, 2026-12-01).** A reflection row joins only when its owner
    activates, and an escaped module value activates every definition in it. On the SQLGlot
    pipeline (181 modules) every module was reflected through one chain: `typing_extensions`
