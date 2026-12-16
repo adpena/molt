@@ -98,7 +98,12 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
     progress = _Progress()
     landing = not (args.no_push or args.dry_run or args.keep_going)
     try:
-        code = _land_fast(args, progress)
+        with (
+            _driver().integration_lease(Path(args.repo).resolve(), wait=True)
+            if landing
+            else nullcontext()
+        ):
+            code = _land_fast(args, progress)
     except DriverError as exc:
         if landing:
             reason = (
