@@ -4,13 +4,11 @@ keeps the expression's frame until the traceback goes.
 CPython attaches the generator frame to the traceback. The frame clears when
 the except clause drops the exception, after the handler body runs, so
 "caught" prints before either finalizer (3.13: a, b; 3.14 and 3.15: b, a,
-the frame clear direction). Molt inlines any(), all() and sum() over a
-generator expression, which removes the frame. The rewrite keeps the real
-frame unless the binding analysis proves that neither `.0`
-nor an item it binds can run a finalizer when released (design 20, "A
-removed frame's exception exit"). The tuples of finalizable objects below
-keep the frame; the `range` sections are admitted and raise from the
-removed frame with nothing to finalize.
+the frame clear direction). Molt lowers any(), all() and sum() over a
+generator expression as a loop over the real generator; TIR generator fusion
+may splice the generator into that loop, and its frame states then give the
+traceback the frame's bindings (spliced_frames.md). The `range` sections
+raise with nothing to finalize.
 """
 
 

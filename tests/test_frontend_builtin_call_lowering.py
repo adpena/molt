@@ -5113,6 +5113,17 @@ def test_importlib_import_module_dynamic_calls_live_attribute() -> None:
     assert call["args"][1] in _local_reads(func_ops, "name")
 
 
+_REDUCER_CALLS = frozenset({"BUILTIN_FUNC", "CALL_FUNC", "CALL_BIND"})
+
+
+def _assert_reducer_loop_over_generator(ops: list[MoltOp]) -> None:
+    """The reducer steps the real generator in its own loop: the generator
+    keeps its frame (TIR fusion may splice it), and no reducer call remains."""
+    assert sum(op.kind == "ALLOC_TASK" for op in ops) == 1
+    assert sum(op.kind == "LOOP_START" for op in ops) == 1
+    assert not any(op.kind in _REDUCER_CALLS for op in ops)
+
+
 def _admitted_sum_reduction(
     expression: str, *parameters: str
 ) -> tuple[SimpleTIRGenerator, MoltValue]:
@@ -5138,11 +5149,7 @@ def test_admitted_sum_generator_expr_lowers_as_full_consumption_reducer() -> Non
     assert result.type_hint == "int"
     assert any(op.kind == "LOOP_START" for op in ops)
     assert any(op.kind == "ADD" for op in ops)
-    assert not any(
-        op.kind in {"ALLOC_TASK", "FUNC_NEW", "BUILTIN_FUNC", "CALL_FUNC", "CALL_BIND"}
-        or (op.metadata or {}).get("task_kind") == "generator"
-        for op in ops
-    )
+    _assert_reducer_loop_over_generator(ops)
 
 
 def test_admitted_sum_listcomp_lowers_as_full_consumption_reducer() -> None:
@@ -5154,22 +5161,12 @@ def test_admitted_sum_listcomp_lowers_as_full_consumption_reducer() -> None:
     assert any(op.kind == "LOOP_START" for op in ops)
     assert any(op.kind == "MUL" for op in ops)
     assert any(op.kind == "ADD" for op in ops)
-    assert not any(
-        op.kind
-        in {
-            "ALLOC_TASK",
-            "FUNC_NEW",
-            "LIST_NEW",
-            "BUILTIN_FUNC",
-            "CALL_FUNC",
-            "CALL_BIND",
-        }
-        or (op.metadata or {}).get("task_kind") == "generator"
-        for op in ops
-    )
+    # The list is built first, as CPython builds it; no generator frame.
+    assert any(op.kind == "LIST_NEW" for op in ops)
+    assert not any(op.kind in {"ALLOC_TASK", *_REDUCER_CALLS} for op in ops)
 
 
-def test_admitted_sum_generator_expr_tuple_target_lowers_inline() -> None:
+def test_admitted_sum_generator_expr_tuple_target_steps_the_generator() -> None:
     gen, _ = _admitted_sum_reduction(
         "sum((a in b) * 3 for a, b in pairs if a > 2)", "pairs"
     )
@@ -5178,11 +5175,7 @@ def test_admitted_sum_generator_expr_tuple_target_lowers_inline() -> None:
     assert any(op.kind == "UNPACK_SEQUENCE" for op in ops)
     assert any(op.kind == "MUL" for op in ops)
     assert any(op.kind == "ADD" for op in ops)
-    assert not any(
-        op.kind in {"ALLOC_TASK", "FUNC_NEW", "BUILTIN_FUNC", "CALL_FUNC", "CALL_BIND"}
-        or (op.metadata or {}).get("task_kind") == "generator"
-        for op in ops
-    )
+    _assert_reducer_loop_over_generator(ops)
 
 
 @pytest.mark.parametrize(
@@ -5301,11 +5294,7 @@ def test_admitted_sum_generator_expr_target_shadow_does_not_leak() -> None:
     gen._emit_sum_call("sum", node, needs_bind=False)
 
     assert gen.locals["v"] is outer
-    assert not any(
-        op.kind in {"ALLOC_TASK", "FUNC_NEW", "BUILTIN_FUNC", "CALL_FUNC", "CALL_BIND"}
-        or (op.metadata or {}).get("task_kind") == "generator"
-        for op in gen.current_ops
-    )
+    _assert_reducer_loop_over_generator(gen.current_ops)
 
 
 @pytest.mark.parametrize("name", ["any", "all"])
@@ -5346,16 +5335,12 @@ def test_admitted_any_all_generator_expr_use_scalar_result_slots(name: str) -> N
     assert result.type_hint == "bool"
     assert sum(op.kind == "LOOP_START" for op in ops) == 1
     assert sum(op.kind == "LOOP_END" for op in ops) == 1
-    # Two exits leave the loop: exhaustion and the short-circuit, each after
-    # the removed frame's clear (design 20, 1.7).
-    breaks = [i for i, op in enumerate(ops) if op.kind == "LOOP_BREAK"]
-    assert len(breaks) == 2
-    assert breaks[0] < ops.index(stores[1]) < breaks[1] < ops.index(load)
-    assert not any(
-        op.kind in {"ALLOC_TASK", "LIST_NEW", "BUILTIN_FUNC"}
-        or (op.metadata or {}).get("task_kind") == "generator"
-        for op in ops
-    )
+    # Exhaustion and the short-circuit leave the loop; the short-circuit
+    # stores the terminal result first.
+    (exhausted,) = (i for i, op in enumerate(ops) if op.kind == "LOOP_BREAK_IF_TRUE")
+    (short_circuit,) = (i for i, op in enumerate(ops) if op.kind == "LOOP_BREAK")
+    assert exhausted < ops.index(stores[1]) < short_circuit < ops.index(load)
+    _assert_reducer_loop_over_generator(ops)
 
 
 @pytest.mark.parametrize("name", ["sum", "any", "all"])
