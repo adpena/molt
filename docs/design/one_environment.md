@@ -107,7 +107,7 @@ restate it.
 ## Goldfish round 1 (2026-11-07): applied
 
 Stage 4 duplicated the strategy and was removed. The shared launcher remains.
-version and group environments were dropped (now keys); the deletion globs caught product and
+Version and group environments became keys. The deletion globs caught product and
 release code (now a consumer table); stages left half-migrated states (stage 3 is one migration);
 fix CI first (stage 1). Codebase-details: consumer count corrected to 44+; edgebox-typescript
 added; `uv run` does not reconcile today because entry points force `UV_NO_SYNC` (design 2 makes

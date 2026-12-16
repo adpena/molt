@@ -16,8 +16,8 @@ takeover, 2026-11-07).
 | Differential programs against CPython | ~0 | ~0% |
 
 The full receipt history: 1,382 gates, 235 gate-hours, 274 candidate failures, 6 flakes.
-The differential corpus (1,061 basic, 2,099 stdlib, 19 proof-generated programs) runs only in
-the nightly family (`nightly.differential.aggregate`, 16 shards). About 40% of presubmit tests
+At that measurement the differential corpus (1,061 basic, 2,099 stdlib, 19 proof-generated
+programs) ran only in the nightly family (`nightly.differential.aggregate`, 16 shards). About 40% of presubmit tests
 our own apparatus; one WASM test costs 131 s and 6.53 GB, most of it JIT-compiling an 89 MB
 linked module that a 30-line program pulls in.
 
@@ -222,7 +222,11 @@ wall time and gate-hours before and after from the yield table.
    narrow the rule globs that match `tools/proof_plan.py` and `tools/molt_dev.py`.
 7. Yield (was E). Key records per test and per phase (try run vs batch), attribute failures
    per test (not per `--maxfail=1` cohort), and exempt gates that also run before commit.
-8. Postsubmit owner of the full corpus: the nightly family plus bisection.
+8. Farm post-submit owns the full native corpus through `native-differential-corpus`
+   (572d4aadb3). The earlier green tree 46aa4d0cf4 never ran this gate.
+   A resolved failure fails the command even if the same program failed earlier.
+   The [keyed reader](foundation/25_op_kind_registry.md) protects prior passes
+   at landing. Only a passing selection advances [last green](landing_queue.md).
 
 ## Test result cache (owner approval 2026-11-30)
 
@@ -493,6 +497,21 @@ variant. The consumer can reuse its staged tree if all files match.
 Unverified worktrees build privately. Every reader verifies file digests,
 Cargo target and feature evidence and the ABI before discovery. A hit provides
 no test verdict. Allocation observers and semantic tests retain separate builds.
+
+**Compiler request lifetime.** On Lima, CPython 3.15.2 run `57c1b067`
+traced 27,674 unreachable objects after `async_generator_finalization.py`.
+The local `AssignCollector` class in `frontend/lowering/analysis_collect_static.py`
+owns an MRO tuple containing the class. Its initializer captures `outer`,
+keeping the `SimpleTIRGenerator` and its operations and values alive. Separately,
+`compiler_analysis/python_imports.py` creates a recursive `flow_statements`
+closure whose cell points back to the function and retains import states.
+Both graphs expire when the worker finishes writing the response, including
+an error response. This is why e8a7223f31 collects at that boundary. Removing
+either edge alone would leave the other graph. Replay `779d3505` finished
+79 programs with a 5,712,101,376-byte tree peak, 78 passes and 1 oracle failure.
+The Rust front end can borrow visitor inputs and pass state to recursive
+functions explicitly. Drop the request graph on return and remove the
+collection with the Python worker.
 
 The consumer and landing selectors use the same test dependency graph. On an exact
 checkout, importer selection reuses the graph of the proposed Git tree. A checkout
