@@ -237,7 +237,13 @@ Collection accepts it after the service stops. Cancellation
 uses the nonce-owned service's stop operation. Native Windows and macOS
 retain their runs if a cancellation would need to signal a process.
 
-Linux runs retire their Cargo target with the stage. Previously indexed slot
+A numbered Linux build on a host with a declared slot image verifies the
+mounted loop device and its backing image against the inventory. It puts
+Cargo, closure projections, DX scratch and temporary files in the service's
+private directory on that filesystem. ExecStopPost removes that directory
+after the last descendant stops. Publication precedes removal so an interrupted
+removal cannot hide the receipt. Collection retries retirement after service stop.
+Unnumbered work keeps its stage-owned target. Previously indexed slot
 targets remain under the farm collector. Windows and macOS lack this farm
 lock handoff. Their slot targets and
 launched run allocations stay outside automatic farm reclamation.
@@ -256,8 +262,8 @@ Run a worker proof with
 `tools/trunk_landing.py exec --repo <checkout> [--toolchain NAME] -- CMD`.
 Declare `--measurement` for measurements. Use `--cargo-target-access none`
 for a toolchain probe with no target writes and `isolated` for an independent
-build. An undeclared Cargo command requires a shared target. The checkout
-must stay at the selected HEAD until collection. The controller prints the
+build. An undeclared Cargo command requires a shared target. The worker proves
+the submitted commit even if the submitting checkout advances. The controller prints the
 placement and collected log directory and publishes nothing.
 
 The Mac routes each selected try-run gate by its proof cells, as an execution
@@ -305,7 +311,7 @@ bytecode mirrors of absent farm worktrees without walking live checkout caches
 and lets the build-record store trim entries at its usual retention age and cadence.
 Recorded farm scratch is eligible when its checkout owner is gone, its use
 stamp is idle, and its guard and use locks are clear. Eligibility uses the
-record and stamp. A Linux run builds in its stage's own target, so a slot's
+record and stamp. A Linux run owns its private target, so a slot's
 resident target has no writer; the admission probe that holds an idle slot's
 lock retires it before free space is measured. The collector measures free
 bytes after collection. Only a measured Lima backing deficit calls for

@@ -1003,6 +1003,71 @@ def user_service_environment() -> str:
     )
 
 
+def slot_workspace(host: cross_run.Host, index: int, stage: str) -> PurePosixPath:
+    """One service owns exactly one private directory in its numbered mount."""
+    if not host.custody_root or index not in range(host.max_workers):
+        raise ValueError(f"{host.name}: invalid worker slot {index}")
+    return PurePosixPath(host.custody_root, "slots", str(index), farm_service(stage))
+
+
+def place_slot_outputs(
+    host: cross_run.Host, index: int, stage: Path, checkout: Path, env: dict[str, str]
+) -> Path:
+    from molt.dx import SCRATCH_STORAGE_ENV, scratch_root
+
+    workspace = Path(slot_workspace(host, index, str(stage)))
+    mount = workspace.parent
+    device = mount.stat().st_dev
+    loop = Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}")
+    image = mount.parent / ".images" / f"slot-{index}.img"
+    if (
+        mount.resolve() != mount
+        or not mount.is_mount()
+        or not (loop / "loop/backing_file").is_file()
+        or (loop / "loop/backing_file").read_text(encoding="utf-8").strip()
+        != str(image)
+        or image.stat().st_size != host.slot_image_bytes
+        or int((loop / "size").read_text(encoding="ascii")) * 512
+        != host.slot_image_bytes
+    ):
+        raise ValueError(
+            f"{host.name} slot {index}: expected {host.slot_image_bytes} byte "
+            f"image {image} mounted at {mount}"
+        )
+    workspace.mkdir(mode=0o700)
+    target = str(workspace / "cargo")
+    env.update(
+        CARGO_TARGET_DIR=target,
+        MOLT_DIFF_CARGO_TARGET_DIR=target,
+        MOLT_RUN_WORKSPACE=str(workspace),
+    )
+    env[SCRATCH_STORAGE_ENV] = f"disk:{workspace}"
+    scratch = scratch_root(checkout, env, create=True)
+    env.update(
+        TMPDIR=str(scratch),
+        TEMP=str(scratch),
+        TMP=str(scratch),
+        MOLT_DIFF_ROOT=str(scratch / "diff"),
+        MOLT_DIFF_TMPDIR=str(scratch),
+    )
+    return workspace
+
+
+def slot_retirement(host: cross_run.Host, stage: str) -> str:
+    """Remove only this service's directory, after its descendants close."""
+    if host.slot_image_bytes is None:
+        return ":"
+    marker = shlex.quote(str(PurePosixPath(stage) / "worker-slot.json"))
+    cases = " ".join(
+        f"{i}) rm -rf --one-file-system -- {shlex.quote(str(slot_workspace(host, i, stage)))} ;;"
+        for i in range(host.max_workers)
+    )
+    return (
+        f"if test -f {marker}; then case $(cat {marker}) in "
+        f"{cases} null) ;; *) exit 1 ;; esac; fi"
+    )
+
+
 def linux_worker_service(
     host: cross_run.Host,
     argv: list[str],
@@ -1031,9 +1096,11 @@ exec {shlex.join(argv)}
     terminal = shlex.quote(str(stage_path / TERMINAL_RECORD))
     # ExecStopPost runs after the worker and its descendants have stopped.
     # A collector using the launcher PID can also trust this publication.
-    publish = shlex.join(
-        ["/bin/sh", "-c", f"if test -f {pending}; then mv -- {pending} {terminal}; fi"]
-    )
+    finish = f"if test -f {pending}; then mv -- {pending} {terminal}; fi"
+    # Publish first so a slow removal cannot lose a result. Collection
+    # observes the service stop, then retries an interrupted retirement.
+    finish = f"set -eu; {finish}; {slot_retirement(host, stage)}"
+    publish = shlex.join(["/bin/sh", "-c", finish])
     return [
         "systemd-run",
         "--user",
@@ -2905,7 +2972,9 @@ def _retire_allocations(
             transport.pull("worker.log", log)
     script = worktree_retirement_script(host, allocations)
     if not never_launched:
-        script = slot_retirement_script(record, allocations, script)
+        script = slot_retirement_script(
+            record, allocations, slot_retirement(host, record["stage"]) + "\n" + script
+        )
         result = transport.shell_command(
             script + transport.cleanup_script() + "\nprintf '%s\\n' retired\n",
             timeout=_RETIREMENT_TIMEOUT_S,
@@ -4108,6 +4177,7 @@ def worker(record_path: Path) -> int:
     lock = None
     target = None
     env = None
+    workspace: Path | None = None
     slot_acquired_at: datetime | None = None
     unresolved_child = False
     # A landing waits for the host's integration slot before it takes a
@@ -4221,6 +4291,10 @@ def worker(record_path: Path) -> int:
                 lock.file.truncate(0)
                 lock.file.write(marker.encode("ascii"))
             write_json(stage / "worker-slot.json", slot.index)
+            if slot.index is not None and host.slot_image_bytes is not None:
+                workspace = place_slot_outputs(
+                    host, slot.index, stage, Path(record["checkout"]), env
+                )
         from molt.file_publication import resolve_owned_path
 
         if slot.index is not None and not inherited_slot:
@@ -4411,7 +4485,12 @@ def worker(record_path: Path) -> int:
                 terminal=terminal,
                 slot_acquired_at=slot_acquired_at,
             )
-            if inherited_slot and env is not None:
+            if workspace is not None:
+                print(
+                    f"slot workspace end: {workspace} used={disk_usage(workspace).used}",
+                    flush=True,
+                )
+            elif inherited_slot and env is not None:
                 try:
                     release_farm_run_scratch(Path(record["checkout"]), env)
                 except (OSError, ValueError) as error:
