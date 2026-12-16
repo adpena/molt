@@ -375,7 +375,10 @@ The code that decides whether a change lands is never the change.
   config project takes effect only after it merges. bors and the GitHub merge
   queue run as services, not from the pull request.
 - **Design.** `integrate`, `land`, the queue runner, `queue withdraw`,
-  `lane start` and `lane retire` fetch first. Then they run the driver from
+  `lane start` and `lane retire` fetch first. For retirement into a local
+  `lane/` successor, the controller still comes from remote main. Only the
+  locked retirement check reads the local successor as evidence of ancestry.
+  These commands run the driver from
   main's tip: `git archive <tip>` of `tools`, `src/molt`, `src/sitecustomize.py`,
   `config` (the data
   the driver reads, such as tool release pins), `pyproject.toml`, `uv.lock`
