@@ -70,11 +70,16 @@ def _section_landing_queue(out: io.StringIO, root: Path) -> None:
             + ")"
         )
     out.write(".\n")
-    for result in queue.recorded_results(paths, limit=RECENT_LANDING_RESULTS):
+    activity = queue.queue_activity(paths, requests, limit=RECENT_LANDING_RESULTS)
+    if activity.stall:
+        out.write(activity.stall + "\n")
+    for result in activity.recent:
         request = result["request"]
+        stop = result.get("stop")
+        reason = f" {stop['stage']} {stop['reason']}" if stop else ""
         out.write(
             f"  {queue.LandingStatus(result['status'])} "
-            f"{request['branch'] or request['head'][:12]} at {result['recorded_at']}\n"
+            f"{request['branch'] or request['head'][:12]} at {result['recorded_at']}{reason}\n"
         )
 
 
