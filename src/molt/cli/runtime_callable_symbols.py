@@ -230,6 +230,9 @@ def _runtime_callable_symbols_file(
                     raise ValueError(
                         "runtime callable action produced inconsistent results"
                     )
+            from molt.cli.product_store import record_product_derivation
+
+            record_product_derivation(projection_path)
         return projection, None
     except (OSError, ValueError) as exc:
         return None, f"runtime staticlib callable inspection failed: {exc}"
@@ -616,6 +619,10 @@ def wasm_runtime_callable_binding(
         atomic_write_bytes(path, content, exclusive=True, create_parent=False)
     except FileExistsError:
         pass
+    else:
+        from molt.cli.product_store import record_product_derivation
+
+        record_product_derivation(path)
     identity = stable_regular_file_identity(path, label="runtime WASM callable symbols")
     if identity.sha256 != digest:
         raise ValueError(f"runtime WASM callable projection {path} has foreign bytes")

@@ -1737,9 +1737,9 @@ def _install_worker_state(
     _WORKER_DIAGNOSTIC_STDOUT = sys.stdout if live else None
     compat_backends.bind_suite_stop(suite_stop)
     _install_worker_orphan_guard()
-    if judge is not None:
-        from multiprocessing.util import Finalize
+    from multiprocessing.util import Finalize
 
+    if judge is not None:
         resources = contextlib.ExitStack()
         _WORKER_TIR = resources.enter_context(
             tir_corpus(
@@ -1757,6 +1757,13 @@ def _install_worker_state(
         # Multiprocessing workers exit via their own finalizer stack.
         # The parent refuses an unclosed runtime even on a clean pool exit.
         Finalize(None, close, exitpriority=10)
+    elif _diff_batch_compile_server_enabled():
+        Finalize(
+            None,
+            _shutdown_batch_compile_server,
+            kwargs={"force": False},
+            exitpriority=10,
+        )
 
 
 def _publish_backend_diagnostic(

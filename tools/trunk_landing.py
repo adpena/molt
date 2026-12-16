@@ -102,6 +102,7 @@ class FarmState:
     holders: tuple[FarmPurpose | None, ...] = ()
     leases: tuple[Lease, ...] = ()
     used_bytes: int = 0
+    integration_holder: str | None = None
 
     def protects_postsubmit(self) -> bool:
         # A live run can outlast the inventory that placed it. Only a
@@ -114,13 +115,17 @@ def farm_state(host: Host) -> FarmState:
     from tools import cross_run, trunk_loop
 
     from molt.custody_layout import SCRATCH_DIRNAME
-    from molt.host_capacity import HOST_WORK_DIRNAME, Lease, development_grants
+    from molt.host_capacity import (
+        HOST_WORK_DIRNAME,
+        LANDING_LOCK,
+        Lease,
+        development_grants,
+    )
 
     if not host.custody_root:
         raise ValueError(f"{host.name}: no farm custody root")
-    grants = development_grants(
-        Path(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
-    )
+    work = Path(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
+    grants = development_grants(work)
     locks = trunk_loop.worker_slot_locks(host)
     script = (
         "set -- "
@@ -129,6 +134,7 @@ def farm_state(host: Host) -> FarmState:
                 host.remote_dir,
                 str(grants),
                 trunk_loop.POSTSUBMIT_RUN_LOCK,
+                str(work / LANDING_LOCK),
                 *map(str, locks),
             ]
         )
@@ -137,7 +143,8 @@ set -eu
 stage=$1
 grants=$2
 postsubmit=$stage/$3
-shift 3
+integration=$4
+shift 4
 df -B1 --output=avail,used "$stage" | tail -1
 nproc
 awk '{print int($1 * 1000)}' /proc/loadavg
@@ -157,6 +164,14 @@ for f do
   i=$((i+1))
 done
 if test -f "$postsubmit" && ! flock -n "$postsubmit" true; then echo postsubmit; fi
+if test -f "$integration"; then
+  (
+    flock -n 9 && exit 0
+    holder=
+    IFS= read -r holder < "${integration%.lock}.holder" || :
+    echo "integration ${holder:-$integration}"
+  ) 9<"$integration" || test ! -e "$integration"
+fi
 for f in "$stage"/trunk-worker.queue/*.ticket; do
   test -f "$f" || continue
   (flock -n 9 || echo queued) 9<"$f" || test ! -e "$f"
@@ -186,8 +201,17 @@ done
         for row in activity
         if row.startswith("lease ")
     )
+    integration = next(
+        (
+            row.removeprefix("integration ")
+            for row in activity
+            if row.startswith("integration ")
+        ),
+        None,
+    )
     expected = (
-        len(busy)
+        int(integration is not None)
+        + len(busy)
         + activity.count("queued")
         + int("postsubmit" in activity)
         + len(leases)
@@ -206,6 +230,7 @@ done
         + ((FarmPurpose.POSTSUBMIT,) if "postsubmit" in activity else ()),
         leases,
         used,
+        integration,
     )
 
 
@@ -214,6 +239,7 @@ def placement_score(
     state: FarmState,
     *,
     numbered: bool,
+    integration: bool,
     floor: int,
     scratch: int,
     memory: int,
@@ -225,6 +251,7 @@ def placement_score(
     occupied = len(state.busy_slots) if numbered else 0
     queued = state.queued if numbered else 0
     blocked = int(occupied >= host.max_workers or queued > 0)
+    wait_integration = int(integration and state.integration_holder is not None)
     short = int(state.free_bytes < floor)
     reserve = reserve_bytes(state.memory_bytes)
     budget = HostBudget(
@@ -253,6 +280,7 @@ def placement_score(
         int(state.free_bytes < floor + scratch),
         int(pressure),
         blocked,
+        wait_integration,
         queued,
         occupied,
         max(cpu_share, memory_share),
@@ -348,7 +376,13 @@ def place_run(
         scratch_budget_bytes,
     )
     from tools.molt_dev_gates import _gate_work_demand
-    from tools.trunk_loop import FarmDemand, WslShortfall, require_wsl_headroom
+    from molt.dx import artifact_root
+    from tools.trunk_loop import (
+        FarmDemand,
+        WslShortfall,
+        lima_slot_pool,
+        require_wsl_headroom,
+    )
 
     demand = FarmDemand.from_gates(gates)
     scratch = scratch_budget_bytes({})
@@ -398,7 +432,15 @@ def place_run(
                 try:
                     volume = BuildVolume.at(host.lima_dir)
                     probe = volume.lima_room(
-                        host.lima_dir, growth, kind=demand.storage_kind
+                        host.lima_dir,
+                        growth,
+                        kind=demand.storage_kind,
+                        pool=lima_slot_pool(
+                            volume,
+                            artifact_root(repo) / "evidence" / "trunk-loop",
+                            host,
+                            demand,
+                        ),
                     ).probes[0]
                 except DiskCapacityError as exc:
                     if not exc.rejected:
@@ -425,6 +467,7 @@ def place_run(
                     host,
                     state,
                     numbered=demand.shared,
+                    integration=purpose.integration,
                     floor=floor,
                     scratch=transient,
                     memory=memory,
@@ -445,6 +488,7 @@ def place_run(
                 guest_margin_after_scratch=state.free_bytes - floor - transient,
                 wait_resources=bool(score[2]),
                 wait_target=bool(score[3]),
+                wait_integration=bool(score[4]),
                 score=score,
             )
             scores.append((score, host.name))

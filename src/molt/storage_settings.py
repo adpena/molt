@@ -61,6 +61,9 @@ class StorageSettings:
     build_floor: ByteSize
     # Cold Cargo metadata including host build scripts and proc macros.
     cargo_metadata: ByteSize
+    # Physical SQLite pages, including indexes. The two largest measured
+    # frontend generations on Lima held 7,022,310,256 bytes of payload.
+    source_record_pages: ByteSize
     # Reclaim runs to this free space once it starts; kache recovers to it
     # too. The gap above the floor is the hysteresis (kswapd low/high
     # watermarks) (MOLT_DISK_GUARD_TARGET_GB).
@@ -92,6 +95,7 @@ class StorageSettings:
 HOST_STORAGE = StorageSettings(
     build_floor=ByteSize.gib(25),
     cargo_metadata=ByteSize.gib(1),
+    source_record_pages=ByteSize.gib(8),
     reclaim_target=ByteSize.gib(40),
     declared_write_reserve=ByteSize.gib(1),
     scratch_budget=ByteSize.gib(4),

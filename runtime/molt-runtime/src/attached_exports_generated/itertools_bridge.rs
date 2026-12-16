@@ -136,6 +136,41 @@ pub unsafe extern "C" fn molt_index_i64_from_obj(
     let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_index_i64_from_obj_attached_body(_py, obj_bits, err_ptr, err_len)
 }
+#[unsafe(export_name = "molt_result_cache_initial__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_result_cache_initial(__context: u64, kind: u32, len: usize) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_result_cache_initial,
+    );
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_result_cache_initial_attached_body(_py, kind, len)
+}
+#[unsafe(export_name = "molt_result_cache_step__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_result_cache_step(
+    __context: u64,
+    kind: u32,
+    slot: *mut u64,
+    len: usize,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_result_cache_step);
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_result_cache_step_attached_body(_py, kind, slot, len)
+}
+#[unsafe(export_name = "molt_result_cache_store__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_result_cache_store(
+    __context: u64,
+    result_bits: u64,
+    index: usize,
+    value: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_result_cache_store,
+    );
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_result_cache_store_attached_body(_py, result_bits, index, value)
+}
 #[unsafe(export_name = "molt_intern_static_name__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_intern_static_name(

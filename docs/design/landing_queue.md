@@ -227,10 +227,23 @@ Cancelled work can still
 repeat; independent-collection scheduling remains a separate optimization.
 Postsubmit shares the development class in batches of consecutive heavy gates
 with the same declared memory demand. That class and a landing's integration
-class never wait for each other, so postsubmit's grants come from half the
-host's CPUs and memory (`_postsubmit_budget`): the other half stays free for one
-landing beside it. It releases the grant at each batch
-boundary so a waiting build can acquire capacity that later gates do not need.
+class never wait for each other. Reserve half the CPUs and one Cargo tree
+(8 GiB, at most half the usable memory) for a landing beside post-submit.
+The host reserve and live free-memory check still apply. Release the grant
+at each batch boundary so a waiting build can acquire capacity that later
+gates do not need.
+
+**Native corpus (2026-12-15).** Give the batch its own grant. The existing
+process pool distributes the files across at most the granted CPUs. Each
+worker closes its compiler before exit. The differential scheduler may
+reduce concurrency for memory or disk pressure. A replay alone requests
+one worker. Keep the single keyed result stream and item deadline.
+Lima measurement e45f34e3 peaked at 21,222,116 KiB for 4 workers across
+585 items (12 passed, 573 failed). Use 7 GiB per worker after the 25%
+margin and rounding up. The single-worker 7e3be5c2 stopped at 11.12 GiB
+against 11.03 GiB after 68 passes. On the 25,198,284,800-byte WSL host
+the new ceiling is 15,096,453,120 bytes for up to 2 workers. This is
+an admission estimate. An aggregate peak cannot certify a per-item limit.
 Subsequent batches use the same numbered receipt namespaces as retries and
 retain the original gate ordinals. Pytest
 writes JUnit beside each gate's logs, using its built-in `--junitxml` and xunit1
@@ -247,6 +260,11 @@ through it. A Rust change reverted before that tip leaves no test obligation
 for the intermediate tree. A red, cancelled or inconclusive run leaves the
 green baseline in place. On 2026-12-09, `3b2c0d1801..1565dedce2` changed
 1,108 paths and selected 136 gates.
+
+Completed farm and local gates share one receipt even if main advances during
+local admission. An interrupted receipt cannot authorize publication. On
+replay, the same dependency check as for a completed run decides which gates
+must run again. Deferred work needs its own completion before it counts.
 
 After each run the runner fetches main and repins to its current controller.
 When the common tracking ref moves, the controller stops its own local gates
@@ -357,7 +375,10 @@ The code that decides whether a change lands is never the change.
   config project takes effect only after it merges. bors and the GitHub merge
   queue run as services, not from the pull request.
 - **Design.** `integrate`, `land`, the queue runner, `queue withdraw`,
-  `lane start` and `lane retire` fetch first. Then they run the driver from
+  `lane start` and `lane retire` fetch first. For retirement into a local
+  `lane/` successor, the controller still comes from remote main. Only the
+  locked retirement check reads the local successor as evidence of ancestry.
+  These commands run the driver from
   main's tip: `git archive <tip>` of `tools`, `src/molt`, `src/sitecustomize.py`,
   `config` (the data
   the driver reads, such as tool release pins), `pyproject.toml`, `uv.lock`
@@ -571,7 +592,14 @@ Status: owner decisions recorded 2026-12-12 (below). Built 2026-12-13, the
 writer-enforced form of slices 1 and 2: `lane start` requires an owner
 (`--owner` or `MOLT_AGENT_ID`) and writes it into the record; it refuses a
 second lane for an owner unless `--separate` (small fixes land together in
-one batch), and a third for any worker. It reads one ref listing and the
+one batch), and a third ordinary lane for any worker. Landing repairs and
+inherited lanes consume no ordinary slots. After a handoff, `lane dispatch
+<slug> --adopt OWNER` binds the exact unlanded commit in its unique clean
+checkout. The same slug and slot locks protect adoption and creation.
+Adoption requires a missing record or a moved branch containing the
+previously recorded commit. An existing live claim in the same checkout
+cannot be replaced. The dispatch still checks ledger ownership.
+The cap reads one ref listing and the
 records of existing `lane/` branches, so no index file is needed. Every
 landing's sweep retires merged `lane/` branches that carry their own
 commits. The `reference-transaction` hook for hand-made branches is not
@@ -756,10 +784,15 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
   absent before it checks the record.
 - **Cap.** DECIDED 2026-12-12 (owner, confirming the 2026-12-08 rule):
   a worker holds at most two `open` or `enrolled` Changes; the integrator
-  is exempt. This section is the one owner of the cap; other documents
-  link here. The same hook refuses a third. The live worktree limit
+  is exempt. On 2026-12-15 the integrator exempted `landing_repair`
+  admission from both this limit and the live worktree limit after they
+  blocked a red-main repair. Dispatch requires a reason and open rows.
+  Repairs still require a safe physical slot. The live worktree limit
   (`LIVE_WORKTREE_LIMIT`, 12, design 56 §2.9 item 5) is a separate,
-  host-wide bound on workspaces and stays there.
+  host-wide bound. Admission and reconciliation count the same registrations.
+  They exclude absent checkouts, the queue’s instruction, landing and postsubmit
+  sandboxes, and clean detached slots in any managed pool. Dirty slots count.
+  Adopting committed work creates no new checkout or ordinary start.
 - **No scan.** An open-record index holds one entry per open Change,
   keyed by owner. `lane start` adds the entry; every terminal transition
   removes it. The hook reads one owner directory: a few entries, not 808
@@ -870,8 +903,7 @@ approved."):
 2. Archive: superseded the same day by "Archive is debt" (above). No
    archive namespace and no term; the target count is zero. Deleting the
    older hidden refs (slice 5b) needs a separate approval.
-3. WIP cap: two `open` or `enrolled` Changes per worker, integrator
-   exempt (Limits and creation gate). This section owns it.
+3. Apply the WIP cap and exemptions in Limits and creation gate.
 
 ### 5. A queue with speculative batches and bisection
 
@@ -1351,6 +1383,11 @@ actually ran against. Postsubmit can reuse a landing execution at the same
 tree even though it selects over a different range. It checks every cell
 independently and runs missing cells. See “Gate keys” in
 `presubmit_test_strategy.md` for the inputs and measurements.
+
+**Runtime libtests (2026-12-15).** Landing 9546ea3085 spent 393.684 of
+497.487 seconds compiling three test images on molt-gate. Share the build
+across verified checkouts of the same tree. Each gate still discovers and runs
+the tests. See “Build once per selection” in `presubmit_test_strategy.md`.
 
 **Reach (2026-12-15).** Both changed-crate rules use `paths_from` for
 the same manifest inputs that key a cell. A file may feed several crates.

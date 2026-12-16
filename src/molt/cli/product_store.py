@@ -58,7 +58,8 @@ from molt.cli.generation_store import (
     generation_store,
     used_within,
 )
-from molt.dx import product_store_dir
+from molt.default_paths import run_workspace
+from molt.dx import PRODUCT_STORE_DIRNAME, product_store_dir
 from molt.file_deletion import delete_path
 from molt.custody_layout import Regenerable, storage_rule
 
@@ -81,6 +82,11 @@ _ASIDE_PREFIX = ".evicted-"
 # hold the lock's inode, and a lock inside the entry would move with it.
 _LOCKS = ".locks"
 _Product = TypeVar("_Product")
+
+
+def _run_products(env: Mapping[str, str]) -> Path | None:
+    workspace = run_workspace(env)
+    return workspace / PRODUCT_STORE_DIRNAME if workspace is not None else None
 
 
 class ProductStoreError(ValueError):
@@ -118,7 +124,9 @@ def _entry_bytes(path: Path) -> int:
             if child.is_dir(follow_symlinks=False):
                 total += _entry_bytes(Path(child.path))
             else:
-                total += child.stat(follow_symlinks=False).st_blocks * 512
+                metadata = child.stat(follow_symlinks=False)
+                blocks = getattr(metadata, "st_blocks", None)
+                total += metadata.st_size if blocks is None else blocks * 512
     return total
 
 
@@ -158,6 +166,11 @@ class ProductStore:
             raise ValueError(f"unknown product kind: {kind!r}")
         store = product_store_dir(project_root, os.environ if env is None else env)
         return cls(store / LAYOUT_VERSION / kind)
+
+    def for_program(self) -> ProductStore:
+        """A farm program and all its launch dependencies end with the run."""
+        root = _run_products(os.environ)
+        return self if root is None else ProductStore(root / LAYOUT_VERSION / self.kind)
 
     @classmethod
     def entry_of(cls, path: Path, store_dir: Path) -> tuple[ProductStore, str] | None:
@@ -247,6 +260,7 @@ class ProductStore:
                 evicted += ledger.evict_over(
                     PRODUCT_STORE_MAX_BYTES,
                     protect_seconds=PRODUCT_STORE_RENEWAL_SECONDS,
+                    published=identity,
                     size=_entry_bytes,
                 )
                 # An eviction interrupted after its move left these behind.
@@ -305,6 +319,9 @@ class ProductStore:
                 with generation_store(self.root, _LEDGER) as ledger:
                     entry.mkdir(exist_ok=True)
                     ledger.use(identity)
+                    # If the publisher dies, its next peer must measure
+                    # this entry again before relying on the byte total.
+                    ledger.allocated.pop(identity, None)
             except (OSError, RuntimeError) as exc:
                 raise BuildLockAcquisitionError(str(exc)) from exc
             yield
@@ -338,13 +355,31 @@ class ProductStore:
                         return False
                     _remove_entry(entry)
                     ledger.last_used.pop(identity, None)
+                    ledger.allocated.pop(identity, None)
             except RuntimeError as exc:  # the ledger lock timed out
                 raise OSError(str(exc)) from exc
         return True
 
 
-def record_stored_file_use(path: Path, store_dir: Path) -> bool:
-    """Renew the entry under ``store_dir`` that holds ``path``; False is a miss.
+def record_product_derivation(path: Path) -> None:
+    """Charge a derivation beside a stored artifact to the same entry.
+
+    Standalone outputs and installed runtime images have their own owners.
+    """
+    from molt.source_root import compiler_source_root
+
+    located = ProductStore.entry_of(
+        path, product_store_dir(compiler_source_root(), os.environ)
+    )
+    if located is not None:
+        store, identity = located
+        store.retain(identity)
+
+
+def record_stored_file_use(
+    path: Path, store_dir: Path, *, env: Mapping[str, str] | None = None
+) -> bool:
+    """Renew a host or current run entry holding ``path``. False is a miss.
 
     A cached launch runs files a build selected without admitting them again:
     renewing their entries under the ledger lock keeps eviction from removing
@@ -353,6 +388,8 @@ def record_stored_file_use(path: Path, store_dir: Path) -> bool:
     would let the next publication evict what the launch runs.
     """
     located = ProductStore.entry_of(path, store_dir)
+    if located is None and env is not None and (root := _run_products(env)) is not None:
+        located = ProductStore.entry_of(path, root)
     if located is None:
         return False
     store, identity = located

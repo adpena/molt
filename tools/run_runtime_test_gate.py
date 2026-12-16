@@ -33,6 +33,7 @@ import json
 import os
 import subprocess
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 import sys
 import uuid
@@ -52,7 +53,7 @@ from tools.command_execution import CommandExecutor  # noqa: E402
 from molt.process_environment import ProcessEnvironment  # noqa: E402
 from molt.cargo_execution_policy import admit_cargo_build  # noqa: E402
 from molt.dx import proof_scratch_root  # noqa: E402
-from molt.exact_json import loads_exact  # noqa: E402
+from molt.exact_json import canonical_json_sha256, loads_exact  # noqa: E402
 from molt.flag_strings import FlagStringRule  # noqa: E402
 from molt.node_runtime import resolve_node_runtime  # noqa: E402
 from molt.process_guard import FRESH_EXECUTABLE_TIMEOUT_S  # noqa: E402
@@ -1086,7 +1087,10 @@ def run_wasi_lifecycle(args: argparse.Namespace, run: Path, aggregate: dict) -> 
     # Python accounts for those consumers, never inventing a WASM inventory.
     for path, row in aggregate["abi_dependency"]["retained_files"].items():
         descendants.retained_file(row, root=run)
-        if truth._file_identity(Path(path)) != (row["size_bytes"], row["sha256"]):
+        if truth._file_identity(Path(path)) != (
+            row["size_bytes"],
+            row["sha256"],
+        ):
             raise RuntimeError("ABI dependency changed during execution")
     image["passed_test_count"] = aggregate["passed_test_count"] = 2
     aggregate["status"] = "success"
@@ -1379,6 +1383,250 @@ def finish_aggregate(run: Path, aggregate: dict) -> int:
     return 0 if aggregate["status"] == "success" else 1
 
 
+@dataclass(frozen=True)
+class RuntimeImages:
+    artifacts: dict[str, dict[str, str]]
+    observed: dict[str, dict]
+    abi: dict
+    paths: dict[str, Path]
+
+
+def _admit_images(
+    output: str,
+    metadata: str,
+    root: Path,
+    policy: str,
+    profile: str,
+    environment: Mapping[str, str | None],
+) -> RuntimeImages:
+    """Check the producing workspace’s Cargo evidence on misses and hits."""
+    artifacts = truth.expected_test_binaries(
+        output, truth.package_identities_from_metadata(metadata)
+    )
+    selected_artifacts = select_artifacts(artifacts, policy)
+    abi = observed_abi_dependency(output, metadata, policy=policy, source_root=root)
+    observed_images = {
+        target: observed_build(output, artifact, profile, environment)
+        for target, artifact in selected_artifacts.items()
+    }
+    for target, observed in observed_images.items():
+        if (OBSERVER_FEATURE in observed["features"]) != (
+            policy == "allocation-observer"
+        ):
+            raise RuntimeError(
+                f"{target}: compiled observer feature contradicts {policy} policy"
+            )
+
+    paths = {
+        row["executable"]: Path(row["executable"])
+        for row in selected_artifacts.values()
+    }
+    paths.update(
+        {name: Path(name) for name in abi["filenames"] if Path(name).suffix != ".rlib"}
+    )
+    return RuntimeImages(selected_artifacts, observed_images, abi, paths)
+
+
+def _runtime_images(
+    command: list[str],
+    policy: str,
+    profile: str,
+    run: Path,
+    timeout: float,
+    source: Mapping[str, object],
+    aggregate: dict,
+) -> RuntimeImages:
+    """Share compiler output. Each caller runs libtest under its own custody."""
+    from molt.cli.cargo_build_reads import cargo_build_reads
+    from molt.cli.cargo_environment_inputs import CargoEnvironmentInputs
+    from molt.cli.product_store import ProductStore, ProductStoreError
+    from molt.cli.runtime_cargo_plan import (
+        capture_cargo_configuration_inputs,
+        cargo_selected_value,
+    )
+    from molt.cli.runtime_tool_selection import runtime_tool_path
+    from molt.rust_toolchain import resolve_rustup_proxy
+    from tools import gate_result_cache
+    from tools.proof_plan import ProofPlan, toolchain_fingerprints
+    from tools.proof_queue_pkg import custody_cas
+
+    cargo = command[0]
+    env = ProcessEnvironment(os.environ)
+    environment = aggregate["build_environment"]
+    aggregate["build_command"] = command
+
+    def compile_images() -> RuntimeImages:
+        metadata = COMMANDS.run(
+            [cargo, "metadata", "--locked", "--format-version=1", "--no-deps"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=True,
+            encoding="utf-8",
+        )
+        (run / "cargo.metadata.json").write_bytes(metadata.stdout.encode("utf-8"))
+        build = cargo_build(command, run, timeout)
+        aggregate["build_returncode"] = build.returncode
+        if build.returncode:
+            raise RuntimeError(f"Cargo compilation failed with {build.returncode}")
+
+        return _admit_images(
+            build.stdout, metadata.stdout, ROOT, policy, profile, environment
+        )
+
+    # The consumer gate may run before commit. Admit the indexed tree
+    # only when it describes the entire checkout, including new files.
+    from tools.consumer_gate import checkout_matches
+
+    tree = source.get("tree")
+    if not isinstance(tree, str) or not isinstance(source.get("dirty"), bool):
+        return compile_images()
+    if source["dirty"]:
+        tree = truth._git_output("write-tree").decode().strip()
+    if not checkout_matches(ROOT, tree):
+        return compile_images()
+    store = ProductStore.of("host-tool", ROOT, env)
+
+    def product_key() -> str:
+        captured = capture_cargo_configuration_inputs(
+            ROOT, env=env, cargo_command=command
+        )
+        effective, configs, configuration, cli = (
+            captured[1],
+            captured[3],
+            captured[4],
+            captured[7],
+        )
+        rustc = cargo_selected_value(
+            configuration,
+            cli,
+            effective,
+            ("build", "rustc"),
+            ("RUSTC", "CARGO_BUILD_RUSTC"),
+            "rustc",
+        )
+        selected = {}
+        for role, selector in (("rustc", rustc), ("cargo", cargo)):
+            path = resolve_rustup_proxy(
+                runtime_tool_path(selector, root=ROOT, env=effective, role=role),
+                role=role,
+                root=ROOT,
+                env=effective,
+            )
+            selected[role] = truth._file_identity(path)[1]
+        return canonical_json_sha256(
+            {
+                "tree": tree,
+                "argv": command,
+                "images": toolchain_fingerprints(
+                    ProofPlan.load().toolchain_policies,
+                    ("rustc", "cargo"),
+                    python_executable=Path(sys.executable),
+                    environment=env,
+                ),
+                "selected": selected,
+                "configuration": [(c.label, c.identity.sha256) for c in configs],
+                "selectors": gate_result_cache.cargo_inputs(effective),
+            }
+        )
+
+    key = product_key()
+    aggregate["product_key"] = key
+    metadata_path = run / "cargo.metadata.json"
+    transcript = run / "build.stdout.jsonl"
+
+    def read() -> RuntimeImages | None:
+        for variant in store.variants(key):
+            try:
+                product = loads_exact(
+                    (variant / "product.json").read_text(encoding="utf-8")
+                )
+            except FileNotFoundError:
+                continue
+            if product["key"] != key:
+                raise ProductStoreError(store, key, "build identity differs")
+            observed = CargoEnvironmentInputs.from_dict(product["environment"])
+            if observed.digest != variant.name:
+                raise ProductStoreError(store, key, "environment identity differs")
+            try:
+                observed.verify(env)
+            except ValueError:
+                continue
+            files = product["files"]
+            for name, row in files.items():
+                custody_cas.verify_file_ref(row, expected_root=variant)
+                if Path(row["path"]).name != Path(name).name:
+                    raise ProductStoreError(store, key, "wrong Cargo artifact name")
+            for destination in (metadata_path, transcript):
+                destination.write_bytes(
+                    Path(files[destination.name]["path"]).read_bytes()
+                )
+            images = _admit_images(
+                transcript.read_text(encoding="utf-8"),
+                metadata_path.read_text(encoding="utf-8"),
+                Path(product["root"]),
+                policy,
+                profile,
+                environment,
+            )
+            executables = {a["executable"] for a in images.artifacts.values()}
+            if set(files) != {*images.paths, metadata_path.name, transcript.name}:
+                raise ProductStoreError(store, key, "wrong Cargo artifact set")
+            for name in images.paths:
+                if files[name]["executable"] != (name in executables):
+                    raise ProductStoreError(store, key, "wrong executable role")
+                images.paths[name] = Path(files[name]["path"])
+            aggregate["product_hit"] = True
+            return images
+        return None
+
+    def publish() -> RuntimeImages:
+        images = compile_images()
+        metadata = loads_exact(metadata_path.read_text(encoding="utf-8"))
+        reads = cargo_build_reads(
+            transcript.read_text(encoding="utf-8"),
+            workspace_root=ROOT,
+            dep_info_base=ROOT,
+            product_roots=(
+                Path(metadata["target_directory"]),
+                Path(metadata["build_directory"]),
+            ),
+            toolchain_roots=(),
+            environment=env,
+        )
+        if truth.git_source_identity() != source:
+            raise RuntimeError("source changed during Cargo compilation")
+        if not checkout_matches(ROOT, tree) or key != product_key():
+            raise RuntimeError("Cargo inputs changed during compilation")
+        variant = store.variant(key, reads.environment)
+        executables = {a["executable"] for a in images.artifacts.values()}
+        files = {
+            name: custody_cas.put_file(
+                variant, path, executable=name in executables
+            ).as_dict()
+            for name, path in {
+                **images.paths,
+                metadata_path.name: metadata_path,
+                transcript.name: transcript,
+            }.items()
+        }
+        product = {
+            "key": key,
+            "root": str(ROOT),
+            "environment": reads.environment.to_dict(),
+            "files": files,
+        }
+        custody_cas.atomic_write_bytes(
+            variant / "product.json", json.dumps(product).encode()
+        )
+        store.retain(key)
+        aggregate["product_hit"] = False
+        return images
+
+    return store.ensure(key, read, publish)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_arguments(argv)
     if args.receipt_root is None:
@@ -1419,21 +1667,16 @@ def main(argv: list[str] | None = None) -> int:
         cargo = os.environ.get("CARGO", "cargo")
         (operation,) = cargo_operations(args.policy, args.profile, cargo=cargo)
         command = list(operation.command)
-        metadata = COMMANDS.run(
-            [cargo, "metadata", "--locked", "--format-version=1", "--no-deps"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=True,
-            encoding="utf-8",
+        aggregate["build_environment"] = build_environment(os.environ)
+        compiled = _runtime_images(
+            command,
+            args.policy,
+            args.profile,
+            run,
+            args.build_timeout_seconds,
+            source,
+            aggregate,
         )
-        (run / "cargo.metadata.json").write_bytes(metadata.stdout.encode("utf-8"))
-        build = cargo_build(command, run, args.build_timeout_seconds)
-        aggregate["build_command"] = command
-        aggregate["build_returncode"] = build.returncode
-        if build.returncode:
-            raise RuntimeError(f"Cargo compilation failed with {build.returncode}")
         toolchain = {}
         for tool, flags in (("rustc", ["-vV"]), ("cargo", ["--version"])):
             version = COMMANDS.run(
@@ -1447,39 +1690,21 @@ def main(argv: list[str] | None = None) -> int:
             )
             toolchain[tool] = version.stdout.strip()
         aggregate["toolchain"] = toolchain
-        aggregate["build_environment"] = build_environment(os.environ)
-        artifacts = truth.expected_test_binaries(
-            build.stdout, truth.package_identities_from_metadata(metadata.stdout)
-        )
-        selected_artifacts = select_artifacts(artifacts, args.policy)
-        aggregate["abi_dependency"] = observed_abi_dependency(
-            build.stdout, metadata.stdout, policy=args.policy, source_root=ROOT
-        )
+        selected_artifacts = compiled.artifacts
+        observed_images = compiled.observed
+        aggregate["abi_dependency"] = compiled.abi
         aggregate["abi_dependency"]["retained_files"] = {
-            name: descendants.retain_file(Path(name), run)
-            for name in aggregate["abi_dependency"]["filenames"]
+            name: descendants.retain_file(compiled.paths[name], run)
+            for name in compiled.abi["filenames"]
             if Path(name).suffix != ".rlib"
         }
-        observed_images = {
-            target: observed_build(
-                build.stdout, artifact, args.profile, aggregate["build_environment"]
-            )
-            for target, artifact in selected_artifacts.items()
-        }
-        for target, observed in observed_images.items():
-            if (OBSERVER_FEATURE in observed["features"]) != (
-                args.policy == "allocation-observer"
-            ):
-                raise RuntimeError(
-                    f"{target}: compiled observer feature contradicts {args.policy} policy"
-                )
         if truth.git_source_identity() != source:
             raise RuntimeError("source changed during Cargo compilation")
         # Admit every image's features before invoking even libtest inventory.
         images = {}
         for target, artifact in selected_artifacts.items():
             observed = observed_images[target]
-            observation = observe_runtime_image(Path(artifact["executable"]))
+            observation = observe_runtime_image(compiled.paths[artifact["executable"]])
             binary = observation.identity.path
             identity = (observation.identity.size, observation.identity.sha256)
             runner._ACTIVE_EVIDENCE_DIR = run / target / "discovery-evidence"
@@ -1600,7 +1825,10 @@ def main(argv: list[str] | None = None) -> int:
             raise RuntimeError("source/binary changed during aggregate verification")
         for path, row in aggregate["abi_dependency"]["retained_files"].items():
             descendants.retained_file(row, root=run)
-            if truth._file_identity(Path(path)) != (row["size_bytes"], row["sha256"]):
+            if truth._file_identity(compiled.paths[path]) != (
+                row["size_bytes"],
+                row["sha256"],
+            ):
                 raise RuntimeError("ABI dependency changed during execution")
         aggregate["passed_test_count"] = sum(
             image["passed_test_count"] for image in aggregate["images"].values()

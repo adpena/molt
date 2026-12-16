@@ -879,6 +879,17 @@ def test_the_hand_removal_hint_reaches_only_a_branch_retire_cannot_take(
         land.func(land)
     assert "git branch -D" not in str(raised.value), raised.value
     assert _ref(main, "refs/heads/lane/hand") == tip
+    # Inherited work retains its checked out commit and can enter the queue.
+    adopt = _args(family, slug="hand", adopt="successor")
+    assert lanes.cmd_lane_dispatch(adopt) == EXIT_OK
+    record = _record(family, "hand")
+    assert record["agent"] == "successor"
+    assert record["lane"]["inherited_tip"] == tip
+    git = molt_dev.Git(main)
+    lanes.validate_lane_handoff(git, "lane/hand", hand, tip)
+    assert lanes._owned_open_lanes(git, main, "successor") == []
+    with pytest.raises(DriverError, match="already has custody"):
+        lanes.cmd_lane_dispatch(adopt)
 
     _start(family, "closed")
     assert lanes.cmd_lane_retire(_args(family, slug="closed")) == EXIT_OK
@@ -965,7 +976,9 @@ def test_lane_start_refuses_bad_slugs_and_unlaid_roots(
     assert _ref(plain, "refs/heads/lane/x") is None
 
 
-def test_lane_start_batches_an_owners_fixes_and_caps_a_worker(family: Path) -> None:
+def test_lane_start_batches_an_owners_fixes_and_caps_a_worker(
+    family: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # One branch per fix piled up 2,964 refs by 2026-12-13. An owner's next
     # fix joins its open lane; --separate opens a second; a third is refused.
     main = family / "molt-src"
@@ -981,6 +994,29 @@ def test_lane_start_batches_an_owners_fixes_and_caps_a_worker(family: Path) -> N
     assert _ref(main, "refs/heads/lane/three") is None
     # The integrator is exempt from the cap.
     _start(family, "three")
+    # A red-main repair must get through both saturated limits. The
+    # operator must still declare a real row and the reason for dispatch.
+    from tools import drift_harvest
+
+    monkeypatch.setattr(drift_harvest, "MAX_LIVE_WORKTREES", 1)
+    repair = _args(
+        family,
+        slug="repair",
+        owner="worker-a",
+        separate=False,
+        dispatch_reason="landing_repair",
+        rows="HF-1",
+        reason="",
+    )
+    with pytest.raises(DriverError, match="needs --reason"):
+        lanes.cmd_lane_start(repair)
+    repair.reason = "Restore the failed landing gate"
+    assert lanes.cmd_lane_start(repair) == EXIT_OK
+    assert _record(family, "repair")["dispatch"]["reason"] == "landing_repair"
+    assert lanes._owned_open_lanes(molt_dev.Git(main), main, "worker-a") == [
+        "lane/one",
+        "lane/two",
+    ]
 
 
 def test_lane_start_refuses_past_the_work_in_progress_limit(
@@ -1270,7 +1306,9 @@ def test_a_failed_start_in_a_reused_slot_detaches_it_again(
     assert _ref(main, "refs/heads/lane/second") is None
 
 
-def test_lane_retire_refuses_an_unlanded_lane(family: Path) -> None:
+def test_lane_retire_refuses_an_unlanded_lane(
+    family: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     worktree = _start(family, "unlanded")
     tip = _commit_file(worktree, "work.txt", "work\n", "unlanded work")
 
@@ -1279,6 +1317,42 @@ def test_lane_retire_refuses_an_unlanded_lane(family: Path) -> None:
     assert worktree.is_dir()
     assert _ref(family / "molt-src", "refs/heads/lane/unlanded") == tip
     assert _record(family, "unlanded")["status"] == "running"
+    receiver = _start(family, "receiver")
+    with pytest.raises(DriverError, match="cannot supersede itself"):
+        lanes.cmd_lane_retire(_args(family, slug="unlanded", branch="lane/unlanded"))
+    retire = _args(family, slug="unlanded", branch="lane/receiver")
+    with pytest.raises(DriverError, match="containing"):
+        lanes.cmd_lane_retire(retire)
+    _git(receiver, "merge", "--ff-only", tip)
+    witness = _commit_file(receiver, "next.txt", "next\n", "continue locally")
+    # Exercise the actual fetch. The successor is local and has no remote ref.
+    from tools import molt_dev_controller as controller
+
+    main = family / "molt-src"
+    argv = [
+        "lane",
+        "retire",
+        "unlanded",
+        "--branch",
+        "lane/receiver",
+        "--repo",
+        str(main),
+    ]
+    args = molt_dev.build_parser().parse_args(argv)
+    monkeypatch.setattr(controller, "pinned_controller", lambda repo, common, tip: tip)
+
+    def handoff(tip: str, arguments: list[str], *, repo: Path) -> int:
+        assert repo == main and tip == _ref(main, "refs/remotes/origin/main")
+        assert arguments == argv
+        return lanes.cmd_lane_retire(args)
+
+    monkeypatch.setattr(controller, "run_controller", handoff)
+    assert controller.run_from_pinned_controller(args, argv) == EXIT_OK
+    assert _ref(family / "molt-src", "refs/heads/lane/receiver") == witness
+    assert _ref(family / "molt-src", "refs/heads/lane/unlanded") is None
+    record = _record(family, "unlanded")
+    assert record["status"] == "superseded"
+    assert record["lane_retired"]["successor_tip"] == witness
 
 
 def test_lane_retire_drops_only_a_lane_whose_content_upstream_holds(

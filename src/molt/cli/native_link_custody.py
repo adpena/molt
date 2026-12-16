@@ -782,6 +782,10 @@ def _observe_admitted_native_link_custody(
             if not extraction_root.exists():
                 raise
             _validate_extracted_root(extraction_root, entries)
+        else:
+            from molt.cli.product_store import record_product_derivation
+
+            record_product_derivation(extraction_root)
         return observe_root()
     except (OSError, tarfile.TarError, ValueError) as exc:
         raise NativeLinkCustodyError(

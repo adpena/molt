@@ -76,6 +76,9 @@ CARGO_GATE_RESOURCE_CLASS = "compiler-build-resource"
 # A Cargo gate's process tree peaks near 5.4 GiB (changed Clippy, changed crate
 # tests on the 2026-11-15 batches); the plan's single CI slot stays for CI.
 LOCAL_CARGO_GATE_BYTES = 8 << 30
+# e45f34e3: 21,222,116 KiB across four concurrent batch compilers.
+# Give each the gate history margin (25%) and round up to whole GiB.
+NATIVE_SHARD_BYTES = 7 << 30
 LOCAL_CARGO_GATES = 3
 PYTEST_GATE_RESOURCE_CLASS = "python-tests"
 LOCAL_GATE_FAMILY = "local_integration"
@@ -392,7 +395,7 @@ def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
 
 
 def gate_result_environment(
-    gate: SelectedGate, environment: GateEnvironment, stdout: Path
+    gate: SelectedGate, environment: GateEnvironment, stdout: Path, *, workers: int = 1
 ) -> GateEnvironment:
     if not (gate.changed_differential or gate.native_corpus):
         return environment
@@ -406,7 +409,7 @@ def gate_result_environment(
     timeout = SHARD_ITEM_TIMEOUTS_S["differential"]
     if not timeout or timeout < 0:
         raise DriverError("native comparison requires a positive item timeout")
-    # One compiler owns the batch and its stdio backend. No detached
+    # Each worker owns its batch compiler and stdio backend. No detached
     # backend may outlive the batch or inherit its first guest's scratch.
     outputs = {
         RESULTS_ENV: str(path),
@@ -416,7 +419,8 @@ def gate_result_environment(
     }
     if gate.native_corpus:
         outputs["MOLT_DIFF_GLOB"] = "**/*.py"
-        outputs["MOLT_DIFF_MAX_JOBS"] = "1"
+        outputs["MOLT_DIFF_MAX_JOBS"] = str(workers)
+        outputs["MOLT_DIFF_MEM_PER_JOB_GB"] = str(NATIVE_SHARD_BYTES >> 30)
     return environment.overlay(outputs)
 
 
@@ -725,6 +729,10 @@ def _gate_work_demand(
     floor = LOCAL_CARGO_GATE_BYTES if uses_cargo else 0
     if observation is not None:
         floor = max(floor, observation.budget_bytes)
+    if gate.native_corpus:
+        return Demand(
+            worker_limit, NATIVE_SHARD_BYTES, minimum_cpus=1, memory_floor_bytes=floor
+        )
     if not gate_runs_pytest(gate, repo=repo):
         return Demand(1, max(CONCURRENT_GATE_BYTES, floor))
     argv = shlex.split(gate.command) if isinstance(gate.command, str) else gate.command
@@ -991,8 +999,13 @@ def _heavy_gate_batches(
         )
         for ordinal, gate in heavy
     )
-    for (memory, floor), same_memory in groupby(
-        demands, key=lambda entry: (entry[2].bytes_per_cpu, entry[2].memory_floor_bytes)
+    for (memory, floor, _corpus), same_memory in groupby(
+        demands,
+        key=lambda entry: (
+            entry[2].bytes_per_cpu,
+            entry[2].memory_floor_bytes,
+            entry[1].native_corpus,
+        ),
     ):
         group = list(same_memory)
         yield (
@@ -1577,15 +1590,16 @@ def _run_heavy_batches(
 
 
 def _postsubmit_budget() -> HostBudget:
-    """Half the host's CPUs and memory: postsubmit runs beside landings in the
-    development class, and the other half stays free for one landing."""
+    """Keep half the CPUs and one Cargo tree free for a concurrent landing."""
     from molt.host_capacity import HostBudget
 
     host = HostBudget.observe()
     return replace(
         host,
         cpus=max(1, host.cpus // 2),
-        memory_bytes=None if host.memory_bytes is None else host.memory_bytes // 2,
+        memory_bytes=None
+        if host.memory_bytes is None
+        else max(host.memory_bytes // 2, host.memory_bytes - LOCAL_CARGO_GATE_BYTES),
     )
 
 
@@ -2564,15 +2578,16 @@ def _run_executor_block(
     )
     cargo_jobs = None
     pytest_cpu_budget = None
+    worker_share = 1
     if lease is not None:
         # Reserve a share for the non-pytest gates before dividing the remaining
         # CPUs among the concurrent pytest sessions.
-        share = max(1, lease.cpus // plan.executor_max_workers)
+        worker_share = max(1, lease.cpus // plan.executor_max_workers)
         occupied = min(
             sum(not command.data["pytest"] for command in commands),
             plan.executor_max_workers - 1,
         )
-        pytest_cpu_budget = max(1, lease.cpus - occupied * share)
+        pytest_cpu_budget = max(1, lease.cpus - occupied * worker_share)
         cargo_jobs = cargo_jobs_per_gate(
             host_capacity.cpu_count(),
             min(
@@ -2654,7 +2669,7 @@ def _run_executor_block(
             )
             if streams is not None:
                 environment = gate_result_environment(
-                    command.gate, environment, streams[0]
+                    command.gate, environment, streams[0], workers=worker_share
                 )
             if (
                 cargo_jobs is not None

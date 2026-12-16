@@ -1175,24 +1175,7 @@ def cell_result_keys(
             no_key(cell, f"toolchains {', '.join(names)} not fingerprinted: {exc}")
             continue
         facts = {
-            "cargo_inputs": {
-                name: value
-                for name, value in environment.items()
-                if name
-                in (
-                    "RUSTFLAGS",
-                    "CARGO_ENCODED_RUSTFLAGS",
-                    "RUSTC",
-                    "RUSTDOCFLAGS",
-                    "RUST_TEST_THREADS",
-                    "CARGO_BUILD_TARGET",
-                    "CARGO_BUILD_RUSTFLAGS",
-                    "RUSTC_WRAPPER",
-                    "RUSTC_WORKSPACE_WRAPPER",
-                )
-                or name.startswith(("CARGO_PROFILE_", "CARGO_TARGET_"))
-                and name != "CARGO_TARGET_DIR"
-            },
+            "cargo_inputs": gate_result_cache.cargo_inputs(environment),
             "argv": list(cell.argv()),
             "toolchains": fingerprints,
             "rustc": rustc,

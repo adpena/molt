@@ -84,6 +84,28 @@ def declared_inputs(
     return sorted((path, blobs.get(path, "-")) for path in files)
 
 
+def cargo_inputs(environment: Mapping[str, str]) -> dict[str, str]:
+    """Cargo selectors shared by the compiled product and test result keys."""
+    return {
+        name: value
+        for name, value in environment.items()
+        if name
+        in (
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "RUSTC",
+            "RUSTDOCFLAGS",
+            "RUST_TEST_THREADS",
+            "CARGO_BUILD_TARGET",
+            "CARGO_BUILD_RUSTFLAGS",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+        )
+        or name.startswith(("CARGO_PROFILE_", "CARGO_TARGET_"))
+        and name != "CARGO_TARGET_DIR"
+    }
+
+
 def environment_key() -> list[str]:
     """The interpreter a verdict ran under: its environment and its build.
 

@@ -34,7 +34,7 @@ Every verdict comes from Git plumbing exit codes and object ids (hazard 5).
 from __future__ import annotations
 
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 import argparse
 from collections.abc import Callable, Mapping
@@ -214,7 +214,10 @@ def _managed_record(main: Path, slug: str) -> dict[str, Any]:
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise DriverError(f"managed lane custody unavailable at {path}: {exc}") from exc
+        raise DriverError(
+            f"managed lane custody unavailable at {path}: {exc}. "
+            f"For committed work use lane dispatch {slug} --adopt OWNER with the dispatch rows."
+        ) from exc
     if (
         not isinstance(record, dict)
         or record.get("task") != lane_task(slug)
@@ -629,6 +632,9 @@ def _owned_open_lanes(git: molt_dev.Git, main: Path, owner: str) -> list[str]:
             isinstance(record, dict)
             and record.get("agent") == owner
             and record.get("status") in coordination_records.ACTIVE_STATUSES
+            and (record.get(dag_dispatch.RECORD_KEY) or {}).get("reason")
+            != dag_dispatch.DispatchReason.LANDING_REPAIR
+            and not (record.get("lane") or {}).get("inherited_tip")
         ):
             held.append(branch)
     return held
@@ -638,7 +644,7 @@ def open_change_refusal(held: list[str], owner: str, *, separate: bool) -> str |
     """Why ``owner`` may not open another lane, or None.
 
     Small fixes land together in one batch (AGENTS.md), so a second lane
-    needs ``--separate``; a worker never holds more than the cap.
+    needs ``--separate``; repairs are admitted separately.
     """
     if not held:
         return None
@@ -902,6 +908,89 @@ def _dispatch_argv(dispatch: dag_dispatch.Dispatch) -> str:
     return " ".join(words)
 
 
+def _record_lane(
+    main: Path,
+    worktree: Path,
+    slug: str,
+    owner: str,
+    base_ref: str,
+    base: str,
+    controller: str,
+    dispatch: dag_dispatch.Dispatch,
+    *,
+    inherited_tip: str | None = None,
+) -> dict[str, Any]:
+    from tools import agent_coordination
+
+    branch = lane_branch(slug)
+    lane = {
+        "slug": slug,
+        "branch": branch,
+        "base_ref": base_ref,
+        "base_commit": base,
+        "worktree": str(worktree),
+        "slot": lane_slot_index(worktree, worktree.parent) is not None,
+        "controller": controller,
+    }
+    if inherited_tip is not None:
+        lane["inherited_tip"] = inherited_tip
+    return agent_coordination.create_task(
+        registry_root=main,
+        source_root=worktree,
+        task=lane_task(slug),
+        lane=branch,
+        agent=owner,
+        extra={"lane": lane, dag_dispatch.RECORD_KEY: dispatch.record()},
+    )
+
+
+def _adopt_lane(
+    git: molt_dev.Git,
+    main: Path,
+    slug: str,
+    owner: str,
+    upstream: str,
+    dispatch: dag_dispatch.Dispatch,
+) -> None:
+    """Claim existing commits under the same slug and slot locks as start."""
+    branch = lane_branch(slug)
+    holders = [row for row in _worktrees(git) if row.branch == branch]
+    if len(holders) != 1 or holders[0].locked or holders[0].prunable:
+        raise DriverError(f"{branch} needs one unlocked registered worktree")
+    worktree = holders[0].path.resolve()
+    if not owner.strip() or worktree == main or not worktree.is_dir():
+        raise DriverError("adoption needs an owner and a separate live checkout")
+    checkout = _driver().Git(worktree)
+    tip = checkout.rev_parse("HEAD")
+    if _dirty_paths(checkout, tuple(_driver().DEFAULT_IGNORE_GLOBS)):
+        raise DriverError(f"commit the edits in {worktree} before adoption")
+    if git.is_ancestor(tip, upstream):
+        raise DriverError(f"{branch} has no commits outside {upstream}")
+    base = git._run(["merge-base", upstream, tip]).stdout.strip()
+    if _record_path(main, slug).exists():
+        record = _managed_record(main, slug)
+        if record["lane"].get("branch") != branch or record.get("branch") != branch:
+            raise DriverError(f"conflicting custody for {branch}")
+        if record["lane"].get("worktree") == str(worktree):
+            raise DriverError(f"{branch} already has custody at {worktree}")
+        if not git.is_ancestor(record["commit"], tip):
+            raise DriverError(f"{branch} does not contain its recorded checkout commit")
+    if _ref_sha(git, f"refs/heads/{branch}") != tip:
+        raise DriverError(f"{branch} moved during adoption")
+    _record_lane(
+        main,
+        worktree,
+        slug,
+        owner,
+        upstream,
+        base,
+        "candidate",
+        dispatch,
+        inherited_tip=tip,
+    )
+    _ok(f"adopted {branch} at {tip} in {worktree}")
+
+
 def cmd_lane_dispatch(args: argparse.Namespace) -> int:
     """Record an existing lane's place in the work order (re-admission)."""
     from tools import agent_coordination, coordination_records
@@ -932,7 +1021,10 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
     # observe spare capacity and then publish conflicting family claims.
     with _lane_slug_lock(repo, slug), _lane_slots_lock(repo):
         status = _record_status(main, slug)
-        if status not in coordination_records.ACTIVE_STATUSES:
+        adopt = getattr(args, "adopt", None)
+        if status not in coordination_records.ACTIVE_STATUSES and (
+            adopt is None or _record_path(main, slug).exists()
+        ):
             raise DriverError(
                 f"{_record_path(main, slug)} is not an active lane record"
             )
@@ -940,6 +1032,9 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
         if not args.no_fetch:
             git.fetch(args.remote, args.branch)
         dispatch = _admit_dispatch(git, main, upstream, args, task=lane_task(slug))
+        if adopt is not None:
+            _adopt_lane(git, main, slug, adopt, upstream, dispatch)
+            return EXIT_OK
         agent_coordination.update_task(
             main,
             lane_task(slug),
@@ -975,7 +1070,7 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
     if not owner:
         raise DriverError(
             "lane start needs --owner (or MOLT_AGENT_ID): every lane has an owner "
-            f"and a worker holds at most {OPEN_CHANGE_CAP}"
+            f"and a worker normally holds at most {OPEN_CHANGE_CAP}"
         )
     slug = lane_slug(args.slug)
     branch = lane_branch(slug)
@@ -1026,21 +1121,24 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
                 f"{_record_path(main, slug)} is an active record without its branch; "
                 "close it before reusing the slug"
             )
-        refusal = open_change_refusal(
-            _owned_open_lanes(git, main, owner), owner, separate=args.separate
-        )
-        if refusal is not None:
-            raise DriverError(refusal)
-        refusal = work_in_progress_refusal(repo, now=time.time())
-        if refusal is not None:
-            # Landed work may hold the slots; retire it before refusing.
-            for line in reconcile_lanes(
-                repo, remote=args.remote, branch=args.branch, now=time.time()
-            ):
-                _warn(f"reconcile: {line}")
+        # Repair must be possible at saturation. Dispatch still validates
+        # the rows and records the reason before any slot is allocated.
+        if args.dispatch_reason != dag_dispatch.DispatchReason.LANDING_REPAIR:
+            refusal = open_change_refusal(
+                _owned_open_lanes(git, main, owner), owner, separate=args.separate
+            )
+            if refusal is not None:
+                raise DriverError(refusal)
             refusal = work_in_progress_refusal(repo, now=time.time())
-        if refusal is not None:
-            raise DriverError(refusal)
+            if refusal is not None:
+                # Landed work may hold the slots; retire it before refusing.
+                for line in reconcile_lanes(
+                    repo, remote=args.remote, branch=args.branch, now=time.time()
+                ):
+                    _warn(f"reconcile: {line}")
+                refusal = work_in_progress_refusal(repo, now=time.time())
+            if refusal is not None:
+                raise DriverError(refusal)
 
         _step(f"fetch {args.remote}/{args.branch}")
         git.fetch(args.remote, args.branch)
@@ -1087,24 +1185,8 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
                     f"(exit {proc.returncode}): {proc.stderr.strip()}"
                 )
             _ok(f"{'switched' if reused else 'created'} {worktree}")
-            record = agent_coordination.create_task(
-                registry_root=main,
-                source_root=worktree,
-                task=lane_task(slug),
-                lane=branch,
-                agent=owner,
-                extra={
-                    "lane": {
-                        "slug": slug,
-                        "branch": branch,
-                        "base_ref": base_ref,
-                        "base_commit": base,
-                        "worktree": str(worktree),
-                        "slot": True,
-                        "controller": controller,
-                    },
-                    dag_dispatch.RECORD_KEY: dispatch.record(),
-                },
+            record = _record_lane(
+                main, worktree, slug, owner, base_ref, base, controller, dispatch
             )
         except BaseException as exc:
             # `git worktree add` can fail after it made the branch (a hook, the
@@ -1230,6 +1312,13 @@ def retire_landed_lane(
     return None if rc == EXIT_OK else f"lane retire exited {rc}; inspect its evidence"
 
 
+def retirement_successor(branch: str) -> str | None:
+    """A local custody witness, independent of the remote controller branch."""
+    if branch.startswith(LANE_BRANCH_PREFIX):
+        return lane_slug(branch.removeprefix(LANE_BRANCH_PREFIX))
+    return None
+
+
 def cmd_lane_retire(
     args: argparse.Namespace,
     *,
@@ -1239,11 +1328,24 @@ def cmd_lane_retire(
 ) -> int:
     # A pinned claim must name the controller this process runs from.
     molt_dev_controller.integration_controller(args)
-    with _lane_slug_lock(
-        Path(args.repo).resolve(), lane_slug(args.slug), wait_s=lock_wait_s
-    ):
+    slugs = {lane_slug(args.slug)}
+    successor = retirement_successor(args.branch)
+    if successor is not None:
+        if successor in slugs:
+            raise DriverError("a lane cannot supersede itself")
+        slugs.add(successor)
+    # Keep a local witness alive until the retired ref is gone. Acquire
+    # both locks in the same order even for opposing retirement requests.
+    with ExitStack() as locks:
+        for slug in sorted(slugs):
+            locks.enter_context(
+                _lane_slug_lock(Path(args.repo).resolve(), slug, wait_s=lock_wait_s)
+            )
         return _retire_lane(
-            args, expected_tip=expected_tip, expected_worktree=expected_worktree
+            args,
+            expected_tip=expected_tip,
+            expected_worktree=expected_worktree,
+            successor=successor,
         )
 
 
@@ -1252,8 +1354,9 @@ def _retire_lane(
     *,
     expected_tip: str | None,
     expected_worktree: Path | None,
+    successor: str | None,
 ) -> int:
-    from tools import agent_coordination
+    from tools import agent_coordination, coordination_records
 
     driver = _driver()
     slug = lane_slug(args.slug)
@@ -1337,24 +1440,46 @@ def _retire_lane(
                 + ", ".join(dirty)
             )
 
-    _step(f"fetch {upstream}")
-    git.fetch(args.remote, args.branch)
-    landing = landing_representation(git, tip, upstream)
-    if not landing.landed and not content_superseded(git, tip, upstream):
-        raise DriverError(
-            f"{branch} is not landed: {len(landing.unrepresented)} commit(s) are "
-            f"not on {upstream} by Change-Id or patch-id, and {upstream} does not "
-            "hold their content: "
-            + ", ".join(git.short(sha) for sha in landing.unrepresented)
-            + ". Land it; only the owner drops unlanded work."
-        )
+    if successor is not None:
+        witness = _managed_record(main, successor)
+        receiving_tip = _ref_sha(git, f"refs/heads/{args.branch}")
+        if (
+            not receiving_tip
+            or witness.get("status") not in coordination_records.ACTIVE_STATUSES
+            or witness.get("branch") != args.branch
+            or witness["lane"].get("branch") != args.branch
+            or witness.get("lane_retirement")
+            or not git.is_ancestor(tip, receiving_tip)
+        ):
+            raise DriverError(
+                f"{branch} needs a live local {args.branch} containing {tip}"
+            )
+        upstream = receiving_tip
+        landed = False
+    else:
+        _step(f"fetch {upstream}")
+        git.fetch(args.remote, args.branch)
+        landing = landing_representation(git, tip, upstream)
+        if not landing.landed and not content_superseded(git, tip, upstream):
+            raise DriverError(
+                f"{branch} is not landed: {len(landing.unrepresented)} commit(s) are "
+                f"not on {upstream} by Change-Id or patch-id, and {upstream} does not "
+                "hold their content: "
+                + ", ".join(git.short(sha) for sha in landing.unrepresented)
+                + ". Land it; only the owner drops unlanded work."
+            )
+        landed = landing.landed
 
     remote_tip = _remote_lane_tip(git, args.remote, ref)
     if remote_tip is not None and remote_tip != tip:
         git._run(["fetch", "--quiet", args.remote, ref])
         if not (
             git.is_ancestor(remote_tip, tip)
-            or landing_representation(git, remote_tip, upstream).landed
+            or (
+                git.is_ancestor(remote_tip, upstream)
+                if successor is not None
+                else landing_representation(git, remote_tip, upstream).landed
+            )
         ):
             raise DriverError(
                 f"{args.remote}/{branch} holds {git.short(remote_tip)}, which is "
@@ -1365,8 +1490,10 @@ def _retire_lane(
         "at_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         "tip": tip,
         "worktree": str(recorded_worktree),
-        "disposition": "landed" if landing.landed else "superseded",
+        "disposition": "landed" if landed else "superseded",
     }
+    if successor is not None:
+        retirement.update(superseded_by=args.branch, successor_tip=upstream)
     # Durable intent precedes deletion. It is not a terminal task status: a
     # failed final record write can resume from these exact identities.
     agent_coordination.update_task(
@@ -1378,7 +1505,7 @@ def _retire_lane(
     )
     if worktree is not None and slot:
         # The checks above proved the slot clean and the lane landed or
-        # bundled, so detaching it at the upstream commit loses nothing.
+        # superseded, so detaching it at the upstream commit loses nothing.
         _step(f"release slot {worktree}")
         rc = molt_dev_retire.release_slot(driver.Git(worktree), worktree, upstream)
         if rc != EXIT_OK:
@@ -1390,7 +1517,7 @@ def _retire_lane(
             worktree,
             upstream,
             ignore_globs,
-            force_sha=None if landing.landed else tip,
+            force_sha=None if landed else tip,
         )
         if rc != EXIT_OK:
             return rc
@@ -1831,6 +1958,11 @@ def add_lane_arguments(
         help="read the selected checkout's ready and waiting v1 rows without recording a dispatch",
     )
     dispatching.add_argument("--json", action="store_true")
+    dispatching.add_argument(
+        "--adopt",
+        metavar="OWNER",
+        help="take custody of a committed lane whose record is missing or names a former slot",
+    )
     _add_dispatch_arguments(dispatching)
     dispatching.add_argument(
         "--no-fetch", action="store_true", help="judge against the current upstream ref"
