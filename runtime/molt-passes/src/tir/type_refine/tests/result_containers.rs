@@ -112,8 +112,10 @@ fn tuple_index_refines_homogeneous_element_type() {
     let item = ValueId(2);
     let ops = vec![make_op(OpCode::Index, vec![tuple, index], vec![item])];
     let mut func = single_block_func(ops, 3);
-    func.value_types
-        .insert(tuple, TirType::Tuple(vec![TirType::Str, TirType::Str]));
+    func.value_types.insert(
+        tuple,
+        TirType::Tuple(Some(vec![TirType::Str, TirType::Str])),
+    );
     func.value_types.insert(index, TirType::I64);
 
     refine_types(&mut func);
@@ -131,7 +133,7 @@ fn tuple_index_refines_to_element_join_for_mixed_tuple() {
     let mut func = single_block_func(ops, 3);
     func.value_types.insert(
         tuple,
-        TirType::Tuple(vec![TirType::I64, TirType::Str, TirType::I64]),
+        TirType::Tuple(Some(vec![TirType::I64, TirType::Str, TirType::I64])),
     );
     func.value_types.insert(index, TirType::I64);
 

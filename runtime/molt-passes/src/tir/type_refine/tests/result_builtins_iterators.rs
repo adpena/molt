@@ -156,7 +156,7 @@ fn get_iter_refines_known_iterable_element_types() {
             TirType::Iterator(Box::new(TirType::Str)),
         ),
         (
-            TirType::Tuple(vec![TirType::I64, TirType::Str]),
+            TirType::Tuple(Some(vec![TirType::I64, TirType::Str])),
             TirType::Iterator(Box::new(TirType::Union(vec![TirType::I64, TirType::Str]))),
         ),
         (

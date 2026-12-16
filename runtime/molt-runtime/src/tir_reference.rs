@@ -1551,6 +1551,35 @@ impl Image<'_> {
 }
 
 impl Invocation<'_, '_> {
+    /// The outer type of an object whose class is exactly builtin list,
+    /// tuple, dict or set; `DynBox` for any other object.
+    fn exact_container(py: &PyToken<'_>, ptr: *mut u8) -> TirType {
+        use crate::object::{
+            object_class_is_builtin, object_is_exact_builtin_dict, object_is_exact_builtin_list,
+        };
+        let unknown = || Box::new(TirType::DynBox);
+        // The live invocation credit pins this object through the reads.
+        unsafe {
+            let type_id = crate::object_type_id(ptr);
+            if object_is_exact_builtin_list(py, ptr) {
+                TirType::List(unknown())
+            } else if object_is_exact_builtin_dict(py, ptr) {
+                TirType::Dict(unknown(), unknown())
+            } else if type_id == crate::TYPE_ID_TUPLE
+                && object_class_is_builtin(py, ptr, |builtins| builtins.tuple)
+            {
+                TirType::Tuple(None)
+            } else if type_id == crate::object::heap_kinds_generated::TYPE_ID_SET
+                && object_class_is_builtin(py, ptr, |builtins| builtins.set)
+            {
+                // A frozenset has its own type id.
+                TirType::Set(unknown())
+            } else {
+                TirType::DynBox
+            }
+        }
+    }
+
     fn scalar(&self, word: Object) -> Result<(TirType, Option<i64>), String> {
         self.validate(word)?;
         let value = MoltObject::from_bits(word.0);
@@ -1570,7 +1599,9 @@ impl Invocation<'_, '_> {
                     Some(n) => (TirType::I64, Some(n)),
                     None => (TirType::BigInt, None),
                 },
-                _ => (TirType::DynBox, None),
+                // An exact container proof names the builtin class with no
+                // claim about contents. A subclass instance has no such type.
+                _ => (Self::exact_container(self.py, ptr), None),
             }
         } else {
             return Err("invalid result word".into());
