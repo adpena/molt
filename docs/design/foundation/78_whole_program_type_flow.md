@@ -1246,6 +1246,66 @@ equal to CPython:
 follow as rows in the same table. `next` and binary ops already avoid the bound method, so
 they come last and are measured before they move.
 
+### 5.14 Slot facts: the writers of a class's special method (design 2026-12-16)
+
+**The fact.** `SpecialWriters(F, m)`: for a class family `F` (a class and its subclasses in
+the closed world) and an operator method `m` (`OperatorMethod`), the set of ops that can
+write `m` into the namespace of a class in `F`, or `__class__` on an instance of one. It
+is slot fact (A) of section 5.12 for a class-attribute slot. The lattice has three
+points: `None` (no writer outside the class bodies), `Known(ops)` (a finite set of
+attributed ops) and `Open(op)` (an op whose target or name the program does not name).
+The join is set union, and `Open` absorbs everything.
+
+**Consumers.** First, the diagnostic view: the type-flow report prints one
+`[type-flow-guard]` line per operator site's method. It names the writer ops that keep
+the layout-version check, or the op that opened the set. Second, the proven tier
+(not built in this slice): `None` on a closed family lets an operator site whose receiver
+is proven in `F` drop the layout-version check. The record is shaped for it now: keyed by
+`(ClassId, OperatorMethod)`, with the op identity of each writer.
+
+**Keys are typed.** The method is the `OperatorMethod` enum and the class is `ClassId`. A
+store is matched by its `TirNameId` against the interned name of `m`, which is interned
+once per program. The pass never compares strings. These writers open the set, each named
+by its op:
+
+- a `setattr` or `delattr` call whose name operand is not a constant;
+- a call of `type.__setattr__` or `type.__delattr__`;
+- a store on a class with a custom metaclass that defines `__setattr__` or `__delattr__`;
+- a call into native extension code that receives a class or instance of `F`.
+
+A class-dict write through `vars(C)` or `C.__dict__` is not a writer: CPython returns a
+read-only `mappingproxy`, and the write raises `TypeError`.
+
+**Attribution.** No proof names a class object today: `TirType::Class` and the exact
+proof's `Class` mean an instance. So a constant-name store of `m` on any receiver
+contributes to every family. That is sound and coarse. Precision comes from one new exact
+kind, `ClassObject(ClassId)`, on the existing exact proof. Its producer is the class
+statement's result, and module cells carry it once section 5.12 slice 1 lands. With it,
+`Base.__getitem__ = f` contributes only to the family of `Base`. A `__class__` store
+contributes to the families of both the old class and the new class.
+
+**Mechanism.** It is a fold over the program's ops, beside `FieldFacts::solve`
+(`type_flow/fields.rs`), in the same module phase. It is not a fixpoint: a writer set
+depends on no other writer set, only on the receiver proofs that the exact solver already
+computes. The approved fact framework (one lattice interface, one sparse solver, one record
+per value) has no code yet. When it lands, this fact becomes one of its lattice
+instances, and this fold becomes its transfer function. No second solver exists before
+then.
+
+**One authority.** This is the same fact as the Python front's `definition_exposed`,
+`mutated_classes` and `custom_metaclass` (`src/molt/frontend/class_model.py`,
+`analysis_collect_static.py`), at a finer key. The front answers per class, for every
+name; this answers per class family and method. Until the front is deleted, both exist.
+The Rust fact must agree with the front on the differential corpus: Rust never reports
+`None` for a family that the front marks exposed or mutated. The type-flow report checks
+this against the class stamp's closed bit and names any class where the two disagree.
+The front's three fields are deleted with the front (section 5.12, "What each front end
+must emit"); they are not ported.
+
+**What it deletes.** Nothing in this slice. The proven tier deletes the layout-version
+load and compare at every proven operator site. The class-object proof, when added,
+replaces the front's `_class_mutation_targets` receiver resolution.
+
 ## 6. Expected effect, stated as removed runtime calls
 
 The measure is runtime calls executed per iteration in a sampled profile (AGENTS.md, closed
