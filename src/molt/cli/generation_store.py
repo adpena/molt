@@ -56,6 +56,7 @@ class GenerationStore:
     now: float
     selected: tuple[str, ...] = ()
     last_used: dict[str, float] = field(default_factory=dict)
+    allocated: dict[str, int] = field(default_factory=dict)
 
     def use(self, *names: str) -> None:
         """Renew each entry's window, or miss when eviction removed it.
@@ -108,7 +109,12 @@ class GenerationStore:
         return tuple(evicted)
 
     def evict_over(
-        self, max_bytes: int, *, protect_seconds: float, size: Callable[[Path], int]
+        self,
+        max_bytes: int,
+        *,
+        protect_seconds: float,
+        published: str,
+        size: Callable[[Path], int],
     ) -> tuple[str, ...]:
         """Remove least recently used entries until the store fits ``max_bytes``.
 
@@ -116,8 +122,15 @@ class GenerationStore:
         reader that skipped its renewal inside that window may still open one.
         Call after ``evict_idle``, which leaves only present entries known.
         """
-        sizes = {name: size(self.root / name) for name in self.last_used}
-        total = sum(sizes.values())
+        # An old ledger has no sizes. Attribute those entries once, then
+        # remeasure only the identity the publisher just changed.
+        self.allocated = {
+            name: size(self.root / name)
+            if name == published or name not in self.allocated
+            else self.allocated[name]
+            for name in self.last_used
+        }
+        total = sum(self.allocated.values())
         evicted: list[str] = []
         for name in sorted(self.last_used, key=self.last_used.__getitem__):
             if total <= max_bytes:
@@ -131,7 +144,7 @@ class GenerationStore:
                 self.layout.remove(self.root / name)
             except OSError:
                 continue
-            total -= sizes[name]
+            total -= self.allocated.pop(name)
             del self.last_used[name]
             evicted.append(name)
         return tuple(evicted)
@@ -141,6 +154,7 @@ class GenerationStore:
             "schema": self.layout.ledger_schema,
             "selected": list(self.selected),
             "last_used": dict(sorted(self.last_used.items())),
+            **({"allocated": self.allocated} if self.allocated else {}),
         }
 
 
@@ -171,6 +185,13 @@ def _read_store_ledger(
     ):
         store.selected = tuple(selected)
         store.last_used = {name: float(used) for name, used in last_used.items()}
+        allocated = payload.get("allocated")
+        if isinstance(allocated, dict):
+            store.allocated = {
+                name: size
+                for name, size in allocated.items()
+                if name in store.last_used and type(size) is int and size >= 0
+            }
     return store
 
 

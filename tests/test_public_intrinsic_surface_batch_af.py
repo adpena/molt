@@ -9,13 +9,12 @@ from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 
 def _probe() -> str:
-    from molt.cli.module_resolution import _ModuleResolutionCache
+    from tools.check_stdlib_intrinsics import provider_paths
 
-    resolver = _ModuleResolutionCache()
+    sources = provider_paths()
     return f"""
 import importlib.util
 import sys
@@ -38,16 +37,16 @@ install_registry({{
     "molt_uu_codec_decode": lambda data: bytes(data),
 }})
 
-quopri_mod = _load_module("molt_test_quopri_codec", {str(resolver._stdlib_source("encodings.quopri_codec", STDLIB_ROOT))!r})
-bz2_mod = _load_module("molt_test_bz2_codec", {str(resolver._stdlib_source("encodings.bz2_codec", STDLIB_ROOT))!r})
-hex_mod = _load_module("molt_test_hex_codec", {str(resolver._stdlib_source("encodings.hex_codec", STDLIB_ROOT))!r})
-base64_mod = _load_module("molt_test_base64_codec", {str(resolver._stdlib_source("encodings.base64_codec", STDLIB_ROOT))!r})
-uu_mod = _load_module("molt_test_uu_codec", {str(resolver._stdlib_source("encodings.uu_codec", STDLIB_ROOT))!r})
-utf_16_le_mod = _load_module("molt_test_utf_16_le", {str(resolver._stdlib_source("encodings.utf_16_le", STDLIB_ROOT))!r})
-utf_16_mod = _load_module("molt_test_utf_16", {str(resolver._stdlib_source("encodings.utf_16", STDLIB_ROOT))!r})
-utf_8_mod = _load_module("molt_test_utf_8", {str(resolver._stdlib_source("encodings.utf_8", STDLIB_ROOT))!r})
-utf_7_mod = _load_module("molt_test_utf_7", {str(resolver._stdlib_source("encodings.utf_7", STDLIB_ROOT))!r})
-utf_32_le_mod = _load_module("molt_test_utf_32_le", {str(resolver._stdlib_source("encodings.utf_32_le", STDLIB_ROOT))!r})
+quopri_mod = _load_module("molt_test_quopri_codec", {str(sources["encodings.quopri_codec"])!r})
+bz2_mod = _load_module("molt_test_bz2_codec", {str(sources["encodings.bz2_codec"])!r})
+hex_mod = _load_module("molt_test_hex_codec", {str(sources["encodings.hex_codec"])!r})
+base64_mod = _load_module("molt_test_base64_codec", {str(sources["encodings.base64_codec"])!r})
+uu_mod = _load_module("molt_test_uu_codec", {str(sources["encodings.uu_codec"])!r})
+utf_16_le_mod = _load_module("molt_test_utf_16_le", {str(sources["encodings.utf_16_le"])!r})
+utf_16_mod = _load_module("molt_test_utf_16", {str(sources["encodings.utf_16"])!r})
+utf_8_mod = _load_module("molt_test_utf_8", {str(sources["encodings.utf_8"])!r})
+utf_7_mod = _load_module("molt_test_utf_7", {str(sources["encodings.utf_7"])!r})
+utf_32_le_mod = _load_module("molt_test_utf_32_le", {str(sources["encodings.utf_32_le"])!r})
 
 checks = {{
     "quopri": quopri_mod.getregentry().name == "quopri"

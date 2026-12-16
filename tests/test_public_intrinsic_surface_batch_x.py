@@ -9,13 +9,12 @@ from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 
 def _probe() -> str:
-    from molt.cli.module_resolution import _ModuleResolutionCache
+    from tools.check_stdlib_intrinsics import provider_paths
 
-    resolver = _ModuleResolutionCache()
+    sources = provider_paths()
     return f"""
 import importlib.util
 import sys
@@ -58,16 +57,16 @@ codecs_cn = types.ModuleType("_codecs_cn")
 codecs_cn.getcodec = lambda name: _Codec()
 sys.modules["_codecs_cn"] = codecs_cn
 
-johab_mod = _load_module("molt_test_johab", {str(resolver._stdlib_source("encodings.johab", STDLIB_ROOT))!r})
-iso8859_9_mod = _load_module("molt_test_iso8859_9", {str(resolver._stdlib_source("encodings.iso8859_9", STDLIB_ROOT))!r})
-cp1254_mod = _load_module("molt_test_cp1254", {str(resolver._stdlib_source("encodings.cp1254", STDLIB_ROOT))!r})
-gbk_mod = _load_module("molt_test_gbk", {str(resolver._stdlib_source("encodings.gbk", STDLIB_ROOT))!r})
-palmos_mod = _load_module("molt_test_palmos", {str(resolver._stdlib_source("encodings.palmos", STDLIB_ROOT))!r})
-koi8_u_mod = _load_module("molt_test_koi8_u", {str(resolver._stdlib_source("encodings.koi8_u", STDLIB_ROOT))!r})
-zlib_codec_mod = _load_module("molt_test_zlib_codec", {str(resolver._stdlib_source("encodings.zlib_codec", STDLIB_ROOT))!r})
-utf_32_mod = _load_module("molt_test_utf_32", {str(resolver._stdlib_source("encodings.utf_32", STDLIB_ROOT))!r})
-cp437_mod = _load_module("molt_test_cp437", {str(resolver._stdlib_source("encodings.cp437", STDLIB_ROOT))!r})
-koi8_r_mod = _load_module("molt_test_koi8_r", {str(resolver._stdlib_source("encodings.koi8_r", STDLIB_ROOT))!r})
+johab_mod = _load_module("molt_test_johab", {str(sources["encodings.johab"])!r})
+iso8859_9_mod = _load_module("molt_test_iso8859_9", {str(sources["encodings.iso8859_9"])!r})
+cp1254_mod = _load_module("molt_test_cp1254", {str(sources["encodings.cp1254"])!r})
+gbk_mod = _load_module("molt_test_gbk", {str(sources["encodings.gbk"])!r})
+palmos_mod = _load_module("molt_test_palmos", {str(sources["encodings.palmos"])!r})
+koi8_u_mod = _load_module("molt_test_koi8_u", {str(sources["encodings.koi8_u"])!r})
+zlib_codec_mod = _load_module("molt_test_zlib_codec", {str(sources["encodings.zlib_codec"])!r})
+utf_32_mod = _load_module("molt_test_utf_32", {str(sources["encodings.utf_32"])!r})
+cp437_mod = _load_module("molt_test_cp437", {str(sources["encodings.cp437"])!r})
+koi8_r_mod = _load_module("molt_test_koi8_r", {str(sources["encodings.koi8_r"])!r})
 
 checks = {{
     "johab": johab_mod.getregentry().name == "johab" and "molt_capabilities_has" not in johab_mod.__dict__,

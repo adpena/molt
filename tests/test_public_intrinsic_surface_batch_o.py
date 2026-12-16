@@ -9,13 +9,12 @@ from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 
 def _probe() -> str:
-    from molt.cli.module_resolution import _ModuleResolutionCache
+    from tools.check_stdlib_intrinsics import provider_paths
 
-    resolver = _ModuleResolutionCache()
+    sources = provider_paths()
     return f"""
 import codecs as _real_codecs
 import importlib.util
@@ -57,9 +56,9 @@ class _Codec:
 codecs_iso2022.getcodec = lambda name: _Codec()
 sys.modules["_codecs_iso2022"] = codecs_iso2022
 
-enc_charmap_mod = _load_module("molt_test_enc_charmap", {str(resolver._stdlib_source("encodings.charmap", STDLIB_ROOT))!r})
-enc_iso2022_jp_mod = _load_module("molt_test_enc_iso2022_jp", {str(resolver._stdlib_source("encodings.iso2022_jp", STDLIB_ROOT))!r})
-enc_iso8859_13_mod = _load_module("molt_test_enc_iso8859_13", {str(resolver._stdlib_source("encodings.iso8859_13", STDLIB_ROOT))!r})
+enc_charmap_mod = _load_module("molt_test_enc_charmap", {str(sources["encodings.charmap"])!r})
+enc_iso2022_jp_mod = _load_module("molt_test_enc_iso2022_jp", {str(sources["encodings.iso2022_jp"])!r})
+enc_iso8859_13_mod = _load_module("molt_test_enc_iso8859_13", {str(sources["encodings.iso8859_13"])!r})
 
 charmap_info = enc_charmap_mod.getregentry()
 iso2022_info = enc_iso2022_jp_mod.getregentry()

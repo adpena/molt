@@ -9,13 +9,12 @@ from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 
 def _probe() -> str:
-    from molt.cli.module_resolution import _ModuleResolutionCache
+    from tools.check_stdlib_intrinsics import provider_paths
 
-    resolver = _ModuleResolutionCache()
+    sources = provider_paths()
     return f"""
 import importlib.util
 import sys
@@ -58,11 +57,11 @@ codecs_iso2022 = types.ModuleType("_codecs_iso2022")
 codecs_iso2022.getcodec = lambda name: _Codec()
 sys.modules["_codecs_iso2022"] = codecs_iso2022
 
-iso8859_5_mod = _load_module("molt_test_iso8859_5", {str(resolver._stdlib_source("encodings.iso8859_5", STDLIB_ROOT))!r})
-cp1026_mod = _load_module("molt_test_cp1026", {str(resolver._stdlib_source("encodings.cp1026", STDLIB_ROOT))!r})
-cp1255_mod = _load_module("molt_test_cp1255", {str(resolver._stdlib_source("encodings.cp1255", STDLIB_ROOT))!r})
-shift_jis_2004_mod = _load_module("molt_test_shift_jis_2004", {str(resolver._stdlib_source("encodings.shift_jis_2004", STDLIB_ROOT))!r})
-iso2022_jp_3_mod = _load_module("molt_test_iso2022_jp_3", {str(resolver._stdlib_source("encodings.iso2022_jp_3", STDLIB_ROOT))!r})
+iso8859_5_mod = _load_module("molt_test_iso8859_5", {str(sources["encodings.iso8859_5"])!r})
+cp1026_mod = _load_module("molt_test_cp1026", {str(sources["encodings.cp1026"])!r})
+cp1255_mod = _load_module("molt_test_cp1255", {str(sources["encodings.cp1255"])!r})
+shift_jis_2004_mod = _load_module("molt_test_shift_jis_2004", {str(sources["encodings.shift_jis_2004"])!r})
+iso2022_jp_3_mod = _load_module("molt_test_iso2022_jp_3", {str(sources["encodings.iso2022_jp_3"])!r})
 
 checks = {{
     "iso8859_5": (
