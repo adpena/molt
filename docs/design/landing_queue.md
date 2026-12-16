@@ -238,12 +238,17 @@ process pool distributes the files across at most the granted CPUs. Each
 worker closes its compiler before exit. The differential scheduler may
 reduce concurrency for memory or disk pressure. A replay alone requests
 one worker. Keep the single keyed result stream and item deadline.
-Lima measurement e45f34e3 peaked at 21,222,116 KiB for 4 workers across
-585 items (12 passed, 573 failed). Use 7 GiB per worker after the 25%
-margin and rounding up. The single-worker 7e3be5c2 stopped at 11.12 GiB
-against 11.03 GiB after 68 passes. On the 25,198,284,800-byte WSL host
-the new ceiling is 15,096,453,120 bytes for up to 2 workers. This is
-an admission estimate. An aggregate peak cannot certify a per-item limit.
+Size the grant from an individual compiler tree. In 7e3be5c2 one worker
+reached 11.12 GiB against 11.03 GiB. The prior estimate divided a peak of
+21,222,116 KiB across four concurrent workers (e45f34e3). Their peaks need
+not coincide. The resulting 7 GiB share admitted two workers in 230778ff
+that together reached 16.12 GiB against 14.06 GiB after 731 programs.
+With the existing 25% margin and rounding up, reserve 14 GiB per worker.
+The 15,096,453,120-byte postsubmit budget admits one. A grant of 28 GiB
+admits two. The scheduler and the differential receive the same unit.
+The guard and item deadlines stay unchanged. The interrupted measurement
+is a lower bound. A complete guarded run is still required.
+
 Subsequent batches use the same numbered receipt namespaces as retries and
 retain the original gate ordinals. Pytest
 writes JUnit beside each gate's logs, using its built-in `--junitxml` and xunit1

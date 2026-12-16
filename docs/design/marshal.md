@@ -164,7 +164,11 @@ Target 3.14 checks set size after callbacks, following its iterator-based source
   accepts it only on target >=3.14. Other tags are accepted regardless of writer
   version. Target facts come from `runtime_target_python_info`. CPython 3.15
   adds the frozendict record in format 6. Its reader path raises a diagnostic
-  until Molt has a managed frozendict producer.
+  until Molt has a managed frozendict producer. The default remains 5
+  (`8d27d9918d`). On Linux at `475212f792` the version loop in
+  `stdlib/marshal_wire_format.py` printed 3 through 5 in both TIR and
+  native execution. CPython 3.15 also printed version 6. HF-744 tracks
+  this gap with the managed type in HF-1165.
 
 `runtime/runtime_abi.toml` owns the tag bytes, reference bit, long digit
 geometry and default version ranks. The Rust reader and writer use those

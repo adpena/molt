@@ -1,4 +1,4 @@
-"""CPython 3.12 copy protocol: identity, state, hooks and shared memo."""
+"""CPython copy protocol: identity, state, hooks and shared memo."""
 import copy
 import copyreg
 import sys
@@ -57,13 +57,19 @@ seeded = object()
 print("preseeded", copy.deepcopy(obj, {id(obj): seeded}) is seeded)
 print("preseeded atomic", copy.deepcopy([17], {id(17): seeded})[0] is seeded)
 
-nil = copy.deepcopy.__defaults__[1]
-for atom in (17, None, False, 1.25, "sentinel-text"):
-    print("memo sentinel miss", copy.deepcopy([atom], {id(atom): nil})[0] is atom)
-child = Plain([1])
-print("memo instance sentinel", copy.deepcopy([child], {id(child): nil})[0] is not child)
-tuple_value = (17,)
-print("tuple post-recursion sentinel", copy.deepcopy(tuple_value, {id(tuple_value): nil}) is nil)
+# Exercise every exposed default as a memo entry. Older copy modules
+# expose their private sentinel as a default. CPython 3.15 does not.
+for default in copy.deepcopy.__defaults__:
+    for atom in (17, None, False, 1.25, "sentinel-text"):
+        copied = copy.deepcopy([atom], {id(atom): default})[0]
+        print("memo atomic default", copied is atom, copied is default)
+    child = Plain([1])
+    copied = copy.deepcopy([child], {id(child): default})[0]
+    print("memo instance default", copied is not child, copied is default)
+    tuple_value = (17,)
+    copied = copy.deepcopy(tuple_value, {id(tuple_value): default})
+    print("tuple post-recursion default", copied is default)
+
 
 
 class MemoKey:
