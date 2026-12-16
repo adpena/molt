@@ -81,11 +81,11 @@ pub(crate) use inline_cache::{
     clear_call_bind_ic_cache, clear_super_ic_cache, detach_callable_ic_caches,
 };
 mod method_site;
-#[allow(unused_imports)]
-pub use method_site::molt_method_site_load;
 #[cfg(test)]
 pub(crate) use method_site::{TestSite, molt_method_site_load_attached_body};
 pub(crate) use method_site::{forget_method_site_call_plans, release_method_site_records};
+#[allow(unused_imports)]
+pub use method_site::{molt_item_site_miss, molt_method_site_load};
 
 #[cfg(test)]
 pub(crate) fn call_bind_ic_site_cached_for_test(site_id: u64) -> bool {

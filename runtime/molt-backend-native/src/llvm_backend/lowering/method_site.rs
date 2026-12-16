@@ -12,8 +12,10 @@ use crate::llvm_backend::execution_abi::ExecutionBuilderExt;
 use crate::llvm_backend::execution_abi::ExecutionModuleExt;
 use inkwell::values::IntValue;
 use molt_codegen_abi::inline_refcount::RefcountOperation;
+use molt_codegen_abi::list_item::{ItemContainers, ListLocking};
 use molt_codegen_abi::method_site::{
     MethodSiteBuilder, generate_method_site_call, generate_method_site_load,
+    generate_operator_item_get,
 };
 
 impl<'ctx> MethodSiteBuilder for LlvmFrameBuilder<'_, 'ctx> {
@@ -98,6 +100,53 @@ impl<'ctx> LlvmBackend<'ctx> {
 }
 
 impl<'ctx> LlvmBackend<'ctx> {
+    /// The operator item read over the `containers` a site's proof admits
+    /// (`SiteBody::OperatorItemGet`): words `[thread, record, sequence,
+    /// index, admission]`, whose miss is `molt_item_site_miss(record,
+    /// sequence, index)`.
+    pub(super) fn operator_item_get_helper(
+        &self,
+        containers: ItemContainers,
+    ) -> FunctionValue<'ctx> {
+        let cold = self.runtime_import(RuntimeFn::ItemSiteMiss);
+        let kinds = match containers {
+            ItemContainers::Lists => "lists",
+            ItemContainers::Tuple => "tuple",
+            ItemContainers::ListsOrTuple => "sequence",
+        };
+        self.site_helper(
+            &format!("__molt_operator_item_get_{kinds}"),
+            5,
+            |b, words| {
+                let &[thread, record, sequence, index] = words else {
+                    unreachable!("the operator item read helper's parameters")
+                };
+                generate_operator_item_get(
+                    b,
+                    thread,
+                    record,
+                    sequence,
+                    index,
+                    containers,
+                    ListLocking::BUILD,
+                    |b| {
+                        b.words
+                            .builder
+                            .build_execution_call(
+                                cold,
+                                &[record.into(), sequence.into(), index.into()],
+                                "operator_item_get_miss",
+                            )
+                            .unwrap()
+                            .try_as_basic_value()
+                            .unwrap_basic()
+                            .into_int_value()
+                    },
+                )
+            },
+        )
+    }
+
     /// The method site load body (`SiteBody::MethodSiteLoad`): words
     /// `[record, receiver, self_out, admission]`, whose miss is
     /// `molt_method_site_load(record, receiver, self_out)`.

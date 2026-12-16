@@ -1512,7 +1512,7 @@ fields = [
 ]
 max_defaults = 2
 empty_class = 1
-lookups = { ordinary = 0, enter = 1, exit = 2 }
+lookups = { ordinary = 0, enter = 1, exit = 2, getitem = 3 }
 
 [allocator_layout]
 # Class zero denotes object storage whose extent is carried outside the table.
@@ -1726,8 +1726,8 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-revision = 81
-fingerprint = "e37d197b5aeed189"
+revision = 82
+fingerprint = "4a49c23159860dc4"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -3536,6 +3536,15 @@ type = 4
 # the out word as its last action (molt_codegen_abi::method_site).
 [[import]]
 name = "method_site_load"
+return_contract = "owned_object"
+type = 4
+
+# An item-read site's miss, CPython's BINARY_SUBSCR after its __getitem__
+# specialization missed: (site record address, receiver, key). It fills the
+# record when the receiver's type holds a plain __getitem__ function
+# (molt_codegen_abi::method_site::generate_special_site_call).
+[[import]]
+name = "item_site_miss"
 return_contract = "owned_object"
 type = 4
 

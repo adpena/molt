@@ -992,6 +992,9 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
             SiteBody::ItemGet { containers, cold } => {
                 self.backend.list_item_get_helper(containers, cold)
             }
+            SiteBody::OperatorItemGet { containers } => {
+                self.backend.operator_item_get_helper(containers)
+            }
             SiteBody::ListItemSet => self.backend.list_item_set_helper(),
             SiteBody::ListAppend => self.backend.list_append_helper(),
             SiteBody::ListLength => self.backend.list_length_helper(),

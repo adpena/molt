@@ -527,10 +527,64 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         }
     }
 
+    /// Whether an item read of `container` may call a user class's
+    /// `__getitem__`: its refined type names no builtin kind. The answer only
+    /// chooses code; every receiver keeps its behavior on the generic miss.
+    fn item_read_may_call_class(&self, container: ValueId) -> bool {
+        matches!(
+            self.func.value_types.get(&container),
+            None | Some(TirType::DynBox | TirType::Class(_) | TirType::Union(_))
+        )
+    }
+
     fn index(&mut self, b: &mut B, op: &TirOp) {
         let runtime = op.item_runtime().expect("item read");
         let containers = self.item_read_containers(op.operands[0]);
+        // The generic protocol read of a receiver that may be a user class
+        // instance takes the operator site (design 78 section 5.13): its
+        // builtin arms are the item read's, and its miss fills the record.
+        if runtime == RuntimeFn::GetitemMethod
+            && self.item_read_may_call_class(op.operands[0])
+            && let (Some(site), Some(containers)) = (op.method_site(), containers)
+        {
+            self.operator_item_get(b, op, site, containers);
+            return;
+        }
         self.item_get(b, op, containers, runtime);
+    }
+
+    /// `sequence[index]` at operator site `site`: the record's
+    /// `__getitem__` call behind the builtin arms. Operands are borrowed.
+    fn operator_item_get(
+        &mut self,
+        b: &mut B,
+        op: &TirOp,
+        site: molt_ir::tir::op_routing::MethodSiteId,
+        containers: ItemContainers,
+    ) {
+        let Some(record) = self.method_site_record(b, site) else {
+            self.fatal(format!("{op:?}: operator site {site} has no record"));
+            return;
+        };
+        let thread = b.thread_record_word();
+        let admission = b.refcount_admission();
+        let args = [
+            RuntimeArg::Word(b.word_value(thread)),
+            RuntimeArg::Word(b.word_value(record)),
+            RuntimeArg::Operand(op.operands[0]),
+            RuntimeArg::Operand(op.operands[1]),
+            RuntimeArg::Word(b.word_value(admission)),
+        ];
+        let callee = CallTarget::Site(SiteBody::OperatorItemGet { containers });
+        let word = self.operands().call(
+            b,
+            callee,
+            &args,
+            false,
+            "operator_item_get",
+            RuntimeFn::ItemSiteMiss.symbol(),
+        );
+        self.bind_owned(b, op, b.word_value(word));
     }
 
     pub(crate) fn item_get(

@@ -1171,11 +1171,14 @@ and no bound method exists. `with` already uses it through
 implicit operators clients of that record. CPython 3.12 does the same for subscript
 (`BINARY_SUBSCR_GETITEM`: a type-version guard, the cached function, a pushed frame).
 
-**Producer.** Lowering of an implicit-protocol op whose receiver has no exact builtin
-proof. The `SpecialMethod` set grows from `Enter` and `Exit` to the operator families
-above, starting with `GetItem`. One table in `molt-codegen-abi` maps each variant to its
-`NameId` and its record lookup word, and the runtime's `special_load` reads that table, not
-a hand-written match. The record image carries the variant, so the hit path reads no name.
+**Producer.** The generated `operator_site_methods` table in `op_kinds.toml` names the
+special method each operator calls on its receiver's type (`Index` calls `__getitem__`).
+`method_sites.rs` numbers each such op as a site. The walker emits the site when the
+receiver's refined type names no builtin kind and the read is the generic protocol read
+(`molt_getitem_method`). The record's lookup is `MethodSiteLookup::Operator(OperatorMethod)`,
+a type-only lookup beside `Special(SpecialMethod)`, which stays the `with` pair: neither
+path carries an arm the other cannot reach. `runtime_abi.toml` owns the lookup words
+(`getitem = 3`). The record image carries the name, so the hit path reads no name.
 
 **Guard and its named writer.** The class word guards receiver polymorphism: the type-flow
 report names the classes that reach the site. The layout version guards writes to a class
@@ -1189,15 +1192,21 @@ takes the generic entry.
 **Consumer.** The emitted site, per op:
 
 ```text
-  hit:  receiver is an object; shape, class word and layout version equal the record's
+  list or tuple arms of the item read, unchanged
+  hit:  receiver is an object; shape, class word and layout version equal the record's;
+        the record holds an admitted entry
         -> entry(context, receiver, args..)          (no lookup, no bound method)
-  miss: the op's existing generic entry (molt_index, molt_len, ...)
-        -> it fills the record when the class's method is admissible
+  miss: molt_item_site_miss(record, receiver, key)
+        -> a receiver that is neither foreign nor a builtin receiver, whose type holds a
+           plain __getitem__ function: fill the record, call the function (no bound method)
+        -> any other receiver: molt_index, unchanged
 ```
 
-The miss path is the generic entry, not `molt_method_site_load`. A builtin receiver (a
-`list` at `self[i]`) keeps its builtin fast path inside `molt_index`, and its cost does not
-rise.
+`molt_codegen_abi::method_site::generate_operator_item_get` composes the list item read
+with `generate_special_site_call`, so both native backends emit the same body. The miss is
+not `molt_method_site_load`. A builtin receiver (a `list` at `self[i]`) takes the same
+inline arms as before, and a dict or str receiver adds only the failed class guard before
+its runtime call. The measurement below checks that cost.
 
 **Instance attributes, second consumer.** Inside `Ints.__getitem__`, `self` is an `Ints`
 or a subclass. The closed world names every class in that family. When each class in the
@@ -1212,9 +1221,10 @@ that refused it.
 
 - Per item at a hit: the special-method lookup, the bound-method allocation and its free,
   the generic call dispatch, and the `_items` IC call.
-- In source: the hand-written `SpecialMethod` to `NameId` match in `special_load`, and the
-  `METHOD_SITE_LOOKUP_ENTER` and `METHOD_SITE_LOOKUP_EXIT` constants, which the one table
-  replaces. The generic entries stay: they are the miss path and serve every other site.
+- In source: the ABI generator's second copy of the lookup order. The lookup words in
+  `runtime_abi.toml` now order the generated constants. The shared call body splits into
+  its admission and its dispatch, which the method call and the operator site share. The
+  generic entries stay: they are the miss path and serve every other site.
 
 **Measurement.** The p4c mixin kernel (`Ints(Sequence)`, `count`), callgrind instructions
 per item ((Ir at 220,000 - Ir at 20,000) / 200,000), LLVM and Cranelift release, with output

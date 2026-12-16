@@ -323,7 +323,7 @@ unsafe fn select(
         let Some(info) = resolved else {
             return Ok(Selection::Generic);
         };
-        let special = matches!(record.lookup(), MethodSiteLookup::Special(_));
+        let special = record.lookup().type_only();
         if !special && info.can_shadow() {
             let class_ptr = obj_from_bits(info.class_bits)
                 .as_ptr()
@@ -496,6 +496,80 @@ unsafe fn special_load(py: &PyToken<'_>, recv_bits: u64, method: SpecialMethod) 
         }
         Err(()) => LoadedMethod::failed(),
     }
+}
+
+/// The plain function `type(recv).<record name>` resolves to, owned, after
+/// filling `record` when compiled code can repeat the resolution; None when
+/// the type holds anything else, which the operator's generic path serves.
+/// Err means an exception is pending.
+///
+/// # Safety
+/// `recv_ptr` is live and neither foreign nor a builtin receiver; the GIL is
+/// held.
+unsafe fn operator_function(
+    py: &PyToken<'_>,
+    record: Record,
+    recv_ptr: *mut u8,
+) -> Result<Option<u64>, ()> {
+    unsafe {
+        let Some((name_bits, owned_name)) = record.name(py) else {
+            return Err(());
+        };
+        let type_version = crate::object::global_type_version();
+        let resolved =
+            crate::builtins::attr::object_method_ic_resolve(py, recv_ptr, name_bits, |info| {
+                // The function is pinned only inside this callback.
+                inc_ref_bits(py, info.func_bits);
+                info
+            });
+        if owned_name {
+            dec_ref_bits(py, name_bits);
+        }
+        let Some(info) = resolved? else {
+            return Ok(None);
+        };
+        fill(py, record, recv_ptr, &info, type_version, true);
+        Ok(Some(info.func_bits))
+    }
+}
+
+/// C-ABI entry for an item-read site's miss: CPython's `BINARY_SUBSCR` after
+/// its `__getitem__` specialization missed (design 78 section 5.13). A
+/// receiver that is neither foreign nor a builtin receiver reaches the type's
+/// `__getitem__` next in `index_impl`; when that is a plain function, this
+/// entry fills the record and calls it with no bound method. Every other
+/// receiver takes `molt_index` unchanged.
+pub(crate) fn molt_item_site_miss_attached_body(
+    _py: &crate::PyToken<'_>,
+    record_bits: u64,
+    recv_bits: u64,
+    key_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let Some(record) = Record::from_bits(record_bits) else {
+            return raise_exception::<u64>(
+                _py,
+                BuiltinExc::RuntimeError,
+                "item site record address is invalid for the active target",
+            );
+        };
+        if let Some(recv_ptr) = obj_from_bits(recv_bits).as_ptr()
+            && unsafe { object_type_id(recv_ptr) } != crate::TYPE_ID_FOREIGN
+            && !unsafe { crate::object::iterable::builtin_receiver(_py, recv_ptr) }
+        {
+            match unsafe { operator_function(_py, record, recv_ptr) } {
+                Ok(Some(func_bits)) => {
+                    let result =
+                        unsafe { crate::call_callable2(_py, func_bits, recv_bits, key_bits) };
+                    dec_ref_bits(_py, func_bits);
+                    return result;
+                }
+                Ok(None) => {}
+                Err(()) => return MoltObject::none().bits(),
+            }
+        }
+        crate::molt_index_attached_body(_py, recv_bits, key_bits)
+    })
 }
 
 /// C-ABI entry for a compiled method site's load miss. Returns the callable

@@ -3891,7 +3891,6 @@ def render_rust_method_site_storage(data: dict) -> str:
     defaults = layout["max_defaults"]
     empty = layout["empty_class"]
     lookups = layout["lookups"]
-    lookup_order = ("ordinary", "enter", "exit")
     if (
         len(fields) != len(set(fields))
         or any(not re.fullmatch(r"[a-z][a-z0-9_]*", field) for field in fields)
@@ -3900,7 +3899,7 @@ def render_rust_method_site_storage(data: dict) -> str:
         or not 0 < defaults <= 0xFF
         or type(empty) is not int
         or not 0 < empty < (1 << 64)
-        or set(lookups) != set(lookup_order)
+        or lookups.get("ordinary") != 0
         or any(
             type(value) is not int or not 0 <= value < 1 << 64
             for value in lookups.values()
@@ -3908,6 +3907,8 @@ def render_rust_method_site_storage(data: dict) -> str:
         or len(set(lookups.values())) != len(lookups)
     ):
         raise WasmAbiManifestError("invalid method_site_storage record")
+    # The record word orders the lookups; the table is their one authority.
+    lookup_order = tuple(sorted(lookups, key=lookups.__getitem__))
     lines = [
         f"pub const METHOD_SITE_MAX_DEFAULTS: usize = {defaults};",
         f"pub const METHOD_SITE_EMPTY_CLASS: u64 = {empty};",

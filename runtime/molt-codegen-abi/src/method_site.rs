@@ -37,11 +37,11 @@ use crate::{
     METHOD_SITE_ARITY_OFFSET, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_DEFAULT_COUNT_OFFSET,
     METHOD_SITE_DEFAULTS_OFFSET, METHOD_SITE_DICT_OFFSET, METHOD_SITE_EMPTY_CLASS,
     METHOD_SITE_ENTRY_OFFSET, METHOD_SITE_FUNCTION_OFFSET, METHOD_SITE_LOOKUP_ENTER,
-    METHOD_SITE_LOOKUP_EXIT, METHOD_SITE_LOOKUP_OFFSET, METHOD_SITE_LOOKUP_ORDINARY,
-    METHOD_SITE_MAX_DEFAULTS, METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET,
-    METHOD_SITE_NAME_OFFSET, METHOD_SITE_NO_DICT, METHOD_SITE_RECORD_BYTES,
-    METHOD_SITE_REGISTERED_OFFSET, METHOD_SITE_SHAPE_OFFSET, METHOD_SITE_VERSION_OFFSET,
-    THREAD_RECORD_PENDING_INVOCATION_OFFSET,
+    METHOD_SITE_LOOKUP_EXIT, METHOD_SITE_LOOKUP_GETITEM, METHOD_SITE_LOOKUP_OFFSET,
+    METHOD_SITE_LOOKUP_ORDINARY, METHOD_SITE_MAX_DEFAULTS, METHOD_SITE_NAME_BYTES_OFFSET,
+    METHOD_SITE_NAME_LEN_OFFSET, METHOD_SITE_NAME_OFFSET, METHOD_SITE_NO_DICT,
+    METHOD_SITE_RECORD_BYTES, METHOD_SITE_REGISTERED_OFFSET, METHOD_SITE_SHAPE_OFFSET,
+    METHOD_SITE_VERSION_OFFSET, THREAD_RECORD_PENDING_INVOCATION_OFFSET,
 };
 
 /// A special method a special site loads: a typed identity, never a spelled
@@ -64,23 +64,51 @@ impl SpecialMethod {
     }
 }
 
+/// The special method an operator site calls on its receiver's type: the
+/// implicit call CPython's slot makes, never a load the program names
+/// (design 78 section 5.13). The site's miss is the operator's generic
+/// runtime entry, which fills the record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperatorMethod {
+    /// `type(x).__getitem__(x, k)`, which an item read `x[k]` calls.
+    GetItem,
+}
+
+impl OperatorMethod {
+    /// The attribute the method is, which the record's name bytes spell.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::GetItem => "__getitem__",
+        }
+    }
+}
+
 /// The lookup a method site performs: CPython's `LOAD_ATTR` in method form,
-/// or `LOAD_SPECIAL`'s type-only lookup of a special method, which an
-/// instance attribute never intercepts. A special site's record never holds
+/// `LOAD_SPECIAL`'s type-only lookup of a special method, which an
+/// instance attribute never intercepts, or an operator's type-only lookup. A special site's record never holds
 /// an instance dictionary, so its inline load consults none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MethodSiteLookup {
     Ordinary,
     Special(SpecialMethod),
+    /// An operator's implicit call: type-only, as `Special`.
+    Operator(OperatorMethod),
 }
 
 impl MethodSiteLookup {
+    /// The lookup reads the receiver's type only: no instance attribute
+    /// intercepts it, so its record holds no dictionary offset.
+    pub const fn type_only(self) -> bool {
+        matches!(self, Self::Special(_) | Self::Operator(_))
+    }
+
     /// The record's `METHOD_SITE_LOOKUP_OFFSET` word.
     pub const fn word(self) -> u64 {
         match self {
             Self::Ordinary => METHOD_SITE_LOOKUP_ORDINARY,
             Self::Special(SpecialMethod::Enter) => METHOD_SITE_LOOKUP_ENTER,
             Self::Special(SpecialMethod::Exit) => METHOD_SITE_LOOKUP_EXIT,
+            Self::Operator(OperatorMethod::GetItem) => METHOD_SITE_LOOKUP_GETITEM,
         }
     }
 
@@ -90,6 +118,7 @@ impl MethodSiteLookup {
             METHOD_SITE_LOOKUP_ORDINARY => Some(Self::Ordinary),
             METHOD_SITE_LOOKUP_ENTER => Some(Self::Special(SpecialMethod::Enter)),
             METHOD_SITE_LOOKUP_EXIT => Some(Self::Special(SpecialMethod::Exit)),
+            METHOD_SITE_LOOKUP_GETITEM => Some(Self::Operator(OperatorMethod::GetItem)),
             _ => None,
         }
     }
@@ -183,24 +212,7 @@ pub fn generate_method_site_load<B: MethodSiteBuilder>(
     let callable = b.local();
     b.attempt(
         |b| {
-            let is_object = generate_has_tag(b, receiver, BoxTag::Ptr);
-            b.require(is_object);
-            let object = crate::boxed_word::generate_ptr_payload(b, receiver);
-            let header = b.load_word(object, HEADER_FLAGS_OFFSET);
-            let shape = b.shift_right_arithmetic(header, HEADER_FLAGS_SIZE_CLASS_SHIFT);
-            let expected_shape = b.load_word(record, METHOD_SITE_SHAPE_OFFSET);
-            let same_shape = b.compare(Equal, shape, expected_shape);
-            b.require(same_shape);
-            let class_word = crate::object_lifecycle::load_inline_aux_word(b, object, header);
-            let class = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
-            let expected_class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
-            let same_class = b.compare(Equal, class, expected_class);
-            b.require(same_class);
-            let class_object = crate::boxed_word::generate_ptr_payload(b, class);
-            let version = b.load_word(class_object, CLASS_LAYOUT_VERSION_OFFSET);
-            let expected_version = b.load_word(record, METHOD_SITE_VERSION_OFFSET);
-            let same_version = b.compare(Equal, version, expected_version);
-            b.require(same_version);
+            let object = require_record_class(b, record, receiver);
             // An instance dictionary may shadow the method. Its word holds
             // zero, None or a dictionary; only a dictionary sets a bit
             // outside None's.
@@ -229,6 +241,107 @@ pub fn generate_method_site_load<B: MethodSiteBuilder>(
     b.get(callable)
 }
 
+/// Require that `receiver` is an object whose header shape and class equal
+/// the record's and whose class is at the record's layout version; answer
+/// the object's address. The class word covers `__class__` assignment on the
+/// instance. The layout version covers a write to the class's namespace or
+/// to any base's: `class_bump_layout_version` bumps every subclass (HF-812).
+fn require_record_class<B: MethodSiteBuilder>(
+    b: &mut B,
+    record: B::Word,
+    receiver: B::Word,
+) -> B::Word {
+    use WordComparison::Equal;
+    let is_object = generate_has_tag(b, receiver, BoxTag::Ptr);
+    b.require(is_object);
+    let object = crate::boxed_word::generate_ptr_payload(b, receiver);
+    let header = b.load_word(object, HEADER_FLAGS_OFFSET);
+    let shape = b.shift_right_arithmetic(header, HEADER_FLAGS_SIZE_CLASS_SHIFT);
+    let expected_shape = b.load_word(record, METHOD_SITE_SHAPE_OFFSET);
+    let same_shape = b.compare(Equal, shape, expected_shape);
+    b.require(same_shape);
+    let class_word = crate::object_lifecycle::load_inline_aux_word(b, object, header);
+    let class = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
+    let expected_class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
+    let same_class = b.compare(Equal, class, expected_class);
+    b.require(same_class);
+    let class_object = crate::boxed_word::generate_ptr_payload(b, class);
+    let version = b.load_word(class_object, CLASS_LAYOUT_VERSION_OFFSET);
+    let expected_version = b.load_word(record, METHOD_SITE_VERSION_OFFSET);
+    let same_version = b.compare(Equal, version, expected_version);
+    b.require(same_version);
+    object
+}
+
+/// Require that the record holds a compiled entry whose trailing defaults
+/// cover a call supplying `supplied` words (self included), and that the
+/// recursion limit admits it. Answers the entry and the number of defaults
+/// the call appends. Every check of the inline call is here: after it the
+/// call cannot miss.
+fn admit_record_entry<B: MethodSiteBuilder>(
+    b: &mut B,
+    thread: B::Word,
+    record: B::Word,
+    supplied: usize,
+) -> (B::Word, B::Word) {
+    use WordComparison::{NotEqual, UnsignedLessThan};
+    let entry = b.load_word(record, METHOD_SITE_ENTRY_OFFSET);
+    let zero = b.constant(0);
+    let has_entry = b.compare(NotEqual, entry, zero);
+    b.require(has_entry);
+    // k = arity - supplied: the trailing defaults the call appends.
+    let arity = b.load_word(record, METHOD_SITE_ARITY_OFFSET);
+    let appended = b.add_immediate(arity, -(supplied as i64));
+    let usable = b.load_word(record, METHOD_SITE_DEFAULT_COUNT_OFFSET);
+    let past_usable = b.add_immediate(usable, 1);
+    let covered = b.compare(UnsignedLessThan, appended, past_usable);
+    b.require(covered);
+    let admitted = generate_recursion_admits(b, thread);
+    b.require(admitted);
+    (entry, appended)
+}
+
+/// Call an admitted entry with `self_word`, `args` and the appended
+/// defaults, handing `callable` to the callee's frame entry; the entry adopts
+/// `self_word` and `args`, and `callable` is released after the call. Sets
+/// `result` to the entry's owned word.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_record_entry<B: MethodSiteBuilder>(
+    b: &mut B,
+    thread: B::Word,
+    record: B::Word,
+    entry: B::Word,
+    appended: B::Word,
+    callable: B::Word,
+    self_word: B::Word,
+    args: &[B::Word],
+    result: B::Local,
+) {
+    use WordComparison::Equal;
+    generate_recursion_count(b, thread);
+    let outer = b.load_word(thread, THREAD_RECORD_PENDING_INVOCATION_OFFSET);
+    b.store_word(thread, THREAD_RECORD_PENDING_INVOCATION_OFFSET, callable);
+    for k in 0..=METHOD_SITE_MAX_DEFAULTS {
+        let shape = b.constant(k as u64);
+        let this_shape = b.compare(Equal, appended, shape);
+        b.if_then(this_shape, |b| {
+            let mut defaults = [self_word; METHOD_SITE_MAX_DEFAULTS];
+            for (index, slot) in
+                (METHOD_SITE_MAX_DEFAULTS - k..METHOD_SITE_MAX_DEFAULTS).enumerate()
+            {
+                let default = b.load_word(record, method_site_default_offset(slot));
+                b.retain(default);
+                defaults[index] = default;
+            }
+            let returned = b.call_entry(entry, self_word, args, &defaults[..k]);
+            b.set(result, returned);
+        });
+    }
+    b.store_word(thread, THREAD_RECORD_PENDING_INVOCATION_OFFSET, outer);
+    generate_recursion_release(b, thread);
+    b.release(callable);
+}
+
 /// The result of the call that consumes a method site's load, with `args`
 /// the positional arguments after `self`.
 ///
@@ -249,7 +362,7 @@ pub fn generate_method_site_call<B: MethodSiteBuilder>(
     args: &[B::Word],
     cold: impl FnOnce(&mut B) -> B::Word,
 ) -> B::Word {
-    use WordComparison::{Equal, NotEqual, UnsignedLessThan};
+    use WordComparison::{Equal, NotEqual};
     let result = b.local();
     b.attempt(
         |b| {
@@ -259,42 +372,10 @@ pub fn generate_method_site_call<B: MethodSiteBuilder>(
             let function = b.load_word(record, METHOD_SITE_FUNCTION_OFFSET);
             let same_function = b.compare(Equal, callable, function);
             b.require(same_function);
-            let entry = b.load_word(record, METHOD_SITE_ENTRY_OFFSET);
-            let zero = b.constant(0);
-            let has_entry = b.compare(NotEqual, entry, zero);
-            b.require(has_entry);
-            // k = arity - supplied: the trailing defaults the call appends.
-            let supplied = (args.len() + 1) as i64;
-            let arity = b.load_word(record, METHOD_SITE_ARITY_OFFSET);
-            let appended = b.add_immediate(arity, -supplied);
-            let usable = b.load_word(record, METHOD_SITE_DEFAULT_COUNT_OFFSET);
-            let past_usable = b.add_immediate(usable, 1);
-            let covered = b.compare(UnsignedLessThan, appended, past_usable);
-            b.require(covered);
-            let admitted = generate_recursion_admits(b, thread);
-            b.require(admitted);
-            generate_recursion_count(b, thread);
-            let outer = b.load_word(thread, THREAD_RECORD_PENDING_INVOCATION_OFFSET);
-            b.store_word(thread, THREAD_RECORD_PENDING_INVOCATION_OFFSET, callable);
-            for k in 0..=METHOD_SITE_MAX_DEFAULTS {
-                let shape = b.constant(k as u64);
-                let this_shape = b.compare(Equal, appended, shape);
-                b.if_then(this_shape, |b| {
-                    let mut defaults = [self_word; METHOD_SITE_MAX_DEFAULTS];
-                    for (index, slot) in
-                        (METHOD_SITE_MAX_DEFAULTS - k..METHOD_SITE_MAX_DEFAULTS).enumerate()
-                    {
-                        let default = b.load_word(record, method_site_default_offset(slot));
-                        b.retain(default);
-                        defaults[index] = default;
-                    }
-                    let returned = b.call_entry(entry, self_word, args, &defaults[..k]);
-                    b.set(result, returned);
-                });
-            }
-            b.store_word(thread, THREAD_RECORD_PENDING_INVOCATION_OFFSET, outer);
-            generate_recursion_release(b, thread);
-            b.release(callable);
+            let (entry, appended) = admit_record_entry(b, thread, record, args.len() + 1);
+            dispatch_record_entry(
+                b, thread, record, entry, appended, callable, self_word, args, result,
+            );
         },
         |b| {
             let returned = cold(b);
@@ -302,6 +383,72 @@ pub fn generate_method_site_call<B: MethodSiteBuilder>(
         },
     );
     b.get(result)
+}
+
+/// An implicit special-method call at a site whose record a special lookup
+/// fills: CPython's `BINARY_SUBSCR_GETITEM` for `x[k]`. `receiver` and `args`
+/// are borrowed.
+///
+/// ```text
+///   hit:  receiver's shape, class and layout version equal the record's;
+///         the record holds an admitted entry
+///           -> entry(context, receiver, args..)    (no lookup, no bound method)
+///   miss: cold(), the operation's generic runtime entry, which fills the record
+/// ```
+///
+/// Ensures: on the inline path the receiver, the arguments and the record's
+/// function are retained only after every check passed, so the miss sees
+/// its inputs as the call left them.
+pub fn generate_special_site_call<B: MethodSiteBuilder>(
+    b: &mut B,
+    thread: B::Word,
+    record: B::Word,
+    receiver: B::Word,
+    args: &[B::Word],
+    cold: impl FnOnce(&mut B) -> B::Word,
+) -> B::Word {
+    let result = b.local();
+    b.attempt(
+        |b| {
+            require_record_class(b, record, receiver);
+            let (entry, appended) = admit_record_entry(b, thread, record, args.len() + 1);
+            let function = b.load_word(record, METHOD_SITE_FUNCTION_OFFSET);
+            b.retain(function);
+            b.retain(receiver);
+            for &arg in args {
+                b.retain(arg);
+            }
+            dispatch_record_entry(
+                b, thread, record, entry, appended, function, receiver, args, result,
+            );
+        },
+        |b| {
+            let returned = cold(b);
+            b.set(result, returned);
+        },
+    );
+    b.get(result)
+}
+
+/// An item read `sequence[index]` at an operator site, owned: the shared
+/// read of the exact builtins `containers` admits first, so a builtin
+/// receiver takes exactly the instructions it took before; then the record's
+/// `__getitem__` call; then `cold`, the site's generic miss
+/// (`molt_item_site_miss(record, sequence, index)`). Both words are borrowed.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::TargetUsizeBuilder>(
+    b: &mut B,
+    thread: B::Word,
+    record: B::Word,
+    sequence: B::Word,
+    index: B::Word,
+    containers: crate::list_item::ItemContainers,
+    locking: crate::list_item::ListLocking,
+    cold: impl FnOnce(&mut B) -> B::Word,
+) -> B::Word {
+    crate::list_item::generate_list_item_get(b, sequence, index, containers, locking, |b| {
+        generate_special_site_call(b, thread, record, sequence, &[index], cold)
+    })
 }
 
 #[cfg(test)]

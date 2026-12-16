@@ -334,6 +334,9 @@ _METHOD_LOOKUP_RULES = {
     "special": "Special",
     "zero_argument_super": "ZeroArgumentSuper",
 }
+_OPERATOR_SITE_METHODS = {
+    "get_item": "GetItem",
+}
 _METHOD_PAIR_USES = {
     "pair": "Pair",
     "self_word": "SelfWord",
@@ -559,6 +562,7 @@ __all__ = (
     "_RUNTIME_ARGUMENT_RULES",
     "_METHOD_LOOKUP_RULES",
     "_METHOD_PAIR_USES",
+    "_OPERATOR_SITE_METHODS",
     "_CHECKED_INT_LOOP_RULES",
     "_CLASSIFIER_SETS",
     "_COUNTED_LOOP_COMPARISON_ROLES",

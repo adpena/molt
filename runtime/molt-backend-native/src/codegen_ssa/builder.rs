@@ -95,6 +95,12 @@ pub(crate) enum SiteBody {
         containers: ItemContainers,
         cold: RuntimeFn,
     },
+    /// `sequence[index]` at an operator site, owned
+    /// (`molt_codegen_abi::method_site::generate_operator_item_get`): the
+    /// `containers` read, then the record's `__getitem__` call; words
+    /// `[thread, record, sequence, index]`; the miss is
+    /// `molt_item_site_miss(record, sequence, index)`.
+    OperatorItemGet { containers: ItemContainers },
     /// `list[index] = value` (`generate_list_item_set`); words `[list,
     /// index, value]`; the miss is `molt_setitem_method`.
     ListItemSet,

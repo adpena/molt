@@ -3856,6 +3856,7 @@ pub const METHOD_SITE_NO_DICT: u64 = u64::MAX;
 pub const METHOD_SITE_LOOKUP_ORDINARY: u64 = 0;
 pub const METHOD_SITE_LOOKUP_ENTER: u64 = 1;
 pub const METHOD_SITE_LOOKUP_EXIT: u64 = 2;
+pub const METHOD_SITE_LOOKUP_GETITEM: u64 = 3;
 
 #[repr(C)]
 struct MethodSiteRecord {
@@ -3916,6 +3917,7 @@ pub const METHOD_SITE_LAYOUT_ABI: u64 = crate::fingerprint_words([
     METHOD_SITE_LOOKUP_ORDINARY,
     METHOD_SITE_LOOKUP_ENTER,
     METHOD_SITE_LOOKUP_EXIT,
+    METHOD_SITE_LOOKUP_GETITEM,
 ]);
 
 /// No table entry supplies this allocation's extent.
@@ -7372,13 +7374,13 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xe37d197b5aeed189;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 81;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x4a49c23159860dc4;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 82;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_e37d197b5aeed189_", $mode, "_v81")
+        concat!("molt_generated_object_abi_4a49c23159860dc4_", $mode, "_v82")
     };
 }

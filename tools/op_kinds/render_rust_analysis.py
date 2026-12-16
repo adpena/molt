@@ -11,6 +11,7 @@ from .schema import (
     _RUNTIME_ARGUMENT_RULES,
     _METHOD_LOOKUP_RULES,
     _METHOD_PAIR_USES,
+    _OPERATOR_SITE_METHODS,
     _CHECKED_INT_LOOP_RULES,
     _COUNTED_LOOP_COMPARISON_ROLES,
     _EXACT_COPY_RESULT_TYPES,
@@ -1045,6 +1046,20 @@ def _render_residual_tir_semantic_roles(opcodes: list[dict], data: dict) -> str:
                 "pair: operands 0 and 1 as the whole pair, or operand 1 as the",
                 "self_or_null word alone. Every other op must not observe a",
                 "self_or_null word. verify.rs owns the pair verification.",
+            ],
+        ),
+        "\n",
+        _render_simple_opcode_rule_table(
+            opcodes,
+            data,
+            table_key="operator_site_methods",
+            enum_name="OperatorSiteMethod",
+            fn_name="opcode_operator_site_method_table",
+            variants=_OPERATOR_SITE_METHODS,
+            docs=[
+                "The special method an operator calls on operand 0's type, which",
+                "a method-site record serves (design 78 section 5.13):",
+                "method_sites.rs numbers the site; the walker emits it.",
             ],
         ),
     ]

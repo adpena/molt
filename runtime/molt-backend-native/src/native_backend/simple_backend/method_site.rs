@@ -3,8 +3,10 @@
 //! in the function being compiled, against a record in writable local data.
 
 use super::*;
+use molt_codegen_abi::list_item::{ItemContainers, ListLocking, TargetUsizeBuilder};
 use molt_codegen_abi::method_site::{
     MethodSiteBuilder, generate_method_site_call, generate_method_site_load,
+    generate_operator_item_get,
 };
 
 struct NativeMethodSiteBuilder<'a, 'b> {
@@ -24,6 +26,18 @@ impl molt_codegen_abi::thread_record::RecordWordBuilder for NativeMethodSiteBuil
     }
     fn load_shared_word(&mut self, address: Value, offset: i32) -> Value {
         self.frames.load_shared_word(address, offset)
+    }
+}
+
+impl TargetUsizeBuilder for NativeMethodSiteBuilder<'_, '_> {
+    fn load_target_usize(&mut self, address: Value, offset: i32) -> Value {
+        self.frames.load_target_usize(address, offset)
+    }
+    fn store_target_usize(&mut self, address: Value, offset: i32, value: Value) {
+        self.frames.store_target_usize(address, offset, value)
+    }
+    fn target_pointer_width(&self) -> molt_codegen_abi::PointerWidth {
+        self.frames.target_pointer_width()
     }
 }
 
@@ -191,6 +205,49 @@ pub(crate) fn emit_method_site_call(
         &words[2..],
         |b| {
             let call = b.frames.words.builder.ins().call(cold, words);
+            b.frames.words.builder.inst_results(call)[0]
+        },
+    )
+}
+
+/// `sequence[index]` at an operator site whose record is `record`: the
+/// shared operator read, whose miss calls `cold`
+/// (`molt_item_site_miss(record, sequence, index)`). Both words are borrowed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_operator_item_get(
+    builder: &mut FunctionBuilder<'_>,
+    sites: NativeFrameSites,
+    thread: Value,
+    record: Value,
+    sequence: Value,
+    index: Value,
+    containers: ItemContainers,
+    cold: FuncRef,
+) -> Value {
+    let mut emitter = NativeMethodSiteBuilder {
+        frames: NativeFrameBuilder {
+            words: NativeWords { builder },
+            sites,
+            slow_blocks: Vec::new(),
+
+            tasks: None,
+        },
+    };
+    generate_operator_item_get(
+        &mut emitter,
+        thread,
+        record,
+        sequence,
+        index,
+        containers,
+        ListLocking::BUILD,
+        |b| {
+            let call = b
+                .frames
+                .words
+                .builder
+                .ins()
+                .call(cold, &[record, sequence, index]);
             b.frames.words.builder.inst_results(call)[0]
         },
     )

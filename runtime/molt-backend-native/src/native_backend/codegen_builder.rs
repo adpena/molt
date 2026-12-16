@@ -897,6 +897,19 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                 let cold = self.runtime_callee(cold);
                 emit_method_site_call(self.words.builder, sites, thread, record, words, cold)
             }
+            (SiteBody::OperatorItemGet { containers }, &[thread, record, sequence, index, _]) => {
+                let cold = self.runtime_callee(RuntimeFn::ItemSiteMiss);
+                emit_operator_item_get(
+                    self.words.builder,
+                    sites,
+                    thread,
+                    record,
+                    sequence,
+                    index,
+                    containers,
+                    cold,
+                )
+            }
             (SiteBody::MethodSiteLoad, &[record, receiver, self_out, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::MethodSiteLoad);
                 emit_method_site_load(self.words.builder, sites, record, receiver, self_out, cold)

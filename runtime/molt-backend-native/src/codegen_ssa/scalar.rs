@@ -502,7 +502,9 @@ pub(crate) mod tests {
                 SiteBody::BuiltinFieldGet { .. } => {
                     panic!("the model has no exceptions for {body:?}")
                 }
-                SiteBody::MethodSiteLoad | SiteBody::MethodSiteCall { .. } => {
+                SiteBody::MethodSiteLoad
+                | SiteBody::MethodSiteCall { .. }
+                | SiteBody::OperatorItemGet { .. } => {
                     panic!("the model has no method sites")
                 }
                 SiteBody::ClosureLoad | SiteBody::ClosureStore => {
