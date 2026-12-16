@@ -3776,6 +3776,16 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
+      "audience": "internal",
+      "default": "",
+      "kind": "int",
+      "name": "MOLT_GATE_BUILD_BYTES",
+      "output_neutral": true,
+      "owner": "src/molt/disk_capacity.py",
+      "summary": "Estimated Cargo growth for one farm gate on its mounted slot, in bytes. Nested builds share the gate estimate.",
+      "values": []
+    },
+    {
       "audience": "developer",
       "default": "0",
       "kind": "bool",
