@@ -65,7 +65,9 @@ fn iterator_frame_cost_belongs_to_the_current_splice_and_a_repeating_block() {
     let done = func.fresh_value();
     let mut link = op(OpCode::Call, vec![iterator, iterator, frame], vec![]);
     link.runtime = Some(RuntimeFn::SplicedFrameLink);
-    let step = op(OpCode::IterNextUnboxed, vec![iterator], vec![item, done]);
+    // Only a boxed step keeps no inline arm, so only it pays the bracket on
+    // every iteration; an unboxed step pays it on the miss alone.
+    let step = op(OpCode::IterNext, vec![iterator], vec![item]);
     let mut pop = op(OpCode::Call, vec![iterator], vec![]);
     pop.runtime = Some(RuntimeFn::SplicedFramePop);
     let enters_loop = Terminator::Branch {
@@ -81,6 +83,9 @@ fn iterator_frame_cost_belongs_to_the_current_splice_and_a_repeating_block() {
     });
     assert!(repeated_iterator_bracket(&func, frame.0));
     assert!(!repeated_iterator_bracket(&func, frame.0 + 1));
+    func.block_mut(looping).ops[1] = op(OpCode::IterNextUnboxed, vec![iterator], vec![item, done]);
+    assert!(!repeated_iterator_bracket(&func, frame.0));
+    func.block_mut(looping).ops[1] = op(OpCode::IterNext, vec![iterator], vec![item]);
     func.block_mut(looping).terminator = Terminator::Return { values: vec![] };
     assert!(!repeated_iterator_bracket(&func, frame.0));
 }
