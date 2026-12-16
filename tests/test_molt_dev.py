@@ -9548,7 +9548,9 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
         *,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
+        superseded: Callable[[], bool],
     ) -> trunk_landing.RemoteRun:
+        assert not superseded()
         assert commit == _git(lane, "rev-parse", "HEAD").stdout.strip()
         sent.extend(display(gate.command) for gate in gates)
         (logs / "gate-001.stdout.log").write_text("ok\n", encoding="utf-8")
@@ -12611,6 +12613,10 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
     )
     assert placed == ("molt-linux", {})
     assert slept == [trunk_landing.FARM_HOLDER_POLL_SECONDS] * 2
+    with pytest.raises(trunk_landing.RemoteGateSuperseded):
+        trunk_landing.place_when_free(
+            tmp_path, FarmPurpose.PRECHECK, [], superseded=lambda: True, sleep=sleep
+        )
     outcomes[:] = [DriverError("no room")]
     with pytest.raises(DriverError, match="no room"):
         trunk_landing.place_when_free(tmp_path, FarmPurpose.EXEC, [], sleep=sleep)
@@ -12654,13 +12660,13 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     def pick(gate: SelectedGate) -> str:
         return trunk_landing.place_run(tmp_path, FarmPurpose.EXEC, [gate])[0]
 
-    # A target-free precheck still needs the same exclusive lock as a landing.
+    # Only the publisher needs the integration lock.
     states["a"] = replace(room, integration_holder="farm landing busy")
     states["b"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.EXEC,))
-    for purpose in (FarmPurpose.PRECHECK, FarmPurpose.LANDING):
+    for purpose, expected in ((FarmPurpose.PRECHECK, "a"), (FarmPurpose.LANDING, "b")):
         selected, report = trunk_landing.place_run(tmp_path, purpose, [python])
-        assert selected == "b"
-        assert report["candidates"]["a"]["wait_integration"]
+        assert selected == expected
+        assert report["candidates"]["a"]["wait_integration"] == (expected == "b")
     assert pick(python) == "a"
     states["a"] = states["b"] = room
     assert pick(cargo) == "a"
@@ -18342,7 +18348,8 @@ def test_a_farm_stop_distinguishes_unresolved_custody_from_a_closed_worker(
             [],
             config=_gate_config(),
             purpose=trunk_landing.FarmPurpose.POSTSUBMIT,
-            superseded=lambda: stop == "superseded",
+            # The collector above observes the move only after launch.
+            superseded=lambda: False,
         )
     assert attempts == ([record] if stop == "superseded" else [])
     assert record.read_text(encoding="utf-8") == original

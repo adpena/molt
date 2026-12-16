@@ -303,14 +303,19 @@ def place_when_free(
     purpose: FarmPurpose,
     gates: Sequence[SelectedGate],
     *,
+    superseded: Callable[[], bool] | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[str, dict]:
     """Place the run, waiting while every eligible host is held by another
     run, up to FARM_HOLDER_WAIT_SECONDS. Any other refusal raises at once."""
-    return wait_for_holder(
-        lambda: place_run(repo, purpose, gates), clock=clock, sleep=sleep
-    )
+
+    def admit() -> tuple[str, dict]:
+        if superseded is not None and superseded():
+            raise RemoteGateSuperseded(f"{purpose.value} stopped before placement")
+        return place_run(repo, purpose, gates)
+
+    return wait_for_holder(admit, clock=clock, sleep=sleep)
 
 
 _Result = TypeVar("_Result")
@@ -782,12 +787,19 @@ def run_remote(
     *,
     config: GateConfig,
     purpose: FarmPurpose,
+    superseded: Callable[[], bool] | None = None,
 ) -> "RemoteRun":
     """Run ``gates`` on ``host``, stopping at the first failure; the result
     holds each gate's seconds, the collected ``gate-NNN`` logs in request
     order, and the gates the host deferred to the caller."""
     return _remote_run(
-        repo, commit, gates, config=config, keep_going=False, purpose=purpose
+        repo,
+        commit,
+        gates,
+        config=config,
+        keep_going=False,
+        purpose=purpose,
+        superseded=superseded,
     )
 
 
@@ -875,7 +887,7 @@ def _remote_run(
 ) -> RemoteRun:
     from molt.disk_capacity import DiskCapacityError
 
-    host, placement = place_when_free(repo, purpose, gates)
+    host, placement = place_when_free(repo, purpose, gates, superseded=superseded)
     try:
         return _run_remote(
             repo,
@@ -1308,7 +1320,10 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 # its caller can decide whether to repeat the command.
                 retry_failures=purpose
                 not in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT)
-                and not (request["keep_going"] and purpose.integration),
+                and not (
+                    request["keep_going"]
+                    and purpose in (FarmPurpose.LANDING, FarmPurpose.PRECHECK)
+                ),
                 integration=purpose.integration,
                 work_class=purpose.work_class,
             )

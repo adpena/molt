@@ -2563,7 +2563,9 @@ def _collect_live(
     while True:
         check_cancellation()
         if superseded is not None and superseded():
-            raise RunSuperseded(f"main advanced beyond postsubmit {record['commit']}")
+            raise RunSuperseded(
+                f"controller stopped {record['run_id']} at {record['commit']}"
+            )
         try:
             wait_s = REMOTE_WAIT_S if wait else 0
             if linux:
