@@ -1114,10 +1114,14 @@ consumer is the integer add: `r += x` with both cells `int` takes the inline int
    subclass, and claims nothing about contents or storage. It pays twice: a field fact
    makes `self._items` an exact list inside `Ints.__getitem__`, and a cell fact needs it
    for `xs`. The element type stays a later fact.
-2. The executed-frequency census (p9) chooses the first slot client. Module-level loops
-   are 38 of 1,113 loops in `src/molt/stdlib` (3.4%). If executed iterations agree, the
-   special-method and instance-attribute slot comes first and module cells second. The
-   p7 kernel measured a module loop by accident of where we ran it; it does not choose.
+2. The special-method and instance-attribute slot client comes first (section 5.13), and
+   module cells come second, as the next client of the same writer-set rule. The evidence
+   is static: module-level loops are 38 of 1,113 in `src/molt/stdlib` (3.4%) and 3 of 160
+   in the 86 census programs (1.9%), and the mixin profile puts 4,236 of 8,984
+   instructions per item on one special-method call. The executed split was not
+   measured: the PC sampler runs on macOS arm64 and Linux x86-64 only, and the census run
+   landed on aarch64. The p7 kernel measured a module loop by accident of where we ran it;
+   it does not choose.
 
 **Measurement.** The p7 kernel at module level, LLVM and Cranelift release, callgrind
 instructions per item ((Ir at 220,000 - Ir at 20,000) / 200,000), with output equal to
@@ -1130,9 +1134,107 @@ CPython:
 - A distinct case checks the guard. A module whose cell has a foreign writer keeps
   `DynBox` and its present cost, and its report names the writer.
 
-**Order.** First the executed-frequency census (HF-1294), with the existing call census
-and PC sampler. It ranks slot facts against call-edge facts (HF-1261) by executed
-iterations. Until it reports, slot facts lead.
+### 5.13 Slot facts, slice 2: special methods and instance attributes (design 2026-12-16)
+
+**Finding (HF-1294).** `Sequence.count` over `class Ints(Sequence)` costs 8,984
+instructions per item (p4c, LLVM release, function form). `Sequence.__iter__` runs
+`v = self[i]` per item, and `Ints.__getitem__` runs `self._items[i]`. Neither site knows
+the receiver's class: the stdlib body is compiled once, for every `Sequence`. So the
+subscript looks up `__getitem__`, binds it to a new bound method, makes a generic call and
+frees the bound method. Then the field read goes through the attribute IC. The three groups
+this slice targets: attribute lookup and bind 2,371, call dispatch 957, allocation and gc
+908 (`allocate_bound_method`, `gc_untrack`, `alloc_bound_method_obj`).
+
+**Today, per family** (unproven site, receiver of a user class; molt-runtime at 70782ff7f2):
+
+| Family | Runtime path | Lookup cache | Bound method per call | Site record |
+| --- | --- | --- | --- | --- |
+| subscript `x[k]` | `index_impl`: `lookup_special_method` then `call_callable1` | global type cache | yes | no |
+| `len(x)` | `len_impl`: `lookup_special_method` then `call_callable0` | global type cache | yes | no |
+| `iter(x)` | `iter_impl`: `lookup_special_method` then `call_callable0` | global type cache | yes | no |
+| `next(x)` | `special_iteration_step`: `invoke_special_method` | global type cache | no | no |
+| `k in x` | `molt_contains`: `lookup_special_method` then `call_callable1` | global type cache | yes | no |
+| binary ops | `call_current_dunder`: raw lookup then `descriptor_special_call1` | global type cache | no | no |
+| call `x(...)` | call-bind IC: instance `__call__` as a plain function, arity 1 to 5 | runtime site IC, global epoch | no | runtime only |
+| `with x` | method-site record, `MethodSiteLookup::Special` | per-site record | no | yes, inline |
+
+The global type cache (`builtins/attr/class_cache.rs`) has 256 slots keyed by class, layout
+version, global type epoch and name. It saves the MRO walk only. Every row except `with`
+still enters the runtime on each call, and four rows allocate a bound method.
+
+**The mechanism exists.** The method-site record (`molt-codegen-abi/src/method_site.rs`;
+call_anatomy 4.5, "Methods") is CPython's `LOAD_ATTR_METHOD_WITH_VALUES` and
+`CALL_PY_EXACT_ARGS`. Its inline load guards the header shape, the class word and the
+class layout version. On a hit it calls the record's entry with `self` and the arguments,
+and no bound method exists. `with` already uses it through
+`MethodSiteLookup::Special(SpecialMethod)`. This slice adds no new site kind. It makes the
+implicit operators clients of that record. CPython 3.12 does the same for subscript
+(`BINARY_SUBSCR_GETITEM`: a type-version guard, the cached function, a pushed frame).
+
+**Producer.** Lowering of an implicit-protocol op whose receiver has no exact builtin
+proof. The `SpecialMethod` set grows from `Enter` and `Exit` to the operator families
+above, starting with `GetItem`. One table in `molt-codegen-abi` maps each variant to its
+`NameId` and its record lookup word, and the runtime's `special_load` reads that table, not
+a hand-written match. The record image carries the variant, so the hit path reads no name.
+
+**Guard and its named writer.** The class word guards receiver polymorphism: the type-flow
+report names the classes that reach the site. The layout version guards writes to a class
+namespace (`C.__getitem__ = f`, `__class__` assignment, a `__bases__` write). Type flow
+names each such writer in the program, so the report states why the version check stays.
+The record fills only when the class's special method is a plain Python function that
+`CALL_PY_EXACT_ARGS` admits. Any other value (a `staticmethod`, a callable instance, a
+builtin slot wrapper, a descriptor with `__get__`) leaves the record empty, and the site
+takes the generic entry.
+
+**Consumer.** The emitted site, per op:
+
+```text
+  hit:  receiver is an object; shape, class word and layout version equal the record's
+        -> entry(context, receiver, args..)          (no lookup, no bound method)
+  miss: the op's existing generic entry (molt_index, molt_len, ...)
+        -> it fills the record when the class's method is admissible
+```
+
+The miss path is the generic entry, not `molt_method_site_load`. A builtin receiver (a
+`list` at `self[i]`) keeps its builtin fast path inside `molt_index`, and its cost does not
+rise.
+
+**Instance attributes, second consumer.** Inside `Ints.__getitem__`, `self` is an `Ints`
+or a subclass. The closed world names every class in that family. When each class in the
+family stores `_items` at the same field offset, and no writer installs a data descriptor,
+`__getattribute__` or `__getattr__` that covers `_items`, the load is a fixed-offset field
+read with no guard (call_anatomy 4.5a). That is a proven site, not a cache. The rule is
+section 5.12's: a slot whose writers the closed world names carries their join. When any
+condition fails, the site keeps the attribute IC, and the report names the class or writer
+that refused it.
+
+**What it deletes.**
+
+- Per item at a hit: the special-method lookup, the bound-method allocation and its free,
+  the generic call dispatch, and the `_items` IC call.
+- In source: the hand-written `SpecialMethod` to `NameId` match in `special_load`, and the
+  `METHOD_SITE_LOOKUP_ENTER` and `METHOD_SITE_LOOKUP_EXIT` constants, which the one table
+  replaces. The generic entries stay: they are the miss path and serve every other site.
+
+**Measurement.** The p4c mixin kernel (`Ints(Sequence)`, `count`), callgrind instructions
+per item ((Ir at 220,000 - Ir at 20,000) / 200,000), LLVM and Cranelift release, with output
+equal to CPython:
+
+- `allocate_bound_method` and `molt_index` execute 0 times per item on the hit path
+  (call census).
+- The three groups (4,236 of 8,984) fall by the lookup, bind, allocation and dispatch they
+  contain. The frame and exception-scope entry (1,081) stays, because the callee's frame
+  is observable in a traceback. A remaining instruction names its observable or is a defect.
+- Builtin receivers do not regress: `bench_sum_list` and a `list` subscript loop stay
+  within noise.
+- Distinct case: one differential rebinds `Ints.__getitem__` after the site has hit, and
+  installs a `staticmethod` and a callable instance as `__getitem__`. Each takes the miss
+  path with CPython's result. `subscription_protocol_authority.py` already covers instance
+  attributes, which a special lookup never reads, and a broken descriptor.
+
+**Order.** Subscript first, because the mixin pays on it. `len`, `iter` and `contains`
+follow as rows in the same table. `next` and binary ops already avoid the bound method, so
+they come last and are measured before they move.
 
 ## 6. Expected effect, stated as removed runtime calls
 
