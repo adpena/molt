@@ -240,7 +240,12 @@ retain their runs if a cancellation would need to signal a process.
 A numbered Linux build on a host with a declared slot image verifies the
 mounted loop device and its backing image against the inventory. It puts
 Cargo, closure projections, DX scratch and temporary files in the service's
-private directory on that filesystem. ExecStopPost removes that directory
+private directory on that filesystem. The directory name is the full
+stage nonce. TMPDIR uses the run's DX scratch container so the judge's
+Unix socket uses 95 bytes on WSL and 101 on Lima. Stacking the service name, artifact
+key and checkout key used 135 and 141 bytes against Linux's 107 usable
+bytes. DX retains the checkout key for its own scratch allocations.
+ExecStopPost removes that directory
 after the last descendant stops. Publication precedes removal so an interrupted
 removal cannot hide the receipt. Collection retries retirement after service stop.
 Unnumbered work keeps its stage-owned target. Previously indexed slot

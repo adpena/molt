@@ -985,11 +985,15 @@ SERVICE_TERMINAL_RECORD: Final = "terminal.json.pending"
 ORPHANED_RUN_AGE = timedelta(hours=12)
 
 
-def farm_service(stage: str) -> str:
+def stage_nonce(stage: str) -> str:
     match = re.fullmatch(r"molt-cross-([0-9a-f]{32})", PurePosixPath(stage).name)
     if match is None:
         raise ValueError("farm service requires a nonce-owned stage")
-    return f"molt-trunk-{match[1]}.service"
+    return match[1]
+
+
+def farm_service(stage: str) -> str:
+    return f"molt-trunk-{stage_nonce(stage)}.service"
 
 
 def user_service_environment() -> str:
@@ -1007,7 +1011,7 @@ def slot_workspace(host: cross_run.Host, index: int, stage: str) -> PurePosixPat
     """One service owns exactly one private directory in its numbered mount."""
     if not host.custody_root or index not in range(host.max_workers):
         raise ValueError(f"{host.name}: invalid worker slot {index}")
-    return PurePosixPath(host.custody_root, "slots", str(index), farm_service(stage))
+    return PurePosixPath(host.custody_root, "slots", str(index), stage_nonce(stage))
 
 
 def place_slot_outputs(
@@ -1043,12 +1047,17 @@ def place_slot_outputs(
     )
     env[SCRATCH_STORAGE_ENV] = f"disk:{workspace}"
     scratch = scratch_root(checkout, env, create=True)
+    # DX already created the artifact's scratch container inside this
+    # private run. Unix socket names cannot also afford the checkout key.
+    temporary = scratch.parent
+    if not temporary.is_relative_to(workspace):
+        raise ValueError(f"slot scratch outside its workspace: {temporary}")
     env.update(
-        TMPDIR=str(scratch),
-        TEMP=str(scratch),
-        TMP=str(scratch),
+        TMPDIR=str(temporary),
+        TEMP=str(temporary),
+        TMP=str(temporary),
         MOLT_DIFF_ROOT=str(scratch / "diff"),
-        MOLT_DIFF_TMPDIR=str(scratch),
+        MOLT_DIFF_TMPDIR=str(temporary),
     )
     return workspace
 
