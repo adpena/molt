@@ -6,6 +6,7 @@ pub enum WordResult<W, P> {
     Boxed(W),
     FloatBits(W),
     IntToFloat(W),
+    FloatSqrt(W),
 }
 
 #[inline]
@@ -25,6 +26,7 @@ pub fn generate_word<B: molt_codegen_abi::word::WordBuilder>(
         Op::ReadBool => Predicate(word::generate_unbox_bool(b, input)),
         Op::ReadFloat => FloatBits(input),
         Op::IntToFloat => IntToFloat(input),
+        Op::FloatSqrt => FloatSqrt(input),
         Op::BoxInt => Boxed(word::generate_box_inline_int(b, input)),
         Op::None => unreachable!("missing word operation"),
     }

@@ -86,8 +86,7 @@ fn positive_timeout_duration(py: &PyToken<'_>, nanos: i64) -> Result<std::time::
     Ok(std::time::Duration::from_nanos(nanos as u64))
 }
 
-fn timeout_comparison(py: &PyToken<'_>, left: u64, right: u64) -> Result<bool, u64> {
-    let compared = crate::molt_gt_attached_body(py, left, right);
+fn timeout_comparison_truth(py: &PyToken<'_>, compared: u64) -> Result<bool, u64> {
     if crate::exception_pending(py) {
         crate::dec_ref_bits(py, compared);
         return Err(MoltObject::none().bits());
@@ -113,12 +112,15 @@ pub(crate) fn parse_thread_timeout(
                 return Ok(None);
             }
             let zero = MoltObject::from_int(0).bits();
-            let immediate = match policy {
-                ThreadTimeoutPolicy::Condition => !timeout_comparison(py, bits, zero)?,
-                ThreadTimeoutPolicy::Join => timeout_comparison(py, zero, bits)?,
+            // threading.Condition.wait uses timeout <= 0. Negating timeout > 0
+            // changes unordered comparisons and dispatches a different rich method.
+            // Thread.join uses max(timeout, 0), which compares the second item first.
+            let compared = match policy {
+                ThreadTimeoutPolicy::Condition => crate::molt_le_attached_body(py, bits, zero),
+                ThreadTimeoutPolicy::Join => crate::molt_gt_attached_body(py, zero, bits),
                 ThreadTimeoutPolicy::Lock { .. } => unreachable!(),
             };
-            if immediate {
+            if timeout_comparison_truth(py, compared)? {
                 return Ok(Some(std::time::Duration::ZERO));
             }
             true
@@ -338,7 +340,7 @@ mod timeout_tests {
         crate::with_gil_entry_nopanic!(py, {
             let lock = ThreadTimeoutPolicy::Lock { blocking: true };
             let condition = ThreadTimeoutPolicy::Condition;
-            for value in [f64::NAN, f64::NEG_INFINITY, -2.0] {
+            for value in [f64::NEG_INFINITY, -2.0] {
                 let bits = crate::float_result_bits(py, value);
                 assert_eq!(
                     parse_thread_timeout(py, bits, condition).unwrap(),
@@ -357,12 +359,9 @@ mod timeout_tests {
                 crate::dec_ref_bits(py, bits);
             }
             let nan = crate::float_result_bits(py, f64::NAN);
-            assert_error(
-                py,
-                nan,
-                ThreadTimeoutPolicy::Join,
-                crate::BuiltinExc::ValueError,
-            );
+            for policy in [lock, condition, ThreadTimeoutPolicy::Join] {
+                assert_error(py, nan, policy, crate::BuiltinExc::ValueError);
+            }
             crate::dec_ref_bits(py, nan);
             for value in [f64::INFINITY, 1e300] {
                 let bits = crate::float_result_bits(py, value);

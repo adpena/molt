@@ -1631,6 +1631,7 @@ word_operations = [
     { opcode = "UnboxFloatWord", rule = "read_float" },
     { opcode = "BoxInlineInt", rule = "box_int" },
     { opcode = "IntToFloat", rule = "int_to_float" },
+    { opcode = "FloatSqrt", rule = "float_sqrt" },
 ]
 
 # proven_result_type_seed_opcodes: constants whose intrinsic result type is
