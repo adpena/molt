@@ -607,6 +607,41 @@ def _reviewed_declaration_artifact(
     )
 
 
+def report_executable_declarations(declarations: Mapping[Path, bytes]) -> None:
+    """Bind launcher startup to reviewed code and the live finder effects."""
+    from molt import input_report
+
+    sources: dict[str, tuple[Path, bytes]] = {}
+    rows: list[dict[str, object]] = []
+    seen: set[str] = set()
+    try:
+        for path, content in declarations.items():
+            capability = _startup_for_declaration(path.name)
+            if capability is None or capability in seen:
+                raise PythonEnvironmentIdentityError(f"unbound declaration: {path}")
+            seen.add(capability)
+            _reviewed_declaration_artifact(capability, content)
+            input_report.report_file(path, hashlib.sha256(content).hexdigest())
+            policy = _STARTUP_CAPABILITIES[capability]
+            if policy["module"] is not None:
+                source = path.parent / str(policy["module_path"])
+                data = source.read_bytes()
+                digest = hashlib.sha256(data).hexdigest()
+                artifact = cast(Mapping[str, object], policy["module_artifact"])
+                if digest != artifact["sha256"] or len(data) != artifact["size"]:
+                    raise PythonEnvironmentIdentityError(
+                        f"unreviewed startup module: {source}"
+                    )
+                input_report.report_file(source, digest)
+                sources[capability] = (source, data)
+            rows.append(
+                {"capability": capability, "gate": _observe_startup_gate(capability)}
+            )
+        validate_active_import_finders(reviewed_startup=rows, module_sources=sources)
+    except (OSError, UnicodeError, PythonEnvironmentIdentityError) as error:
+        input_report.refuse(f"executable Python startup file: {error}")
+
+
 def _installed_file_owners(
     distributions: Sequence[Mapping[str, object]],
 ) -> dict[str, Mapping[str, object]]:
