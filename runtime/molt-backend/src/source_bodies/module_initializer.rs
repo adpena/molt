@@ -447,14 +447,37 @@ pub fn lower_module_initializer(
 
     let publication_index = emit.ops.len();
     emit.emit_effect(OpKind::FrameLocalsSet, [globals.clone()], None);
-    if source.future_annotations() {
-        if layout.shared_annotation_state {
-            let state = emit.emit_value(OpKind::SetNew, [], None);
-            emit.store_module_attribute(&module, "__conditional_annotations__", state, None);
-        }
-        if layout.setup_annotations {
-            emit.setup_string_annotations(globals, None);
-        }
+    emit.module = Some(module.clone());
+    let mut declarations = class::NamespaceDeclarations::default();
+    emit.namespace = Some(NamespaceEmission {
+        source,
+        input: &input,
+        frame_locals_exposed: frame_locals_writer.unwrap_or(false),
+        declarations: &mut declarations,
+    });
+    emit.module_code = Some(&layout);
+    if !layout.deferred_annotations.is_empty() {
+        let evaluator = emit
+            .namespace_annotation_function(Tree::ROOT, input.symbol, None, &layout)
+            .map_err(|reason| refused(emit.refusal_node.unwrap_or(Tree::ROOT), reason))?;
+        emit.store_module_attribute(
+            &module,
+            molt_codegen_abi::NameId::DunderAnnotate.as_str(),
+            evaluator,
+            None,
+        );
+    }
+    if layout.shared_annotation_state {
+        let state = emit.emit_value(OpKind::SetNew, [], None);
+        emit.store_module_attribute(
+            &module,
+            molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
+            state,
+            None,
+        );
+    }
+    if layout.setup_annotations {
+        emit.setup_annotation_mapping(globals, None);
     }
     let (doc, statements) = body
         .split_first()
@@ -467,14 +490,6 @@ pub fn lower_module_initializer(
         doc.name,
         None,
     );
-    emit.module = Some(module.clone());
-    let mut declarations = class::NamespaceDeclarations::default();
-    emit.namespace = Some(NamespaceEmission {
-        source,
-        input: &input,
-        frame_locals_exposed: frame_locals_writer.unwrap_or(false),
-        declarations: &mut declarations,
-    });
     for &statement in statements {
         emit.statement(statement)
             .map_err(|reason| refused(emit.refusal_node.unwrap_or(statement), reason))?;
@@ -1512,6 +1527,51 @@ mod tests {
         let code = source.code_name_layout(Tree::ROOT).unwrap();
         assert_eq!(code.variables, ["x"]);
         assert_eq!(code.cellvars, ["x", "__conditional_annotations__"]);
+    }
+
+    #[test]
+    fn deferred_module_annotations_track_statements_not_binding_names() {
+        let initializer = script(concat!(
+            "before = __annotate__(1)\n",
+            "x: first() = 1\n",
+            "if flag:\n    x: second()\n",
+            "after = __annotate__(1)\n",
+        ))
+        .unwrap();
+        let ops = &initializer.function.ops;
+        let setup = ops
+            .iter()
+            .position(|op| op.kind == OpKind::FuncNew)
+            .unwrap();
+        let call = ops
+            .iter()
+            .position(|op| op.kind == OpKind::CallFunc)
+            .unwrap();
+        assert!(setup < call);
+        let integers: BTreeMap<_, _> = ops
+            .iter()
+            .filter(|op| op.kind == OpKind::Const)
+            .filter_map(|op| Some((op.out.as_deref()?, op.value?)))
+            .collect();
+        let ordinals: Vec<_> = ops
+            .iter()
+            .filter(|op| op.kind == OpKind::SetAdd)
+            .map(|op| integers[op.args.as_ref().unwrap()[1].as_str()])
+            .collect();
+        assert_eq!(ordinals, [0, 1]);
+        let [evaluator] = initializer.declared_functions.as_slice() else {
+            panic!("one evaluator per namespace")
+        };
+        let effects: Vec<_> = evaluator
+            .ops
+            .iter()
+            .map(|op| op.kind)
+            .filter(|op| matches!(op, OpKind::Contains | OpKind::CallFunc | OpKind::StoreIndex))
+            .collect();
+        assert_eq!(
+            effects,
+            [OpKind::Contains, OpKind::CallFunc, OpKind::StoreIndex].repeat(2)
+        );
     }
 
     #[test]

@@ -224,6 +224,7 @@ pub struct TypeEvaluator {
 pub const TYPE_TUPLE: &str = ".type_params";
 pub const TYPE_FORMAT: &str = ".format";
 pub const CLASS_ANNOTATE: &str = "__annotate_func__";
+pub const CONDITIONAL_ANNOTATIONS: &str = "__conditional_annotations__";
 pub const CLASS_MAPPING_CELL: &str = "__classdict__";
 
 /// A module symbol can be written by a nested explicit global import.
@@ -316,7 +317,9 @@ impl SymbolTable {
             .chain(std::iter::once((Tree::ROOT, Self::TOP)));
         for (node, index) in owners {
             let class = self.entries[index].block == Block::Class;
-            if class && let Some(scope) = self.entries[index].annotation_block {
+            if (class || index == Self::TOP)
+                && let Some(scope) = self.entries[index].annotation_block
+            {
                 self.entries[scope].type_expression = Some(node);
             }
             let entry = &self.entries[index];
@@ -329,10 +332,7 @@ impl SymbolTable {
                     [
                         (class_cells.class, "__class__"),
                         (class_cells.namespace, "__classdict__"),
-                        (
-                            class_cells.conditional_annotations,
-                            "__conditional_annotations__",
-                        ),
+                        (class_cells.conditional_annotations, CONDITIONAL_ANNOTATIONS),
                     ]
                     .into_iter()
                     .filter(|(captured, _)| *captured)
@@ -1389,13 +1389,17 @@ impl<'a> Builder<'a> {
             || self.entries[cur].block == Block::Module;
         if conditional && !self.entries[cur].has_conditional_annotations {
             self.entries[cur].has_conditional_annotations = true;
-            self.add_def("__conditional_annotations__", USE, line)?;
+            self.add_def(CONDITIONAL_ANNOTATIONS, USE, line)?;
         }
         match self.entries[cur].annotation_block {
             None => {
                 let parent_block = self.entries[cur].block;
                 let block = self.enter_block(Block::Annotation, "__annotate__", line)?;
                 self.entries[cur].annotation_block = Some(block);
+                if parent_block == Block::Module && !self.future_annotations {
+                    // The evaluator loads the live set before each expression.
+                    self.add_def(CONDITIONAL_ANNOTATIONS, USE, line)?;
+                }
                 if parent_block == Block::Class && !self.future_annotations {
                     self.ste().can_see_class_scope = true;
                     self.add_def(CLASS_MAPPING_CELL, USE, line)?;
@@ -1955,7 +1959,7 @@ fn inline_comprehension(
     let dunders: &[&str] = match minor {
         12 => &["__class__"],
         13 => &["__class__", "__classdict__"],
-        _ => &["__class__", "__classdict__", "__conditional_annotations__"],
+        _ => &["__class__", "__classdict__", CONDITIONAL_ANNOTATIONS],
     };
     let mut removed: Vec<&str> = Vec::new();
     let symbols: Vec<(Box<str>, u32)> = entries[comp].symbols.clone();
@@ -2077,7 +2081,7 @@ fn analyze_block(
         newbound.insert("__class__".into());
         newbound.insert("__classdict__".into());
         if minor >= 14 {
-            newbound.insert("__conditional_annotations__".into());
+            newbound.insert(CONDITIONAL_ANNOTATIONS.into());
         }
     }
     let children = entries[ste].children.clone();
@@ -2141,7 +2145,7 @@ fn analyze_block(
             }
         }
     } else if block == Block::Class {
-        let captures_conditional_annotations = newfree.remove("__conditional_annotations__");
+        let captures_conditional_annotations = newfree.remove(CONDITIONAL_ANNOTATIONS);
         entries[ste].class_cells = ClassCells {
             class: newfree.remove("__class__"),
             namespace: newfree.remove("__classdict__"),

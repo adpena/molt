@@ -263,7 +263,6 @@ impl<'t> Emitter<'t> {
             cell: class_cell.clone(),
             globals: global_names,
             inherited,
-            annotations: Vec::new(),
         });
         let module_name = self.load_class_name(
             module.clone(),
@@ -302,7 +301,7 @@ impl<'t> Emitter<'t> {
             );
         }
         if layout.setup_annotations {
-            self.setup_string_annotations(namespace.clone(), Some(position));
+            self.setup_annotation_mapping(namespace.clone(), Some(position));
         }
         let mut statements = body;
         if let Some((&first, rest)) = statements.split_first()
@@ -321,16 +320,9 @@ impl<'t> Emitter<'t> {
         for &statement in statements {
             self.statement(statement)?;
         }
-        let annotations = std::mem::take(
-            &mut self
-                .class_namespace
-                .as_mut()
-                .expect("active class body")
-                .annotations,
-        );
-        if !annotations.is_empty() {
+        if !layout.deferred_annotations.is_empty() {
             let evaluator =
-                self.class_annotation_function(owner, symbol, &qualname, &annotations)?;
+                self.namespace_annotation_function(owner, symbol, Some(&qualname), &layout)?;
             self.store_source_name(
                 &module,
                 molt_discovery::symtable::CLASS_ANNOTATE,

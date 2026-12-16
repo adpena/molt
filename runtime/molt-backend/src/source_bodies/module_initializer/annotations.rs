@@ -1,12 +1,45 @@
 //! Namespace annotation evaluation and publication in source order.
 
-use super::{BodyRefusal, Emitter, Lowered};
+use super::{BodyRefusal, Emitter, Lowered, Operand};
+use molt_discovery::closed_world::scope::CodeNameLayout;
+use molt_discovery::lexical::AnnotationExecution;
 use molt_discovery::{NodeId, Position};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{OpIR, OpKind};
 
 impl<'t> Emitter<'t> {
-    pub(super) fn setup_string_annotations(&mut self, namespace: String, pos: Option<Position>) {
+    pub(super) fn namespace_annotation_mapping(
+        &mut self,
+        layout: &CodeNameLayout<'_>,
+        pos: Option<Position>,
+    ) -> Lowered<Operand> {
+        let result = self.value(OpIR::new(OpKind::DictNew), pos);
+        for (ordinal, (&expr, &name)) in layout.deferred_annotations.iter().enumerate() {
+            let pos = self.tree.position(expr);
+            if layout.shared_annotation_state {
+                // Each expression can run arbitrary code, including changing
+                // the module's executed ordinals before the next read.
+                let state =
+                    self.read_name(expr, molt_discovery::symtable::CONDITIONAL_ANNOTATIONS)?;
+                let index = self.int(ordinal as i64);
+                let present = self.emit_value(OpKind::Contains, [state.name, index], pos);
+                self.begin_if(present, pos);
+            }
+            let value = self.captured_expression(expr)?;
+            let key = self.string(name);
+            self.emit_effect(
+                OpKind::StoreIndex,
+                [result.name.clone(), key, value.name],
+                pos,
+            );
+            if layout.shared_annotation_state {
+                self.push(OpIR::new(OpKind::EndIf), pos);
+            }
+        }
+        Ok(result)
+    }
+
+    pub(super) fn setup_annotation_mapping(&mut self, namespace: String, pos: Option<Position>) {
         let key = self.string(molt_codegen_abi::NameId::DunderAnnotations.as_str());
         let missing = self.value(OpIR::new(OpKind::Missing), None).name;
         let existing = self.runtime_call(
@@ -38,21 +71,31 @@ impl<'t> Emitter<'t> {
             let value = self.expression(value)?;
             self.store_source_name(&module, name, value.name, pos);
         }
-        let result = if self.tree.future_annotations() {
-            let text = self
-                .tree
-                .annotation_text(annotation)
-                .ok_or(BodyRefusal::DeclarationLayout)?;
-            self.string(text)
-        } else if self.source.target().minor() < 14 {
-            self.captured_expression(annotation)?.name
-        } else {
-            self.class_namespace
-                .as_mut()
-                .ok_or(BodyRefusal::DeclarationLayout)?
-                .annotations
-                .push((name, annotation));
-            return Ok(());
+        let result = match self.source.lexical_scopes().annotation_execution {
+            AnnotationExecution::Stringized => {
+                let text = self
+                    .tree
+                    .annotation_text(annotation)
+                    .ok_or(BodyRefusal::DeclarationLayout)?;
+                self.string(text)
+            }
+            AnnotationExecution::Eager => self.captured_expression(annotation)?.name,
+            AnnotationExecution::Deferred => {
+                if self.class_namespace.is_none() {
+                    let ordinal = self
+                        .module_code
+                        .and_then(|layout| layout.deferred_annotations.get_index_of(&annotation))
+                        .ok_or(BodyRefusal::DeclarationLayout)?;
+                    let state = self.load_source_name(
+                        module,
+                        molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
+                        pos,
+                    )?;
+                    let index = self.int(ordinal as i64);
+                    self.emit_effect(OpKind::SetAdd, [state.name, index], pos);
+                }
+                return Ok(());
+            }
         };
         let annotations = self
             .load_source_name(

@@ -674,7 +674,7 @@ four lazy imports, one annotation and one function definition. This
 experiment staged 418 files. With those same files, f0578f5d3d (Linux
 86a0a1a8) reached 187/195 including http.client. Eight first refusals
 remain across four lazy imports, two function definitions, one annotated
-assignment and one augmented assignment. It changed no production source selection.
+assignment and one augmented assignment. It changed no production source selection. The annotation refusal in the SDK and its sibling in the support graph require the compiler to publish a deferred evaluator before module execution. Replacing these annotations with strings would change observable namespace behavior.
 
 **Namespace evidence (HF-1166, 2026-12-16).** Comparing module-level
 imports with the 3.15.2 AST across the 321 failing Python-owned providers

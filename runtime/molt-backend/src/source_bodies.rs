@@ -277,7 +277,6 @@ struct ClassNamespace<'a> {
     // An enclosing cell may be relayed to a method even if the class
     // itself stores an attribute of the same name in its mapping.
     inherited: Vec<(&'a str, String)>,
-    annotations: Vec<(&'a str, NodeId)>,
 }
 
 impl ClassNamespace<'_> {
@@ -474,6 +473,7 @@ struct Emitter<'t> {
     loop_depth: usize,
     module: Option<String>,
     namespace: Option<module_initializer::NamespaceEmission<'t>>,
+    module_code: Option<&'t molt_discovery::closed_world::scope::CodeNameLayout<'t>>,
     class_namespace: Option<ClassNamespace<'t>>,
     // In code-object order, before the inherited closure cells. The
     // frame owns each handle. A rebound free cell has its own address.
@@ -554,6 +554,7 @@ impl<'t> Emitter<'t> {
             loop_depth: 0,
             module: None,
             namespace: None,
+            module_code: None,
             class_namespace: None,
             cells: Vec::new(),
             rebound_cells: Vec::new(),
@@ -994,14 +995,19 @@ impl<'t> Emitter<'t> {
                 target,
                 value,
                 simple,
-                ..
-            } if self.callable_scope.is_some() || (!simple && self.class_namespace.is_some()) => {
-                // Function-local and non-simple annotations are never evaluated. An empty
-                // annotation still evaluates the target's address operands.
+                annotation,
+            } if self.callable_scope.is_some() || (!simple && self.module.is_some()) => {
+                // An empty annotation still evaluates the target's address operands.
                 if let Some(value) = value {
                     self.assign(std::slice::from_ref(target), *value, pos)?;
                 } else {
                     self.place(*target)?;
+                }
+                if self.module.is_some()
+                    && self.source.lexical_scopes().annotation_execution.is_eager()
+                {
+                    // Non-simple namespace annotations run last, for effects only.
+                    self.expression(*annotation)?;
                 }
                 Ok(StatementExit::Normal)
             }
@@ -1020,9 +1026,7 @@ impl<'t> Emitter<'t> {
                 annotation,
                 value,
                 simple: true,
-            } if self.module.is_some()
-                && (self.tree.future_annotations() || self.class_namespace.is_some()) =>
-            {
+            } if self.module.is_some() => {
                 let name = self.assignment_name(*target)?;
                 self.namespace_annotation(name, *annotation, *value, pos)?;
                 Ok(StatementExit::Normal)

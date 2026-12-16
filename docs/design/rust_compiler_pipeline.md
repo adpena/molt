@@ -3287,6 +3287,24 @@ still holds its previous binding on normal and exceptional exit. For
 both co_names and co_varnames. The initializer must issue one module
 store of x, no module write by the loop and a live module read after it.
 
+Deferred namespace annotations use the code layout's ordered map from
+expression identity to target name. Two annotations of one name get
+separate ordinals. A module publishes its evaluator before the body and
+marks each executed statement after its assignment. The evaluator reads
+the live ordinal set for each expression, in order. Classes use the same
+declaration order and still refuse conditional class annotations pending
+support for the shared cell. Earlier targets use eager evaluation and
+future annotations keep their string protocol. In both modes even a
+non-simple target requires an initial mapping. CPython 3.12.16 evaluates
+the non-simple annotation last for effects only (Python/compile.c lines
+6319–6335 and 6421–6426), while 3.15.2 defers only simple targets.
+
+The CPython 3.15.2 oracle for a skipped first statement followed by an
+executed annotation reports `{1}` in `__conditional_annotations__`.
+See Python/codegen.c lines 804–967 and 5712–5744 and Python/compile.c
+lines 1298–1325 (PSF-2.0). Keying by name would conflate statements and
+collecting expressions at runtime would lose the initial evaluator.
+
 Precompiled standard-library code follows the same rule. Code and checked import
 summaries can be shared by content. A mutable Python object created by an initializer
 belongs to that interpreter's initialized namespace. The pinned upstream
