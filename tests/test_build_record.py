@@ -600,7 +600,8 @@ def test_failed_startup_customizations_cannot_publish_a_record(
     monkeypatch.delitem(sys.modules, module, raising=False)
     monkeypatch.setattr(sys, "path", [os.fspath(tmp_path)])
     monkeypatch.setattr(site, "getsitepackages", lambda: [])
-    monkeypatch.setattr(site, "ENABLE_USER_SITE", False)
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", True)
+    monkeypatch.setattr(site, "getusersitepackages", lambda: str(tmp_path))
     ledger = _future_ledger()
     with monkeypatch.context() as patch:
         patch.setattr(input_report, "_SINK", ledger)
