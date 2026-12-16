@@ -1121,7 +1121,8 @@ def _backend_execution_context(
     # The same import path as the CPython oracle: `src`, unless the test's
     # MOLT_ENV names its own.
     env["PYTHONPATH"] = "src"
-    env.update(_collect_env_overrides(file_path))
+    overrides = _collect_env_overrides(file_path)
+    env.update(overrides)
     metadata_error = _apply_metadata_env_overrides(
         file_path,
         env,
@@ -1149,6 +1150,7 @@ def _backend_execution_context(
         target_python=resolved_target,
         molt_cli_python=compiler_frontend.python,
         build_profile=build_profile,
+        declared_environment=tuple(sorted(overrides)),
         capabilities=_diff_capabilities(env),
         environment=env,
         budget=budget,
@@ -1686,6 +1688,7 @@ class _ShardJudge:
     binary: Path
     scope: compat_backends.ReplayScope
     active: Any
+    stop_admission: Callable[[], None]
 
 
 _WORKER_TIR: compat_backends.TirCorpus | None = None
@@ -1734,12 +1737,14 @@ def _install_worker_state(
     _WORKER_DIAGNOSTIC_STDOUT = sys.stdout if live else None
     compat_backends.bind_suite_stop(suite_stop)
     _install_worker_orphan_guard()
-    if judge is not None:
-        from multiprocessing.util import Finalize
+    from multiprocessing.util import Finalize
 
+    if judge is not None:
         resources = contextlib.ExitStack()
         _WORKER_TIR = resources.enter_context(
-            tir_corpus(judge.scope, binary=judge.binary)
+            tir_corpus(
+                judge.scope, binary=judge.binary, stop_admission=judge.stop_admission
+            )
         )
         with judge.active.get_lock():
             judge.active.value += 1
@@ -1752,6 +1757,13 @@ def _install_worker_state(
         # Multiprocessing workers exit via their own finalizer stack.
         # The parent refuses an unclosed runtime even on a clean pool exit.
         Finalize(None, close, exitpriority=10)
+    elif _diff_batch_compile_server_enabled():
+        Finalize(
+            None,
+            _shutdown_batch_compile_server,
+            kwargs={"force": False},
+            exitpriority=10,
+        )
 
 
 def _publish_backend_diagnostic(
@@ -2678,10 +2690,9 @@ def _run_cpython_owned(
 ) -> compat_backends.BackendResult:
     python_command = _resolve_python_command(python_exe, budget=budget)
     _apply_memory_limit()
-    env = dict(environment)
+    env = compat_backends.guest_environment(environment)
     # Keep CPython baseline path resolution aligned with the Molt build/run env.
     env["PYTHONPATH"] = "src"
-    env["PYTHONHASHSEED"] = "0"
     # Keep CPython tempfile roots aligned with Molt subprocess roots so path
     # semantics (especially macOS /var vs /private/var) are compared fairly.
     env["TMPDIR"] = str(cpython_tmp)
@@ -2992,9 +3003,8 @@ def _run_molt_owned(
     # Build
     if execution_context.build_profile != build_profile:
         raise ValueError("backend execution context build profile drifted")
-    env = dict(environment)
+    env = compat_backends.guest_environment(environment)
     layout = _diff_artifact_layout(environment=env)
-    env["PYTHONHASHSEED"] = "0"
     # Keep differential builds hermetic to the configured diff roots so host
     # ~/.molt state and inherited shell paths cannot destabilize runs.
     selected = diff_output_layout.selected_for_compat(env, repo_root=_repo_root())
@@ -3646,11 +3656,16 @@ def _cross_batch_build(
     )
 
 
+class _InterruptedReplay(RuntimeError):
+    """This stream is terminal. No later request may use it."""
+
+
 @contextlib.contextmanager
 def tir_corpus(
     scope: compat_backends.ReplayScope = compat_backends.ReplayScope.PASSES,
     *,
     binary: Path | None = None,
+    stop_admission: Callable[[], None] | None = None,
 ) -> Generator[compat_backends.TirCorpus, None, None]:
     """A guarded runtime and one compiler server own one serial stream."""
     if binary is None:
@@ -3678,7 +3693,7 @@ def tir_corpus(
             prefix="MOLT_DIFF",
             input=endpoint + "\n",
             cwd=_repo_root(),
-            env=os.environ.copy(),
+            env=compat_backends.guest_environment(os.environ),
             limits=_diff_memory_guard_limits(os.environ),
             cancellation_requested=cancelled.is_set,
         )
@@ -3701,6 +3716,8 @@ def tir_corpus(
 
                 def exchange(request: bytes, timeout: float | None) -> dict[str, Any]:
                     nonlocal row
+                    if cancelled.is_set():
+                        raise _InterruptedReplay("TIR stream already closed")
                     channel.settimeout(timeout)
                     try:
                         channel.sendall(request)
@@ -3717,8 +3734,27 @@ def tir_corpus(
                         row += 1
                         return report
                     except (EOFError, OSError, ValueError) as exc:
-                        cancelled.set()
-                        raise RuntimeError("TIR corpus interrupted") from exc
+                        # Do not discard the running workers' observations. The
+                        # parent closes admission and drains them as usual.
+                        if stop_admission is not None:
+                            stop_admission()
+                        if not isinstance(exc, EOFError):
+                            cancelled.set()
+                        try:
+                            closed = process.result(timeout=30)
+                        finally:
+                            cancelled.set()
+                        if (
+                            not closed.descendants_closed
+                            or closed.infrastructure_failure
+                        ):
+                            raise RuntimeError(
+                                "TIR stream lost process custody"
+                            ) from exc
+                        raise _InterruptedReplay(
+                            f"TIR stream stopped at row {row} ({type(exc).__name__}, "
+                            f"exit {closed.returncode})"
+                        ) from exc
 
                 try:
                     yield compat_backends.TirCorpus(exchange, scope)
@@ -3774,6 +3810,9 @@ def _replay_tir(
         str(document),
         compat_backends.TIR_PIPELINES[backend],
         {
+            "environment": {
+                name: context.environment[name] for name in context.declared_environment
+            },
             "grants": context.runtime_grants(),
             "module_roots": context.environment.get("MOLT_MODULE_ROOTS", ""),
             "executable": context.environment["MOLT_SYS_EXECUTABLE"],
@@ -3786,9 +3825,13 @@ def _replay_tir(
     request = b"".join(
         (json.dumps(header).encode("utf-8"), b"\n", out, err, guest_out, guest_err)
     )
-    payload = corpus.exchange(
-        request, context.budget.limit(context.budget.policy.phase(backend, "first_run"))
-    )
+    try:
+        payload = corpus.exchange(
+            request,
+            context.budget.limit(context.budget.policy.phase(backend, "first_run")),
+        )
+    except _InterruptedReplay as exc:
+        return refuse(str(exc))
     try:
         checks = payload["checks"]
         unchecked = payload["unchecked"]
@@ -4782,6 +4825,11 @@ def run_diff(
     # writes its summary instead of waiting out their budgets (HF-232).
     worker_context = compiler_process.worker_context()
     suite_stop = worker_context.RawValue("i", 0)
+    interrupted = worker_context.Event() if tir_scope is not None else None
+
+    def admits() -> bool:
+        return (interrupted is None or not interrupted.is_set()) and admission.admits()
+
     compat_backends.bind_suite_stop(suite_stop)
 
     def defer_suite_signal(signum: int, _frame: object) -> None:
@@ -4848,7 +4896,7 @@ def run_diff(
                 shared_cache = str(_diff_cache_root())
                 os.environ["MOLT_CACHE"] = shared_cache
             for file_path in test_files:
-                if suite_trip_outcome() is not None or not admission.admits():
+                if suite_trip_outcome() is not None or not admits():
                     break
                 try:
                     context = _backend_execution_context(
@@ -4883,15 +4931,15 @@ def run_diff(
         if jobs <= 1:
             with (
                 (
-                    tir_corpus(tir_scope)
-                    if tir_scope is not None
+                    tir_corpus(tir_scope, stop_admission=interrupted.set)
+                    if tir_scope is not None and interrupted is not None
                     else contextlib.nullcontext()
                 ) as tir_reference,
                 _open_log_file(log_file) as log_handle,
             ):
                 with _open_log_file(log_aggregate) as aggregate_handle:
                     for file_path in test_files:
-                        if suite_trip_outcome() is not None or not admission.admits():
+                        if suite_trip_outcome() is not None or not admits():
                             break
                         _emit_line(f"[RUN] {file_path}", log_handle, echo=True)
                         payload = _diff_run_single(
@@ -4949,11 +4997,12 @@ def run_diff(
                 with _open_log_file(log_aggregate) as aggregate_handle:
                     executor_kwargs: dict[str, int] = {"max_workers": jobs}
                     judge = None
-                    if tir_scope is not None:
+                    if tir_scope is not None and interrupted is not None:
                         judge = _ShardJudge(
                             build_tir_reference(),
                             tir_scope,
                             worker_context.Value("i", 0),
+                            interrupted.set,
                         )
                     max_tasks_per_child = (
                         _diff_max_tasks_per_child() if judge is None else None
@@ -4991,7 +5040,7 @@ def run_diff(
                             jobs=jobs,
                             fail_fast=fail_fast,
                             trip_outcome=suite_trip_outcome,
-                            admits=admission.admits,
+                            admits=admits,
                             new_budget=admission.new_budget,
                             compiler_frontend=compiler_frontend,
                         ):
@@ -5092,6 +5141,8 @@ def run_diff(
             str(path) for path in test_files if str(path) not in status_by_path
         ]
         not_run_cause = "deadline" if not admission.admits() else "admission stopped"
+        if interrupted is not None and interrupted.is_set():
+            not_run_cause = "TIR stream interrupted"
         if not_run_files:
             print(f"[NOT RUN] {len(not_run_files)} test(s): {not_run_cause}")
         failed = len(failed_files)

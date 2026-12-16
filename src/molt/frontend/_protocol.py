@@ -2318,6 +2318,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, value: MoltValue, length: int | None
     ) -> None: ...
 
+    def _removed_frame_exception_exit_refusal(
+        self, comp: ast.comprehension
+    ) -> str | None: ...
+
     def _replace_app_callable_binding(
         self,
         name: str,

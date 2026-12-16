@@ -1362,6 +1362,24 @@ pub(crate) fn index_from_object(py: &PyToken<'_>, bits: u64) -> u64 {
     MoltObject::none().bits()
 }
 
+/// CPython `PyNumber_Index`: the exact int that `bits` converts to through
+/// `__index__`, owned by the caller, or `None` with the exception raised. A
+/// bool or an int subclass becomes an exact int. `operator.index` and every
+/// argument that CPython converts with `PyNumber_Index` share this authority.
+pub(crate) fn number_index(py: &PyToken<'_>, bits: u64) -> Option<u64> {
+    let value = index_from_object(py, bits);
+    if exception_pending(py) {
+        if obj_from_bits(value).is_ptr() {
+            drop(crate::builtins::exceptions::ExceptionValue::adopt(
+                py, value,
+            ));
+        }
+        return None;
+    }
+    let exact = exact_integer_from_owned(py, value);
+    (!exception_pending(py)).then_some(exact)
+}
+
 /// The text of an error that a conversion raises only when it fails. A
 /// literal passes as `&str`; a formatted message passes as `LazyMessage`, so
 /// the success path builds no string.

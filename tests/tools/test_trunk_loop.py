@@ -311,6 +311,64 @@ def test_lima_backing_refusal_recovers_only_the_remaining_guest_deficit(
     assert not trunk_loop.reclaim_only(["landing", "other"], request)
 
 
+def test_lima_backs_only_concurrent_numbered_writers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt.disk_capacity import BuildVolume, DiskCapacityError
+    from tools.proof_plan import CargoTargetAccess
+
+    volume = BuildVolume.at(tmp_path)
+    monkeypatch.setattr(
+        BuildVolume, "_lock", property(lambda dev: tmp_path / f"{dev.device}.lock")
+    )
+    host = cross_run.Host(
+        "farm", "aarch64-unknown-linux-gnu", "ssh", lima_vm="farm", max_workers=2
+    )
+    commit = "1" * 40
+    for i, size in enumerate((20, 10, 15, 4)):
+        owner = f"20261210T000000Z-{i:032x}"
+        volume.reserve_lima(
+            commit, owner, tmp_path, size << 30, measure_free_bytes=lambda _: 100 << 30
+        )
+        if i == 3:
+            continue  # No matching record. Charge it independently.
+        trunk_loop.write_json(
+            tmp_path / commit / host.name / "runs" / owner / "run.json",
+            {
+                "schema": trunk_loop.SCHEMA,
+                "run_id": owner,
+                "nonce": owner.partition("-")[2],
+                "commit": commit,
+                "host": {
+                    "name": host.name,
+                    "lima_vm": host.lima_vm,
+                    "remote_dir": host.remote_dir,
+                    "max_workers": host.max_workers,
+                },
+                "lima_backing_device": volume.device,
+                "cells": list(CELLS),
+                "state": "launched",
+            },
+        )
+
+    def admit(access: CargoTargetAccess) -> None:
+        pool = trunk_loop.lima_slot_pool(
+            volume, tmp_path, host, trunk_loop.FarmDemand(access)
+        )
+        volume.lima_room(
+            tmp_path,
+            18 << 30,
+            kind="cargo-target",
+            pool=pool,
+            measure_free_bytes=lambda _: 67 << 30,
+        )
+
+    admit(CargoTargetAccess.SHARED_CHILD)  # 25 + 20 + 18 + 4
+    with pytest.raises(DiskCapacityError) as excess:
+        admit(CargoTargetAccess.ISOLATED)
+    assert excess.value.rejected[0].required_bytes == (25 + 20 + 15 + 4 + 18) << 30
+
+
 @pytest.mark.parametrize(
     "closure", ["cancelled", "vanished", "corrupt-results", "mismatched-terminal"]
 )

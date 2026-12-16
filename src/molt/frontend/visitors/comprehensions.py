@@ -471,7 +471,38 @@ class ComprehensionMixin(GeneratorMixinBase):
         )
         # A real generator owns .0; counted fusion has no iterator frame.
         # Retain the real frame when class-cell observation can distinguish it.
-        return "__class__" not in names
+        if "__class__" in names:
+            return False
+        refusal = self._removed_frame_exception_exit_refusal(node.generators[0])
+        if refusal is None:
+            return True
+        self.constructor_fallbacks.setdefault(self.current_func_name, []).append(
+            f"{self.module_name}:{node.lineno} generator expression keeps its "
+            f"frame: an exception may leave it while {refusal}"
+        )
+        return False
+
+    def _removed_frame_exception_exit_refusal(
+        self, comp: ast.comprehension
+    ) -> str | None:
+        """Why removing this generator's frame is unproven on an exception
+        edge, or None (design 20, "A removed frame's exception exit").
+
+        CPython keeps the frame with the traceback, so `.0` and the target
+        bindings clear only when the handler drops the exception. Removing the
+        frame ends them on the exception edge instead. That is unobservable
+        only when neither release can run Python code: the binding analysis's
+        release facts prove it. A missing fact refuses.
+        """
+        index = self.python_binding_index
+        fact = None if index is None else index.iteration_fact(comp)
+        if fact is None:
+            return "its iteration has no binding-analysis fact"
+        if fact.release_effects:
+            return "releasing its iterable may run a finalizer"
+        if fact.element_result.release_may_call:
+            return "releasing an item it binds may run a finalizer"
+        return None
 
     def _can_inline_simple_comp(
         self,
