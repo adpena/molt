@@ -411,7 +411,15 @@ indexes under the compile-cache budget. Every SQLite publisher shares one
 transaction for immediate and queued puts. It reuses pages in least-recently
 used order and rolls back eviction on a failed publication. SQLite enforces
 [the page limit](https://sqlite.org/pragma.html#pragma_max_page_count).
-Older oversized databases cannot grow or admit puts until reclamation.
+Lima run 467e779c found an older file with 2,639,860 pages of 4,096
+bytes and zero free pages. An 8 GiB limit alone refused every put there.
+At each write, reapply the ceiling under the writer lock. While oversized,
+use the same eviction order to release space, return at most one batch
+of pages with [incremental vacuum](https://sqlite.org/pragma.html#pragma_incremental_vacuum),
+and decline this cache write. A reader can finish on its old snapshot.
+Once the file fits, the next write proceeds under the configured limit.
+In a 16,859,136-byte probe 33 writes yielded to reclamation. The next
+put succeeded and the file closed at 8,388,608 bytes.
 
 [Checkpoint starvation](https://sqlite.org/wal.html#avoiding_excessively_large_wal_files)
 also affects renewals. At 64 MiB plus at most one bounded publication,
