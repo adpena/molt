@@ -36,6 +36,7 @@ pub mod integer_decimal;
 pub mod molt_vec;
 pub mod numeric_error_policy_generated;
 pub mod numeric_ratio;
+pub mod result_cache;
 pub mod runtime_roots_generated;
 pub mod unicode_target;
 

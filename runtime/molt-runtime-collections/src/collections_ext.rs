@@ -17,9 +17,9 @@ use molt_runtime_core::prelude::*;
 
 use crate::bridge::{
     alloc_list, alloc_string, alloc_tuple, call_callable0, compare_eq, dec_ref_bits, dict_snapshot,
-    exception_pending, inc_ref_bits, index_i64_with_overflow, is_truthy, object_type_id,
-    raise_exception, raise_key_error_with_key, seq_snapshot, string_obj_to_owned, to_i64,
-    type_name,
+    exception_pending, inc_ref_bits, index_i64_with_overflow, index_ssize_from_obj, is_truthy,
+    object_type_id, raise_exception, raise_key_error_with_key, seq_snapshot, string_obj_to_owned,
+    to_i64, type_name,
 };
 
 use std::collections::{HashMap, VecDeque};
@@ -1114,9 +1114,13 @@ pub fn molt_deque_rotate_attached_body(
         let Some(id) = deque_handle_from_bits(_py, handle_bits) else {
             return MoltObject::none().bits();
         };
-        let n_obj = obj_from_bits(n_bits);
-        let Some(n) = to_i64(n_obj) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "integer argument expected");
+        // deque_rotate parses n with "n": PyNumber_Index, then Py_ssize_t.
+        let type_err = format!(
+            "'{}' object cannot be interpreted as an integer",
+            type_name(_py, obj_from_bits(n_bits))
+        );
+        let Some(n) = index_ssize_from_obj(_py, n_bits, &type_err) else {
+            return MoltObject::none().bits();
         };
         {
             let mut map = collections_state(_py).deque_registry.lock().unwrap();
@@ -1459,9 +1463,13 @@ pub fn molt_deque_insert_attached_body(
         let Some(id) = deque_handle_from_bits(_py, handle_bits) else {
             return MoltObject::none().bits();
         };
-        let idx_obj = obj_from_bits(index_bits);
-        let Some(index) = to_i64(idx_obj) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "integer argument expected");
+        // deque_insert parses index with "n": PyNumber_Index, then Py_ssize_t.
+        let type_err = format!(
+            "'{}' object cannot be interpreted as an integer",
+            type_name(_py, obj_from_bits(index_bits))
+        );
+        let Some(index) = index_ssize_from_obj(_py, index_bits, &type_err) else {
+            return MoltObject::none().bits();
         };
         let ok = {
             let mut map = collections_state(_py).deque_registry.lock().unwrap();
