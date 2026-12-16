@@ -3,11 +3,20 @@
 - **Author** Alejandro Peña
 - **Date** 2026-11-21
 - **Status** Approved with the integrator's November 21 decisions
-- **Status 2026-12-15** HF-1166. The release inventory in
+- **Status 2026-12-16** HF-1166. The release inventory in
   `config/cpython_stdlib_members.json` admits 69 encoding sources each for
   3.12.16 and 3.13.18, and 70 each for 3.14.10 and 3.15.2. All four also
   admit `selectors.py` (d586105c56). These are source counts. They do not
   certify the runtime behavior of the full import closure.
+
+Linux run `8f82ebee` at `f37ec83cbc` verified selection of the upstream
+root, relative path and SHA-256 for all 282 release records. The 3.15.2
+discovery comparison found 648 exact matches in 806 names. The remaining
+names comprise 101 E4 provider differences, six test-only exclusions, one
+intentional absence, five package-data namespaces and 45 unavailable
+names under HF-1166. The latter are 39 Python files and six descendant
+namespaces. The previous report labeled that category HF-855, which
+tracks the asyncio rewrite.
 
 ## Current source custody
 
