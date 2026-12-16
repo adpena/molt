@@ -387,6 +387,7 @@ def test_compiler_internal_intrinsic_direct_calls_remain_reached() -> None:
     symbols = {
         "molt_get_awaitable",
         "molt_exception_match_handler",
+        "molt_iterator_send",
         "molt_iterator_throw",
         "molt_importlib_import_transaction",
         "molt_importlib_import_module",

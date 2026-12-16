@@ -14,6 +14,8 @@ from molt.cli.models import _FrontendIntegrationState
 from molt.frontend import SimpleTIRGenerator
 from tests.class_model_support import class_model
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 frontend_integration = importlib.import_module("molt.cli.frontend_integration")
 frontend_worker = importlib.import_module("molt.cli.frontend_worker")
 
@@ -45,10 +47,11 @@ def test_cli_frontend_integration_authority_is_single_home() -> None:
 
 
 def test_module_result_can_be_integrated_twice_without_mutating_cached_ir() -> None:
-    import ast
 
     generator = SimpleTIRGenerator(module_name="cached_module")
-    generator.visit(ast.parse("def answer(value):\n    return value + 1\n"))
+    generator.visit(
+        generator.prepare_source("def answer(value):\n    return value + 1\n")
+    )
     document = generator.to_json(scope="module")
     functions = document["functions"]
     before = deepcopy(functions)
@@ -220,10 +223,9 @@ def test_module_integration_keeps_class_statement_owner_refusal() -> None:
 def test_module_integration_refuses_invalid_sidecar_before_publishing_functions(
     defect: str,
 ) -> None:
-    import ast
 
     generator = SimpleTIRGenerator(module_name="sidecar")
-    generator.visit(ast.parse("VALUE = 1\n"))
+    generator.visit(generator.prepare_source("VALUE = 1\n"))
     document = generator.to_json(scope="module")
     functions = document["functions"]
     metadata = document["function_metadata"]

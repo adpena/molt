@@ -8,14 +8,16 @@ import copy
 import msgspec
 import pytest
 
+from molt.compat import CompatibilityError
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_source_keys import python_node_source_key
 from molt.frontend import SimpleTIRGenerator
-from molt.frontend._types import SourceCallableDecision
+from molt.frontend._types import SimpleIROp, SourceCallableDecision
 from molt.source_callable_bodies import SourceCallableBodies, SourceCallableBody
-from molt.type_facts import TypeHintPolicy
 
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 _ECHO = """def echo(x):
     return x
@@ -32,126 +34,34 @@ class _NoBodyVisit(SimpleTIRGenerator):
         return super().visit(node)
 
 
-def _echo_body(node: ast.FunctionDef | ast.Lambda, minor: int) -> SourceCallableBody:
-    # Sparse Rust producer vector for returning one parameter. The lambda
-    # has no statement line marker. A def's unwind inherits its active line.
-    site = node.body if isinstance(node, ast.Lambda) else node.body[0]
-    read = site.value if isinstance(site, ast.Return) else site
-    assert isinstance(read, ast.Name)
-    loc = dict(
-        source_line=site.lineno,
-        source_end_line=site.end_lineno,
-        col_offset=site.col_offset,
-        end_col_offset=site.end_col_offset,
-    )
-    tail = {} if isinstance(node, ast.Lambda) else {"source_line": site.lineno}
-    ops: list[dict[str, object]] = [
-        {"kind": "trace_enter_slot", "value": 1 | ((minor >= 14) << 32)},
-        {"kind": "check_exception", "value": 2, "exception_edge": "origin"},
-        {"kind": "frame_home_store", "args": ["x"], "value": 0, "out": "v0"},
-    ]
-    if tail:
-        ops.append({"kind": "line", "value": site.lineno, **loc})
-    ops.extend(
-        [
-            {"kind": "binding_alias", "args": ["v0"], "out": "v1", **loc},
-            {"kind": "trace_exit", **loc},
-            {"kind": "ret", "args": ["v1"], **loc},
-            {"kind": "label", "value": 1, "exception_source": "unwind", **tail},
-            {"kind": "trace_exit", **tail},
-            {"kind": "ret_void", "unwind": True, **tail},
-            {"kind": "label", "value": 2, "exception_source": "unwind", **tail},
-            {"kind": "trace_exit", "exception_source": "unwind", **tail},
-            {"kind": "ret_void", "exception_source": "unwind", "unwind": True, **tail},
-        ]
-    )
-    return SourceCallableBody(
-        ("x",),
-        (python_node_source_key(read),),
-        (),
-        0,
-        msgspec.Raw(msgspec.msgpack.encode(ops)),
-    )
-
-
 @pytest.mark.parametrize("minor", [12, 13, 14, 15])
 def test_owned_def_method_and_lambda_skip_visit_and_publish_exact_locations(
     minor: int,
 ) -> None:
-    tree = ast.parse(_ECHO)
-    bodies = SourceCallableBodies(
-        {
-            python_node_source_key(node): _echo_body(node, minor)
-            for node in ast.walk(tree)
-            if isinstance(node, (ast.FunctionDef, ast.Lambda))
-        }
-    )
-    baseline = SimpleTIRGenerator(target_python=(3, minor))
-    baseline.visit(ast.parse(_ECHO))
-    actual = _NoBodyVisit(target_python=(3, minor), source_callable_bodies=bodies)
+    actual = _NoBodyVisit(target_python=(3, minor))
+    tree = actual.prepare_source(_ECHO)
     actual.visit(tree)
-    assert actual.source_callable_decisions == {SourceCallableDecision.ACCEPTED: 3}
-    assert (
-        len(
-            [
-                entry
-                for entry in actual.funcs_map.values()
-                if entry.get("source_callable_body") and entry["ops"] == []
-            ]
-        )
-        == 3
+    owners = sorted(
+        python_node_source_key(node)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.Lambda))
     )
-    assert actual.to_json() == baseline.to_json()
-    assert actual.to_json(scope="module") == baseline.to_json(scope="module")
+    assert actual.source_callable_decisions == {SourceCallableDecision.ACCEPTED: owners}
+    returns = []
+    for name, entry in actual.funcs_map.items():
+        body = entry.get("source_callable_body")
+        if body is not None:
+            assert entry["ops"] == []
+            returns.extend(
+                (op["source_line"], op["col_offset"])
+                for op in body.materialize_ops(name)
+                if op["kind"] == "ret"
+            )
+    assert sorted(returns) == [(2, 4), (5, 8), (6, 17)]
 
 
-@pytest.mark.parametrize(
-    ("source", "writer", "policy", "receiver", "reason"),
-    [
-        (
-            "def f(x): return x.f()",
-            "writer",
-            "ignore",
-            (0,),
-            SourceCallableDecision.CAPTURE,
-        ),
-        (
-            "def f(x):\n if x: return None\n return x",
-            "writer",
-            "ignore",
-            (0,),
-            SourceCallableDecision.FRAME_WRITER,
-        ),
-        (
-            "def f(x: str): return x.upper()",
-            None,
-            "trust",
-            (0,),
-            SourceCallableDecision.DISPATCH,
-        ),
-        (
-            "def f(x): return x\nv0 = 0",
-            None,
-            "ignore",
-            (),
-            SourceCallableDecision.TEMPORARY_NAMES,
-        ),
-        (
-            "def f(x): return x." + "method(" + ",".join(["1"] * 31) + ")",
-            None,
-            "ignore",
-            (0,),
-            SourceCallableDecision.CALL_FORM,
-        ),
-    ],
-)
-def test_incompatible_whole_body_is_never_materialized(
-    source: str,
-    writer: str | None,
-    policy: TypeHintPolicy,
-    receiver: tuple[int, ...],
-    reason: SourceCallableDecision,
-) -> None:
+def test_invalidated_frame_read_requires_a_live_home() -> None:
+    source = "def f(x):\n if x: return None\n return x"
     tree = ast.parse(source)
     node = tree.body[0]
     assert isinstance(node, ast.FunctionDef)
@@ -163,46 +73,29 @@ def test_incompatible_whole_body_is_never_materialized(
     receipt = SourceCallableBody(
         ("x",),
         reads,
-        receiver,
-        31 if reason == SourceCallableDecision.CALL_FORM else 0,
         msgspec.Raw(b"\xc0"),
     )
-    premise = PythonNamespacePremise(None, 0, 0, (), (), frame_locals_writer=writer)
-    baseline = SimpleTIRGenerator(
-        policy, target_python=(3, 15), namespace_premise=premise
-    )
+    premise = PythonNamespacePremise(None, 0, 0, (), (), frame_locals_writer="writer")
     actual = _NoBodyVisit(
-        policy,
+        "ignore",
         target_python=(3, 15),
         namespace_premise=premise,
         source_callable_bodies=SourceCallableBodies(
             {python_node_source_key(node): receipt}
         ),
     )
-    baseline.visit(ast.parse(source))
-    actual.visit(tree)
-    assert actual.source_callable_decisions == {reason: 1}
-    assert actual.to_json() == baseline.to_json()
+    with pytest.raises(CompatibilityError, match="requires stable frame locals"):
+        actual.visit(tree)
 
 
 def test_selected_body_owns_only_its_source_declaration() -> None:
-    tree = ast.parse(_ECHO)
-    node = tree.body[0]
-    assert isinstance(node, ast.FunctionDef)
-    bodies = SourceCallableBodies({python_node_source_key(node): _echo_body(node, 15)})
     selection = ModuleBodySelection("native_support", roots=("echo",))
-    baseline = SimpleTIRGenerator(
-        target_python=(3, 15), module_body_selection=selection
-    )
-    baseline.visit(ast.parse(_ECHO))
-    actual = _NoBodyVisit(
-        target_python=(3, 15),
-        module_body_selection=selection,
-        source_callable_bodies=bodies,
-    )
+    actual = _NoBodyVisit(target_python=(3, 15), module_body_selection=selection)
+    tree = actual.prepare_source(_ECHO)
     actual.visit(tree)
-    assert actual.source_callable_decisions == {SourceCallableDecision.ACCEPTED: 1}
-    assert actual.to_json(scope="module") == baseline.to_json(scope="module")
+    assert actual.source_callable_decisions == {
+        SourceCallableDecision.ACCEPTED: [python_node_source_key(tree.body[0])]
+    }
 
     class Generated(_NoBodyVisit):
         def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -211,13 +104,9 @@ def test_selected_body_owns_only_its_source_declaration() -> None:
     generated = Generated(
         target_python=(3, 15),
         module_body_selection=selection,
-        source_callable_bodies=bodies,
     )
-    generated.visit(ast.parse(_ECHO))
-    assert generated.source_callable_decisions == {
-        SourceCallableDecision.SOURCE_UNSUPPORTED: 1
-    }
-    assert generated.to_json(scope="module") == baseline.to_json(scope="module")
+    with pytest.raises(CompatibilityError, match="no compiler-issued source body"):
+        generated.visit(generated.prepare_source(_ECHO))
 
 
 def test_capture_relocations_bind_only_the_observable_lexical_reads() -> None:
@@ -238,8 +127,6 @@ def test_capture_relocations_bind_only_the_observable_lexical_reads() -> None:
     body = SourceCallableBody(
         ("left", "right"),
         (left, right),
-        (),
-        0,
         msgspec.Raw(msgspec.msgpack.encode(ops)),
         captures=(
             SourceCapture(left, 1, ((3, 0),)),
@@ -262,7 +149,7 @@ def test_shared_code_owner_rebinds_rust_frame_indices_and_sibling_table() -> Non
 
     symbol = "py.fixture.f"
     at_five = dict(source_line=5, source_end_line=5, col_offset=4, end_col_offset=8)
-    original = [
+    original: list[SimpleIROp] = [
         {"kind": "trace_enter_slot", "value": 0},
         {"kind": "get_attr_generic_obj", "s_value": "attr", **at_five},
         {"kind": "trace_exit"},
@@ -307,10 +194,8 @@ def test_shared_code_owner_rebinds_rust_frame_indices_and_sibling_table() -> Non
         empty,
         (),
     )
-    body = SourceCallableBody(
-        (), (), (), 0, None, frame_without_optional_captures=frame
-    )
-    source = [
+    body = SourceCallableBody((), (), None, frame_without_optional_captures=frame)
+    source: list[dict[str, object]] = [
         {"name": "initializer", "ops": declarations},
         {"name": symbol, "ops": [{**original[0], "s_value": symbol}, *original[1:]]},
         {"name": "borrowed", "ops": borrowed},
@@ -320,7 +205,10 @@ def test_shared_code_owner_rebinds_rust_frame_indices_and_sibling_table() -> Non
     publish_frame_locations(control)
     publish_frame_locations(direct, source_frames={symbol: (body, frame)})
     assert direct == control
-    assert [
-        op["value"] for op in direct[1]["ops"] if op["kind"] == "frame_set_location"
-    ] == [2]
-    assert next(op for op in direct[0]["ops"] if op["kind"] == "const_bytes")["bytes"]
+    published = direct[1]["ops"]
+    tables = direct[0]["ops"]
+    assert isinstance(published, list) and isinstance(tables, list)
+    assert [op["value"] for op in published if op["kind"] == "frame_set_location"] == [
+        2
+    ]
+    assert next(op for op in tables if op["kind"] == "const_bytes")["bytes"]

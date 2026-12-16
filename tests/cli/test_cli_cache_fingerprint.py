@@ -1433,7 +1433,6 @@ def test_cargo_document_capture_bounds_actual_growth_before_parse(
 def test_huge_hex_literals_and_runtime_powers_preserve_binary_backend_and_cache_transport() -> (
     None
 ):
-    import ast
     import io
     import sys
     from molt.frontend import SimpleTIRGenerator
@@ -1454,7 +1453,7 @@ def test_huge_hex_literals_and_runtime_powers_preserve_binary_backend_and_cache_
         for limit in (640, 0):
             sys.set_int_max_str_digits(limit)
             generator = SimpleTIRGenerator()
-            generator.visit(ast.parse(source))
+            generator.visit(generator.prepare_source(source))
             ir = generator.to_json()
             literal_values = {
                 integer_literal_value(bytes(op["bytes"]))

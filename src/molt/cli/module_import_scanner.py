@@ -9,7 +9,7 @@ import ntpath
 import os
 import posixpath
 import stat
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 
 from molt._intrinsic_symbols import INTRINSIC_RUNTIME_ROOTS
@@ -19,11 +19,8 @@ from molt.cli.python_import_topology import PythonImportTopology
 from molt.compiler_analysis import python_import_scan as _source_import_scan
 from molt.cli.models import (
     _CompleteImportScan,
-    _ModuleGraphScanAuthority,
-    _RuntimeImportSupportPolicy,
 )
 from molt.compiler_analysis.python_imports import _ImportScanRequests, _StaticSourcePath
-from molt.compiler_analysis.python_namespace_writes import PythonNamespaceWrite
 from molt.target_python import (
     TargetPythonVersion,
 )
@@ -63,12 +60,9 @@ _RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES = frozenset(
 def _expand_static_package_all_star_children(
     star_modules: tuple[str, ...],
     *,
-    roots: Sequence[Path],
-    stdlib_root: Path,
-    stdlib_allowlist: set[str],
     resolution_cache: _module_resolution._ModuleResolutionCache,
     target_python: TargetPythonVersion,
-    module_graph: Mapping[str, Path] | None = None,
+    module_graph: Mapping[str, Path],
     source_requests: Mapping[str, _ImportScanRequests] | None = None,
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, SourceAllExports]]:
     """Complete source export facts against this operation's actual topology."""
@@ -76,11 +70,7 @@ def _expand_static_package_all_star_children(
     exports_by_module: dict[str, SourceAllExports] = {}
 
     def resolve(name: str) -> Path | None:
-        if module_graph is not None:
-            return module_graph.get(normalize_stdlib_module_name(name) or name)
-        return resolution_cache.resolve_module(
-            name, list(roots), stdlib_root, stdlib_allowlist
-        )
+        return module_graph.get(normalize_stdlib_module_name(name) or name)
 
     for module in dict.fromkeys(star_modules):
         path = resolve(module)
@@ -167,12 +157,9 @@ def _complete_import_scan(
     requests: _ImportScanRequests,
     *,
     source_path: Path,
-    roots: Sequence[Path] | None,
-    stdlib_root: Path | None,
-    stdlib_allowlist: set[str] | None,
     resolution_cache: _module_resolution._ModuleResolutionCache,
     target_python: TargetPythonVersion,
-    module_graph: Mapping[str, Path] | None = None,
+    module_graph: Mapping[str, Path],
     source_requests: Mapping[str, _ImportScanRequests] | None = None,
 ) -> _CompleteImportScan:
     """Resolve every filesystem-derived decision in this operation, including misses."""
@@ -184,17 +171,8 @@ def _complete_import_scan(
         dict.fromkeys((*requests.star_modules, *requests.dynamic_star_modules))
     )
     if stars:
-        if module_graph is None and (
-            roots is None or stdlib_root is None or stdlib_allowlist is None
-        ):
-            raise ValueError(
-                "star-import completion requires current resolution context"
-            )
         star_children, star_exports = _expand_static_package_all_star_children(
             stars,
-            roots=roots or (),
-            stdlib_root=stdlib_root or source_path.parent,
-            stdlib_allowlist=stdlib_allowlist or set(),
             resolution_cache=resolution_cache,
             target_python=target_python,
             module_graph=module_graph,
@@ -299,50 +277,4 @@ def _complete_import_scan(
         requests.source_values,
         tuple(sites),
         tuple(star_exports.items()),
-    )
-
-
-def _writes_import_state(write: PythonNamespaceWrite) -> bool:
-    """Whether a namespace write changes what a later import binds: a hook or
-    ``sys.modules`` mutation, or a store of ``builtins.__import__`` (named, or
-    under a computed name)."""
-    if write.construct in ("import_hooks", "import_binding"):
-        return True
-    return (
-        write.construct in {"attribute", "setattr", "namespace", "module_escape"}
-        and write.module == "builtins"
-        and write.name in (None, "__import__")
-    )
-
-
-def _module_graph_needs_runtime_import_support(
-    *,
-    module_graph: Mapping[str, Path],
-    scan_authority: _ModuleGraphScanAuthority,
-    reached_writes: Iterable[tuple[str, PythonNamespaceWrite]],
-) -> _RuntimeImportSupportPolicy:
-    """Whether the closed graph needs the Python import machinery.
-
-    A literal import names its module, and the module registry serves it
-    (bedrock §13 D8, HF-841). The machinery is needed only when reached code
-    may call an import entry point (each scan's execution-region bit, which a
-    source that was not scanned claims), or when some module writes the
-    import state (``reached_writes`` carries each writer's module). The
-    machinery's own modules are exempt from both. The decision reads facts
-    and no source.
-    """
-    scan_authority.validate_graph(module_graph)
-    scan_authority.validate_source_generations()
-    exempt = _RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES
-    return _RuntimeImportSupportPolicy(
-        needs_runtime_import_support=any(
-            source.uses_runtime_import_protocol
-            for source in scan_authority.sources
-            if source.module_name not in exempt
-        )
-        or any(
-            _writes_import_state(write)
-            for writer, write in reached_writes
-            if writer not in exempt
-        ),
     )

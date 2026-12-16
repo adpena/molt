@@ -3833,8 +3833,13 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_exceptiongroup_combine",
+        symbol: "molt_exception_traceback",
         arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_exceptiongroup_combine",
+        arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -5944,6 +5949,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_iter_sentinel",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_iterator_send",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -18350,6 +18360,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_exception_trace_prepend__molt_context_66fa900595616b00",
         },
+        "molt_exception_traceback" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_exception_traceback__molt_context_66fa900595616b00",
+        },
         "molt_exception_with_traceback" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_exception_with_traceback__molt_context_66fa900595616b00",
@@ -19325,10 +19339,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_get_attr_ptr" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_get_attr_ptr__molt_context_66fa900595616b00",
-        },
-        "molt_get_attr_special" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_get_attr_special__molt_context_66fa900595616b00",
         },
         "molt_get_awaitable" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -21090,6 +21100,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_iter_sentinel__molt_context_66fa900595616b00",
         },
+        "molt_iterator_send" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_iterator_send__molt_context_66fa900595616b00",
+        },
         "molt_iterator_throw" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_iterator_throw__molt_context_66fa900595616b00",
@@ -21994,6 +22008,22 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_marshal_version__molt_context_66fa900595616b00",
         },
+        "molt_match_class" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_match_class__molt_context_66fa900595616b00",
+        },
+        "molt_match_keys" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_match_keys__molt_context_66fa900595616b00",
+        },
+        "molt_match_mapping" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_match_mapping__molt_context_66fa900595616b00",
+        },
+        "molt_match_sequence" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_match_sequence__molt_context_66fa900595616b00",
+        },
         "molt_math_acos" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_math_acos__molt_context_66fa900595616b00",
@@ -22349,6 +22379,14 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_module_capi_register" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_module_capi_register__molt_context_66fa900595616b00",
+        },
+        "molt_module_constant" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_module_constant__molt_context_66fa900595616b00",
+        },
+        "molt_module_constants_install" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_module_constants_install__molt_context_66fa900595616b00",
         },
         "molt_module_create" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

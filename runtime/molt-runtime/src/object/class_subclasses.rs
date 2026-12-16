@@ -96,6 +96,25 @@ pub(crate) unsafe fn forget(class: *mut u8, bases_bits: u64) {
 /// before its storage is freed, so no visited class can be freed meanwhile.
 /// `visit` must not reenter this module or run Python.
 pub(crate) fn for_each_descendant(class: *mut u8, mut visit: impl FnMut(*mut u8)) {
+    walk_descendants(class, |sub| {
+        visit(sub);
+        true
+    });
+}
+
+/// Run `inherit` under the edge lock. CPython holds the type lock across
+/// `type_ready_inherit` and `set_flags_recursive`. A descendant walk holds
+/// this lock, so a class that copies inherited flags cannot read a base's
+/// old flags and write them after the walk has published the new ones.
+/// `inherit` must not reenter this module or run Python.
+pub(crate) fn inherit_under_walk_lock<R>(inherit: impl FnOnce() -> R) -> R {
+    let _edges = edges();
+    inherit()
+}
+
+/// Visit each descendant once, below `class`. A visit that returns false
+/// keeps the walk out of that subclass's own subclasses.
+pub(crate) fn walk_descendants(class: *mut u8, mut visit: impl FnMut(*mut u8) -> bool) {
     // Most mutations (every one during a class's own creation) find a class
     // that never had a subclass; they skip the lock.
     if !unsafe { super::class_storage::class_has_subclass(class) } {
@@ -108,7 +127,9 @@ pub(crate) fn for_each_descendant(class: *mut u8, mut visit: impl FnMut(*mut u8)
     let mut seen: HashSet<usize, RegistryAddressHash> = direct.iter().copied().collect();
     let mut pending: Vec<usize> = direct.iter().copied().collect();
     while let Some(base) = pending.pop() {
-        visit(base as *mut u8);
+        if !visit(base as *mut u8) {
+            continue;
+        }
         if let Some(subclasses) = edges.get(&base) {
             for &sub in subclasses {
                 if seen.insert(sub) {

@@ -313,7 +313,8 @@ impl RenamePlan {
                 match pos {
                     DefPos::Arg => false,
                     DefPos::Op(i) => {
-                        func.block(block).ops[i].opcode == super::OpCode::SplicedFrameSlot
+                        !molt_ir::tir::values::ValueKind::of_definition(&func.block(block).ops[i])
+                            .can_join()
                     }
                 }
             })

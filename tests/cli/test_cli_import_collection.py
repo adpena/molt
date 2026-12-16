@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tests.cli.native_link_test_support import resolve_native_artifact_plan
 from tests.cli.frontend_test_support import prepare_entry_analysis
 from tests.build_record_launcher import reported_launch_products
 from tests.application_entry_support import fixture_application_entries
@@ -8,7 +9,6 @@ from molt.compiler_analysis.python_function_kind import FunctionKind
 
 from tests.source_declaration_support import module_function
 
-from collections.abc import Iterable
 from molt.compiler_analysis.python_import_redirects import NO_IMPORT_REDIRECTS
 from molt import compiled_symbols
 
@@ -16,10 +16,7 @@ from molt._wasm_abi_generated import compiled_execution_symbol
 
 from molt.compilation_target import resolve_artifact_target
 from molt.compilation_target import TargetKind
-from molt.compiler_analysis.python_import_scan import SourceImportPurpose
-from molt.compiler_analysis.python_namespace_writes import PythonNamespaceWrite
 from tests.artifact_targets import artifact_target as _target
-from tests.class_model_support import class_model
 
 from tests.wasm_execution_manifest import wasm_execution_launch
 
@@ -41,7 +38,6 @@ from tests.runtime_build_identity_helper import native_runtime_build_inputs
 
 from molt.cli.cache_keys import FunctionDigests
 
-from molt.compiler_analysis import native_support_slice
 from molt.compiler_analysis import python_import_scan as _source_import_scan
 
 import ast
@@ -68,7 +64,7 @@ from dataclasses import replace
 from multiprocessing.context import BaseContext
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Collection, Iterator, Literal, Mapping, Sequence, cast
+from typing import Any, Callable, Iterator, Literal, Mapping, Sequence, cast
 
 import msgpack
 import pytest
@@ -102,8 +98,6 @@ from molt.cli import link_pipeline as cli_link_pipeline
 from molt.cli import maintenance as cli_maintenance
 from molt.cli import module_cache as cli_module_cache
 from molt.cli import module_dependencies as cli_module_dependencies
-from molt.cli import module_graph_cache as cli_module_graph_cache
-from molt.cli import module_graph_discovery as cli_module_graph_discovery
 from molt.cli import module_import_scanner as cli_module_import_scanner
 from molt.cli import module_resolution as cli_module_resolution
 from molt.cli import module_source as cli_module_source
@@ -124,13 +118,8 @@ from molt.cli.backend_artifact_contract import (
     BackendArtifactValidation,
     resolve_backend_artifact_contract,
 )
-from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
 from molt.cli.extension_manifest import _default_molt_c_api_version
 from molt.cli.models import (
-    RuntimeImportMachinery,
-    _ModuleGraphScanAuthority,
-    _RuntimeImportSupportPolicy,
-    _ModuleSourceScanAuthority,
     _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
     _ExternalNativeCallableExport,
     _ExternalNativeModuleAttrPublishSpec,
@@ -145,7 +134,6 @@ from molt.cli.external_native import (
 )
 from molt.cli.frontend_parallel import _FrontendWorkerResourceDecision
 from molt.compiler_analysis.python_imports import (
-    ImportScanMode,
     ModuleSourceRole,
     _ImportScanRequests,
     _StaticSourceExecutionRequest,
@@ -228,7 +216,6 @@ from tests.process_guard_common import (
     hung_child_marker,
     stop_test_processes_carrying,
 )
-from tests.source_record_test_support import replace_source_record, source_records
 from molt.cli import build_locks as cli_build_locks
 from molt.cli import env_paths as cli_env_paths
 from molt.cli import extension_manifest as cli_extension_manifest
@@ -389,25 +376,6 @@ def _enable_fake_backend_daemon_unix_socket(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(BACKEND_EXECUTION.socket, "AF_UNIX", 1, raising=False)
-
-
-def _func_metadata(
-    *,
-    params: int,
-    defaults: list[dict[str, object]] | None = None,
-    kind: str = "sync",
-    has_decorators: bool = False,
-    posonly: int = 0,
-    kwonly: int = 0,
-) -> dict[str, object]:
-    return {
-        "params": params,
-        "defaults": defaults or [],
-        "posonly": posonly,
-        "kwonly": kwonly,
-        "kind": kind,
-        "has_decorators": has_decorators,
-    }
 
 
 def _compile_c_object(tmp_path: Path, name: str, source: str) -> Path:
@@ -696,7 +664,12 @@ def test_module_resolution_cache_snapshots_prefixed_root_env(
     monkeypatch.setenv("MOLT_MODULE_ROOTS", f"upstream.pkg={first}")
     cache = cli_module_resolution._ModuleResolutionCache()
     assert (
-        cache.resolve_module("upstream.pkg", [tmp_path], stdlib_root, set())
+        cli_module_resolution._resolve_module_path(
+            "upstream.pkg",
+            [tmp_path],
+            module_root_aliases=cache.module_root_aliases,
+            import_topology=cache.import_topology,
+        )
         == first_init
     )
     assert (
@@ -706,12 +679,22 @@ def test_module_resolution_cache_snapshots_prefixed_root_env(
 
     monkeypatch.setenv("MOLT_MODULE_ROOTS", f"upstream.pkg={second}")
     assert (
-        cache.resolve_module("upstream.pkg", [tmp_path], stdlib_root, set())
+        cli_module_resolution._resolve_module_path(
+            "upstream.pkg",
+            [tmp_path],
+            module_root_aliases=cache.module_root_aliases,
+            import_topology=cache.import_topology,
+        )
         == first_init
     )
     cache = cli_module_resolution._ModuleResolutionCache()
     assert (
-        cache.resolve_module("upstream.pkg", [tmp_path], stdlib_root, set())
+        cli_module_resolution._resolve_module_path(
+            "upstream.pkg",
+            [tmp_path],
+            module_root_aliases=cache.module_root_aliases,
+            import_topology=cache.import_topology,
+        )
         == second_init
     )
     assert (
@@ -745,7 +728,7 @@ def _frontend_main_ops_for_import_source(
     source: str, **kwargs: object
 ) -> list[dict[str, object]]:
     gen = SimpleTIRGenerator(**kwargs)
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     return next(func["ops"] for func in ir["functions"] if func["name"] == "molt_main")
 
@@ -835,21 +818,20 @@ def test_deferred_relative_import_preserves_call_time_globals_transaction() -> N
         known_modules={"pkg", "pkg.child", "other.pkg", "other.pkg.child"},
         module_source_role="user",
     )
-    gen.visit(
-        ast.parse(
-            "def load():\n    from .child import value\n__package__ = 'other.pkg'\n"
-        )
-    )
+    from tests.source_declaration_support import assert_shared_tuple
+    from tests.test_frontend_builtin_call_lowering import _statement_import
+
+    source = "def load():\n    from .child import value\n__package__ = 'other.pkg'\n"
+    gen.visit(gen.prepare_source(source))
     functions = gen.to_json()["functions"]
     load_ops = next(
         function["ops"]
         for function in functions
         if str(function["name"]).endswith(".load")
     )
-    calls = _frontend_import_transaction_calls(load_ops)
-    assert ("child", ("value",), 1, False) in calls
-    assert ("pkg.child", ("value",), 0, False) not in calls
-    assert ("other.pkg.child", ("value",), 0, False) not in calls
+    args = _statement_import(load_ops, "child", relative_level=1)
+    assert_shared_tuple(gen, source, load_ops, args[3], ("value",))
+    assert not _frontend_import_transaction_calls(load_ops)
 
 
 def test_import_transaction_implementation_modules_use_bootstrap_imports() -> None:
@@ -883,7 +865,9 @@ def test_bootstrap_module_functions_still_use_public_import_transactions(
         known_modules={"os", "sys"},
         module_source_role=module_source_role,
     )
-    gen.visit(ast.parse("import sys\ndef load():\n    import os\n    return os\n"))
+    gen.visit(
+        gen.prepare_source("import sys\ndef load():\n    import os\n    return os\n")
+    )
     functions = gen.to_json()["functions"]
     body = next(
         function["ops"] for function in functions if function["name"] == "molt_main"
@@ -895,7 +879,10 @@ def test_bootstrap_module_functions_still_use_public_import_transactions(
     )
     assert any(_is_compiler_root(op) for op in body)
     assert not _frontend_import_transaction_calls(body)
-    assert ("os", (), 0, True) in _frontend_import_transaction_calls(load)
+    from tests.test_frontend_builtin_call_lowering import _statement_import
+
+    members = _statement_import(load, "os")[3]
+    assert any(op["kind"] == "const_none" and op["out"] == members for op in load)
     assert all(not _is_compiler_root(op) for op in load)
 
 
@@ -919,234 +906,6 @@ def test_user_module_bootstrap_spelling_keeps_public_import_transactions(
     calls = _frontend_import_transaction_calls(ops)
     assert ("os", (), 0, True) in calls
     assert ("sys", (), 0, True) in calls
-
-
-@pytest.mark.long_pole
-@pytest.mark.parametrize("target", ["native", "wasm"])
-def test_prepare_entry_module_graph_adds_runtime_import_support_once(
-    tmp_path: Path,
-    target: str,
-) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text(
-        "import importlib\nvalue = importlib.import_module('json')\n", encoding="utf-8"
-    )
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    module_reasons: dict[str, set[str]] = {}
-
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=True,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target(target),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert prepared.runtime_import_support_policy.needs_runtime_import_support
-    assert "importlib.util" in prepared.module_graph
-    assert "importlib.machinery" in prepared.module_graph
-    # Bedrock 13 S4 admission: the support roots are the import transaction's
-    # declared runtime roots (manifest.pyi `# runtime-roots:`) with their
-    # package parents; `sys` is a runtime-builtin row. The meta-path walk
-    # loads the warning provider for an empty sys.meta_path.
-    for name in ("importlib", "importlib.machinery", "_warnings", "zipimport"):
-        assert cli_models.ModuleReason.RUNTIME_IMPORT_ROOT in module_reasons[name]
-    # Every other module reaches the plan through a Python owner that imports
-    # it, as in CPython; importlib.util is not a root.
-    assert (
-        cli_models.ModuleReason.RUNTIME_IMPORT_ROOT
-        not in module_reasons["importlib.util"]
-    )
-    # Unknown metadata selects from the existing dispatch surface, not all
-    # statically discovered application sources.
-    custody = prepared.runtime_import_scan_custody
-    assert custody is not None
-    custody.validate_graph(prepared.module_graph)
-    assert set(custody.modules).issubset(prepared.runtime_import_dispatch_roots)
-
-
-def test_materialize_import_plan_does_not_rescan_importlib_support(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("value = 1\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-
-    def fail_extend_module_graph_with_closure(*args: object, **kwargs: object) -> None:
-        raise AssertionError("import plan materialization must not rescan closures")
-
-    monkeypatch.setattr(
-        cli_module_graph_discovery,
-        "_extend_module_graph_with_closure",
-        fail_extend_module_graph_with_closure,
-    )
-
-    artifacts_root = tmp_path / "tmp" / "acceptance" / "runs" / "unique" / "build"
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=artifacts_root,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert (
-        import_plan.runtime_import_support_policy
-        == prepared.runtime_import_support_policy
-    )
-    assert "demo" in import_plan.module_graph
-
-
-@_source_tree_fingerprint_transaction()
-def test_materialize_import_plan_retains_external_native_artifact_plan(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root, _artifact_path, _manifest_path = _write_external_native_package(
-        tmp_path,
-        native_archives=native_archives,
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("import nativepkg\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-    )
-    assert policy_error is None
-    assert policy is not None
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert import_plan.native_artifact_plan == policy.native_artifact_plan
-    assert (
-        import_plan.native_artifact_plan.digest()
-        == policy.native_artifact_plan.digest()
-    )
-    assert import_plan.native_artifact_plan.artifacts[0].module == "nativepkg._native"
-    assert "nativepkg._native" in import_plan.known_modules
-    assert "nativepkg._native" not in import_plan.module_graph
-    assert "nativepkg._native" not in import_plan.direct_call_modules
-
-
-@_source_tree_fingerprint_transaction()
-def test_materialize_import_plan_keeps_runtime_dispatch_native_artifact(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root, _artifact_path, _manifest_path = _write_external_native_package(
-        tmp_path,
-        native_archives=native_archives,
-        manifest_overrides={"python_exports": ["nativepkg.dynamic"]},
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("print('demo')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-    )
-    assert policy_error is None
-    assert policy is not None
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    prepared = replace(
-        prepared,
-        runtime_import_dispatch_roots=frozenset({"nativepkg.dynamic"}),
-    )
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert import_plan.native_artifact_plan.artifacts
-    assert import_plan.native_artifact_plan.artifacts[0].module == "nativepkg._native"
-    assert "nativepkg._native" in import_plan.known_modules
-    assert "nativepkg._native" not in import_plan.direct_call_modules
 
 
 def test_source_extension_runtime_python_imports_detects_c_import_calls() -> None:
@@ -1270,108 +1029,6 @@ def test_source_extension_eager_import_function_name_precise_cython_modinit() ->
     assert not eager(None)
 
 
-@_source_tree_fingerprint_transaction()
-def test_materialize_import_plan_adds_native_runtime_python_import_closure(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root = tmp_path / "site"
-    source_path = tmp_path / "native_sources" / "native_exec.c"
-    support_path = external_root / "nativepkg" / "exceptions.py"
-    source_path.parent.mkdir(parents=True)
-    support_path.parent.mkdir(parents=True)
-    source_path.write_text(
-        """
-        static int exec(PyObject *module) {
-            PyImport_ImportModule("math");
-            IMPORT_GLOBAL("nativepkg.exceptions", ComplexWarning);
-            return 0;
-        }
-        """,
-        encoding="utf-8",
-    )
-    support_path.write_text(
-        "class ComplexWarning(RuntimeWarning):\n    pass\n",
-        encoding="utf-8",
-    )
-    support_sha = hashlib.sha256(support_path.read_bytes()).hexdigest()
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="_native",
-        artifact_name="_native.molt.wasm",
-        derive_runtime_imports=True,
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "python_exports": ["nativepkg.dynamic"],
-            "sources": [str(source_path)],
-        },
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("print('demo')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-    artifact = policy.native_artifact_plan.artifacts[0]
-    assert artifact.runtime_python_imports == ("math",)
-    assert artifact.runtime_python_import_modules == ("nativepkg.exceptions",)
-    assert ("nativepkg/exceptions.py", support_sha) in artifact.support_file_sha256
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    prepared = replace(
-        prepared,
-        runtime_import_dispatch_roots=frozenset({"nativepkg.dynamic"}),
-    )
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert "math" in import_plan.module_graph
-    assert "math" in import_plan.direct_call_modules
-    assert "nativepkg.exceptions" in import_plan.module_graph
-    assert "nativepkg.exceptions" in import_plan.direct_call_modules
-    assert "native_runtime_python_import" in module_reasons["math"]
-    assert "native_support_source" in module_reasons["nativepkg.exceptions"]
-    assert not any(
-        name.startswith("tmp.acceptance") for name in import_plan.module_graph
-    )
-
-
 def _sealed_manifest_custody_overrides() -> dict[str, Any]:
     """Overrides that mark a manifest as a sealed extension root.
 
@@ -1460,15 +1117,20 @@ def test_sealed_manifest_runtime_import_field_is_self_contained_without_source(
         program_module_roots=(),
         json_output=False,
         target=admit_target("wasm"),
-        target_python=selected_target,
     )
-    # A frontend older than the target compiles every source it parses
-    # (target_python._parse_source_for_target); this source parses on all.
-    assert parsed_targets and set(parsed_targets) == {selected_target}
-    assert collected_targets and set(collected_targets) == {selected_target}
     assert policy_error is None
     assert policy is not None
-    artifact = policy.native_artifact_plan.artifacts[0]
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=admit_target("wasm"),
+        target_python=selected_target,
+    )
+    assert plan_errors == []
+    assert plan is not None
+    assert parsed_targets and set(parsed_targets) == {selected_target}
+    assert collected_targets and set(collected_targets) == {selected_target}
+    artifact = plan.artifacts[0]
     # The stdlib import went to the AOT import-graph closure; the
     # package-internal C-only import got staged as a support module even though
     # no C source (and no Python importer) named it.
@@ -1542,7 +1204,7 @@ def test_attested_runtime_module_without_python_source_survives_admission(
         relative_module="_native",
         manifest_overrides={"runtime_python_import_modules": [imported_module]},
     )
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("native"),
@@ -1585,412 +1247,6 @@ def test_runtime_import_producer_replaces_stale_facts_and_records_empty_closure(
     )
     assert errors == []
     assert manifest["runtime_python_import_modules"] == list(source_imports)
-
-
-@_source_tree_fingerprint_transaction()
-def test_materialize_import_plan_adds_reachable_native_support_source_closure(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root = tmp_path / "site"
-    support_path = external_root / "nativepkg" / "ndimage" / "_filters.py"
-    support_path.parent.mkdir(parents=True)
-    support_path.write_text(
-        "from . import _ni_label\n\n"
-        "def gaussian_filter(value):\n"
-        "    return _ni_label.label(value)\n",
-        encoding="utf-8",
-    )
-    support_sha = hashlib.sha256(support_path.read_bytes()).hexdigest()
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="ndimage._nd_image",
-        artifact_name="_nd_image.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "support_files": [
-                {
-                    "path": "nativepkg/ndimage/_filters.py",
-                    "sha256": support_sha,
-                }
-            ],
-            "callable_exports": [
-                {
-                    "module": "nativepkg.ndimage",
-                    "name": "gaussian_filter",
-                    "binding": "module_attr",
-                    "provider_module": "nativepkg.ndimage._filters",
-                    "abi": "molt.object_callargs_v1",
-                }
-            ],
-        },
-    )
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="ndimage._ni_label",
-        artifact_name="_ni_label.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "python_exports": ["nativepkg.ndimage._ni_label"],
-        },
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("print('demo')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    prepared = replace(
-        prepared,
-        runtime_import_dispatch_roots=frozenset({"nativepkg.ndimage.gaussian_filter"}),
-    )
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert "nativepkg.ndimage._filters" in import_plan.module_graph
-    assert "nativepkg.ndimage._filters" in import_plan.direct_call_modules
-    assert [
-        artifact.module for artifact in import_plan.native_artifact_plan.artifacts
-    ] == ["nativepkg.ndimage._nd_image", "nativepkg.ndimage._ni_label"]
-    assert "nativepkg.ndimage._ni_label" not in import_plan.module_graph
-    assert "nativepkg.ndimage._ni_label" in import_plan.known_modules
-
-
-@pytest.mark.long_pole
-@_source_tree_fingerprint_transaction()
-def test_materialize_import_plan_closes_cross_package_native_support_source(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root = tmp_path / "site"
-    filters_path = external_root / "scipy" / "ndimage" / "_filters.py"
-    util_path = external_root / "scipy" / "_lib" / "_util.py"
-    exceptions_path = external_root / "numpy" / "exceptions.py"
-    filters_path.parent.mkdir(parents=True)
-    util_path.parent.mkdir(parents=True)
-    exceptions_path.parent.mkdir(parents=True)
-    filters_path.write_text(
-        "import math\n"
-        "from scipy._lib._util import normalize_axis_index\n\n"
-        "def gaussian_filter(value):\n"
-        "    return normalize_axis_index(value, math.prod((3,)))\n",
-        encoding="utf-8",
-    )
-    util_path.write_text(
-        "from numpy.exceptions import AxisError\n\n"
-        "def normalize_axis_index(axis, ndim):\n"
-        "    if axis < 0:\n"
-        "        raise AxisError(axis)\n"
-        "    return axis\n",
-        encoding="utf-8",
-    )
-    exceptions_path.write_text(
-        "class AxisError(Exception):\n    pass\n",
-        encoding="utf-8",
-    )
-    filters_sha = hashlib.sha256(filters_path.read_bytes()).hexdigest()
-    util_sha = hashlib.sha256(util_path.read_bytes()).hexdigest()
-    exceptions_sha = hashlib.sha256(exceptions_path.read_bytes()).hexdigest()
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="numpy",
-        relative_module="_core._multiarray_umath",
-        artifact_name="_multiarray_umath.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "python_exports": ["numpy"],
-            "support_files": [
-                {
-                    "path": "numpy/exceptions.py",
-                    "sha256": exceptions_sha,
-                }
-            ],
-        },
-    )
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="scipy",
-        relative_module="ndimage._nd_image",
-        artifact_name="_nd_image.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "support_files": [
-                {
-                    "path": "scipy/ndimage/_filters.py",
-                    "sha256": filters_sha,
-                },
-                {
-                    "path": "scipy/_lib/_util.py",
-                    "sha256": util_sha,
-                },
-            ],
-            "callable_exports": [
-                {
-                    "module": "scipy.ndimage",
-                    "name": "gaussian_filter",
-                    "binding": "module_attr",
-                    "provider_module": "scipy.ndimage._filters",
-                    "abi": "molt.object_callargs_v1",
-                }
-            ],
-        },
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("import numpy\nprint(numpy)\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "numpy scipy")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    prepared = replace(
-        prepared,
-        runtime_import_dispatch_roots=frozenset({"scipy.ndimage.gaussian_filter"}),
-    )
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert [
-        artifact.module for artifact in import_plan.native_artifact_plan.artifacts
-    ] == ["numpy._core._multiarray_umath", "scipy.ndimage._nd_image"]
-    assert "scipy.ndimage._filters" in import_plan.direct_call_modules
-    assert "math" in import_plan.direct_call_modules
-    assert "math" in import_plan.runtime_import_dispatch_roots
-    assert "scipy._lib._util" in import_plan.direct_call_modules
-    assert "scipy._lib" in import_plan.known_modules
-    assert "scipy._lib" in import_plan.runtime_import_dispatch_roots
-    assert "scipy._lib._array_api" not in import_plan.runtime_import_dispatch_roots
-    assert "numpy.exceptions" in import_plan.direct_call_modules
-    assert "numpy.exceptions" in import_plan.known_modules
-    assert "numpy" in import_plan.runtime_import_dispatch_roots
-    native_init_modules = {
-        spec.module
-        for spec in import_plan.native_artifact_plan.native_module_init_specs()
-    }
-    assert "scipy._lib" in native_init_modules
-    assert "scipy._lib._util" in native_init_modules
-    assert "numpy.exceptions" in native_init_modules
-    assert "native_support_source" in module_reasons["scipy.ndimage._filters"]
-    assert "native_support_source_closure" in module_reasons["math"]
-    assert "native_support_source" in module_reasons["scipy._lib._util"]
-    assert "native_support_source" in module_reasons["numpy.exceptions"]
-
-
-@_source_tree_fingerprint_transaction()
-def test_materialize_import_plan_preserves_source_and_lowers_selected_native_support(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root = tmp_path / "site"
-    support_path = external_root / "nativepkg" / "ndimage" / "_filters.py"
-    support_path.parent.mkdir(parents=True)
-    support_path.write_text(
-        "import math\n"
-        "import re\n\n"
-        "def gaussian_filter(value):\n"
-        "    return math.floor(value)\n\n"
-        "def unused_regex_helper(value):\n"
-        "    return re.compile(str(value))\n",
-        encoding="utf-8",
-    )
-    support_sha = hashlib.sha256(support_path.read_bytes()).hexdigest()
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="ndimage._nd_image",
-        artifact_name="_nd_image.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "support_files": [
-                {
-                    "path": "nativepkg/ndimage/_filters.py",
-                    "sha256": support_sha,
-                }
-            ],
-            "callable_exports": [
-                {
-                    "module": "nativepkg.ndimage",
-                    "name": "gaussian_filter",
-                    "binding": "module_attr",
-                    "provider_module": "nativepkg.ndimage._filters",
-                    "abi": "molt.object_callargs_v1",
-                }
-            ],
-        },
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("print('demo')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    prepared = replace(
-        prepared,
-        runtime_import_dispatch_roots=frozenset({"nativepkg.ndimage.gaussian_filter"}),
-    )
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    module = "nativepkg.ndimage._filters"
-    compiled_path = import_plan.module_graph[module]
-    authority = import_plan.scan_authority.by_module[module]
-    assert compiled_path == support_path.resolve() == authority.source_path
-    assert authority.source_sha256 == support_sha
-    assert hashlib.sha256(compiled_path.read_bytes()).hexdigest() == support_sha
-    assert authority.body_selection.roots == ("gaussian_filter",)
-    assert import_plan.native_support_function_roots_by_module[module] == (
-        "gaussian_filter",
-    )
-    generator = SimpleTIRGenerator(
-        module_name=module,
-        source_path=str(compiled_path),
-        known_modules=set(import_plan.known_modules),
-        direct_call_modules=set(import_plan.direct_call_modules),
-        stdlib_allowlist=set(import_plan.stdlib_allowlist),
-        native_callable_exports=(
-            import_plan.native_artifact_plan.native_callable_exports_by_qualified_name()
-        ),
-        module_body_selection=authority.body_selection,
-        target_python=prepared.target_python.feature_version,
-        module_source_role="user",
-    )
-    generator.visit(
-        ast.parse(
-            compiled_path.read_text(encoding="utf-8"), filename=str(compiled_path)
-        )
-    )
-    functions = generator.to_json()["functions"]
-    names = {function["name"] for function in functions}
-    strings = {
-        op.get("s_value")
-        for function in functions
-        for op in function["ops"]
-        if op.get("kind") == "const_str"
-    }
-    assert "py.nativepkg.ndimage._filters.gaussian_filter" in names
-    assert "py.nativepkg.ndimage._filters.unused_regex_helper" not in names
-    assert "math" in strings
-    assert "re" not in strings
-    assert "native_support_source" in module_reasons[module]
 
 
 def test_source_extension_runtime_python_import_scan_filters_import_callees() -> None:
@@ -2074,7 +1330,7 @@ def test_source_extension_manifest_runtime_python_imports_rejects_partial_closur
         encoding="utf-8",
     )
     manifest_path = tmp_path / "artifact.extension_manifest.json"
-    manifest: dict[str, Any] = {
+    manifest: dict[str, object] = {
         "object_closure": {
             "objects": [
                 {
@@ -2113,2050 +1369,6 @@ def test_source_extension_manifest_runtime_python_imports_rejects_partial_closur
     )
     assert publication_errors == errors
     assert manifest["runtime_python_import_modules"] == ["nativepkg.persisted"]
-
-
-@_source_tree_fingerprint_transaction()
-def test_materialize_import_plan_adds_capsule_provider_runtime_import_closure(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root = tmp_path / "site"
-    provider_source = tmp_path / "provider.c"
-    provider_source.write_text(
-        "static int module_exec(PyObject *module) {\n"
-        '    IMPORT_GLOBAL("math", "floor", floor_obj);\n'
-        '    PyImport_ImportModule("nativepkg._internal");\n'
-        '    important("not_a_module");\n'
-        "    return 0;\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    internal_path = external_root / "nativepkg" / "_internal.py"
-    exceptions_path = external_root / "nativepkg" / "exceptions.py"
-    internal_path.parent.mkdir(parents=True)
-    internal_path.write_text(
-        "import re\n"
-        "from nativepkg.exceptions import AxisError\n\n"
-        "def dtype_error(value):\n"
-        "    return AxisError(value)\n",
-        encoding="utf-8",
-    )
-    exceptions_path.write_text(
-        "class AxisError(Exception):\n    pass\n",
-        encoding="utf-8",
-    )
-    capsule = "nativepkg.core._multiarray_umath._ARRAY_API"
-    wasm_manifest = {
-        "target_triple": "wasm32-wasip1",
-        "platform_tag": "wasm32_wasip1",
-        "runtime_linkage": "static_link",
-        "artifact_kind": "wasm_relocatable_object",
-    }
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="core._multiarray_umath",
-        artifact_name="_multiarray_umath.molt.wasm",
-        derive_runtime_imports=True,
-        manifest_overrides={
-            **wasm_manifest,
-            "python_exports": ["nativepkg"],
-            "sources": [str(provider_source)],
-            "provided_capsules": [capsule],
-        },
-    )
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="consumer",
-        artifact_name="consumer.molt.wasm",
-        manifest_overrides={
-            **wasm_manifest,
-            "object_closure": {"required_capsules": [capsule]},
-        },
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("print('demo')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    prepared = replace(
-        prepared,
-        runtime_import_dispatch_roots=frozenset({"nativepkg.consumer"}),
-    )
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    by_module = {
-        artifact.module: artifact
-        for artifact in import_plan.native_artifact_plan.artifacts
-    }
-    provider = by_module["nativepkg.core._multiarray_umath"]
-    assert provider.runtime_python_imports == ("math",)
-    # The exported package root (python_exports=["nativepkg"]) joins the native
-    # runtime-import/support closure so its __init__.py is compiled to host the
-    # exports, alongside the modules the C source dynamically imports. See
-    # test_entry_native_package_import_compiles_package_init_closure.
-    assert provider.runtime_python_import_modules == (
-        "nativepkg",
-        "nativepkg._internal",
-        "nativepkg.exceptions",
-    )
-    assert "not_a_module" not in import_plan.module_graph
-    assert "math" in import_plan.module_graph
-    assert "math" in import_plan.runtime_import_dispatch_roots
-    assert "native_runtime_python_import" in module_reasons["math"]
-    assert "nativepkg._internal" in import_plan.direct_call_modules
-    assert "nativepkg.exceptions" in import_plan.direct_call_modules
-    assert "native_support_source" in module_reasons["nativepkg._internal"]
-    assert "native_support_source" in module_reasons["nativepkg.exceptions"]
-    internal_source = import_plan.module_graph["nativepkg._internal"].read_text(
-        encoding="utf-8"
-    )
-    assert "import re" in internal_source
-    assert "def dtype_error" in internal_source
-
-
-@pytest.mark.long_pole
-@pytest.mark.parametrize("mixed_package_state", [False, True])
-@_source_tree_fingerprint_transaction()
-def test_materialize_import_plan_compiles_native_runtime_package_import_init(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    mixed_package_state: bool,
-) -> None:
-    external_root = tmp_path / "site"
-    source_path = tmp_path / "native_exec.c"
-    source_path.write_text(
-        "static int exec(PyObject *module) {\n"
-        '    PyImport_ImportModule("nativepkg");\n'
-        "    return 0;\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    package_init = external_root / "nativepkg" / "__init__.py"
-    child_path = external_root / "nativepkg" / "_child.py"
-    expired_path = external_root / "nativepkg" / "_expired.py"
-    package_init.parent.mkdir(parents=True)
-    package_source = "from . import _child\n"
-    if mixed_package_state:
-        package_source += (
-            "if flag is None:\n"
-            "    __package__ = 'nativepkg.alt'\n"
-            "else:\n"
-            "    __package__ = choose_package()\n"
-            "from . import _expired\n"
-            "EXPIRED = _expired.EXPIRED\n"
-        )
-    else:
-        package_source += "from ._expired import EXPIRED\n"
-    package_init.write_text(package_source + "VALUE = _child.VALUE\n", encoding="utf-8")
-    child_path.write_text("VALUE = 42\n", encoding="utf-8")
-    expired_path.write_text("EXPIRED = {'old': 'new'}\n", encoding="utf-8")
-    expected_support = {
-        "nativepkg/_child.py": child_path,
-        "nativepkg/_expired.py": expired_path,
-    }
-    expected_modules = {"nativepkg", "nativepkg._child", "nativepkg._expired"}
-    if mixed_package_state:
-        alternate = package_init.parent / "alt"
-        alternate.mkdir()
-        alternate_init = alternate / "__init__.py"
-        alternate_expired = alternate / "_expired.py"
-        alternate_init.write_text("", encoding="utf-8")
-        alternate_expired.write_text(
-            "EXPIRED = {'known': 'branch'}\n", encoding="utf-8"
-        )
-        expected_support.update(
-            {
-                "nativepkg/alt/__init__.py": alternate_init,
-                "nativepkg/alt/_expired.py": alternate_expired,
-            }
-        )
-        expected_modules.update({"nativepkg.alt", "nativepkg.alt._expired"})
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="_native",
-        artifact_name="_native.molt.wasm",
-        derive_runtime_imports=True,
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "python_exports": ["nativepkg.dynamic"],
-            "sources": [str(source_path)],
-        },
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("print('demo')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-    artifact = policy.native_artifact_plan.artifacts[0]
-    assert artifact.runtime_python_import_modules == tuple(sorted(expected_modules))
-    # Sequential relatives and a known branch beside a dynamic package both
-    # retain checksummed support sources without granting execution proof.
-    sealed_support = dict(artifact.support_file_sha256)
-    for relative, support_path in expected_support.items():
-        assert (
-            sealed_support[relative]
-            == hashlib.sha256(support_path.read_bytes()).hexdigest()
-        )
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    prepared = replace(
-        prepared,
-        runtime_import_dispatch_roots=frozenset({"nativepkg.dynamic"}),
-    )
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert expected_modules <= set(import_plan.direct_call_modules)
-    for module in expected_modules:
-        assert "native_support_source" in module_reasons[module]
-    init_source = import_plan.module_graph["nativepkg"].read_text(encoding="utf-8")
-    assert "VALUE = _child.VALUE" in init_source
-
-
-@_source_tree_fingerprint_transaction()
-def test_entry_native_package_import_compiles_package_init_closure(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root = tmp_path / "site"
-    package_init = external_root / "nativepkg" / "__init__.py"
-    core_init = external_root / "nativepkg" / "_core" / "__init__.py"
-    expired_path = external_root / "nativepkg" / "_expired_attrs_2_0.py"
-    globals_path = external_root / "nativepkg" / "_globals.py"
-    docstrings_path = external_root / "nativepkg" / "_docstrings.py"
-    core_init.parent.mkdir(parents=True)
-    package_init.write_text(
-        "from ._expired_attrs_2_0 import __expired_attributes__\n"
-        "from ._globals import _NoValue\n"
-        "from . import _core\n"
-        "VALUE = (_NoValue, _core.CORE_VALUE, __expired_attributes__)\n",
-        encoding="utf-8",
-    )
-    core_init.write_text("CORE_VALUE = 42\n", encoding="utf-8")
-    expired_path.write_text(
-        "__expired_attributes__ = {'old': 'new'}\n", encoding="utf-8"
-    )
-    globals_path.write_text("_NoValue = object()\n", encoding="utf-8")
-    docstrings_path.write_text(
-        "DOC = 'not imported by module init'\n", encoding="utf-8"
-    )
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="_core._multiarray_umath",
-        artifact_name="_multiarray_umath.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "python_exports": ["nativepkg"],
-        },
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text(
-        "import nativepkg\nprint(nativepkg.VALUE)\n", encoding="utf-8"
-    )
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-    artifact = policy.native_artifact_plan.artifacts[0]
-    assert artifact.runtime_python_import_modules == (
-        "nativepkg",
-        "nativepkg._core",
-        "nativepkg._expired_attrs_2_0",
-        "nativepkg._globals",
-    )
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert "nativepkg" in import_plan.direct_call_modules
-    assert "nativepkg._core" in import_plan.direct_call_modules
-    assert "nativepkg._expired_attrs_2_0" in import_plan.direct_call_modules
-    assert "nativepkg._globals" in import_plan.direct_call_modules
-    assert "nativepkg._docstrings" not in import_plan.direct_call_modules
-    assert "entry_closure" in module_reasons["nativepkg"]
-    assert "entry_closure" in module_reasons["nativepkg._core"]
-    assert "entry_closure" in module_reasons["nativepkg._expired_attrs_2_0"]
-    assert "entry_closure" in module_reasons["nativepkg._globals"]
-
-
-@_source_tree_fingerprint_transaction()
-def test_materialize_import_plan_does_not_compile_package_init_support_without_runtime_import(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root = tmp_path / "site"
-    package_init = external_root / "nativepkg" / "__init__.py"
-    package_init.parent.mkdir(parents=True)
-    package_init.write_text(
-        "def platform_probe():\n    return polyval([1, 2], [3])\n",
-        encoding="utf-8",
-    )
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="_native",
-        artifact_name="_native.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "python_exports": ["nativepkg.dynamic"],
-        },
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("print('demo')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-    assert "nativepkg" not in (
-        policy.native_artifact_plan.support_source_paths_by_module()
-    )
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    prepared = replace(
-        prepared,
-        runtime_import_dispatch_roots=frozenset({"nativepkg.dynamic"}),
-    )
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert "nativepkg" not in import_plan.direct_call_modules
-    assert "nativepkg" not in import_plan.module_graph
-
-
-@_source_tree_fingerprint_transaction()
-def test_materialize_import_plan_rejects_missing_native_support_artifact(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root = tmp_path / "site"
-    support_path = external_root / "nativepkg" / "ndimage" / "_measurements.py"
-    support_path.parent.mkdir(parents=True)
-    source_candidate = (
-        tmp_path / "upstream" / "nativepkg" / "ndimage" / "src" / "_ni_label.pyx"
-    )
-    source_candidate.parent.mkdir(parents=True)
-    source_candidate.write_text(
-        "# upstream cython source candidate\n", encoding="utf-8"
-    )
-    provenance_source = source_candidate.with_name("ni_measure.c")
-    provenance_source.write_text(
-        "int ni_measure(void) { return 0; }\n", encoding="utf-8"
-    )
-    support_path.write_text(
-        "from . import _ni_label\n\n"
-        "def label(value):\n"
-        "    return _ni_label.label(value)\n",
-        encoding="utf-8",
-    )
-    support_sha = hashlib.sha256(support_path.read_bytes()).hexdigest()
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="ndimage._nd_image",
-        artifact_name="_nd_image.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "sources": [str(provenance_source)],
-            "support_files": [
-                {
-                    "path": "nativepkg/ndimage/_measurements.py",
-                    "sha256": support_sha,
-                }
-            ],
-            "callable_exports": [
-                {
-                    "module": "nativepkg.ndimage",
-                    "name": "label",
-                    "binding": "module_attr",
-                    "provider_module": "nativepkg.ndimage._measurements",
-                    "abi": "molt.object_callargs_v1",
-                }
-            ],
-        },
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("print('demo')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    prepared = replace(
-        prepared,
-        runtime_import_dispatch_roots=frozenset({"nativepkg.ndimage.label"}),
-    )
-
-    with pytest.raises(ValueError) as exc_info:
-        cli_module_graph._materialize_import_plan(
-            prepared_module_graph=prepared,
-            module_reasons=module_reasons,
-            stdlib_root=cli_module_resolution._stdlib_root_path(),
-            artifacts_root=tmp_path,
-            entry_module="demo",
-            diagnostics_enabled=False,
-        )
-
-    message = str(exc_info.value)
-    assert "nativepkg.ndimage._ni_label" in message
-    assert "without source or artifact custody" in message
-    assert str(source_candidate.resolve()) in message
-    assert "target-specific source plan" in message
-
-
-@_source_tree_fingerprint_transaction()
-def test_materialize_import_plan_accepts_relocated_object_closure_source_custody(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root = tmp_path / "site"
-    support_path = external_root / "nativepkg" / "ndimage" / "_measurements.py"
-    support_path.parent.mkdir(parents=True)
-    source_candidate = external_root / "nativepkg" / "ndimage" / "src" / "_ni_label.c"
-    source_candidate.parent.mkdir(parents=True)
-    source_candidate.write_text(
-        "int PyInit__ni_label(void) { return 0; }\n", encoding="utf-8"
-    )
-    source_sha = hashlib.sha256(source_candidate.read_bytes()).hexdigest()
-    manifest_source = tmp_path / "upstream" / "nativepkg" / "_ni_label.c"
-    manifest_source.parent.mkdir(parents=True)
-    manifest_source.write_bytes(source_candidate.read_bytes())
-    support_path.write_text(
-        "from . import _ni_label\n\n"
-        "def label(value):\n"
-        "    return _ni_label.label(value)\n",
-        encoding="utf-8",
-    )
-    support_sha = hashlib.sha256(support_path.read_bytes()).hexdigest()
-    artifact_bytes = _wasm_exporting_i64_unary_symbols(
-        ("PyInit__nd_image", "PyInit__ni_label")
-    )
-    artifact_sha256 = hashlib.sha256(artifact_bytes).hexdigest()
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="ndimage._nd_image",
-        artifact_name="_nd_image.molt.wasm",
-        artifact_bytes=artifact_bytes,
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "support_files": [
-                {
-                    "path": "nativepkg/ndimage/_measurements.py",
-                    "sha256": support_sha,
-                }
-            ],
-            "object_closure": {
-                "objects": [
-                    {
-                        "source": "_nd_image.molt.wasm",
-                        "object": "_nd_image.o",
-                        "language": "c",
-                        "source_sha256": artifact_sha256,
-                        "object_sha256": artifact_sha256,
-                        "defined_symbols": ["PyInit__nd_image"],
-                        "undefined_symbols": [],
-                        "compile_command": [
-                            "fixture-compiler",
-                            "-x",
-                            "c",
-                            "-c",
-                            "_nd_image.molt.wasm",
-                        ],
-                        "symbol_authority": SOURCE_EXTENSION_WASM_SYMBOL_AUTHORITY,
-                        "dependencies": [],
-                        "required_c_api_symbols": [],
-                        "required_capsules": [],
-                        "project_generated_c_api_symbols": [],
-                    },
-                    {
-                        "source": str(manifest_source),
-                        "object": "_ni_label.o",
-                        "language": "c",
-                        "source_sha256": source_sha,
-                        "object_sha256": "0" * 64,
-                        "defined_symbols": ["PyInit__ni_label"],
-                        "undefined_symbols": [],
-                        "compile_command": [
-                            "fixture-compiler",
-                            "-x",
-                            "c",
-                            "-c",
-                            str(manifest_source),
-                        ],
-                        "symbol_authority": SOURCE_EXTENSION_WASM_SYMBOL_AUTHORITY,
-                        "dependencies": [],
-                        "required_c_api_symbols": [],
-                        "required_capsules": [],
-                        "project_generated_c_api_symbols": [],
-                    },
-                ],
-            },
-            "callable_exports": [
-                {
-                    "module": "nativepkg.ndimage",
-                    "name": "label",
-                    "binding": "module_attr",
-                    "provider_module": "nativepkg.ndimage._measurements",
-                    "abi": "molt.object_callargs_v1",
-                }
-            ],
-        },
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("print('demo')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    prepared = replace(
-        prepared,
-        runtime_import_dispatch_roots=frozenset({"nativepkg.ndimage.label"}),
-    )
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert "nativepkg.ndimage._measurements" in import_plan.module_graph
-    assert "nativepkg.ndimage._measurements" in import_plan.direct_call_modules
-    assert "nativepkg.ndimage._ni_label" not in import_plan.module_graph
-    assert [
-        artifact.module for artifact in import_plan.native_artifact_plan.artifacts
-    ] == ["nativepkg.ndimage._nd_image"]
-
-
-@_source_tree_fingerprint_transaction()
-def test_materialize_import_plan_rejects_manifest_mutation_after_plan_validation(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root = tmp_path / "site"
-    support_path = external_root / "nativepkg" / "ndimage" / "_measurements.py"
-    support_path.parent.mkdir(parents=True)
-    support_path.write_text(
-        "from . import _injected\n\n"
-        "def label(value):\n"
-        "    return _injected.label(value)\n",
-        encoding="utf-8",
-    )
-    support_sha256 = hashlib.sha256(support_path.read_bytes()).hexdigest()
-    _artifact_path, manifest_path = _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="ndimage._nd_image",
-        artifact_name="_nd_image.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "support_files": [
-                {
-                    "path": "nativepkg/ndimage/_measurements.py",
-                    "sha256": support_sha256,
-                }
-            ],
-            "callable_exports": [
-                {
-                    "module": "nativepkg.ndimage",
-                    "name": "label",
-                    "binding": "module_attr",
-                    "provider_module": "nativepkg.ndimage._measurements",
-                    "abi": "molt.object_callargs_v1",
-                }
-            ],
-        },
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("print('demo')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-    artifact_plan = policy.native_artifact_plan
-    artifact = artifact_plan.artifacts[0]
-    planned_identity = artifact_plan.digest()
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    prepared = replace(
-        prepared,
-        runtime_import_dispatch_roots=frozenset({"nativepkg.ndimage.label"}),
-    )
-
-    # This source and its forged closure receipt would satisfy the support
-    # import above if the manifest path became a fresh discovery authority.
-    injected_source = tmp_path / "unplanned" / "_injected.c"
-    injected_source.parent.mkdir()
-    injected_source.write_text("int injected(void) { return 0; }\n", encoding="utf-8")
-    injected_sha256 = hashlib.sha256(injected_source.read_bytes()).hexdigest()
-    mutated_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    mutated_manifest["sources"] = [str(injected_source)]
-    mutated_closure_object = mutated_manifest["object_closure"]["objects"][0]
-    mutated_closure_object["source"] = str(injected_source)
-    mutated_closure_object["source_sha256"] = injected_sha256
-    manifest_path.write_text(
-        json.dumps(mutated_manifest, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    observed_sha256 = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-    assert observed_sha256 != artifact.manifest_sha256
-    assert artifact_plan.digest() == planned_identity
-
-    with pytest.raises(
-        ValueError,
-        match="external native artifact manifest changed after plan validation",
-    ) as exc_info:
-        cli_module_graph._materialize_import_plan(
-            prepared_module_graph=prepared,
-            module_reasons=module_reasons,
-            stdlib_root=cli_module_resolution._stdlib_root_path(),
-            artifacts_root=tmp_path,
-            entry_module="demo",
-            diagnostics_enabled=False,
-        )
-
-    message = str(exc_info.value)
-    assert artifact.manifest_sha256 in message
-    assert observed_sha256 in message
-    assert str(manifest_path.resolve()) in message
-    assert "Rebuild the native artifact plan before module discovery" in message
-
-
-@pytest.mark.long_pole
-@_source_tree_fingerprint_transaction()
-def test_native_support_source_stdlib_imports_join_compile_closure(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    external_root = tmp_path / "site"
-    support_path = external_root / "nativepkg" / "ndimage" / "_filters.py"
-    doc_path = external_root / "nativepkg" / "ndimage" / "_docstrings.py"
-    support_path.parent.mkdir(parents=True)
-    support_path.write_text(
-        "\n".join(
-            [
-                "from collections.abc import Iterable",
-                "import never_needed_artifact_dependency",
-                "",
-                "def gaussian_filter(value):",
-                "    if isinstance(value, Iterable):",
-                "        return value",
-                "    return value",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    doc_path.write_text(
-        "from nativepkg import doccer\n\ndocfiller = doccer.filldoc({})\n",
-        encoding="utf-8",
-    )
-    (external_root / "never_needed_artifact_dependency.py").write_text(
-        "VALUE = 1\n", encoding="utf-8"
-    )
-    support_sha = hashlib.sha256(support_path.read_bytes()).hexdigest()
-    doc_sha = hashlib.sha256(doc_path.read_bytes()).hexdigest()
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="ndimage._nd_image",
-        artifact_name="_nd_image.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "support_files": [
-                {
-                    "path": "nativepkg/ndimage/_filters.py",
-                    "sha256": support_sha,
-                },
-                {
-                    "path": "nativepkg/ndimage/_docstrings.py",
-                    "sha256": doc_sha,
-                },
-            ],
-            "callable_exports": [
-                {
-                    "module": "nativepkg.ndimage",
-                    "name": "gaussian_filter",
-                    "binding": "module_attr",
-                    "provider_module": "nativepkg.ndimage._filters",
-                    "abi": "molt.object_callargs_v1",
-                }
-            ],
-        },
-    )
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("print('demo')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-    module_reasons: dict[str, set[str]] = {}
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path, external_root],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    prepared = replace(
-        prepared,
-        runtime_import_dispatch_roots=frozenset({"nativepkg.ndimage.gaussian_filter"}),
-    )
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert "collections" in import_plan.module_graph
-    assert "collections.abc" in import_plan.module_graph
-    assert "collections" in import_plan.known_modules
-    assert "collections.abc" in import_plan.known_modules
-    assert "collections" in import_plan.direct_call_modules
-    assert "collections.abc" in import_plan.direct_call_modules
-    assert "collections.abc" in import_plan.runtime_import_dispatch_roots
-    assert "never_needed_artifact_dependency" not in import_plan.module_graph
-    assert (
-        "never_needed_artifact_dependency"
-        not in import_plan.runtime_import_dispatch_roots
-    )
-    assert "nativepkg.ndimage._docstrings" not in import_plan.module_graph
-    assert (
-        "nativepkg.ndimage._docstrings" not in import_plan.runtime_import_dispatch_roots
-    )
-    assert "native_support_source_closure" in module_reasons["collections"]
-    assert "native_support_source_closure" in module_reasons["collections.abc"]
-
-
-def test_entry_collections_closure_preserves_demanded_body_import_edges(
-    tmp_path: Path,
-) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text(
-        "import collections\ncollections.UserDict().copy()\n", encoding="utf-8"
-    )
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    module_reasons: dict[str, set[str]] = {}
-
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=True,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert "collections" in prepared.module_graph
-    assert "copy" in prepared.module_graph
-    assert "entry_closure" in module_reasons["copy"]
-
-
-@_source_tree_fingerprint_transaction()
-def test_collections_demanded_body_copy_reaches_backend_symbol_contract(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text(
-        "import collections\ncollections.UserDict().copy()\n", encoding="utf-8"
-    )
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    module_reasons: dict[str, set[str]] = {}
-
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=True,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path / "artifacts",
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-    frontend_analysis, frontend_error = (
-        cli_frontend_pipeline._prepare_frontend_analysis(
-            module_graph=import_plan.module_graph,
-            scan_authority=import_plan.scan_authority,
-            module_graph_metadata=import_plan.module_graph_metadata,
-            module_resolution_cache=import_plan.module_resolution_cache,
-            entry_module="demo",
-            json_output=False,
-            target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-        )
-    )
-    assert frontend_error is None
-    assert frontend_analysis is not None
-    module_graph_metadata = cli_module_graph._build_module_graph_metadata(
-        import_plan.module_graph,
-        entry_module="demo",
-        entry_execution_kind="script",
-        namespace_portions_by_module=import_plan.namespace_portions_by_module,
-        module_source_catalog=frontend_analysis.module_source_catalog,
-        module_deps=frontend_analysis.module_deps,
-        stdlib_root=import_plan.stdlib_root,
-        scan_authority=None,
-    )
-    backend_setup = cli_backend_cache_setup._prepare_backend_cache_setup(
-        function_digests=FunctionDigests(),
-        backend_bin=tmp_path / "molt-backend",
-        cache_enabled=False,
-        ir={"functions": []},
-        target=admit_target("native"),
-        artifact_contract=resolve_backend_artifact_contract(
-            target=admit_target("native"), emit_mode="bin"
-        ),
-        profile="dev",
-        runtime_cargo_profile="dev-fast",
-        backend_cargo_profile="dev-fast",
-        emit_mode="bin",
-        is_wasm=False,
-        linked=False,
-        project_root=ROOT,
-        cache_dir=str(tmp_path / "cache"),
-        output_artifact=tmp_path / "demo.o",
-        warnings=[],
-        entry_module="demo",
-        module_graph_metadata=module_graph_metadata,
-        target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-        stdlib_profile="micro",
-        codegen=CodegenSelection(),
-        rust_cpu=RustCpuPolicy.BASELINE,
-    )
-
-    assert "copy" in backend_setup.stdlib_modules
-    assert "collections" in backend_setup.stdlib_modules
-    assert backend_setup.stdlib_modules_json is not None
-    assert "copy" in json.loads(backend_setup.stdlib_modules_json)
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_prepare_entry_module_graph_serves_source_import_syntax_from_the_registry(
-    tmp_path: Path,
-) -> None:
-    # A literal import names its module; the registry serves it (D8, HF-841).
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("import math\nvalue = math.sqrt(4)\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert not prepared.runtime_import_support_policy.needs_runtime_import_support
-    assert "importlib.util" not in prepared.module_graph
-    assert "importlib.machinery" not in prepared.module_graph
-    entry_observations = [
-        row
-        for row in prepared.import_query_closure.observations
-        if row.query.module_name == "demo"
-    ]
-    assert len(entry_observations) == 1
-    assert entry_observations[0].admissions == {cli_models.ImportScanAdmission.SOURCE}
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-@pytest.mark.parametrize("called", [False, True])
-def test_import_state_write_requires_a_reached_owner(
-    tmp_path: Path, called: bool
-) -> None:
-    entry = tmp_path / "demo.py"
-    source = "import sys\ndef write():\n    sys.modules['absent'] = None\n" + (
-        "write()\n" if called else ""
-    )
-    entry.write_text(source, encoding="utf-8")
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=ast.parse(source, filename=str(entry)),
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    assert prepared.runtime_import_support_policy.needs_runtime_import_support is called
-    assert ("importlib.machinery" in prepared.module_graph) is called
-
-
-def test_prepare_entry_module_graph_marks_dynamic_import_entry_as_runtime_supported(
-    tmp_path: Path,
-) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text(
-        "import importlib as loader\nvalue = loader.import_module('json')\n",
-        encoding="utf-8",
-    )
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert prepared.runtime_import_support_policy.needs_runtime_import_support
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-@pytest.mark.parametrize(
-    ("access", "operation", "needs_finder"),
-    [
-        ("fn.__builtins__", "ns.get('len')", False),
-        ("fn.__builtins__", "ns.get('__import__')", False),
-        ("fn.__builtins__", "ns.get('__import__')('math')", True),
-        ("fn.__builtins__", "ns.get(key)('math')", True),
-        ("getattr(fn, '__builtins__')", "ns['len'] = fn", False),
-        ("fn.__builtins__", "ns['__import__'] = fn", True),
-        ("getattr(builtins, '__dict__')", "del ns['__import__']", True),
-        ("fn.__builtins__", "ns[key] = fn", True),
-        ("fn.__builtins__", "ns |= {'__import__': fn}", True),
-        (
-            "getattr(next(*(iter((fn,)),)), key)",
-            "ns['__import__'] = fn",
-            True,
-        ),
-        (
-            "getattr(next(iter((fn,))), key)",
-            "ns['__import__'] = fn",
-            True,
-        ),
-        ("getattr(next(iter((fn,))), key)", "ns['len'] = fn", False),
-        (
-            "getattr(next(iter(()), fn), key)",
-            "ns['__import__'] = fn",
-            True,
-        ),
-        (
-            "getattr(next(iter(lambda: fn, None)), key)",
-            "ns['__import__'] = fn",
-            True,
-        ),
-        (
-            "getattr(next(enumerate((fn,)))[1], key)",
-            "ns['__import__'] = fn",
-            True,
-        ),
-        (
-            "getattr(next(zip((fn,)))[0], key)",
-            "ns['__import__'] = fn",
-            True,
-        ),
-        (
-            "getattr(next(map(lambda value: value, (fn,))), key)",
-            "ns['__import__'] = fn",
-            True,
-        ),
-        (
-            "getattr(next(filter(None, (fn,))), key)",
-            "ns['__import__'] = fn",
-            True,
-        ),
-        ("getattr(next(reversed((fn,))), key)", "ns['__import__'] = fn", True),
-        ("getattr(fn, str('__builtins__'))", "select(ns)('__import__', fn)", True),
-        ("getattr(fn, str('__builtins__'))", "select(ns)", False),
-        (
-            "getattr(fn, str('__builtins__'))",
-            "descriptor()(ns, '__import__', fn)",
-            True,
-        ),
-        ("getattr(fn, str('__builtins__'))", "select(ns)('len', fn)", False),
-        (
-            "getattr(fn, str('__builtins__'))",
-            "select(ns.copy())('__import__', fn)",
-            False,
-        ),
-    ],
-)
-def test_builtins_mapping_write_controls_runtime_import_support(
-    tmp_path: Path, access: str, operation: str, needs_finder: bool
-) -> None:
-    source = (
-        "import builtins\n"
-        "def fn(*args):\n    pass\n"
-        "def select(mapping):\n    return mapping.__setitem__\n"
-        "def descriptor():\n    return dict.__setitem__\n"
-        "def modify(key):\n"
-        f"    ns = {access}\n"
-        f"    {operation}\n"
-        "modify(key=input())\n"
-        "import math\n"
-    )
-    _assert_graph_import_finder(tmp_path, source, needs_finder, load_finders=False)
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-@pytest.mark.parametrize(
-    ("payload", "key", "needs_finder"),
-    [
-        ("next(alias((fn,), 1))", "__import__", True),
-        ("alias((fn,), 1).__next__()", "__import__", True),
-        ("next(alias((fn,), 1).__iter__())", "__import__", True),
-        ("next(pairwise((fn, fn)))[0]", "__import__", True),
-        ("next(batched(iterable=(fn,), n=1))[0]", "__import__", True),
-        ("next(chain((), alias(repeat(fn, 1), 1)))", "__import__", True),
-        ("next(chain.from_iterable(((fn,),)))", "__import__", True),
-        ("next(batched(iterable=(fn,), n=1))[0]", "len", False),
-    ],
-)
-def test_native_iterator_payload_reaches_namespace_writer(
-    tmp_path: Path, payload: str, key: str, needs_finder: bool
-) -> None:
-    source = (
-        "from itertools import islice as alias, batched, chain, pairwise, repeat\n"
-        "def fn(*args): pass\n"
-        "def modify(name):\n"
-        f"    ns = getattr({payload}, name)\n"
-        f"    ns[{key!r}] = fn\n"
-        "modify(input())\n"
-        "import math\n"
-    )
-    _assert_graph_import_finder(tmp_path, source, needs_finder, load_finders=False)
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_reached_import_writer_admits_native_finder_closure(tmp_path: Path) -> None:
-    # The demand cases above cover the writer shapes. This case exercises the
-    # native planner's subsequent admission of the real Python finder.
-    source = (
-        "import builtins\n"
-        "def redirect(*args): pass\n"
-        "builtins.__import__ = redirect\n"
-        "import math\n"
-    )
-    _assert_graph_import_finder(tmp_path, source, True)
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-@pytest.mark.parametrize(
-    ("payload", "key", "needs_finder", "load_finders"),
-    [
-        ("select(0)((Row.__init__,))", "__import__", True, False),
-        ("choose().__call__((Row.__init__,))", "__import__", True, False),
-        ("select(1, 0)((None, Row.__init__))[0]", "__import__", True, False),
-        ("next(map(choose(), ((Row.__init__,),)))", "__import__", True, False),
-        ("select(Row.__init__)(Reflector())", "__import__", True, False),
-        ("attrgetter('__init__')(Row)", "__import__", True, False),
-        (
-            "next(map(attrgetter('__class__.__init__'), (Row(1),)))",
-            "__import__",
-            True,
-            False,
-        ),
-        ("attrgetter('__init__')(Row)", "len", False, False),
-        (
-            "methodcaller('__getattribute__', '__init__')(Row(1))",
-            "__import__",
-            True,
-            False,
-        ),
-        (
-            "methodcaller('select', Row.__init__)(Reflector())",
-            "__import__",
-            True,
-            False,
-        ),
-        (
-            "methodcaller('select', value=Row.__init__)(Reflector())",
-            "len",
-            False,
-            False,
-        ),
-        ("choose()((Row.__init__,))", "len", False, False),
-        ("forward()((Row.__init__,))", "len", False, False),
-        pytest.param(
-            "select(Row.__init__)(Reflector())",
-            "__import__",
-            True,
-            True,
-            marks=(pytest.mark.slow, pytest.mark.long_pole),
-            id="native-import-machinery-through-getitem",
-        ),
-    ],
-)
-def test_native_selection_reaches_namespace_writer(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    payload: str,
-    key: str,
-    needs_finder: bool,
-    load_finders: bool,
-) -> None:
-    dataclass_import = "from dataclasses import dataclass\n" if load_finders else ""
-    row = (
-        "@dataclass\nclass Row:\n    x: int\n"
-        if load_finders
-        else "class Row:\n    def __init__(self, x: int): self.x = x\n"
-    )
-    source = (
-        f"{dataclass_import}"
-        "from operator import itemgetter as select, attrgetter, methodcaller\n"
-        f"{row}"
-        "class Reflector:\n"
-        "    def __getitem__(self, key): return key\n"
-        "    def select(self, value): return value\n"
-        "def choose():\n"
-        "    return select(0)\n"
-        "def forward():\n"
-        "    return choose()\n"
-        "def modify(name):\n"
-        f"    ns = getattr({payload}, name)\n"
-        f"    ns[{key!r}] = lambda *args: None\n"
-        "modify(input())\n"
-        "import math\n"
-    )
-    reached: list[PythonNamespaceWrite] = []
-    original = cli_module_import_scanner._module_graph_needs_runtime_import_support
-
-    def observe(
-        *,
-        module_graph: Mapping[str, Path],
-        scan_authority: _ModuleGraphScanAuthority,
-        reached_writes: Iterable[tuple[str, PythonNamespaceWrite]],
-    ) -> _RuntimeImportSupportPolicy:
-        writes = tuple(reached_writes)
-        reached.extend(row for writer, row in writes if writer == "demo")
-        return original(
-            module_graph=module_graph,
-            scan_authority=scan_authority,
-            reached_writes=writes,
-        )
-
-    monkeypatch.setattr(
-        cli_module_import_scanner, "_module_graph_needs_runtime_import_support", observe
-    )
-    _assert_graph_import_finder(
-        tmp_path, source, needs_finder, load_finders=load_finders
-    )
-    assert any(
-        row.construct == "namespace" and row.module == "builtins" and row.name == key
-        for row in reached
-    )
-    assert (
-        any(cli_module_import_scanner._writes_import_state(row) for row in reached)
-        is needs_finder
-    )
-
-
-@pytest.mark.slow
-@pytest.mark.long_pole
-@pytest.mark.usefixtures("isolated_frontend_state")
-@pytest.mark.parametrize(
-    "factory",
-    [
-        "    if input(): return itemgetter(0)\n    return getattr(Provider, input())\n",
-        "    return itemgetter(Key())\n",
-    ],
-)
-def test_returned_selector_keeps_open_argument_effects(
-    tmp_path: Path, factory: str
-) -> None:
-    source = (
-        "from dataclasses import dataclass\n"
-        "from operator import itemgetter\n"
-        "@dataclass\n"
-        "class Row:\n"
-        "    x: int\n"
-        "def redirect(*args): return None\n"
-        "class Provider:\n"
-        "    @staticmethod\n"
-        "    def install(values):\n"
-        "        values[0].__builtins__['__import__'] = redirect\n"
-        "class Key:\n"
-        "    def __index__(self):\n"
-        "        Row.__init__.__builtins__['__import__'] = redirect\n"
-        "        return 0\n"
-        "def choose():\n"
-        f"{factory}"
-        "choose()((Row.__init__,))\n"
-        "import math\n"
-    )
-    _assert_graph_import_finder(tmp_path, source, True)
-
-
-def _assert_graph_import_finder(
-    tmp_path: Path, source: str, needs_finder: bool | None, *, load_finders: bool = True
-) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text(source, encoding="utf-8")
-    # The selector cases primarily prove the graph's demand analysis.
-    # A pure target computes the same demand without traversing the finder
-    # implementation. The marked native cases also prove closure admission.
-    target = admit_target("native" if load_finders else "wasm")
-    machinery = RuntimeImportMachinery.for_build(
-        target, wasm_profile=None if load_finders else "pure"
-    )
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=ast.parse(source, filename=str(entry_path)),
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=target,
-        runtime_import_machinery=machinery,
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    if needs_finder is not None:
-        assert (
-            prepared.runtime_import_support_policy.needs_runtime_import_support
-            is needs_finder
-        )
-        if load_finders:
-            assert ("importlib.machinery" in prepared.module_graph) is needs_finder
-
-
-def test_prepare_entry_module_graph_keeps_dependency_function_dynamic_import_lazy(
-    tmp_path: Path,
-) -> None:
-    package = tmp_path / "pkg"
-    runtime = package / "runtime"
-    runtime.mkdir(parents=True)
-    (package / "__init__.py").write_text("import pkg.device\n", encoding="utf-8")
-    (package / "device.py").write_text(
-        "import importlib\n"
-        "def load_backend():\n"
-        "    return importlib.import_module('pkg.runtime.ops_cpu')\n",
-        encoding="utf-8",
-    )
-    (runtime / "__init__.py").write_text("", encoding="utf-8")
-    (runtime / "ops_cpu.py").write_text("VALUE = 1\n", encoding="utf-8")
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("import pkg\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert prepared.runtime_import_support_policy.needs_runtime_import_support
-    assert "pkg.device" in prepared.module_graph
-    assert "pkg.runtime.ops_cpu" not in prepared.module_graph
-
-
-def test_prepare_entry_module_graph_admits_declared_include_module(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    package = tmp_path / "pkg"
-    runtime = package / "runtime"
-    runtime.mkdir(parents=True)
-    (package / "__init__.py").write_text("import pkg.device\n", encoding="utf-8")
-    (package / "device.py").write_text(
-        "import importlib\n"
-        "def load_backend(name):\n"
-        "    return importlib.import_module(name)\n",
-        encoding="utf-8",
-    )
-    (runtime / "__init__.py").write_text("", encoding="utf-8")
-    (runtime / "ops_cpu.py").write_text("import base64\nVALUE = 1\n", encoding="utf-8")
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("import pkg\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    monkeypatch.setenv("MOLT_STDLIB_PROFILE", "full")
-    module_reasons: dict[str, set[cli_models.ModuleReason]] = {}
-
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=cli_models._ImportAdmissionPolicy(
-            external_roots=(tmp_path,),
-            admitted_external_packages=frozenset({"pkg"}),
-        ),
-        target_sys_platform=None,
-        include_modules=("pkg.runtime.ops_cpu",),
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert "pkg.runtime.ops_cpu" in prepared.module_graph
-    assert "base64" in prepared.module_graph
-    assert "pkg.runtime.ops_cpu" in prepared.explicit_imports
-    assert "pkg.runtime.ops_cpu" in prepared.declared_root_modules
-    # The declared module is the root; what it reaches is its closure.
-    reason = cli_models.ModuleReason
-    assert reason.EXPLICIT_ROOT in module_reasons["pkg.runtime.ops_cpu"]
-    assert reason.EXPLICIT_CLOSURE not in module_reasons["pkg.runtime.ops_cpu"]
-    assert reason.EXPLICIT_CLOSURE in module_reasons["base64"]
-    assert reason.EXPLICIT_ROOT not in module_reasons["base64"]
-
-
-def test_prepare_entry_module_graph_full_scans_declared_include_module(
-    tmp_path: Path,
-) -> None:
-    package = tmp_path / "pkg"
-    runtime = package / "runtime"
-    runtime.mkdir(parents=True)
-    (package / "__init__.py").write_text("import pkg.device\n", encoding="utf-8")
-    (package / "device.py").write_text(
-        "def load_backend():\n"
-        "    from pkg.runtime import ops_cpu\n"
-        "    return ops_cpu.VALUE\n",
-        encoding="utf-8",
-    )
-    (runtime / "__init__.py").write_text("", encoding="utf-8")
-    (runtime / "ops_cpu.py").write_text("VALUE = 1\n", encoding="utf-8")
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("import pkg\npkg.device.load_backend()\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=cli_models._ImportAdmissionPolicy(
-            external_roots=(tmp_path,),
-            admitted_external_packages=frozenset({"pkg"}),
-        ),
-        target_sys_platform=None,
-        include_modules=("pkg.device",),
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert "pkg.device" in prepared.module_graph
-    assert "pkg.runtime.ops_cpu" in prepared.module_graph
-    assert "pkg.device" in prepared.explicit_imports
-
-
-def test_prepare_entry_module_graph_rejects_unadmitted_include_module(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    package = tmp_path / "pkg"
-    runtime = package / "runtime"
-    runtime.mkdir(parents=True)
-    (package / "__init__.py").write_text("", encoding="utf-8")
-    (runtime / "__init__.py").write_text("", encoding="utf-8")
-    (runtime / "ops_cpu.py").write_text("VALUE = 1\n", encoding="utf-8")
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("import pkg\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=cli_models._ImportAdmissionPolicy(
-            external_roots=(tmp_path,)
-        ),
-        target_sys_platform=None,
-        include_modules=("pkg.runtime.ops_cpu",),
-    )
-
-    assert prepared is None
-    assert error == 2
-    err = capsys.readouterr().err
-    assert "include module 'pkg.runtime.ops_cpu'" in err
-    assert "not within an admitted external static package" in err
-
-
-def test_prepare_entry_module_graph_marks_dependency_module_init_dynamic_import(
-    tmp_path: Path,
-) -> None:
-    package = tmp_path / "pkg"
-    runtime = package / "runtime"
-    runtime.mkdir(parents=True)
-    (package / "__init__.py").write_text("import pkg.device\n", encoding="utf-8")
-    (package / "device.py").write_text(
-        "import importlib\nimportlib.import_module('pkg.runtime.ops_cpu')\n",
-        encoding="utf-8",
-    )
-    (runtime / "__init__.py").write_text("", encoding="utf-8")
-    (runtime / "ops_cpu.py").write_text("VALUE = 1\n", encoding="utf-8")
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("import pkg\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert prepared.runtime_import_support_policy.needs_runtime_import_support
-    assert "pkg.device" in prepared.module_graph
-    assert "pkg.runtime.ops_cpu" in prepared.module_graph
-
-
-def test_prepare_entry_module_graph_collects_literal_dunder_import_targets(
-    tmp_path: Path,
-) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("value = __import__('math')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert prepared.runtime_import_support_policy.needs_runtime_import_support
-    assert "math" in prepared.module_graph
-
-
-def test_prepare_entry_module_graph_closes_added_package_parent_imports(
-    tmp_path: Path,
-) -> None:
-    package = tmp_path / "molt"
-    package.mkdir()
-    (package / "__init__.py").write_text(
-        "from ._version import version\n"
-        "from .subpkg.mod import VALUE\n"
-        "__version__ = version()\n",
-        encoding="utf-8",
-    )
-    (package / "_version.py").write_text(
-        "def version():\n    return '1.0'\n",
-        encoding="utf-8",
-    )
-    (package / "intrinsics.py").write_text(
-        "def require(name, namespace):\n    return namespace[name]\n",
-        encoding="utf-8",
-    )
-    subpkg = package / "subpkg"
-    subpkg.mkdir()
-    (subpkg / "__init__.py").write_text(
-        "from .helper import helper\n",
-        encoding="utf-8",
-    )
-    (subpkg / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (subpkg / "helper.py").write_text("helper = 2\n", encoding="utf-8")
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text(
-        "from molt import intrinsics as _intrinsics\n", encoding="utf-8"
-    )
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    module_reasons: dict[str, set[str]] = {}
-
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=tmp_path,
-        entry_tree=entry_tree,
-        diagnostics_enabled=True,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert {
-        "molt",
-        "molt.intrinsics",
-        "molt._version",
-        "molt.subpkg",
-        "molt.subpkg.mod",
-        "molt.subpkg.helper",
-    } <= set(prepared.module_graph)
-    assert "package_parent_closure" in module_reasons["molt._version"]
-    assert "package_parent_closure" in module_reasons["molt.subpkg.helper"]
-    assert {"molt._version", "molt.subpkg.helper"} <= (
-        prepared.runtime_import_dispatch_roots
-    )
-
-
-def test_prepare_entry_module_graph_preserves_user_importer_spelling(
-    tmp_path: Path,
-) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("import _molt_importer\n", encoding="utf-8")
-    user_importer = tmp_path / "_molt_importer.py"
-    user_importer.write_text("value = 42\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert not prepared.runtime_import_support_policy.needs_runtime_import_support
-    assert prepared.module_graph["_molt_importer"] == user_importer
-
-
-def test_materialize_import_plan_does_not_mutate_prepared_entry_graph(
-    tmp_path: Path,
-) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("import _molt_importer\n", encoding="utf-8")
-    user_importer = tmp_path / "_molt_importer.py"
-    user_importer.write_text("value = 42\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    before = dict(prepared.module_graph)
-    assert before["_molt_importer"] == user_importer
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons={},
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert dict(prepared.module_graph) == before
-    assert import_plan.module_graph["_molt_importer"] == user_importer
-    assert "_molt_importer" not in import_plan.namespace_portions_by_module
-    assert (
-        import_plan.module_graph_metadata.module_source_role_by_module["_molt_importer"]
-        == "user"
-    )
-    assert user_importer.read_text(encoding="utf-8") == "value = 42\n"
-
-
-def test_import_plan_freezes_graph_and_allowlist(tmp_path: Path) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("value = 1\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons={},
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    with pytest.raises(TypeError):
-        import_plan.module_graph["extra"] = entry_path  # type: ignore[index]
-    metadata = import_plan.module_graph_metadata
-    with pytest.raises(TypeError):
-        metadata.module_is_package_by_module["extra"] = False  # type: ignore[index]
-    with pytest.raises(TypeError):
-        metadata.logical_source_path_by_module["demo"] = "other.py"  # type: ignore[index]
-    assert isinstance(import_plan.stdlib_allowlist, frozenset)
-    assert isinstance(import_plan.known_modules, frozenset)
-    assert isinstance(import_plan.known_modules_sorted, tuple)
-    assert isinstance(import_plan.stdlib_allowlist_sorted, tuple)
-
-
-def test_public_import_transaction_plan_includes_runtime_support_modules(
-    tmp_path: Path,
-) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("__import__('gc')\n", encoding="utf-8")
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons={},
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert "importlib.util" in import_plan.module_graph
-    assert "importlib.machinery" in import_plan.module_graph
-    # The runtime-support closure's own imports are dispatch roots, not
-    # program imports. A bootstrap source that imported modules (HF-F269) once
-    # made the core closure list machinery here.
-    assert "importlib.machinery" not in import_plan.explicit_imports
-    assert "importlib.machinery" in import_plan.runtime_import_dispatch_roots
-    assert "importlib._bootstrap" in import_plan.runtime_import_dispatch_roots
-    assert "importlib._bootstrap_external" in import_plan.runtime_import_dispatch_roots
-    assert "_molt_importer" not in import_plan.module_graph
-
-
-@pytest.mark.slow
-def test_runtime_import_support_redirects_no_program_row(tmp_path: Path) -> None:
-    # The import protocol's support closure (importlib.machinery, zipimport,
-    # ...) joins a program that may call an import entry point (HF-841). Code
-    # it keeps live must not redirect a row the program imports, or every
-    # module attribute call loses its closed-world binding (HF-898: `_NamespacePath` read
-    # `getattr(sys.modules[parent], name)`, which let every module escape and
-    # made zipimporter.load_module's sys.modules writes redirect every row).
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text(
-        "import importlib\nimport math\nprint(math.sqrt(4.0))\n"
-        "importlib.import_module('json')\n",
-        encoding="utf-8",
-    )
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-    assert error is None
-    assert prepared is not None
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons={},
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        artifacts_root=tmp_path,
-        entry_module="demo",
-        diagnostics_enabled=False,
-    )
-
-    assert "zipimport" in import_plan.module_graph
-    assert import_plan.import_redirects.closed_writers("math") == ()
-    assert import_plan.import_redirects.closed_writers("demo") == ()
 
 
 def test_backend_ir_isolate_import_is_bounded_by_runtime_dispatch_roots(
@@ -4533,63 +1745,9 @@ def test_backend_ir_isolate_import_initializes_static_native_artifacts(
     )
 
 
-def test_import_plan_rejects_a_module_whose_package_parent_is_absent() -> None:
-    # Importing pkg.sub runs pkg first, so an image holding pkg.sub without pkg
-    # fails at run time; the plan refuses it (doc 60 slice 1, R4).
-    with pytest.raises(ValueError, match=r"pkg\.sub \(parent pkg\)"):
-        cli_module_graph._require_package_parent_closure(
-            frozenset({"demo", "pkg.sub"}), stub_parents=()
-        )
-    cli_module_graph._require_package_parent_closure(
-        frozenset({"demo", "pkg", "pkg.sub", "ns.portion", "ns"}), stub_parents=()
-    )
-    cli_module_graph._require_package_parent_closure(
-        frozenset({"demo", "stubbed.child"}), stub_parents=("stubbed",)
-    )
-
-
-def test_unresolved_core_module_fails_naming_its_reason(tmp_path: Path) -> None:
-    empty_stdlib = tmp_path / "stdlib"
-    empty_stdlib.mkdir()
-    with pytest.raises(cli_models.UnresolvedRoot) as excinfo:
-        cli_module_stdlib_policy._ensure_core_stdlib_modules(
-            {},
-            empty_stdlib,
-            resolver=cli_module_resolution._ModuleResolutionCache(),
-        )
-    assert excinfo.value.reason is cli_models.ModuleReason.CORE_REQUIRED
-    assert excinfo.value.module == "builtins"
-    assert "root 'builtins' (core_required) does not resolve" in str(excinfo.value)
-
-
-def test_unresolved_include_module_fails_naming_its_reason(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text("VALUE = 1\n", encoding="utf-8")
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=ast.parse(entry_path.read_text(encoding="utf-8")),
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-        include_modules=("missing.plugin",),
-    )
-    assert prepared is None
-    assert error == 2
-    err = capsys.readouterr().err
-    assert "root 'missing.plugin' (explicit_root) does not resolve" in err
-
-
 def test_every_module_reason_pairs_one_root_with_one_closure() -> None:
     reason = cli_models.ModuleReason
-    roots = {value for value in reason if value.is_root}
+    roots = {value for value in reason if value in cli_models._CLOSURE_OF_ROOT}
     closures = {value.closure for value in roots}
     assert len(closures) == len(roots)
     assert roots.isdisjoint(closures)
@@ -4636,17 +1794,21 @@ def test_build_request_carries_flag_and_config_include_modules() -> None:
 
 @pytest.mark.parametrize("profile", cli_config_resolution.STDLIB_PROFILE_CHOICES)
 def test_every_stdlib_profile_resolves_its_whole_core_set(profile: str) -> None:
-    # A core module that does not resolve now fails the build (R3), so every
+    # The compiler's stage refuses a core root without source (R3), so every
     # profile's core set must resolve from the bundled stdlib.
-    module_graph: dict[str, Path] = {}
-    core = cli_module_stdlib_policy._ensure_core_stdlib_modules(
-        module_graph,
-        cli_module_resolution._stdlib_root_path(),
-        profile,
-        resolver=cli_module_resolution._ModuleResolutionCache(),
-    )
+    stdlib_root = cli_module_resolution._stdlib_root_path()
+    core = cli_module_stdlib_policy._core_stdlib_module_names_for_profile(profile)
     assert core
-    assert set(core) <= module_graph.keys()
+    topology = cli_module_resolution.PythonImportTopology()
+    unresolved = [
+        name
+        for name in core
+        if cli_module_resolution._resolve_module_path(
+            name, [stdlib_root], import_topology=topology
+        )
+        is None
+    ]
+    assert unresolved == []
 
 
 def test_runtime_import_machinery_is_a_wasm_pure_target_fact() -> None:
@@ -4658,84 +1820,6 @@ def test_runtime_import_machinery_is_a_wasm_pure_target_fact() -> None:
     assert machinery.for_build(admit_target("wasm"), "auto") is machinery.PYTHON
     assert machinery.for_build(admit_target("wasm"), None) is machinery.PYTHON
     assert machinery.for_build(admit_target("native"), "pure") is machinery.PYTHON
-
-
-@pytest.mark.long_pole
-def test_registry_only_target_roots_no_python_import_machinery(
-    tmp_path: Path,
-) -> None:
-    # The module registry serves a literal import (bedrock §13 D8, HF-841), so
-    # a static program roots json and the core set but no importlib, zipimport
-    # or os on either target. A possible import call needs the protocol: the
-    # default target roots the machinery for it; a pure WASM guest, which
-    # serves compiled modules from its registry, still roots none.
-    entry_path = tmp_path / "demo.py"
-
-    def graph_for(source: str, machinery: object) -> set[str]:
-        entry_path.write_text(source, encoding="utf-8")
-        entry_tree = ast.parse(source, filename=str(entry_path))
-        prepared, error = cli_module_graph._prepare_entry_module_graph(
-            source_path=entry_path,
-            entry_module="demo",
-            module_roots=[tmp_path],
-            stdlib_root=cli_module_resolution._stdlib_root_path(),
-            project_root=None,
-            entry_tree=entry_tree,
-            diagnostics_enabled=True,
-            module_reasons={},
-            json_output=False,
-            target=admit_target("wasm"),
-            target_sys_platform=None,
-            runtime_import_machinery=machinery,
-        )
-        assert error is None
-        assert prepared is not None
-        assert prepared.runtime_import_machinery is machinery
-        return set(prepared.module_graph)
-
-    kinds = tuple(cli_models.RuntimeImportMachinery)
-    machinery_modules = {"zipimport", "importlib.machinery", "os"}
-    for machinery in kinds:
-        graph = graph_for("import json\nprint(json.dumps([1]))\n", machinery)
-        assert {"demo", "json", "copyreg", "builtins", "sys"} <= graph
-        assert graph.isdisjoint(machinery_modules)
-    dynamic = {kind: graph_for("__import__('json')\n", kind) for kind in kinds}
-    registry_only = dynamic[cli_models.RuntimeImportMachinery.REGISTRY_ONLY]
-    python = dynamic[cli_models.RuntimeImportMachinery.PYTHON]
-    assert registry_only.isdisjoint(machinery_modules)
-    assert {"zipimport", "importlib.machinery"} <= python
-
-
-def test_prepare_entry_module_graph_marks_getattr_runtime_import_entry_as_supported(
-    tmp_path: Path,
-) -> None:
-    entry_path = tmp_path / "demo.py"
-    entry_path.write_text(
-        "import importlib\n"
-        "loader = getattr(importlib, 'import_module')\n"
-        "value = loader('json')\n",
-        encoding="utf-8",
-    )
-    entry_tree = ast.parse(
-        entry_path.read_text(encoding="utf-8"), filename=str(entry_path)
-    )
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry_path,
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=None,
-        entry_tree=entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert prepared.runtime_import_support_policy.needs_runtime_import_support
 
 
 def test_run_subprocess_captured_to_tempfiles_does_not_block_on_inherited_pipes(
@@ -4819,7 +1903,9 @@ def test_build_module_lowering_metadata_precomputes_module_flags(
     }
 
 
-def test_find_project_root_observes_new_project_markers(tmp_path, monkeypatch):
+def test_find_project_root_observes_new_project_markers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv("MOLT_PROJECT_ROOT", raising=False)
     nested = tmp_path / "a" / "b"
     nested.mkdir(parents=True)
@@ -4837,7 +1923,9 @@ def test_find_project_root_observes_new_project_markers(tmp_path, monkeypatch):
     assert PROJECT_ROOTS._find_project_root(entry) == tmp_path
 
 
-def test_compiler_source_root_is_independent_of_guest_cwd(tmp_path, monkeypatch):
+def test_compiler_source_root_is_independent_of_guest_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from molt import source_root
 
     expected = source_root.compiler_source_root()
@@ -4926,634 +2014,6 @@ def test_static_backend_ir_compiled_call_closure_allows_lazy_missing_import() ->
         BACKEND_IR.FunctionReferenceIndex.from_ir(ir).compiled_call_closure_issue()
         is None
     )
-
-
-@_source_tree_fingerprint_transaction()
-def _discover_with_core_modules(entry: Path) -> dict[str, Path]:
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [ROOT.resolve(), (ROOT / "src").resolve(), entry.parent.resolve()]
-    roots = module_roots + [stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-    resolver_cache = cli_module_resolution._ModuleResolutionCache()
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        ROOT,
-        stdlib_allowlist,
-        stub_parents=cli_module_graph.STUB_PARENT_MODULES,
-        resolver_cache=resolver_cache,
-    )
-    module_graph = discovery_result.graph
-    cli_module_graph._collect_package_parents(
-        module_graph, roots, stdlib_root, stdlib_allowlist
-    )
-    cli_module_stdlib_policy._ensure_core_stdlib_modules(
-        module_graph,
-        stdlib_root,
-        resolver=cli_module_resolution._ModuleResolutionCache(),
-    )
-    core_paths = [
-        path
-        for name in cli_module_stdlib_policy._core_stdlib_module_names_for_profile(
-            cli_module_stdlib_policy.DEFAULT_STDLIB_PROFILE
-        )
-        if (path := module_graph.get(name)) is not None
-    ]
-    if core_paths:
-        discovery_result = cli_module_graph_discovery._discover_module_graph_from_paths(
-            core_paths,
-            roots,
-            module_roots,
-            stdlib_root,
-            ROOT,
-            stdlib_allowlist,
-            full_scan_roots=False,
-            stub_parents=cli_module_graph.STUB_PARENT_MODULES,
-            resolver_cache=resolver_cache,
-            discovery=discovery_result.discovery,
-        )
-        core_graph = discovery_result.graph
-        for name, path in core_graph.items():
-            module_graph.setdefault(name, path)
-    return module_graph
-
-
-def test_external_root_direct_import_does_not_admit_transitive_children(
-    tmp_path: Path,
-) -> None:
-    project = tmp_path / "project"
-    external_root = tmp_path / "site"
-    project.mkdir()
-    package = external_root / "hugepkg"
-    package.mkdir(parents=True)
-    (project / "main.py").write_text("import hugepkg\n", encoding="utf-8")
-    (package / "__init__.py").write_text(
-        "import hugepkg.heavy\nVALUE = 1\n", encoding="utf-8"
-    )
-    (package / "heavy.py").write_text("VALUE = 2\n", encoding="utf-8")
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [project.resolve(), external_root.resolve()]
-    policy = cli_models._ImportAdmissionPolicy(
-        external_roots=(external_root.resolve(),)
-    )
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        project / "main.py",
-        [*module_roots, stdlib_root],
-        module_roots,
-        stdlib_root,
-        project,
-        cli_module_stdlib_policy._stdlib_allowlist(),
-        import_admission_policy=policy,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert "hugepkg" in graph
-    assert "hugepkg.heavy" not in graph
-    assert "hugepkg" in explicit_imports
-    assert "hugepkg.heavy" in explicit_imports
-
-
-def _entry_build_graph(
-    tmp_path: Path,
-    *,
-    module: str | None = None,
-    file_path: Path | None = None,
-    module_roots_env: Path,
-) -> dict[str, Path]:
-    """Resolve an entry as `molt build` does and return its module graph."""
-    prepared, error = _prepare_entry_build_graph(
-        tmp_path, module=module, file_path=file_path, module_roots_env=module_roots_env
-    )
-    assert error is None
-    assert prepared is not None
-    return prepared.module_graph
-
-
-def _prepare_entry_build_graph(
-    tmp_path: Path,
-    *,
-    module: str | None = None,
-    file_path: Path | None = None,
-    module_roots_env: Path,
-) -> tuple[Any, Any]:
-    """Resolve an entry as `molt build` does and prepare its module graph."""
-    project = tmp_path / "project"
-    project.mkdir(exist_ok=True)
-    resolved, failure = cli_build_inputs._resolve_build_entry(
-        file_path=None if file_path is None else str(file_path),
-        module=module,
-        project_root=project,
-        cwd_root=project,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        respect_pythonpath=False,
-        json_output=False,
-        env={"MOLT_MODULE_ROOTS": str(module_roots_env)},
-        source_cwd=project,
-    )
-    assert failure is None
-    assert resolved is not None
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=resolved.external_module_roots,
-        program_module_roots=resolved.program_module_roots,
-        json_output=False,
-    )
-    assert policy_error is None
-    assert policy is not None
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=resolved.source_path,
-        entry_module=resolved.entry_module,
-        module_roots=list(resolved.module_roots),
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=project,
-        entry_tree=resolved.entry_tree,
-        diagnostics_enabled=False,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    return prepared, error
-
-
-def _write_entry_package_with_external_neighbor(root: Path) -> None:
-    package = root / "probe_pkg"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("", encoding="utf-8")
-    (package / "__main__.py").write_text(
-        "from . import helper\nprint(helper.ping())\n", encoding="utf-8"
-    )
-    (package / "helper.py").write_text(
-        "from .sibling import SIBLING\n"
-        "from probe_pkg.absolute_sibling import VALUE\n"
-        "import neighbor\n"
-        "def ping():\n"
-        "    return SIBLING + VALUE\n",
-        encoding="utf-8",
-    )
-    (package / "sibling.py").write_text("SIBLING = 'sib'\n", encoding="utf-8")
-    (package / "absolute_sibling.py").write_text("VALUE = '-abs'\n", encoding="utf-8")
-    neighbor = root / "neighbor"
-    neighbor.mkdir()
-    (neighbor / "__init__.py").write_text("import neighbor.heavy\n", encoding="utf-8")
-    (neighbor / "heavy.py").write_text("VALUE = 2\n", encoding="utf-8")
-
-
-def test_module_entry_package_under_external_root_compiles_its_closure(
-    tmp_path: Path,
-) -> None:
-    """``python -m probe_pkg`` runs the package it names
-    (Lib/runpy.py:_run_module_as_main), so the package is the program even
-    when its root is an explicit module root. Its submodules' imports of
-    their siblings join the build; another package in the same external root
-    stays third-party under the external-root contract.
-    """
-    roots = tmp_path / "roots"
-    _write_entry_package_with_external_neighbor(roots)
-    (roots / "probe_pkg" / "helper.py").write_text(
-        "from .sibling import SIBLING\n"
-        "from probe_pkg.absolute_sibling import VALUE\n"
-        "def ping():\n"
-        "    return SIBLING + VALUE\n",
-        encoding="utf-8",
-    )
-
-    graph = _entry_build_graph(tmp_path, module="probe_pkg", module_roots_env=roots)
-
-    assert {
-        "probe_pkg",
-        "probe_pkg.__main__",
-        "probe_pkg.helper",
-        "probe_pkg.sibling",
-        "probe_pkg.absolute_sibling",
-    } <= set(graph)
-    assert "neighbor" not in graph
-    assert "neighbor.heavy" not in graph
-
-
-def test_module_entry_package_refuses_its_unadmitted_external_neighbor(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The neighbor stays third-party under the external-root contract, so
-    the helper's unconditional import of it refuses the build instead of
-    compiling a program that raises ImportError (HF-938 R6)."""
-    roots = tmp_path / "roots"
-    _write_entry_package_with_external_neighbor(roots)
-
-    prepared, error = _prepare_entry_build_graph(
-        tmp_path, module="probe_pkg", module_roots_env=roots
-    )
-
-    assert prepared is None and error is not None
-    assert "module 'probe_pkg.helper' imports 'neighbor'" in capsys.readouterr().err
-
-
-def test_script_entry_root_named_as_module_root_stays_program_source(
-    tmp_path: Path,
-) -> None:
-    """A script's root is its program directory whether or not
-    MOLT_MODULE_ROOTS also names it, so the reachable set does not depend on
-    the redundant listing.
-    """
-    roots = tmp_path / "roots"
-    _write_entry_package_with_external_neighbor(roots)
-    entry = roots / "main.py"
-    entry.write_text(
-        "import probe_pkg.helper as helper\nprint(helper.ping())\n", encoding="utf-8"
-    )
-
-    graph = _entry_build_graph(tmp_path, file_path=entry, module_roots_env=roots)
-
-    assert {
-        "main",
-        "probe_pkg",
-        "probe_pkg.helper",
-        "probe_pkg.sibling",
-        "probe_pkg.absolute_sibling",
-        "neighbor",
-        "neighbor.heavy",
-    } <= set(graph)
-
-
-@pytest.mark.parametrize("module", [True, False], ids=["module", "package-script"])
-def test_entry_search_path_graph_matches_cpython(tmp_path: Path, module: bool) -> None:
-    from tests.wasm_linked_runner import ModuleEntry, run_cpython_reference
-
-    project = tmp_path / "project"
-    shutil.copytree(ROOT / "tests/fixtures/entry_search_path", project)
-    entry = (
-        ModuleEntry("probe_pkg", project) if module else project / "probe_pkg/script.py"
-    )
-    oracle = run_cpython_reference(entry, cwd=project, check=False)
-    missing = "helper" if module else "probe_pkg"
-    assert oracle.returncode == 1
-    assert f"ModuleNotFoundError: No module named '{missing}'" in oracle.stderr
-    graph = _entry_build_graph(
-        tmp_path,
-        module="probe_pkg" if module else None,
-        file_path=None if module else project / "probe_pkg/script.py",
-        # An explicit root equal to the search root must preserve admission.
-        # For scripts, avoid explicitly adding the enclosing package parent.
-        module_roots_env=project if module else project / "probe_pkg",
-    )
-    assert missing not in graph
-    if module:
-        assert {
-            "probe_pkg",
-            "probe_pkg.__main__",
-            "probe_pkg.helper",
-            "probe_pkg.sibling",
-        } <= set(graph)
-    else:
-        assert "sibling" in graph
-        assert "probe_pkg.script" not in graph
-
-
-@pytest.mark.parametrize("filename", ["entry.py", "__init__.py"])
-def test_nested_script_keeps_enclosing_package_admission(
-    tmp_path: Path, filename: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from tests.process_guard_common import run_guarded_test_process
-
-    roots = tmp_path / "roots"
-    _write_entry_package_with_external_neighbor(roots)
-    nested = roots / "probe_pkg" / "nested"
-    nested.mkdir()
-    (nested / "__init__.py").write_text("", encoding="utf-8")
-    entry = nested / filename
-    entry.write_text(
-        "from probe_pkg.helper import ping\nprint(ping())\n", encoding="utf-8"
-    )
-    # The enclosing package is importable only because this explicit root
-    # supplies it, like PYTHONPATH under CPython. It remains program source;
-    # a different package in that same external root does not become one.
-    oracle = run_guarded_test_process(
-        [sys.executable, "-s", "-B", str(entry)],
-        cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(roots)},
-    )
-    assert oracle.returncode == 0, oracle.stderr
-    assert oracle.stdout == "sib-abs\n"
-    # The helper imports the third-party neighbor at module level. Leaving it
-    # out of the graph would compile a program that raises ImportError where
-    # CPython succeeds, so the build refuses and names the admission remedy.
-    prepared, error = _prepare_entry_build_graph(
-        tmp_path, file_path=entry, module_roots_env=roots
-    )
-    assert prepared is None and error is not None
-    assert "module 'probe_pkg.helper' imports 'neighbor'" in capsys.readouterr().err
-    # Without that import, the enclosing package stays program source and the
-    # neighbor stays out of the graph.
-    (roots / "probe_pkg" / "helper.py").write_text(
-        "from .sibling import SIBLING\n"
-        "from probe_pkg.absolute_sibling import VALUE\n"
-        "def ping():\n"
-        "    return SIBLING + VALUE\n",
-        encoding="utf-8",
-    )
-    graph = _entry_build_graph(tmp_path, file_path=entry, module_roots_env=roots)
-    assert {
-        "probe_pkg",
-        "probe_pkg.helper",
-        "probe_pkg.sibling",
-        "probe_pkg.absolute_sibling",
-    } <= set(graph)
-    assert "neighbor" not in graph
-    assert "neighbor.heavy" not in graph
-
-
-def test_import_admission_source_belongs_to_its_deepest_root(tmp_path: Path) -> None:
-    site = (tmp_path / "site").resolve()
-    program = site / "app"
-    project = (tmp_path / "project").resolve()
-    vendored_site = project / ".venv" / "site-packages"
-    for directory in (program, vendored_site):
-        directory.mkdir(parents=True)
-    policy = cli_models._ImportAdmissionPolicy(
-        external_roots=(site, vendored_site),
-        program_roots=(program, project),
-    )
-
-    # A program root inside an external root owns its own tree.
-    assert policy.admits_import("app.x", program / "x.py", from_entry_path=False)
-    # The rest of the external root stays third-party.
-    assert not policy.admits_import(
-        "lib.y", site / "lib" / "y.py", from_entry_path=False
-    )
-    # An external root inside a program root stays external.
-    assert not policy.admits_import(
-        "dep.z", vendored_site / "dep" / "z.py", from_entry_path=False
-    )
-    assert policy.admits_import(
-        "pkg.w", project / "pkg" / "w.py", from_entry_path=False
-    )
-    # A root named both ways is program source.
-    tied = cli_models._ImportAdmissionPolicy(
-        external_roots=(site,), program_roots=(site,)
-    )
-    assert tied.external_roots == ()
-    assert tied.admits_import("lib.y", site / "lib" / "y.py", from_entry_path=False)
-
-
-def test_external_static_package_admission_closes_transitive_children(
-    tmp_path: Path,
-) -> None:
-    project = tmp_path / "project"
-    external_root = tmp_path / "site"
-    project.mkdir()
-    package = external_root / "hugepkg"
-    package.mkdir(parents=True)
-    (project / "main.py").write_text("import hugepkg\n", encoding="utf-8")
-    (package / "__init__.py").write_text(
-        "import hugepkg.heavy\nVALUE = 1\n", encoding="utf-8"
-    )
-    (package / "heavy.py").write_text("VALUE = 2\n", encoding="utf-8")
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [project.resolve(), external_root.resolve()]
-    policy = cli_models._ImportAdmissionPolicy(
-        external_roots=(external_root.resolve(),),
-        admitted_external_packages=frozenset({"hugepkg"}),
-    )
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        project / "main.py",
-        [*module_roots, stdlib_root],
-        module_roots,
-        stdlib_root,
-        project,
-        cli_module_stdlib_policy._stdlib_allowlist(),
-        import_admission_policy=policy,
-    )
-    graph = discovery_result.graph
-
-    assert {"hugepkg", "hugepkg.heavy"} <= set(graph)
-
-
-def test_external_package_parent_closure_cannot_backdoor_children(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    project = tmp_path / "project"
-    external_root = tmp_path / "site"
-    project.mkdir()
-    package = external_root / "externalpkg"
-    subpackage = package / "sub"
-    subpackage.mkdir(parents=True)
-    entry = project / "main.py"
-    entry.write_text("import externalpkg.sub.leaf\n", encoding="utf-8")
-    (package / "__init__.py").write_text(
-        "import externalpkg.massive\n", encoding="utf-8"
-    )
-    (package / "massive.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (subpackage / "__init__.py").write_text(
-        "import externalpkg.sub.massive\n", encoding="utf-8"
-    )
-    (subpackage / "massive.py").write_text("VALUE = 2\n", encoding="utf-8")
-    (subpackage / "leaf.py").write_text("VALUE = 3\n", encoding="utf-8")
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    policy = cli_models._ImportAdmissionPolicy(
-        external_roots=(external_root.resolve(),)
-    )
-
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry,
-        entry_module="main",
-        module_roots=[project.resolve(), external_root.resolve()],
-        stdlib_root=stdlib_root,
-        project_root=project,
-        entry_tree=ast.parse(entry.read_text(encoding="utf-8")),
-        diagnostics_enabled=True,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("native"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-
-    # The parent closure still admits no child, and the dropped imports the
-    # package initializers execute refuse the build instead of failing later
-    # with ImportError in the compiled program.
-    assert prepared is None
-    assert error is not None
-    message = capsys.readouterr().err
-    assert "'externalpkg.massive'" in message
-    assert "'externalpkg.sub.massive'" in message
-
-
-def test_external_module_refused_import_fails_the_build_early(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """An entry-admitted external module's own dropped import is a build
-    error naming the importer, the refused module and the admission remedy,
-    never a binary that raises ImportError at run time (HF-938 R6)."""
-    project = tmp_path / "project"
-    external_root = tmp_path / "site"
-    project.mkdir()
-    package = external_root / "hugepkg"
-    package.mkdir(parents=True)
-    entry = project / "main.py"
-    entry.write_text("import hugepkg\nprint(hugepkg.VALUE)\n", encoding="utf-8")
-    (package / "__init__.py").write_text(
-        "from hugepkg import heavy\nVALUE = heavy.VALUE\n", encoding="utf-8"
-    )
-    (package / "heavy.py").write_text("VALUE = 2\n", encoding="utf-8")
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-
-    def prepare(policy: cli_models._ImportAdmissionPolicy) -> tuple[object, object]:
-        return cli_module_graph._prepare_entry_module_graph(
-            source_path=entry,
-            entry_module="main",
-            module_roots=[project.resolve(), external_root.resolve()],
-            stdlib_root=stdlib_root,
-            project_root=project,
-            entry_tree=ast.parse(entry.read_text(encoding="utf-8")),
-            diagnostics_enabled=False,
-            module_reasons={},
-            json_output=False,
-            target=admit_target("native"),
-            import_admission_policy=policy,
-            target_sys_platform=None,
-        )
-
-    prepared, error = prepare(
-        cli_models._ImportAdmissionPolicy(external_roots=(external_root.resolve(),))
-    )
-    assert prepared is None and error is not None
-    message = capsys.readouterr().err
-    assert "module 'hugepkg' imports 'hugepkg.heavy'" in message
-    assert "admit its package ('hugepkg')" in message
-
-    prepared, error = prepare(
-        cli_models._ImportAdmissionPolicy(
-            external_roots=(external_root.resolve(),),
-            admitted_external_packages=frozenset({"hugepkg"}),
-        )
-    )
-    assert error is None and prepared is not None
-    assert {"hugepkg", "hugepkg.heavy"} <= set(prepared.module_graph)
-
-
-def test_native_artifact_source_package_denies_fallback_source_root(
-    tmp_path: Path,
-) -> None:
-    fallback_init = tmp_path / "upstream" / "scipy" / "_external" / "__init__.py"
-    fallback_init.parent.mkdir(parents=True)
-    fallback_init.write_text(
-        "import scipy._external.packaging_version.version\n", encoding="utf-8"
-    )
-    policy = cli_models._ImportAdmissionPolicy(
-        native_artifact_source_packages=frozenset({"scipy"})
-    )
-
-    assert not policy.admits_import(
-        "scipy._external",
-        fallback_init,
-        from_entry_path=False,
-    )
-    assert not policy.admits_package_parent(
-        "scipy._external",
-        fallback_init,
-        existing_modules={"scipy._external.packaging_version.version"},
-    )
-
-
-def test_from_import_graph_does_not_admit_case_mismatched_attribute_child(
-    tmp_path: Path,
-) -> None:
-    project = tmp_path / "project"
-    site = tmp_path / "site"
-    project.mkdir()
-    package = site / "tinygrad"
-    package.mkdir(parents=True)
-    entry = project / "main.py"
-    entry.write_text("from tinygrad import Tensor\n", encoding="utf-8")
-    (package / "__init__.py").write_text(
-        "from .tensor import Tensor\n__all__ = ['Tensor']\n",
-        encoding="utf-8",
-    )
-    tensor = package / "tensor.py"
-    tensor.write_text("class Tensor:\n    pass\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [project.resolve(), site.resolve()]
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        [*module_roots, stdlib_root],
-        module_roots,
-        stdlib_root,
-        project,
-        cli_module_stdlib_policy._stdlib_allowlist(),
-        stub_parents=cli_module_graph.STUB_PARENT_MODULES,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert {"tinygrad", "tinygrad.tensor"} <= set(graph)
-    assert graph["tinygrad.tensor"] == tensor
-    assert "tinygrad.Tensor" not in graph
-    assert "tinygrad.Tensor" in explicit_imports
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_from_import_star_graph_admits_static_all_child_module(
-    tmp_path: Path,
-) -> None:
-    project = tmp_path / "project"
-    site = tmp_path / "site"
-    project.mkdir()
-    package = site / "tinygrad"
-    package.mkdir(parents=True)
-    entry = project / "main.py"
-    entry.write_text("from tinygrad import *\n", encoding="utf-8")
-    (package / "__init__.py").write_text("__all__ = ['tensor']\n", encoding="utf-8")
-    tensor = package / "tensor.py"
-    tensor.write_text("class Tensor:\n    pass\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [project.resolve(), site.resolve()]
-    roots = [*module_roots, stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-    cache = cli_module_resolution._ModuleResolutionCache()
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        project,
-        stdlib_allowlist,
-        stub_parents=cli_module_graph.STUB_PARENT_MODULES,
-        resolver_cache=cache,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert {"tinygrad", "tinygrad.tensor"} <= set(graph)
-    assert graph["tinygrad.tensor"] == tensor
-    assert "tinygrad.tensor" in explicit_imports
-
-    tree = ast.parse(entry.read_text(encoding="utf-8"))
-    inventory = cli_module_graph_discovery._load_module_import_scan(
-        entry,
-        module_name="main",
-        is_package=False,
-        import_scan_mode="full",
-        source=entry.read_text(encoding="utf-8"),
-        source_filename=str(entry),
-        purpose=SourceImportPurpose.INVENTORY,
-        resolution_cache=cache,
-        project_root=project,
-        retain_source=False,
-        retain_tree=False,
-        roots=roots,
-        stdlib_root=stdlib_root,
-        stdlib_allowlist=stdlib_allowlist,
-        namespace_premise=None,
-    )
-    assert tree is not None
-    assert "tinygrad.tensor" in inventory.scan.imports
 
 
 def _libmolt_source_manifest_fields(
@@ -5979,9 +2439,16 @@ def test_external_static_package_native_artifact_plan_validates_manifest(
 
     assert error is None
     assert policy is not None
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=None,
+    )
+    assert plan_errors == []
+    assert plan is not None
     assert policy.admitted_external_packages == frozenset({"nativepkg"})
-    assert len(policy.native_artifact_plan.artifacts) == 1
-    artifact = policy.native_artifact_plan.artifacts[0]
+    assert len(plan.artifacts) == 1
+    artifact = plan.artifacts[0]
     assert artifact.package == "nativepkg"
     assert artifact.module == "nativepkg._native"
     assert artifact.package_dir == (external_root / "nativepkg").resolve()
@@ -6004,9 +2471,7 @@ def test_external_static_package_native_artifact_plan_validates_manifest(
         == hashlib.sha256(artifact_path.read_bytes()).hexdigest()
     )
     assert (
-        policy.digest_payload()["native_artifact_plan"]["artifacts"][0][
-            "manifest_sha256"
-        ]
+        plan.digest_payload()["artifacts"][0]["manifest_sha256"]
         == hashlib.sha256(manifest_path.read_bytes()).hexdigest()
     )
 
@@ -6026,12 +2491,10 @@ def test_external_native_static_resolver_enforces_compiled_c_api_generation(
     current_abi = _default_molt_c_api_version(compiler_source_root())
 
     # Establish that this exact native fixture passes binary/source custody.
-    baseline, errors = (
-        cli_external_native._resolve_external_package_native_artifact_plan(
-            external_module_roots=(external_root,),
-            admitted_packages={"nativepkg"},
-            target=None,
-        )
+    baseline, errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages={"nativepkg"},
+        target=None,
     )
     assert errors == []
     assert baseline is not None
@@ -6052,12 +2515,10 @@ def test_external_native_static_resolver_enforces_compiled_c_api_generation(
     try:
         if major_delta is None:
             sys.set_int_max_str_digits(4300)
-        plan, errors = (
-            cli_external_native._resolve_external_package_native_artifact_plan(
-                external_module_roots=(external_root,),
-                admitted_packages={"nativepkg"},
-                target=None,
-            )
+        plan, errors = resolve_native_artifact_plan(
+            external_module_roots=(external_root,),
+            admitted_packages={"nativepkg"},
+            target=None,
         )
     finally:
         if major_delta is None:
@@ -6415,7 +2876,7 @@ def test_external_native_plan_rejects_manifest_mutation_after_snapshot(
         mutate_after_snapshot,
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("native"),
@@ -6453,8 +2914,15 @@ def test_external_static_package_wasm_artifact_plan_is_manifest_led(
 
     assert error is None
     assert policy is not None
-    assert len(policy.native_artifact_plan.artifacts) == 1
-    artifact = policy.native_artifact_plan.artifacts[0]
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=admit_target("wasm"),
+    )
+    assert plan_errors == []
+    assert plan is not None
+    assert len(plan.artifacts) == 1
+    artifact = plan.artifacts[0]
     assert artifact.path == artifact_path.resolve()
     assert artifact.target_triple == "wasm32-wasip1"
     assert artifact.runtime_linkage == "static_link"
@@ -6499,10 +2967,17 @@ def test_external_static_package_wasm_support_archives_require_typed_link_custod
 
     assert error is None
     assert policy is not None
-    artifact = policy.native_artifact_plan.artifacts[0]
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=admit_target("wasm"),
+    )
+    assert plan_errors == []
+    assert plan is not None
+    artifact = plan.artifacts[0]
     assert ("nativepkg/_loops.a", support_sha) in artifact.support_file_sha256
     staged = cli_external_native._stage_external_package_native_artifacts_for_build(
-        policy.native_artifact_plan,
+        plan,
         artifacts_root=tmp_path / "artifacts",
     )
     assert len(staged) == 1
@@ -6559,10 +3034,17 @@ def test_external_static_package_manifest_support_python_source_is_staged_not_li
 
     assert error is None
     assert policy is not None
-    artifact = policy.native_artifact_plan.artifacts[0]
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=admit_target("wasm"),
+    )
+    assert plan_errors == []
+    assert plan is not None
+    artifact = plan.artifacts[0]
     assert ("nativepkg/_morphology.py", wrapper_sha) in artifact.support_file_sha256
     staged = cli_external_native._stage_external_package_native_artifacts_for_build(
-        policy.native_artifact_plan,
+        plan,
         artifacts_root=tmp_path / "artifacts",
     )
     assert len(staged) == 1
@@ -6602,7 +3084,7 @@ def test_external_package_artifact_specific_manifests_allow_same_directory_modul
             artifact_path.name + ".extension_manifest.json"
         ).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -6649,7 +3131,7 @@ def test_external_native_artifact_plan_selects_python_exported_imports(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -6710,7 +3192,7 @@ def test_external_native_artifact_plan_selects_callable_exported_imports(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -6786,7 +3268,7 @@ def test_external_native_artifact_plan_selects_module_attr_callable_exports(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -6867,7 +3349,7 @@ def test_external_native_artifact_plan_rejects_fake_module_attr_export(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -6881,85 +3363,6 @@ def test_external_native_artifact_plan_rejects_fake_module_attr_export(
         and "nativepkg.ndimage.gaussian_filter" in error
         for error in errors
     )
-
-
-def test_external_native_artifact_plan_publishes_support_source_module_attr(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-) -> None:
-    external_root = tmp_path / "site"
-    support_path = external_root / "nativepkg" / "ndimage" / "_filters.py"
-    support_path.parent.mkdir(parents=True)
-    support_path.write_text(
-        "def gaussian_filter(value):\n    return value\n",
-        encoding="utf-8",
-    )
-    support_sha = hashlib.sha256(support_path.read_bytes()).hexdigest()
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="ndimage._nd_image",
-        artifact_name="_nd_image.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "support_files": [
-                {
-                    "path": "nativepkg/ndimage/_filters.py",
-                    "sha256": support_sha,
-                }
-            ],
-            "callable_exports": [
-                {
-                    "module": "nativepkg.ndimage",
-                    "name": "gaussian_filter",
-                    "binding": "module_attr",
-                    "provider_module": "nativepkg.ndimage._filters",
-                    "abi": "molt.object_callargs_v1",
-                }
-            ],
-        },
-    )
-
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
-        external_module_roots=(external_root,),
-        admitted_packages={"nativepkg"},
-        target=admit_target("wasm"),
-        required_modules={"nativepkg.ndimage.gaussian_filter"},
-    )
-
-    assert errors == []
-    assert plan is not None
-    # The callable-host package init (nativepkg.ndimage) is part of the native
-    # package-init support closure: its __init__.py is compiled so the provider
-    # callable can be published on the package. See the closure arc in
-    # test_entry_native_package_import_compiles_package_init_closure.
-    assert plan.support_source_module_names() == frozenset(
-        {"nativepkg.ndimage._filters", "nativepkg.ndimage"}
-    )
-    assert plan.native_callable_exports_by_qualified_name() == {
-        "nativepkg.ndimage.gaussian_filter": {
-            "module": "nativepkg.ndimage",
-            "name": "gaussian_filter",
-            "binding": "module_attr",
-            "abi": "molt.object_callargs_v1",
-            "provider_module": "nativepkg.ndimage._filters",
-            "effects": [],
-            "deterministic": False,
-        }
-    }
-    ndimage_spec = next(
-        spec
-        for spec in plan.native_module_init_specs()
-        if spec.module == "nativepkg.ndimage"
-    )
-    assert [
-        (publish.provider_module, publish.attr)
-        for publish in ndimage_spec.module_attr_exports
-    ] == [("nativepkg.ndimage._filters", "gaussian_filter")]
 
 
 def test_external_native_artifact_plan_rejects_duplicate_module_roots(
@@ -7049,7 +3452,7 @@ def test_external_native_artifact_plan_rejects_duplicate_module_roots(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(staged_root, source_root),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -7124,7 +3527,7 @@ def vectorized_filter(value):
         module_source_role="user",
     )
 
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     function_names = {func["name"] for func in ir["functions"]}
     string_constants = {
@@ -7141,120 +3544,6 @@ def vectorized_filter(value):
     assert "math" not in string_constants
     assert "nativepkg" not in string_constants
     assert "scipy._lib._array_api" not in string_constants
-
-
-def test_native_support_function_roots_cross_imported_helpers(
-    tmp_path: Path,
-) -> None:
-    package_root = tmp_path / "nativepkg"
-    filters = package_root / "ndimage" / "_filters.py"
-    util = package_root / "_lib" / "_util.py"
-    exceptions = package_root / "exceptions.py"
-    filters.parent.mkdir(parents=True)
-    util.parent.mkdir(parents=True)
-    filters.write_text(
-        "\n".join(
-            [
-                "from nativepkg._lib._util import normalize_axis_index",
-                "",
-                "def gaussian_filter(value):",
-                "    return gaussian_filter1d(value)",
-                "",
-                "def gaussian_filter1d(value):",
-                "    return normalize_axis_index(value, 1)",
-                "",
-                "def vectorized_filter(value):",
-                "    return missing_array_api(value)",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    util.write_text(
-        "\n".join(
-            [
-                "from nativepkg.exceptions import AxisError",
-                "",
-                "def normalize_axis_index(axis, ndim):",
-                "    raise AxisError('bad')",
-                "",
-                "def unrelated():",
-                "    return missing()",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    exceptions.write_text(
-        "\n".join(
-            [
-                "class AxisError(ValueError):",
-                "    pass",
-                "",
-                "class UnrelatedError(Exception):",
-                "    pass",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    plan = _ExternalPackageNativeArtifactPlan(
-        artifacts=(
-            _ExternalPackageNativeArtifact(
-                package="nativepkg",
-                module="nativepkg.ndimage._nd_image",
-                package_dir=package_root,
-                path=tmp_path / "_nd_image.molt.wasm",
-                manifest_path=tmp_path / "extension_manifest.json",
-                extension_sha256="wasm",
-                manifest_sha256="manifest",
-                capabilities=(),
-                abi_tag="molt-extension-v1",
-                target_triple="wasm32-unknown-unknown",
-                platform_tag="wasm32",
-                runtime_linkage="static_link",
-                artifact_kind="wasm_relocatable_object",
-                link_requirements=SourceExtensionLinkRequirements(
-                    "wasm32-unknown-unknown"
-                ),
-                support_file_sha256=(
-                    (
-                        "nativepkg/ndimage/_filters.py",
-                        hashlib.sha256(filters.read_bytes()).hexdigest(),
-                    ),
-                    (
-                        "nativepkg/_lib/_util.py",
-                        hashlib.sha256(util.read_bytes()).hexdigest(),
-                    ),
-                    (
-                        "nativepkg/exceptions.py",
-                        hashlib.sha256(exceptions.read_bytes()).hexdigest(),
-                    ),
-                ),
-                callable_exports=(
-                    _ExternalNativeCallableExport(
-                        module="nativepkg.ndimage",
-                        name="gaussian_filter",
-                        binding="module_attr",
-                        provider_module="nativepkg.ndimage._filters",
-                        abi="molt.object_call_v1",
-                    ),
-                ),
-            ),
-        ),
-    )
-
-    roots = cli_module_graph._native_support_function_roots_by_module(
-        plan,
-        target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-        resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-    )
-
-    assert roots == {
-        "nativepkg._lib._util": ("normalize_axis_index",),
-        "nativepkg.exceptions": ("AxisError",),
-        "nativepkg.ndimage._filters": ("gaussian_filter", "gaussian_filter1d"),
-    }
 
 
 def test_external_native_artifact_plan_rejects_missing_wasm_callable_symbol(
@@ -7288,7 +3577,7 @@ def test_external_native_artifact_plan_rejects_missing_wasm_callable_symbol(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -7337,7 +3626,7 @@ def test_external_native_artifact_plan_rejects_archive_callable_symbol_without_c
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("native"),
@@ -7382,7 +3671,7 @@ def test_external_native_artifact_plan_accepts_archive_callable_defined_symbol(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("native"),
@@ -7459,7 +3748,7 @@ def test_external_native_artifact_plan_records_c_api_symbol_board(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -7508,7 +3797,7 @@ def test_external_native_artifact_plan_ignores_declaration_only_c_api_requiremen
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("native"),
@@ -7554,7 +3843,7 @@ def test_external_native_artifact_plan_records_required_only_numpy_c_api_board(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -7618,7 +3907,7 @@ def test_external_native_artifact_plan_records_imported_cpython_c_api_link(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -7666,7 +3955,7 @@ def test_external_native_artifact_plan_rejects_wasm_import_missing_from_sidecar(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -7744,7 +4033,7 @@ def test_external_native_artifact_plan_allows_object_local_resolved_undefineds(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -7784,7 +4073,7 @@ def test_external_native_artifact_plan_rejects_sidecar_undefined_symbol_not_impo
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -7836,7 +4125,7 @@ def test_external_native_artifact_plan_records_runtime_abi_symbol_board(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -7911,7 +4200,7 @@ def test_external_native_artifact_plan_records_external_link_symbol_board(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -7965,7 +4254,7 @@ def test_external_native_artifact_plan_records_libcxx_link_symbol_board(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -8026,7 +4315,7 @@ def test_external_native_artifact_plan_records_cpython_abi_link_symbol_board(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -8096,7 +4385,7 @@ def test_external_native_artifact_plan_rejects_package_native_symbol_without_own
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -8148,7 +4437,7 @@ def test_external_native_artifact_plan_rejects_runtime_abi_without_custody(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -8199,7 +4488,7 @@ def test_external_native_artifact_plan_rejects_unknown_runtime_abi_symbol(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -8236,7 +4525,7 @@ def test_external_native_artifact_plan_rejects_missing_c_api_symbol(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -8287,7 +4576,7 @@ def test_external_native_artifact_plan_uses_cpython_abi_header_surface(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -8332,7 +4621,7 @@ def test_external_native_artifact_plan_rejects_undefined_numpy_c_api_symbol(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -8377,7 +4666,7 @@ def test_external_native_artifact_plan_rejects_unknown_callable_export_abi(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -8407,7 +4696,6 @@ def test_source_recompiled_static_package_requires_native_artifact_candidate_pre
         external_module_roots=(external_root,),
         program_module_roots=(),
         json_output=False,
-        defer_native_artifacts=True,
     )
 
     assert policy is None
@@ -8435,7 +4723,6 @@ def test_source_recompiled_static_subpackage_requires_native_artifact_candidate(
         external_module_roots=(tmp_path / "site",),
         program_module_roots=(),
         json_output=False,
-        defer_native_artifacts=True,
     )
 
     assert policy is None
@@ -8443,102 +4730,6 @@ def test_source_recompiled_static_subpackage_requires_native_artifact_candidate(
     stderr = capsys.readouterr().err
     assert "native package root 'scipy'" in stderr
     assert "scipy.ndimage" in stderr
-
-
-@_source_tree_fingerprint_transaction()
-def test_admitted_external_native_package_does_not_close_source_only_ndimage_initializers(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project = tmp_path / "project"
-    external_root = tmp_path / "site"
-    project.mkdir()
-    entry = project / "main.py"
-    entry.write_text("import scipy.ndimage\n", encoding="utf-8")
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="scipy",
-        relative_module="ndimage._nd_image",
-        artifact_name="_nd_image.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "python_exports": ["scipy.ndimage"],
-        },
-    )
-    scipy_dir = external_root / "scipy"
-    ndimage_dir = scipy_dir / "ndimage"
-    (scipy_dir / "__init__.py").write_text(
-        "import scipy.massive\n",
-        encoding="utf-8",
-    )
-    (scipy_dir / "massive.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (ndimage_dir / "__init__.py").write_text(
-        "import numpy\nimport scipy.ndimage.filters\n",
-        encoding="utf-8",
-    )
-    (ndimage_dir / "filters.py").write_text("VALUE = 2\n", encoding="utf-8")
-    numpy_dir = external_root / "numpy"
-    numpy_dir.mkdir()
-    (numpy_dir / "__init__.py").write_text("import numpy.core\n", encoding="utf-8")
-    (numpy_dir / "core.py").write_text("VALUE = 3\n", encoding="utf-8")
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "scipy")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        defer_native_artifacts=True,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-
-    prepared, error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry,
-        entry_module="main",
-        module_roots=[project.resolve(), external_root.resolve()],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        project_root=project,
-        entry_tree=ast.parse(entry.read_text(encoding="utf-8")),
-        diagnostics_enabled=True,
-        module_reasons={},
-        json_output=False,
-        target=admit_target("wasm"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-
-    assert error is None
-    assert prepared is not None
-    assert "scipy.ndimage" in prepared.explicit_imports
-    assert "scipy" not in prepared.module_graph
-    assert "scipy.ndimage" not in prepared.module_graph
-    assert "scipy.ndimage._nd_image" not in prepared.module_graph
-    assert "scipy.massive" not in prepared.module_graph
-    assert "scipy.ndimage.filters" not in prepared.module_graph
-    assert "numpy" not in prepared.module_graph
-    assert "numpy.core" not in prepared.module_graph
-    native_plan, native_errors = (
-        cli_external_native._resolve_external_package_native_artifact_plan(
-            external_module_roots=policy.external_roots,
-            admitted_packages=policy.admitted_external_packages,
-            target=admit_target("wasm"),
-            required_modules=(
-                set(prepared.module_graph)
-                | set(prepared.explicit_imports)
-                | set(prepared.runtime_import_dispatch_roots)
-            ),
-        )
-    )
-    assert native_errors == []
-    assert native_plan is not None
-    assert [artifact.module for artifact in native_plan.artifacts] == [
-        "scipy.ndimage._nd_image"
-    ]
 
 
 def test_pure_python_external_static_package_can_defer_without_native_artifacts(
@@ -8555,13 +4746,19 @@ def test_pure_python_external_static_package_can_defer_without_native_artifacts(
         external_module_roots=(external_root,),
         program_module_roots=(),
         json_output=False,
-        defer_native_artifacts=True,
     )
 
     assert error is None
     assert policy is not None
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=None,
+    )
+    assert plan_errors == []
+    assert plan is not None
     assert policy.admitted_external_packages == frozenset({"purepkg"})
-    assert policy.native_artifact_plan.artifacts == ()
+    assert plan.artifacts == ()
 
 
 def test_native_artifact_plan_rejects_source_recompiled_package_without_candidates(
@@ -8572,7 +4769,7 @@ def test_native_artifact_plan_rejects_source_recompiled_package_without_candidat
         package="numpy",
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"numpy"},
         target=admit_target("native"),
@@ -8584,80 +4781,40 @@ def test_native_artifact_plan_rejects_source_recompiled_package_without_candidat
     assert str(package_dir) in errors[0]
 
 
-def test_external_static_package_native_artifact_requires_sidecar_manifest(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    external_root, artifact_path, _manifest_path = _write_external_native_package(
-        tmp_path,
-        native_archives=native_archives,
-        artifact_name="_native.pyd",
-        write_manifest=False,
-    )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-
-    policy, error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-    )
-
-    assert policy is None
-    assert error == 2
-    stderr = capsys.readouterr().err
-    assert "native-artifact custody errors" in stderr
-    assert "extension_manifest.json" in stderr
-    assert str(artifact_path) in stderr
-
-
 def test_external_static_package_native_artifact_requires_matching_checksum(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     external_root, _artifact_path, _manifest_path = _write_external_native_package(
         tmp_path,
         native_archives=native_archives,
         checksum_override="0" * 64,
     )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-
-    policy, error = cli_external_native._resolve_import_admission_policy(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
+        admitted_packages={"nativepkg"},
+        target=None,
     )
-
-    assert policy is None
-    assert error == 2
-    assert "extension_sha256 mismatch" in capsys.readouterr().err
+    assert plan is None
+    assert "extension_sha256 mismatch" in errors[0]
 
 
 def test_external_static_package_native_artifact_rejects_module_mismatch(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     external_root, _artifact_path, _manifest_path = _write_external_native_package(
         tmp_path,
         native_archives=native_archives,
         manifest_overrides={"module": "otherpkg._native"},
     )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-
-    policy, error = cli_external_native._resolve_import_admission_policy(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
+        admitted_packages={"nativepkg"},
+        target=None,
     )
-
-    assert policy is None
-    assert error == 2
-    assert "does not match native artifact module" in capsys.readouterr().err
+    assert plan is None
+    assert "does not match native artifact module" in errors[0]
 
 
 @pytest.mark.parametrize("artifact_target", ["py313", "py314"])
@@ -8672,7 +4829,7 @@ def test_external_native_artifact_plan_rejects_target_python_mismatch(
         manifest_overrides={"target_python": artifact_target},
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("native"),
@@ -8690,8 +4847,6 @@ def test_external_native_artifact_plan_rejects_target_python_mismatch(
 def test_external_static_package_native_artifact_rejects_extension_path_mismatch(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     external_root, _artifact_path, _manifest_path = _write_external_native_package(
         tmp_path,
@@ -8699,24 +4854,18 @@ def test_external_static_package_native_artifact_rejects_extension_path_mismatch
         artifact_name="_native.so",
         manifest_overrides={"extension": "nested/_native.so"},
     )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-
-    policy, error = cli_external_native._resolve_import_admission_policy(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
+        admitted_packages={"nativepkg"},
+        target=None,
     )
-
-    assert policy is None
-    assert error == 2
-    assert "does not match native artifact" in capsys.readouterr().err
+    assert plan is None
+    assert "does not match native artifact" in errors[0]
 
 
 def test_external_static_package_native_artifact_rejects_invalid_manifest_json(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     external_root, _artifact_path, manifest_path = _write_external_native_package(
         tmp_path,
@@ -8724,17 +4873,13 @@ def test_external_static_package_native_artifact_rejects_invalid_manifest_json(
         artifact_name="_native.so",
     )
     manifest_path.write_text("{", encoding="utf-8")
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-
-    policy, error = cli_external_native._resolve_import_admission_policy(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
+        admitted_packages={"nativepkg"},
+        target=None,
     )
-
-    assert policy is None
-    assert error == 2
-    assert "invalid extension manifest" in capsys.readouterr().err
+    assert plan is None
+    assert "invalid extension manifest" in errors[0]
 
 
 def test_external_native_artifact_error_summary_is_bounded() -> None:
@@ -8762,21 +4907,17 @@ def test_external_native_artifact_plan_filters_to_required_modules(
         write_manifest=False,
     )
 
-    skipped_plan, skipped_errors = (
-        cli_external_native._resolve_external_package_native_artifact_plan(
-            external_module_roots=(external_root,),
-            admitted_packages={"nativepkg"},
-            target=admit_target("native"),
-            required_modules={"nativepkg.unused"},
-        )
+    skipped_plan, skipped_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages={"nativepkg"},
+        target=admit_target("native"),
+        required_modules={"nativepkg.unused"},
     )
-    required_plan, required_errors = (
-        cli_external_native._resolve_external_package_native_artifact_plan(
-            external_module_roots=(external_root,),
-            admitted_packages={"nativepkg"},
-            target=admit_target("native"),
-            required_modules={"nativepkg._native"},
-        )
+    required_plan, required_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages={"nativepkg"},
+        target=admit_target("native"),
+        required_modules={"nativepkg._native"},
     )
 
     assert skipped_errors == []
@@ -8806,21 +4947,17 @@ def test_external_native_artifact_plan_does_not_expand_package_root_to_children(
         },
     )
 
-    root_plan, root_errors = (
-        cli_external_native._resolve_external_package_native_artifact_plan(
-            external_module_roots=(external_root,),
-            admitted_packages={"scipy"},
-            target=admit_target("wasm"),
-            required_modules={"scipy"},
-        )
+    root_plan, root_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages={"scipy"},
+        target=admit_target("wasm"),
+        required_modules={"scipy"},
     )
-    child_plan, child_errors = (
-        cli_external_native._resolve_external_package_native_artifact_plan(
-            external_module_roots=(external_root,),
-            admitted_packages={"scipy"},
-            target=admit_target("wasm"),
-            required_modules={"scipy.ndimage"},
-        )
+    child_plan, child_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages={"scipy"},
+        target=admit_target("wasm"),
+        required_modules={"scipy.ndimage"},
     )
 
     # A bare package-root import is never owned by child artifact modules:
@@ -8851,13 +4988,11 @@ def test_external_native_artifact_plan_does_not_expand_package_root_to_children(
             "python_exports": ["scipy", "scipy.ndimage"],
         },
     )
-    owned_plan, owned_errors = (
-        cli_external_native._resolve_external_package_native_artifact_plan(
-            external_module_roots=(owned_root,),
-            admitted_packages={"scipy"},
-            target=admit_target("wasm"),
-            required_modules={"scipy"},
-        )
+    owned_plan, owned_errors = resolve_native_artifact_plan(
+        external_module_roots=(owned_root,),
+        admitted_packages={"scipy"},
+        target=admit_target("wasm"),
+        required_modules={"scipy"},
     )
 
     # The artifact that publishes the package root in python_exports is the
@@ -8869,40 +5004,37 @@ def test_external_native_artifact_plan_does_not_expand_package_root_to_children(
     ]
 
 
-def test_external_static_package_admission_can_defer_native_artifact_validation(
+@pytest.mark.parametrize("artifact_name", ["_native.so", "_native.pyd"])
+def test_external_static_package_admission_leaves_artifact_validation_to_catalog(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+    artifact_name: str,
 ) -> None:
     external_root, artifact_path, _manifest_path = _write_external_native_package(
         tmp_path,
         native_archives=native_archives,
-        artifact_name="_native.so",
+        artifact_name=artifact_name,
         write_manifest=False,
     )
     monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
 
-    eager_policy, eager_error = cli_external_native._resolve_import_admission_policy(
+    policy, error = cli_external_native._resolve_import_admission_policy(
         external_module_roots=(external_root,),
         program_module_roots=(),
         json_output=False,
     )
-    deferred_policy, deferred_error = (
-        cli_external_native._resolve_import_admission_policy(
-            external_module_roots=(external_root,),
-            program_module_roots=(),
-            json_output=False,
-            defer_native_artifacts=True,
-        )
-    )
+    assert error is None
+    assert policy is not None
 
-    assert eager_policy is None
-    assert eager_error == 2
-    assert str(artifact_path) in capsys.readouterr().err
-    assert deferred_error is None
-    assert deferred_policy is not None
-    assert deferred_policy.native_artifact_plan.artifacts == ()
+    plan, errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=None,
+    )
+    assert plan is None
+    assert str(artifact_path) in errors[0]
+    assert "extension_manifest.json" in errors[0]
 
 
 @pytest.mark.parametrize(
@@ -8926,7 +5058,6 @@ def test_wasm_external_static_package_with_native_source_requires_static_artifac
         external_module_roots=(external_root,),
         program_module_roots=(),
         json_output=False,
-        defer_native_artifacts=True,
         target=admit_target(target),
     )
 
@@ -8969,7 +5100,6 @@ def test_wasm_source_recompiled_static_package_requires_export_custody(
         external_module_roots=(external_root,),
         program_module_roots=(),
         json_output=False,
-        defer_native_artifacts=True,
         target=admit_target(target),
     )
 
@@ -9002,7 +5132,7 @@ def test_source_recompiled_package_root_import_requires_export_owner(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"numpy"},
         target=admit_target("wasm"),
@@ -9052,13 +5182,20 @@ def test_wasm_external_static_package_accepts_merged_source_and_artifact_roots(
         external_module_roots=(source_root, artifact_root),
         program_module_roots=(),
         json_output=False,
-        defer_native_artifacts=True,
         target=admit_target("wasm"),
     )
 
     assert error is None
     assert policy is not None
-    assert policy.native_artifact_plan.artifacts == ()
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(source_root, artifact_root),
+        admitted_packages=policy.admitted_external_packages,
+        target=admit_target("wasm"),
+        required_modules=(),
+    )
+    assert plan_errors == []
+    assert plan is not None
+    assert plan.artifacts == ()
 
 
 @pytest.mark.parametrize(
@@ -9079,14 +5216,20 @@ def test_wasm_external_static_package_allows_pure_python_source_closure(
         external_module_roots=(external_root,),
         program_module_roots=(),
         json_output=False,
-        defer_native_artifacts=True,
         target=admit_target(target),
     )
 
     assert error is None
     assert policy is not None
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=admit_target(target),
+    )
+    assert plan_errors == []
+    assert plan is not None
     assert policy.admitted_external_packages == frozenset({"purepkg"})
-    assert policy.native_artifact_plan.artifacts == ()
+    assert plan.artifacts == ()
 
 
 def test_wasm_external_static_package_allows_deferred_static_link_artifact(
@@ -9094,7 +5237,7 @@ def test_wasm_external_static_package_allows_deferred_static_link_artifact(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    external_root, _artifact_path, _manifest_path = _write_external_native_package(
+    external_root, artifact_path, _manifest_path = _write_external_native_package(
         tmp_path,
         native_archives=native_archives,
         artifact_name="_native.molt.wasm",
@@ -9116,13 +5259,24 @@ def test_wasm_external_static_package_allows_deferred_static_link_artifact(
         external_module_roots=(external_root,),
         program_module_roots=(),
         json_output=False,
-        defer_native_artifacts=True,
         target=admit_target("wasm"),
     )
 
     assert error is None
     assert policy is not None
-    assert policy.native_artifact_plan.artifacts == ()
+    catalog, errors = cli_external_native._external_package_native_artifact_catalog(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=admit_target("wasm"),
+    )
+    assert not errors and catalog is not None
+    deferred, errors = catalog.plan(())
+    assert not errors and deferred is not None and deferred.artifacts == ()
+    reached, errors = catalog.plan(("nativepkg.distance_transform_edt",))
+    assert not errors and reached is not None
+    assert [artifact.path for artifact in reached.artifacts] == [
+        artifact_path.resolve()
+    ]
 
 
 def test_external_native_artifact_plan_closes_over_capsule_providers(
@@ -9162,7 +5316,7 @@ def test_external_native_artifact_plan_closes_over_capsule_providers(
     package_dir = external_root / "nativepkg"
     (package_dir / "unused.so").write_bytes(b"unchecked-wheel-extension")
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -9178,59 +5332,6 @@ def test_external_native_artifact_plan_closes_over_capsule_providers(
     by_module = {artifact.module: artifact for artifact in plan.artifacts}
     assert by_module["nativepkg.consumer"].required_capsules == (capsule,)
     assert by_module["nativepkg.core._multiarray_umath"].provided_capsules == (capsule,)
-
-
-def test_reachable_native_artifact_plan_keeps_capsule_providers(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-) -> None:
-    external_root = tmp_path / "site"
-    capsule = "nativepkg.core._multiarray_umath._ARRAY_API"
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="core._multiarray_umath",
-        artifact_name="_multiarray_umath.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "provided_capsules": [capsule],
-        },
-    )
-    _write_external_native_artifact(
-        external_root,
-        native_archives=native_archives,
-        package="nativepkg",
-        relative_module="consumer",
-        artifact_name="consumer.molt.wasm",
-        manifest_overrides={
-            "target_triple": "wasm32-wasip1",
-            "platform_tag": "wasm32_wasip1",
-            "runtime_linkage": "static_link",
-            "artifact_kind": "wasm_relocatable_object",
-            "python_exports": ["nativepkg.run"],
-            "object_closure": {"required_capsules": [capsule]},
-        },
-    )
-
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
-        external_module_roots=(external_root,),
-        admitted_packages={"nativepkg"},
-        target=admit_target("wasm"),
-        required_modules={"nativepkg.run"},
-    )
-    assert errors == []
-    assert plan is not None
-
-    reachable = plan.with_reachable_imports({"nativepkg.run"})
-
-    assert [artifact.module for artifact in reachable.artifacts] == [
-        "nativepkg.consumer",
-        "nativepkg.core._multiarray_umath",
-    ]
 
 
 def test_case_exact_file_refreshes_stale_directory_cache(
@@ -9299,153 +5400,6 @@ def test_case_exact_lookup_ignores_changes_above_its_root(
         root / "Pkg", tmp_path / "elsewhere.py", import_topology=topology
     )
     topology.validate()
-
-
-def test_reachable_native_artifact_plan_keeps_child_callable_exports(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-) -> None:
-    external_root = tmp_path / "site"
-    provider_operations = {
-        "ndimage._nd_image": (
-            ("distance_transform_edt", "molt.object_call_v1"),
-            ("maximum_filter", "molt.object_callargs_v1"),
-            ("minimum_filter", "molt.object_callargs_v1"),
-        ),
-        "ndimage._filters": (("gaussian_filter", "molt.object_callargs_v1"),),
-        "ndimage._ni_label": (("label", "molt.object_call_v1"),),
-    }
-    expected_exports = frozenset(
-        f"nativepkg.ndimage.{name}"
-        for operations in provider_operations.values()
-        for name, _abi in operations
-    )
-    for relative_module, operations in provider_operations.items():
-        module_leaf = relative_module.rsplit(".", 1)[-1]
-        direct_symbols = [f"molt_nativepkg_ndimage_{name}" for name, _abi in operations]
-        _write_external_native_artifact(
-            external_root,
-            native_archives=native_archives,
-            package="nativepkg",
-            relative_module=relative_module,
-            native_symbols=NativeSymbolFixture(
-                functions=(f"PyInit_{module_leaf}", *direct_symbols)
-            ),
-            manifest_overrides={
-                "callable_exports": [
-                    {
-                        "module": "nativepkg.ndimage",
-                        "name": name,
-                        "binding": "direct_symbol",
-                        "abi": abi,
-                        "symbol": f"molt_nativepkg_ndimage_{name}",
-                        **({"arity": 1} if abi == "molt.object_call_v1" else {}),
-                    }
-                    for name, abi in operations
-                ],
-                "object_closure": {
-                    "defined_symbols": [
-                        f"PyInit_{module_leaf}",
-                        *direct_symbols,
-                    ]
-                },
-            },
-        )
-
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
-        external_module_roots=(external_root,),
-        admitted_packages={"nativepkg"},
-        target=admit_target("native"),
-        required_modules={"nativepkg.ndimage"},
-    )
-    assert errors == []
-    assert plan is not None
-    assert {artifact.module for artifact in plan.artifacts} == {
-        "nativepkg.ndimage._filters",
-        "nativepkg.ndimage._nd_image",
-        "nativepkg.ndimage._ni_label",
-    }
-
-    reachable = plan.with_reachable_imports({"nativepkg.ndimage"})
-
-    assert {artifact.module for artifact in reachable.artifacts} == {
-        "nativepkg.ndimage._filters",
-        "nativepkg.ndimage._nd_image",
-        "nativepkg.ndimage._ni_label",
-    }
-    assert reachable.native_callable_export_names() == expected_exports
-
-
-def test_reachable_native_artifact_plan_package_root_does_not_wildcard_callables(
-    tmp_path: Path,
-) -> None:
-    package_dir = tmp_path / "site" / "nativepkg"
-    package_dir.mkdir(parents=True)
-    plan = _ExternalPackageNativeArtifactPlan(
-        artifacts=(
-            _ExternalPackageNativeArtifact(
-                package="nativepkg",
-                module="nativepkg.ndimage._nd_image",
-                package_dir=package_dir,
-                path=package_dir / "ndimage" / "_nd_image.molt.wasm",
-                manifest_path=package_dir
-                / "ndimage"
-                / "_nd_image.molt.wasm.extension_manifest.json",
-                extension_sha256="ndimage-wasm",
-                manifest_sha256="ndimage-manifest",
-                capabilities=(),
-                abi_tag="molt-extension-v1",
-                target_triple="wasm32-wasip1",
-                platform_tag="wasm32_wasip1",
-                runtime_linkage="static_link",
-                artifact_kind="wasm_relocatable_object",
-                link_requirements=SourceExtensionLinkRequirements("wasm32-wasip1"),
-                callable_exports=(
-                    _ExternalNativeCallableExport(
-                        module="nativepkg.ndimage",
-                        name="distance_transform_edt",
-                        binding="direct_symbol",
-                        abi="molt.forward_f32_v1",
-                        symbol="molt_nativepkg_ndimage_distance_transform_edt",
-                    ),
-                ),
-            ),
-            _ExternalPackageNativeArtifact(
-                package="nativepkg",
-                module="nativepkg.linalg._umath_linalg",
-                package_dir=package_dir,
-                path=package_dir / "linalg" / "_umath_linalg.molt.wasm",
-                manifest_path=package_dir
-                / "linalg"
-                / "_umath_linalg.molt.wasm.extension_manifest.json",
-                extension_sha256="linalg-wasm",
-                manifest_sha256="linalg-manifest",
-                capabilities=(),
-                abi_tag="molt-extension-v1",
-                target_triple="wasm32-wasip1",
-                platform_tag="wasm32_wasip1",
-                runtime_linkage="static_link",
-                artifact_kind="wasm_relocatable_object",
-                link_requirements=SourceExtensionLinkRequirements("wasm32-wasip1"),
-                callable_exports=(
-                    _ExternalNativeCallableExport(
-                        module="nativepkg.linalg",
-                        name="eigh",
-                        binding="direct_symbol",
-                        abi="molt.object_call_v1",
-                        symbol="molt_nativepkg_linalg_eigh",
-                        arity=1,
-                    ),
-                ),
-            ),
-        )
-    )
-
-    assert plan.with_reachable_imports({"nativepkg"}).artifacts == ()
-    assert [
-        artifact.module
-        for artifact in plan.with_reachable_imports({"nativepkg.ndimage"}).artifacts
-    ] == ["nativepkg.ndimage._nd_image"]
 
 
 def _native_callable_contract_test_artifact(
@@ -10033,7 +5987,7 @@ def test_compiled_source_init_publishes_before_capture_and_rebinding(
         module_source_role="user",
     )
     generator.visit(
-        ast.parse(
+        generator.prepare_source(
             'captured = globals()["run"]\n'
             "def replacement(value):\n"
             "    return value\n"
@@ -10484,7 +6438,7 @@ def test_entry_source_identity_survives_json_and_explicit_main_registry_alias() 
         source_path="/virtual/application.py",
         module_source_role="user",
     )
-    generator.visit(ast.parse("pass\n"))
+    generator.visit(generator.prepare_source("pass\n"))
     document = json.loads(json.dumps(generator.to_json(scope="module")))
     functions = document["functions"]
     function_metadata = document["function_metadata"]
@@ -10662,178 +6616,6 @@ def test_static_extension_pyinit_is_the_single_publication_owner() -> None:
     assert not any(op["kind"] == "module_cache_del" for op in ops)
 
 
-@_source_tree_fingerprint_transaction()
-def test_source_recompiled_package_callable_export_reaches_frontend_scope(
-    native_archives: NativeArchiveFixtureCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project = tmp_path / "project"
-    external_root = tmp_path / "site"
-    project.mkdir()
-    entry = project / "field_solve.py"
-    entry.write_text(
-        "from nativepkg.ndimage import (\n"
-        "    distance_transform_edt,\n"
-        "    gaussian_filter,\n"
-        "    label,\n"
-        "    maximum_filter,\n"
-        "    minimum_filter,\n"
-        ")\n"
-        "mask = 1\n"
-        "a = distance_transform_edt(mask)\n"
-        "b = gaussian_filter(mask, sigma=1.5)\n"
-        "c = label(mask)\n"
-        "d = maximum_filter(mask, size=3)\n"
-        "e = minimum_filter(mask, size=5)\n",
-        encoding="utf-8",
-    )
-    provider_operations = {
-        "ndimage._nd_image": (
-            ("distance_transform_edt", "molt.object_call_v1"),
-            ("maximum_filter", "molt.object_callargs_v1"),
-            ("minimum_filter", "molt.object_callargs_v1"),
-        ),
-        "ndimage._filters": (("gaussian_filter", "molt.object_callargs_v1"),),
-        "ndimage._ni_label": (("label", "molt.object_call_v1"),),
-    }
-    expected_exports = frozenset(
-        f"nativepkg.ndimage.{name}"
-        for operations in provider_operations.values()
-        for name, _abi in operations
-    )
-    expected_symbols = {
-        f"nativepkg.ndimage.{name}": f"molt_nativepkg_ndimage_{name}"
-        for operations in provider_operations.values()
-        for name, _abi in operations
-    }
-    for relative_module, operations in provider_operations.items():
-        module_tail = relative_module.rsplit(".", 1)[1]
-        symbols = tuple(f"molt_nativepkg_ndimage_{name}" for name, _abi in operations)
-        _write_external_native_artifact(
-            external_root,
-            native_archives=native_archives,
-            package="nativepkg",
-            relative_module=relative_module,
-            artifact_name=f"{module_tail}.molt.wasm",
-            artifact_bytes=_wasm_extension_artifact(relative_module, *symbols),
-            manifest_overrides={
-                "target_triple": "wasm32-wasip1",
-                "platform_tag": "wasm32_wasip1",
-                "runtime_linkage": "static_link",
-                "artifact_kind": "wasm_relocatable_object",
-                "callable_exports": [
-                    {
-                        "module": "nativepkg.ndimage",
-                        "name": name,
-                        "binding": "direct_symbol",
-                        "abi": abi,
-                        "symbol": f"molt_nativepkg_ndimage_{name}",
-                        **({"arity": 1} if abi == "molt.object_call_v1" else {}),
-                    }
-                    for name, abi in operations
-                ],
-            },
-        )
-    monkeypatch.setenv("MOLT_EXTERNAL_STATIC_PACKAGES", "nativepkg")
-    policy, policy_error = cli_external_native._resolve_import_admission_policy(
-        external_module_roots=(external_root,),
-        program_module_roots=(),
-        json_output=False,
-        defer_native_artifacts=True,
-        target=admit_target("wasm"),
-    )
-    assert policy_error is None
-    assert policy is not None
-
-    module_reasons: dict[str, set[str]] = {}
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    prepared, prepared_error = cli_module_graph._prepare_entry_module_graph(
-        source_path=entry,
-        entry_module="field_solve",
-        module_roots=[project.resolve(), external_root.resolve()],
-        stdlib_root=stdlib_root,
-        project_root=project,
-        entry_tree=ast.parse(entry.read_text(encoding="utf-8")),
-        diagnostics_enabled=True,
-        module_reasons=module_reasons,
-        json_output=False,
-        target=admit_target("wasm"),
-        import_admission_policy=policy,
-        target_sys_platform=None,
-    )
-    assert prepared_error is None
-    assert prepared is not None
-    native_plan, native_errors = (
-        cli_external_native._resolve_external_package_native_artifact_plan(
-            external_module_roots=policy.external_roots,
-            admitted_packages=policy.admitted_external_packages,
-            target=admit_target("wasm"),
-            required_modules=(
-                set(prepared.module_graph)
-                | set(prepared.explicit_imports)
-                | set(prepared.runtime_import_dispatch_roots)
-            ),
-        )
-    )
-    assert native_errors == []
-    assert native_plan is not None
-    prepared = replace(prepared, native_artifact_plan=native_plan)
-
-    import_plan = cli_module_graph._materialize_import_plan(
-        prepared_module_graph=prepared,
-        module_reasons=module_reasons,
-        stdlib_root=stdlib_root,
-        artifacts_root=tmp_path / "artifacts",
-        entry_module="field_solve",
-        diagnostics_enabled=True,
-    )
-    assert (
-        import_plan.native_artifact_plan.native_callable_export_names()
-        == expected_exports
-    )
-    analysis, analysis_error = cli_frontend_pipeline._prepare_frontend_analysis(
-        module_graph=dict(import_plan.module_graph),
-        scan_authority=import_plan.scan_authority,
-        module_graph_metadata=import_plan.module_graph_metadata,
-        module_resolution_cache=import_plan.module_resolution_cache,
-        entry_module="field_solve",
-        json_output=False,
-        target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-        dependency_known_modules=set(import_plan.known_modules),
-    )
-    assert analysis_error is None
-    assert analysis is not None
-    config, config_error = cli_frontend_pipeline._prepare_frontend_lowering_config(
-        analysis=analysis,
-        type_facts_path=None,
-        type_hint_policy="ignore",
-        module_graph=import_plan.module_graph,
-        source_path=entry,
-        json_output=False,
-        warnings=[],
-        known_modules=set(import_plan.known_modules),
-        direct_call_modules=set(import_plan.direct_call_modules),
-        native_callable_exports=(
-            import_plan.native_artifact_plan.native_callable_exports_by_qualified_name()
-        ),
-        native_python_exports=import_plan.native_artifact_plan.native_python_export_names(),
-        native_support_function_roots_by_module=(
-            import_plan.native_support_function_roots_by_module
-        ),
-        frontend_parallel_details={},
-        frontend_phase_timeout=None,
-    )
-    assert config_error is None
-    assert config is not None
-    scope = config.scoped_lowering_inputs.for_module("field_solve")
-    assert scope is not None
-    scoped_exports = scope.native_callable_exports
-    assert set(scoped_exports) == expected_exports
-    for export_name, symbol in expected_symbols.items():
-        assert scoped_exports[export_name]["symbol"] == symbol
-
-
 def test_external_native_artifact_plan_closes_over_object_capsule_requirements(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -10873,7 +6655,7 @@ def test_external_native_artifact_plan_closes_over_object_capsule_requirements(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"numpy", "scipy"},
         target=admit_target("wasm"),
@@ -10916,7 +6698,7 @@ def test_external_native_artifact_plan_publishes_capsule_owner_alias_modules(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"numpy"},
         target=admit_target("wasm"),
@@ -10967,7 +6749,7 @@ def test_external_native_artifact_plan_rejects_source_capsule_manifest_drift(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"scipy"},
         target=admit_target("wasm"),
@@ -11023,7 +6805,7 @@ def test_external_native_artifact_plan_accepts_source_capsule_manifest_custody(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"numpy", "scipy"},
         target=admit_target("wasm"),
@@ -11107,7 +6889,7 @@ def test_external_native_artifact_plan_does_not_guess_stale_source_plan_manifest
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"numpy", "scipy"},
         target=admit_target("wasm"),
@@ -11190,7 +6972,7 @@ def test_external_native_artifact_plan_does_not_guess_stale_source_plan_build_so
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"numpy", "scipy"},
         target=admit_target("wasm"),
@@ -11279,7 +7061,7 @@ def test_external_native_artifact_plan_rejects_sealed_missing_sources_without_ru
         json.dumps(missing_runtime_payload), encoding="utf-8"
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"numpy", "scipy"},
         target=admit_target("wasm"),
@@ -11338,7 +7120,7 @@ def test_external_native_artifact_plan_rejects_unsealed_missing_sources(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"numpy", "scipy"},
         target=admit_target("wasm"),
@@ -11401,7 +7183,7 @@ def test_external_native_artifact_plan_rejects_declared_source_hash_mismatch(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"scipy"},
         target=admit_target("wasm"),
@@ -11447,7 +7229,7 @@ def test_external_native_artifact_plan_rejects_sealed_source_checksum_mismatch(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"scipy"},
         target=admit_target("wasm"),
@@ -11491,7 +7273,7 @@ def test_external_native_artifact_plan_closes_over_wasm_static_capsule_providers
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -11535,7 +7317,7 @@ def test_external_native_artifact_plan_rejects_target_skewed_capsule_provider(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -11572,7 +7354,7 @@ def test_external_native_artifact_plan_rejects_missing_capsule_provider(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -11635,7 +7417,7 @@ def test_external_native_artifact_plan_rejects_ambiguous_capsule_provider(
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -11666,6 +7448,13 @@ def test_external_native_artifact_output_custody_accepts_native_binary(
     )
     assert error is None
     assert policy is not None
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=None,
+    )
+    assert plan_errors == []
+    assert plan is not None
     output_layout = cli_build_output_layout._BuildOutputLayout(
         is_wasm=False,
         is_wasm_freestanding=False,
@@ -11682,7 +7471,7 @@ def test_external_native_artifact_output_custody_accepts_native_binary(
 
     assert (
         cli_external_native._external_native_artifact_output_custody_error(
-            native_artifact_plan=policy.native_artifact_plan,
+            native_artifact_plan=plan,
             output_layout=output_layout,
             target=admit_target("native"),
         )
@@ -11707,6 +7496,13 @@ def test_external_native_artifact_output_custody_rejects_unpublished_outputs(
     )
     assert error is None
     assert policy is not None
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=None,
+    )
+    assert plan_errors == []
+    assert plan is not None
     unsupported_layouts = [
         (
             "native",
@@ -11754,7 +7550,7 @@ def test_external_native_artifact_output_custody_rejects_unpublished_outputs(
     for target, output_layout, expected, detail, package_detail in unsupported_layouts:
         error_message = (
             cli_external_native._external_native_artifact_output_custody_error(
-                native_artifact_plan=policy.native_artifact_plan,
+                native_artifact_plan=plan,
                 output_layout=output_layout,
                 target=admit_target(target),
             )
@@ -12533,39 +8329,6 @@ def test_collect_imports_resolves_importlib_rhs_before_alias_rebind() -> None:
     assert "pathlib" in imports
 
 
-def test_discover_module_graph_includes_importlib_from_alias_target(
-    tmp_path: Path,
-) -> None:
-    package = tmp_path / "pkg"
-    package.mkdir()
-    (package / "__init__.py").write_text("", encoding="utf-8")
-    helper = package / "helper.py"
-    helper.write_text("VALUE = 1\n", encoding="utf-8")
-    entry = tmp_path / "main.py"
-    entry.write_text(
-        "from importlib import import_module as load_module\n"
-        "mod = load_module('pkg.helper')\n",
-        encoding="utf-8",
-    )
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        [*module_roots, stdlib_root],
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        cli_module_stdlib_policy._stdlib_allowlist(),
-        stub_parents=cli_module_graph.STUB_PARENT_MODULES,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert graph["pkg.helper"] == helper
-    assert "pkg.helper" in explicit_imports
-
-
 def test_collect_static_source_execution_preserves_loader_name_and_path(
     tmp_path: Path,
 ) -> None:
@@ -12586,46 +8349,11 @@ def test_collect_static_source_execution_preserves_loader_name_and_path(
     completed = cli_module_import_scanner._complete_import_scan(
         _ImportScanRequests((), requests),
         source_path=entry,
-        roots=None,
-        stdlib_root=None,
-        stdlib_allowlist=None,
+        module_graph={},
         resolution_cache=cli_module_resolution._ModuleResolutionCache(),
         target_python=_DEFAULT_TARGET_PYTHON_VERSION,
     )
     assert completed.source_executions == (("loaded_name", target.resolve()),)
-
-
-@pytest.mark.long_pole
-def test_discover_module_graph_admits_static_loader_source_under_execution_name(
-    tmp_path: Path,
-) -> None:
-    target = tmp_path / "runtime_site" / "target.py"
-    target.parent.mkdir()
-    target.write_text("VALUE = 1\n", encoding="utf-8")
-    entry = tmp_path / "main.py"
-    entry.write_text(
-        "import importlib.util\n"
-        f"path = {str(target)!r}\n"
-        "importlib.util.spec_from_file_location('loaded_name', path)\n",
-        encoding="utf-8",
-    )
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        [*module_roots, stdlib_root],
-        module_roots,
-        stdlib_root,
-        None,
-        cli_module_stdlib_policy._stdlib_allowlist(),
-        stub_parents=cli_module_graph.STUB_PARENT_MODULES,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert graph["loaded_name"] == target.resolve()
-    assert "loaded_name" in explicit_imports
 
 
 def test_cached_json_round_trips_molt_value_and_set() -> None:
@@ -13427,20 +9155,23 @@ def test_stage_external_native_artifacts_prunes_extension_shim_candidates(
     )
     assert error is None
     assert policy is not None
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=None,
+    )
+    assert plan_errors == []
+    assert plan is not None
     artifacts_root = tmp_path / "artifacts"
     artifacts_root.mkdir()
-    runtime_root = (
-        artifacts_root
-        / "external_static_packages"
-        / policy.native_artifact_plan.digest()
-    )
+    runtime_root = artifacts_root / "external_static_packages" / plan.digest()
     stale_shim = runtime_root / "nativepkg" / "_native.a.molt.py"
     stale_shim.parent.mkdir(parents=True, exist_ok=True)
     stale_shim.write_text("stale facade\n", encoding="utf-8")
 
     staged_once = (
         cli_external_native._stage_external_package_native_artifacts_for_build(
-            policy.native_artifact_plan,
+            plan,
             artifacts_root=artifacts_root,
         )
     )
@@ -13469,6 +9200,13 @@ def test_prepare_native_link_stages_external_native_artifacts_for_runtime_custod
     )
     assert policy_error is None
     assert policy is not None
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=None,
+    )
+    assert plan_errors == []
+    assert plan is not None
     output_obj = tmp_path / "output.o"
     output_obj.write_bytes(b"\x7fELFobject")
     runtime_lib = tmp_path / "libmolt_runtime.a"
@@ -13530,18 +9268,14 @@ def test_prepare_native_link_stages_external_native_artifacts_for_runtime_custod
         phase_starts={},
         link_timeout=None,
         warnings=[],
-        native_artifact_plan=policy.native_artifact_plan,
+        native_artifact_plan=plan,
     )
 
     assert error is None
     assert prepared is not None
     assert len(prepared.external_native_artifacts) == 1
     staged = prepared.external_native_artifacts[0]
-    expected_runtime_root = (
-        artifacts_root
-        / "external_static_packages"
-        / policy.native_artifact_plan.digest()
-    )
+    expected_runtime_root = artifacts_root / "external_static_packages" / plan.digest()
     assert staged.runtime_root == expected_runtime_root
     assert staged.staged_path == expected_runtime_root / "nativepkg" / "_native.a"
     assert (
@@ -13650,6 +9384,13 @@ def test_prepare_native_link_rejects_external_native_artifact_checksum_drift(
     )
     assert policy_error is None
     assert policy is not None
+    plan, plan_errors = resolve_native_artifact_plan(
+        external_module_roots=(external_root,),
+        admitted_packages=policy.admitted_external_packages,
+        target=None,
+    )
+    assert plan_errors == []
+    assert plan is not None
     artifact_path.write_bytes(b"mutated-after-validation")
     output_obj = tmp_path / "output.o"
     output_obj.write_bytes(b"\x7fELFobject")
@@ -13675,7 +9416,7 @@ def test_prepare_native_link_rejects_external_native_artifact_checksum_drift(
         phase_starts={},
         link_timeout=None,
         warnings=[],
-        native_artifact_plan=policy.native_artifact_plan,
+        native_artifact_plan=plan,
     )
 
     assert prepared is None
@@ -13686,7 +9427,7 @@ def test_prepare_native_link_rejects_external_native_artifact_checksum_drift(
     staged_path = (
         artifacts_root
         / "external_static_packages"
-        / policy.native_artifact_plan.digest()
+        / plan.digest()
         / "nativepkg"
         / "_native.a"
     )
@@ -14274,239 +10015,6 @@ def test_frontend_parallel_layer_result_take_releases_result_map() -> None:
     )
 
 
-def test_shared_module_resolution_cache_reduces_repeated_resolution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pkg = tmp_path / "pkg"
-    subpkg = pkg / "subpkg"
-    subpkg.mkdir(parents=True)
-    (pkg / "__init__.py").write_text("from .subpkg import mod\n", encoding="utf-8")
-    (subpkg / "__init__.py").write_text("from . import mod\n", encoding="utf-8")
-    entry = subpkg / "mod.py"
-    entry.write_text("import pkg.subpkg.helper\n", encoding="utf-8")
-    helper = subpkg / "helper.py"
-    helper.write_text("VALUE = 1\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-    roots = module_roots + [stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-
-    resolve_calls = 0
-    from molt.cli.python_import_resolution import LocalPythonModuleResolver
-
-    original = LocalPythonModuleResolver._probe_path
-
-    def wrapped(resolver, path, kind):
-        nonlocal resolve_calls
-        resolve_calls += 1
-        return original(resolver, path, kind)
-
-    monkeypatch.setattr(LocalPythonModuleResolver, "_probe_path", wrapped)
-
-    shared_cache = cli_module_resolution._ModuleResolutionCache()
-    cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        None,
-        stdlib_allowlist,
-        resolver_cache=shared_cache,
-    )
-    shared_first = resolve_calls
-    cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        None,
-        stdlib_allowlist,
-        resolver_cache=shared_cache,
-    )
-    shared_second = resolve_calls - shared_first
-
-    resolve_calls = 0
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        None,
-        stdlib_allowlist,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-    unshared_first = resolve_calls
-    cli_module_graph._collect_package_parents(
-        graph, roots, stdlib_root, stdlib_allowlist
-    )
-    cli_module_graph._collect_namespace_parents(
-        graph,
-        roots,
-        stdlib_root,
-        stdlib_allowlist,
-        explicit_imports,
-    )
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        None,
-        stdlib_allowlist,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-    cli_module_graph._collect_package_parents(
-        graph, roots, stdlib_root, stdlib_allowlist
-    )
-    cli_module_graph._collect_namespace_parents(
-        graph,
-        roots,
-        stdlib_root,
-        stdlib_allowlist,
-        explicit_imports,
-    )
-    unshared_second = resolve_calls - unshared_first
-
-    assert shared_second == 0
-    assert unshared_second > 0
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_shared_module_resolution_cache_reuses_source_and_ast_across_passes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pkg = tmp_path / "pkg"
-    pkg.mkdir()
-    (pkg / "__init__.py").write_text("from . import helper\n", encoding="utf-8")
-    entry = pkg / "helper.py"
-    entry.write_text("VALUE = 1\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-    roots = module_roots + [stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-
-    read_calls = 0
-    parse_calls = 0
-    original_read = Path.read_bytes
-    original_parse = TARGET_PYTHON.ast.parse
-
-    def wrapped_read(path: Path) -> bytes:
-        nonlocal read_calls
-        if path.is_relative_to(pkg):
-            read_calls += 1
-        return original_read(path)
-
-    def wrapped_parse(
-        source: str,
-        filename: str = "<unknown>",
-        mode: str = "exec",
-        *,
-        type_comments: bool = False,
-        feature_version: int | None = None,
-    ) -> ast.AST:
-        nonlocal parse_calls
-        parse_calls += 1
-        return original_parse(
-            source,
-            filename=filename,
-            mode=mode,
-            type_comments=type_comments,
-            feature_version=feature_version,
-        )
-
-    monkeypatch.setattr(Path, "read_bytes", wrapped_read)
-    monkeypatch.setattr(TARGET_PYTHON.ast, "parse", wrapped_parse)
-
-    shared_cache = cli_module_resolution._ModuleResolutionCache()
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-        resolver_cache=shared_cache,
-    )
-    graph = discovery_result.graph
-    first_read_calls = read_calls
-    first_parse_calls = parse_calls
-    assert first_read_calls > 0
-    assert first_parse_calls > 0
-    for module_path in graph.values():
-        source = shared_cache.read_module_source(module_path)
-        shared_cache.parse_module_ast(
-            module_path, source, filename=str(module_path)
-        ).tree
-    retained_read_calls = read_calls
-    retained_parse_calls = parse_calls
-    assert retained_read_calls == first_read_calls
-    assert retained_parse_calls == first_parse_calls
-    for module_path in graph.values():
-        source = shared_cache.read_module_source(module_path)
-        shared_cache.parse_module_ast(
-            module_path, source, filename=str(module_path)
-        ).tree
-    assert read_calls == retained_read_calls
-    assert parse_calls == retained_parse_calls
-
-    read_calls = 0
-    parse_calls = 0
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-    )
-    unshared_graph = discovery_result.graph
-    for module_path in unshared_graph.values():
-        source = cli_module_source._read_module_source(module_path)
-        TARGET_PYTHON.ast.parse(source, filename=str(module_path))
-    assert read_calls > 0
-    assert parse_calls > 0
-
-
-def test_shared_module_resolution_cache_reuses_resolved_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entry = tmp_path / "pkg" / "__init__.py"
-    entry.parent.mkdir()
-    entry.write_text("VALUE = 1\n", encoding="utf-8")
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-
-    resolve_calls = 0
-    original_resolve = Path.resolve
-
-    def wrapped_resolve(self: Path, *args: object, **kwargs: object) -> Path:
-        nonlocal resolve_calls
-        resolve_calls += 1
-        return original_resolve(self, *args, **kwargs)
-
-    monkeypatch.setattr(
-        Path, "resolve", current_thread_only(wrapped_resolve, original_resolve)
-    )
-
-    cache = cli_module_resolution._ModuleResolutionCache()
-    module_roots = [tmp_path]
-    first_name = cache.module_name_from_path(entry, module_roots, stdlib_root)
-    first_is_stdlib = cache.is_stdlib_path(entry, stdlib_root)
-    first_resolve_calls = resolve_calls
-
-    second_name = cache.module_name_from_path(entry, module_roots, stdlib_root)
-    second_is_stdlib = cache.is_stdlib_path(entry, stdlib_root)
-
-    assert first_name == "pkg"
-    assert second_name == first_name
-    assert not first_is_stdlib
-    assert second_is_stdlib is first_is_stdlib
-    assert resolve_calls == first_resolve_calls
-
-
 def test_shared_module_resolution_cache_canonicalizes_absolute_alias_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -14561,386 +10069,6 @@ def test_shared_module_resolution_cache_resolves_relative_paths(
     assert first_calls > 0
     assert cache.resolved_path(rel_path) == resolved_path
     assert calls == first_calls
-
-
-@pytest.mark.long_pole
-def test_shared_module_resolution_cache_reuses_graph_import_scans(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entry = tmp_path / "pkg" / "__init__.py"
-    entry.parent.mkdir()
-    entry.write_text("import pkg.helper\n", encoding="utf-8")
-    helper = entry.parent / "helper.py"
-    helper.write_text("import warnings\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-    roots = module_roots + [stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-
-    collect_calls = 0
-    original_collect = _source_import_scan._collect_imports
-
-    def wrapped_collect(
-        *args: object,
-        target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-        **kwargs: object,
-    ) -> list[str]:
-        nonlocal collect_calls
-        collect_calls += 1
-        return original_collect(*args, target_python=target_python, **kwargs)
-
-    monkeypatch.setattr(_source_import_scan, "_collect_imports", wrapped_collect)
-    monkeypatch.setattr(
-        cli_module_graph_cache,
-        "_read_persisted_import_scan_record",
-        lambda *args, **kwargs: None,
-    )
-
-    cache = cli_module_resolution._ModuleResolutionCache()
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-        resolver_cache=cache,
-    )
-    graph = discovery_result.graph
-    first_collect_calls = collect_calls
-
-    for module_name, module_path in graph.items():
-        record = discovery_result.scan_authority.by_module[module_name]
-        source = cache.read_module_source(module_path)
-        tree = cache.parse_module_ast(
-            module_path, source, filename=str(module_path)
-        ).tree
-        cache.collect_graph_imports(
-            module_path,
-            tree,
-            collector=_source_import_scan._collect_imports_for_graph,
-            module_name=module_name,
-            is_package=bool(record.is_package),
-            import_scan_mode=record.mode,
-            # Discovery scans read the premise's scan view (HF-926).
-            namespace_premise=(
-                None
-                if record.namespace_premise is None
-                else record.namespace_premise.scan_view(
-                    cache.syntax_facts.universe(source, _DEFAULT_TARGET_PYTHON_VERSION)
-                )
-            ),
-        )
-
-    assert collect_calls == first_collect_calls
-
-
-def test_discover_module_graph_reuses_persisted_import_scan_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entry = tmp_path / "pkg" / "__init__.py"
-    entry.parent.mkdir()
-    entry.write_text("import pkg.helper\n", encoding="utf-8")
-    helper = entry.parent / "helper.py"
-    helper.write_text("import warnings\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-    roots = module_roots + [stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-    assert "pkg.helper" in explicit_imports
-    assert "pkg" in graph
-
-    def fail_requests(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("warm source requests must not be re-extracted")
-
-    monkeypatch.setattr(
-        _source_import_scan, "_collect_import_scan_requests", fail_requests
-    )
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-    assert "pkg.helper" in explicit_imports
-    assert "pkg" in graph
-
-
-@pytest.mark.usefixtures("isolated_molt_cache")
-@pytest.mark.parametrize(
-    "generation", ["disk", "application", "inline", "ast", "changed"]
-)
-def test_rootless_stdlib_scan_reuses_only_admitted_disk_requests(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, generation: str
-) -> None:
-    stdlib_root = tmp_path / "stdlib"
-    application = tmp_path / "app"
-    stdlib_root.mkdir()
-    application.mkdir()
-    for name in ("support", "changed"):
-        (stdlib_root / f"{name}.py").write_text("VALUE = 1\n", encoding="utf-8")
-    path = (application if generation == "application" else stdlib_root) / "mod.py"
-    path.write_text("import support\n", encoding="utf-8")
-
-    def scan(**overrides):
-        return cli_module_graph_discovery._load_module_import_scan(
-            path,
-            module_name="mod",
-            is_package=False,
-            import_scan_mode="module_init",
-            purpose=SourceImportPurpose.EXECUTION,
-            resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-            project_root=None,
-            roots=[application, stdlib_root],
-            stdlib_root=stdlib_root,
-            stdlib_allowlist={"support", "changed", "mod"},
-            **overrides,
-        )
-
-    first = scan()
-    assert first.scan.source_requests.imports == ("support",)
-    assert not first.cache_hit
-    overrides = {}
-    if generation == "changed":
-        _rewrite_preserving_mtime(path, "import changed\n", path.stat())
-    elif generation == "inline":
-        overrides["source"] = "import changed\n"
-    elif generation == "ast":
-        # A supplied tree travels with its text: the namespace summary is a
-        # syntax fact of the text (HF-938 Q1).
-        overrides["source"] = "import changed\n"
-        overrides["tree"] = ast.parse(overrides["source"])
-    extracted = []
-    collect = _source_import_scan._collect_import_scan_requests
-
-    def count(*args, **kwargs):
-        extracted.append(True)
-        return collect(*args, **kwargs)
-
-    monkeypatch.setattr(_source_import_scan, "_collect_import_scan_requests", count)
-    second = scan(**overrides)
-    assert second.scan.source_requests.imports == (
-        ("support",) if generation in {"disk", "application"} else ("changed",)
-    )
-    assert second.cache_hit is (generation == "disk")
-    assert bool(extracted) is (generation != "disk")
-
-
-@pytest.mark.usefixtures("isolated_molt_cache")
-@pytest.mark.parametrize("mode", ["module_init", "full"])
-def test_persisted_module_scan_requires_summary_before_publication(
-    tmp_path: Path, mode: ImportScanMode
-) -> None:
-    module_path = tmp_path / "mod.py"
-    module_path.write_text("import math\n", encoding="utf-8")
-    snapshot = cli_module_source.PythonSourceSnapshot.capture(module_path)
-    options = dict(module_name="mod", is_package=False, import_scan_mode=mode)
-    scan = cli_module_graph_discovery._load_module_import_scan(
-        module_path,
-        purpose=SourceImportPurpose.EXECUTION,
-        **options,
-        resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-        project_root=None,
-        source_snapshot=snapshot,
-    ).scan.source_requests
-    assert scan.imports == ("math",) and scan.namespace_summary is not None
-    cli_module_graph_cache._write_persisted_import_scan(
-        module_path, **options, scan=scan, snapshot=snapshot
-    )
-    assert (
-        cli_module_graph_cache._read_persisted_import_scan_record(
-            module_path, **options, snapshot=snapshot
-        )
-        == scan
-    )
-    key = cli_module_graph_cache._import_scan_cache_key(module_path, **options)
-    published = source_records("import-scan")[key]
-
-    with pytest.raises(ValueError, match="requires a namespace summary"):
-        cli_module_graph_cache._write_persisted_import_scan(
-            module_path,
-            **options,
-            scan=scan._replace(namespace_summary=None),
-            snapshot=snapshot,
-        )
-    assert source_records("import-scan")[key] == published
-
-    malformed = dict(published, namespace_summary=None)
-    replace_source_record("import-scan", key, malformed)
-    assert (
-        cli_module_graph_cache._read_persisted_import_scan_record(
-            module_path, **options, snapshot=snapshot
-        )
-        is None
-    )
-
-
-@pytest.mark.usefixtures("isolated_molt_cache")
-def test_persisted_deferred_scan_keeps_its_owner_without_module_summary(
-    tmp_path: Path,
-) -> None:
-    from molt.compiler_analysis.python_source_keys import python_node_source_key
-
-    module_path = tmp_path / "mod.py"
-    module_path.write_text("def f():\n    import math\n", encoding="utf-8")
-    snapshot = cli_module_source.PythonSourceSnapshot.capture(module_path)
-    owner = python_node_source_key(ast.parse(snapshot.text).body[0])
-    options = dict(module_name="mod", is_package=False, import_scan_mode="module_init")
-    scan = cli_module_graph_discovery._load_module_import_scan(
-        module_path,
-        purpose=SourceImportPurpose.EXECUTION,
-        **options,
-        source_owner=owner,
-        resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-        project_root=None,
-        source_snapshot=snapshot,
-    ).scan.source_requests
-    assert scan.imports == ("math",) and scan.namespace_summary is None
-    cli_module_graph_cache._write_persisted_import_scan(
-        module_path,
-        **options,
-        source_owner=owner,
-        scan=scan,
-        snapshot=snapshot,
-    )
-    assert (
-        cli_module_graph_cache._read_persisted_import_scan_record(
-            module_path, **options, source_owner=owner, snapshot=snapshot
-        )
-        == scan
-    )
-
-
-@pytest.mark.usefixtures("isolated_molt_cache")
-def test_persisted_import_scan_cache_tracks_tooling_fingerprint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "pkg" / "mod.py"
-    module_path.parent.mkdir()
-    module_path.write_text("import json\n", encoding="utf-8")
-
-    monkeypatch.setattr(
-        cli_module_graph_cache,
-        "_import_scan_tooling_fingerprint",
-        lambda: "tool-a",
-    )
-    snapshot = cli_module_source.PythonSourceSnapshot.capture(module_path)
-    scan = cli_module_graph_discovery._load_module_import_scan(
-        module_path,
-        purpose=SourceImportPurpose.EXECUTION,
-        module_name="pkg.mod",
-        is_package=False,
-        import_scan_mode="module_init",
-        resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-        project_root=None,
-        source_snapshot=snapshot,
-    ).scan.source_requests
-    assert scan.imports == ("json",)
-    cli_module_graph_cache._write_persisted_import_scan(
-        module_path,
-        module_name="pkg.mod",
-        is_package=False,
-        import_scan_mode="module_init",
-        scan=scan,
-        snapshot=snapshot,
-    )
-    record = cli_module_graph_cache._read_persisted_import_scan_record(
-        module_path,
-        module_name="pkg.mod",
-        is_package=False,
-        import_scan_mode="module_init",
-    )
-    assert record == scan
-
-    monkeypatch.setattr(
-        cli_module_graph_cache,
-        "_import_scan_tooling_fingerprint",
-        lambda: "tool-b",
-    )
-    assert (
-        cli_module_graph_cache._read_persisted_import_scan_record(
-            module_path,
-            module_name="pkg.mod",
-            is_package=False,
-            import_scan_mode="module_init",
-        )
-        is None
-    )
-
-
-@pytest.mark.usefixtures("isolated_molt_cache")
-def test_persisted_import_scan_cache_tracks_source_content(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "pkg" / "mod.py"
-    module_path.parent.mkdir()
-    module_path.write_text("import json\n", encoding="utf-8")
-    original = module_path.stat()
-
-    monkeypatch.setattr(
-        cli_module_graph_cache,
-        "_import_scan_tooling_fingerprint",
-        lambda: "tool-a",
-    )
-    snapshot = cli_module_source.PythonSourceSnapshot.capture(module_path)
-    scan = cli_module_graph_discovery._load_module_import_scan(
-        module_path,
-        purpose=SourceImportPurpose.EXECUTION,
-        module_name="pkg.mod",
-        is_package=False,
-        import_scan_mode="module_init",
-        resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-        project_root=None,
-        source_snapshot=snapshot,
-    ).scan.source_requests
-    assert scan.imports == ("json",)
-    cli_module_graph_cache._write_persisted_import_scan(
-        module_path,
-        module_name="pkg.mod",
-        is_package=False,
-        import_scan_mode="module_init",
-        scan=scan,
-        snapshot=snapshot,
-    )
-    assert (
-        cli_module_graph_cache._read_persisted_import_scan_record(
-            module_path,
-            module_name="pkg.mod",
-            is_package=False,
-            import_scan_mode="module_init",
-        )
-        == scan
-    )
-
-    _rewrite_preserving_mtime(module_path, "import math\n", original)
-
-    assert (
-        cli_module_graph_cache._read_persisted_import_scan_record(
-            module_path,
-            module_name="pkg.mod",
-            is_package=False,
-            import_scan_mode="module_init",
-        )
-        is None
-    )
 
 
 def test_source_content_sha256_reuses_persistent_hash_after_process_cache_clear(
@@ -15049,8 +10177,8 @@ def test_source_hash_cache_ignores_device_renumbering(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("field", ["ctime", "mode"])
 def test_source_hash_cache_rehashes_suspicious_or_changed_metadata(
-    tmp_path, monkeypatch, field
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
     source = tmp_path / "source.py"
     source.write_bytes(b"VALUE = 1\n")
     original = source.stat()
@@ -15059,7 +10187,7 @@ def test_source_hash_cache_rehashes_suspicious_or_changed_metadata(
     hash_file = cli_module_source._sha256_file
     calls = []
 
-    def counted(path):
+    def counted(path: Path) -> str:
         calls.append(path)
         return hash_file(path)
 
@@ -15068,7 +10196,7 @@ def test_source_hash_cache_rehashes_suspicious_or_changed_metadata(
     cli_module_source._source_content_sha256_cached.cache_clear()
     values = list(original)
     if field == "mode":
-        values[stat.ST_MODE] ^= stat.S_IWUSR
+        values[stat.ST_MODE] = original.st_mode ^ stat.S_IWUSR
     changed = os.stat_result(
         values,
         {
@@ -15079,556 +10207,6 @@ def test_source_hash_cache_rehashes_suspicious_or_changed_metadata(
     )
     assert cli_module_source._source_content_sha256(source, changed) == first
     assert calls == [source, source]
-
-
-def test_discover_module_graph_reconstructs_on_pure_scan_miss(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entry = tmp_path / "pkg" / "__init__.py"
-    entry.parent.mkdir()
-    entry.write_text("import pkg.helper\n", encoding="utf-8")
-    helper = entry.parent / "helper.py"
-    helper.write_text("VALUE = 1\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-    roots = module_roots + [stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-    assert "pkg.helper" in explicit_imports
-    assert graph["pkg.helper"] == helper
-
-    # Whole graphs are never persisted; force source-request misses here.
-    # Verify that the graph resolves correctly when persisted caches return
-    # None (cache miss), confirming the scanner re-derives the graph from
-    # source without relying on stale persisted data.
-    monkeypatch.setattr(
-        cli_module_graph_cache,
-        "_read_persisted_import_scan_record",
-        lambda *args, **kwargs: None,
-    )
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert "pkg.helper" in explicit_imports
-    assert graph["pkg.helper"] == helper
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_warm_source_requests_resolve_new_higher_priority_module(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entry = tmp_path / "main.py"
-    entry.write_text("import dependency\n", encoding="utf-8")
-    higher = tmp_path / "higher"
-    lower = tmp_path / "lower"
-    higher.mkdir()
-    lower.mkdir()
-    old_dependency = lower / "dependency.py"
-    old_dependency.write_text("VALUE = 1\n", encoding="utf-8")
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    roots = [higher, lower, tmp_path, stdlib_root]
-
-    def discover():
-        return cli_module_graph_discovery._discover_module_graph(
-            entry, roots, [tmp_path, higher, lower], stdlib_root, tmp_path, set()
-        )
-
-    first = discover()
-    assert first.graph["dependency"] == old_dependency
-    new_dependency = higher / "dependency.py"
-    new_dependency.write_text("VALUE = 2\n", encoding="utf-8")
-    # Requests are addressed by captured bytes, then analysis consumes the
-    # admitted AST. Each provider here has distinct syntax.
-    requested: list[str] = []
-    collect = _source_import_scan._collect_import_scan_requests
-
-    def record(*args: Any, **kwargs: Any):
-        requested.append(ast.dump(args[1]))
-        return collect(*args, **kwargs)
-
-    monkeypatch.setattr(_source_import_scan, "_collect_import_scan_requests", record)
-    second = discover()
-    assert second.graph["dependency"] == new_dependency
-    assert "dependency" in second.explicit_imports
-    assert ast.dump(ast.parse(entry.read_text(encoding="utf-8"))) not in requested
-    assert ast.dump(ast.parse(new_dependency.read_text(encoding="utf-8"))) in requested
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_discover_module_graph_reuses_precomputed_entry_imports(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entry = tmp_path / "main.py"
-    entry.write_text("import pkg.helper\n", encoding="utf-8")
-    package = tmp_path / "pkg"
-    package.mkdir()
-    (package / "__init__.py").write_text("", encoding="utf-8")
-    helper = package / "helper.py"
-    helper.write_text("VALUE = 1\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-    roots = module_roots + [stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-    cache = cli_module_resolution._ModuleResolutionCache()
-    operation = cli_module_graph_discovery._ModuleGraphDiscovery(
-        cache, _DEFAULT_TARGET_PYTHON_VERSION
-    )
-    premise = operation.namespace_index.premise(
-        entry.resolve(), frozenset(), opaque_activation_sources=()
-    )
-    snapshot = cli_module_source.PythonSourceSnapshot.capture(entry)
-    loaded = cli_module_graph_discovery._load_module_import_scan(
-        entry,
-        purpose=SourceImportPurpose.EXECUTION,
-        module_name="main",
-        is_package=False,
-        import_scan_mode="full",
-        resolution_cache=cache,
-        project_root=None,
-        source_snapshot=snapshot,
-        roots=roots,
-        stdlib_root=stdlib_root,
-        stdlib_allowlist=stdlib_allowlist,
-        namespace_premise=premise,
-    )
-    precomputed = cli_module_graph_discovery._bind_precomputed_module_import_scan(
-        entry,
-        purpose=SourceImportPurpose.EXECUTION,
-        module_name="main",
-        import_scan_mode="full",
-        scan=loaded.scan,
-        snapshot=snapshot,
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-        namespace_premise=premise,
-    )
-    reads: list[Path] = []
-    original_read = cache.parse_module_ast
-
-    def wrapped_read(path: Path, *args: Any, **kwargs: Any) -> ast.Module:
-        reads.append(path)
-        return original_read(path, *args, **kwargs)
-
-    monkeypatch.setattr(cache, "parse_module_ast", wrapped_read)
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-        resolver_cache=cache,
-        discovery=operation,
-        precomputed_scan=precomputed,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert entry not in reads
-    assert helper in reads
-    assert explicit_imports == {"pkg.helper"}
-    assert "main" in graph
-    assert "pkg.helper" in graph
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_discover_module_graph_from_paths_batches_shared_dependency_scan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    first = tmp_path / "first.py"
-    first.write_text("import shared\n", encoding="utf-8")
-    second = tmp_path / "second.py"
-    second.write_text("import shared\n", encoding="utf-8")
-    shared = tmp_path / "shared.py"
-    shared.write_text("VALUE = 1\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-    roots = module_roots + [stdlib_root]
-    cache = cli_module_resolution._ModuleResolutionCache()
-    reads: list[Path] = []
-    original_read = cache.parse_module_ast
-
-    def wrapped_read(path: Path, *args: Any, **kwargs: Any) -> ast.Module:
-        reads.append(path)
-        return original_read(path, *args, **kwargs)
-
-    monkeypatch.setattr(cache, "parse_module_ast", wrapped_read)
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph_from_paths(
-        [first, second],
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        set(),
-        full_scan_roots=True,
-        resolver_cache=cache,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert reads.count(first) == 1
-    assert reads.count(second) == 1
-    assert reads.count(shared) == 1
-    assert explicit_imports == {"shared"}
-    assert "shared" in graph
-
-
-def test_discover_module_graph_from_paths_deduplicates_repeated_import_names(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    first = tmp_path / "first.py"
-    first.write_text("import shared\n", encoding="utf-8")
-    second = tmp_path / "second.py"
-    second.write_text("import shared\n", encoding="utf-8")
-    shared = tmp_path / "shared.py"
-    shared.write_text("VALUE = 1\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-    roots = module_roots + [stdlib_root]
-    expand_calls = 0
-    original_expand = cli_module_dependencies._expand_module_chain_cached
-
-    def wrapped_expand(name: str):
-        nonlocal expand_calls
-        if name == "shared":
-            expand_calls += 1
-        return original_expand(name)
-
-    monkeypatch.setattr(
-        cli_module_dependencies,
-        "_expand_module_chain_cached",
-        wrapped_expand,
-    )
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph_from_paths(
-        [first, second],
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        set(),
-        full_scan_roots=True,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert expand_calls == 1
-    assert explicit_imports == {"shared"}
-    assert "shared" in graph
-
-
-def test_module_graph_dependency_scan_skips_lazy_backend_bodies(
-    tmp_path: Path,
-) -> None:
-    entry = tmp_path / "main.py"
-    entry.write_text("import pkg\n", encoding="utf-8")
-    package = tmp_path / "pkg"
-    package.mkdir()
-    (package / "__init__.py").write_text("import pkg.device\n", encoding="utf-8")
-    (package / "core.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (package / "init_side_effect.py").write_text("VALUE = 2\n", encoding="utf-8")
-    (package / "device.py").write_text(
-        "import pkg.core\n"
-        "class Probe:\n"
-        "    import pkg.init_side_effect\n"
-        "def load_backend():\n"
-        "    import pkg.runtime.autogen.mesa\n"
-        "    return pkg.runtime.autogen.mesa\n",
-        encoding="utf-8",
-    )
-    runtime = package / "runtime"
-    autogen = runtime / "autogen"
-    autogen.mkdir(parents=True)
-    (runtime / "__init__.py").write_text("", encoding="utf-8")
-    (autogen / "__init__.py").write_text("", encoding="utf-8")
-    (autogen / "mesa.py").write_text("VALUE = 3\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-    roots = module_roots + [stdlib_root]
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        None,
-        set(),
-        resolver_cache=cli_module_resolution._ModuleResolutionCache(),
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert "pkg.device" in graph
-    assert "pkg.core" in graph
-    assert "pkg.init_side_effect" in graph
-    assert "pkg.runtime.autogen.mesa" not in graph
-    assert "pkg.runtime.autogen.mesa" not in explicit_imports
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_discover_module_graph_resolves_all_paths_but_reparses_only_changed_sources(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entry = tmp_path / "pkg" / "__init__.py"
-    entry.parent.mkdir()
-    entry.write_text("import pkg.helper\nimport pkg.extra\n", encoding="utf-8")
-    helper = entry.parent / "helper.py"
-    helper.write_text("VALUE = 1\n", encoding="utf-8")
-    extra = entry.parent / "extra.py"
-    extra.write_text("VALUE = 2\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-    roots = module_roots + [stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-    assert {"pkg", "pkg.helper", "pkg.extra"} <= set(graph)
-    assert {"pkg.helper", "pkg.extra"} <= explicit_imports
-
-    helper.write_text("VALUE = 10\n", encoding="utf-8")
-    cache = cli_module_resolution._ModuleResolutionCache()
-    read_paths: list[Path] = []
-    original_read = cache.parse_module_ast
-    original_resolve = cache.resolve_module
-    resolved_candidates: list[str] = []
-
-    def wrapped_read(path: Path, *args: Any, **kwargs: Any) -> ast.Module:
-        read_paths.append(path)
-        return original_read(path, *args, **kwargs)
-
-    def wrapped_resolve(
-        candidate: str,
-        roots_arg: list[Path],
-        stdlib_root_arg: Path,
-        stdlib_allowlist_arg: set[str],
-    ) -> Path | None:
-        resolved_candidates.append(candidate)
-        return original_resolve(
-            candidate, roots_arg, stdlib_root_arg, stdlib_allowlist_arg
-        )
-
-    monkeypatch.setattr(cache, "parse_module_ast", wrapped_read)
-    monkeypatch.setattr(cache, "resolve_module", wrapped_resolve)
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-        resolver_cache=cache,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert {"pkg", "pkg.helper", "pkg.extra"} <= set(graph)
-    assert {"pkg.helper", "pkg.extra"} <= explicit_imports
-    assert helper in read_paths
-    assert entry not in read_paths
-    assert extra not in read_paths
-    assert {"pkg.helper", "pkg.extra"} <= set(resolved_candidates)
-
-
-def test_discover_module_graph_prunes_removed_dependency_with_warm_source_requests(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entry = tmp_path / "pkg" / "__init__.py"
-    entry.parent.mkdir()
-    entry.write_text("import pkg.helper\nimport pkg.old\n", encoding="utf-8")
-    (entry.parent / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
-    old = entry.parent / "old.py"
-    old.write_text("VALUE = 2\n", encoding="utf-8")
-
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [tmp_path.resolve()]
-    roots = module_roots + [stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-    )
-    graph = discovery_result.graph
-    assert "pkg.old" in graph
-
-    entry.write_text("import pkg.helper\n", encoding="utf-8")
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert "pkg.old" not in graph
-    assert "pkg.old" not in explicit_imports
-
-    cache = cli_module_resolution._ModuleResolutionCache()
-
-    resolved: list[str] = []
-    resolve = cache.resolve_module
-
-    def record_resolve(candidate: str, *args: Any, **kwargs: Any) -> Path | None:
-        resolved.append(candidate)
-        return resolve(candidate, *args, **kwargs)
-
-    def fail_read(path: Path, *args: Any, **kwargs: Any) -> ast.Module:
-        raise AssertionError(f"unexpected parse for warm source {path}")
-
-    monkeypatch.setattr(cache, "resolve_module", record_resolve)
-    monkeypatch.setattr(cache, "parse_module_ast", fail_read)
-
-    read_text = Path.read_text
-
-    def fail_read_text(path: Path, *args: Any, **kwargs: Any) -> str:
-        # Only the application graph is warm here. A new operation must still
-        # validate compiler-tooling content/topology through its own authority.
-        if "module_graph_cache" in path.parts:
-            raise AssertionError("unexpected persisted graph reread")
-        return read_text(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "read_text", fail_read_text)
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        stdlib_allowlist,
-        resolver_cache=cache,
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-    assert "pkg.helper" in explicit_imports
-    assert "pkg" in graph
-    assert "pkg.helper" in resolved
-    assert "pkg.old" not in graph
-
-
-def test_discover_module_graph_retracts_and_restores_mutually_recursive_bodies(
-    tmp_path: Path, isolated_molt_cache: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from molt.default_paths import syntax_facts_store_root
-
-    project = tmp_path.resolve() / "project"
-    project.mkdir()
-    stdlib = tmp_path / "empty-stdlib"
-    stdlib.mkdir()
-    entry = project / "entry.py"
-    (project / "a.py").write_text(
-        "import b\ndef run(n):\n    if n:\n        return b.run(n - 1)\n    return 0\n",
-        encoding="utf-8",
-    )
-    (project / "b.py").write_text(
-        "import a\ndef run(n):\n    if n:\n        return a.run(n - 1)\n"
-        "    import leaf\n    return leaf.VALUE\n",
-        encoding="utf-8",
-    )
-    (project / "leaf.py").write_text("VALUE = 7\n", encoding="utf-8")
-    (project / "untouched.py").write_text("VALUE = 0\n", encoding="utf-8")
-
-    binary = cli_syntax_facts._default_producer().binary
-
-    def discover(
-        cache: Path, *, warm: bool
-    ) -> cli_module_graph_discovery._DiscoveredModuleGraph:
-        with monkeypatch.context() as patch:
-            patch.setenv("MOLT_CACHE", str(cache))
-            producer = cli_syntax_facts.SyntaxFactsProducer(
-                binary, syntax_facts_store_root(cache)
-            )
-            patch.setattr(cli_syntax_facts, "_default_producer", lambda: producer)
-            diagnostics = cli_module_resolution._ImportScanDiagnostics()
-            resolver = cli_module_resolution._ModuleResolutionCache(
-                import_scan_diagnostics=diagnostics
-            )
-            result = cli_module_graph_discovery._discover_module_graph_from_paths(
-                (entry,),
-                [project],
-                [project],
-                stdlib,
-                project,
-                set(),
-                resolver_cache=resolver,
-                full_scan_roots=True,
-            )
-        rows = diagnostics.payload(resolver.import_query_closure())
-        persisted = cli_models.ImportScanAdmission.PERSISTED
-        for module in ("a", "b", "untouched"):
-            assert (persisted in rows[module]["loads"]) is warm
-        assert ("hit" in resolver.syntax_facts.stats.store_reads) is warm
-        return result
-
-    # Removing the direct call to b still reaches its leaf through a. The
-    # cycle alone cannot keep its deferred bodies reachable.
-    one_caller = "print(a.run(1))\n"
-    revisions = (
-        ("two", one_caller + "print(b.run(0))\n", {"leaf"}),
-        ("one", one_caller, {"leaf"}),
-        ("none", "print(untouched.VALUE)\n", set()),
-        ("restored", one_caller, {"leaf"}),
-    )
-    for revision, body, deferred_imports in revisions:
-        entry.write_text("import a, b, untouched\n" + body, encoding="utf-8")
-        reused = discover(isolated_molt_cache, warm=revision != "two")
-        fresh = discover(tmp_path / f"fresh-{revision}", warm=False)
-        imports = {"a", "b", "untouched"} | deferred_imports
-        expected_graph = {name: project / f"{name}.py" for name in imports | {"entry"}}
-        assert reused.graph == fresh.graph == expected_graph, revision
-        assert reused.explicit_imports == fresh.explicit_imports == imports, revision
-        for result in (reused, fresh):
-            active_modules = {
-                source.module_name
-                for source in result.scan_authority.sources
-                if source.deferred_owners
-            }
-            assert active_modules == ({"a", "b"} if deferred_imports else set()), (
-                revision
-            )
 
 
 def test_resolved_artifact_hash_key_is_cached(tmp_path: Path) -> None:
@@ -15755,92 +10333,6 @@ def test_artifact_sync_state_path_uses_cached_artifact_state_path(
     assert first == second
     assert calls == 2
     assert info.hits >= 1
-
-
-def test_module_cache_keys_resolve_each_path_once_per_operation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from molt.cli import cache_fingerprints
-
-    module_path = tmp_path / "pkg" / "mod.py"
-    resolved: list[Path] = []
-    original_resolve = Path.resolve
-
-    def counted(self: Path, strict: bool = False) -> Path:
-        if self == module_path:
-            resolved.append(self)
-        return original_resolve(self, strict=strict)
-
-    monkeypatch.setattr(Path, "resolve", counted)
-    key = cli_module_graph_cache._resolved_module_cache_key
-    contexts = [("pkg.mod", "mod", f"context-{index}") for index in range(5)]
-    with cache_fingerprints._source_tree_fingerprint_transaction():
-        keys = [key(str(module_path), *parts) for parts in contexts]
-        assert key(str(module_path), *contexts[0]) == keys[0]
-    assert len(set(keys)) == len(contexts), "contexts stay distinct keys"
-    assert len(resolved) == 1, "one resolution serves every context"
-    with cache_fingerprints._source_tree_fingerprint_transaction():
-        assert key(str(module_path), *contexts[0]) == keys[0]
-    assert len(resolved) == 2, "a new operation resolves afresh"
-
-
-@pytest.mark.usefixtures("isolated_molt_cache")
-@pytest.mark.parametrize(
-    "first_grants,second_grants", [("fs.read", ""), ("", "fs.read")]
-)
-def test_source_caches_reuse_across_runtime_grants(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    first_grants: str,
-    second_grants: str,
-) -> None:
-    module_path = tmp_path / "mod.py"
-    module_path.write_text(
-        "import os\ndef f(value=7): return value\n", encoding="utf-8"
-    )
-    snapshot = cli_module_source.PythonSourceSnapshot.capture(module_path)
-    common = dict(module_name="mod", is_package=False, import_scan_mode="full")
-    monkeypatch.setenv("MOLT_CAPABILITY_TIER", "none")
-    monkeypatch.setenv("MOLT_CAPABILITIES", first_grants)
-    scan = cli_module_graph_discovery._load_module_import_scan(
-        module_path,
-        purpose=SourceImportPurpose.EXECUTION,
-        **common,
-        resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-        project_root=None,
-        source_snapshot=snapshot,
-    ).scan.source_requests
-    assert scan.imports == ("os",)
-    cli_module_graph_cache._write_persisted_import_scan(
-        module_path,
-        **common,
-        scan=scan,
-        snapshot=snapshot,
-    )
-
-    monkeypatch.setenv("MOLT_CAPABILITIES", second_grants)
-    assert (
-        cli_module_graph_cache._read_persisted_import_scan_record(
-            module_path,
-            **common,
-            snapshot=snapshot,
-        )
-        == scan
-    )
-
-    # Policy independence never admits stale source under either grant set.
-    module_path.write_text(
-        "import sys\ndef f(value=9): return value\n", encoding="utf-8"
-    )
-    changed = cli_module_source.PythonSourceSnapshot.capture(module_path)
-    assert (
-        cli_module_graph_cache._read_persisted_import_scan_record(
-            module_path,
-            **common,
-            snapshot=changed,
-        )
-        is None
-    )
 
 
 @pytest.mark.usefixtures("developer_host_context")
@@ -16476,45 +10968,6 @@ def test_runtime_lib_path_includes_target_triple(
     )
 
 
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_load_module_imports_reuses_persisted_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "pkg.py"
-    module_path.write_text("import warnings\n", encoding="utf-8")
-    cache = cli_module_resolution._ModuleResolutionCache()
-
-    imports = cli_module_graph_discovery._load_module_import_scan(
-        module_path,
-        purpose=SourceImportPurpose.EXECUTION,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        resolution_cache=cache,
-        project_root=tmp_path,
-    )
-    assert imports.scan.imports == ("warnings",)
-    assert not imports.cache_hit
-
-    def fail_collect(*args: object, **kwargs: object) -> tuple[str, ...]:
-        raise AssertionError("unexpected import scan")
-
-    monkeypatch.setattr(
-        _source_import_scan, "_collect_import_scan_requests", fail_collect
-    )
-    cached_imports = cli_module_graph_discovery._load_module_import_scan(
-        module_path,
-        purpose=SourceImportPurpose.EXECUTION,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        resolution_cache=cache,
-        project_root=tmp_path,
-    )
-    assert cached_imports.scan.imports == ("warnings",)
-    assert cached_imports.cache_hit
-
-
 @pytest.fixture
 def isolated_frontend_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A session-local lowering record is named by module, not path, and the
@@ -16919,212 +11372,6 @@ def test_persisted_module_lowering_rejects_incomplete_parameter_declarations(
     assert cached is None
 
 
-def test_prepare_frontend_parallel_batch_reuses_precomputed_context_digest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "alpha.py"
-    module_path.write_text("VALUE = 1\n", encoding="utf-8")
-    project_root = tmp_path
-    context_payload_calls = 0
-
-    def fake_context_payload(
-        *args: object,
-        source_lease: cli_module_source._ModuleSourceLease,
-        module_source_role: ModuleSourceRole,
-        **kwargs: object,
-    ) -> dict[str, object] | None:
-        del args, kwargs
-        nonlocal context_payload_calls
-        context_payload_calls += 1
-        assert module_source_role == "user"
-        source_lease.validate_path(module_path)
-        assert (
-            source_lease.source_sha256
-            == hashlib.sha256(module_path.read_bytes()).hexdigest()
-        )
-        return {"module": "alpha"}
-
-    monkeypatch.setattr(
-        cli_module_cache, "_module_lowering_context_payload", fake_context_payload
-    )
-    expected_context = cli_module_cache._module_lowering_context({"module": "alpha"})
-    assert expected_context is not None
-
-    def fake_read(
-        path: Path,
-        *,
-        source_lease: cli_module_source._ModuleSourceLease,
-        module_name: str,
-        context_digest: cli_module_cache._ModuleLoweringContext,
-        body_selection: ModuleBodySelection,
-        known_modules: Collection[str] | None = None,
-    ) -> dict[str, object] | None:
-        assert isinstance(body_selection, ModuleBodySelection)
-        assert body_selection.kind == "complete_source"
-        assert body_selection.roots == ()
-        assert path == module_path
-        source_lease.validate_path(path)
-        source_lease.validate()
-        assert module_name == "alpha"
-        assert context_digest == expected_context
-        assert known_modules == {"alpha"}
-        return {
-            "body_selection": {"kind": "complete_source", "roots": []},
-            "module": module_name,
-            "kind": "cached",
-            "functions": [],
-            "function_metadata": {},
-            "function_digest_seeds": (),
-        }
-
-    monkeypatch.setattr(cli_module_cache, "_read_persisted_module_lowering", fake_read)
-    module_graph_metadata = cli_module_graph._build_module_graph_metadata(
-        {"alpha": module_path},
-        entry_module="__main__",
-        entry_execution_kind="script",
-        namespace_portions_by_module={},
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        scan_authority=None,
-    )
-
-    cached_results, worker_payloads, context_digest_by_module = (
-        cli_frontend_worker._prepare_frontend_parallel_batch(
-            ["alpha"],
-            module_graph={"alpha": module_path},
-            module_source_catalog=cli_module_source._build_module_source_catalog(
-                {"alpha": module_path}, module_sources={}
-            ),
-            project_root=project_root,
-            known_classes_snapshot={},
-            type_hint_policy="ignore",
-            type_facts=None,
-            enable_phi=True,
-            known_modules={"alpha"},
-            stdlib_allowlist=set(),
-            module_functions={},
-            module_chunk_max_ops=0,
-            known_modules_sorted=("alpha",),
-            stdlib_allowlist_sorted=(),
-            module_dep_closures={"alpha": frozenset({"alpha"})},
-            module_graph_metadata=module_graph_metadata,
-            module_chunking=False,
-            target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-            target_sys_platform=None,
-        )
-    )
-
-    assert worker_payloads == []
-    assert cached_results == {
-        "alpha": {
-            "body_selection": {"kind": "complete_source", "roots": []},
-            "module": "alpha",
-            "kind": "cached",
-            "functions": [],
-            "function_metadata": {},
-            "function_digest_seeds": (),
-            "source_sha256": hashlib.sha256(module_path.read_bytes()).hexdigest(),
-        }
-    }
-    assert context_digest_by_module == {"alpha": expected_context}
-    assert context_payload_calls == 1
-
-
-def test_prepare_frontend_parallel_batch_reuses_content_and_context_matched_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "alpha.py"
-    module_path.write_text("VALUE = 1\n", encoding="utf-8")
-    project_root = tmp_path
-    reads: list[str] = []
-
-    monkeypatch.setattr(
-        cli_module_cache,
-        "_module_lowering_context_payload",
-        lambda *args, **kwargs: {"module": "alpha"},
-    )
-    expected_context = cli_module_cache._module_lowering_context({"module": "alpha"})
-    assert expected_context is not None
-
-    def fake_read(
-        path: Path,
-        *,
-        source_lease: cli_module_source._ModuleSourceLease,
-        module_name: str,
-        context_digest: cli_module_cache._ModuleLoweringContext,
-        body_selection: ModuleBodySelection,
-        known_modules: Collection[str] | None = None,
-    ) -> dict[str, object] | None:
-        assert isinstance(body_selection, ModuleBodySelection)
-        assert body_selection.kind == "complete_source"
-        assert body_selection.roots == ()
-        assert path == module_path
-        source_lease.validate_path(path)
-        source_lease.validate()
-        assert module_name == "alpha"
-        assert context_digest == expected_context
-        assert known_modules == {"alpha"}
-        reads.append(module_name)
-        return {
-            "body_selection": {"kind": "complete_source", "roots": []},
-            "module": module_name,
-            "kind": "cached",
-            "functions": [],
-            "function_metadata": {},
-            "function_digest_seeds": (),
-        }
-
-    monkeypatch.setattr(cli_module_cache, "_read_persisted_module_lowering", fake_read)
-    module_graph_metadata = cli_module_graph._build_module_graph_metadata(
-        {"alpha": module_path},
-        entry_module="__main__",
-        entry_execution_kind="script",
-        namespace_portions_by_module={},
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        scan_authority=None,
-    )
-
-    cached_results, worker_payloads, context_digest_by_module = (
-        cli_frontend_worker._prepare_frontend_parallel_batch(
-            ["alpha"],
-            module_graph={"alpha": module_path},
-            module_source_catalog=cli_module_source._build_module_source_catalog(
-                {"alpha": module_path}, module_sources={}
-            ),
-            project_root=project_root,
-            known_classes_snapshot={},
-            type_hint_policy="ignore",
-            type_facts=None,
-            enable_phi=True,
-            known_modules={"alpha"},
-            stdlib_allowlist=set(),
-            module_functions={},
-            module_chunk_max_ops=0,
-            known_modules_sorted=("alpha",),
-            stdlib_allowlist_sorted=(),
-            module_dep_closures={"alpha": frozenset({"alpha"})},
-            module_graph_metadata=module_graph_metadata,
-            module_chunking=False,
-            target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-            target_sys_platform=None,
-        )
-    )
-
-    assert worker_payloads == []
-    assert cached_results == {
-        "alpha": {
-            "body_selection": {"kind": "complete_source", "roots": []},
-            "module": "alpha",
-            "kind": "cached",
-            "functions": [],
-            "function_metadata": {},
-            "function_digest_seeds": (),
-            "source_sha256": hashlib.sha256(module_path.read_bytes()).hexdigest(),
-        }
-    }
-    assert context_digest_by_module == {"alpha": expected_context}
-    assert reads == ["alpha"]
-
-
 def test_frontend_lowering_cache_summary_attests_hits_and_relowered_work() -> None:
     summary = cli_build_diagnostics._frontend_lowering_cache_summary(
         {
@@ -17169,73 +11416,6 @@ def test_frontend_lowering_cache_summary_attests_hits_and_relowered_work() -> No
     }
 
 
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_load_cached_module_lowering_result_needs_no_module_stat(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "alpha.py"
-    module_path.write_text("VALUE = 1\n", encoding="utf-8")
-    cache = cli_module_resolution._ModuleResolutionCache()
-    context_digest = cli_module_cache._module_lowering_context_digest(
-        {"module": "alpha", "v": 1}
-    )
-    assert context_digest is not None
-
-    cli_module_cache._write_persisted_module_lowering(
-        module_path,
-        module_name="m",
-        source_lease=cli_module_source._ModuleSourceLease.path_backed(module_path),
-        context_digest=context_digest,
-        result={
-            "body_selection": {"kind": "complete_source", "roots": []},
-            "function_metadata": {},
-            "functions": [],
-            "func_code_ids": {},
-            "local_classes": {},
-            "timings": {"visit_s": 0.0, "lower_s": 0.0, "total_s": 0.0},
-        },
-    )
-
-    original_path_stat = cache.path_stat
-    calls = 0
-
-    def wrapped_path_stat(path: Path) -> os.stat_result:
-        nonlocal calls
-        calls += 1
-        return original_path_stat(path)
-
-    monkeypatch.setattr(cache, "path_stat", wrapped_path_stat)
-
-    result = cli_module_cache._load_cached_module_lowering_result(
-        tmp_path,
-        "alpha",
-        module_path,
-        source_lease=cli_module_source._ModuleSourceLease.path_backed(module_path),
-        logical_source_path=str(module_path),
-        module_execution_kind="imported",
-        is_package=False,
-        known_classes_snapshot={},
-        type_hint_policy="ignore",
-        type_facts=None,
-        enable_phi=True,
-        known_modules={"alpha"},
-        stdlib_allowlist=set(),
-        module_functions={},
-        module_dep_closures={"alpha": frozenset({"alpha"})},
-        module_chunking=False,
-        module_chunk_max_ops=0,
-        known_modules_sorted=("alpha",),
-        stdlib_allowlist_sorted=(),
-        context_digest=context_digest,
-        module_source_role="user",
-        namespace_premise=None,
-    )
-
-    assert result is not None
-    assert result["functions"] == []
-    assert calls == 0
-
-
 def test_reverse_module_dependencies_maps_dependents_once() -> None:
     module_deps = {
         "main": {"alpha", "beta"},
@@ -17270,51 +11450,6 @@ def test_module_dependencies_from_imports_resolves_direct_graph_edges() -> None:
     )
 
     assert deps == {"alpha", "beta", "warnings"}
-
-
-@_source_tree_fingerprint_transaction()
-def test_frontend_analysis_resolves_known_native_artifact_dependencies(
-    tmp_path: Path,
-) -> None:
-    main_path = tmp_path / "field_solve.py"
-    main_path.write_text(
-        "from scipy.ndimage import distance_transform_edt\n",
-        encoding="utf-8",
-    )
-    module_graph = {"field_solve": main_path}
-    metadata = cli_module_graph._build_module_graph_metadata(
-        module_graph,
-        entry_module="field_solve",
-        entry_execution_kind="script",
-        namespace_portions_by_module={},
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        scan_authority=None,
-    )
-
-    analysis, failure = cli_frontend_pipeline._prepare_frontend_analysis(
-        module_graph=module_graph,
-        scan_authority=_ModuleGraphScanAuthority(
-            tuple(
-                _ModuleSourceScanAuthority(
-                    name,
-                    path,
-                    "full",
-                    body_selection=ModuleBodySelection("complete_source"),
-                )
-                for name, path in module_graph.items()
-            )
-        ),
-        module_graph_metadata=metadata,
-        module_resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-        entry_module="field_solve",
-        json_output=False,
-        target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-        dependency_known_modules={"scipy", "scipy.ndimage"},
-    )
-
-    assert failure is None
-    assert analysis is not None
-    assert analysis.module_deps["field_solve"] == {"scipy", "scipy.ndimage"}
 
 
 def test_module_lowering_context_payload_ignores_unrelated_declarations(
@@ -17611,144 +11746,6 @@ def test_scoped_known_classes_view_reuses_precomputed_snapshot() -> None:
     )
 
     assert resolved is scoped["main"]
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_prepare_frontend_parallel_batch_projects_classes_from_the_rust_closure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_graph = {
-        "main": tmp_path / "main.py",
-        "alpha": tmp_path / "alpha.py",
-    }
-    module_sources = {
-        "main": "import alpha\n",
-        "alpha": "VALUE = 1\n",
-    }
-    for path, source in zip(
-        module_graph.values(), module_sources.values(), strict=False
-    ):
-        path.write_text(source, encoding="utf-8")
-
-    monkeypatch.setattr(
-        cli_frontend_worker,
-        "_load_cached_module_lowering_result",
-        lambda *args, **kwargs: None,
-    )
-    module_graph_metadata = cli_module_graph._build_module_graph_metadata(
-        module_graph,
-        entry_module="__main__",
-        entry_execution_kind="script",
-        namespace_portions_by_module={},
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        scan_authority=None,
-    )
-
-    cached_results, worker_payloads, context_digest_by_module = (
-        cli_frontend_worker._prepare_frontend_parallel_batch(
-            ["main", "alpha"],
-            module_graph=module_graph,
-            module_source_catalog=cli_module_source._build_module_source_catalog(
-                module_graph, module_sources=module_sources
-            ),
-            project_root=tmp_path,
-            known_classes_snapshot={
-                ClassId("main", "MainClass"): class_model(ClassId("main", "MainClass")),
-                ClassId("alpha", "DepClass"): class_model(ClassId("alpha", "DepClass")),
-                ClassId("unrelated", "UnrelatedClass"): class_model(
-                    ClassId("unrelated", "UnrelatedClass")
-                ),
-            },
-            type_hint_policy="ignore",
-            type_facts=None,
-            enable_phi=True,
-            known_modules={"main", "alpha"},
-            stdlib_allowlist=set(),
-            module_functions={},
-            module_chunk_max_ops=0,
-            known_modules_sorted=("alpha", "main"),
-            stdlib_allowlist_sorted=(),
-            module_dep_closures={
-                "main": frozenset({"main", "alpha"}),
-                "alpha": frozenset({"alpha"}),
-            },
-            module_graph_metadata=module_graph_metadata,
-            module_chunking=False,
-            target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-            target_sys_platform=None,
-        )
-    )
-
-    assert cached_results == {}
-    assert len(worker_payloads) == 2
-    assert set(context_digest_by_module) == {"main", "alpha"}
-    assert {
-        module: set(payload["known_classes"]) for module, payload in worker_payloads
-    } == {
-        "main": {ClassId("main", "MainClass"), ClassId("alpha", "DepClass")},
-        "alpha": {ClassId("alpha", "DepClass")},
-    }
-
-
-def test_prepare_frontend_parallel_batch_uses_path_backed_source_leases(
-    tmp_path: Path,
-) -> None:
-    module_graph = {
-        "main": tmp_path / "main.py",
-        "alpha": tmp_path / "alpha.py",
-    }
-    module_graph["main"].write_text(
-        "import alpha\nVALUE = alpha.VALUE\n", encoding="utf-8"
-    )
-    module_graph["alpha"].write_text("VALUE = 1\n", encoding="utf-8")
-    module_source_catalog = cli_module_source._build_module_source_catalog(module_graph)
-    module_graph_metadata = cli_module_graph._build_module_graph_metadata(
-        module_graph,
-        entry_module="main",
-        entry_execution_kind="script",
-        namespace_portions_by_module={},
-        module_source_catalog=module_source_catalog,
-        module_deps={"main": {"alpha"}, "alpha": set()},
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        scan_authority=None,
-    )
-
-    cached_results, worker_payloads, context_digest_by_module = (
-        cli_frontend_worker._prepare_frontend_parallel_batch(
-            ["main"],
-            module_graph=module_graph,
-            module_source_catalog=module_source_catalog,
-            project_root=tmp_path,
-            known_classes_snapshot={},
-            type_hint_policy="ignore",
-            type_facts=None,
-            enable_phi=True,
-            known_modules={"main", "alpha"},
-            stdlib_allowlist=set(),
-            module_functions={},
-            module_chunk_max_ops=0,
-            known_modules_sorted=("alpha", "main"),
-            stdlib_allowlist_sorted=(),
-            module_dep_closures={
-                "main": frozenset({"main", "alpha"}),
-                "alpha": frozenset({"alpha"}),
-            },
-            module_graph_metadata=module_graph_metadata,
-            module_chunking=False,
-            target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-            target_sys_platform=None,
-        )
-    )
-
-    assert cached_results == {}
-    assert set(context_digest_by_module) == {"main"}
-    assert len(worker_payloads) == 1
-    payload = worker_payloads[0][1]
-    assert "source" not in payload
-    assert payload["source_lease"]["kind"] == "path"
-    assert payload["source_lease"]["path"] == str(module_graph["main"])
-    result = cli_frontend_worker._frontend_lower_module_worker(payload)
-    assert result["ok"] is True
 
 
 def test_worker_source_lease_rejects_path_drift(tmp_path: Path) -> None:
@@ -18750,8 +12747,8 @@ def test_parallel_build_reuses_dependent_cache_after_stable_interface_change(
         "import alpha\nimport beta\nprint(alpha.VALUE + beta.VALUE)\n", encoding="utf-8"
     )
     alpha = project / "alpha.py"
-    # A conditional keeps the original Python worker scheduling control.
-    prefix = "" if rust_initializers else "if True:\n    "
+    # Pattern matching keeps a Python worker control now that Rust lowers if.
+    prefix = "" if rust_initializers else "match 0:\n    case _:\n        "
     alpha.write_text(f"{prefix}VALUE = 1\n", encoding="utf-8")
     (project / "beta.py").write_text(f"{prefix}VALUE = 2\n", encoding="utf-8")
 
@@ -19286,64 +13283,6 @@ def test_read_module_source_decodes_captured_encoding_cookie(
     )
 
 
-@_source_tree_fingerprint_transaction()
-def test_prepare_frontend_analysis_uses_path_backed_source_catalog(
-    tmp_path: Path,
-) -> None:
-    main_path = tmp_path / "main.py"
-    dep_path = tmp_path / "dep.py"
-    main_path.write_text("import dep\nVALUE = dep.VALUE\n", encoding="utf-8")
-    dep_path.write_text("VALUE = 41\n", encoding="utf-8")
-    module_graph = {"main": main_path, "dep": dep_path}
-    metadata = cli_module_graph._build_module_graph_metadata(
-        module_graph,
-        entry_module="main",
-        entry_execution_kind="script",
-        namespace_portions_by_module={},
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        scan_authority=None,
-    )
-    resolution_cache = cli_module_resolution._ModuleResolutionCache()
-
-    analysis, failure = cli_frontend_pipeline._prepare_frontend_analysis(
-        module_graph=module_graph,
-        scan_authority=_ModuleGraphScanAuthority(
-            tuple(
-                _ModuleSourceScanAuthority(
-                    name,
-                    path,
-                    "full",
-                    body_selection=ModuleBodySelection("complete_source"),
-                )
-                for name, path in module_graph.items()
-            )
-        ),
-        module_graph_metadata=metadata,
-        module_resolution_cache=resolution_cache,
-        entry_module="main",
-        json_output=False,
-        target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-    )
-
-    assert failure is None
-    assert analysis is not None
-    assert set(analysis.module_source_catalog.leases) == {"main", "dep"}
-    assert all(
-        lease.path_backed_source
-        for lease in analysis.module_source_catalog.leases.values()
-    )
-    assert resolution_cache.source_cache == {}
-    assert resolution_cache.ast_cache == {}
-    main_lease = analysis.module_source_catalog.lease_for("main", main_path)
-    assert main_lease.path_backed_source is True
-    assert main_lease.source_size == main_path.stat().st_size
-    assert (
-        analysis.module_source_catalog.read_source("main", main_path)
-        == "import dep\nVALUE = dep.VALUE\n"
-    )
-    assert resolution_cache.source_cache == {}
-
-
 def _compile_with_backend_daemon_non_wasm(
     socket_path: Path,
     *,
@@ -19447,23 +13386,6 @@ def _stub_backend_daemon_harness(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_stdlib_graph_ignores_nested_imports_for_core_scan(tmp_path: Path) -> None:
-    entry = tmp_path / "main.py"
-    entry.write_text("print(1)\n", encoding="utf-8")
-    graph = _discover_with_core_modules(entry)
-    # The micro core must not admit providers of copyreg's union recipe.
-    # Their intrinsic handles preserve identity without Python import edges.
-    assert set(graph) == {
-        "main",
-        "__future__",
-        "_io",
-        "_sitebuiltins",
-        "builtins",
-        "copyreg",
-        "sys",
-    }
-
-
 def test_typing_module_init_imports_collections_abc_without_warnings_regex() -> None:
     tree = ast.parse((ROOT / "src/molt/stdlib/typing.py").read_text(encoding="utf-8"))
 
@@ -19477,15 +13399,6 @@ def test_typing_module_init_imports_collections_abc_without_warnings_regex() -> 
     assert "warnings" not in imports
     assert "re" not in imports
 
-
-def test_typing_graph_keeps_collections_abc_with_conservative_class_demand(
-    tmp_path: Path,
-) -> None:
-    entry = tmp_path / "main.py"
-    entry.write_text("import typing\n", encoding="utf-8")
-    graph = _discover_with_core_modules(entry)
-    assert "typing" in graph
-    assert "_collections_abc" in graph
     # Class construction in typing exposes protocol families. The source-only
     # initialization scanner above still excludes its lexical lazy imports.
 
@@ -19627,106 +13540,6 @@ def test_stdlib_module_init_scan_excludes_lazy_regex_and_struct_edges() -> None:
         assert imports.isdisjoint(excluded), (
             f"{module_name} module-init imports leaked {sorted(imports & excluded)}"
         )
-
-
-def test_codecs_graph_stays_minimal_and_prunes_lazy_regex() -> None:
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [ROOT.resolve(), (ROOT / "src").resolve()]
-    roots = module_roots + [stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-    cache = cli_module_resolution._ModuleResolutionCache()
-    codecs_path = cache.resolve_module("codecs", roots, stdlib_root, stdlib_allowlist)
-    assert codecs_path is not None
-
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        codecs_path,
-        roots,
-        module_roots,
-        stdlib_root,
-        ROOT,
-        stdlib_allowlist,
-        stub_parents=cli_module_graph.STUB_PARENT_MODULES,
-        resolver_cache=cache,
-    )
-    graph = discovery_result.graph
-    _explicit_imports = discovery_result.explicit_imports
-
-    # codecs imports only sys and the intrinsic loader at module level (its
-    # os reentrancy guard left with d2fafa188); lazy regex and warnings stay out.
-    assert "codecs" in graph
-    for heavy in ("os", "typing", "warnings", "re"):
-        assert heavy not in graph, heavy
-
-
-def test_decimal_graph_keeps_intrinsic_dependencies_without_typing_or_regex(
-    tmp_path: Path,
-) -> None:
-    entry = tmp_path / "main.py"
-    entry.write_text("import decimal\n", encoding="utf-8")
-    graph = _discover_with_core_modules(entry)
-    assert "decimal" in graph
-    assert "builtins" in graph
-    assert "typing" not in graph
-    assert "warnings" not in graph
-    assert "re" not in graph
-
-
-def test_spawn_entry_override_not_required_for_plain_script(tmp_path: Path) -> None:
-    entry = tmp_path / "main.py"
-    entry.write_text("print('ok')\n", encoding="utf-8")
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [ROOT.resolve(), (ROOT / "src").resolve(), entry.parent.resolve()]
-    roots = module_roots + [stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        ROOT,
-        stdlib_allowlist,
-        stub_parents=cli_module_graph.STUB_PARENT_MODULES,
-    )
-    module_graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-    cli_module_graph._collect_package_parents(
-        module_graph, roots, stdlib_root, stdlib_allowlist
-    )
-    cli_module_stdlib_policy._ensure_core_stdlib_modules(
-        module_graph,
-        stdlib_root,
-        resolver=cli_module_resolution._ModuleResolutionCache(),
-    )
-    core_paths = [
-        path
-        for name in cli_module_stdlib_policy._core_stdlib_module_names_for_profile(
-            cli_module_stdlib_policy.DEFAULT_STDLIB_PROFILE
-        )
-        if (path := module_graph.get(name)) is not None
-    ]
-    if core_paths:
-        discovery_result = cli_module_graph_discovery._discover_module_graph_from_paths(
-            core_paths,
-            roots,
-            module_roots,
-            stdlib_root,
-            ROOT,
-            stdlib_allowlist,
-            full_scan_roots=False,
-            stub_parents=cli_module_graph.STUB_PARENT_MODULES,
-        )
-        core_graph = discovery_result.graph
-        for name, path in core_graph.items():
-            module_graph.setdefault(name, path)
-    assert not cli_module_graph._requires_spawn_entry_override(
-        module_graph, explicit_imports
-    )
-
-
-def test_spawn_entry_override_required_for_spawn_import() -> None:
-    graph = {"__main__": ROOT / "script.py"}
-    explicit_imports = {"multiprocessing.spawn"}
-    assert cli_module_graph._requires_spawn_entry_override(graph, explicit_imports)
 
 
 def test_build_reason_summary_is_stable() -> None:
@@ -19902,7 +13715,6 @@ def test_build_module_graph_metadata_bundles_related_views(tmp_path: Path) -> No
         module_sources={"app_entry": "print('ok')\n", "pkg": ""},
         module_deps={"app_entry": {"pkg"}, "pkg": set()},
         stdlib_root=cli_module_resolution._stdlib_root_path(),
-        scan_authority=None,
     )
 
     assert metadata.logical_source_path_by_module["pkg"] == str(module_graph["pkg"])
@@ -19923,317 +13735,6 @@ def test_build_module_graph_metadata_bundles_related_views(tmp_path: Path) -> No
     assert metadata.stdlib_like_by_module["pkg"] is False
 
 
-def test_augment_module_graph_does_not_add_entry_alias_as_second_module(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path
-    examples_dir = project_root / "examples"
-    examples_dir.mkdir()
-    source_path = examples_dir / "hello.py"
-    source_path.write_text("print('hello')\n", encoding="utf-8")
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    resolution_cache = cli_module_resolution._ModuleResolutionCache()
-    discovery = cli_module_graph_discovery._ModuleGraphDiscovery(
-        resolution_cache, TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION
-    )
-    initial = cli_module_graph_discovery._discover_module_graph_from_paths(
-        (source_path,),
-        [project_root, examples_dir, stdlib_root],
-        [project_root, examples_dir],
-        stdlib_root,
-        project_root,
-        cli_module_stdlib_policy._stdlib_allowlist(),
-        resolver_cache=resolution_cache,
-        discovery=discovery,
-        full_scan_roots=False,
-    )
-    module_graph = initial.graph
-
-    augmentation, error = cli_module_graph._augment_module_graph_for_entry_and_runtime(
-        discovery=discovery,
-        source_path=source_path,
-        entry_module="hello",
-        module_roots=[project_root, examples_dir],
-        stdlib_root=stdlib_root,
-        roots=[project_root, examples_dir, stdlib_root],
-        project_root=project_root,
-        stdlib_allowlist=cli_module_stdlib_policy._stdlib_allowlist(),
-        entry_imports=initial.explicit_imports,
-        module_resolution_cache=resolution_cache,
-        scan_authorities=dict(initial.scan_authority.by_module),
-        module_graph=module_graph,
-        module_reasons={},
-        diagnostics_enabled=False,
-        json_output=False,
-        target=admit_target("native"),
-    )
-
-    assert error is None
-    assert augmentation is not None
-    assert set(module_graph) == {"hello"}
-    assert list(module_graph.values()) == [source_path]
-
-
-@pytest.mark.parametrize(
-    "target",
-    ["native", "wasm", "wasm-freestanding", "wasm32-wasip1", "wasm32-unknown-unknown"],
-)
-@pytest.mark.parametrize("with_spawn", [False, True])
-def test_augmentation_preserves_initializer_closure_without_eager_import_seeds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str, with_spawn: bool
-) -> None:
-    monkeypatch.setenv("MOLT_STDLIB_PROFILE", "edge")
-    sources = {
-        "demo": "import multiprocessing\nprint(1)\n" if with_spawn else "print(1)\n",
-        "builtins": "import bootstrap_dep\n",
-        "sys": "",
-        "_io": "import provider_dep\n",
-        "bootstrap_dep": "import bootstrap_leaf\n",
-        "bootstrap_leaf": "",
-        "provider_dep": "",
-        "unrelated": "",
-    }
-    if with_spawn:
-        sources.update(
-            {
-                "multiprocessing": "",
-                "multiprocessing.spawn": "import spawn_dep\n",
-                "spawn_dep": "",
-            }
-        )
-    paths = {}
-    for name, text in sources.items():
-        path = tmp_path.joinpath(*name.split(".")).with_suffix(".py")
-        if name == "multiprocessing":
-            path = tmp_path / "multiprocessing" / "__init__.py"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        paths[name] = path
-    seeds = {"demo", "builtins", "sys", "_io", "unrelated"}
-    resolution_cache = cli_module_resolution._ModuleResolutionCache()
-    discovery = cli_module_graph_discovery._ModuleGraphDiscovery(
-        resolution_cache, TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION
-    )
-    initial = cli_module_graph_discovery._discover_module_graph_from_paths(
-        tuple(paths[name] for name in sorted(seeds)),
-        [tmp_path],
-        [tmp_path],
-        tmp_path,
-        tmp_path,
-        set(sources),
-        resolver_cache=resolution_cache,
-        discovery=discovery,
-        full_scan_roots=False,
-    )
-    graph = initial.graph
-    assert ("multiprocessing" in initial.explicit_imports) == with_spawn
-    assert ("multiprocessing" in graph) == with_spawn
-    assert (
-        cli_module_graph._requires_spawn_entry_override(graph, initial.explicit_imports)
-        == with_spawn
-    )
-    augmentation, error = cli_module_graph._augment_module_graph_for_entry_and_runtime(
-        discovery=discovery,
-        source_path=paths["demo"],
-        entry_module="demo",
-        module_roots=[tmp_path],
-        stdlib_root=tmp_path,
-        roots=[tmp_path],
-        project_root=tmp_path,
-        stdlib_allowlist=set(sources),
-        entry_imports=initial.explicit_imports,
-        module_resolution_cache=resolution_cache,
-        scan_authorities=dict(initial.scan_authority.by_module),
-        module_graph=graph,
-        module_reasons={},
-        diagnostics_enabled=False,
-        json_output=False,
-        target=admit_target(target),
-    )
-    assert error is None
-    imports = {"bootstrap_dep", "bootstrap_leaf", "provider_dep"}
-    if with_spawn:
-        imports.add("multiprocessing")
-    if with_spawn and target == "native":
-        imports.add("spawn_dep")
-        assert "multiprocessing.spawn" in augmentation.runtime_import_dispatch_roots
-    assert augmentation.spawn_enabled == (with_spawn and target == "native")
-    assert imports <= augmentation.explicit_imports
-    assert {"builtins", "sys", "_io"}.isdisjoint(augmentation.explicit_imports)
-    assert imports | {"builtins", "sys", "_io"} <= (
-        augmentation.runtime_import_dispatch_roots
-    )
-    assert "unrelated" not in augmentation.runtime_import_dispatch_roots
-    assert imports <= set(graph)
-
-
-def test_include_module_seed_preserves_transitive_and_deferred_dependencies(
-    tmp_path: Path,
-) -> None:
-    from molt.cli import module_graph_discovery
-
-    for name, text in {
-        "admitted": "import dependency\ndef deferred():\n    import lazy_dep\ndeferred()\n",
-        "dependency": "import leaf\n",
-        "leaf": "",
-        "lazy_dep": "",
-    }.items():
-        (tmp_path / f"{name}.py").write_text(text, encoding="utf-8")
-    graph = {}
-    imports = set()
-    errors = module_graph_discovery._extend_module_graph_with_include_modules(
-        module_graph=graph,
-        scan_authorities={},
-        explicit_imports=imports,
-        module_names={"admitted"},
-        roots=[tmp_path],
-        module_roots=[tmp_path],
-        stdlib_root=tmp_path,
-        project_root=tmp_path,
-        stdlib_allowlist={"admitted", "dependency", "leaf", "lazy_dep"},
-        resolver_cache=cli_module_resolution._ModuleResolutionCache(),
-        diagnostics_enabled=False,
-        module_reasons={},
-        import_admission_policy=None,
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    )
-    assert errors == []
-    assert imports == {"admitted", "dependency", "leaf", "lazy_dep"}
-    assert set(graph) == imports
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_native_support_source_slices_reuse_original_source_and_selected_view(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source_path = tmp_path / "support.py"
-    source_path.write_text(
-        "import alpha\n\ndef kept():\n    import beta\n    return 1\n",
-        encoding="utf-8",
-    )
-
-    class _Plan:
-        def support_source_paths_by_module(self) -> dict[str, Path]:
-            return {"nativepkg.support": source_path}
-
-    prune_calls = 0
-    original_prune = native_support_slice.prune_native_support_module
-
-    def counted_prune(tree: ast.AST, roots: frozenset[str]):
-        nonlocal prune_calls
-        prune_calls += 1
-        return original_prune(tree, roots)
-
-    monkeypatch.setattr(
-        native_support_slice,
-        "prune_native_support_module",
-        counted_prune,
-    )
-    operation_counts = {
-        "native_support_slice_requests": 0,
-        "native_support_slice_cache_hits": 0,
-        "native_support_slice_cache_misses": 0,
-        "native_support_persisted_import_scan_hits": 0,
-        "native_support_persisted_import_scan_misses": 0,
-        "native_support_source_parses": 0,
-        "native_support_source_prunes": 0,
-        "native_support_legacy_equivalent_source_parses": 0,
-    }
-    slice_cache: dict[
-        tuple[Path, tuple[str, ...], ImportScanMode],
-        cli_module_graph._NativeSupportSourceSlice | None,
-    ] = {}
-
-    resolution_cache = cli_module_resolution._ModuleResolutionCache()
-    first = cli_module_graph._native_support_source_slices(
-        native_artifact_plan=_Plan(),
-        roots_by_module={"nativepkg.support": ("kept",)},
-        resolution_cache=resolution_cache,
-        artifacts_root=tmp_path / "generated",
-        slice_cache=slice_cache,
-        operation_counts=operation_counts,
-    )
-    second = cli_module_graph._native_support_source_slices(
-        native_artifact_plan=_Plan(),
-        roots_by_module={"nativepkg.support": ("kept",)},
-        resolution_cache=resolution_cache,
-        artifacts_root=tmp_path / "generated",
-        slice_cache=slice_cache,
-        operation_counts=operation_counts,
-    )
-
-    assert first == second
-    assert prune_calls == 1
-    assert operation_counts == {
-        "native_support_slice_requests": 2,
-        "native_support_slice_cache_hits": 1,
-        "native_support_slice_cache_misses": 1,
-        "native_support_persisted_import_scan_hits": 0,
-        "native_support_persisted_import_scan_misses": 1,
-        "native_support_source_parses": 1,
-        "native_support_source_prunes": 1,
-        "native_support_legacy_equivalent_source_parses": 4,
-    }
-    support_slice = first[source_path]
-    assert support_slice.scan.authority.source_path == source_path.resolve()
-    assert (
-        support_slice.scan.authority.source_sha256
-        == hashlib.sha256(source_path.read_bytes()).hexdigest()
-    )
-    assert support_slice.scan.authority.body_selection.roots == ("kept",)
-    assert support_slice.imports == ("beta",)
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_native_support_source_slices_reuse_persisted_import_scan(
-    tmp_path: Path,
-) -> None:
-    source_path = tmp_path / "support.py"
-    source_path.write_text("import alpha\n", encoding="utf-8")
-
-    class _Plan:
-        def support_source_paths_by_module(self) -> dict[str, Path]:
-            return {"nativepkg.support": source_path}
-
-    def operation_counts() -> dict[str, int]:
-        return {
-            "native_support_slice_requests": 0,
-            "native_support_slice_cache_hits": 0,
-            "native_support_slice_cache_misses": 0,
-            "native_support_persisted_import_scan_hits": 0,
-            "native_support_persisted_import_scan_misses": 0,
-            "native_support_source_parses": 0,
-            "native_support_source_prunes": 0,
-            "native_support_legacy_equivalent_source_parses": 0,
-        }
-
-    first_counts = operation_counts()
-    first = cli_module_graph._native_support_source_slices(
-        native_artifact_plan=_Plan(),
-        roots_by_module={"nativepkg.support": ()},
-        resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-        artifacts_root=tmp_path,
-        slice_cache={},
-        operation_counts=first_counts,
-    )
-    second_counts = operation_counts()
-    second = cli_module_graph._native_support_source_slices(
-        native_artifact_plan=_Plan(),
-        roots_by_module={"nativepkg.support": ()},
-        resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-        artifacts_root=tmp_path,
-        slice_cache={},
-        operation_counts=second_counts,
-    )
-
-    assert first == second
-    assert first_counts["native_support_source_parses"] == 1
-    assert first_counts["native_support_persisted_import_scan_misses"] == 1
-    assert second_counts["native_support_source_parses"] == 0
-    assert second_counts["native_support_persisted_import_scan_hits"] == 1
-
-
 def test_module_lowering_metadata_view_reuses_precomputed_maps(tmp_path: Path) -> None:
     module_path = tmp_path / "pkg.py"
     module_path.write_text("VALUE = 1\n", encoding="utf-8")
@@ -20243,7 +13744,6 @@ def test_module_lowering_metadata_view_reuses_precomputed_maps(tmp_path: Path) -
         entry_execution_kind="module",
         namespace_portions_by_module={},
         stdlib_root=cli_module_resolution._stdlib_root_path(),
-        scan_authority=None,
     )
 
     view = cli_module_cache._module_lowering_metadata_view(
@@ -20268,7 +13768,6 @@ def test_module_lowering_execution_view_bundles_metadata_and_scoped_state(
         entry_execution_kind="script",
         namespace_portions_by_module={},
         stdlib_root=cli_module_resolution._stdlib_root_path(),
-        scan_authority=None,
     )
     execution_view = cli_module_cache._module_lowering_execution_view(
         "main",
@@ -21384,7 +14883,8 @@ def test_prepare_backend_setup_materializes_backend_before_cache_key(
         frontend_module_costs=None,
         stdlib_like_by_module=None,
         module_source_role_by_module={},
-        scan_authority=None,
+        namespace_premise_by_module={},
+        demanded_callables_by_module={},
     )
     monkeypatch.setattr(
         cli_backend_compile,
@@ -21498,7 +14998,8 @@ def test_prepare_backend_setup_stages_runtime_callables_before_native_cache_hit(
         frontend_module_costs=None,
         stdlib_like_by_module=None,
         module_source_role_by_module={},
-        scan_authority=None,
+        namespace_premise_by_module={},
+        demanded_callables_by_module={},
     )
     _stub_backend_binary_ensure(monkeypatch, tmp_path)
 
@@ -21630,7 +15131,8 @@ def test_prepare_backend_setup_stages_runtime_callables_before_native_cache_miss
         frontend_module_costs=None,
         stdlib_like_by_module=None,
         module_source_role_by_module={},
-        scan_authority=None,
+        namespace_premise_by_module={},
+        demanded_callables_by_module={},
     )
     _stub_backend_binary_ensure(monkeypatch, tmp_path)
 
@@ -21758,7 +15260,8 @@ def test_prepare_backend_setup_uses_runtime_callable_digest_instead_of_native_as
         frontend_module_costs=None,
         stdlib_like_by_module=None,
         module_source_role_by_module={},
-        scan_authority=None,
+        namespace_premise_by_module={},
+        demanded_callables_by_module={},
     )
     _stub_backend_binary_ensure(monkeypatch, tmp_path)
 
@@ -21893,7 +15396,8 @@ def test_prepare_backend_setup_stages_runtime_callables_for_object_emit_without_
         frontend_module_costs=None,
         stdlib_like_by_module=None,
         module_source_role_by_module={},
-        scan_authority=None,
+        namespace_premise_by_module={},
+        demanded_callables_by_module={},
     )
     _stub_backend_binary_ensure(monkeypatch, tmp_path)
 
@@ -24826,7 +18330,8 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
         frontend_module_costs=None,
         stdlib_like_by_module=None,
         module_source_role_by_module={},
-        scan_authority=None,
+        namespace_premise_by_module={},
+        demanded_callables_by_module={},
     )
     frontend_run_ticket = cli_models._PreparedFrontendRunTicket(
         module_order=[],
@@ -25032,7 +18537,7 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
         prepared_build_config=build_config,
         resolved_build_entry=resolved_entry,
         prepared_frontend_pipeline_bundle=frontend_bundle,
-        prepared_backend_ir=_PreparedBackendIR(ir={}),
+        prepared_backend_ir=_PreparedBackendIR(ir={"functions": []}),
         profile="dev",
         json_output=True,
         target=admit_target("native"),
@@ -32066,7 +25571,8 @@ def test_cache_variant_differs_when_stdlib_split_toggles(tmp_path: Path) -> None
         frontend_module_costs=None,
         stdlib_like_by_module={"sys": True},
         module_source_role_by_module={},
-        scan_authority=None,
+        namespace_premise_by_module={},
+        demanded_callables_by_module={},
     )
     common = dict(
         cache_enabled=True,
@@ -32148,7 +25654,8 @@ def test_prepare_backend_cache_setup_routes_stdlib_object_to_explicit_cache_dir(
         frontend_module_costs=None,
         stdlib_like_by_module={"sys": True},
         module_source_role_by_module={},
-        scan_authority=None,
+        namespace_premise_by_module={},
+        demanded_callables_by_module={},
     )
     setup = cli_backend_cache_setup._prepare_backend_cache_setup(
         function_digests=FunctionDigests(),
@@ -32225,7 +25732,8 @@ def test_prepare_backend_cache_setup_routes_no_cache_stdlib_object_to_explicit_c
         frontend_module_costs=None,
         stdlib_like_by_module={"sys": True},
         module_source_role_by_module={},
-        scan_authority=None,
+        namespace_premise_by_module={},
+        demanded_callables_by_module={},
     )
     setup = cli_backend_cache_setup._prepare_backend_cache_setup(
         function_digests=FunctionDigests(),
@@ -32625,7 +26133,7 @@ def test_external_native_artifact_plan_reads_data_requirements_from_linking_sect
         },
     )
 
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -32682,7 +26190,7 @@ def test_external_native_artifact_plan_resolves_symbols_from_package_sibling(
         ),
         manifest_overrides=secondary_overrides,
     )
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -32730,7 +26238,7 @@ def test_external_native_artifact_plan_resolves_symbols_from_package_sibling(
         "_inspect_source_extension_artifact_symbols",
         capture_inspection,
     )
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(external_root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -32816,7 +26324,7 @@ def test_external_native_package_symbol_closure_selects_transitive_providers(
         _write_package_symbol_wasm_artifact(
             root, native_archives, module, functions=(function,), imports=imports
         )
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -32862,7 +26370,7 @@ def test_external_native_package_symbol_closure_requires_exact_binary_kind(
         functions=("shared_helper",) if provider_kind == "function" else (),
         defined_data=("shared_helper",) if provider_kind == "data" else (),
     )
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -32931,7 +26439,7 @@ def test_external_native_package_symbol_closure_checks_function_import_contract(
     _write_package_symbol_wasm_artifact(
         root, native_archives, "provider", artifact_bytes=provider
     )
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -32986,7 +26494,7 @@ def test_external_native_package_symbol_closure_rejects_invalid_provider(
         _write_package_symbol_wasm_artifact(
             root, native_archives, "duplicate", functions=("shared_helper",)
         )
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(root, provider_root) if defect == "root" else (root,),
         admitted_packages={"nativepkg", "otherpkg"},
         target=admit_target("wasm"),
@@ -33034,7 +26542,7 @@ def test_external_native_package_symbol_closure_rejects_runtime_authority_collis
     _write_package_symbol_wasm_artifact(
         root, native_archives, "provider", functions=(symbol,)
     )
-    plan, errors = cli_external_native._resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=(root,),
         admitted_packages={"nativepkg"},
         target=admit_target("wasm"),
@@ -33329,6 +26837,24 @@ def _capture_hashseed_cli_builds(
     }
 
 
+def _assert_reused_rust_initializers(
+    first: dict[str, Any], second: dict[str, Any], expected: set[str]
+) -> None:
+    digests = first["rust_module_initializer_digests"]
+    assert set(digests) == expected
+    assert digests == second["rust_module_initializer_digests"]
+    for frontend in (first, second):
+        counts = frontend["rust_module_initializer_source_lowering"]
+        assert {
+            name: row["rust_module_initializers"] for name, row in counts.items()
+        } == dict.fromkeys(expected, 1)
+        assert sorted(
+            row["module"]
+            for row in frontend["worker_timings"]
+            if row["mode"] == "rust_module_initializer"
+        ) == sorted(expected)
+
+
 @pytest.mark.slow
 @pytest.mark.long_pole
 def test_programs_share_the_lowered_form_of_every_imported_module(
@@ -33360,14 +26886,8 @@ def test_programs_share_the_lowered_form_of_every_imported_module(
     assert warm["hits"] == warm["observed"] - 1
     first_frontend = first["frontend_parallel"]
     second_frontend = second["frontend_parallel"]
-    digests = first_frontend["rust_module_initializer_digests"]
-    assert set(digests) == {"shared"}
-    assert digests == second_frontend["rust_module_initializer_digests"]
-    assert (
-        second_frontend["rust_module_initializer_source_lowering"]["shared"][
-            "rust_module_initializers"
-        ]
-        == 1
+    _assert_reused_rust_initializers(
+        first_frontend, second_frontend, {"__future__", "shared"}
     )
     assert [
         row["module"]
@@ -33403,26 +26923,19 @@ def test_warm_module_products_reuse_serialized_ir(
     assert cache["observed"] > 2 and cache["hits"] == cache["observed"]
     cold_frontend = cold["frontend_parallel"]
     warm_frontend = warm["frontend_parallel"]
-    digests = cold_frontend["rust_module_initializer_digests"]
-    assert set(digests) == {"operator"}
-    assert digests == warm_frontend["rust_module_initializer_digests"]
-    assert (
-        warm_frontend["rust_module_initializer_source_lowering"]["operator"][
-            "rust_module_initializers"
-        ]
-        == 1
+    _assert_reused_rust_initializers(
+        cold_frontend,
+        warm_frontend,
+        {"__future__", "importlib._bootstrap_external", "operator"},
     )
-    rust_rows = [
-        row["module"]
-        for row in warm_frontend["worker_timings"]
-        if row["mode"] == "rust_module_initializer"
-    ]
-    assert rust_rows == ["operator"]
     modes = {
         row["mode"]
         for row in warm_frontend["worker_timings"]
         if row["mode"] != "rust_module_initializer"
     }
+    lowering = warm_frontend["source_lowering"]
+    assert lowering["cached_modules"] == cache["hits"]
+    assert lowering.get("python_modules_visited", 0) == 0
     assert modes <= {"serial_cache_hit", "parallel_cache_hit"}
     assert ("parallel_cache_hit" if workers else "serial_cache_hit") in modes
 

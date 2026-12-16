@@ -19,7 +19,6 @@ use crate::FunctionIR;
 use molt_ir::FunctionId;
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::ir::ResolvedFunctionIrContract;
-use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
 use molt_ir::tir::serialize::TIR_FUNCTION_CACHE_MAGIC;
 
 use super::PassSet;
@@ -37,7 +36,7 @@ pub const TIR_OPTIMIZATION_WORKER_MEMORY_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub const TIR_OPTIMIZATION_WAVE_FUNCTIONS_PER_THREAD: usize = 1;
 pub const TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD: usize = 1_000;
 
-const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v6";
+const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v10";
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum TirPipelineCacheFlavor {
@@ -1124,90 +1123,6 @@ where
     }
 }
 
-/// Whether `body` holds an operation SimpleIR cannot express: one the late
-/// lowering stage, or a final-TIR target's mid pipeline, introduced.
-fn has_final_tir_operations(body: &TirFunction) -> bool {
-    use molt_ir::tir::op_kinds_generated::opcode_canonical_kind_table;
-    body.blocks()
-        .flat_map(|block| &block.ops)
-        .any(|op| opcode_canonical_kind_table(op.opcode).is_none())
-}
-
-/// Partition optimized bodies before the terminal ownership phase.
-///
-/// Only newly generated stubs/chunks lose their old function analysis. Every
-/// unchanged function keeps its optimized TIR; its cache is neither rehashed
-/// nor rebuilt. Transport allocations and reads must enter DropInsertion along
-/// with the body they serve, never inherit another function's completed drops.
-pub fn partition_cached_functions_before_drops(
-    ir: &mut crate::SimpleIR,
-    cached_tir: &mut CachedTirCustody,
-    max_ops: usize,
-    entries: Option<&[Option<CompiledExecutionEntry>]>,
-) -> BTreeMap<FunctionId, FunctionId> {
-    let environment = Arc::clone(&cached_tir.environment);
-    let environment = environment.as_ref();
-    // Final-TIR consumers never project ordinary functions. Only the structural
-    // splitter still consumes SimpleIR, before terminal drops and late expansions.
-    let mut needs_split = false;
-    for (index, function) in ir
-        .functions
-        .iter_mut()
-        .enumerate()
-        .filter(|(_, function)| !function.is_extern)
-    {
-        // The cached body owns the executable program. A refused split must
-        // retain that body, without keeping the source or its stale callees.
-        function.ops = Vec::new();
-        let body = &cached_tir.optimized_tir[&FunctionId::from_index(index)];
-        if body.operation_count() > max_ops {
-            // A final-TIR target's mid pipeline may already emit operations
-            // with no SimpleIR form (checked_int_loops' inline-int entry
-            // guard). The splitter cannot see such a body; it stays whole,
-            // as a refused split does, and the build records why.
-            if has_final_tir_operations(body) {
-                trace_tir_function_stage(
-                    environment,
-                    &function.name,
-                    "split_refused_final_tir_operations",
-                    body.operation_count(),
-                );
-                continue;
-            }
-            let projection = super::lower_to_simple::lower_to_simple_ir(environment, body);
-            if projection.len() > max_ops {
-                function.ops = projection;
-                needs_split = true;
-            }
-        }
-    }
-    if !needs_split {
-        return BTreeMap::new();
-    }
-    let sources =
-        crate::passes::split_megafunctions_at_limit(ir, max_ops, entries, |f| !f.ops.is_empty());
-    let changed: molt_ir::FunctionSet = sources.keys().chain(sources.values()).copied().collect();
-    for (index, function) in ir.functions.iter_mut().enumerate() {
-        let id = FunctionId::from_index(index);
-        if changed.contains(id) {
-            // Only stubs and chunks acquired new SSA boundaries. Use their
-            // new parameter and dominance facts before terminal drop insertion.
-            let target_info = &cached_tir.target_info;
-            let mut tir = super::lower_from_simple::lower_to_tir_for_target(
-                environment,
-                function,
-                target_info,
-            );
-            super::type_refine::refine_types(&mut tir);
-            let runs = super::passes::run_pipeline(environment, &mut tir, target_info);
-            super::type_refine::refine_types(&mut tir);
-            cached_tir.insert(id, tir, PassRun::fired(&runs), None);
-        }
-        function.ops = Vec::new();
-    }
-    sources
-}
-
 /// What the TIR pipeline produced for one emitted object: a digest of its
 /// terminal TIR and the passes that fired (design 25, "Program digest and
 /// early cutoff"). The build record carries both to the keyed-result reader.
@@ -2256,7 +2171,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_partition_preserves_unmodified_tir_and_plans_every_new_transport() {
+    fn source_partitions_get_independent_terminal_plans_from_cached_tir() {
         for target in [
             TargetInfo::native_release_fast(),
             TargetInfo::llvm_release_fast(),
@@ -2313,6 +2228,14 @@ mod tests {
                 profile: None,
             };
             crate::validate_simple_ir(&ir).expect("valid source before outlining");
+            let sources = crate::passes::split_megafunctions_with_custody(
+                &mut ir,
+                3,
+                None,
+                |_, _| true,
+                |_, _| {},
+            );
+            assert!(!sources.is_empty());
             let mut cache = CachedTirCustody::new(target.clone(), Default::default());
             for (index, function) in ir.functions.iter().enumerate() {
                 cache.insert(
@@ -2326,23 +2249,16 @@ mod tests {
                     None,
                 );
             }
-            let unchanged_params = cache.optimized_tir[&FunctionId(1)].param_names.as_ptr();
-            // The source row is metadata only. It cannot supply the optimized
-            // definition's size, ops or ids to the splitter.
-            ir.functions[0].ops.clear();
-            let sources = partition_cached_functions_before_drops(&mut ir, &mut cache, 3, None);
-            assert!(ir.functions.iter().all(|f| f.ops.is_empty()));
+            // Only cached SSA is authoritative after source retirement.
+            for row in &mut ir.functions {
+                row.ops.clear();
+            }
             assert!(sources.keys().any(|chunk| {
                 cache.optimized_tir[chunk]
                     .blocks()
                     .flat_map(|block| &block.ops)
                     .any(|op| op.opcode == super::super::ops::OpCode::Index)
             }));
-            assert!(!sources.is_empty());
-            assert_eq!(
-                unchanged_params,
-                cache.optimized_tir[&FunctionId(1)].param_names.as_ptr()
-            );
             for index in 0..ir.functions.len() {
                 let id = FunctionId::from_index(index);
                 assert!(cache.contains_function(id));
@@ -2372,7 +2288,7 @@ mod tests {
     }
 
     #[test]
-    fn over_limit_body_with_final_tir_operations_stays_whole() {
+    fn final_tir_operations_survive_source_retirement() {
         // checked_int_loops on a final-TIR target guards a loop with
         // IsInlineInt, which has no SimpleIR form; projecting it for the
         // splitter panicked (the W3 switch made native a final-TIR target).
@@ -2422,19 +2338,21 @@ mod tests {
                 vec![guard],
             ),
         );
-        assert!(has_final_tir_operations(&body));
         let before = body.operation_count();
         let mut cache = CachedTirCustody::new(target, Default::default());
         cache.insert(FunctionId(0), body, PassSet::default(), None);
-        let sources = partition_cached_functions_before_drops(&mut ir, &mut cache, 1, None);
-        assert!(
-            sources.is_empty(),
-            "a body SimpleIR cannot express is not split"
+        ir.functions[0].ops.clear();
+        let bodies = take_ordered_tir_functions_from_cached_tir(
+            &ir.functions,
+            &mut cache,
+            "final-TIR guard after source retirement",
         );
-        assert!(ir.functions[0].ops.is_empty());
+        assert_eq!(bodies.len(), 1);
+        let retained = &bodies[0].1;
+        assert_eq!(retained.operation_count(), before);
         assert_eq!(
-            cache.optimized_tir[&FunctionId(0)].operation_count(),
-            before
+            retained.block(entry).ops[0].opcode,
+            super::super::ops::OpCode::IsInlineInt
         );
     }
 

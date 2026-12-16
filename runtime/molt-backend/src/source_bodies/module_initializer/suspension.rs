@@ -1,17 +1,15 @@
 //! Source-owned unsplit generators, coroutines, and async generators.
 
 use super::declaration::{CallableExecutable, CallableFrameContract};
-use super::task::{TaskLayout, TaskLocal};
-use super::{
-    BodyRefusal, Emitter, FrameLocations, Lowered, Operand, StatementExit, located_operations,
-};
+use super::task::{TaskLayout, TaskLocal, TaskLocals};
+use super::{BodyRefusal, Emitter, Lowered, NamespaceEmission, Operand, StatementExit};
 use crate::source_bodies::ModuleCallableContext;
-use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_codegen_abi::{
-    GEN_SEND_OFFSET, GEN_THROW_OFFSET, GENERATOR_RESUME_RETURNED, SEQUENCE_STORAGE_WORD_BYTES,
+    GEN_SEND_OFFSET, GEN_THROW_OFFSET, GENERATOR_RESUME_RETURNED, GeneratorEdgeSlot,
+    SEQUENCE_STORAGE_WORD_BYTES,
 };
-use molt_discovery::closed_world::program::{CallableStatementPlan, ProgramSource};
-use molt_discovery::{Constant, NodeId, Position};
+use molt_discovery::closed_world::program::{CallableDefinitionPlan, ProgramSource};
+use molt_discovery::{Constant, Node, NodeId, Position};
 use molt_ir::compiled_declaration::CodeExecutionKind;
 use molt_ir::frame_entry::FRAME_ENTRY_STATEFUL;
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -21,21 +19,13 @@ use molt_ir::{ExecutionContextPolicy, FunctionIR, FunctionReturnAbi, OpIR, OpKin
 pub(in crate::source_bodies) struct StatefulFrame<'t> {
     closure: Option<i64>,
     free_cells: Vec<&'t str>,
+    local_cells: Vec<&'t str>,
     pub(in crate::source_bodies) lexical_offsets: Vec<i64>,
     kind: CodeExecutionKind,
-    exception_stack: String,
-    exception_depth: String,
-    protected: Vec<i64>,
-    in_cleanup: bool,
     next_offset: i64,
-    next_label: i64,
 }
 
 impl StatefulFrame<'_> {
-    pub(in crate::source_bodies) fn protected(&self) -> bool {
-        !self.protected.is_empty()
-    }
-
     fn allows_await(&self) -> bool {
         matches!(
             self.kind,
@@ -50,26 +40,20 @@ impl StatefulFrame<'_> {
         )
     }
 
-    fn label(&mut self) -> i64 {
-        let label = self.next_label;
-        self.next_label += 1;
-        label
-    }
-
-    fn await_site(&mut self) -> Lowered<(u32, i64, i64, i64)> {
+    fn reserve_word(&mut self) -> Lowered<u32> {
         let slot = u32::try_from(self.next_offset).map_err(|_| BodyRefusal::DeclarationLayout)?;
         self.next_offset += 8;
-        Ok((slot, self.label(), self.label(), self.label()))
+        Ok(slot)
     }
 }
 
 impl<'t> Emitter<'t> {
     pub(super) fn lower_stateful_callable(
         source: &'t ProgramSource,
-        plan: &CallableStatementPlan<'t>,
+        plan: &CallableDefinitionPlan<'t>,
         contract: &CallableFrameContract,
         context: ModuleCallableContext<'t>,
-        filename: &str,
+        namespace: NamespaceEmission<'t>,
     ) -> Lowered<(CallableExecutable, Vec<super::ImportDependency>)> {
         let tree = source.tree();
         let statements = plan.statements;
@@ -81,11 +65,12 @@ impl<'t> Emitter<'t> {
         } else {
             statements
         };
-        if !plan.code.cellvars.is_empty() {
-            return Err(BodyRefusal::StatefulCells);
-        }
+        let filename = namespace.input.filename;
         let constructor = TaskLayout::constructor(contract.execution)?;
-        let lexical_start = constructor.required_closure_size(0, context.class_free);
+        let has_closure = !context.freevars.is_empty();
+        let first = i64::from(constructor.payload_base_offset());
+        let word = SEQUENCE_STORAGE_WORD_BYTES as i64;
+        let lexical_start = constructor.required_closure_size(0, has_closure);
         let local_names = contract
             .parameters
             .iter()
@@ -96,10 +81,24 @@ impl<'t> Emitter<'t> {
                     .iter()
                     .any(|parameter| parameter.as_str() == *name)
             }))
+            .chain(
+                plan.code
+                    .cellvars
+                    .iter()
+                    .copied()
+                    .filter(|name| !plan.code.variables.contains(name)),
+            )
             .collect::<Vec<_>>();
-        let next_offset = constructor.required_closure_size(local_names.len(), context.class_free);
+        let prepared_iterator = (matches!(tree.node(plan.owner), Node::GeneratorExp { .. })
+            && source.target().minor() >= 15)
+            .then_some(lexical_start + word);
+        let next_offset = constructor.required_closure_size(
+            local_names.len() + usize::from(prepared_iterator.is_some()),
+            has_closure,
+        );
         let lexical_offsets: Vec<i64> = (lexical_start..next_offset)
             .step_by(SEQUENCE_STORAGE_WORD_BYTES)
+            .filter(|&offset| Some(offset) != prepared_iterator)
             .collect();
         let task_locals = local_names
             .iter()
@@ -107,7 +106,12 @@ impl<'t> Emitter<'t> {
             .map(|(&name, &offset)| TaskLocal {
                 name: name.to_owned(),
                 offset: offset as u64,
-                cell: None,
+                cell: plan
+                    .code
+                    .cellvars
+                    .iter()
+                    .position(|&cell| cell == name)
+                    .map(|i| u32::try_from(i).expect("bounded source slot")),
             })
             .collect();
         let slots = local_names
@@ -115,57 +119,82 @@ impl<'t> Emitter<'t> {
             .enumerate()
             .map(|(index, name)| (name.to_owned(), index))
             .collect();
-        let mut emit = Self::new(tree, slots);
+        let mut emit = Self::new(
+            source,
+            context.module,
+            context.global_layout,
+            slots,
+            context.imports,
+        );
+        emit.namespace = Some(namespace);
+        emit.reserved_code_symbols = Some(context.reserved_code_symbols);
         emit.callable_scope = Some((context.scopes, context.scope));
-        emit.module_imports = Some(context.imports);
         // Task expressions read the globals captured by this activation.
         let mut enter = OpIR::new(OpKind::TraceEnterSlot);
         enter.s_value = Some(contract.symbol.clone());
         enter.value = Some(FRAME_ENTRY_STATEFUL);
         emit.push(enter, None);
         emit.check(super::NO_FRAME_FAILURE);
-        let mut own_context = |kind| {
-            let name = emit.temp();
-            let mut operation = OpIR::new(kind);
-            operation.out = Some(name.clone());
-            emit.push(operation, None);
-            name
-        };
-        let exception_stack = own_context(OpKind::ExceptionStackEnter);
-        let exception_depth = own_context(OpKind::ExceptionStackDepth);
+        // ActivationExceptionScope owns the baseline for the entire activation.
+        // Re-entering it at every poll would pin any suspended except level.
         emit.stateful = Some(StatefulFrame {
-            closure: context
-                .class_free
-                .then_some(i64::from(constructor.payload_base_offset())),
+            closure: has_closure.then_some(first),
             free_cells: plan.code.freevars.clone(),
+            local_cells: plan.code.cellvars.clone(),
             lexical_offsets,
             kind: contract.execution,
-            exception_stack,
-            exception_depth,
-            protected: Vec::new(),
-            in_cleanup: false,
             next_offset,
-            next_label: 3,
         });
         let dispatch = emit.ops.len();
         emit.effect(OpIR::new(OpKind::StateSwitch), None);
         emit.runtime_call(RuntimeFn::FrameLocalsBegin, [], None);
-        let len = statements.len();
-        let mut exit = StatementExit::Normal;
-        for (index, &statement) in statements.iter().enumerate() {
-            exit = emit.statement(statement)?;
-            if exit != StatementExit::Normal {
-                if index != len - 1 {
-                    // An unreachable suffix still contributes code metadata.
-                    return Err(BodyRefusal::Statement);
-                }
-                break;
+        // A pre-start locals proxy can already have written a body binding.
+        // Publish in the order the frame descriptor records, after loading
+        // that current value. Resumptions jump over this prologue.
+        for &name in &plan.code.cellvars {
+            let slot = emit.slots[name];
+            let offset = emit
+                .stateful
+                .as_ref()
+                .expect("stateful frame")
+                .lexical_offsets[slot];
+            let initial = emit.task_value(offset, None).name;
+            let cell = emit.runtime_call(RuntimeFn::CellNew, [initial], None);
+            let address = emit.int(offset);
+            emit.runtime_call(RuntimeFn::FrameCellPublish, [address, cell], None);
+        }
+        for (index, &name) in plan.code.freevars.iter().enumerate() {
+            if plan.code.cellvars.contains(&name) {
+                let closure = emit.task_value(first, None).name;
+                let index = emit.int(index as i64);
+                let cell = emit.runtime_call(RuntimeFn::ClosureCell, [closure, index], None);
+                let offset = i64::from(
+                    emit.stateful
+                        .as_mut()
+                        .expect("stateful frame")
+                        .reserve_word()?,
+                );
+                emit.store_task_word(offset, cell, None);
+                emit.rebound_cells
+                    .push((name, crate::source_bodies::ReboundCell::Task(offset)));
             }
         }
-        if exit == StatementExit::Normal {
+        if let Node::GeneratorExp { elt, generators } = tree.node(plan.owner) {
+            emit.generate_expression(
+                generators,
+                *elt,
+                plan.position,
+                prepared_iterator.unwrap_or(lexical_start),
+            )?;
+        }
+        let exit = emit.callable_suite(statements)?;
+        if let Node::Lambda { body, .. } = tree.node(plan.owner) {
+            let result = emit.expression(*body)?;
+            emit.exit(result, tree.position(*body))?;
+        } else if exit == StatementExit::Normal {
             let pos = plan.statements.last().and_then(|&id| tree.position(id));
-            let none = emit.literal(&Constant::None, pos)?;
-            emit.exit(none, pos);
+            let none = emit.literal(&Constant::None, pos);
+            emit.exit(none, pos)?;
         }
         let frame = emit.stateful.take().expect("stateful lexical frame");
         emit.ops[dispatch].op.value = Some(frame.next_offset);
@@ -174,9 +203,6 @@ impl<'t> Emitter<'t> {
             landing.value = Some(label);
             landing.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
             emit.push(landing, None);
-            if label == super::SOURCE_FAILURE {
-                emit.restore_task_exceptions(&frame.exception_stack, &frame.exception_depth, true);
-            }
             let mut leave = OpIR::new(OpKind::TraceExit);
             leave.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
             emit.push(leave, None);
@@ -185,9 +211,18 @@ impl<'t> Emitter<'t> {
             failed.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
             emit.push(failed, None);
         }
-        let mut locations = FrameLocations::from_body(&emit.ops);
-        let line_table = locations.code_table(i64::from(contract.first_line));
-        let ops = located_operations(emit.ops, &mut locations);
+        let regions = std::mem::take(
+            &mut emit
+                .namespace
+                .take()
+                .expect("stateful body namespace")
+                .declarations
+                .regions,
+        );
+        let (ops, line_table) =
+            super::class::publish_locations(emit.ops, regions, |_, locations| {
+                locations.code_table(i64::from(contract.first_line))
+            });
         let body = FunctionIR {
             name: contract.symbol.clone(),
             module: Some(context.module.to_owned()),
@@ -203,40 +238,21 @@ impl<'t> Emitter<'t> {
         let executable = CallableExecutable {
             body,
             line_table,
-            task_locals: Some(task_locals),
+            task_locals: Some(TaskLocals {
+                slots: task_locals,
+                prepared_iterator,
+            }),
         };
-        contract.bind(&executable, context.module, filename)?;
         Ok((executable, emit.used_module_imports))
     }
 
     pub(in crate::source_bodies) fn prepare_stateful_return(&mut self) {
         let Some(frame) = &self.stateful else { return };
-        let (stack, depth, yields) = (
-            frame.exception_stack.clone(),
-            frame.exception_depth.clone(),
-            frame.yields(),
-        );
-        self.restore_task_exceptions(&stack, &depth, false);
-        if yields {
+        if frame.yields() {
             let mut complete = OpIR::new(OpKind::StateSet);
             complete.value = Some(GENERATOR_RESUME_RETURNED);
             self.push(complete, None);
         }
-    }
-
-    fn restore_task_exceptions(&mut self, stack: &str, depth: &str, unwind: bool) {
-        let mut restore = OpIR::new(OpKind::ExceptionStackSetDepth);
-        restore.args = Some(vec![depth.to_owned()]);
-        if unwind {
-            restore.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
-            self.push(restore, None);
-        } else {
-            self.push(restore, None);
-            self.check(self.exception_label);
-        }
-        let mut leave = OpIR::new(OpKind::ExceptionStackExit);
-        leave.args = Some(vec![stack.to_owned()]);
-        self.push(leave, None);
     }
 
     pub(in crate::source_bodies) fn task_value(
@@ -259,62 +275,26 @@ impl<'t> Emitter<'t> {
         let value = self.task_value(offset, pos);
         // A callback with a frame proxy can unbind even a parameter that was
         // live at entry. A fresh body-local slot begins as the missing value.
-        self.check_task_binding(
-            &value,
-            BuiltinExc::UnboundLocalError,
-            &format!(
-                "cannot access local variable '{name}' where it is not associated with a value"
-            ),
-            pos,
-        );
+        self.check_local(&value, name, pos);
         value
     }
 
-    pub(in crate::source_bodies) fn load_task_free(
+    pub(in crate::source_bodies) fn task_cell(
         &mut self,
         name: &str,
         pos: Option<Position>,
-    ) -> Option<Operand> {
+    ) -> Option<String> {
         let frame = self.stateful.as_ref()?;
+        if frame.local_cells.contains(&name) {
+            let offset = frame.lexical_offsets[self.slots[name]];
+            return Some(self.task_value(offset, pos).name);
+        }
         let offset = frame.closure?;
         let index = frame.free_cells.iter().position(|&cell| cell == name)?;
         let closure = self.task_value(offset, pos).name;
         let index = self.int(index as i64);
         let cell = self.runtime_call(RuntimeFn::ClosureCell, [closure, index], pos);
-        let value = Operand::owned(self.runtime_call(RuntimeFn::CellGet, [cell], pos));
-        self.check_task_binding(
-            &value,
-            BuiltinExc::NameError,
-            &format!(
-                "cannot access free variable '{name}' where it is not associated with a value in enclosing scope"
-            ),
-            pos,
-        );
-        Some(value)
-    }
-
-    fn check_task_binding(
-        &mut self,
-        value: &Operand,
-        kind: BuiltinExc,
-        message: &str,
-        pos: Option<Position>,
-    ) {
-        let missing = self.value(OpIR::new(OpKind::Missing), pos).name;
-        let is_missing = self.emit_value(OpKind::Is, [value.name.clone(), missing], pos);
-        self.emit_task_if(is_missing, pos);
-        self.raise_task_builtin(kind, message, pos);
-        self.push(OpIR::new(OpKind::EndIf), pos);
-    }
-
-    fn raise_task_builtin(&mut self, kind: BuiltinExc, message: &str, pos: Option<Position>) {
-        let message = self.string(message);
-        let mut error = OpIR::new(OpKind::ExceptionNewBuiltinOne);
-        error.value = Some(i64::from(kind as u16));
-        error.args = Some(vec![message]);
-        let error = self.value(error, pos).name;
-        self.check(self.exception_label);
-        self.raise_in_task(error, pos);
+        Some(cell)
     }
 
     pub(in crate::source_bodies) fn store_task_word(
@@ -329,15 +309,6 @@ impl<'t> Emitter<'t> {
         self.effect(store, pos);
     }
 
-    pub(in crate::source_bodies) fn raise_in_task(&mut self, value: String, pos: Option<Position>) {
-        self.runtime_call(RuntimeFn::ExceptionTracePrepend, [value.clone()], pos);
-        let mut raise = OpIR::new(OpKind::Raise);
-        raise.args = Some(vec![value]);
-        self.push(raise, pos);
-        self.forward_task_exception(self.exception_label, pos);
-        self.emit_task_label(OpKind::Jump, self.exception_label, pos);
-    }
-
     pub(in crate::source_bodies) fn yield_task(
         &mut self,
         value: Option<NodeId>,
@@ -346,41 +317,24 @@ impl<'t> Emitter<'t> {
         if !self.stateful.as_ref().is_some_and(StatefulFrame::yields) {
             return Err(BodyRefusal::ExecutionKind);
         }
-        self.check_task_suspension()?;
         let value = match value {
             Some(value) => self.expression(value)?,
-            None => self.literal(&Constant::None, pos)?,
+            None => self.literal(&Constant::None, pos),
         };
-        let resume = self.stateful.as_mut().expect("yield frame").label();
-        let mut suspend = OpIR::new(OpKind::StateYield);
-        suspend.args = Some(vec![value.name]);
-        suspend.value = Some(resume);
-        self.push(suspend, pos);
-        let mut entry = OpIR::new(OpKind::StateLabel);
-        entry.value = Some(resume);
-        self.push(entry, pos);
-        let open = self
-            .stateful
-            .as_ref()
-            .expect("yield frame")
-            .protected
-            .clone();
-        for handler in open {
-            self.emit_lazy_task_region(handler, pos);
-        }
-
+        self.suspend_yield(value.name, pos);
         // Throw takes precedence over send. The transport load owns its
         // result while clearing the persistent producer slot.
         let throw_offset = GEN_THROW_OFFSET as i64;
         let thrown = self.task_value(throw_offset, pos).name;
-        let none = self.literal(&Constant::None, pos)?.name;
+        let none = self.literal(&Constant::None, pos).name;
         let has_throw = self.emit_value(OpKind::IsNot, [thrown.clone(), none.clone()], pos);
         let mut branch = OpIR::new(OpKind::If);
         branch.args = Some(vec![has_throw]);
-        branch.type_hint = Some("bool".into());
+        branch.type_hint =
+            crate::source_bodies::kind_hint(molt_discovery::facts::result::Kind::Bool);
         self.push(branch, pos);
         self.store_task_word(throw_offset, none.clone(), pos);
-        self.raise_in_task(thrown, pos);
+        self.raise_origin(thrown, pos);
         self.push(OpIR::new(OpKind::EndIf), pos);
 
         let send_offset = GEN_SEND_OFFSET as i64;
@@ -389,238 +343,149 @@ impl<'t> Emitter<'t> {
         Ok(sent)
     }
 
-    pub(in crate::source_bodies) fn task_for(
-        &mut self,
-        target: NodeId,
-        iter: NodeId,
-        body: &[NodeId],
-        orelse: &[NodeId],
-        pos: Position,
-    ) -> Lowered<StatementExit> {
-        let name = self.assignment_name(target)?;
-        let iterable = self.expression(iter)?;
-        let iterator = self.emit_value(OpKind::Iter, [iterable.name], Some(pos));
-        let none = self.literal(&Constant::None, Some(pos))?.name;
-        let no_iterator = self.emit_value(OpKind::Is, [iterator.clone(), none], Some(pos));
-        let mut branch = OpIR::new(OpKind::If);
-        branch.args = Some(vec![no_iterator]);
-        branch.type_hint = Some("bool".into());
-        self.push(branch, Some(pos));
-        self.raise_task_builtin(BuiltinExc::TypeError, "object is not iterable", Some(pos));
-        self.push(OpIR::new(OpKind::EndIf), Some(pos));
-
-        let item = self.int(0);
-        let done = self.int(1);
-        self.push(OpIR::new(OpKind::LoopStart), Some(pos));
-        let pair = self.emit_value(OpKind::IterNext, [iterator], Some(pos));
-        let done = self.task_iteration_result(&pair, done, Some(pos));
-        let mut exhausted = OpIR::new(OpKind::LoopBreakIfTrue);
-        exhausted.args = Some(vec![done]);
-        exhausted.type_hint = Some("bool".into());
-        self.push(exhausted, Some(pos));
-        let value = self.task_iteration_result(&pair, item, Some(pos));
-        self.store_callable_local(name, value, self.tree.position(target).unwrap_or(pos))?;
-        self.finish_task_loop(body, orelse, pos)
+    fn suspend_yield(&mut self, value: String, pos: Option<Position>) {
+        let resume = self.label();
+        let mut suspend = OpIR::new(OpKind::StateYield);
+        suspend.args = Some(vec![value]);
+        suspend.value = Some(resume);
+        self.push(suspend, pos);
+        let mut entry = OpIR::new(OpKind::StateLabel);
+        entry.value = Some(resume);
+        self.push(entry, pos);
+        self.resume_regions(pos);
     }
 
-    fn task_iteration_result(
+    pub(in crate::source_bodies) fn delegate_task(
         &mut self,
-        pair: &str,
-        index: String,
-        pos: Option<Position>,
-    ) -> String {
-        let mut op = OpIR::new(OpKind::Index);
-        op.args = Some(vec![pair.to_owned(), index]);
-        op.cold_mut().container_type = Some("tuple".into());
-        self.value(op, pos).name
-    }
-
-    pub(in crate::source_bodies) fn task_while(
-        &mut self,
-        test: NodeId,
-        body: &[NodeId],
-        orelse: &[NodeId],
-        pos: Position,
-    ) -> Lowered<StatementExit> {
-        self.push(OpIR::new(OpKind::LoopStart), Some(pos));
-        let keep_going = self.condition(test)?;
-        let mut done = OpIR::new(OpKind::LoopBreakIfFalse);
-        done.args = Some(vec![keep_going.name]);
-        done.type_hint = Some("bool".into());
-        self.push(done, Some(pos));
-        self.finish_task_loop(body, orelse, pos)
-    }
-
-    fn finish_task_loop(
-        &mut self,
-        body: &[NodeId],
-        orelse: &[NodeId],
-        pos: Position,
-    ) -> Lowered<StatementExit> {
-        if self.branch(body, pos, &mut Self::statement)? == StatementExit::Normal {
-            self.push(OpIR::new(OpKind::LoopContinue), Some(pos));
+        value: NodeId,
+        position: Position,
+    ) -> Lowered<Operand> {
+        if !self
+            .stateful
+            .as_ref()
+            .is_some_and(|f| f.kind == CodeExecutionKind::Generator)
+        {
+            return Err(BodyRefusal::ExecutionKind);
         }
-        self.push(OpIR::new(OpKind::LoopEnd), Some(pos));
-        self.branch(orelse, pos, &mut Self::statement)
-    }
+        let iterator = self.acquire_iterator(value, false, position)?;
+        let pos = Some(position);
+        let generator = self.emit_value(OpKind::IsGenerator, [iterator.clone()], pos);
+        let cursor = self.temp();
+        let first = self.emit_value(OpKind::IterNext, [iterator.clone()], pos);
+        self.store_task_cursor(&cursor, first);
+        self.push(OpIR::new(OpKind::LoopStart), pos);
+        let mut read = OpIR::new(OpKind::LoadVar);
+        read.var = Some(cursor.clone());
+        let pair = self.value(read, pos).name;
+        let one = self.int(1);
+        let done = self.iteration_result(&pair, one, pos);
+        let mut stop = OpIR::new(OpKind::LoopBreakIfTrue);
+        stop.args = Some(vec![done]);
+        stop.type_hint = crate::source_bodies::kind_hint(molt_discovery::facts::result::Kind::Bool);
+        self.push(stop, pos);
+        let zero = self.int(0);
+        let item = self.iteration_result(&pair, zero, pos);
 
-    pub(in crate::source_bodies) fn task_try_finally(
-        &mut self,
-        body: &[NodeId],
-        cleanup: &[NodeId],
-        pos: Position,
-    ) -> Lowered<StatementExit> {
-        let frame = self.stateful.as_mut().expect("protected task frame");
-        let (unwind, normal) = (frame.label(), frame.label());
-        let outer = self.exception_label;
-        let body_exit = self.protected_task_body(unwind, body, pos)?;
-        if body_exit == StatementExit::Normal {
-            self.emit_task_label(OpKind::TryEnd, unwind, Some(pos));
-            self.emit_task_label(OpKind::Jump, normal, Some(pos));
-        }
-
-        self.emit_task_label(OpKind::Label, unwind, Some(pos));
-        self.emit_task_label(OpKind::TryEnd, unwind, Some(pos));
-        self.push(OpIR::new(OpKind::ExceptionPush), Some(pos));
-        let original = self.task_finally_pending(Some(pos));
-        let mut context = OpIR::new(OpKind::ExceptionContextSet);
-        context.args = Some(vec![original.clone()]);
-        context.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
-        self.push(context, Some(pos));
-        self.push(OpIR::new(OpKind::ExceptionClear), Some(pos));
-        self.current_line = None;
-        self.task_cleanup_body(cleanup, pos)?;
-        let replacement = self.task_finally_pending(Some(pos));
-        let none = self.literal(&Constant::None, Some(pos))?.name;
-        let has_replacement =
-            self.emit_value(OpKind::IsNot, [replacement.clone(), none], Some(pos));
-        self.emit_task_if(has_replacement, Some(pos));
-        let distinct = self.emit_value(
-            OpKind::IsNot,
-            [replacement.clone(), original.clone()],
-            Some(pos),
+        // gi_yieldfrom exposes the delegate only while the activation is
+        // suspended. Clear it before any resumed callback or exceptional edge.
+        self.store_task_word(
+            GeneratorEdgeSlot::YieldFrom.byte_offset() as i64,
+            iterator.clone(),
+            pos,
         );
-        self.emit_task_if(distinct, Some(pos));
-        let mut chain = OpIR::new(OpKind::SetAttrGenericObj);
-        chain.args = Some(vec![replacement.clone(), original.clone()]);
-        chain.s_value = Some("__context__".to_owned());
-        // The failing cleanup exception is already pending. The lexical
-        // cleanup below owns its forwarding and handler-level release.
-        self.push(chain, Some(pos));
-        self.push(OpIR::new(OpKind::EndIf), Some(pos));
-        self.set_task_pending(replacement, Some(pos));
-        self.push(OpIR::new(OpKind::Else), Some(pos));
-        self.set_task_pending(original, Some(pos));
-        self.push(OpIR::new(OpKind::EndIf), Some(pos));
-        self.push(OpIR::new(OpKind::ExceptionPop), Some(pos));
-        self.forward_task_exception(outer, Some(pos));
-        self.emit_task_label(OpKind::Jump, outer, Some(pos));
-
-        self.emit_task_label(OpKind::Label, normal, Some(pos));
-        self.current_line = None;
-        self.task_cleanup_body(cleanup, pos)?;
-        self.forward_task_exception(outer, Some(pos));
-        self.current_line = None;
-        Ok(StatementExit::Normal)
-    }
-
-    fn task_cleanup_body(&mut self, cleanup: &[NodeId], pos: Position) -> Lowered<()> {
-        let frame = self.stateful.as_mut().expect("task cleanup frame");
-        let (unwind, join) = (frame.label(), frame.label());
-        let enclosing_cleanup = std::mem::replace(&mut frame.in_cleanup, true);
-        let exit = self.protected_task_body(unwind, cleanup, pos);
-        self.stateful
-            .as_mut()
-            .expect("task cleanup frame")
-            .in_cleanup = enclosing_cleanup;
-        let exit = exit?;
-        if exit == StatementExit::Normal {
-            self.emit_task_label(OpKind::TryEnd, unwind, Some(pos));
-            self.emit_task_label(OpKind::Jump, join, Some(pos));
+        self.suspend_yield(item, pos);
+        let none = self.literal(&Constant::None, pos).name;
+        self.store_task_word(
+            GeneratorEdgeSlot::YieldFrom.byte_offset() as i64,
+            none.clone(),
+            pos,
+        );
+        let thrown = self.task_value(GEN_THROW_OFFSET as i64, pos).name;
+        let pending = self.emit_value(OpKind::IsNot, [thrown.clone(), none.clone()], pos);
+        self.begin_if(pending, pos);
+        self.store_task_word(GEN_THROW_OFFSET as i64, none.clone(), pos);
+        let step = self.runtime_call(RuntimeFn::IteratorThrow, [iterator.clone(), thrown], pos);
+        self.store_task_cursor(&cursor, step);
+        self.push(OpIR::new(OpKind::Else), pos);
+        let sent = self.task_value(GEN_SEND_OFFSET as i64, pos).name;
+        self.store_task_word(GEN_SEND_OFFSET as i64, none.clone(), pos);
+        let advance = self.emit_value(OpKind::Is, [sent.clone(), none], pos);
+        self.begin_if(advance, pos);
+        let step = self.emit_value(OpKind::IterNext, [iterator.clone()], pos);
+        self.store_task_cursor(&cursor, step);
+        self.push(OpIR::new(OpKind::Else), pos);
+        self.begin_if(generator, pos);
+        let step = self.emit_value(OpKind::GenSend, [iterator.clone(), sent.clone()], pos);
+        self.store_task_cursor(&cursor, step);
+        self.push(OpIR::new(OpKind::Else), pos);
+        let step = self.runtime_call(RuntimeFn::IteratorSend, [iterator, sent], pos);
+        self.store_task_cursor(&cursor, step);
+        for _ in 0..3 {
+            self.push(OpIR::new(OpKind::EndIf), pos);
         }
-        self.emit_task_label(OpKind::Label, unwind, Some(pos));
-        self.emit_task_label(OpKind::TryEnd, unwind, Some(pos));
-        self.push(OpIR::new(OpKind::ExceptionPush), Some(pos));
-        self.push(OpIR::new(OpKind::ExceptionPop), Some(pos));
-        self.emit_task_label(OpKind::Label, join, Some(pos));
-        Ok(())
-    }
-
-    fn protected_task_body(
-        &mut self,
-        handler: i64,
-        body: &[NodeId],
-        pos: Position,
-    ) -> Lowered<StatementExit> {
-        let outer = std::mem::replace(&mut self.exception_label, handler);
-        self.stateful
-            .as_mut()
-            .expect("protected task frame")
-            .protected
-            .push(handler);
-        self.emit_lazy_task_region(handler, Some(pos));
-        let exit = self.branch(body, pos, &mut Self::statement);
-        self.stateful
-            .as_mut()
-            .expect("protected task frame")
-            .protected
-            .pop();
-        self.exception_label = outer;
-        exit
-    }
-
-    fn emit_lazy_task_region(&mut self, handler: i64, pos: Option<Position>) {
-        let mut start = OpIR::new(OpKind::TryStart);
-        start.value = Some(handler);
-        start.cold_mut().lazy_handler_level = Some(true);
-        self.push(start, pos);
-    }
-
-    fn emit_task_if(&mut self, truth: String, pos: Option<Position>) {
-        let mut op = OpIR::new(OpKind::If);
-        op.args = Some(vec![truth]);
-        op.type_hint = Some("bool".into());
-        self.push(op, pos);
-    }
-
-    fn emit_task_label(&mut self, kind: OpKind, target: i64, pos: Option<Position>) {
-        let mut op = OpIR::new(kind);
-        op.value = Some(target);
-        self.push(op, pos);
-    }
-
-    fn set_task_pending(&mut self, value: String, pos: Option<Position>) {
-        let mut op = OpIR::new(OpKind::ExceptionSetLast);
-        op.args = Some(vec![value]);
-        op.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
-        self.push(op, pos);
-    }
-
-    fn task_finally_pending(&mut self, pos: Option<Position>) -> String {
-        let mut observer = OpIR::new(OpKind::ExceptionFinallyPendingObserver);
-        observer.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
-        self.value(observer, pos).name
-    }
-
-    fn forward_task_exception(&mut self, label: i64, pos: Option<Position>) {
-        let mut check = OpIR::new(OpKind::CheckException);
-        check.value = Some(label);
-        check.exception_edge = Some(ExceptionEdgeKind::Unwind);
-        self.push(check, pos);
-    }
-
-    fn check_task_suspension(&self) -> Lowered<()> {
-        if self.stateful.as_ref().is_some_and(|frame| frame.in_cleanup) {
-            // The poll prologue re-enters the exception stack on resume.
-            // An exceptional finally can still own a handler level then.
-            return Err(BodyRefusal::StatefulCleanupSuspension);
-        }
-        Ok(())
+        self.push(OpIR::new(OpKind::LoopContinue), pos);
+        self.push(OpIR::new(OpKind::LoopEnd), pos);
+        let mut read = OpIR::new(OpKind::LoadVar);
+        read.var = Some(cursor);
+        let exhausted = self.value(read, pos).name;
+        let zero = self.int(0);
+        Ok(Operand::owned(self.iteration_result(&exhausted, zero, pos)))
     }
 
     pub(in crate::source_bodies) fn await_task(
         &mut self,
         value: NodeId,
+        pos: Option<Position>,
+    ) -> Lowered<Operand> {
+        let inner = self.expression(value)?;
+        self.await_operand(inner, pos)
+    }
+
+    // StopAsyncIteration is local to acquiring and polling __anext__. A
+    // target store, filter or user suite throwing it must still propagate.
+    pub(in crate::source_bodies) fn await_iteration(
+        &mut self,
+        iterator: &str,
+        position: Position,
+    ) -> Lowered<String> {
+        use molt_codegen_abi::exception_layout::BuiltinExc;
+        let pos = Some(position);
+        let (failed, ready) = (self.label(), self.label());
+        let outer = self.enter_lazy_try(failed, pos);
+        let next = self.emit_value(OpKind::Anext, [iterator.to_owned()], pos);
+        let value = self.await_operand(Operand::owned(next), pos)?;
+        self.regions.pop();
+        self.exception_label = outer;
+        self.emit_label(OpKind::TryEnd, failed, pos);
+        self.emit_label(OpKind::Jump, ready, pos);
+        self.emit_label(OpKind::Label, failed, pos);
+        self.emit_label(OpKind::TryEnd, failed, pos);
+        self.push(OpIR::new(OpKind::ExceptionPush), pos);
+        let error = self.value(OpIR::new(OpKind::ExceptionLastPending), pos);
+        let mut check = OpIR::new(OpKind::ExceptionMatchBuiltin);
+        check.args = Some(vec![error.name]);
+        check.value = Some(i64::from(BuiltinExc::StopAsyncIteration as u16));
+        let done = self.temp();
+        check.out = Some(done.clone());
+        self.push(check, pos);
+        self.begin_if(done.clone(), pos);
+        self.push(OpIR::new(OpKind::ExceptionClear), pos);
+        self.push(OpIR::new(OpKind::EndIf), pos);
+        self.push(OpIR::new(OpKind::ExceptionPop), pos);
+        self.forward_exception(outer, pos);
+        let mut exhausted = OpIR::new(OpKind::LoopBreakIfTrue);
+        exhausted.args = Some(vec![done]);
+        exhausted.type_hint =
+            crate::source_bodies::kind_hint(molt_discovery::facts::result::Kind::Bool);
+        self.push(exhausted, pos);
+        self.emit_label(OpKind::Jump, outer, pos);
+        self.emit_label(OpKind::Label, ready, pos);
+        Ok(value.name)
+    }
+
+    pub(in crate::source_bodies) fn await_operand(
+        &mut self,
+        inner: Operand,
         pos: Option<Position>,
     ) -> Lowered<Operand> {
         if !self
@@ -630,22 +495,22 @@ impl<'t> Emitter<'t> {
         {
             return Err(BodyRefusal::ExecutionKind);
         }
-        self.check_task_suspension()?;
-        let inner = self.expression(value)?;
         let awaited = self.runtime_call(RuntimeFn::GetAwaitable, [inner.name], pos);
-        let (slot, pending, poll, ready) = self
+        let slot = self
             .stateful
             .as_mut()
             .ok_or(BodyRefusal::ExecutionKind)?
-            .await_site()?;
+            .reserve_word()?;
+        let (pending, poll, ready) = (self.label(), self.label(), self.label());
         let cursor = self.temp();
-        self.store_await_cursor(&cursor, awaited);
+        self.store_task_cursor(&cursor, awaited);
         let mut jump = OpIR::new(OpKind::Jump);
         jump.value = Some(poll);
         self.push(jump, None);
         let mut resume = OpIR::new(OpKind::StateLabel);
         resume.value = Some(pending);
         self.push(resume, None);
+        self.resume_regions(pos);
         // This slot belongs to the state above. Retain its word before
         // clearing the persistent owner, without starting an exception edge
         // before this resumed invocation reaches the await transition.
@@ -660,7 +525,7 @@ impl<'t> Emitter<'t> {
         clear.value = Some(i64::from(slot));
         clear.args = Some(vec!["self".into(), none]);
         self.push(clear, None);
-        self.store_await_cursor(&cursor, saved);
+        self.store_task_cursor(&cursor, saved);
         let mut entry = OpIR::new(OpKind::Label);
         entry.value = Some(poll);
         self.push(entry, None);
@@ -686,7 +551,7 @@ impl<'t> Emitter<'t> {
         Ok(result)
     }
 
-    fn store_await_cursor(&mut self, cursor: &str, value: String) {
+    fn store_task_cursor(&mut self, cursor: &str, value: String) {
         let mut store = OpIR::new(OpKind::StoreVar);
         store.var = Some(cursor.to_owned());
         store.args = Some(vec![value]);

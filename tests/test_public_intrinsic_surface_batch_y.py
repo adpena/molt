@@ -9,13 +9,12 @@ from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 
 def _probe() -> str:
-    from molt.cli.module_resolution import _ModuleResolutionCache
+    from tools.check_stdlib_intrinsics import provider_paths
 
-    resolver = _ModuleResolutionCache()
+    sources = provider_paths()
     return f"""
 import importlib.util
 import sys
@@ -54,16 +53,16 @@ codecs_cn = types.ModuleType("_codecs_cn")
 codecs_cn.getcodec = lambda name: _Codec()
 sys.modules["_codecs_cn"] = codecs_cn
 
-koi8_t_mod = _load_module("molt_test_koi8_t", {str(resolver._stdlib_source("encodings.koi8_t", STDLIB_ROOT))!r})
-utf_8_sig_mod = _load_module("molt_test_utf_8_sig", {str(resolver._stdlib_source("encodings.utf_8_sig", STDLIB_ROOT))!r})
-cp864_mod = _load_module("molt_test_cp864", {str(resolver._stdlib_source("encodings.cp864", STDLIB_ROOT))!r})
-kz1048_mod = _load_module("molt_test_kz1048", {str(resolver._stdlib_source("encodings.kz1048", STDLIB_ROOT))!r})
-mac_cyrillic_mod = _load_module("molt_test_mac_cyrillic", {str(resolver._stdlib_source("encodings.mac_cyrillic", STDLIB_ROOT))!r})
-cp866_mod = _load_module("molt_test_cp866", {str(resolver._stdlib_source("encodings.cp866", STDLIB_ROOT))!r})
-cp1258_mod = _load_module("molt_test_cp1258", {str(resolver._stdlib_source("encodings.cp1258", STDLIB_ROOT))!r})
-hz_mod = _load_module("molt_test_hz", {str(resolver._stdlib_source("encodings.hz", STDLIB_ROOT))!r})
-utf_16_be_mod = _load_module("molt_test_utf_16_be", {str(resolver._stdlib_source("encodings.utf_16_be", STDLIB_ROOT))!r})
-cp862_mod = _load_module("molt_test_cp862", {str(resolver._stdlib_source("encodings.cp862", STDLIB_ROOT))!r})
+koi8_t_mod = _load_module("molt_test_koi8_t", {str(sources["encodings.koi8_t"])!r})
+utf_8_sig_mod = _load_module("molt_test_utf_8_sig", {str(sources["encodings.utf_8_sig"])!r})
+cp864_mod = _load_module("molt_test_cp864", {str(sources["encodings.cp864"])!r})
+kz1048_mod = _load_module("molt_test_kz1048", {str(sources["encodings.kz1048"])!r})
+mac_cyrillic_mod = _load_module("molt_test_mac_cyrillic", {str(sources["encodings.mac_cyrillic"])!r})
+cp866_mod = _load_module("molt_test_cp866", {str(sources["encodings.cp866"])!r})
+cp1258_mod = _load_module("molt_test_cp1258", {str(sources["encodings.cp1258"])!r})
+hz_mod = _load_module("molt_test_hz", {str(sources["encodings.hz"])!r})
+utf_16_be_mod = _load_module("molt_test_utf_16_be", {str(sources["encodings.utf_16_be"])!r})
+cp862_mod = _load_module("molt_test_cp862", {str(sources["encodings.cp862"])!r})
 
 checks = {{
     "koi8_t": koi8_t_mod.getregentry().name == "koi8-t" and "molt_capabilities_has" not in koi8_t_mod.__dict__,

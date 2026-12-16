@@ -62,6 +62,7 @@ pub(crate) mod os_ext;
 #[cfg(not(feature = "stdlib_path"))]
 #[path = "../../../molt-runtime-path/src/pathlib.rs"]
 pub(crate) mod pathlib;
+pub(crate) mod patterns;
 pub(crate) mod platform;
 pub(crate) mod platform_mod;
 pub(crate) mod pprint_ext;

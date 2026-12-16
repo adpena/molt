@@ -4,8 +4,8 @@
 //! calls and spells expanded calls `expanded`. Decode that projection here;
 //! backends and optimizers consume the typed form instead of interpreting it.
 
-use crate::OpIR;
 use crate::tir::ops::{OpPayload, TirOp};
+use crate::{OpIR, ParameterCustody};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 pub enum CallArgumentForm {
@@ -26,6 +26,15 @@ impl CallArgumentForm {
         match self {
             Self::Stack => None,
             Self::Expanded => Some("expanded"),
+        }
+    }
+
+    /// A stack call consumes the loaded callable. With expansion the
+    /// caller retains it through argument assembly and releases it.
+    pub const fn callable_custody(self) -> ParameterCustody {
+        match self {
+            Self::Stack => ParameterCustody::Transferred,
+            Self::Expanded => ParameterCustody::Borrowed,
         }
     }
 

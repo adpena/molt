@@ -2824,9 +2824,7 @@ def test_operation_releases_raw_captures_without_retaining_analysis_trees(
         assert len(captures) == 3
         assert all(reference() is not None for reference in captures)
         assert all(
-            not {"tree", "_decoded_text", "ast_digest"}.intersection(
-                reference().__dict__
-            )
+            not {"tree", "_decoded_text"}.intersection(reference().__dict__)
             for reference in captures
         )
     gc.collect()

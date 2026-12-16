@@ -24,17 +24,14 @@ fn main() {
     for path in &inputs {
         println!("cargo:rerun-if-changed={}", path.display());
     }
-    for (directory, _) in source_publication_inputs::enumerated_directories(&root)
-        .expect("source publication inputs are readable")
-    {
-        println!("cargo:rerun-if-changed={}", directory.display());
+    let workspace = source_publication_inputs::workspace_root(&root).expect("workspace root");
+    for &(tree, _) in source_publication_inputs::PRODUCER_TREES {
+        println!("cargo:rerun-if-changed={}", workspace.join(tree).display());
     }
     let mut hasher = Sha256::new();
-    source_publication_inputs::feed_producer_inputs(
-        source_publication_inputs::workspace_root(&root).expect("workspace root"),
-        &inputs,
-        &mut |bytes| hasher.update(bytes),
-    )
+    source_publication_inputs::feed_producer_inputs(workspace, &inputs, &mut |bytes| {
+        hasher.update(bytes)
+    })
     .expect("source publication inputs are readable");
     let digest: String = hasher
         .finalize()

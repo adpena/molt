@@ -704,10 +704,7 @@ fn inline_fixture_document(caller: &TirFunction, callee: &TirFunction) -> molt_i
                 name: func.name.clone(),
                 params: func.param_names.clone(),
                 param_types: None,
-                ops: molt_passes::tir::lower_to_simple::lower_to_simple_ir(
-                    &Default::default(),
-                    func,
-                ),
+                ops: molt_passes::tir::lower_to_simple::lower_to_simple_ir(func),
                 source_file: None,
                 is_extern: false,
                 codegen_partition: false,

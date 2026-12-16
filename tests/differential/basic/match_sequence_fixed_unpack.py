@@ -78,3 +78,17 @@ for values, late in [([10], False), ([10, 20, 30], False), ([10, 20], True)]:
 print("late-compare", with_literal(Observed([1, 2], [Reject(), 30])))
 print("nested-miss", nested_miss(Observed([1, 2], [Reject(), Observed([1, 2], [41, 42])])))
 print("nested", nested([Observed([1, 2], [41, 42]), 9]))
+
+
+# collections.abc registers str, bytes and bytearray as Sequence; an
+# immutable type keeps its flags, so none of them (nor a str subclass)
+# matches a sequence pattern (PEP 634).
+import collections.abc
+
+
+class Text(str):
+    pass
+
+
+for subject in ("ab", b"ab", bytearray(b"ab"), Text("ab")):
+    print(type(subject).__name__, first(subject))

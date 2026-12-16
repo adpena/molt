@@ -665,7 +665,7 @@ def test_builtin_roles_match_cpython_semantics() -> None:
             "comes from exception_kinds.toml",
         ),
         (
-            'name = "len"\nidentity = "BUILTIN_LEN"\nguard = "BUILTINS_LEN"\nshape = true\n',
+            'name = "len"\nidentity = "BUILTIN_LEN"\nguard = "BUILTINS_LEN"\nshape = true\nrole = "observes_arguments"\n',
             'name = "len"\nidentity = "BUILTIN_LEN"\nguard = "BUILTINS_LEN"\nshape = true\nrole = "exception_class"\n',
             "comes from exception_kinds.toml",
         ),

@@ -12,10 +12,12 @@
 //! Nodes are addressed by dense [`NodeId`]s in creation (pre-order) order.
 //! Parent links and positions are parallel arrays.
 
-use ruff_python_ast::{BoolOp, CmpOp, Operator, UnaryOp};
+use ruff_python_ast::{BoolOp, CmpOp, ConversionFlag, Operator, UnaryOp};
 
 use crate::PythonString;
 use crate::value::{PyInt, Scalar};
+use molt_python_text::source_classes;
+pub use molt_python_text::source_key::{SourceKey, SourceKind};
 
 /// A node of one module's tree. Dense, assigned in pre-order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -285,13 +287,13 @@ pub enum Node {
     },
     FormattedValue {
         value: NodeId,
-        conversion: i32,
+        conversion: ConversionFlag,
         format_spec: Option<NodeId>,
     },
     Interpolation {
         value: NodeId,
         text: Box<str>,
-        conversion: i32,
+        conversion: ConversionFlag,
         format_spec: Option<NodeId>,
     },
     JoinedStr {
@@ -420,69 +422,26 @@ pub enum Node {
     },
 }
 
-/// The AST constructors grouped by their CPython base. A shared constructor
-/// names its distinguishing flag and the class selected when that flag is set.
-/// Both discovery and the protocol consume the same exhaustive patterns.
-#[macro_export]
-macro_rules! syntax_node_classes {
-    ($project:ident) => {
-        $crate::syntax_node_classes!(@expand $project;
-            Statement [
-                FunctionDef(is_async => AsyncFunctionDef), ClassDef, Return, Delete, Assign,
-                TypeAlias, AugAssign, AnnAssign, For(is_async => AsyncFor), While, If,
-                With(is_async => AsyncWith), Match, Raise, Try(is_star => TryStar),
-                Assert, Import, ImportFrom, Global, Nonlocal, Expr, Pass, Break, Continue,
-            ]
-            Expression [
-                BoolOp, NamedExpr, BinOp, UnaryOp, Lambda, IfExp, Dict, Set, ListComp,
-                SetComp, DictComp, GeneratorExp, Await, Yield, YieldFrom, Compare, Call,
-                FormattedValue, Interpolation, JoinedStr, TemplateStr, Constant, Attribute,
-                Subscript, Starred, Name, List, Tuple, Slice,
-            ]
-            Other [
-                Module, Comprehension = "comprehension", ExceptHandler, Arguments = "arguments",
-                Arg = "arg", Keyword = "keyword", Alias = "alias", WithItem = "withitem",
-                MatchCase = "match_case", MatchValue, MatchSingleton, MatchSequence,
-                MatchMapping, MatchClass, MatchStar, MatchAs, MatchOr, TypeVar, ParamSpec,
-                TypeVarTuple,
-            ]
-        );
-    };
-    (@expand $project:ident; $($family:ident [
-        $($node:ident $(($flag:ident => $alt:ident))? $(= $name:literal)?,)+
-    ])+) => {
-        $project! {
-            $($(
-                $($crate::Node::$node { $flag: true, .. } => $alt, stringify!($alt), $family;)?
-                $crate::Node::$node { .. } => $node, $crate::syntax_node_classes!(@name $node $($name)?), $family;
-            )+)+
-        }
-    };
-    (@name $node:ident) => { stringify!($node) };
-    (@name $node:ident $name:literal) => { $name };
-}
-
 enum NodeFamily {
     Statement,
     Expression,
     Other,
 }
 
-macro_rules! discovery_classes {
-    ($($pattern:pat => $class:ident, $name:expr, $family:ident;)+) => {
+macro_rules! source_kinds {
+    ($($class:ident = $name:literal $(=> $family:ident $pattern:pat)?,)+) => {
         impl Node {
-            /// The CPython class name (`type(node).__name__`).
-            pub fn kind(&self) -> &'static str {
-                match self { $($pattern => $name,)+ }
-            }
-
             fn family(&self) -> NodeFamily {
-                match self { $($pattern => NodeFamily::$family,)+ }
+                match self { $($($pattern => NodeFamily::$family,)?) + }
+            }
+            pub fn kind(&self) -> SourceKind {
+                match self { $($($pattern => SourceKind::$class,)?) + }
             }
         }
     };
 }
-syntax_node_classes!(discovery_classes);
+
+source_classes!(source_kinds);
 
 impl Node {
     pub fn is_stmt(&self) -> bool {
@@ -938,14 +897,4 @@ impl Tree {
             },
         }
     }
-}
-
-/// `PythonSourceKey`: a node's location and class name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SourceKey {
-    pub line: u32,
-    pub col: u32,
-    pub end_line: u32,
-    pub end_col: u32,
-    pub kind: &'static str,
 }

@@ -13,6 +13,7 @@ enum BackendOption {
     Daemon,
     Socket,
     Stdio,
+    Corpus,
     NativeBatchJobFile,
     ExpectedWorkerImage,
     Target,
@@ -27,13 +28,14 @@ enum BackendOption {
 }
 
 impl BackendOption {
-    const ALL: [Self; 17] = [
+    const OPTIONS: &'static [Self] = &[
         Self::Features,
         Self::CaptureOrigin,
         Self::EmissionScope,
         Self::Daemon,
         Self::Socket,
         Self::Stdio,
+        Self::Corpus,
         Self::NativeBatchJobFile,
         Self::ExpectedWorkerImage,
         Self::Target,
@@ -55,6 +57,7 @@ impl BackendOption {
             Self::Daemon => "--daemon",
             Self::Socket => "--socket",
             Self::Stdio => "--stdio",
+            Self::Corpus => "--corpus",
             Self::NativeBatchJobFile => "--native-batch-job-file",
             Self::ExpectedWorkerImage => "--expected-worker-image",
             Self::Target => "--target",
@@ -70,7 +73,10 @@ impl BackendOption {
     }
 
     fn takes_value(self) -> bool {
-        !matches!(self, Self::Features | Self::Daemon | Self::Stdio)
+        !matches!(
+            self,
+            Self::Features | Self::Daemon | Self::Stdio | Self::Corpus
+        )
     }
 
     /// The `--target` whose backend reads this option, if only one does.
@@ -82,19 +88,22 @@ impl BackendOption {
     }
 
     fn from_flag(flag: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|option| option.flag() == flag)
+        Self::OPTIONS
+            .iter()
+            .copied()
+            .find(|option| option.flag() == flag)
     }
 }
 
 /// The options one command line supplied; a flag without a value records "".
 struct SuppliedOptions<'a> {
-    values: [Option<&'a str>; BackendOption::ALL.len()],
+    values: [Option<&'a str>; BackendOption::OPTIONS.len()],
 }
 
 impl<'a> SuppliedOptions<'a> {
     fn parse(args: &'a [String]) -> io::Result<Self> {
         let mut supplied = Self {
-            values: [None; BackendOption::ALL.len()],
+            values: [None; BackendOption::OPTIONS.len()],
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -127,8 +136,9 @@ impl<'a> SuppliedOptions<'a> {
     /// Refuse every supplied option outside `allowed`; `command` names the
     /// option that selected the command.
     fn only(&self, command: BackendOption, allowed: &[BackendOption]) -> io::Result<()> {
-        match BackendOption::ALL
-            .into_iter()
+        match BackendOption::OPTIONS
+            .iter()
+            .copied()
             .find(|option| self.has(*option) && *option != command && !allowed.contains(option))
         {
             Some(extra) => Err(invalid(format!(
@@ -148,6 +158,10 @@ impl<'a> BackendCommand<'a> {
         if supplied.has(BackendOption::Features) {
             supplied.only(BackendOption::Features, &[])?;
             return Ok(Self::Features);
+        }
+        if supplied.has(BackendOption::Corpus) {
+            supplied.only(BackendOption::Corpus, &[])?;
+            return Ok(Self::Corpus);
         }
         if supplied.has(BackendOption::Stdio) {
             supplied.only(BackendOption::Stdio, &[])?;
@@ -235,7 +249,7 @@ fn native_batch_command<'a>(
 
 fn compile_args<'a>(supplied: &SuppliedOptions<'a>) -> io::Result<BackendCompileArgs<'a>> {
     let target_name = supplied.get(BackendOption::Target).unwrap_or("native");
-    if let Some((option, owner)) = BackendOption::ALL.into_iter().find_map(|option| {
+    if let Some((option, owner)) = BackendOption::OPTIONS.iter().copied().find_map(|option| {
         option
             .owning_target()
             .filter(|owner| supplied.has(option) && *owner != target_name)
@@ -363,7 +377,7 @@ mod tests {
 
     #[test]
     fn option_table_indexes_each_option_once() {
-        for (index, option) in BackendOption::ALL.into_iter().enumerate() {
+        for (index, option) in BackendOption::OPTIONS.iter().copied().enumerate() {
             assert_eq!(option as usize, index, "{option:?}");
             assert_eq!(BackendOption::from_flag(option.flag()), Some(option));
         }

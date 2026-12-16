@@ -657,6 +657,8 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 29 binds GC membership geometry and the head encoding.
 /// Revision 81 binds every object-header bit position, including the
 /// refcount-custody flags that no other word names, one appended word.
+/// Revision 82 binds the async context manager lookup tags in method-site
+/// records.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",

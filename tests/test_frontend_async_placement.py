@@ -20,6 +20,8 @@ from molt.frontend import SimpleTIRGenerator, compile_to_tir
 from molt.frontend._types import GEN_CONTROL_SIZE
 from molt.frontend.sema.funcmeta import stateful_function_frame_plan
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 PLACEMENTS = {
     "await_at_module": "x = await y\n",
     "await_in_class_body": "class A:\n    z = await y\n",
@@ -113,7 +115,7 @@ def test_generator_expression_frame_kinds_match_cpython_code_flags(
     source = f"async def probe(values):\n    return {expression}\n"
     expected = _cpython_stateful_kinds(compile(source, "<genexpr-kinds>", "exec"))
     generator = SimpleTIRGenerator(module_name="genexpr_kinds")
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     observed = Counter(
         function["stateful_frame_plan"].kind
         for function in generator.funcs_map.values()

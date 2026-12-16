@@ -284,14 +284,16 @@ pub const fn region_exit(region: RegionKind, exit: Exit) -> RegionExit {
             &[],
         ),
 
-        // Handlers.
+        // On success and nonlocal control flow CPython pops the caught
+        // exception before replacing and deleting the handler target. A
+        // propagating exception instead cleans the name before reraising.
         (R::Handler, E::Normal) => row(
-            &[A::ClearHandlerName, A::RestoreCaught],
+            &[A::RestoreCaught, A::ClearHandlerName],
             X::Restored,
             &[O::CaughtException],
         ),
         (R::Handler, E::Break | E::Continue | E::Return) => row(
-            &[A::ClearHandlerName, A::RestoreCaught, A::PassOutward],
+            &[A::RestoreCaught, A::ClearHandlerName, A::PassOutward],
             X::Restored,
             &[O::CaughtException],
         ),
@@ -308,9 +310,12 @@ pub const fn region_exit(region: RegionKind, exit: Exit) -> RegionExit {
             X::Unchanged,
             &[O::CaughtException],
         ),
+        // CHECK_EG_MATCH replaces the handled exception on a hit.
+        // The following matcher still observes it. POP_EXCEPT follows
+        // PREP_RERAISE_STAR, once for the entire dispatch.
         (R::StarHandler, E::Normal) => row(
-            &[A::ClearHandlerName, A::RestoreCaught, A::NextStarClause],
-            X::Restored,
+            &[A::ClearHandlerName, A::NextStarClause],
+            X::Handled,
             &[O::CaughtException],
         ),
         (R::StarHandler, E::Break) => row(
@@ -329,13 +334,8 @@ pub const fn region_exit(region: RegionKind, exit: Exit) -> RegionExit {
             &[],
         ),
         (R::StarHandler, E::Raise) => row(
-            &[
-                A::ClearHandlerName,
-                A::RestoreCaught,
-                A::CollectRaised,
-                A::NextStarClause,
-            ],
-            X::Raised,
+            &[A::ClearHandlerName, A::CollectRaised, A::NextStarClause],
+            X::Handled,
             &[O::CaughtException],
         ),
 

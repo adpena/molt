@@ -38,6 +38,8 @@ use crate::ir::{
 use crate::runtime_callable_abi_generated::CompiledExecutionEntry;
 
 mod app_callable;
+mod builtin_loads;
+pub use builtin_loads::BuiltinLoadProof;
 mod facts;
 mod link;
 pub use app_callable::{
@@ -230,8 +232,9 @@ impl WireRetention for KeepWire {
 
 /// One admitted shipped body: its decoded value for this program, and its
 /// bytes when the receiver keeps them.
+#[derive(Clone)]
 struct ShippedBody {
-    function: FunctionIR,
+    function: Arc<FunctionIR>,
     wire: Option<AdmittedWireBody>,
     facts: Option<Arc<FunctionAdmissionFacts>>,
     origin: BodyOrigin,
@@ -278,7 +281,7 @@ impl<'de, R: WireRetention> Deserialize<'de> for AdmittedBody<R> {
                 Ok(AdmittedBody(
                     digest,
                     ShippedBody {
-                        function,
+                        function: Arc::new(function),
                         wire,
                         facts,
                         origin: BodyOrigin::ShippedWire,
@@ -407,9 +410,6 @@ pub struct ResolvedProgram {
     pub profile: Option<PgoProfileIR>,
     pub module_registry: Option<ModuleRegistryIR>,
     pub code_slots: CodeSlotBindings,
-    /// Supplied by the owner session that holds the program; a compile
-    /// without one keeps `NoOwnerSession`.
-    pub builtin_bindings: crate::builtin_bindings::BuiltinBindings,
 }
 
 /// Metadata for an addressed row. Body admission is explicit even if the
@@ -465,11 +465,12 @@ struct ResolvedRow {
     source: Option<ProgramBodySource>,
     facts: Arc<FunctionAdmissionFacts>,
     bindings: Vec<FunctionBinding>,
+    builtin_loads: Vec<builtin_loads::BuiltinLoad>,
 }
 
 #[derive(Clone)]
 enum ProgramBodySource {
-    Admitted(FunctionIR, BodyOrigin),
+    Admitted(Arc<FunctionIR>, BodyOrigin),
     Resident(AdmittedWireBody),
 }
 
@@ -486,6 +487,7 @@ pub enum BodyOrigin {
 pub struct ResolvedBody {
     source: ProgramBodySource,
     bindings: Vec<FunctionBinding>,
+    builtin_loads: Vec<builtin_loads::BuiltinLoad>,
 }
 
 impl ResolvedBody {
@@ -504,9 +506,14 @@ impl ResolvedBody {
 
     pub fn materialize(self) -> Result<(FunctionIR, BodyOrigin), String> {
         let (mut function, origin) = match self.source {
-            ProgramBodySource::Admitted(function, origin) => (function, origin),
+            ProgramBodySource::Admitted(function, origin) => {
+                (Arc::unwrap_or_clone(function), origin)
+            }
             ProgramBodySource::Resident(body) => (body.decode()?, BodyOrigin::ResidentWire),
         };
+        for load in &self.builtin_loads {
+            load.stamp(&mut function.ops[load.index]);
+        }
         for binding in self.bindings {
             let op = &mut function.ops[binding.index];
             op.callee = Some(binding.target);
@@ -538,6 +545,10 @@ impl ResolvedProgram {
 
     pub fn digest(&self, id: FunctionId) -> FunctionDigest {
         self.rows[id.index()].digest
+    }
+
+    pub fn builtin_load_proof(&self, id: FunctionId) -> BuiltinLoadProof {
+        BuiltinLoadProof::resolved(&self.rows[id.index()].builtin_loads)
     }
 
     pub fn operation_count(&self, id: FunctionId) -> usize {
@@ -598,6 +609,7 @@ impl ResolvedProgram {
         Ok(ResolvedBody {
             source,
             bindings: std::mem::take(&mut row.bindings),
+            builtin_loads: std::mem::take(&mut row.builtin_loads),
         })
     }
 
@@ -664,7 +676,7 @@ impl AddressedProgram {
                 .insert(
                     digest,
                     ShippedBody {
-                        function,
+                        function: Arc::new(function),
                         wire: None,
                         facts: Some(facts),
                         origin: BodyOrigin::CompilerOwned,
@@ -698,7 +710,33 @@ impl AddressedProgram {
             return Err("function does not have a compiler-owned body".into());
         }
         let body = self.shipped.get(digest).ok_or("unknown compiler body")?;
-        rmp_serde::to_vec_named(&body.function).map_err(|error| error.to_string())
+        rmp_serde::to_vec_named(body.function.as_ref()).map_err(|error| error.to_string())
+    }
+
+    fn require_compiler_fragment(&self) -> Result<(), String> {
+        if !self.compiler_owned
+            || self.profile.is_some()
+            || self.module_registry.is_some()
+            || !self.code_slots.is_empty()
+        {
+            return Err("an addressed fragment requires compiler-owned symbolic bodies".into());
+        }
+        Ok(())
+    }
+
+    /// Issue a new operation its own selection of an immutable fragment.
+    /// The source keeps the symbolic rows. Final bindings live only on
+    /// the receiving program, which opens a body on demand.
+    pub fn share_compiler_fragment(&self) -> Result<Self, String> {
+        self.require_compiler_fragment()?;
+        Ok(Self {
+            digests: self.digests.clone(),
+            shipped: self.shipped.clone(),
+            profile: None,
+            module_registry: None,
+            code_slots: CodeSlotBindings::default(),
+            compiler_owned: true,
+        })
     }
 
     /// Move a requested subset of an owned source fragment into a final
@@ -708,13 +746,7 @@ impl AddressedProgram {
         &mut self,
         requested: &std::collections::BTreeSet<FunctionDigest>,
     ) -> Result<Self, String> {
-        if !self.compiler_owned
-            || self.profile.is_some()
-            || self.module_registry.is_some()
-            || !self.code_slots.is_empty()
-        {
-            return Err("an addressed fragment requires compiler-owned symbolic bodies".into());
-        }
+        self.require_compiler_fragment()?;
         if let Some(digest) = requested.iter().find(|digest| !self.ships(digest)) {
             return Err(format!("unavailable compiler body {digest}"));
         }
@@ -868,6 +900,12 @@ impl AddressedProgram {
         &self.digests
     }
 
+    /// Borrow an admitted, still symbolic body for a read-only observation.
+    /// It stays available for the link's independent choice of fragments.
+    pub fn symbolic_body(&self, digest: &FunctionDigest) -> Option<&FunctionIR> {
+        self.shipped.get(digest).map(|body| body.function.as_ref())
+    }
+
     pub fn ships(&self, digest: &FunctionDigest) -> bool {
         self.shipped.contains_key(digest)
     }
@@ -920,6 +958,7 @@ impl AddressedProgram {
                 source: Some(source),
                 facts,
                 bindings: Vec::new(),
+                builtin_loads: Vec::new(),
             });
         }
         if !missing.is_empty() {
@@ -940,6 +979,11 @@ impl AddressedProgram {
         })?;
         for (row, bindings) in rows.iter_mut().zip(bindings) {
             row.bindings = bindings;
+            row.builtin_loads = builtin_loads::BuiltinLoad::bind(
+                &row.facts.builtin_loads,
+                row.facts.declaration.module.as_deref(),
+                module_registry.as_ref(),
+            );
         }
         Ok(ResolvedProgram {
             declarations: declarations.into_iter().map(FunctionDeclaration).collect(),
@@ -947,7 +991,6 @@ impl AddressedProgram {
             profile,
             module_registry,
             code_slots,
-            builtin_bindings: Default::default(),
         })
     }
 
@@ -1004,7 +1047,7 @@ impl AddressedProgram {
         for (position, digest) in digests.iter().enumerate() {
             match shipped
                 .remove(digest)
-                .map(|body| body.function)
+                .map(|body| Arc::unwrap_or_clone(body.function))
                 .or_else(|| resident(position, digest))
             {
                 Some(function) => functions.push(function),

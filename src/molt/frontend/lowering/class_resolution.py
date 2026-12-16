@@ -9,6 +9,7 @@ the lexical class bindings of its scope. Nothing here compares class names.
 from __future__ import annotations
 
 import ast
+from molt.compiler_analysis.python_binding_facts import PythonExpressionFact
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Literal
@@ -83,6 +84,27 @@ class ClassDefinitionIndex:
     binding_names: dict[ClassId, str]
     # Annotation source key -> the class binding its name resolves to.
     annotations: dict[PythonSourceKey, AnnotationClassBinding]
+
+    def class_of_read(
+        self, fact: PythonExpressionFact | None, binding: str
+    ) -> ClassId | None:
+        """Resolve only an own binding. Import provenance has a separate owner."""
+        if fact is None or fact.binding_invalidated:
+            return None
+        origins = fact.result.source_origins
+        if len(origins) != 1:
+            return None
+        (origin,) = origins
+        class_id = self.definitions.get(origin)
+        if class_id is not None:
+            if (
+                not fact.result.identities & _USER_CLASS_IDENTITY
+                or class_id in self.excluded
+                or self.binding_names[class_id] != binding
+            ):
+                return None
+            return class_id
+        return None
 
 
 @dataclass(slots=True)
@@ -341,23 +363,17 @@ class ClassResolutionMixin(GeneratorMixinBase):
         if binding_index is None or index is None:
             return None
         fact = binding_index.expression_fact(node)
-        if fact is None or fact.binding_invalidated:
-            return None
-        origins = fact.result.source_origins
-        if len(origins) != 1:
-            return None
-        (origin,) = origins
-        class_id = index.definitions.get(origin)
+        class_id = index.class_of_read(fact, node.id)
         if class_id is not None:
-            if (
-                not fact.result.identities & _USER_CLASS_IDENTITY
-                or class_id in index.excluded
-                or index.binding_names[class_id] != node.id
-            ):
-                return None
             return class_id
-        if origin[4] == "alias":
-            return self._imported_binding_class(node.id)
+        if (
+            fact is not None
+            and not fact.binding_invalidated
+            and len(fact.result.source_origins) == 1
+        ):
+            (origin,) = fact.result.source_origins
+            if origin[4] == "alias":
+                return self._imported_binding_class(node.id)
         return None
 
     def _class_mutation_targets(self, node: ast.expr) -> frozenset[ClassId]:

@@ -1460,6 +1460,9 @@ builtin_exception_shift = 32
 builtin_exception_bits = 16
 abstract_bit = 63
 has_subclass_bit = 62
+# CPython type flags read by match and collections.abc registration:
+# Py_TPFLAGS_SEQUENCE, Py_TPFLAGS_MAPPING and _Py_TPFLAGS_MATCH_SELF.
+pattern_flag_bits = [["sequence", 48], ["mapping", 49], ["match_self", 50]]
 
 [class_storage.scalar_words]
 cached_size = "atomic_usize"
@@ -1512,7 +1515,7 @@ fields = [
 ]
 max_defaults = 2
 empty_class = 1
-lookups = { ordinary = 0, enter = 1, exit = 2 }
+lookups = { ordinary = 0, enter = 1, exit = 2, aenter = 3, aexit = 4 }
 
 [allocator_layout]
 # Class zero denotes object storage whose extent is carried outside the table.
@@ -1726,8 +1729,8 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-revision = 81
-fingerprint = "e37d197b5aeed189"
+revision = 82
+fingerprint = "2a787bcc8c356d87"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -2622,6 +2625,20 @@ return_contract = "raw_bits"
 type = 21
 runtime_name = "molt_module_registry_install"
 
+# The compiled source unit owns a tuple of its immutable objects. Module
+# and constant operands are dense indices fixed before instruction selection.
+[[import]]
+name = "module_constants_install"
+boxed_call = true
+type = 3
+runtime_name = "molt_module_constants_install"
+
+[[import]]
+name = "module_constant"
+boxed_call = true
+type = 3
+runtime_name = "molt_module_constant"
+
 [[import]]
 name = "module_ensure"
 # Import sites lower onto a direct call with a boxed ModuleId operand and an
@@ -2759,6 +2776,14 @@ type = 2
 runtime_name = "molt_exception_trace_prepend"
 callable_arity = 1
 
+# WITH_EXCEPT_START consumes the exception storage directly. A subclass
+# attribute descriptor must not intercept this read.
+[[import]]
+name = "exception_traceback"
+type = 2
+runtime_name = "molt_exception_traceback"
+callable_arity = 1
+
 # A raise its own function catches branches to the handler (HF-906): the
 # exception takes the handled exception as `__context__`, as a raise would,
 # and is never published as pending.
@@ -2892,6 +2917,7 @@ type = 3
 
 [[import]]
 name = "exception_new_from_class"
+return_contract = "owned_object"
 type = 3
 
 # A linked PyInit address, canonical name, optional spec or prepared
@@ -2962,9 +2988,9 @@ type = 2
 
 [[import]]
 name = "exceptiongroup_combine"
-type = 2
+type = 3
 runtime_name = "molt_exceptiongroup_combine"
-callable_arity = 1
+callable_arity = 2
 
 [[import]]
 name = "exceptiongroup_match"
@@ -3013,6 +3039,30 @@ type = 3
 [[import]]
 name = "classmethod_new"
 type = 2
+
+[[import]]
+name = "match_sequence"
+boxed_call = true
+type = 2
+runtime_name = "molt_match_sequence"
+
+[[import]]
+name = "match_mapping"
+boxed_call = true
+type = 2
+runtime_name = "molt_match_mapping"
+
+[[import]]
+name = "match_keys"
+boxed_call = true
+type = 3
+runtime_name = "molt_match_keys"
+
+[[import]]
+name = "match_class"
+boxed_call = true
+type = 6
+runtime_name = "molt_match_class"
 
 [[import]]
 name = "isinstance"
@@ -4244,11 +4294,6 @@ type = 14
 name = "get_attr_object_ic"
 return_contract = "owned_object"
 type = 19
-
-[[import]]
-name = "get_attr_special"
-return_contract = "owned_object"
-type = 14
 
 [[import]]
 name = "getattr_builtin"
@@ -7978,7 +8023,6 @@ kinds = [
   "set_pop",
   "exception_stack_exit",
   "exception_stack_set_depth",
-  "exceptiongroup_combine",
   "exception_class",
   "exception_context_set",
   "exception_set_last",
@@ -8012,7 +8056,7 @@ kinds = [
   "set_difference_update",
   "set_symdiff_update",
   "exception_new",
-  "exception_new_from_class",
+  "exceptiongroup_combine",
   "exceptiongroup_match",
 ]
 

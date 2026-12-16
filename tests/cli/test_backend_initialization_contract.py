@@ -13,7 +13,6 @@ from molt.compilation_target import resolve_artifact_target
 from molt.cli.config_resolution import _select_codegen_backend
 
 
-import ast
 from copy import deepcopy
 from pathlib import Path
 
@@ -43,6 +42,8 @@ from molt.target_python import _SUPPORTED_TARGET_PYTHON_BY_SHORT, TargetPythonVe
 
 
 from tests.compiled_declaration_support import compiled_declaration
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
 @pytest.mark.parametrize("mutation", [None, "rewrite", "delete", "topology"])
@@ -201,9 +202,7 @@ def test_materialization_requests_completed_application_bodies_once(
         output_layout=SimpleNamespace(
             emit_ir_path=None, facts_target=resolve_artifact_target(TargetKind.NATIVE)
         ),
-        module_source_catalog=SimpleNamespace(
-            initializer_sources={}, validate=lambda: None
-        ),
+        module_source_catalog=SimpleNamespace(body_sources={}, validate=lambda: None),
         native_artifact_plan=_EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
         syntax_facts=SimpleNamespace(
             publish_application_entries=publish, stats=SimpleNamespace(payload=dict)
@@ -326,7 +325,7 @@ def test_module_initializers_solely_own_code_and_globals_publication(
             module_chunk_max_ops=1,
             module_source_role="user",
         )
-        generator.visit(ast.parse("first = 1\nsecond = 2\nthird = 3\n"))
+        generator.visit(generator.prepare_source("first = 1\nsecond = 2\nthird = 3\n"))
         document = generator.to_json(scope="module")
         seeds = tuple(
             FunctionDigestSeed(
@@ -506,7 +505,7 @@ def test_shared_module_code_payload_is_stable_when_an_earlier_module_is_added() 
                 module_source_role="user",
             )
             generator.visit(
-                ast.parse(
+                generator.prepare_source(
                     common_source
                     if module == "common"
                     else "def extra():\n    return 7\n"

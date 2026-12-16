@@ -173,11 +173,6 @@ class PythonSourceSnapshot:
 
         return _PythonAstDigestAdmission(self.tree)
 
-    @property
-    def ast_digest(self) -> str:
-        self.report_input()
-        return self.ast_admission.digest
-
 
 @dataclass(frozen=True)
 class _ModuleSourceLease:
@@ -235,10 +230,6 @@ class _ModuleSourceLease:
     @property
     def source_kind(self) -> Literal["path", "inline"]:
         return "path" if self.inline_source is None else "inline"
-
-    @property
-    def path_backed_source(self) -> bool:
-        return self.inline_source is None
 
     def validate_path(self, path: Path) -> None:
         if path != self.path and path.resolve() != self.path:
@@ -327,10 +318,10 @@ class _ModuleSourceCatalog:
         default_factory=dict
     )
 
-    source_body_publications: Mapping[str, SourceBodyPublication] = field(
+    source_body_publications: dict[str, SourceBodyPublication] = field(
         default_factory=dict
     )
-    initializer_sources: Mapping[str, SyntaxFactsSource] = field(default_factory=dict)
+    body_sources: Mapping[str, SyntaxFactsSource] = field(default_factory=dict)
 
     def binding_namespace_view(
         self, module_name: str, premise: PythonNamespacePremise | None
@@ -668,19 +659,3 @@ def _payload_source_matches(
 
 def _read_module_source(path: Path) -> str:
     return PythonSourceSnapshot.capture(path).text
-
-
-def _build_module_source_catalog(
-    module_graph: Mapping[str, Path],
-    *,
-    module_sources: Mapping[str, str] | None = None,
-) -> _ModuleSourceCatalog:
-    leases: dict[str, _ModuleSourceLease] = {}
-    module_sources = module_sources or {}
-    for module_name, module_path in module_graph.items():
-        inline_source = module_sources.get(module_name)
-        if inline_source is not None:
-            leases[module_name] = _ModuleSourceLease.inline(module_path, inline_source)
-        else:
-            leases[module_name] = _ModuleSourceLease.path_backed(module_path)
-    return _ModuleSourceCatalog(leases=leases)

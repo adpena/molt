@@ -1,6 +1,6 @@
 # The compiler pipeline moves from Python to Rust
 
-Status as of 2026-12-03. The integrator accepted the architecture on 2026-11-28. Public main
+Front-half order updated 2026-12-12. The integrator accepted the architecture on 2026-11-28. Public main
 `4fc623e19fcc` carries the admitted Rust discovery and binding reuse slice (HF-938).
 Public main `db23eff1b68d` carries opaque Rust callable
 operations through Python module and program assembly. Whole-module Rust lowering (HF-981) and
@@ -8,9 +8,9 @@ the Rust CLI driver (HF-982) remain open. This document owns the decision, bound
 
 ## Why
 
-The compiler still starts host Python and performs discovery, binding, lowering
-and build orchestration there. Those responsibilities determine the startup
-and rebuild costs. The emitted programs run independently of host Python.
+The compiler still starts host Python to admit inputs, consume binding facts,
+lower remaining bodies and assemble the build. Rust resolves the program graph
+and holds the source revisions that produced its answers. The emitted programs run independently of host Python.
 
 | Evidence (macOS arm64, 2026-11-28) | Python today | Rust reference |
 |---|---|---|
@@ -192,9 +192,10 @@ Across 181 retained SQLGlot module contexts based on `d0438310a630`, all
 1,490 class bodies used the compact initializer. Published operations fell
 from 1,549,488 to 1,520,523. The reduced initializer sizes removed 12 synthetic
 module chunks. Every source code-owner symbol remained present, including
-all 6,311 callable declarations. Python still visits the class suites and
-computes their name tables. Class free-variable and cell-variable declarations
-still carry empty lists, as in the preceding constructor. On CPython 3.15 a
+all 6,311 callable declarations. In that run Python visited the class suites and
+computed their name tables. Classes inside Rust bodies now use the lexical
+layout for both free variables and cells. The remaining Python class
+constructor still records empty lists. On CPython 3.15 a
 class that reads an enclosing `x` and defines a method referencing `__class__`
 can publish `('x',)` in `co_freevars` and `('__class__', '__classdict__')` in
 `co_cellvars`. The source lexical owner and class frame must agree on these
@@ -202,16 +203,17 @@ names before this part of class introspection can qualify.
 
 The Rust source-body producer reads synchronous callable bodies from the same
 canonical tree as resident discovery. It emits complete SimpleIR for admitted
-returns, branches, local assignments, comparisons and method calls. A source
-and target keyed receipt carries the lexical reads, frame layout, dynamic
-receiver slots, and the operations that capture a read across callbacks. The
-build's binding facts select the required captures. Python still selects
-declarations, lowers other bodies, and publishes declaration location tables.
+synchronous cell-free functions and their nested declarations. A source
+and target keyed receipt carries the lexical reads, frame layout and
+operations that capture a read across callbacks. The
+build's binding facts select the required captures. Python assembles
+declarations in the remaining Python scopes and lowers their closures,
+suspended functions and generated helpers.
 Each refused body carries its owner, its first refusal and the innermost
-statement or expression that met it, as typed enums in the module's syntax
-facts. The facts store keeps them, so a store hit still reports them. The build
+statement or expression that met it. The callable publisher issues these
+typed facts with the selected program revision after import settlement. The build
 diagnostics list the rows as `source_body_refusals` and count them by cause and
-by cause and node class. That census chooses the next admitted body shape.
+by cause and node class. Missing direct bodies are compiler errors.
 
 Discovery owns the constructor list in `syntax_node_classes!`. It distinguishes
 the async forms of functions, loops and context managers and the two forms of
@@ -292,10 +294,8 @@ program analysis that selects import dispatch for legacy bodies. Rust lowers
 eager import statements in module, class, direct callable and suspended
 callable frames using that premise. The lexical binding decides whether the
 returned value goes to a local home, class namespace or live globals. A change
-to hook admission invalidates the receipt for the prior dispatch. A callable
-with an observable nonempty from-list still requires one constant pool for
-the compilation unit. CPython shares these tuple objects across sibling code
-objects and preserves their identities across calls.
+to hook admission invalidates the receipt for the prior dispatch. One constant pool per source compilation unit gives observable
+import lists the same identity across calls and sibling code objects.
 
 The initializer receipt can carry a proof that frame locals are stable.
 With that proof, a parameter reaches type flow through its SSA binding, and
@@ -303,8 +303,9 @@ withdrawing the proof changes the receipt even when the source is identical.
 The public release LLVM experiment specialized and inlined an imported
 integer helper and still handled the arbitrary-precision call.
 
-The Python-led build currently requests writable frames and uses that
-conservative policy for supplied callable bodies. The experiment at
+The build requests writable frames when the program has a potential frame
+writer or lacks a namespace premise. A settled absence of writers lets the
+issuer use stable local homes. The experiment at
 `4e4057d37b` classified general attribute forwarding as a frame-local write.
 That expanded the dataclass witness from 15 to 34 modules and lost the
 computed SQL dialect provider in all three binding variants. A stable-frame
@@ -340,8 +341,14 @@ register renaming when the receiver guard alone was varied. Ordinary method
 loads accounted for 208 of these bodies and 1,173 Python visits. The same
 source shape in `typing.deprecated.__call__` reads a callable field through a
 guard and calls the result. Carry the resolved member, receiver and call
-binding facts at each use before enabling this family. Named calls additionally
-need the active frame's namespace, builtin identity and code-rebinding facts.
+binding facts at each use. The current solver in
+`molt-passes/src/tir/passes/exact_receiver_fields.rs` reads class stamps,
+proven allocations and specialized parameters. Source lowering emits generic
+field operations and a method load paired with its captured arguments. That
+pair lets the solver specialize the selected method while preserving the
+two references held across argument evaluation. A parameter annotation alone
+cannot prove a field offset or a method target. Named calls additionally need
+the active frame's namespace, builtin identity and code-rebinding facts.
 An import origin alone cannot establish the callable value.
 
 On the public base `ef91ddf6808b`, a replay of 181 SQLGlot module contexts
@@ -514,6 +521,472 @@ owner of the front-half integration row records which shape its code builds toda
 
 ## Python producer burndown
 
+### Daily compiler and driver inventory (2026-12-14)
+
+The corpus driver runs independent discovery operations in one source session. Unioning entry roots would leak writers between programs. A retained imported body requires equality of source and initializer context within one target and phase, and publication must pass the source fence.
+Compare [hybrid incrementality](https://arxiv.org/abs/2002.06183), [Bazel workers](https://bazel.build/remote/persistent) (Apache-2.0) and [rustdoc](https://github.com/rust-lang/rust/blob/main/src/librustdoc/lib.rs) (MIT/Apache-2.0). No persistent result cache. Count direct live allocations separately from allocator churn and nested payloads.
+
+Baseline `41d9dfe873` has 197,063 authored Python lines in this boundary.
+The December 20 cutover is slipping. Completion requires every production
+row to have zero Python producers and no Python invocation from the driver.
+The two native diagnostic cells do not cover packaging, extensions, JIT or
+Wasm. A percentage measures a timer interval, including nested Rust calls,
+never the share attributable to a language.
+
+| Stage | Python lines | Rust lines | SQLGlot cold / ready % | Hello cold / ready % | Order and remaining dependency |
+|---|---:|---:|---:|---:|---|
+| Command and entry | 20,517 | 7,521 | 0.73 / 1.08 | 26.06 / 40.53 | 4. Rust ready launcher delegates misses to Python build resolution |
+| Discovery and graph | 10,980 | 49,235 | 42.71 / 94.81 | 4.58 / 17.14 | 1. Reuse the admitted declarations, retire the diagnostic callback and Python graph projections |
+| Module analysis | 27,713 | 192 | 0.04 / 0.02 | 0.05 / 0.14 | 2. Transfer namespace and closure readers with remaining Python body owners |
+| Lowering and integration | 46,947 | 11,611 | 8.20 / 2.54 | 16.38 / 8.22 | 2. The cold build missed all 109 lowering requests. Move complete modules into addressed bodies |
+| Backend preparation | 7,111 | 3,447 | 1.10 / 0.95 | 5.88 / 20.32 | 3. Registry, code slots and cell proofs live in the driver |
+| Cache and dispatch | 9,902 | 13,597 | 0.20 / <0.01 | 0.40 / <0.01 | 4. The driver still transports and identifies compiled artifacts |
+| Held compilation | 0 | 186,848 | 46.37 / 0 | 38.88 / 0 | 3. Rust needs sealed bodies before global assembly for independent codegen |
+| Runtime toolchain | 26,227 | 0 | 0.03 / 0.07 | 0.82 / 2.68 | 5. Python selects SDK inputs and invokes Cargo |
+| Link and seal | 11,926 | 204 | 0.18 / 0.12 | 1.88 / 0.75 | 5. Python selects link members and publishes results |
+| Other commands and targets | 35,740 | — | unisolated | unisolated | 6. Each command must request its own inputs |
+
+Run `27be9bd2` at `41d9dfe873` on molt-linux aarch64 measured native
+LLVM dev, full stdlib, 3.15, fs.read after a separate toolchain preheat.
+Divide the phase intervals by external wall. SQLGlot (181 modules) took
+588.940 / 248.264 seconds and hello (26) took 23.023 / 5.224 seconds.
+The unassigned shares were 0.45 / 0.40% and 5.09 / 10.22% respectively.
+Both pairs matched the CPython oracle. The diagnostic ready build enters
+the compiler and differs from an ordinary launcher hit. SQLGlot discovery
+alone took 251.507 / 235.382 seconds, with zero assessment rounds and
+0 / 109 lowering hits out of 109 requests. Measure provider demand,
+binding closure and graph publication separately before changing reuse.
+
+The Rust corpus entry takes one filesystem policy and ordered entry selectors
+on stdin with `--corpus`. It emits one JSON line per program, distinguishing
+verified modules from partial and refused closures. The frontend stop is after
+the first lift. Optimization also runs each admitted fragment through the
+module pipeline. Neither constitutes a linked differential result. Compiler
+errors fail the run even when later programs finish. In `0e239b77` on
+molt-linux, TirOp occupied 216 bytes. The initial fragment lift missed callee
+resolution and measured only 18/181 and 2/26 modules. Exclude these samples
+from allocation and layout decisions. Count the live operand and result
+buffers, boxes and their nested storage, excluding shared interners and churn.
+
+Keep the optimization and frontend stops separate. Source activation depends
+on its literal argument lattice. Separating contextual arguments from the
+initial state reduced SQLGlot initializer evaluations from 5,112 to 366
+(4,810 to 64 contextual) in run `2732e41b`. The remaining 39 reproduced
+panics came from generator fusion in one shared function.
+
+At `ed332abf18` on molt-linux, run `bc0e2ab2` reduced optimizer panics
+from 49 to zero. One compiler process per corpus, one release artifact,
+no link or product cache. The first 2,750 differential answers through
+optimization took 1,469.468 s and all 3,547 took 1,802.342 s (0.51 s/program). The 65
+benchmark answers took 20.518 s and matched `ce77ab92` outside timers
+and selectors. The benchmark baseline was 17.010 s. These are single
+observations, without a speedup claim for the benchmark corpus.
+
+| Corpus | Partial | Source refusals | Verified / reached module occurrences | Imported bodies reused | Discovery s | Optimization s |
+|---|---:|---:|---:|---:|---:|---:|
+| Differential | 3,544 | 3 | 27,571 / 153,750 | 22,390 | 1,545.720 | 194.517 |
+| Benchmark | 65 | 0 | 329 / 1,901 | 218 | 17.061 | 2.727 |
+
+All three source refusals concern unreachable patterns following a name
+capture. Of the differential module refusals, 113,944 are import decisions,
+6,781 statement lowering, 5,453 declaration layout and one expression.
+Of those import refusals, 113,939 came from synthetic member imports.
+At `c44be71f2b` a single generated row supplies the binding identity and
+callable symbol in every scope. Store it under the actual binding so
+replacement and deletion remain visible. Ordinary module imports still
+have a discovery edge and must use the import transaction, including the
+active hook, even when bootstrap already registered the provider. Compare
+[LLVM TargetLibraryInfo](https://llvm.org/doxygen/classllvm_1_1TargetLibraryInfo.html)
+(Apache-2.0 with LLVM exceptions). Duplicating the identity map in lowering
+would let the two authorities drift. Literal resolver validation, linked
+differential results and whole-program declines remain open.
+
+For differential and judge clients, take the target and filesystem fields of
+the production revision. Set `filesystem.selectors` to ordered file or module
+entries and send one request per shared policy.
+
+```sh
+jq '{target_minor,target_sys_platform,filesystem,through:"frontend"}' revision.json |
+  molt-backend --corpus > rows.jsonl
+jq -c '{index,selector,outcome,diagnostics,declines,timings}' rows.jsonl
+```
+
+Use `through: "optimization"` to obtain pass declines. Only a complete
+closure may proceed to a result comparison. Report execution separately.
+The provider interval includes demand solves. Propagation, initializer
+evaluation and local scans can be nested in those solves. Count an observed
+transfer once per demand fixpoint, even if it is visited on each round.
+Only equal reads justify cross-program sharing. Never union two programs'
+writers or roots. Compare [semi-naive evaluation](https://arxiv.org/abs/2105.14435)
+and [rustc query validation](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation.html)
+(MIT/Apache-2.0).
+
+#### Corpus work and completeness
+
+On molt-linux `c44be71f2b` (`bedb594e`) verified 65,540 of 153,750 module
+occurrences in 1,625.197 s. Two plain module imports still refused. At
+`3f57f21f0d` (`dbadad6d`) both cleared the import step. One then reached a
+module statement refusal. The latter run verified 65,541 module occurrences
+and had 77,329 statement, 10,879 declaration layout, one expression and
+zero import refusals. Both returned 3,544 partial closures and three
+rejected sources. **0/3,547 fully compiled and compared with CPython.**
+Cold SQLGlot verified 108/181 (37 statement and 36 declaration layout
+refusals). Hello after SQLGlot verified 10/26 (15 and one respectively).
+No product cache, optimization, link or guest execution in these runs.
+
+| Frontend work at `3f57f21f0d` | Differential seconds | Work | Cold SQLGlot seconds | Work |
+|---|---:|---|---:|---|
+| Read | 0.507 | 12,514 captures | 0.006 | 185 |
+| Parse, lexical table and syntax checks | 4.545 | 12,514 parses | 0.069 | 185 |
+| Bind declarations and canonical program | 2.053 | 12,514 admissions | 0.039 | 185 |
+| Provider settlement | 1,329.524 | 1,790,227 requests / 538,041 selected names (3.33×) | 76.366 | 6,093 / 1,254 (4.86×) |
+| Demand | 1,314.124 | 26,985 solves / 33,691 catalog visits | 76.291 | 14 / 16 |
+| Propagation | 644.380 | 148,594,954 visits / 24,764,835 transfers (6.00×) | 40.659 | 845,081 / 106,586 (7.93×) |
+| Local initializer scans | 678.561 | 236,090 | 1.038 | 407 |
+| Owner initializer solves | 61.055 | 30,340 (1,814 contextual) | 0.919 | 366 (64 contextual) |
+| Lower | 47.903 | 96,806 attempts, 56,944 imports reused | 0.142 | 181 attempts |
+| Resolve symbols and lift | 73.910 | 225,135 functions | 1.320 | 3,281 |
+| Verify | 8.486 | 225,135 functions | 0.140 | 3,281 |
+| Serialize | 0.090 | 3,547 rows | ≤0.0003 | Includes hello |
+| Wall through newline | 2,038.708 | 574.77 ms/program | 80.149 | First row |
+| TirOp | 216 bytes | 54,944 ops/program including shared references | 216 bytes | 524,954 ops |
+
+These are overlapping intervals. Provider settlement includes demand, which
+includes propagation and can run local scans. Local scans also run before
+settlement. The provider request count includes queries outside the timer.
+Count names per ordered search context and transfers per demand fixpoint.
+A different writer or activation can require another solve for the same
+module. The counters do not establish distinct cross-program contexts for
+all stages. Wall changed considerably between runs even with similar work.
+
+With equal propagation cost per visit and other intervals fixed, one visit
+per transfer would give 423.38 ms/program and 44.62 s for SQLGlot. Even
+free propagation leaves 393.10 ms/program and 39.49 s. This budget tests
+only that repeat. Comparing Linux fragment time with the 645 ms whole
+product target identifies the scale of remaining work, without qualifying
+the 1,000× cell on another machine or at an earlier compilation boundary.
+
+Run `d6043c34` at `0a6b7a0a7b` changes the unit of propagation. An
+initializer or demanded activation enters the frontier once per solve.
+Unresolved aliases wait for their provider, and only ordinary activations
+grow the literal domain. An initializer transfer stays with its live source
+generation under its observed policy, including callback writes. Anonymous
+evaluations, reachability, writer sets and output publication stay local to
+each operation. Earlier verified-import reuse covered only successful
+lowering in the immediately retained closure, after all these solves.
+
+| Same Linux inputs after the change | Differential | SQLGlot |
+|---|---:|---:|
+| Wall through newline | 1,149.470 s (324.07 ms/program) | 99.681 s |
+| Difference from conditional budget | 99.31 ms/program below | 55.06 s above |
+| Transfer visits / distinct | 24,764,835 / 24,764,835 | 106,586 / 106,586 |
+| Propagation | 514.900 s | 47.111 s |
+| Local initializer scans | 21,679 in 25.123 s | 369 in 1.065 s |
+| Owner initializer solves | 27,981 in 44.964 s | 366 in 1.142 s |
+| Provider settlement | 819.604 s | 95.147 s |
+| Demand solves | 26,985 in 805.549 s | 14 in 95.047 s |
+| Read / parse / bind | 0.371 / 3.872 / 1.802 s | 0.006 / 0.080 / 0.044 s |
+| Lower / lift / verify | 40.931 / 63.650 / 7.211 s | 0.169 / 1.586 / 0.180 s |
+| Serialize | 0.088 s | ≤0.0003 s including hello |
+
+The first 2,750 rows took 954.260 s. All 3,547 rows plus SQLGlot and hello
+matched outside timings and checkout paths, including footprints and
+diagnostic positions. No full program matched CPython. The SQLGlot
+regression falsifies the equal-cost projection. Visiting an already seen
+transfer was cheap relative to rebuilding flow across widening catalogs.
+All 14 solves remain, including those after namespace writer changes.
+A solution must distinguish new reads from withdrawals and check the
+contexts it carries across catalogs. The 99.681 s partial Linux result
+alone is 154.5 times the entire 0.645 s target in the Mac product cell.
+
+#### Program completion and session ownership
+
+The extra 19.532 s between `dbadad6d` and `d6043c34` bought zero
+additional verified modules. Both lifted 108/181 and 524,954 ops. The
+earlier rise from 76 to 108 accompanied intrinsic admission. Provider
+settlement grew by 18.781 s including 6.452 s in propagation. The 14 solves
+across 16 visits took 141 rounds in each run. Existing counters cannot
+separate identical reads from changed writer premises between solves.
+
+Discovery still walks demand per program. `ProgramScanCache` shares local
+transfer facts but `discover_with` builds closure for the current roots.
+The Python comparison is against main 7f170f2f96. Its measured demand
+interval was 185.461 s under cProfile (above). A shared loop shape alone
+does not prove identical repeated keys.
+
+**Compiler self-profile on molt-linux.** Run `b7b08592` at `07b106f904`
+emitted 2,493,855 events for 3,547 programs. First 2,750 in 1,628.504 s,
+all rows in 1,935.137 s (545.57 ms/program). SQLGlot took 143.748 s
+inside the compiler, 143.814 s through its newline. All 3,549 rows including
+hello and SQLGlot matched `d6043c34` after removing timing, scratch roots
+and the newly measured heap field. The unprofiled control above remains
+the throughput measurement. This run produced 752,619,191 bytes of corpus
+events. The time difference includes load and instrumentation.
+
+Durations in seconds are inclusive. Counts show successful computations
+over distinct keys. The three rejected parses and 88,209 rejected module
+lowerings are timed but excluded from computation counts. SQLGlot had
+73 lowering refusals. The last column counts work after a key's first
+successful computation in the corpus. It is an upper estimate of possible
+savings for that stage alone. Do not sum nested intervals.
+
+| Stage | Corpus s | Computed / keys | Factor | SQLGlot s | Computed / keys | Repeat s |
+|---|---:|---:|---:|---:|---:|---:|
+| Read | 0.966 | 12,517 / 4,304 | 2.91 | 0.011 | 185 / 185 | 0.360 |
+| Parse | 7.121 | 12,514 / 4,301 | 2.91 | 0.101 | 185 / 185 | 5.688 |
+| Bind | 2.844 | 12,514 / 4,301 | 2.91 | 0.053 | 185 / 185 | 2.279 |
+| Provider | 26.559 | 538,041 / 2,516 | 213.85 | 0.338 | 1,254 / 1,254 | 24.997 |
+| Settle | 1,671.845 | 3,547 / 3,547 | 1 | 139.781 | 1 / 1 | 0 |
+| Demand | 1,343.069 | 26,985 / 26,985 | 1 | 136.237 | 14 / 14 | 0 |
+| Initializer | 74.858 | 27,981 / 19,975 | 1.40 | 1.886 | 366 / 366 | 39.617 |
+| Lower | 76.331 | 8,597 / 2,667 | 3.22 | 0.335 | 108 / 108 | 11.270 |
+| Lift | 111.591 | 225,135 / 25,346 | 8.88 | 3.106 | 3,281 / 3,281 | 94.597 |
+| Verify | 12.809 | 225,135 / 25,346 | 8.88 | 0.322 | 3,281 / 3,281 | 11.007 |
+| Serialize | 0.084 | 3,547 / 3,547 | 1 | 0.00036 | 1 / 1 | 0 |
+
+The 1,252,186 reused provider decisions and 56,944 reused imports are
+separate from repeated computation. SQLGlot reused 4,839 decisions.
+Seven SQLGlot demand waves spent 31.015 s without parsing or evaluating
+an initializer. One spent 4.398 s without even consulting a provider.
+All 14 catalogs differed, so the profile does not establish that all
+those differences changed a consumed answer. The 366 initializer
+contexts span 141 module names. The largest measured repeated interval
+is lift. The corpus drops modules outside the current graph and retains
+one context per resident module. A returning context loses its verified
+body even when its dependencies match.
+
+| Stage | PORTED? | CONTRACT |
+|---|---|---|
+| Read, parse, bind | Main's `_ModuleResolutionCache.read_module_source`, `parse_module_ast` and `source_publications` also scope work to an operation. The Python repetition rate is unknown | Observe each source location until invalidated. Parse and bind once per text, dialect and support roots. |
+| Provider | Yes, `_discovery_pass` and `_ModuleResolutionCache.resolve_module` also query while growing the graph | One decision per ordered roots, importer context, target and spelling until an observed file or missing candidate changes. |
+| Demand | Yes, `drain_source_demands` calls `PythonSourceDemands.drain` during discovery (185.461 s above) | One least reachable closure per program over valid transfers. Revisit only dependents of changed facts. |
+| Propagation | Python drains activations via `PythonSourceDemands._activate`. Equal duplication is unproved | One contribution per activation and context per fixed point. Revoke it when a premise ceases to hold. |
+| Initializer | Python summarizes via `summarize_module_initializer`. Context multiplicity unknown | One transfer per admitted source, observed policy, argument lattice and read bindings. |
+| Lower | Main's `_lower_module_serial_with_context` is also program-scoped. Keeping just the last context in `Compiler.shared` is specific to Rust | One result per source generation and consumed declaration, writer and layout facts. |
+| Lift and verify | The fragment verifier is specific to Rust | Verify each emitted function once per admitted binding context, preserving symbol resolution and the lifetime of referenced definitions. |
+
+Proposed session boundary, awaiting review. First give each admitted
+source generation one immutable summary of declarations, symbolic import
+demands, namespace effects and parameterized transfers. Next give each
+provider and initializer result its actual read set, including misses.
+Invalidate dependents on a changed answer. Finally propagate deltas from
+each program's own roots. For withdrawals reset affected strongly connected
+components before growing the least fixed point again. Never share a
+program's live writers merely because another entry imports the same module.
+Require selector permutation, isolated closure and writer withdrawal to
+agree in diagnostics and verified IR before adopting the change.
+
+**Current conformance at 7666fcf280.** The consumer-built release-fast
+compiler on macOS arm64 produced 3,544 partial programs, three source
+refusals and zero internal failures. **0/3,547 full CPython matches.**
+71,235 of 153,752 reached module occurrences lowered, including 62,051
+reuses. A module reports its first refusal, so new refusals can become
+visible behind a resolved one. There were 77,901 statement refusals,
+4,615 declaration layout refusals and one expression refusal.
+
+| Cell | Wall s | Discovery s | Demand s | Verified modules | Ops/program | Bytes/op including heap | Live allocations/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Differential | 1,088.769 | 942.225 | 736.566 | 71,235/153,752 | 71,166 | 249.84 | 1.301 |
+| SQLGlot | 94.807 | 90.235 | 87.682 | 130/181 | 1,112,162 | 250.50 | 1.359 |
+| Hello after SQLGlot | 0.521 | 0.284 | 0.179 | 10/26 | 10,053 | 251.31 | 1.325 |
+
+The corpus took 887.710 s to row 2,750. SQLGlot still required 14
+demand solves and refused 37 statements and 14 module layouts. All
+three cells use 216 inline bytes per op. Hello reports internal time,
+SQLGlot time to newline. These measurements use a different host and
+compiler profile from the Linux control. Nine Linux farm admission
+refusals yielded no matched comparison. The macOS evidence is
+`annotation-darwin-tbD6N7sT` in the front-half progress directory.
+
+All 3,544 partial entries hit the same 16 refusals as hello.
+Four assignments update attributes and two unpack a value. Five deletions
+require namespace deletion. Three conditionals and one try report their
+outer statement. One declaration rejects an inlined comprehension local
+(`_collections_abc`, CPython 3.15.2 gives `co_varnames == ('_name',)`).
+Programs overlap across rows.
+
+| First refusal | Programs | Module occurrences |
+|---|---:|---:|
+| statement / Assign | 3,544 | 28,157 |
+| statement / Delete | 3,544 | 26,121 |
+| statement / If | 3,544 | 16,055 |
+| declaration_layout / Module | 3,544 | 4,612 |
+| statement / Try | 3,544 | 4,588 |
+| statement / For | 654 | 1,519 |
+| statement / AnnAssign | 900 | 965 |
+| statement / ClassDef | 276 | 277 |
+| statement / With | 152 | 152 |
+| statement / Assert | 40 | 40 |
+| statement / AugAssign | 10 | 10 |
+| statement / While | 6 | 6 |
+| statement / FunctionDef | 5 | 5 |
+| statement / Raise | 4 | 4 |
+| declaration_layout / FunctionDef | 2 | 2 |
+| statement / AsyncFunctionDef | 2 | 2 |
+| declaration_layout / ClassDef | 1 | 1 |
+| expression / If | 1 | 1 |
+
+Before 7666fcf280 the Linux function layout refusals included 1,522 occurrences at heapq:58
+and 1,388 at functools:92. Both use nested displays inside stringized
+annotations. Discovery now derives their spelling from the decoded tree in
+one traversal. A subscript takes a tuple without outer parentheses. A
+tuple used as one element retains them. The target's string representation
+owns quotes. An unverified child refuses the entire projection. No call
+is evaluated to recover a missing spelling. The new macOS count has two remaining function layout refusals and one class layout refusal.
+
+The invariant is equality of published annotation text, stronger than
+round-trip parse equality ([Rendel and Ostermann, Haskell 2010](https://www.informatik.uni-marburg.de/~rendel/unparse/rendel10invertible.pdf), reference only).
+CPython 3.12.16 through 3.15.2 agree on the projection witness
+(PSF, Python/ast_unparse.c). Ruff a7ba68b (MIT) remains the parser.
+Its AstUnparse mode groups subscript tuples differently and its default
+mode preserves source quotes, so neither is a spelling authority.
+
+Three more programs fail source admission on unreachable patterns.
+After every module lowers, the corpus entry must join declarations and
+initializer symbols, verify the complete image, run the selected backend
+and compare execution with a valid CPython oracle. None of the 3,547 rows
+reached that comparison. A fragment alone cannot supply a pass.
+
+The earlier Linux profile remains the field occupancy control.
+Live storage at first lift in `b7b08592` counts owned vector capacities
+and boxes including nested allocations. It excludes allocator overhead,
+shared interners and churn. The differential mean includes references to
+reused imports. No layout change is implied by this measurement.
+
+| Cell | Ops/program | Inline bytes/op | Heap bytes/op | Total bytes/op | Live allocations/op |
+|---|---:|---:|---:|---:|---:|
+| Differential | 54,944 | 216 | 34.00 | 250.00 | 1.296 |
+| SQLGlot | 524,954 | 216 | 34.73 | 250.73 | 1.371 |
+| Hello after SQLGlot | 10,053 | 216 | 35.68 | 251.68 | 1.325 |
+
+| Field | SQLGlot | Hello |
+|---|---:|---:|
+| `ops` | 524,954 | 10,053 |
+| `direct_allocations` | 654,723 | 11,863 |
+| `nested_allocations` | 64,989 | 1,460 |
+| `origin` | 111,341 | 2,413 |
+| `runtime` | 37,491 | 371 |
+| `callee` | 3,425 | 85 |
+| `definition_facts` | 0 | 0 |
+| `exact_result` | 0 | 0 |
+| `routing` | 13,888 | 430 |
+| `exception_frame` | 149,930 | 2,670 |
+| `name` | 23,586 | 481 |
+| `simple_ir_var` | 12,489 | 168 |
+| `simple_ir_out` | 238,905 | 4,364 |
+| `source_span` | 0 | 0 |
+| `source_site` | 479,365 | 8,806 |
+| `source_op_index` | 520,534 | 10,035 |
+| `boxed_payload` | 58,968 | 1,312 |
+| `argument_custody` | 7,987 | 224 |
+| `simple_ir_results` | 4,346 | 55 |
+| `operand_buffers` | 168,041 | 2,723 |
+| `result_buffers` | 251,563 | 4,449 |
+
+#### Measuring the compiler
+
+Set `MOLT_CORPUS_REQUEST_PATH` to a fresh absolute path on a local
+stdio compile for a directly replayable admission. It contains absolute
+paths, so retain it as local evidence. It refers to live sources. Compare
+input witnesses before interpreting a replay. For a revision already
+stored as JSON, the first command below projects the same request.
+
+Use an unused file under the run's evidence root. The compiler owns one
+JSONL writer for the session. Worker A can request the frontend stop for
+retained TIR bytes or optimization for the existing pass-delta records.
+
+```sh
+jq '{target_minor,target_sys_platform,filesystem,through:"frontend"}' revision.json > request.json
+MOLT_EMIT_PASS_DELTA=1 MOLT_PASS_DELTA_PATH="$PWD/events.jsonl" molt-backend --corpus < request.json > rows.jsonl
+python tools/pass_delta_dashboard.py events.jsonl --self-profile
+```
+
+For a diff add `--before prior.jsonl`. Repeats count computed events
+per distinct typed key, excluding reuse and refusal. Intervals nest and
+must not be summed. Source keys use text digest and support roots within
+one target session. Provider keys include the ordered resolver context
+and external admission policy. Initializer context IDs distinguish live
+source generations, callbacks, opaque activations and exact argument
+policies. Demand keys fingerprint the ordered catalog, provider answers
+and roots. These IDs are diagnostic, never proof of semantic equality.
+Compare repeat factors across runs, and individual keys only under
+matching context assignment. A changed input that was never read can
+still make two keys differ. Module emission includes source and initializer
+inputs. Per-function verification records op occupancy, owned vector
+capacities and box sizes. Exclude allocator metadata, shared interners,
+spare block slots and allocations already released. Use row footprints
+when counting references to reused imports.
+
+Use `through: "optimization"` and `MOLT_TIR_TRACE_FUNC` for a selected symbol.
+Read `tools/opt_explorer.py passes events.jsonl --function SYMBOL --tir`.
+The pass manager's `PassStats.elapsed` supplies the interval and the
+existing TIR printer supplies the body. A pass can intentionally occur
+more than once on a changing function. Inspect its deltas before claiming
+redundant work. The series is the ordered stream of managed pass boundaries,
+not a replay of inlining or a record of all module transformations.
+
+[measureme](https://github.com/rust-lang/measureme) (MIT/Apache-2.0),
+[pprof](https://github.com/google/pprof/blob/main/proto/profile.proto)
+(Apache-2.0) and [incremental computation with names](https://arxiv.org/abs/1503.07792)
+motivate one stream with stable work identities. Sampling alone cannot
+count exact duplicate solves. The translation validator now shares the
+pass reader. Existing `profile_hotspots` measures guard telemetry,
+`profile_source_extension_set` measures extension production and
+`profile_typing_lazy_once` measures lazy values. Python binding flow,
+source closure and frontend hot-pass scripts still measure live Python
+producers. Retire each with its producer. None read this Rust stream.
+
+Count tracked physical lines including blanks. Exclude generator manifest
+outputs, generated Rust suffixes and dedicated Rust test modules. Count
+inline tests. Each source belongs to one stage. The Python scope is the
+frontend, compiler analysis, type facts, callable source and CLI rows of
+`tools/frontend_burndown.py`. Charge mixed files to the primary owner.
+Discovery includes Rust discovery, capture and owner scans. Lowering includes
+the backend body and initializer emitters and CLI function records. Preparation
+includes addressed program, backend input, image and protocol. Held compilation
+includes IR, verification, passes, TIR, native backend, ABI and emit. Dispatch
+includes remaining backend process, artifact publish and build record. The
+launcher and host process belong to entry, LLVM link and prepared link to
+link. External LLVM, Cargo and the runtime library itself are outside the line
+count. In particular, zero Rust toolchain lines here says nothing about the
+implementation language of Cargo.
+
+#### Declaration ownership on the public graph
+
+Protocol 50 replaces the second syntax wave in module analysis. The
+selected revision issues its lexical inventory before canonicalization,
+its publication facts before support pruning and its executable function
+index after pruning. The body query carries that revision's target, path,
+normalized text key, package and support roots. The compiler checks these
+against its held source. Byte generation remains a separate build input.
+A relative import implicitly reads the module's package binding before its
+import effect. Discovery uses the same SSA reaching definition, exceptional
+edges and callback invalidation as a global read. An exact string takes
+precedence over the loader even when the entry has no lexical parent.
+Execution still checks the spec and runs the import protocol. See pinned
+CPython 3.15.2 `Python/import.c` (PSF), `resolve_name`, and
+`tests/differential/basic/rel_main_pkg/entry.py`. A module-wide last write
+would redirect earlier imports.
+
+The CLI still captures raw bytes to bind its input record and Python leases.
+Only a remaining text reader decodes them. Standalone syntax clients retain
+a separate request for sources outside a held program.
+
+This removes 147 authored Python lines (146 net including the protocol
+projection). The old second request was in `module_analysis`, so attributing
+the whole graph time to it would be wrong. Count syntax waves, source rows,
+program response bytes and emitted bodies together. Moving declaration
+cost into discovery can increase ready projection cost. Check combined
+wall and memory before claiming a win.
+
+[Build systems à la carte](https://doi.org/10.1145/3236774) (ICFP 2018),
+[miniAdapton](https://arxiv.org/abs/1609.05337) and [rustc incremental queries](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation.html)
+(MIT or Apache-2.0 for rustc, papers consulted only) motivate one dependency per consumed answer.
+[Pyrefly steps](https://github.com/facebook/pyrefly/blob/main/pyrefly/lib/state/steps.rs) and [ty inference](https://github.com/astral-sh/ruff/blob/main/crates/ty_python_semantic/src/types/infer.rs) (MIT, no code copied) separate stages within a source revision.
+One admitted view determines one declaration result. A second text-keyed cache would alias support choices.
+
+### Historical Python counts
+
 Run `python3 tools/frontend_burndown.py <commit>` from the checkout to count the
 tracked Python at any migration revision. The counter reads Git blobs through
 Git's line-counting diff and uses that revision's generator manifest. Each
@@ -678,9 +1151,8 @@ and resolution evidence can change independently. A catalog edit stages only
 its new or withdrawn inputs through the existing revision admission. Import
 cycle analysis enumerates reached modules and their edges. When the observed
 sources and lookup answers still agree, the compiler retains the settled root
-and its already projected wire rows. File admission still needs actual
-resolver observations before the ordinary build can use this ownership to
-retire Python graph convergence. Keep explicit controls for inserting an
+and its already projected wire rows. File admission binds the selected providers
+and unresolved candidates to those observations. Keep explicit controls for inserting an
 unrelated earlier name, resolving a previously absent provider, withdrawing
 that provider and refusing an invalid successor without invalidating readers
 of the last successful revision.
@@ -839,31 +1311,856 @@ build path to demonstrate the end-to-end budget and eliminated work.
 
 ## Order
 
-Body lowering is the critical path. Discovery resolves computed imports by waves over facts the
-compiler itself derives from lowered bodies, so the discovery cutover waits on lowering, not the
-reverse. On the SQLGlot cold build (December 11, census at `b86ecc97de`), Rust lowers 900 of
-11,374 callable bodies (56,076 of about 1.59 million operations), and the build adopts 786 of them.
+A source revision owns the lexical layout, the operations and the import sites for
+each body. Lower the source once. Discovery follows the import sites and solves the
+reachable writers, binding and call facts. Only decisions that depend on the graph
+wait for that solve. This breaks the apparent cycle between HF-981 and HF-938.
+HF-900 supplies the namespace proof for this same graph. HF-908 measures the work
+the entire change removes from real builds.
 
-Each step names its consumer and the work it lets cease:
+### Execution and acceptance
 
-1. Builtin identity as a typed fact on the load and one TIR fold, in four stacks: the identity
-   leaf crate, the per-(module, name) no-writer fact with its writer diagnostic, the stamp at
-   SimpleIR-to-TIR admission with the fold, and the Python frontend's switch to the generic form.
-   The write set into `builtins` is the premise's existing `member_writes` mask; the owner session
-   computes the table once per revision and hands it to the compile on `ResolvedProgram`.
-   Consumer: every frontend's builtin calls. Ceases: the spelled `Named` builtin target and
-   `_emit_proven_shape_builtin_call`.
-2. Plain bodies get the module context. Adoption is judged on emitted TIR: no guarded call
-   (`molt_function_direct_call_eligible`) and no generic call on a builtin load. Consumer:
-   `_adopt_source_callable`. Ceases: the Python lowering of each adopted body.
-3. Statements in census order: `raise`, `for`, `try`, `while`, nested `def`, then non-simple
-   assignment targets. Consumer: the same adoption. Ceases: the refusal rows each statement
-   holds as first cause.
-4. Expressions, in census order. Ceases: the `expression` refusal rows.
-5. Synchronous function bodies without cells or free variables, covered in full. This is the
-   first construct family whose coverage lets a Python visitor die: the frontend's plain-function
-   body path. Consumer: every build. Ceases: that visitor and its tests.
-6. Discovery cutover by waves, once the lowered facts it reads come from Rust.
+1. **Produce bodies from the canonical tree.** Use lexical storage for every
+   owner, preserve a callee across argument evaluation and bind from the resulting
+   SSA identity [in TIR](#where-call-binding-lives). A new assignment target uses
+   its evaluated address throughout the store. A fast local can hold its original
+   argument, a later binding, or the missing sentinel. A path without a store
+   cannot inherit another path's initialization. Count first refusals by owner,
+   then test the product's separate decisions about layout, captures and dispatch.
+2. **Prove which names can change.** Keep the [namespace semantics](verified_namespace_premises.md#design)
+   and the graph solve together. An observed mapping must remain readable.
+   A possible writer invalidates a binding. Model both effects when the observer
+   can also mutate. A computed own store publishes its value to the possible keys.
+   A later invalidated read joins the original candidates and their replacements.
+   Follow a value into a written formal, a bound mutator, a foreign mapping and a
+   writable frame before using this distinction at the callback and builtin
+   consumers. Keep the open-writer and unknown-owner cases conservative. Exercise
+   PEP 562 cache reads from both sides of the module, rebinding, forwarded writes
+   and a real builtin fold under the same revision.
+3. **Resolve the graph in waves.** A held resolver binds each import to its importer,
+   reach and provider. Feed it facts from the body, including argument flow and
+   string operations. A new binding can expose further imports. Publish only when
+   the source, filesystem observations and resolved graph still agree. Exercise
+   cold, retained and edited builds, including removal of a provider and replacement
+   at the same path. SQLGlot's computed dialect imports have to reach the actual
+   providers. An unresolved site requires a located diagnostic.
+4. **Replace the consumers together.** The normal build must consume the same
+   resolved graph and premise through stdio and the held session. Retire the
+   superseded Python graph production, premise replay and transport at that switch.
+   Bind every synchronous cell-free declaration to its published Rust body.
+   Keep generated code, suspension and closure counts separate. For each remaining owner explain where it left
+   the product path. Compare native and linked Wasm results with CPython, and
+   compare retired instructions and runtime calls on the receipt programs and
+   a held-out client. Measure cold, ready and edit work end to end.
+
+The schema for all four steps lives in `runtime/backend_protocol.toml` (version
+45 for source bodies and their tuple sites). Change the shape there and
+generate both language bindings
+and the daemon version together. The filesystem and namespace branches assigned
+overlapping version numbers to different shapes. Importing a generated file from
+either branch would silently split the contract.
+
+### Reuse of earlier work
+
+The discovery cut uses the resolver, import sites and publication fence
+from the work through `0c5b3f9c79`. The later work through `cc698cbd58`
+supplies the provider worklist, namespace transfers and application
+integration. Both feed the existing source owner and callable publisher.
+Regenerate the common schema instead of merging the donors' incompatible
+protocol files. The separate fuzz workspace needs the filesystem dependencies
+from `671b2d1026` as well as the Python identity leaf.
+
+### Filesystem and namespace publication
+
+The driver supplies ordered roots, SDK membership, registry exports,
+admission policy and support roles. The Rust owner resolves entries and
+settles provider demand, namespace writes and callable publication against
+the same captures. A changed provider or changed bytes can invalidate a
+decision even if the importing source stayed fixed. The driver can assess
+a rejected source only against its physical path and digest. Decode and
+parse checks in the owner constrain which answer it accepts.
+
+A fresh revision starts with no known foreign writes or opaque activations.
+The solver adds each newly reached writer and escape. An unknown activation
+set already admits every caller, so settlement cannot recover the exact
+receiver in a closed module from that seed. The owner initializes this
+state once. The caller supplies the selected runtime's intrinsic mask.
+
+An import statement and a string passed to the import machinery have
+different grammars. The SQLGlot graph queried `sqlglot.dialects.return`.
+That name can be missing or name a source even though an import statement
+cannot spell it. For ordinary dotted identifiers use ty's runtime resolver.
+For string components outside that grammar, reuse the same Ruff database
+and package, file and namespace probes that serve top-level modules. Each
+child sees just the selected parent's locations. Lookups cannot introduce
+path separators or change roots. The location differential now includes
+keyword names such as `tests/differential/basic/lambda.py`.
+
+Three questions give different results for a dormant import. A provider
+selector returns a location without activating an entry. A lowering plan
+can require that location to generate a function. Only a reachable import
+executes its module. The plan must record a missing or refused package even
+when its caller never runs, and a repaired package can admit a child without
+changing execution reachability. The lookup differential uses the first
+query. The program differential compares actual CPython imports to the
+selected graph.
+
+A constructed object keeps its class origin across bound method selection.
+Declared writes, argument escape and unresolved stores constrain when the
+compiler can use the origin. Calling one method makes that member and
+applicable protocols reachable. Scheduling every method on construction
+pulled `math` into the minimal dataclass graph. Computed import arguments
+can also be slices of literals supplied by the caller. Retain those values
+through argument binding, but keep an open demand for recursion that can
+grow a new string without bound.
+
+The cut from `09bb77b750` through `ee99741d2c` removes the Python graph
+replay, graph discovery and source demand modules. Across 46 files under
+`src/molt` it removes 16,800 lines and adds 1,805. These counts describe
+ownership. The [edit comparison](#local-transfers-across-edits) below
+measures the later Rust route on the same workload and host.
+
+The source request acquires the build's selected compiler process before
+graph construction. The daemon holds one accepted filesystem revision.
+Each new client checks the complete selection policy and target, then
+replays provider reads, including absences, and checks source captures.
+A competing publication cannot replace a newer graph. Per-build state
+remains local to each connection. Writing the final output still requires
+its own source fence. The one-shot compiler has no cross-process reuse.
+After the 122.70 s edit below, `0c5de8358e` moved the existing scan
+owner to the workspace. An edit still rebinds policy. Unchanged files
+can carry their typed tree across connections under the same parse view.
+
+The class of a constructed object flows through source values and bound
+formals. A member store can shadow a method supplied by a base. An
+unresolved base or computed store and access to the instance dictionary
+also prevent a closed lookup proof. Publish the affected class definition
+in the namespace premise, including classes with no methods of their own.
+
+### Synchronous source bodies
+
+The compiler selects a function by its source coordinates and lexical
+scope in the admitted tree. The Rust scope table supplies frame slots,
+capture order and execution kind. A synchronous definition or lambda
+with no cell or free-variable slots requires a published body. If the
+record is absent or disagrees with the frame, stop at the declaration
+with the file, coordinates and symbol. The visitor can still emit
+closures, suspension bodies and compiler-generated code. Those cases
+have distinct counts. In-memory callers supply the original source
+through `prepare_source` so the same producer can issue their bodies.
+
+A cell-free function can *create* a class, closure or suspended task.
+Its declaration stream includes the child code, code-slot relocations
+and the evaluation of decorators, defaults, type parameters and
+annotations in their Python scopes. Class variables and task cells
+use the child scope's layout. A yield or await suspends the active
+protected region. On resume, restore its handled exception before
+executing a handler, cleanup or delegated send. A pattern failure
+branches to the next case. Exceptions from user protocols still
+unwind. The target minor selects the context manager lookup order.
+
+Class hierarchy publication also supplies the flags used by match.
+Following CPython 3.15.2 `type_ready_inherit` in `Objects/typeobject.c`
+(PSF license), the dominant base supplies match-self and the first
+collection in the C3 order supplies the sequence or mapping category.
+Sealing a builtin's constructor policy missed ordinary subclasses.
+At `d149f44e1b` eight cases matched CPython on Cranelift, LLVM and
+linked Wasm, including fixed unpacking through an overridden iterator,
+skipped stars on a shrinking sequence and two levels of inheritance.
+
+A method load yields a callable and an optional receiver. The null
+receiver marker cannot occupy a coroutine slot. The symbol-table walk
+records the last suspension in each lexical entry. A change while
+visiting the operands, after visiting the callee, identifies a method
+whose receiver must enter the argument builder before those operands.
+Defaults and the first iterable of a generator expression run in the
+current entry. The deferred child body has its own entry. An inline
+async comprehension propagates suspension to its parent. Ordinary
+calls keep the pair until the call. Context exits that cross suspension
+use the same receiver capture.
+
+A suspended handler target lives at a task offset. Its cleanup performs
+checked stores, as do cells, global names and namespace entries. Park
+the incoming exception and clear pending before such a store. A failure
+in cleanup owns its own exception edge. On success restore the caught
+state and propagate the original exception. Observing the pending
+exception, acquiring an independent reference and clearing pending
+all belong to one source position.
+
+A template expression constructs an object even when all of its text
+is literal. The CFG records this operation after its operands. Both
+the inventory of providers needed by emitted bodies and the scan of
+reached operations use the same implicit provider rules for templates,
+type parameters and type aliases. The latter admits the module when
+construction executes. An inventory entry alone cannot activate a body.
+
+The task layout also owns generator-expression allocation. Through
+Python 3.14 the iterator occupies the implicit parameter slot. For 3.15
+the visible `.0` is the iterable. A hidden word holds the already prepared
+iterator. Constructor, registration and poll share that layout, including
+the closure prefix and the extent of the suspended frame. Updating `.0`
+after creation must leave iteration on the original iterator.
+
+The namespace solver identifies a mapping separately from a callable.
+Forwarding a mapping preserves its owner and source position. A refusal
+for an indirect write can then identify both the acquisition site and the
+operation that exposed it. A possible writer still excludes a fold.
+
+The GPU decorator consumes the ordinary CPU body's operations before
+frame-location publication. A hardware projection can reject a nested
+declaration independently of CPU execution. Only a generated declaration
+such as a dataclass initializer factory gets a generated identity.
+Compiler-provided intrinsic imports in a function bind the typed resolver
+callable directly. There is no import hook or filesystem provider for
+these synthetic members.
+
+A literal import list can survive the import hook. CPython 3.15.2 can
+give two functions, a constant default and a literal the same tuple
+object within a compilation unit. Rebuilding on each call loses this
+identity. Interning interpreter objects across sources would merge
+unrelated owners. Rust numbers distinct constant tuples in dependency
+order with the existing typed literal equality and publishes the
+source-site indices with the bodies. The application bootstrap installs
+the objects into interpreter-owned module slots. Nested functions read
+the defining source's slot, including after the initializer returns.
+The mixed Python and Rust emitters consume the same indices.
+
+A tuple used just once as the immediate value of a module assignment
+or expression can stay at the use. A second equal site promotes both
+to one slot. A parent constant needs its child in a slot even if the
+parent itself is evaluated once. Defaults, imports, loop bodies and
+calls can all need the same identity. The slot order follows first
+demand in the reverse syntax walk and never depends on hash iteration.
+A CPython 3.15.2 syntax census found 117 unique immediate values among
+126 such literal sites in 2,055 parseable Lib files, 777 among 798 in
+3,545 differential files and none in 76 benchmark sources.
+
+The existing integer dictionary increment operation needs a stable
+receiver and key across the lookup and store. The source emitter
+requires proved local reads and preserves the general statement
+otherwise. The shape census found six updates across 2,055 parseable
+pinned Lib files, 164 across 3,545 differential files (153 generated
+siblings) and one across 76 benchmark sources. The benchmark's
+attribute key does not satisfy the local proof.
+
+Inline comprehensions follow CPython's `codegen_push_inlined_comprehension_locals`
+in `Python/codegen.c` and `inline_comprehension` in `Python/symtable.c`
+(PSF license). The outer iterable runs in the enclosing scope. A class
+namespace stops there. A captured target gets one fresh cell per evaluation.
+For a local, save and restore the old cell on both exits. When a captured
+target shadows a free variable, CPython saves the fast slot but makes the
+new cell in the free slot. Each activation can therefore see a different
+cell after the comprehension without modifying the function's closure.
+An annotation evaluator may share its source node with the comprehension.
+Use the lexical scope to determine the host frame.
+
+A source method reads the receiver at the point of use. The TIR
+`exact_receiver_fields` pass handles generic lookups and guarded fields
+from the same class stamp. A writer through the frame invalidates
+forwarding. Rebinding the name of a class cannot invalidate the identity
+of the original statement or redirect a lookup on an existing instance.
+
+The body issuer runs before the module owner seals its class models.
+Rust records the global read and call coordinates and the operation
+index. It captures a field receiver with the object operand, before
+an augmented assignment can replace the local. A reaching constructor
+must survive the home join. An ordinary parameter annotation supplies
+no receiver identity. The method descriptor supplies the declared
+receiver and the namespace premise can prove exactness. A backedge,
+a write through the frame or a possible class reassignment invalidates
+the corresponding proof.
+
+Protocol 47 carries the allocation, direct initializer entry, parameter
+store and field instructions with the frame. Binding fills the existing
+class statement stamp, version, offsets and callable symbols. It uses the
+same constructor, field projection and release proofs as module statements.
+The captured callable remains operand zero on guarded calls. A direct
+initializer instead adopts the allocated instance in that position. An
+unproved call keeps the original runtime protocol and exception edge.
+Binding resolves optional aliases before locations are sealed. Frames
+without a selected relocation retain the original encoded operations.
+This avoids rewalking a Python body or requesting a second lowering pass.
+
+### Observed coverage
+
+At `0b7487ae03` on Linux AArch64, protocol 47 issued the same 62,275
+pinned Lib owners with no refusals. The cold SQLGlot build reproduced
+all 5,165 active selections and the same nineteen inactive definitions.
+Of the 173 modules, 71 used Rust initializers. Rust emitted 6,036 bodies
+and 790,732 operations. Python emitted 4,680 bodies and 661,221 operations.
+All 483 closure refusals and 56 execution-kind refusals were outside the
+cell-free synchronous class. Seven class programs, the import-hook case,
+the fused loop and the frame mutation case matched CPython on Cranelift,
+LLVM and linked Wasm in all 30 comparisons.
+
+The table compares consecutive runs on that host. Both used a prepared
+release compiler, CPython 3.12.16 frontend, LLVM native dev, full stdlib
+and target 3.15. Each used an empty application cache, then a ready build
+and an edit to the entry. Both matched CPython 3.15.2 on all three runs.
+
+| SQLGlot measurement | Earlier route `d172d0eaf9` | Required Rust bodies `0b7487ae03` |
+|---|---:|---:|
+| Cold wall time (s) | 302.57 | 387.76 |
+| Ready wall time (s) | 7.57 | 7.82 |
+| Edit wall time (s) | 159.79 | 203.37 |
+| Cold graph (s) | 133.38 | 167.91 |
+| Cold IR lowering (s) | 36.67 | 34.73 |
+| Cold held compilation (s) | 124.47 | 175.04 |
+| Edit graph (s) | 144.71 | 186.76 |
+| Cold peak RSS (KiB) | 2,248,116 | 2,781,872 |
+
+The cold pair added 85.19 s. Discovery and held compilation account for
+85.10 s of that difference, while IR lowering fell 1.94 s. These phases
+overlap. The earlier revision alone varied from 242.54 to 302.57 s across
+runs. The following comparison isolates the extra graph work. Throughput
+qualification remains open.
+
+#### Local transfers across edits
+
+An edit starts discovery from current roots and a narrow writer premise.
+Seeding the solve with old edges can keep an import cycle alive after its
+last caller disappears. Provider resolution grows the catalog in batches.
+Namespace closure then widens writer and activation premises. The old
+demand table retained just the last premise per module and dropped
+providers absent from intermediate catalogs. This discarded both the
+narrow and the wider answers on the next edit.
+
+The admitted revision now owns the local transfers reached across those
+catalogs. Each query binds the module slot, immutable source, package
+context, target, owner and finite arguments. A change to callback writes
+must preserve every positive and negative binding answer the evaluator
+read. A new opaque activation set requires a new projection when the unit
+consulted that set. Code rebinding independently binds its own set.
+Only requested answers enter the next revision. The solver still derives
+provider admission, call edges and interprocedural flow from current inputs.
+
+Rust issued 5,168 bodies and 568,200 operations at `d172d0eaf9` and
+6,036 bodies and 790,732 operations at both later revisions. The cold
+graph grew before IR lowering. Both earlier routes ran 14 demand solves.
+Moving from `d172d0eaf9` to the required Rust route increased
+fresh owner scans from 14,521 to 19,803. The solver now accounts for
+exposed classes and writes through escaped mappings. A possible write
+through the builtins mapping widened the canonical member mask from one
+member to all members in the first closure. The second namespace widening
+alone accounted for 5,184 of the 5,282 extra scans, rising from four
+to 5,188. Of those 5,188, activation visibility alone
+changed for 2,841, callback writes alone for 2,046, both for 300 and other
+policy inputs as well for one. Only 193 of the 2,841 consulted activation
+visibility. The foreign writer set grew from 587 to 607 names. Only
+`source` was new in the generator and parser name tables. Each repeated
+string-context evaluation solved the module again.
+
+At `7b8703efcf`, that widening required 1,161 fresh scans, including
+70 with finite strings instead of 1,769. Its scan and admission time fell
+from 33.02 to 1.71 s in probes whose first solve took 40.38 and 40.09 s.
+The cold build made 15,776 fresh scans. The edit still reached 100,742
+owner queries in 14 solves, but inherited 15,774 answers, including all
+4,675 string contexts. Only the edited entry ran again, once under each
+of two premises. The ready build made no scans. Edit scan and admission
+time fell from 189.14 to 0.26 s in the instrumented runs.
+
+| Linux AArch64 product measurement | Required Rust bodies | With local transfer reuse |
+|---|---:|---:|
+| SQLGlot cold / ready / edit (s) | 387.76 / 7.82 / 203.37 | 268.89 / 7.18 / 34.01 |
+| Graph cold / ready / edit (s) | 167.91 / 0.121 / 186.76 | 98.78 / 0.114 / 16.76 |
+| Edit IR lowering / held compilation (s) | 3.52 / 5.25 | 3.04 / 4.72 |
+| Cold IR lowering / held compilation (s) | 34.73 / 175.04 | 27.94 / 131.11 |
+| Edit command peak RSS (KiB) | 2,434,368 | 2,434,072 |
+
+These uninstrumented builds used the same fixture, invocation and host as
+the preceding comparison. The edit appended a print to the entry. All
+5,184 owner decisions agreed after normalizing checkout roots. Both builds
+matched CPython on each input, including the changed 58,127-byte output.
+Peak RSS for the whole farm job rose from 6.48 to 6.69 GiB. Those jobs
+also built the compiler and the latter included orders ETL. Shared host
+speed varied. The probes isolate the repeated work. The exact share of the
+original 34.53 s cold graph increase and the cause of the change in held
+compilation time remain unmeasured.
+
+An independent orders ETL edit changed the loop limit from 60 to 61.
+In instrumented runs, the same eight solves required 1,411 fresh evaluations
+before and four after. The latter belonged to the two functions in the
+edited file. Graph time fell from 0.825 to 0.214 s. The uninstrumented
+candidate took 17.10 s cold, 3.34 s ready and 4.54 s edited. All variants
+matched CPython, including the changed total of 194,614,400.
+A separate provider edit switched the import in a re-exported function.
+Both native graphs withdrew the old provider. LLVM, Cranelift and linked
+Wasm reproduced the CPython output change from 22 to 18.
+
+The instrumented edit spent 14.99 s settling the catalogs. The 467 calls to
+`SourceDemands::collect` included 5.73 s revisiting call targets as import
+sinks propagated and 3.20 s rebuilding declarations and member indexes
+and observing reached units. Only the first observation of a scan adds
+its flow facts. The uninstrumented edit spent 16.76 s on
+discovery and 6.46 s on backend preparation.
+
+#### Provider questions and symbolic bodies across edits
+
+The print added to the SQLGlot entry contributed no source or member
+binding to discovery. Yet the resolver reconstructed 14 cross-module
+fixed points. Six initial provider rounds left 437, 48, 78, 10, 2 and 0
+pending questions respectively. A wider namespace policy required five
+more (95, 85, 22, 1 and 0). A further policy change,
+additional machinery roots and the resulting policy accounted for the
+last three. Two more catalog extensions for dormant lowering sources
+already avoided a solve.
+
+* The filesystem resolver still admits current paths and answers current
+  provider questions from the roots. The discovery owner retains the
+  reads that produced each set of questions, including negative lookups.
+  A round number selects a candidate. Equal roots, admissions, policies,
+  local scans and reached owner transfers prove the answer. The scan
+  records a reached call site only if a source or member call consumes
+  that fact. Changed sources must preserve the name slots and tree
+  coordinates used by these facts. A pending round drops its intermediate
+  flow graph.
+  A changed answer reopens settlement from the current catalog. The
+  next round must qualify independently, including after a withdrawal.
+* Within a solve, a newly reached target registers its incoming argument
+  edges once. Becoming an import sink wakes those callers. A new parameter
+  partition wakes that target's callers, and growth of the finite literal
+  domain retries previously unbounded arguments. This removes repeated
+  collection over every call to propagate one new sink.
+* The 7.18 s ready command spent 3.182 s in IR lowering. The frontend
+  accounted for 2.028 s of that, including 1.035 s in the Rust
+  initializer publication stage. Backend IR preparation took 1.069 s.
+  There were 102 module hits, yet the driver still requested 77 program
+  exchanges (19,585,473 response bytes) and opened 1,969 source bodies. The
+  remaining phases included 1.357 s for entry and compiler admission,
+  0.114 s for discovery, 0.034 s for analysis, 1.403 s for backend
+  preparation (including 0.867 s for runtime symbols), 0.123 s for
+  runtime setup, 0.396 s for linking and 0.109 s for sealing. The
+  measured phases cover 6.72 s of wall time.
+* Each parsed generation now retains its latest immutable symbolic
+  publication. Each link consumes its own selection of digests. The
+  initializer owner checks the exact source and invocation receipt and
+  the import decisions the body consumed. Refused initializers and
+  callable batches require the full fixed-import input and effective
+  hook because refusals lack a positive dependency proof. The callable
+  record must match the length and digest at the requested store. Final
+  bindings remain local to the receiving program. Retaining symbolic bodies
+  costs memory and opening a shared function for mutation requires a copy.
+
+The clean Linux AArch64 product runs used the same SQLGlot fixture,
+TPC-H input, LLVM native dev profile, full stdlib, filesystem read
+capability, Python 3.12.16 frontend and CPython 3.15.2 oracle. The
+counter runs instrumented separate builds of those sources.
+
+| Product measurement | `7b8703efcf` | `e09580afe8` |
+|---|---:|---:|
+| SQLGlot cold / ready / edit (s) | 268.89 / 7.18 / 34.01 | 256.95 / 6.33 / 16.83 |
+| Graph cold / ready / edit (s) | 98.78 / 0.114 / 16.76 | 89.47 / 0.108 / 1.105 |
+| IR lowering cold / ready / edit (s) | 27.94 / 3.182 / 3.04 | 27.85 / 2.232 / 2.164 |
+| Held compilation cold / edit (s) | 131.11 / 4.72 | 131.09 / 3.98 |
+| Edit command peak RSS (KiB) | 2,434,072 | 2,439,120 |
+| Orders ETL cold / ready / edit (s) | 17.10 / 3.34 / 4.54 | 16.29 / 3.26 / 4.32 |
+
+Cold SQLGlot still reached 100,742 owner queries and evaluated 15,776
+fresh rows. Calls to `SourceDemands::collect` fell from 467 to 131.
+On the edit, all 16 provider steps qualified, two entry evaluations ran
+and no cross-module solve ran. Orders ETL qualified all ten steps, with
+four evaluations in the changed file and zero solves. An independent
+provider edit changed a re-exported function's import. LLVM, Cranelift
+and linked Wasm produced 22 then 18, matching CPython. Both native graphs
+withdrew the original provider.
+
+With discovery alone at `7c05a69d62`, SQLGlot still attempted 132 Rust
+initializer lowerings and 102 callable batches on each of cold, ready
+and edit. At `e09580afe8` cold did the same work. Ready ran neither
+and edit lowered just the entry's callable batch. Orders showed the
+same change from a baseline of 11 initializer attempts and 27 callable
+batches. The 71 published SQLGlot initializers count results, including
+reissues. Ready publication fell from 1,035 to 81 ms.
+
+All six outputs matched CPython. All 5,184 owner decisions agreed
+after changing only the checkout and fixture roots. Whole-job peak
+RSS was 6.69 and 6.21 GiB including compiler preparation. These are
+single pairs on a shared host. The counters establish which work ceased.
+
+HF-908 stays open. This diagnostic Python driver command requests a
+different output on each build and fresh diagnostics. It exercises
+[the full driver path](build_early_cutoff.md#design). It does not
+measure an identical-command launcher replay. Ready still opened
+1,969 bodies (232,287 operations), spent 1.332 s on entry and compiler
+admission, 1.089 s preparing backend IR and 1.417 s preparing the
+backend. Backend preparation led the edit at 6.249 s, including
+4.743 s in binary image analysis requested only when diagnostics are
+enabled. A changed discovery transfer can still require a fresh solve
+of the affected catalog.
+
+#### Ready admission and diagnostic edits
+
+The two ready requests have different contracts. The [launcher
+record](build_early_cutoff.md#the-native-launcher-answers-an-unchanged-build-hf-250) binds the output path, arguments,
+environment, inputs, lookup results and completed products. The native
+launcher checks an ordinary build against this record before starting
+the Python driver. The earlier 6.33 s measurement runs the driver directly,
+asks for fresh diagnostics and writes a different output path
+each time. Those requests still exercise admission, assembly and linking.
+An output name can change linked bytes. Edit inspection was the largest
+removable cost at 4.743 s, ahead of held compilation at 3.981 s and
+ready IR lowering at 2.232 s.
+
+| Owner and forcing input at `e09580afe8` | Ready (s) | Edit (s) | When the work ends |
+|---|---:|---:|---|
+| Driver entry and compiler admission | 1.332 | 1.287 | The launcher accepts the complete record before driver startup. A live compiler must still prove the selected tool and its source identity. |
+| Discovery and module analysis | 0.140 | 1.137 | The import plan checks source and query witnesses. Only changed answers require settlement. |
+| Frontend execution | 1.058 | 1.020 | Source and context digests select module records. A full diagnostic build still assembles their declarations and code slots. |
+| IR assembly | 1.089 | 1.060 | Registry slots travel with Rust frames. Static cells still require program-specific dominance and alias decisions. |
+| Diagnostic image reader | 0.195 | 4.743 | An identical request reuses the ordered report. A changed order or body needs a fresh ordered projection over the surviving observations. |
+| Runtime symbols | 0.878 | 0.786 | Source and generation custody bind the native archive and its symbol file. The complete record covers both on ordinary replay. |
+| Other backend preparation | 0.344 | 0.720 | Check object and stdlib contracts before accepting a compiled artifact. |
+| Held compile and publication | 0 | 4.991 | A changed entry invalidates the application object. The timer includes 3.981 s in the held compiler plus request preparation, validation and publication. |
+| Runtime setup, final link and seal | 0.609 | 0.644 | Reuse requires the admitted product at the selected output path. |
+
+Rust publication adds 81 ms on ready and 66 ms on edit to the AArch64
+phase times above. The remaining 0.60 s and 0.38 s include process
+startup, teardown and work outside those timers.
+
+Previously, one changed body made Python inspect every operation again.
+The Rust compiler now reads the ordered function digests. For each new
+digest it borrows the symbolic function from the publishing session if
+available. Only the remaining bodies cross the verified MessagePack
+lease. The compiler retains one completed generation of immutable
+summaries and one pending selection per connection. Closing the
+connection releases the selection.
+A changed digest gets a new summary. The ordered report still streams
+source and allocation sites through the original SHA-256 projections.
+Combining per-function hashes would change the public digests. The
+summaries cost memory proportional to the last program's attributed
+sites. Ordinary builds without diagnostics have no image request.
+
+The same sorted registry layout already reaches the ordinary callable
+issuer and the full initializer. Keeping the slot on the typed global
+read or store removes another operation scan. The layout participates in
+publication admission. Changed referenced indices and newly resolved
+misses change the executable bytes and therefore the lowering key.
+The module record authenticates the slot-bearing observations with those
+bytes. Rust source bodies carry no constructor or receiver relocations.
+A call of a module-global name and a field of the first parameter or of a
+constructed object stay generic operations (`call_func`,
+`get_attr_generic_obj`, `set_attr_generic_obj`). Each such site publishes
+a decline that names the missing fact (`call_target` or `field_layout`),
+and the build diagnostics count them under `class_fact_declines` (owner
+decision 2026-12-13, HF-1188). Class layouts and constructor plans move
+into Rust discovery's closed-world declarations; then these sites bind.
+
+The paired runs at `f5d66dff8e` and `595815cf98` used the same Linux
+x86-64 host, SQLGlot fixture and TPC-H input, Python 3.12.16 driver,
+CPython 3.15.2 oracle, release compiler, LLVM native dev, full stdlib
+and filesystem read capability. Farm placement did not provide the
+AArch64 host for this pair. Compare the columns within this table.
+
+| Product measurement | Parent | Candidate |
+|---|---:|---:|
+| SQLGlot cold / diagnostic ready / edit (s) | 944.16 / 16.91 / 56.07 | 958.09 / 15.92 / 41.69 |
+| Image inspection cold / ready / edit (s) | 13.679 / 0.437 / 14.965 | 4.071 / 0.356 / 0.950 |
+| IR lowering cold / ready / edit (s) | 80.425 / 6.870 / 6.240 | 81.300 / 6.119 / 6.750 |
+| Source frames and operations opened on ready | 1,969 / 232,287 | 1,023 / 183,119 |
+| Edit command peak RSS (KiB) | 2,400,864 | 963,620 |
+| SQLGlot identical launcher requests (ms) | 110 / 110 | 110 / 110 |
+| Launcher output size (bytes) | 86,591,968 | 86,601,168 |
+| Orders ETL cold / diagnostic ready / edit (s) | 49.54 / 7.83 / 14.23 | 46.16 / 7.87 / 14.23 |
+| Orders edit image inspection (s) | 0.859 | 0.079 |
+
+The launcher verified the edited output twice after publication. File identity,
+size, mtime and ctime stayed fixed on each side. This existing cutoff skips
+driver admission, discovery, assembly, compilation and linking. It does not
+apply to the different destination and fresh diagnostics in the table.
+All six products on each side matched CPython. All 5,184 owner decisions
+agreed after normalizing just the checkout and workload roots.
+
+Cold, ready and edit inspected 10,719, zero and two bodies. On edit 10,717
+prior summaries survived. Orders inspected 1,287, zero and one. An independent
+replay of the previous reader on the same edited IR agreed on every field.
+All 102 SQLGlot module records hit on ready. Only one module visited the
+Python frontend on edit. Worker timing now distinguishes a parallel hit
+from the producer time it carries. Previously 42 parallel hits counted as
+visits. Of 4,689 source bodies, the ready diagnostic still opened 889 for call
+binding, 131 for code slots and three for resolved calls. No body opened
+for global slot assignment. Independent decoding verified 10,734 global
+accesses across 3,706 frames. On a separate edit, read and write slots
+moved together from 3 to 4 to 5 and a prior miss acquired a binding.
+LLVM and Cranelift agreed with CPython at each step.
+
+The SQLGlot cold command took 13.93 s longer. Graph time grew from 333.92 to
+343.62 s and held compilation from 429.08 to 433.37 s. Backend preparation
+fell from 18.87 to 9.45 s. The remaining wall time includes work outside
+these phase timers. One pair cannot establish the cause of the cold
+difference or an end-to-end improvement on orders. On SQLGlot the largest
+remaining edit stage is held compilation at 15.14 s. The diagnostic driver
+still assembles IR in 6.12 s on ready. HF-908 stays open.
+
+The release loop comparison used Callgrind instruction references on
+Linux x86-64 and a separate runtime call census. The samples used
+40,000 and 20,000 iterations. The following per-iteration values agreed
+on both revisions. The map loop cycles over three inputs.
+
+| Loop | LLVM modeled instructions | Cranelift modeled instructions | Runtime calls on each |
+|---|---:|---:|---:|
+| Direct `len` wrapper | 1,395 | 1,487 | 5 |
+| `len` through a value | 357 | 443 | 1 |
+| `max(map(len, ...))` | 11,697.591 | 11,837.591 | 20 |
+| Held-out `abs` wrapper | 1,339 | 1,436 | 5 |
+
+The raw entry-summary comparison failed in three cells. Over the sample
+difference, direct `len` changed by +77 instructions in LLVM literal
+cell fill and −12 in Cranelift function invocation. LLVM `abs` changed by
+−25 in attribute lookup. Each differing call site executed once in each
+sample. Entry self costs plus all outgoing inclusive costs reconciled
+to each of the 32 summaries. The table uses self and recurring call
+deltas. Those matched at every repeating call site, as did the separate
+runtime census by entry. These are modeled instructions. Hardware
+retirement was unavailable on this host.
+
+The original Linux AArch64 host subsequently ran the same driver command
+at `6969f17fd0`. The baseline is `e09580afe8` above, before the frontend
+merge and class-writer correction. The x86-64 comparison isolates the
+changes since that merge.
+
+| AArch64 product measurement | Earlier baseline | After publication changes |
+|---|---:|---:|
+| SQLGlot cold / diagnostic ready / edit (s) | 256.95 / 6.33 / 16.83 | 254.31 / 6.32 / 12.60 |
+| Edit inspection (s) | 4.743 | 0.457 |
+| Edit command peak RSS (KiB) | 2,439,120 | 968,152 |
+| Diagnostic ready IR lowering (s) | 2.232 | 2.301 |
+| Orders ETL cold / diagnostic ready / edit (s) | 16.29 / 3.26 / 4.32 | 16.60 / 3.16 / 3.83 |
+| Orders edit inspection (s) | 0.342 | 0.033 |
+
+SQLGlot opened the same 1,023 source bodies on diagnostic ready as on
+x86-64. Fewer opens did not improve AArch64 ready wall time materially.
+Identical launcher requests took 30 ms twice at `6969f17fd0`. The
+launcher already supported this cutoff. The edit inspected two bodies
+on SQLGlot and one on orders. Held compilation led the SQLGlot edit at
+3.75 s. All six outputs matched CPython and the earlier baseline.
+GDB single-stepped the same 60 loop iterations on the two native backends.
+Every count matched, as did all eight runtime call deltas.
+
+#### Earlier coverage measurements
+
+At `b103718dc9` the Linux x86-64 publisher issued bodies for all
+62,275 pinned Lib owners under the canonical import hook with an empty
+fixed registry. The exact set of path and source coordinates matched
+CPython 3.15.2 across 2,049 compiled files, including 60,894 function
+definitions and 1,381 lambdas. Every owner occurred once. There were
+no unresolved or refused eligible rows. This checks body issuance.
+The application checks below also exercise selection and generated code.
+
+At `a88fad386d`, the Linux x86-64 release compiler built the full SQLGlot
+pipeline for Python 3.15, LLVM native dev. The cold build lowered all 173
+modules without a cached body. Of 5,184 source owners paired by CPython
+3.15.2, Rust emitted 653 within initializers and 4,512 through callable
+publication. All 5,165 active owners had one decision each. The nineteen
+inactive definitions are the Windows branch at `_locale.py` line 10 and
+the typing-only declarations at `os.py` lines 356–365 and `time.py` lines
+73–112. CPython also generated 4,204 annotation evaluators. The additional
+source owner since the earlier count is the lambda that defines `typing.Unpack`.
+
+The emitted totals include other execution kinds, generated functions and
+module work. Rust emitted 6,036 bodies with 796,599 operations, including
+71 initializers. Python emitted 4,680 with 661,175 operations. The refusal
+census reported 483 closures and 56 other execution kinds. Cold and ready
+executions matched the oracle's 58,114 bytes. An entry edit also matched
+the edited oracle. Wall times were 1,643.12 s, 37.78 s and 741.08 s, with
+peak RSS of 2,671,372, 992,492 and 2,414,960 KiB. Cold graph
+construction took 670.10 s, IR lowering 123.70 s and held compilation
+726.66 s. The ready graph took 1.55 s. The edit rebuilt the graph in
+680.30 s and spent 9.79 s on IR. The shared host and architecture
+differ from the earlier run, so these times cannot establish a speedup.
+
+The cutover differentials exercised templates, observable import
+arguments, lambdas, generator expressions, closed receivers, exception
+groups, delegation, type parameters, three pattern families, async
+unwinding, class arguments, comprehension capture, attribute protocols
+and two forms of method argument suspension. All 17 matched CPython
+3.15.2 stdout on both native dev backends across the repairs and on
+linked Wasm at `ab395c9653`. The asyncio unwind case matched all 1,365
+bytes. These witnesses exercise execution paths. The Lib count above
+measures issuance only.
+
+On Linux AArch64 at `d172d0eaf9`, an LLVM dev full SQLGlot build against
+target 3.15 compiled 173 modules with no cached bodies. The guest matched
+all 58,114 CPython 3.15.2 output bytes. CPython code objects identified
+5,183 optimized synchronous source definitions and lambdas without cells
+or free variables. Rust lowered 5,033 through callable publication and 51
+through Rust initializers. Of the rest, 63 hit a generator expression and
+17 a lambda. Conditional compilation skipped 18 under `TYPE_CHECKING` and
+one Windows-only definition. Another 4,204 optimized code objects were
+generated annotation functions. The four missing records across *all*
+execution kinds were two closure owners and their nested functions in
+`importlib.metadata._functools`.
+
+Cold wall time was 242.54 s and ready wall time 6.55 s. Maximum resident
+sizes from GNU time were 2,237,012 and 943,144 KiB respectively. The
+cold graph took 103.55 s, IR lowering 32.84 s and held compilation
+98.24 s. Ready graph time fell from 132.78 s at `ee99741d2c` to 0.079 s
+after the new client stopped repeating settlement. Appending a print to
+the entry invalidated that result. The edited guest matched all 58,127
+bytes. The edit took 122.70 s wall and 1,987,036 KiB, including 109.25 s
+in graph construction. Separate runs on a shared host do not qualify a
+throughput improvement.
+
+The cold SQLGlot build at `b86ecc97de` assigned 843 emitted functions (56,076 operations)
+to Rust and 10,461 (1,533,078 operations) to Python. The aggregate includes initializer
+work. Adding its initializer detail again overcounts by 57 Rust and 13 Python functions.
+Only 786 of 5,562 callable adoption decisions accepted a Rust body. Emitted functions include
+synthetic code, and an absent source record bypasses adoption entirely.
+
+At `ddb7b00788`, SQLGlot adopted 1,772 Rust callables. First refusals for call
+binding fell from 2,287 to 80. The build matched 58,114 bytes of CPython 3.15.2 output.
+Three cached modules preclude a cold comparison. Dispatch still declined 1,235 offers.
+
+The cold LLVM dev full build at `db289d5fb7` compiled all 181 modules, including
+16 Rust initializers. It emitted 2,292 Rust bodies (140,360 operations) and 9,009
+Python bodies (1,433,475 operations). Linux AArch64 wall time was 362.10 s and
+peak RSS was 4,636,216 KiB. All 58,114 output bytes matched CPython. There is
+no matched timing control. The product accepted 2,220 callable offers. Dispatch
+declined 2,179, source support 1,226, capture 194, frame layout 111 and call form
+one. These counters cover attempted adoptions across all execution kinds.
+
+Count synchronous cell-free source owners separately. Pair code objects compiled
+by CPython against the actual worker paths, using opcode positions for same-line
+definitions. Of 5,385 paired functions and lambdas, Rust offered 4,651. All
+734 refusals had a cause, led by starred expressions (172), call binding (97),
+name acquisition (90), list comprehensions (76) and imports (76). All 4,350
+unpaired code objects were generated annotation helpers. Count adoption separately for each
+paired owner, including owners in accepted Rust initializers.
+
+For pinned CPython 3.15.2 Lib, including tests, pair optimized synchronous code
+objects without cells or free variables with their function or lambda by name
+and first line. This first pass excludes 35 ambiguous pairs, 11 files with
+syntax errors and 1,037 unmatched code objects including 955 annotation helpers.
+
+| Source | Rust offers among 62,240 pairs | Added coverage |
+| --- | ---: | --- |
+| `7de47787a0` | 27,624 | Lexical calls and loads |
+| `da0db3726b` | 31,050 | Short circuiting, loops, raises, assertions and unbound checks |
+| `8d9a2abb07` | 39,928 | Registered binary operations, assignment targets, numeric literals and assignment expressions |
+
+Every other pair had a refusal. At `8d9a2abb07` the first causes included
+7,474 with statements and 3,281 try statements. Both Linux AArch64 native dev
+backends matched CPython on the control-flow and operator witnesses, including
+the zero-trip unbound read that failed at `84c7199875`. Offers measure source
+production. Adoption and emitted cost require the product checks above.
+
+With opcode positions resolving those 35 pairs, `9e736b33bf` offered 49,077 of
+62,275 pinned Lib owners. Native compilation exposed an exception-level mismatch
+in `sys._current_stream`. Handler guards must acquire a level only on failure.
+The fix in `db289d5fb7` initially left old guards in stored bodies because the
+publication key omitted the new emitter. Cargo and the publication digest now
+walk the same emitter, identity and lowering-model source trees.
+
+At `89771c3dc4` the reused store emitted the corrected guards. Both native
+dev backends matched CPython on eight protected-flow differentials and a
+separate witness for cleanup replacement, loop transfers, captured builtin
+aliases and local names colliding with transport identifiers. Allocate lexical
+slots from the complete code layout before lowering reachable statements.
+This preserves dead declarations and avoids a module-wide temporary-name
+veto. Each synchronous final suite runs with its own region removed, so
+a new transfer replaces the pending one and can only unwind outer regions.
+
+At `f39335911e`, Rust offered 55,090 of the same 62,275 direct, cell-free
+CPython 3.15.2 Lib owners. The census compiled 2,049 files. Eleven files
+failed CPython syntax admission. Another 1,037 code objects had no direct
+source owner, including 955 generated annotation functions. No paired
+owner lacked a result. The first missing constructs for the remaining 7,185
+were 2,362 class statements, 1,738 function definitions, 937 imports, 546
+from-imports, 540 lambdas, 507 generator expressions, 290 matches, 129 async
+definitions, 62 exception groups, 34 execution-kind refusals, 22 template
+strings and 18 type aliases. These are body offers before graph admission.
+
+Two independent defects affected calls. Positional
+arguments must transfer their stack references to the call even if it fails.
+Otherwise destructors in `args_kwargs_eval_order.py` run in a different order.
+After `b3d79e32ba` both native dev backends matched CPython on all 17 selected
+expression differentials. Do not drop transfer for a direct builtin when doing
+so can reorder multiple finalizers. Separately, an immediate write in a module
+initializer can change the builtin a previously defined function sees. The
+[writer proof](verified_namespace_premises.md#design) must include it.
+
+On Linux AArch64 at `d07213f706`, the cold SQLGlot LLVM dev full build
+visited 181 modules with no module hits. Rust emitted 5,196 bodies and
+549,780 operations, including 24 initializers. Python emitted 6,082 bodies
+and 966,972 operations. The product matched all 58,114 bytes of the CPython
+3.15.2 result. The admission path accepted 5,092 bodies, refused 167 layouts
+and lacked 660 bodies across execution kinds. A separate pairing of CPython
+code objects with source definitions found 5,210 offers among 5,385 eligible
+owners. First refusals were 70 generator expressions, 45 from-imports,
+36 imports, 16 lambdas and 8 nested definitions. The other 4,350 objects
+were generated annotation functions. Offers do not establish adoption. The
+next boundary is to publish callable bodies against the settled import and
+frame facts and record the result for each owner.
+
+That revision failed nine of eleven small review programs on each native
+backend. At `6578cd181d` all eleven matched CPython 3.15.2 on LLVM and
+Cranelift dev. Both class reads and writes use the active class mapping.
+A method that reads the class before construction finishes checks its free
+cell. A returning expression stays live through the final suite, including
+the evaluation of a replacement return. A superseding transfer releases
+the displaced value before unwinding the next region. Exceptional context
+exit reads the stored traceback directly. Normal handler exit restores the
+previous exception before clearing the target. An expanded call reports the
+non-mapping type under the 3.15 contract.
+
+A frame reference alone does not make the caller's locals writable. The
+namespace summary follows a saved frame factory through local copies and
+loops. A capture, a possible proxy store, an unknown callback provider or a
+frame passed to opaque code can expose a frame. A metadata read cannot.
+Reading a suspended generator's frame does not by itself select an active
+caller. Uses of its locals or back link have their own consumers. At
+`b1b65b7e61` the read-only uses in `types` and `logging` made the graph
+discard argument bindings needed to follow computed imports. Two builds
+omitted eight Spark and Spark2 modules. At `62ef5be495` both native dev
+backends returned the changed value 99 through each of four direct and
+indirect frame access paths, including a saved factory and two helpers.
+The cold and ready products both matched all 58,114 oracle bytes.
+
+The following pair used Linux AArch64, the full SQLGlot workload, LLVM
+dev and a 3.15 target. Each revision first built a separate small program
+to prepare its compiler and runtime. Both cold application caches started
+empty. The ready measurement rebuilt the same application in its own
+cache. Times are seconds from product diagnostics.
+
+| Revision | Cold | Graph | IR lowering | Backend daemon | Ready | Cold peak RSS (KiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| `4aa745dd67` | 401.46 | 211.51 | 45.55 | 132.60 | 11.82 | 4,638,440 |
+| `62ef5be495` | 369.44 | 209.86 | 37.02 | 112.40 | 9.38 | 4,660,796 |
+
+The earlier 497 s build included artifact construction. Trunk itself
+required a compiler source build during preparation here, taking 70.56 s
+in entry resolution. With artifacts prepared, cold entry resolution was
+2.99 s on trunk and 2.54 s on the branch. Backend preparation was
+5.42 and 4.62 s. At `62ef5be495` Rust emitted 549,916 operations and
+Python emitted 966,972. Body counts and admission totals agreed with
+`d07213f706`. The branch ran first. System CPU pressure during the
+cold run totaled 6.76 s on the branch and 21.61 s on trunk. This pair
+isolates preparation costs. It cannot establish a repeatable speedup.
+
+At `ac4d201b17` the syntax response records whether the source owns
+callable bodies. After initializer selection, one publication uses the
+admitted import hook and registry facts to return bodies and refusals
+together. A held initializer already owns its declarations. The call ABI
+puts variadic positionals before keyword-only arguments. The frame keeps
+CPython's order, with keyword-only names before the variadic name. The
+mixed signature in `args_kwargs.py` checks both the result and
+`co_varnames`. It and five other fixtures covering argument evaluation,
+builtin replacement, module attribute hooks and import semantics matched
+CPython 3.15.2 on both native dev backends and linked Wasm.
+
+The earlier Linux AArch64 census at `ac4d201b17` paired CPython 3.15.2 code objects with source
+definitions and lambdas in pinned Lib (`5e58eaad7c`). It used the first
+decorator line and name, then instruction positions for 35 collisions.
+Of 2,060 files, 11 failed CPython compilation. There were 62,275 optimized
+synchronous source owners without cells or free variables. The separate
+1,037 compiler-generated code objects include 955 annotation evaluators.
+The Rust publisher classified every source owner with the canonical
+import hook and an empty fixed registry. It issued 56,448 bodies.
+First refusals were 2,408 class statements, 1,775 nested functions, 564
+lambdas, 521 generator expressions, 292 matches, 129 async definitions,
+62 exception group handlers, 34 generic functions, 22 template strings,
+18 type aliases and two layout disagreements at assignments preceding
+generic classes. These are offers. An application must also bind each
+offer to its actual frame and demonstrate execution.
 
 The no-change check (`build_early_cutoff.md`) and the rest of the CLI driver are independent
 frontiers; they do not wait on this order.
@@ -877,11 +2174,117 @@ these two obligations independently.
 
 ## Where call binding lives
 
-The frontend emits the generic form of every call: a load of the callee and `CallFunc`. The IR
+For a positional source call, load the callee and use `CallFunc`. The IR
 binds it from SSA identity (a closure-free `func_new` value, an init-dominated cell read) and
 whole-program no-writer facts. No frontend classifies callees, and nothing checks agreement
 with the Python binding index; CPython is the oracle. Stage status and receipts live in
 [call_anatomy.md](foundation/call_anatomy.md), stage 3.
+
+An ordinary global read uses the active compiled frame's globals and captured builtins.
+Preserve the loaded object before evaluating arguments, including arguments that can change
+the binding. CPython's CALL transfers every operand, including the callee, on both
+success and failure. The expanded instruction holds the callee through the call.
+The compiler's helper calls can borrow. A generated borrowing runtime entry requires
+a proven builtin load or an exact SSA alias. For transferred operands, retain the
+source instruction if two or more argument releases could be ordered. The builtin
+itself is permanent. The four destruction-order failures at `0075fe41a9` in
+`args_kwargs_eval_order.py` illustrate why the source emitter cannot assume a
+borrowing callee. Follow the shared Python value
+forwarding relation across frame stores and captures. Preserve publication and
+reference custody even when the call folds. Only remove the load if all its uses folded. Passing
+that object as an argument, forwarding it on an edge or returning it still needs the object.
+An unproved namespace or an unknown receiver retains dynamic dispatch.
+
+At `ddb7b00788` the fold bound the call but left one global lookup per iteration on
+`direct_len`. On Linux AArch64 release the lookup cost about 1,200 instructions per
+iteration on both backends. Removing the unused load at `7cd365564d` restored five runtime
+entries per iteration. Callgrind measured 1,186.86 instructions on LLVM and 1,247.88 on
+Cranelift against 1,186.90 and 1,248.23 at `8d13091c13` (40,000 minus 20,000 iterations).
+This measures one bound client. SQLGlot at `d07213f706` had 1,647
+refusals. Of those, 1,456 across 144 modules cited a possible computed or
+indirect write into builtins. A reachable writer must remain a veto until
+[the namespace analysis](verified_namespace_premises.md) proves its keys
+or excludes mutation.
+
+A positional call can have a different physical argument vector. The
+generator derives the fixed prefix, surplus tuple and keyword-only defaults
+from the same callable metadata the runtime binder consumes. Build a tuple
+only for packed signatures, with the call's exception destination and no
+additional async poll. Keep the original call for allocating defaults,
+required missing arguments or transfers with observable release order.
+
+On the same Linux arm64 release route at `41530a051f`, both backends
+matched CPython on all four programs at 20,000 and 40,000 iterations.
+The table uses the difference in Callgrind instruction references divided
+by 20,000. Runtime entry counts come from separate instrumented binaries.
+The baseline is `8d13091c13`.
+
+| Program | LLVM before | LLVM after | Cranelift before | Cranelift after | Runtime entries before → after |
+|---|---:|---:|---:|---:|---:|
+| Alias of len | 2,734.30 | 298.00 | 2,802.55 | 420.95 | 2 → 1 |
+| max over map | 13,100.10 | 10,986.01 | 13,218.23 | 11,135.39 | 22 → 20 |
+| Direct len | 1,186.78 | 1,186.59 | 1,248.13 | 1,248.14 | 5 → 5 |
+| Held-out abs | 1,125.87 | 1,125.69 | 1,188.69 | 1,188.65 | 5 → 5 |
+
+The alias no longer calls the generic entry. The packed case at
+`d07213f706` had regressed to 15,683.25 on LLVM. Binding both packed
+calls eliminated two generic dispatches and two of three lookups. A live
+lookup remains for the argument object. Alternating old and new binaries
+twice at 50,000 and 250,000 iterations gave differences below 0.08
+instructions per iteration in either direction for direct len and held-out
+abs. These process totals include startup and shutdown.
+
+The Linux x86-64 release comparison at `ab395c9653` used the same
+baseline, programs, iteration counts and CPython 3.15.2 oracle. Each
+instrumented and ordinary executable matched. These are Callgrind
+instruction references per iteration and separate runtime entry counts.
+
+| Program | LLVM before | LLVM after | Cranelift before | Cranelift after | Runtime entries before → after |
+|---|---:|---:|---:|---:|---:|
+| Alias of len | 3,025.24 | 357.43 | 3,083.16 | 443.04 | 2 → 1 |
+| max over map | 14,018.98 | 11,697.24 | 14,123.26 | 11,837.95 | 22 → 20 |
+| Direct len | 1,395.12 | 1,394.70 | 1,487.02 | 1,486.86 | 5 → 5 |
+| Held-out abs | 1,339.22 | 1,338.89 | 1,436.07 | 1,435.81 | 5 → 5 |
+
+At `b7bd2c51bb` the direct len loop cost six extra instructions on
+Cranelift. The module acquired a unique tuple from the constant pool.
+The hot generated text contained five more moves and one more jump.
+Leaving the tuple at its single evaluation restored the original
+module operation sequence. Two alternating comparisons at 50,000 and
+250,000 iterations put the whole-process differences for direct len
+and held-out abs between −0.040 and +0.054 instructions per iteration.
+At 131,072 iterations the dynamic counts at hot addresses in the
+generated text matched exactly, including remainders. Direct len took
+488 instructions per iteration there on LLVM and 580 on Cranelift.
+Held-out abs took 457 and 554. These figures exclude the runtime.
+The table above includes it.
+
+The AArch64 release comparison at `0b7487ae03` against `8d13091c13`
+also counted native instructions between loop headers, including runtime
+calls. Valgrind 3.26.0 could not decode a Cranelift vector store on this
+host. GDB 17.1 used the core registers to step each executable after
+48 visits to a loop header. Every nonsequential program counter transition
+was a branch. The symbol-bearing and stripped builds had byte-identical
+`.text` sections. The stepped and ordinary runs at 128 iterations and the
+separate runtime census runs at 20,000 and 40,000 matched CPython 3.15.2.
+The table gives the mean over two full input cycles, six iterations for
+max over map and eight for the other three programs.
+
+| Program | LLVM before | LLVM after | Cranelift before | Cranelift after | Runtime entries before → after |
+|---|---:|---:|---:|---:|---:|
+| Alias of len | 2,727 | 298 | 2,795 | 421 | 2 → 1 |
+| max over map | 13,027.83 | 10,958.50 | 13,145.83 | 11,104.50 | 22 → 20 |
+| Direct len | 1,187 | 1,187 | 1,248 | 1,248 | 5 → 5 |
+| Held-out abs | 1,126 | 1,126 | 1,189 | 1,189 | 5 → 5 |
+
+Direct len and held-out abs matched the baseline on every measured iteration.
+LLVM whole-process Callgrind deltas across two alternating 200,000-iteration
+comparisons ranged from −0.024 to +0.051 instructions per iteration.
+Repeating these probes at `7b8703efcf` matched all 60 individual
+instruction counts from `0b7487ae03` and the runtime entry deltas in
+all eight cells. The run at `e09580afe8` again matched all 60 counts and
+all eight runtime deltas against `7b8703efcf`. The measurements cover
+these programs and inputs only.
 
 ## Porting method
 
@@ -1001,6 +2404,20 @@ both key/value pairs before calling their hashes. These cases rule out a model
 that evaluates and materializes each operand in one step.
 
 ### Region transitions
+
+An edge into a fused consumer resumes the yielded activation exactly when
+the old header dominates its source. A forward walk from the body can
+cross a break and the enclosing loop's latch, misclassifying the next
+activation as a resume. Only an executable entry establishes identity.
+See [LLVM loop terminology](https://llvm.org/docs/LoopTerminology.html)
+(Apache-2.0 with LLVM exceptions). Use the existing full CFG dominators.
+
+A suspended protected region keeps both its label and whether it has
+already pushed its exception level. Replaying a lexical marker cannot
+push again or make an existing level lazy. Either error changes which
+handler the next pop removes. See CPython 3.15.2 `Python/codegen.c`
+5289–5298 (PSF-2.0) and [pushdown exception analysis](https://arxiv.org/abs/1302.2692)
+(research only). Joining just the target labels discards stack order.
 
 A pending completion carries its value or exception identity and its typed
 destination. Synchronous edges pass live values through TIR block arguments.
@@ -1349,6 +2766,34 @@ the methods' `self.<name>` stores, so it is a per-class summary, not per-functio
 
 ### Function and runtime identity across stages (HF-1086)
 
+**Removing the reverse translator from production, 2026-12-13.** Cranelift and
+LLVM retire source operations after local optimization. All later transforms,
+terminal ownership and rewritten-function dumps use typed bodies. The reverse
+translator remains in test fixtures for the wire and its lift. Delete those
+fixtures with the last wire producer. Source partitioning, including the
+statement budget, continuation, frame and error protocol, still runs before
+the lift. No post-cache pass re-creates source names, partitions the projection,
+then optimizes the new chunks from scratch.
+
+On molt-linux AArch64 at `23b52dff92` (probe `3950e4c0`), full-profile
+`import threading` at the 2,000-op default projected two bodies and split
+neither. At 500 ops the second pass projected 103 bodies and split six
+into 15 chunks. Interleaved on/off/off/on builds printed `threading`.
+The affected definitions produced 596,484 bytes with the second split and
+361,160 without it. Summed Cranelift assembly durations for those definitions
+were 742/658 ms with and 352/297 ms without. Process walls were 21.10/13.72 s
+and 13.50/15.88 s respectively. The wall ranges overlap. Peak RSS fell from
+342,932/327,740 to 319,408/316,548 KiB. The largest affected terminal body
+grew from 970 to 2,163 ops, below the existing 4,000-op deferred flush budget.
+The flush still fires at 16 functions or 4,000 terminal ops and admits a
+single oversized body. This policy bounds accumulated work between flushes.
+
+The second partition never bounded indivisible statements or growth after
+module transforms. A 1,300-append function had 13,022 ops before and after
+module optimization and 14,329 after ownership. Both routes emitted the
+whole body and printed `1300`. This qualifies retirement of the redundant
+pass on the measured cell. It gives no universal per-body size guarantee.
+
 The December 7 census at `049f237222` found 25 joins on a name and 194 string-keyed
 identity sites. Of those 219, 173 consume SimpleIR and can retire with it when the Rust
 front half carries function IDs through to the backend. The counts below describe
@@ -1596,12 +3041,11 @@ capture even when the previous record remains available for reusable inputs.
 If a higher-priority provider appears during lowering, reject publication and
 preserve the previous product. A subsequent build resolves the new provider.
 
-While the public driver still assembles a Python graph, its retained graph
-reader reuses the admitted entry snapshot. Runtime-import custody recomputes
-relocated AST digests from the same snapshots that qualified graph replay.
-Graph record publication uses captured source bytes still held by discovery.
-The final product publication checks those input generations against the
-live filesystem.
+The driver consumes the entry, ordered modules and lowering plan in the
+same filesystem result. It verifies that the requested entry owns the
+returned slot. A refused entry stops the build before body publication.
+The remaining per-source Python import-scan records serve separate readers.
+They no longer determine the program graph.
 
 The product record, settled source graph and completed lowering plan have
 separate admission checks. A verified product can skip compilation. When the
@@ -1615,9 +3059,8 @@ observations. Use the existing `validate_inputs` publication callback before
 committing native and linked Wasm outputs. A failed or superseded revision
 keeps the previous admitted result and any published product. The staged owner
 keeps its filesystem database and accepted graph across requests in one
-workspace in a single session. Normal commands open new connections. Before
-retiring persistent Python graph replay, retain the accepted compiler inputs
-and query state in the resident compiler across connections and qualify them
+workspace in a single session. Normal commands open new connections. Qualify reuse
+of accepted compiler inputs and query state across resident connections
 against the current workspace, compiler identity, target and search policy.
 Request-local publication state stays with the request. An incomplete change
 set or a directory replacement starts a fresh filesystem database. A tree
@@ -1683,11 +3126,10 @@ selection, runtime registry obligations and the lowering plan.
 Validate each reached native artifact with the existing manifest, ABI,
 symbol, export and support-source checks.
 
-Python owns entry resolution and graph discovery on the ordinary build
-today. Rust owns its syntax and dependency scheduling. Retire Python graph
-augmentation, persistence and replay when the held result supplies every
-ordinary consumer. The deletion tree must drive cold and edited builds
-through the same owner. Qualify Windows host capture and the production
+Ordinary builds consume Rust entry resolution, graph discovery and
+dependency scheduling through the held result. Cold and edited builds
+must both preserve the same provider and diagnostic contracts.
+Qualify Windows host capture and the production
 feature set separately from the native and Wasm guest targets.
 
 The resolver and its last admitted graph can transfer together to the next
@@ -1759,16 +3201,11 @@ source in an unsupported codec from the held bytes, and use the entry error
 before admitting the emission toolchain. A refused import
 supplies the existing guest error stub and stops lookups of children beneath a
 refused package. I/O failures, replaced captures and SDK digest mismatches
-fail the build input check. Ordinary builds still admit the
-graph through Python discovery or replay and still lower general source bodies
-in Python. Retiring those producers requires the cold and retained Rust graph
-routes to supply the same authoritative inputs to lowering and publication.
-
-Verify the graph cutover on ordinary cold and edited builds with tripwires at
-Python physical entry selection, graph discovery, augmentation, replay and
-the second lowering-plan request. Assert that the held Rust route executed and
-compare its ordered provider and graph decisions with captured reference
-observations. Keep the eligible product-hit control and force an edit through
+fail the build input check. Ordinary builds no longer run Python graph
+discovery, augmentation or whole-graph replay. The `discover_program`
+response includes the lowering plan. Compare its ordered provider and graph
+decisions with the target oracle on cold and edited builds. Keep the eligible
+product-hit control and force an edit through
 the resident compiler to distinguish graph reuse from skipping the compiler
 entirely. Remaining body lowerers consume the settled result. Verify their
 cutover with tripwires at the replaced
@@ -2094,7 +3531,12 @@ built from the same roots. The test runs the same flags. `-S` follows E3: with
 `importlib.machinery.PathFinder.find_spec` (and the builtin and frozen
 importers). The differential compares, module by module, the provider kind,
 the file relative to its root, the package flag and the ordered namespace
-portions. The universe is every module in the pinned `Lib` and every module
+portions. The subject uses the build's release declaration for both provider
+queries and closure checks. Only indexed members can resolve from the pinned
+root. The comparison tags a reached file from either stdlib root by its
+relative path and continues to check the package flag. Omitting the release
+declaration made all 71 upstream members appear absent on 3.15.
+The universe is every module in the pinned `Lib` and every module
 under the corpus packages. Closure soundness compares CPython's imports while
 running each corpus entry with the program's module set.
 [Resolution differential](../../tests/test_import_resolution_differential.py)
@@ -2113,19 +3555,33 @@ user sees.
 | E6 | Native extensions load only from admitted, source-built packages. CPython loads any `.so` on the path. | Existing build error: `module <importer> imports <name> (<path>), which resolves under an external root outside every admitted external package; admit its package ... or move it under a program root`. |
 | E7 | Resolution follows the declared target platform and Python minor, not the host. | New in 1a: build error `module <name> is not available for target <platform>/<minor>`, when only another target provides it. |
 
-The stated E4 map for pure-Python stdlib modules. CPython 3.15.2 imports each
-one on the SQLGlot build's route; the patched importer named here does not,
-because the Molt provider does that importer's work.
+For closure, start at the script, following successful import edges.
+Record fast-path imports of modules CPython already loaded and requests
+through importlib. Isolated startup, the runpy harness and the observation
+code have their own roots. A module they import also counts if the program
+requests it. The [resolution differential](../../tests/test_import_resolution_differential.py)
+owns the exact E4 edge map in `_PROVIDER_EDGES`. It ends a CPython
+implementation dependency only at its patched importer. Both CPython
+endpoints must come from its stdlib and the importing provider must come
+from Molt's stdlib. A direct program import, another importer and a local
+module shadowing the provider still require resolution.
 
-| CPython module | CPython importer | Molt provider |
-|---|---|---|
-| `re._casefix`, `re._compiler`, `re._constants`, `re._parser` | `re` | The `molt_re_*` Rust intrinsics behind the patched `re` |
-| `ast`, `dis`, `token`, `tokenize`, `linecache` | `inspect` | The `molt_inspect_*` Rust intrinsics behind the patched `inspect` |
-| `linecache` | `traceback` | The `molt_traceback_*` Rust intrinsics behind the patched `traceback` |
-| `_py_warnings` | `warnings` | `_warnings` and the `molt_warnings_*` Rust intrinsics behind the patched `warnings` |
-| `email` | `importlib.metadata` | The Rust intrinsics behind the patched `importlib.metadata` |
-| `_missing_stdlib_info` | `traceback` | Absent by design. CPython's build writes it to describe that build's disabled extensions; pinned `traceback.py` imports it inside `try`/`except ImportError` |
-| CPython's generated POSIX build table | `sysconfig` | [Molt derives configuration from the running binary](sysconfig_build_values.md). Only the exact stdlib source loaded by the oracle's `sysconfig` as its build variables must be absent. Program roots and other sources still require ordinary resolution. |
+On the SQLGlot route the patched providers use the following facilities.
+
+- Regular expressions, JSON and formatting use the Rust engine, codec
+  and string operations. Date, decimal and heap operations use intrinsics
+  in the public modules.
+- Annotation evaluation, signatures, data class fields and typing use
+  compiler metadata and runtime primitives. The traceback and warning
+  providers own their formatting. CPython's generated list of disabled
+  extensions describes that CPython build.
+- The metadata provider uses the runtime package index. The path provider
+  uses the shared path, stream and file metadata owners. Threads and
+  weak containers use the runtime registry and weak container operations.
+
+For `sysconfig` only the oracle's own generated POSIX build variables
+may be absent. [Molt derives configuration from the running binary](sysconfig_build_values.md).
+Program roots and other sources still require ordinary resolution.
 
 Three more stated classes count in the differential's summary, not as
 failures. "Unavailable (HF-855)": a module, or a data directory inside a
@@ -2196,8 +3652,8 @@ patched stdlib, not exceptions.
   native-method write table and the import-spec attributes moved into the identity catalog, which
   projects them to Python and Rust. Before deletion the Rust summary matched the Python one on
   3,212 of 3,212 comparable sources (host stdlib at minors 12 and 14, Ruff's corpus, SQLGlot, and
-  1,064 native support slices); 431 of those cases (Ruff's corpus and construct-covering stdlib
-  sources, 1.98 MB of JSON lines) are the recorded vectors of `namespace_summary_vectors.rs`. Measurements: see
+  1,064 native support slices). Those recorded vectors were deleted on 2026-12-13 with the other
+  Python-mirror tests. Measurements: see
   the HF-938 row.
 - Next (HF-938, integrator decision of 2026-11-30): the binding solve becomes Molt's single
   closed-world analysis, not a port of the Python fixpoint. Part 1 is per-module tables built from
@@ -2226,10 +3682,10 @@ patched stdlib, not exceptions.
   `python_builtin_shapes.py`), keyed `globals()` methods, and class bodies started from the bindings
   captured at their definition. The recorded-premise adapter (`premise.rs`) gives Python's
   callback-writable set on all 375 recorded analyses (five-import and SQLGlot). Oracle: the five-import
-  program's 163 module-body binding analyses recorded from the Python producer
-  (`tests/fixtures/molt_discovery/module_bindings.jsonl.gz`, 278 KB, written by
-  `tools/record_discovery_vectors.py`); 35,245 of 35,377 module- and class-body expression identities
-  agree, and the crate test fails below that count. The Rust transfer also projects function,
+  program's 163 module-body binding analyses recorded from the Python producer;
+  35,245 of 35,377 module- and class-body expression identities agreed. On 2026-12-13 the
+  recorded-vector agreement tests and their fixtures were deleted: they only mirrored the
+  Python pipeline, and their recorder was gone. The Rust transfer also projects function,
   lambda, and generator-expression units. The five-import and SQLGlot replays agree on import
   lists, source bindings, and source sites for all 11,442 replayed module and owner scans. Other
   projections still differ, including callable and element provenance, call imports, and demands.
@@ -2293,7 +3749,16 @@ The public module-graph query can reuse a source and its binding result inside
 the build's Rust frontend process. Syntax admission retains the exact target and
 source generation in an `Arc<ProgramSource>`. A demanded body builds its immutable
 module tables on first access. Queued bodies from the same source can share the
-initializer solve. A changed file triggers digest validation against the caller's
+initializer solve even when the worklist alternates between modules.
+The previous single slot evicted a live fixpoint on every source switch.
+Each operation now owns at most one ordinary fixpoint per reached module.
+A module index selects a candidate. The source generation, policy inputs
+and observed callback reads must still agree. Contextual argument values
+remain separate solves. Compare [rustc queries](https://rustc-dev-guide.rust-lang.org/query.html)
+(MIT/Apache-2.0) and the hybrid incrementality paper above. Reordering
+the demand queue cannot prove that an earlier module is finished.
+
+A changed file triggers digest validation against the caller's
 snapshot. A weak reference allows a withdrawn or superseded source to be released.
 
 A transfer contains the owner’s declaration, result provenance, calls, argument
@@ -2449,10 +3914,10 @@ its closing line. Inside an edit, only a unique, byte-identical load of a
 name subscription and its two name operands at the same coordinates can
 retain a source witness.
 
-Persisted Python replay compares the complete fresh result digest for each
-changed query that requires evaluation. It reattaches the typed writer
-witnesses to revalidated coordinates and rechecks resolver topology and source
-leases before publication. The separate resident Rust settled-program store
+Before the cut, persisted Python replay compared the complete result digest
+for each changed query, reattached the typed writer witnesses to revalidated
+coordinates and rechecked resolver topology and source leases before
+publication. The resident Rust settled-program store
 rechecks its positive and negative catalog reads and consulted source leases
 on reuse.
 

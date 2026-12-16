@@ -27,17 +27,17 @@ from collections.abc import (
 )
 from contextlib import contextmanager
 from contextvars import ContextVar
-from copy import copy
 from dataclasses import dataclass, field, fields, replace
 from itertools import zip_longest
 from threading import Event, RLock
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, Literal, Sequence, assert_never, cast, overload
+from typing import TYPE_CHECKING, Final, Literal, Sequence, assert_never, cast
 
 if TYPE_CHECKING:
-    from _collections_abc import dict_items, dict_keys, dict_values
+    pass
 
 from molt.compiler_analysis.python_identity_catalog_generated import (
+    MappingWriteScope,
     CODE_EXECUTION_CALL_IDENTITIES,
     DYNAMIC_IMPORT_CALL_IDENTITIES,
     DYNAMIC_IMPORT_MODULE_IDENTITIES,
@@ -157,7 +157,6 @@ from molt.compiler_analysis.builtin_binding_guards_generated import (
     BUILTIN_BINDING_GUARD_BITS,
 )
 from molt.compiler_analysis.python_builtin_shapes import (
-    MappingWriteScope,
     builtin_call_shape,
     builtin_mapping_write_scope,
     builtin_method_call_shape,
@@ -219,7 +218,6 @@ from molt.compiler_analysis.python_effects import (
 )
 from molt.compiler_analysis.python_imports import (
     ModuleImportContext,
-    _ImportInitializerCache,
     import_metadata_target_name,
     import_call_fallback_operand,
     is_compiler_intrinsics_module,
@@ -815,33 +813,6 @@ class _BindingState:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class _BindingEntryState:
-    environment: _BindingEnvironment
-    taint_epoch: int
-    maybe_invalidated_members: MemberMask
-    definitely_invalidated_members: MemberMask
-    namespace_values_unknown: bool
-    taint_domain: int
-    callback_deletions: int
-
-    def open(self) -> tuple[_StatePool, int]:
-        pool = _StatePool()
-        entry = _BindingState(
-            parents=(0,),
-            taint_epoch=self.taint_epoch,
-            maybe_invalidated_members=self.maybe_invalidated_members,
-            definitely_invalidated_members=self.definitely_invalidated_members,
-            namespace_values_unknown=self.namespace_values_unknown,
-        )
-        pool._states.append(entry)
-        pool._ids[entry] = 1
-        pool._binding_environments.append(self.environment)
-        pool._taint_domain_mask = self.taint_domain
-        pool._callback_deletion_mask = self.callback_deletions
-        return pool, 1
-
-
 type _BindingUpdate = tuple[
     int, IdentityMask, PythonStaticValue, StaticExpressionResult, int
 ]
@@ -898,18 +869,6 @@ class _StatePool:
         if slots != self._taint_domain_mask:
             self._taint_domain_mask = slots
             self.taint_domain_generation += 1
-
-    def deferred_entry(self, state_id: int) -> _BindingEntryState:
-        state = self._states[state_id]
-        return _BindingEntryState(
-            self._binding_environments[state_id],
-            state.taint_epoch,
-            state.maybe_invalidated_members,
-            state.definitely_invalidated_members,
-            state.namespace_values_unknown,
-            self._taint_domain_mask,
-            self._callback_deletion_mask,
-        )
 
     def add_callback_deletions(self, slots: int) -> None:
         """Record lexical slots some reachable code deletes through `nonlocal`.
@@ -2084,25 +2043,6 @@ class _StatePool:
             )
         )
 
-    def validate_members(self, state_id: int, members: MemberMask) -> int:
-        state = self._states[state_id]
-        maybe = state.maybe_invalidated_members & ~members
-        definitely = state.definitely_invalidated_members & ~members
-        if (
-            maybe == state.maybe_invalidated_members
-            and definitely == state.definitely_invalidated_members
-        ):
-            return state_id
-        return self.intern(
-            _BindingState(
-                parents=(state_id,),
-                taint_epoch=state.taint_epoch,
-                maybe_invalidated_members=maybe,
-                definitely_invalidated_members=definitely,
-                namespace_values_unknown=state.namespace_values_unknown,
-            )
-        )
-
     def overlay_summary_properties(
         self,
         state_id: int,
@@ -2855,120 +2795,6 @@ class _ObservedStateFrame:
         return self.accumulator
 
 
-class _BindingReplayRefused(Exception):
-    """A recorded transfer cannot reproduce this abstract execution."""
-
-
-@dataclass(slots=True)
-class _BindingFactAccess:
-    reads: set[object] = field(default_factory=set)
-    writes: set[object] = field(default_factory=set)
-    reads_existing: bool = False
-    enumerates: bool = False
-
-
-class _ObservedBindingTable[K, V](dict[K, V]):
-    """Record each job's access to facts supplied by earlier transfers."""
-
-    def __init__(
-        self,
-        values: Mapping[K, V],
-        *,
-        prior: tuple[Mapping[object, object], _BindingFactAccess | None] | None = None,
-    ) -> None:
-        super().__init__(values)
-        self.observing = False
-        self.access: _BindingFactAccess | None = None
-        self.prior = prior
-
-    def _read(self, key: object) -> _BindingFactAccess:
-        access = self.access
-        if access is None:
-            self.access = access = _BindingFactAccess()
-        if key in access.writes or key in access.reads:
-            return access
-        if self.prior is not None:
-            table, old_access = self.prior
-            if key in table and (old_access is None or key not in old_access.writes):
-                raise _BindingReplayRefused
-        access.reads.add(key)
-        access.reads_existing |= super().__contains__(key)
-        return access
-
-    def _enumerate(self) -> None:
-        if self.prior is not None:
-            raise _BindingReplayRefused
-        if self.access is None:
-            self.access = _BindingFactAccess()
-        self.access.enumerates = True
-
-    def __getitem__(self, key: K) -> V:
-        if self.observing:
-            self._read(key)
-        return super().__getitem__(key)
-
-    def __contains__(self, key: object) -> bool:
-        if self.observing:
-            self._read(key)
-        return super().__contains__(key)
-
-    @overload
-    def get(self, key: object, default: None = None, /) -> V | None: ...
-
-    @overload
-    def get(self, key: object, default: V, /) -> V: ...
-
-    @overload
-    def get[D](self, key: object, default: D, /) -> V | D: ...
-
-    def get[D](self, key: object, default: D | None = None, /) -> V | D | None:
-        if self.observing:
-            self._read(key)
-        return super().get(key, default)
-
-    def setdefault(self, key: K, default: V, /) -> V:
-        if self.observing:
-            access = self._read(key)
-            if not super().__contains__(key):
-                access.writes.add(key)
-        return super().setdefault(key, default)
-
-    def __setitem__(self, key: K, value: V) -> None:
-        if self.observing:
-            self._read(key).writes.add(key)
-        super().__setitem__(key, value)
-
-    def __iter__(self) -> Iterator[K]:
-        if self.observing:
-            self._enumerate()
-        return super().__iter__()
-
-    def __len__(self) -> int:
-        if self.observing:
-            self._enumerate()
-        return super().__len__()
-
-    def copy(self) -> dict[K, V]:
-        if self.observing:
-            self._enumerate()
-        return super().copy()
-
-    def keys(self) -> dict_keys[K, V]:
-        if self.observing:
-            self._enumerate()
-        return super().keys()
-
-    def items(self) -> dict_items[K, V]:
-        if self.observing:
-            self._enumerate()
-        return super().items()
-
-    def values(self) -> dict_values[K, V]:
-        if self.observing:
-            self._enumerate()
-        return super().values()
-
-
 @dataclass
 class _BindingTransferFacts:
     """Source facts accumulated by the initializer and deferred jobs before projection."""
@@ -3026,158 +2852,6 @@ class _BindingTransferFacts:
     def tables(self) -> tuple[dict[object, object], ...]:
         return tuple(getattr(self, item.name) for item in fields(self))
 
-    def watch_tables(
-        self,
-        prior: tuple[tuple[Mapping[object, object], _BindingFactAccess | None], ...]
-        | None = None,
-    ) -> tuple[_ObservedBindingTable[object, object], ...]:
-        watched = []
-        for index, item in enumerate(fields(self)):
-            table = _ObservedBindingTable(
-                getattr(self, item.name),
-                prior=None if prior is None else prior[index],
-            )
-            setattr(self, item.name, table)
-            watched.append(table)
-        return tuple(watched)
-
-
-@dataclass(frozen=True, slots=True)
-class _DeferredJobState:
-    entry: _BindingEntryState
-    scope_count: int
-    slot_count: int
-    observation_epoch: int
-    next_owner_token: int
-    callback_slots: int
-    callback_module_slots: int
-    callback_module_names: frozenset[str] | None
-    import_flow_required: bool
-    read_slots_prepared: bool
-
-
-@dataclass(frozen=True, slots=True)
-class _DeferredJobReads:
-    activation_groups: tuple[frozenset[PythonSourceKey], ...]
-    foreign_names: frozenset[str]
-    empty_module_expiry: bool
-    facts: tuple[_BindingFactAccess | None, ...]
-    earlier_scope_writes: frozenset[int]
-    state: _DeferredJobState | None
-    scope_end: int
-    slot_end: int
-    next_owner_token: int
-    callback_slots: int
-    callback_deletions: int
-    import_flow_required: bool
-    read_slots_prepared: bool
-
-
-class _DeferredJobRecorder:
-    def __init__(self, analyzer: _Analyzer) -> None:
-        self.tables = analyzer.transfer.watch_tables()
-        self.initializer_reads = analyzer._opaque_activation_reads.copy()
-        self.initializer_foreign_names = frozenset(analyzer._foreign_reads or ())
-        self.initializer_empty_expiry = analyzer._has_empty_module_expiry
-        self.jobs: list[_DeferredJobReads] = []
-
-    def run(self, analyzer: _Analyzer, job: _FunctionJob, state_id: int) -> None:
-        scope_count = len(analyzer.scopes)
-        slot_count = len(analyzer.slot_names)
-        queue_generation = analyzer._deferred_queue_generation
-        state: _DeferredJobState | None = _DeferredJobState(
-            analyzer.states.deferred_entry(state_id),
-            scope_count,
-            slot_count,
-            analyzer._namespace_observation_epoch,
-            analyzer._next_owner_token,
-            analyzer.callback_slot_mask,
-            analyzer.callback_module_slot_mask,
-            analyzer._callback_module_names,
-            analyzer._module_import_flow_required,
-            analyzer._module_read_slots_prepared,
-        )
-        for table in self.tables:
-            table.observing = True
-        groups: dict[frozenset[PythonSourceKey], None] = {}
-        earlier_scope_writes: set[int] = set()
-        analyzer._recorded_activation_groups = groups
-        prior_names = analyzer._foreign_reads
-        job_names: set[str] = set()
-        if prior_names is not None:
-            # A job owns the namespace reads behind its slot lookups, even
-            # when an earlier transfer already looked up the same slot.
-            analyzer._scope_slot_cache.clear()
-            analyzer._foreign_reads = job_names
-        prior_expiry = analyzer._has_empty_module_expiry
-        analyzer._has_empty_module_expiry = False
-        analyzer._deferred_scope_writes = (scope_count, earlier_scope_writes)
-        try:
-            analyzer._analyze_function_job(job, state_id)
-        finally:
-            analyzer._recorded_activation_groups = None
-            analyzer._deferred_scope_writes = None
-            analyzer._foreign_reads = prior_names
-            if prior_names is not None:
-                prior_names.update(job_names)
-            empty_module_expiry = analyzer._has_empty_module_expiry
-            analyzer._has_empty_module_expiry |= prior_expiry
-            accesses = tuple(table.access for table in self.tables)
-            for table in self.tables:
-                table.observing = False
-                table.access = None
-        # A replay may own the function and its comprehension scopes in one interval.
-        if (
-            not groups
-            or earlier_scope_writes
-            or len(analyzer.scopes) <= scope_count
-            or any(
-                scope.kind != "comprehension"
-                for scope in analyzer.scopes[scope_count + 1 :]
-            )
-            or analyzer._deferred_queue_generation != queue_generation
-            or analyzer.callback_module_slot_mask != state.callback_module_slots
-            or any(
-                access.reads_existing or access.enumerates
-                for access in accesses
-                if access is not None
-            )
-        ):
-            state = None
-        self.jobs.append(
-            _DeferredJobReads(
-                tuple(groups),
-                frozenset(job_names),
-                empty_module_expiry,
-                accesses,
-                frozenset(earlier_scope_writes),
-                state,
-                len(analyzer.scopes),
-                len(analyzer.slot_names),
-                analyzer._next_owner_token,
-                analyzer.callback_slot_mask,
-                analyzer.states._callback_deletion_mask,
-                analyzer._module_import_flow_required,
-                analyzer._module_read_slots_prepared,
-            )
-        )
-
-
-@dataclass(slots=True)
-class _InitializerPremiseReads:
-    names: frozenset[str] = frozenset()
-    metadata: dict[tuple[int, int], PythonModuleMetadataProof] = field(
-        default_factory=dict
-    )
-    frame_borrows: bool = False
-    deferred_names: set[str] = field(default_factory=set)
-
-
-@dataclass(frozen=True, slots=True)
-class _InitializerContinuation:
-    completion: PythonCompletionFlow[int]
-    observation: _ObservedStateFrame
-
 
 class _Analyzer:
     def __init__(self, policy: PythonBindingFlowPolicy, source_digest: str) -> None:
@@ -3195,9 +2869,6 @@ class _Analyzer:
         self._opaque_lexical_activations: dict[
             int, tuple[frozenset[PythonSourceKey], bool]
         ] = {}
-        self._recorded_activation_groups: (
-            dict[frozenset[PythonSourceKey], None] | None
-        ) = None
         self._foreign_universe = policy.foreign_namespace_universe
         self._foreign_reads: set[str] | None = None
         self._foreign_slot_bounds = (0, 0)
@@ -3206,10 +2877,6 @@ class _Analyzer:
         self._foreign_tainted_at_exit = False
         self._module_getattr_may_be_bound = False
         self._has_empty_module_expiry = False
-        self._initializer_premise_reads: _InitializerPremiseReads | None = None
-        self._capture_initializer: (
-            Callable[[PythonCompletionFlow[int]], None] | None
-        ) = None
         self.source_digest = source_digest
         self.states = _StatePool()
         self.transfer = _BindingTransferFacts()
@@ -3231,9 +2898,6 @@ class _Analyzer:
         self._future_annotations = False
         self._dependency_authority: PythonDependencyAuthority | None = None
         self.function_jobs: list[_FunctionJob] = []
-        self._deferred_queue_generation = 0
-        self._replaying_deferred = False
-        self._deferred_scope_writes: tuple[int, set[int]] | None = None
         self._queued_function_jobs: dict[tuple[PythonSourceKey, int, bool], int] = {}
         self._source_scopes: dict[
             tuple[PythonSourceKey, int | None, _ScopeKind], _Scope
@@ -3265,10 +2929,6 @@ class _Analyzer:
         self._binding_read_scopes: list[dict[int, set[PythonSourceKey]]] = []
         self._ast_admission: _PythonAstDigestAdmission | None = None
         self._node_keys: dict[ast.AST, PythonSourceKey] = {}
-
-    @property
-    def _eager_annotations(self) -> bool:
-        return self.policy.target_python < (3, 14) and not self._future_annotations
 
     def _node_key(self, node: ast.AST) -> PythonSourceKey:
         admission = self._ast_admission
@@ -3306,22 +2966,12 @@ class _Analyzer:
             and (self._node_key(node) in self.policy.declaration_only)
         ):
             return
-        if self._replaying_deferred:
-            raise _BindingReplayRefused
-        self._deferred_queue_generation += 1
-        reads = self._initializer_premise_reads
-        source_reads = self._foreign_reads
-        if reads is not None and source_reads is not None:
-            self._foreign_reads = reads.deferred_names
-        try:
-            module_bindings, lexical_bindings = self._activation_slot_bindings(
-                node,
-                scope,
-                state_id,
-                annotation_scope=annotation_scope,
-            )
-        finally:
-            self._foreign_reads = source_reads
+        module_bindings, lexical_bindings = self._activation_slot_bindings(
+            node,
+            scope,
+            state_id,
+            annotation_scope=annotation_scope,
+        )
         frame = self._active_lexical_frame if lexical_bindings else None
         history_index = None
         if frame is not None:
@@ -3568,7 +3218,6 @@ class _Analyzer:
         )
         existing = self._source_scopes.get(key)
         if existing is not None:
-            self._record_deferred_scope_write(existing)
             return existing
         scope = _Scope(
             scope_id=len(self.scopes),
@@ -3625,7 +3274,6 @@ class _Analyzer:
         if existing is not None:
             return existing
         assert self.module_scope is not None
-        self._record_deferred_scope_write(self.module_scope)
         slot = len(self.slot_names)
         self.module_scope.slots[name] = slot
         self.slot_names.append(f"{self.module_scope.scope_id}:{name}")
@@ -3642,13 +3290,6 @@ class _Analyzer:
         self.states.set_taint_domain(self._callback_taint_domain())
         self._scope_slot_cache.clear()
         return slot
-
-    def _record_deferred_scope_write(self, scope: _Scope) -> None:
-        # Execution mutates the scope that _new_scope returned. Slot admission
-        # and annotation capture also write directly to an existing owner.
-        observed = self._deferred_scope_writes
-        if observed is not None and scope.scope_id < observed[0]:
-            observed[1].add(scope.scope_id)
 
     def _foreign_name_known(self, name: str) -> bool:
         """Whether the policy states if other code writes ``name``: always for
@@ -3692,8 +3333,8 @@ class _Analyzer:
 
         Without a graph premise every global stays callback-exposed. With one,
         a callback rebinds only names declared ``global`` in deferred code,
-        own-namespace item writes and the names other code writes. A module
-        that reflects its own namespace dynamically keeps the whole namespace.
+        own-namespace item writes and the names other code writes. An unknown
+        write target leaves every global exposed to callbacks.
         """
         foreign = self.policy.foreign_namespace_writes
         if foreign is None:
@@ -3756,10 +3397,6 @@ class _Analyzer:
         result = PythonModuleMetadataProof(
             scope.activation_namespace_stable, frozenset(clean), frozenset(pristine)
         )
-        if self._initializer_premise_reads is not None:
-            self._initializer_premise_reads.metadata[(state_id, scope.scope_id)] = (
-                result
-            )
         return result
 
     def _slot_uses_lexical_storage(self, slot: int) -> bool:
@@ -3881,8 +3518,6 @@ class _Analyzer:
         if answer is None:
             answer = not sources.isdisjoint(opaque)
             self._opaque_activation_reads[sources] = answer
-        if self._recorded_activation_groups is not None:
-            self._recorded_activation_groups.setdefault(sources)
         return answer
 
     def _lexical_activation_is_opaque(self, scope: _Scope) -> bool:
@@ -3898,8 +3533,6 @@ class _Analyzer:
             self._opaque_lexical_activations[scope.scope_id] = (group, answer)
         else:
             group, answer = cached
-            if self._recorded_activation_groups is not None:
-                self._recorded_activation_groups.setdefault(group)
         return answer
 
     def _name_uses_activation_namespace(
@@ -4120,10 +3753,17 @@ class _Analyzer:
             and self.states.get(state_id).taint_epoch != 0
             and not resolution.clean
         )
-        if self._callback_module_names is None and (
-            invalidated
-            or activation_lookup
-            or self._namespace_can_call(state_id, scope, name)
+        if (
+            self._callback_module_names is None
+            and (
+                self.policy.foreign_namespace_writes is None
+                or self.policy.code_rebinding
+            )
+            and (
+                invalidated
+                or activation_lookup
+                or self._namespace_can_call(state_id, scope, name)
+            )
         ):
             # Source availability is distinct from exact activation identity.
             # An unverified callback may install any module-owned callable.
@@ -4480,7 +4120,6 @@ class _Analyzer:
             slot = self._slot_for_name(scope, node.id)
             if (owner := scope.namespace_lookup_owner(node.id)) is not None:
                 if scope.annotation_evaluator and not owner.needs_annotation_namespace:
-                    self._record_deferred_scope_write(owner)
                     owner.needs_annotation_namespace = True
                 # Class locals use globals on a mapping miss, never an outer
                 # same-spelled local or the method's captured type parameter.
@@ -4637,9 +4276,6 @@ class _Analyzer:
         if effects & (
             WRITES_FRAME_STATE | EXECUTES_ARBITRARY_PYTHON | callback_effects
         ):
-            observed = self._initializer_premise_reads
-            if observed is not None and not observed.frame_borrows:
-                observed.frame_borrows = any(self._binding_read_scopes)
             if frame_locals_exposed(
                 self.policy.target_python, self.policy.frame_locals_writer
             ):
@@ -8305,22 +7941,13 @@ class _Analyzer:
         body: Sequence[ast.stmt],
         state_id: int,
         scope: _Scope,
-        *,
-        continuation: _InitializerContinuation | None = None,
-        capture: Callable[[PythonCompletionFlow[int]], None] | None = None,
     ) -> PythonCompletionFlow[int]:
         # Python represents an elif chain as nested If nodes. Schedule both
         # branches and their statement sequences explicitly: source depth must
         # not become Python evaluator call depth. Other compound statements
         # retain their own completion semantics and enter this same scheduler.
         frames: list[_StatementSequenceFrame | _ConditionalStatementFrame] = [
-            _StatementSequenceFrame(
-                body,
-                PythonCompletionFlow(normal=state_id)
-                if continuation is None
-                else continuation.completion,
-                0 if continuation is None else 1,
-            )
+            _StatementSequenceFrame(body, PythonCompletionFlow(normal=state_id), 0)
         ]
         observation_depth = len(self._observed_stack)
         try:
@@ -8330,12 +7957,6 @@ class _Analyzer:
                     if frame.flow.normal is not None and frame.position < len(
                         frame.body
                     ):
-                        if (
-                            capture is not None
-                            and frame.position == 1
-                            and len(frames) == 1
-                        ):
-                            capture(frame.flow)
                         node = frame.body[frame.position]
                         frame.position += 1
                         incoming = frame.flow.normal
@@ -10313,15 +9934,6 @@ class _Analyzer:
         *,
         ast_digest_admission: _PythonAstDigestAdmission | None = None,
     ) -> _BindingAnalysis:
-        revisions = _BINDING_REVISIONS.get()
-        if (
-            revisions is not None
-            and self._opaque_activation_sources is not None
-            and self.policy.analyze_deferred_bodies
-        ):
-            return revisions.analyze(
-                self, tree, ast_digest_admission=ast_digest_admission
-            )
         self._analyze_module(tree, ast_digest_admission=ast_digest_admission)
         return self._finish_analysis(
             0 if self.policy.analyze_deferred_bodies else len(self.function_jobs)
@@ -10365,11 +9977,7 @@ class _Analyzer:
             self._foreign_universe is not None
             and self._callback_module_names is not None
         ):
-            self._foreign_reads = (
-                set(MODULE_IMPORT_METADATA_NAMES)
-                if self._initializer_premise_reads is None
-                else set()
-            )
+            self._foreign_reads = set(MODULE_IMPORT_METADATA_NAMES)
             self._foreign_slot_bounds = (declared_slots, len(self.slot_names))
         if self._star_import_origins:
             # Star imports can shadow otherwise undeclared globals, including
@@ -10385,31 +9993,14 @@ class _Analyzer:
         self._completed_module_history = None
         self._execute_initializer(entry_state)
 
-    def _execute_initializer(
-        self, entry: int, continuation: _InitializerContinuation | None = None
-    ) -> None:
+    def _execute_initializer(self, entry: int) -> None:
         assert self.module_scope is not None
         module = self.module_scope
-        if continuation is None:
-            observation = _ObservedStateFrame([entry])
-        else:
-            source = continuation.observation
-            history = source.states.copy()
-            observation = replace(
-                source, states=history, folded_ids=source.folded_ids.copy()
-            )
-            if (index := observation.lexical_history_index) is not None:
-                self._lexical_histories[index] = history
+        observation = _ObservedStateFrame([entry])
         self._observed_stack.append(observation)
         self._active_lexical_frame = observation
         try:
-            module_flow = self.exec_statements(
-                self._module_tree.body,
-                entry,
-                module,
-                continuation=continuation,
-                capture=self._capture_initializer,
-            )
+            module_flow = self.exec_statements(self._module_tree.body, entry, module)
             if module_flow.normal is not None:
                 namespace = self.transfer.source_namespaces.setdefault(
                     self._module_source, {}
@@ -10437,17 +10028,8 @@ class _Analyzer:
             self._seal_lexical_history(observation)
             self._observed_stack.pop()
             self._active_lexical_frame = None
-        if (
-            self._initializer_premise_reads is not None
-            and self._foreign_reads is not None
-        ):
-            self._initializer_premise_reads.names = frozenset(self._foreign_reads)
-            self._foreign_reads.update(MODULE_IMPORT_METADATA_NAMES)
-            self._foreign_reads.update(self._initializer_premise_reads.deferred_names)
 
-    def _run_deferred_job(
-        self, job: _FunctionJob, recorder: _DeferredJobRecorder | None
-    ) -> None:
+    def _run_deferred_job(self, job: _FunctionJob) -> None:
         # Deferred bodies can run after any observed module state. Parent
         # function state supplies closure cells and the module summary widens
         # the globals used in this activation.
@@ -10489,33 +10071,20 @@ class _Analyzer:
         previous_module_states = self._active_module_states
         self._active_module_states = (job_outer,)
         try:
-            if recorder is None:
-                self._analyze_function_job(job, job_outer)
-            else:
-                recorder.run(self, job, job_outer)
+            self._analyze_function_job(job, job_outer)
         finally:
             self._active_module_states = previous_module_states
 
-    def _finish_analysis(
-        self,
-        cursor: int,
-        *,
-        capture: Callable[[_Analyzer, int], None] | None = None,
-        recorder: _DeferredJobRecorder | None = None,
-    ) -> _BindingAnalysis:
+    def _finish_analysis(self, cursor: int) -> _BindingAnalysis:
         selected = self.policy.deferred_binding_path
         while cursor < len(self.function_jobs):
-            # Exponential spacing bounds checkpoints in each deferred suffix.
-            # The retention policy admits early boundaries on small sources.
-            if capture is not None and cursor >= 2 and not cursor & (cursor - 1):
-                capture(self, cursor)
             job = self.function_jobs[cursor]
             if (
                 selected is None
                 or job.annotation_scope
                 or self._node_key(job.node) in selected
             ):
-                self._run_deferred_job(job, recorder)
+                self._run_deferred_job(job)
             cursor += 1
         return self._project_analysis()
 
@@ -10731,893 +10300,6 @@ class _Analyzer:
             self.policy.deferred_binding_path,
         )
 
-    def _fork_at_deferred_boundary(
-        self, *, empty_transfer: bool = False, initializer_prefix: bool = False
-    ) -> _Analyzer:
-        """Fork a drained prefix without sharing mutable scope or job owners."""
-        assert self.module_scope is not None and self._dependency_authority is not None
-        assert not self._binding_read_scopes and self._active_module_states is None
-        if initializer_prefix:
-            assert len(self._observed_stack) == 1
-            assert self._active_lexical_frame is self._observed_stack[0]
-        else:
-            assert not self._observed_stack and self._active_lexical_frame is None
-        result = _copy_analysis_containers(self)
-        result._observed_stack = []
-        result._active_lexical_frame = None
-        result._initializer_premise_reads = None
-        result._capture_initializer = None
-        # Flow indexes are private. Lexical queries depend only on the admitted
-        # syntax and target, so every suffix uses the same source authority.
-        result.states = _copy_analysis_containers(self.states)
-        if empty_transfer:
-            result.transfer = _BindingTransferFacts()
-        else:
-            result.transfer = _copy_analysis_containers(self.transfer)
-            result.transfer.source_namespaces = {
-                owner: names.copy()
-                for owner, names in self.transfer.source_namespaces.items()
-            }
-        result._history_summaries = {}
-
-        scopes: list[_Scope] = []
-        for scope in self.scopes:
-            parent = scopes[scope.parent.scope_id] if scope.parent is not None else None
-            scopes.append(replace(scope, parent=parent, slots=scope.slots.copy()))
-        result.scopes = scopes
-        result.module_scope = scopes[self.module_scope.scope_id]
-        result._source_scopes = {
-            key: scopes[scope.scope_id] for key, scope in self._source_scopes.items()
-        }
-        # The shared descriptors carry stable owner indices. A checkpoint
-        # inside initialization snapshots only its one still-open history.
-        if initializer_prefix:
-            result._seal_lexical_history(self._observed_stack[0])
-        return result
-
-
-def _copy_analysis_containers[T](owner: T) -> T:
-    """Copy the flat, analysis-owned containers of a binding work owner."""
-    result = copy(owner)
-    for name, value in vars(owner).items():
-        if isinstance(value, (dict, list, set)):
-            setattr(result, name, value.copy())
-    return result
-
-
-def _changed_activation_parameters(
-    previous: Mapping[PythonSourceKey, PythonStringValue],
-    current: Mapping[PythonSourceKey, PythonStringValue],
-) -> set[PythonSourceKey]:
-    # A missing fact changes the owning job just as a new literal does.
-    return {
-        key
-        for key in previous.keys() | current.keys()
-        if previous.get(key) != current.get(key)
-    }
-
-
-@dataclass(frozen=True, slots=True)
-class _RecordedBindingTransfer:
-    analyzer: _Analyzer
-    state_count: int
-    telemetry: PythonBindingTelemetry
-    initializer_reads: Mapping[frozenset[PythonSourceKey], bool]
-    initializer_foreign_names: frozenset[str]
-    initializer_empty_expiry: bool
-    jobs: tuple[_DeferredJobReads, ...]
-
-    def revise(
-        self, policy: PythonBindingFlowPolicy, *, suffix_jobs: int | None
-    ) -> tuple[_BindingAnalysis, _RecordedBindingTransfer] | None:
-        activation_sources = policy.opaque_activation_sources
-        if (
-            activation_sources is None
-            or replace(
-                self.analyzer.policy,
-                opaque_activation_sources=activation_sources,
-                activation_argument_values=policy.activation_argument_values,
-            )
-            != policy
-        ):
-            return None
-        active = frozenset(activation_sources)
-        arguments = dict(policy.activation_argument_values)
-        changed_arguments = _changed_activation_parameters(
-            self.analyzer._activation_argument_values, arguments
-        )
-
-        def differs(group: frozenset[PythonSourceKey]) -> bool:
-            return self.analyzer._opaque_activation_reads[group] != (
-                not group.isdisjoint(active)
-            )
-
-        if any(differs(group) for group in self.initializer_reads):
-            return None
-        changed = [
-            index
-            for index, record in enumerate(self.jobs)
-            if any(differs(group) for group in record.activation_groups)
-            or (
-                changed_arguments
-                and any(
-                    self.analyzer._node_key(parameter) in changed_arguments
-                    for parameter in function_parameter_nodes(
-                        self.analyzer.function_jobs[index].node.args
-                    )
-                )
-            )
-        ]
-        if (
-            not changed
-            or (suffix_jobs is not None and len(changed) >= suffix_jobs)
-            or any(self.jobs[index].state is None for index in changed)
-        ):
-            return None
-        work = self.analyzer._fork_at_deferred_boundary()
-        work.policy = policy
-        work._opaque_activation_sources = active
-        work._activation_argument_values = arguments
-        work._opaque_activation_reads = {
-            group: not group.isdisjoint(active)
-            for group in work._opaque_activation_reads
-        }
-        jobs = list(self.jobs)
-        try:
-            for index in changed:
-                jobs[index] = self._refresh_job(work, index)
-        except _BindingReplayRefused:
-            return None
-        # Rebuild the module-wide witnesses from the actual initializer and
-        # job reads. Reversing a revision can remove a former dependency.
-        work._opaque_activation_reads = dict(self.initializer_reads)
-        for job in jobs:
-            for group in job.activation_groups:
-                work._opaque_activation_reads[group] = not group.isdisjoint(active)
-        if work._foreign_reads is not None:
-            work._foreign_reads = set(self.initializer_foreign_names)
-            for job in jobs:
-                work._foreign_reads.update(job.foreign_names)
-        work._has_empty_module_expiry = self.initializer_empty_expiry or any(
-            job.empty_module_expiry for job in jobs
-        )
-        # Projection reads module slots too. Cached lookups from the previous
-        # projection cannot supply those reads to this generation's witness.
-        work._scope_slot_cache.clear()
-        result = work._project_analysis()
-        # A refreshed result shares the unaffected transfer's state statistics.
-        result = replace(
-            result,
-            facts=replace(
-                result.facts,
-                state_count=self.state_count,
-                telemetry=self.telemetry,
-            ),
-        )
-
-        return result, replace(self, analyzer=work, jobs=tuple(jobs))
-
-    def _refresh_job(self, work: _Analyzer, index: int) -> _DeferredJobReads:
-        record = self.jobs[index]
-        state = record.state
-        assert state is not None
-        later = self.jobs[index + 1 :]
-        if any(
-            scope_id < record.scope_end
-            for other in later
-            for scope_id in other.earlier_scope_writes
-        ):
-            raise _BindingReplayRefused
-        for later_job in work.function_jobs[index + 1 :]:
-            parent: _Scope | None = work.scopes[later_job.parent_scope_id]
-            while parent is not None:
-                if state.scope_count <= parent.scope_id < record.scope_end:
-                    raise _BindingReplayRefused
-                parent = parent.parent
-
-        leaf = work._fork_at_deferred_boundary(empty_transfer=True)
-        job = leaf.function_jobs[index]
-        leaf.scopes = leaf.scopes[: state.scope_count]
-        leaf._source_scopes = {
-            key: scope
-            for key, scope in leaf._source_scopes.items()
-            if scope.scope_id < state.scope_count
-        }
-        leaf.slot_names = leaf.slot_names[: state.slot_count]
-        leaf.slot_owner_scope_ids = leaf.slot_owner_scope_ids[: state.slot_count]
-        leaf._class_cell_slots = {
-            owner: slot
-            for owner, slot in leaf._class_cell_slots.items()
-            if slot < state.slot_count
-        }
-        leaf._class_namespace_slots = {
-            owner: slot
-            for owner, slot in leaf._class_namespace_slots.items()
-            if slot < state.slot_count
-        }
-        leaf._class_cell_slot_mask &= (1 << state.slot_count) - 1
-        leaf.callback_slot_mask = state.callback_slots
-        leaf.callback_module_slot_mask = state.callback_module_slots
-        leaf._callback_module_names = state.callback_module_names
-        leaf._namespace_observation_epoch = state.observation_epoch
-        leaf._next_owner_token = state.next_owner_token
-        leaf._module_import_flow_required = state.import_flow_required
-        leaf._module_read_slots_prepared = state.read_slots_prepared
-        leaf._super_attribute_receivers.difference_update(map(id, ast.walk(job.node)))
-        leaf._scope_slot_cache.clear()
-        leaf._opaque_lexical_activations.clear()
-        leaf._replaying_deferred = True
-        earlier_scope_writes: set[int] = set()
-        leaf._deferred_scope_writes = (state.scope_count, earlier_scope_writes)
-
-        work_tables = work.transfer.tables()
-        watched = leaf.transfer.watch_tables(
-            tuple(zip(work_tables, record.facts, strict=True))
-        )
-        for table in watched:
-            table.observing = True
-        leaf.states, entry = state.entry.open()
-        leaf._active_module_states = (entry,)
-        groups: dict[frozenset[PythonSourceKey], None] = {}
-        leaf._recorded_activation_groups = groups
-        if leaf._foreign_reads is not None:
-            leaf._foreign_reads = set()
-        leaf._has_empty_module_expiry = False
-        try:
-            leaf._analyze_function_job(job, entry)
-        finally:
-            leaf._active_module_states = None
-            leaf._deferred_scope_writes = None
-            leaf._recorded_activation_groups = None
-            accesses = tuple(table.access for table in watched)
-            for table in watched:
-                table.observing = False
-                table.access = None
-
-        if (
-            len(leaf.scopes) != record.scope_end
-            or leaf.slot_names != work.slot_names[: record.slot_end]
-            or leaf.slot_owner_scope_ids != work.slot_owner_scope_ids[: record.slot_end]
-            or leaf._next_owner_token != record.next_owner_token
-            or leaf.callback_module_slot_mask != state.callback_module_slots
-            or leaf._callback_module_names != state.callback_module_names
-            or leaf.callback_slot_mask != record.callback_slots
-            or leaf.states._callback_deletion_mask != record.callback_deletions
-            or leaf._module_import_flow_required != record.import_flow_required
-            or leaf._module_read_slots_prepared != record.read_slots_prepared
-            or earlier_scope_writes
-        ):
-            raise _BindingReplayRefused
-        refreshed_scopes = leaf.scopes[state.scope_count :]
-        for scope in refreshed_scopes:
-            original = work.scopes[scope.scope_id]
-            if (
-                scope.source != original.source
-                or scope.kind != original.kind
-                or scope.slots != original.slots
-                or scope.parent is None
-                or original.parent is None
-                or scope.parent.scope_id != original.parent.scope_id
-            ):
-                raise _BindingReplayRefused
-
-        for table_index, (table, old, new) in enumerate(
-            zip(work_tables, record.facts, watched, strict=True)
-        ):
-            keys = new.keys() if old is None else old.writes | new.keys()
-            changed = {
-                key
-                for key in keys
-                if (key in table) != (key in new) or table.get(key) != new.get(key)
-            }
-            if any(
-                access is not None
-                and (
-                    access.enumerates
-                    or not changed.isdisjoint(access.reads)
-                    or not changed.isdisjoint(access.writes)
-                )
-                for other in later
-                if changed
-                for access in (other.facts[table_index],)
-            ):
-                raise _BindingReplayRefused
-            for key in changed:
-                if key in new:
-                    table[key] = new[key]
-                else:
-                    del table[key]
-
-        for scope in refreshed_scopes:
-            assert scope.parent is not None
-            scope.parent = work.scopes[scope.parent.scope_id]
-            work.scopes[scope.scope_id] = scope
-        for key, prior_scope in work._source_scopes.items():
-            if state.scope_count <= prior_scope.scope_id < record.scope_end:
-                work._source_scopes[key] = work.scopes[prior_scope.scope_id]
-        work._module_import_flow_required |= leaf._module_import_flow_required
-        return replace(
-            record,
-            activation_groups=tuple(groups),
-            foreign_names=frozenset(leaf._foreign_reads or ()),
-            empty_module_expiry=leaf._has_empty_module_expiry,
-            facts=accesses,
-        )
-
-
-_BINDING_INITIALIZER_BUDGET: Final = 65536
-
-
-@dataclass(frozen=True, slots=True)
-class _RebasableInitializer:
-    prefix: _Analyzer
-    # Without a namespace read log only an identical writer premise can reuse
-    # the completed initializer. Body selection is independent of that premise.
-    reads: _InitializerPremiseReads | None
-    size: int
-    continuation: _InitializerContinuation | None = None
-
-    @classmethod
-    def capture(
-        cls,
-        owner: _Analyzer,
-        reads: _InitializerPremiseReads | None,
-        completion: PythonCompletionFlow[int] | None = None,
-    ) -> _RebasableInitializer | None:
-        if completion is not None and (reads is None or owner._foreign_reads is None):
-            return None
-        size = _binding_checkpoint_size(owner)
-        if reads is not None:
-            size += len(reads.metadata)
-        # A completed initializer serves every subsequently demanded body.
-        # Charge it to the same total budget as speculative replay prefixes.
-        limit = (
-            _BINDING_INITIALIZER_BUDGET
-            if completion is None and owner.policy.deferred_binding_path is not None
-            else 8192
-        )
-        if size > limit:
-            return None
-        if completion is None and owner.policy.deferred_binding_path is not None:
-            # All retained branches fork the same completed state arena.
-            # The module initializer was the only producer of this history.
-            history = tuple(owner._module_history)
-            owner._module_history = history
-            owner._completed_module_history = _CompletedModuleHistory(history)
-        prefix = owner._fork_at_deferred_boundary(
-            initializer_prefix=completion is not None
-        )
-        if completion is None:
-            return cls(prefix, reads, size)
-        assert reads is not None and owner._foreign_reads is not None
-        current = owner._observed_stack[0]
-        reads = replace(
-            reads,
-            names=frozenset(owner._foreign_reads),
-            metadata=reads.metadata.copy(),
-            deferred_names=reads.deferred_names.copy(),
-        )
-        return cls(
-            prefix,
-            reads,
-            size,
-            _InitializerContinuation(
-                completion,
-                replace(
-                    current,
-                    states=current.states.copy(),
-                    folded_ids=current.folded_ids.copy(),
-                ),
-            ),
-        )
-
-    @classmethod
-    def prepare(
-        cls,
-        analyzer: _Analyzer,
-        tree: ast.Module,
-        initializers: tuple[_RebasableInitializer, ...],
-        *,
-        ast_digest_admission: _PythonAstDigestAdmission | None,
-    ) -> tuple[_Analyzer, tuple[_RebasableInitializer, ...]]:
-        for initializer in reversed(initializers):
-            rebased = initializer.revise(analyzer)
-            if rebased is None:
-                continue
-            if initializer.continuation is not None:
-                # The suffix just finished under this writer premise. Its
-                # completed state can serve the next selected body directly.
-                completed = cls.capture(rebased, None)
-                if completed is not None:
-                    return rebased, (initializer, completed)
-            return rebased, ()
-
-        reads = (
-            None if analyzer._foreign_universe is None else _InitializerPremiseReads()
-        )
-        first = next(
-            (item for item in initializers if item.continuation is not None), None
-        )
-
-        def capture_initializer(completion: PythonCompletionFlow[int]) -> None:
-            nonlocal first
-            assert reads is not None
-            first = cls.capture(analyzer, reads, completion)
-
-        analyzer._initializer_premise_reads = reads
-        if reads is not None and first is None:
-            analyzer._capture_initializer = capture_initializer
-        try:
-            analyzer._analyze_module(tree, ast_digest_admission=ast_digest_admission)
-        finally:
-            analyzer._initializer_premise_reads = None
-            analyzer._capture_initializer = None
-        if reads is not None or analyzer.policy.deferred_binding_path is not None:
-            completed = cls.capture(analyzer, reads)
-            if completed is not None:
-                return analyzer, (completed,) if first is None else (first, completed)
-        return analyzer, ()
-
-    def revise(self, requested: _Analyzer) -> _Analyzer | None:
-        work = _rebase_binding_namespace(self.prefix, requested, self.reads)
-        if work is None:
-            return None
-        if self.continuation is not None:
-            entry = self.continuation.completion.normal
-            assert entry is not None and self.reads is not None
-            work._initializer_premise_reads = replace(
-                self.reads,
-                metadata=self.reads.metadata.copy(),
-                deferred_names=self.reads.deferred_names.copy(),
-            )
-            try:
-                work._execute_initializer(entry, self.continuation)
-            finally:
-                work._initializer_premise_reads = None
-        return work
-
-
-def _binding_activation_reads_agree(
-    prefix: _Analyzer, active: frozenset[PythonSourceKey]
-) -> bool:
-    return all(
-        answer != owners.isdisjoint(active)
-        for owners, answer in prefix._opaque_activation_reads.items()
-    )
-
-
-def _rebase_binding_namespace(
-    prefix: _Analyzer, requested: _Analyzer, reads: _InitializerPremiseReads | None
-) -> _Analyzer | None:
-    """Keep valid physical coordinates when a source gains foreign writers."""
-    before, policy = prefix.policy, requested.policy
-    active = requested._opaque_activation_sources
-    former, current = (
-        before.foreign_namespace_writes,
-        policy.foreign_namespace_writes,
-    )
-    if active is None or not _binding_activation_reads_agree(prefix, active):
-        return None
-    exposed = frame_locals_exposed(policy.target_python, policy.frame_locals_writer)
-    formerly_exposed = frame_locals_exposed(
-        before.target_python, before.frame_locals_writer
-    )
-    if exposed != formerly_exposed and (
-        reads is None
-        or reads.frame_borrows
-        or any(
-            scope.kind not in ("module", "class") and scope.slots
-            for scope in prefix.scopes
-        )
-    ):
-        return None
-    additions: frozenset[str] = frozenset()
-    if former != current:
-        if reads is None or former is None or current is None:
-            return None
-        additions = frozenset(current).difference(former)
-        if prefix._callback_module_names is None:
-            # Source reflection already left the callback domain open. The
-            # explicit __builtins__ writer still affects pristine lookup.
-            if ("__builtins__" in former) != ("__builtins__" in current):
-                return None
-        else:
-            if not frozenset(former).issubset(current):
-                return None
-            if not additions.isdisjoint(reads.names) or prefix._has_empty_module_expiry:
-                return None
-            assert prefix.module_scope is not None
-            existing = additions.intersection(prefix.module_scope.slots)
-            if existing and any(state.taint_epoch for state in prefix.states._states):
-                return None
-    work = prefix._fork_at_deferred_boundary()
-    work.policy = policy
-    work._opaque_activation_sources = active
-    work._activation_argument_values = requested._activation_argument_values.copy()
-    if not additions or work._callback_module_names is None:
-        return work
-    assert reads is not None and work._foreign_reads is not None
-    work._callback_module_names |= additions
-    appended_start = len(work.slot_names)
-    for name in sorted(additions):
-        slot = work._ensure_module_slot(name)
-        work.callback_module_slot_mask |= 1 << slot
-    work.states.set_taint_domain(work._callback_taint_domain())
-    for (state, scope), expected in reads.metadata.items():
-        if (
-            work._module_metadata_borrowing_snapshot(state, work.scopes[scope])
-            != expected
-        ):
-            return None
-    appended_end = len(work.slot_names)
-    if not additions.isdisjoint(reads.deferred_names):
-        if prefix._deferred_queue_generation != len(prefix.function_jobs):
-            return None
-        for index, job in enumerate(work.function_jobs):
-            module, lexical = work._activation_slot_bindings(
-                job.node,
-                work.scopes[job.parent_scope_id],
-                job.outer_state_id,
-                annotation_scope=job.annotation_scope,
-            )
-            if lexical != job.lexical_base_bindings:
-                return None
-            if module != job.module_base_bindings:
-                work.function_jobs[index] = replace(
-                    job,
-                    module_slot_count=len(work.module_slots),
-                    module_base_bindings=module,
-                )
-        if (
-            len(work.slot_names) != appended_end
-            or work.callback_slot_mask != prefix.callback_slot_mask
-            or work.states._callback_deletion_mask
-            != prefix.states._callback_deletion_mask
-        ):
-            return None
-    if appended_end != appended_start:
-        # Body histories keep their physical slot coordinates. The final
-        # immutable layout puts newly named slots back in callback order.
-        work._appended_foreign_slots += tuple(range(appended_start, appended_end))
-        if work._foreign_tainted_at_exit and "__getattr__" in additions:
-            work._module_getattr_may_be_bound = True
-    return work
-
-
-@dataclass(frozen=True, slots=True)
-class _BindingCheckpoint:
-    completed_jobs: int
-    prefix: _Analyzer
-
-    def agrees_with_activations(self, requested: _Analyzer) -> bool:
-        prefix = self.prefix
-        active = requested._opaque_activation_sources
-        assert active is not None
-        if not _binding_activation_reads_agree(prefix, active):
-            return False
-        previous = prefix._activation_argument_values
-        current = requested._activation_argument_values
-        if previous == current:
-            return True
-        changed = {
-            parameter
-            for parameter in previous.keys() | current.keys()
-            if previous.get(parameter) != current.get(parameter)
-        }
-        return not any(
-            prefix._node_key(parameter) in changed
-            for owner in prefix.transfer.executed_function_nodes.values()
-            for parameter in function_parameter_nodes(owner.args)
-        )
-
-    def agrees_with_selected_prefix(self, requested: _Analyzer) -> bool:
-        prefix = self.prefix
-        before = prefix.policy.deferred_binding_path
-        after = requested.policy.deferred_binding_path
-        assert before is not None and after is not None
-        changed = before ^ after
-        # Only jobs already examined in this prefix could have run under the
-        # old selection. The continuation reads the new selection from cursor.
-        return not any(
-            not job.annotation_scope and prefix._node_key(job.node) in changed
-            for job in prefix.function_jobs[: self.completed_jobs]
-        )
-
-    def rebase_namespace(self, requested: _Analyzer) -> _Analyzer | None:
-        names = self.prefix._foreign_reads
-        if names is None or not self.agrees_with_activations(requested):
-            return None
-        # A drained body prefix owns both its executed reads and the entry
-        # bindings it assembled for scheduled bodies. Unlike an initializer
-        # continuation, those observations must all survive unchanged.
-        return _rebase_binding_namespace(
-            self.prefix, requested, _InitializerPremiseReads(names=frozenset(names))
-        )
-
-
-def _shared_selection_prefix(
-    retained: Sequence[
-        tuple[tuple[str, PythonBindingFlowPolicy], tuple[_BindingCheckpoint, ...]]
-    ],
-    key: tuple[str, PythonBindingFlowPolicy],
-    requested: _Analyzer,
-    minimum_jobs: int,
-) -> _BindingCheckpoint | None:
-    source, policy = key
-    cohort = replace(policy, deferred_binding_path=None)
-    siblings = (
-        item
-        for (digest, former), checkpoints in retained
-        if digest == source
-        and former != policy
-        and former.deferred_binding_path is not None
-        and replace(former, deferred_binding_path=None) == cohort
-        for item in checkpoints
-        if item.completed_jobs > minimum_jobs
-    )
-    return next(
-        (
-            candidate
-            for candidate in sorted(siblings, key=lambda item: -item.completed_jobs)
-            if candidate.agrees_with_selected_prefix(requested)
-            and candidate.agrees_with_activations(requested)
-        ),
-        None,
-    )
-
-
-def _binding_checkpoint_size(analyzer: _Analyzer) -> int:
-    return (
-        len(analyzer.states)
-        + len(analyzer.transfer.expressions)
-        + len(analyzer.transfer.statements)
-    )
-
-
-class _BindingRevisions:
-    """Operation-local transfers for adjacent policies of the same source."""
-
-    def __init__(self) -> None:
-        self._lock = RLock()
-        self._recent: OrderedDict[
-            tuple[str, PythonBindingFlowPolicy], tuple[_BindingCheckpoint, ...]
-        ] = OrderedDict()
-        self._recorded: dict[
-            tuple[str, PythonBindingFlowPolicy], _RecordedBindingTransfer
-        ] = {}
-        self._observed_sources: set[str] = set()
-        self._initializers: OrderedDict[
-            tuple[str, PythonBindingFlowPolicy], tuple[_RebasableInitializer, ...]
-        ] = OrderedDict()
-        self._initializer_extent = 0
-        self.import_initializers = _ImportInitializerCache()
-
-    def analyze(
-        self,
-        analyzer: _Analyzer,
-        tree: ast.Module,
-        *,
-        ast_digest_admission: _PythonAstDigestAdmission | None,
-    ) -> _BindingAnalysis:
-        policy = analyzer.policy
-        active = analyzer._opaque_activation_sources
-        assert active is not None
-        arguments = analyzer._activation_argument_values
-        key = (
-            analyzer.source_digest,
-            replace(
-                policy, opaque_activation_sources=(), activation_argument_values=()
-            ),
-        )
-        initializer_key = (
-            key[0],
-            replace(
-                key[1],
-                foreign_namespace_writes=(
-                    policy.foreign_namespace_writes
-                    if analyzer._foreign_universe is None
-                    else ()
-                ),
-                frame_locals_writer=None,
-                deferred_binding_path=None,
-            ),
-        )
-        with self._lock:
-            prior = self._recent.get(key, ())
-            recorded = self._recorded.get(key)
-            initializers = self._initializers.get(initializer_key, ())
-        accepted = next(
-            (
-                item
-                for item in reversed(prior)
-                if item.agrees_with_activations(analyzer)
-            ),
-            None,
-        )
-        if policy.deferred_binding_path is not None:
-            with self._lock:
-                retained = tuple(self._recent.items())
-            shared = _shared_selection_prefix(
-                retained,
-                key,
-                analyzer,
-                0 if accepted is None else accepted.completed_jobs,
-            )
-            if shared is not None:
-                accepted = shared
-                prior = (shared,)
-        if recorded is not None:
-            # Compare the recorded leaves with the newest proven prefix before
-            # either strategy forks an analyzer. Ties keep the contiguous suffix.
-            suffix_jobs = (
-                len(recorded.jobs) - accepted.completed_jobs
-                if accepted is not None
-                else None
-            )
-            revised = recorded.revise(policy, suffix_jobs=suffix_jobs)
-            if revised is not None:
-                result, refreshed = revised
-                with self._lock:
-                    if self._recorded.get(key) is recorded:
-                        self._recorded[key] = refreshed
-                return result
-        checkpoints: list[_BindingCheckpoint] = []
-        cursor = 0
-        if accepted is not None:
-            analyzer = accepted.prefix._fork_at_deferred_boundary()
-            analyzer.policy = policy
-            analyzer._opaque_activation_sources = active
-            analyzer._activation_argument_values = arguments.copy()
-            cursor = accepted.completed_jobs
-            checkpoints.extend(item for item in prior if item.completed_jobs <= cursor)
-        else:
-            namespace_key = replace(key[1], foreign_namespace_writes=())
-            with self._lock:
-                namespace_candidates = [
-                    item
-                    for (digest, former), retained in self._recent.items()
-                    if digest == key[0]
-                    and former != key[1]
-                    and replace(former, foreign_namespace_writes=()) == namespace_key
-                    for item in retained
-                    if item.completed_jobs > 0
-                ]
-            for checkpoint in sorted(
-                namespace_candidates, key=lambda item: -item.completed_jobs
-            ):
-                rebased = checkpoint.rebase_namespace(analyzer)
-                if rebased is not None:
-                    analyzer = rebased
-                    cursor = checkpoint.completed_jobs
-                    checkpoints.append(
-                        _BindingCheckpoint(
-                            cursor, analyzer._fork_at_deferred_boundary()
-                        )
-                    )
-                    break
-        if cursor == 0 and accepted is None:
-            analyzer, retained = _RebasableInitializer.prepare(
-                analyzer, tree, initializers, ast_digest_admission=ast_digest_admission
-            )
-            if retained:
-                self._retain_initializers(initializer_key, retained)
-
-        def capture(owner: _Analyzer, completed_jobs: int) -> None:
-            if checkpoints and checkpoints[-1].completed_jobs == completed_jobs:
-                return
-            # Bound retention on large sources as well as on many small
-            # sources. Exact analysis still runs after a refused checkpoint.
-            size = _binding_checkpoint_size(owner)
-            if size > 32768:
-                return
-            if 0 < completed_jobs < 64 and (not checkpoints or size > 1200):
-                return
-            checkpoints.append(
-                _BindingCheckpoint(completed_jobs, owner._fork_at_deferred_boundary())
-            )
-            if len(checkpoints) > 8:
-                del checkpoints[0]
-
-        if (
-            cursor == 0
-            and not checkpoints
-            and analyzer.function_jobs
-            and _binding_checkpoint_size(analyzer) <= 512
-        ):
-            capture(analyzer, 0)
-        recorder = None
-        if (
-            cursor == 0
-            and recorded is None
-            and policy.deferred_binding_path is None
-            and analyzer._foreign_universe is not None
-            and 1 < len(analyzer.function_jobs) <= 256
-            and _binding_checkpoint_size(analyzer) <= 8192
-        ):
-            # Recording is a one-time investment for each source. A later
-            # policy shape can reuse its exact prefix and need not rebuild a
-            # dependency log that can only serve that shape.
-            with self._lock:
-                if analyzer.source_digest not in self._observed_sources:
-                    self._observed_sources.add(analyzer.source_digest)
-                    recorder = _DeferredJobRecorder(analyzer)
-        result = analyzer._finish_analysis(cursor, capture=capture, recorder=recorder)
-        with self._lock:
-            self._recent.pop(key, None)
-            if (
-                checkpoints
-                and recorder is not None
-                and len(recorder.jobs) <= 256
-                and any(job.state is not None for job in recorder.jobs)
-            ):
-                # A leaf retains its persistent entry environment. The state
-                # arena belongs to the completed transfer and need not stay live.
-                analyzer.states = _StatePool()
-                self._recorded[key] = _RecordedBindingTransfer(
-                    analyzer,
-                    result.facts.state_count,
-                    result.facts.telemetry,
-                    recorder.initializer_reads,
-                    recorder.initializer_foreign_names,
-                    recorder.initializer_empty_expiry,
-                    tuple(recorder.jobs),
-                )
-            if checkpoints:
-                self._recent[key] = tuple(checkpoints)
-                large: list[tuple[str, PythonBindingFlowPolicy]] = []
-                small_closed: list[tuple[str, PythonBindingFlowPolicy]] = []
-                small_escaped: list[tuple[str, PythonBindingFlowPolicy]] = []
-                for retained_key, retained in self._recent.items():
-                    if retained[-1].completed_jobs >= 64:
-                        large.append(retained_key)
-                    elif retained[0].prefix._opaque_activation_sources:
-                        small_escaped.append(retained_key)
-                    else:
-                        small_closed.append(retained_key)
-                # Newly exposed modules and modules with existing escapes have
-                # their own quota. Short captures cannot evict a large prefix.
-                for evicted in (*large[:-4], *small_closed[:-8], *small_escaped[:-8]):
-                    del self._recent[evicted]
-                    self._recorded.pop(evicted, None)
-            else:
-                self._recorded.pop(key, None)
-        return result
-
-    def _retain_initializers(
-        self,
-        key: tuple[str, PythonBindingFlowPolicy],
-        snapshots: tuple[_RebasableInitializer, ...],
-    ) -> None:
-        with self._lock:
-            replaced = self._initializers.pop(key, ())
-            self._initializer_extent -= sum(item.size for item in replaced)
-            self._initializers[key] = snapshots
-            self._initializer_extent += sum(item.size for item in snapshots)
-            while (
-                self._initializer_extent > _BINDING_INITIALIZER_BUDGET
-                or len(self._initializers) > 128
-            ):
-                _, evicted = self._initializers.popitem(last=False)
-                self._initializer_extent -= sum(item.size for item in evicted)
-
-
-_BINDING_REVISIONS: ContextVar[_BindingRevisions | None] = ContextVar(
-    "_BINDING_REVISIONS", default=None
-)
-
-
-@contextmanager
-def python_binding_revision_scope() -> Generator[None]:
-    """Keep partial transfers only while discovery settles its input graph."""
-    if _BINDING_REVISIONS.get() is not None:
-        yield
-        return
-    token = _BINDING_REVISIONS.set(_BindingRevisions())
-    try:
-        yield
-    finally:
-        _BINDING_REVISIONS.reset(token)
-
 
 def _project_binding_index(
     analysis: _BindingAnalysis,
@@ -11634,8 +10316,6 @@ def _project_binding_index(
     )
 
     facts = analysis.facts
-    revisions = _BINDING_REVISIONS.get()
-    initializer_cache = None if revisions is None else revisions.import_initializers
     argument_plan = (
         call_argument_plan
         if ast_digest_admission is None
@@ -11674,7 +10354,6 @@ def _project_binding_index(
             ast_digest_admission=ast_digest_admission,
             callback_metadata_writes=facts.callback_metadata_writes,
             deferred_binding_path=analysis.deferred_binding_path,
-            initializer_cache=initializer_cache,
         )
     else:
         state = context_import_state(context)
@@ -11699,7 +10378,6 @@ def _project_binding_index(
             source_discovery=True,
             callback_metadata_writes=facts.callback_metadata_writes,
             deferred_binding_path=analysis.deferred_binding_path,
-            initializer_cache=initializer_cache,
         )
         flow = replace(
             flow,

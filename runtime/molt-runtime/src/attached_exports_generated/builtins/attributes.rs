@@ -70,19 +70,6 @@ pub unsafe extern "C" fn molt_get_attr_object_ic(
         )
     }
 }
-#[unsafe(export_name = "molt_get_attr_special__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_get_attr_special(
-    __context: u64,
-    obj_bits: u64,
-    attr_name_ptr: *const u8,
-    attr_name_len_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_get_attr_special);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    unsafe { molt_get_attr_special_attached_body(_py, obj_bits, attr_name_ptr, attr_name_len_bits) }
-}
 #[unsafe(export_name = "molt_function_descriptor_get__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_function_descriptor_get(

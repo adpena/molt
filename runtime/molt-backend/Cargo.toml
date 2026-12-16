@@ -76,6 +76,7 @@ native-backend = [
     "dep:ar_archive_writer",
     "dep:memmap2",
     "molt-backend-native/native-backend",
+    "filesystem-discovery",
 ]
 cbor = ["dep:ciborium"]
 

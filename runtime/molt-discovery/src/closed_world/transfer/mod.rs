@@ -4,9 +4,7 @@
 //! This slice evaluates a module body's global name reads: the value each
 //! read can see (its identities), whether it may be unbound, and whether a
 //! callback may have replaced it since it was written (`_resolve_name` in
-//! `python_binding_flow.py`). The recorded binding facts of the Python
-//! producer are its oracle (`tools/record_discovery_vectors.py`,
-//! `bindings.jsonl`).
+//! `python_binding_flow.py`).
 //!
 //! An effect point of the graph is where code *may* run. Whether it does is
 //! decided here: an import whose modules are all canonical, or an import from
@@ -31,6 +29,7 @@ mod expressions;
 mod operations;
 mod values;
 
+use crate::SourceKind;
 use std::collections::{HashMap, HashSet};
 
 use crate::catalog_generated::{
@@ -38,7 +37,7 @@ use crate::catalog_generated::{
     INERT_ALIAS_OWNER_IDENTITIES, INTRINSIC_ACQUISITION_IDENTITIES, LOCALS_READER_CALL_IDENTITIES,
     NAMESPACE_READER_CALL_IDENTITIES, NATIVE_SELECTOR_CONSTRUCTORS,
     OPTIONAL_INTRINSIC_ACQUISITION_IDENTITIES, OTHER_IDENTITY, SOURCE_CALLABLE_IDENTITIES,
-    TargetProperty, UNBOUND_IDENTITY, USER_CALLABLE_IDENTITIES, builtin_identity, builtin_shape,
+    TargetProperty, UNBOUND_IDENTITY, USER_CALLABLE_IDENTITIES, builtin_shape,
     canonical_import_identity, canonical_member_identities, compiler_intrinsic_callable,
     intrinsic_attribute_read, intrinsic_callable_identity, intrinsic_namespace_entry_read,
     intrinsic_target_property,
@@ -47,6 +46,7 @@ use crate::closed_world::cfg::{
     BlockId, EffectKind, Event, NameId, Terminator, Var, WriteSource, globals_keyed_call,
 };
 use crate::closed_world::premise::{CallbackWritable, PolicyReadLog, PolicyReader};
+use crate::closed_world::scan::is_compiler_intrinsics_module;
 use crate::closed_world::scope::{ScopeId, ScopeKind, Storage};
 use crate::closed_world::ssa::{EventRef, ValueDef, ValueId};
 use crate::closed_world::table::ModuleTable;
@@ -56,7 +56,9 @@ use crate::facts::builtin_shapes::{
 };
 use crate::facts::effects;
 use crate::facts::result::{Deferred, DemandPhase, ResultId, Results};
-use molt_python_identity::{IdentityMask, MemberMask, PythonIdentity, PythonMember};
+use molt_python_identity::{
+    IdentityMask, MemberMask, PythonIdentity, PythonMember, builtin_identity,
+};
 
 /// No effects (`NO_EFFECTS`).
 const NO_EFFECTS: PythonEffectMask = 0;
@@ -323,6 +325,7 @@ impl CallSemantics {
 /// unit's premise: generic exposure when the activation of a function in
 /// `group` (the proven source callee's origins) is opaque, the call/formal
 /// graph's ownership otherwise (`_activation_group_is_opaque`).
+#[derive(Clone)]
 struct GuardedRows {
     group: Vec<SourceKey>,
     opaque: Vec<Deferred>,
@@ -330,6 +333,7 @@ struct GuardedRows {
 }
 
 /// One class statement's creation and the inputs it was made from.
+#[derive(Clone)]
 struct ClassCreation {
     captures: Vec<Resolution>,
     operands: Vec<(IdentityMask, ResultId)>,
@@ -408,7 +412,7 @@ fn iteration_rows(results: &Results, iterable: ResultId, asynchronous: bool) -> 
             })
             .map(|reference| Deferred {
                 source: reference.source,
-                phase: if reference.source.kind == "Module" {
+                phase: if reference.source.kind == SourceKind::Module {
                     DemandPhase::Escape
                 } else {
                     phase
@@ -529,6 +533,7 @@ struct Evaluator<'a> {
 
 /// The part of a scope evaluation that remains valid after its caller's
 /// borrowed policy and input views leave scope.
+#[derive(Clone)]
 struct SolvedScope {
     scope: ScopeId,
     // ValueId is dense, and solve_values visits every value in the scope.
@@ -595,9 +600,16 @@ struct SolvedScope {
     /// (`_publish_source_attribute`): per site, each member name with the
     /// receivers' source origins.
     attributes: HashMap<SourceKey, std::collections::BTreeMap<Box<str>, Vec<SourceKey>>>,
+    /// The member facts of each class statement this scope (or a class body
+    /// it created) executed.
+    classes: HashMap<SourceKey, SourceClass>,
     /// The calls of source callables this scope's evaluation makes
     /// (`source_calls`), joined per site.
     calls: HashMap<SourceKey, SourceCall>,
+    /// The member name of each call this scope dispatches by name, and its
+    /// call row (`publish_member_call`).
+    member_calls: HashMap<SourceKey, Box<str>>,
+    member_call_rows: HashMap<SourceKey, SourceCall>,
     /// Each `await` or `yield from` of a source value, with that value's
     /// origins (`source_completions`).
     completions: HashMap<SourceKey, Vec<SourceKey>>,
@@ -869,7 +881,7 @@ impl<'a> Evaluator<'a> {
                 .any(|event| {
                     matches!(event, Event::Write { var, source, .. }
                     if source.binds() && var.storage == Storage::Global
-                        && table.names.get(var.name).as_ref() == "__builtins__")
+                        && table.names.get(var.name).as_ref() == crate::module_names::MODULE_BUILTINS)
                 });
         let graph = &table.graphs[scope.index()];
         let mut evaluator = Evaluator {
@@ -905,7 +917,10 @@ impl<'a> Evaluator<'a> {
                 outer_futures: HashMap::new(),
                 elements: HashMap::new(),
                 attributes: HashMap::new(),
+                classes: HashMap::new(),
                 calls: HashMap::new(),
+                member_calls: HashMap::new(),
+                member_call_rows: HashMap::new(),
                 completions: HashMap::new(),
                 class_escapes: Vec::new(),
                 guarded_rows: HashMap::new(),
@@ -958,6 +973,8 @@ impl<'a> Evaluator<'a> {
             self.elements.clear();
             self.attributes.clear();
             self.calls.clear();
+            self.member_calls.clear();
+            self.member_call_rows.clear();
             self.completions.clear();
             self.deferred_rows.clear();
             self.guarded_rows.clear();
@@ -1462,10 +1479,6 @@ fn guarded_member_identity(
     }
 }
 
-fn is_compiler_intrinsics_module(module: &str) -> bool {
-    module == "_intrinsics" || module.ends_with("._intrinsics")
-}
-
 /// An element of an unknown source value read at `source`
 /// (`PythonSourceElement`): its protocol, the owner's source origins, in key
 /// order, and the string key a subscript selects when every read agrees.
@@ -1494,6 +1507,25 @@ pub struct SourceAttribute {
     pub source: SourceKey,
     pub name: Box<str>,
     pub receivers: Vec<SourceKey>,
+}
+
+/// A class statement's member facts for program-level selection: the
+/// source origins of each base, each name the body binds at its exit with
+/// that value's source origins (`None`: a value with no source origin that
+/// may still run code), and every function or lambda the body defines
+/// outside a nested function (the members an instance may run). An open
+/// class may hold or inherit members these facts do not name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceClass {
+    pub source: SourceKey,
+    pub bases: Vec<SourceKey>,
+    pub members: Vec<(Box<str>, Option<Vec<SourceKey>>)>,
+    pub definitions: Vec<SourceKey>,
+    /// The `def` and `class` statements of the body itself, with the names
+    /// they bind, in key order: a member's may-origins when the namespace
+    /// facts cannot name its value.
+    pub defined: Vec<(Box<str>, SourceKey)>,
+    pub open: bool,
 }
 
 /// How a source call's argument reaches the callee: by position, by
@@ -1538,6 +1570,14 @@ pub struct SourceCall {
     pub dispatch: CallDispatch,
     /// The `def` or `lambda` whose frame makes the call.
     pub frame: Option<SourceKey>,
+}
+
+/// A call `receiver.member(...)` whose receiver may be an instance: the
+/// member name the program dispatches on, and the call's argument row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberCall {
+    pub member: Box<str>,
+    pub call: SourceCall,
 }
 
 /// Publish a source call, joining an earlier one at the same site
@@ -1884,11 +1924,11 @@ pub struct ModuleEvaluation<'a> {
 pub(super) struct InitializerExitValue<'a> {
     pub identities: IdentityMask,
     pub origins: &'a [SourceKey],
-    pub star_clean: bool,
 }
 
 /// A resident local fixpoint, detached from the borrowed source and policy
 /// between requests. Its owner checks the source revision and policy on reuse.
+#[derive(Clone)]
 pub(super) struct SolvedModule {
     scopes: HashMap<ScopeId, SolvedScope>,
     results: Results,
@@ -2321,7 +2361,6 @@ impl<'a> ModuleEvaluation<'a> {
         InitializerExitValue {
             identities: resolution.identities,
             origins: self.results.keys(data.source_origins),
-            star_clean: resolution.star_clean,
         }
     }
 
@@ -2509,6 +2548,36 @@ impl<'a> ModuleEvaluation<'a> {
         rows
     }
 
+    /// The calls the evaluation of `scopes` dispatches by member name inside
+    /// `region`, or everywhere, in key order, joined across scopes.
+    pub fn source_member_calls(
+        &self,
+        region: Option<SourceKey>,
+        scopes: &std::collections::HashSet<ScopeId>,
+    ) -> Vec<MemberCall> {
+        let mut calls: HashMap<SourceKey, SourceCall> = HashMap::new();
+        let mut names: HashMap<SourceKey, Box<str>> = HashMap::new();
+        for evaluator in self.unit_evaluators(scopes) {
+            for call in evaluator.member_call_rows.values() {
+                if region.is_none_or(|region| contains(region, call.owner)) {
+                    names
+                        .entry(call.owner)
+                        .or_insert_with(|| evaluator.member_calls[&call.owner].clone());
+                    publish_call(&mut calls, call.clone());
+                }
+            }
+        }
+        let mut rows: Vec<MemberCall> = calls
+            .into_values()
+            .map(|call| MemberCall {
+                member: names[&call.owner].clone(),
+                call,
+            })
+            .collect();
+        rows.sort_by_key(|row| row.call.owner);
+        rows
+    }
+
     /// The member selections the evaluation of `scopes` published inside
     /// `region`, or everywhere, in (site, member) order, each with its
     /// receivers joined across scopes.
@@ -2541,6 +2610,24 @@ impl<'a> ModuleEvaluation<'a> {
             .collect()
     }
 
+    /// The member facts of the class statements the evaluation of `scopes`
+    /// executed inside `region`, or everywhere, in key order.
+    pub fn source_classes(
+        &self,
+        region: Option<SourceKey>,
+        scopes: &std::collections::HashSet<ScopeId>,
+    ) -> Vec<SourceClass> {
+        let mut rows: std::collections::BTreeMap<SourceKey, SourceClass> = Default::default();
+        for evaluator in self.unit_evaluators(scopes) {
+            for (&source, class) in &evaluator.classes {
+                if region.is_none_or(|region| contains(region, source)) {
+                    rows.insert(source, class.clone());
+                }
+            }
+        }
+        rows.into_values().collect()
+    }
+
     /// What a demand reads of an expression's value: its source origins,
     /// exposed origins, deferred executions (direct and exposed) and whether
     /// it exposes the module's globals.
@@ -2561,11 +2648,16 @@ impl<'a> ModuleEvaluation<'a> {
     /// kind (invalid), or unknown.
     pub fn metadata_value(&mut self, node: NodeId) -> crate::closed_world::scan::MetadataValue {
         use crate::closed_world::scan::MetadataValue;
-        use crate::facts::result::{Kind, LiteralKey};
         let Some(fact) = self.fact(node) else {
             return MetadataValue::Unknown;
         };
-        let data = self.results.get(fact.result);
+        self.metadata_result(fact.result)
+    }
+
+    fn metadata_result(&self, result: ResultId) -> crate::closed_world::scan::MetadataValue {
+        use crate::closed_world::scan::MetadataValue;
+        use crate::facts::result::{Kind, LiteralKey};
+        let data = self.results.get(result);
         match data.kind {
             Kind::NoneType => MetadataValue::None,
             Kind::Str => match data.value.as_ref() {
@@ -2642,6 +2734,17 @@ impl<'a> ModuleEvaluation<'a> {
                     index: index as u32,
                 })
         })?;
+        let reads = &table.graphs[ScopeId::MODULE.index()].ssa().package_reads;
+        if let Ok(index) = reads.binary_search_by_key(&at, |&(site, _)| site) {
+            let value = evaluator.resolve(&self.results, reads[index].1);
+            if value.clean
+                && value.star_clean
+                && let crate::closed_world::scan::MetadataValue::Known(package) =
+                    self.metadata_result(value.result)
+            {
+                return Some(LoaderImportAnchor::ExplicitPackage(package));
+            }
+        }
         let tainted = evaluator.tainted_before(at);
         let loader_binding = |name: &str| {
             let Some(metadata) = table.names.find(&Box::from(name)) else {
@@ -2677,8 +2780,9 @@ impl<'a> ModuleEvaluation<'a> {
 /// Relative import metadata that can be borrowed from the loader. A known
 /// package can determine the target even when the spec still has to be
 /// checked at run time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LoaderImportAnchor {
+    ExplicitPackage(String),
     UnknownPackage,
     PackageOnly,
     PackageAndSpec,

@@ -114,7 +114,7 @@ fn splice_moves_loop_condition_with_the_conditional_terminator() {
     .expect("the conditional block's call must splice");
     assert_eq!(caller.loop_cond_blocks[&header], continuation);
     crate::tir::verify::verify_function(&caller).expect("valid SSA after the call split");
-    let ops = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &caller);
+    let ops = crate::tir::lower_to_simple::lower_to_simple_ir(&caller);
     assert!(crate::tir::lower_to_simple::validate_labels(&ops));
     let exits: Vec<_> = ops
         .iter()

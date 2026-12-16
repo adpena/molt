@@ -1115,11 +1115,7 @@ impl StarShape {
 /// Retired dictionary keys cannot be used to smuggle a second payload.
 pub fn operation_carries_name(opcode: OpCode, origin: Option<crate::OpKind>) -> bool {
     super::op_kinds_generated::opcode_has_ssa_name_table(opcode)
-        || (opcode == OpCode::Copy
-            && origin.is_some_and(|kind| {
-                kind.program_slot_kind().is_some()
-                    || matches!(kind.raw_attribute_target(), Some((OpCode::Copy, _)))
-            }))
+        || (opcode == OpCode::Copy && origin.is_some_and(|kind| kind.program_slot_kind().is_some()))
 }
 
 /// Byte offsets used by field load, store and probe operations.

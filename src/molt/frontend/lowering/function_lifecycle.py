@@ -10,10 +10,12 @@ from __future__ import annotations
 
 from molt.compiler_analysis.python_binding_flow import frame_locals_exposed
 from molt.compiler_analysis.python_function_kind import FunctionKind
-from molt.compiler_analysis.python_call_arguments import STACK_USE_GUIDELINE
 from molt.compiler_analysis.python_binding_facts import reachable_statement_prefix
 from molt.python_private_names import python_definition_name
-from molt.compiler_analysis.python_source_keys import PythonSourceKey
+from molt.compiler_analysis.python_source_keys import (
+    PythonSourceKey,
+    python_node_source_key,
+)
 from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind
 
 from molt.frontend.lowering.op_kinds_generated import (
@@ -92,7 +94,8 @@ def direct_callable_scope(
             python_first_arg=frontend._python_first_positional_arg(node.args),
             params=transport,
             type_facts_name=type_facts_name,
-            has_exception_handlers=frontend._body_has_exception_handlers(node.body),
+            # The selected body producer owns its handler stack.
+            has_exception_handlers=False,
             code_slots=code_slots,
             source_node=node,
         )
@@ -218,39 +221,45 @@ def emit_stateful_callable_body(
 
 
 class FunctionLifecycleMixin(GeneratorMixinBase):
-    def _adopt_source_callable(
-        self, node: ast.FunctionDef | ast.Lambda, *, generated: bool = False
-    ) -> bool:
-        """Publish a complete source body only under its actual entry and read facts."""
-        if self.source_callable_bodies is None:
-            return False
-        required: set[PythonSourceKey] = set()
-        decision = self._source_callable_decision(
-            node, generated=generated, required=required
-        )
-        self.source_callable_decisions[decision] += 1
-        if decision != SourceCallableDecision.ACCEPTED:
-            return False
-        data = self.funcs_map[self.current_func_name]
-        data["source_callable_body"] = self._source_callable_nodes[node].bind_captures(
-            required
-        )
-        self.current_ops.clear()
-        return True
-
-    def _source_callable_decision(
+    def _enter_direct_callable(
         self,
         node: ast.FunctionDef | ast.Lambda,
+        parameters: list[str],
         *,
-        generated: bool,
-        required: set[PythonSourceKey],
+        generated: bool = False,
     ) -> SourceCallableDecision:
+        """Only a closure or a compiler-generated body needs the AST visitor."""
+        owner = python_node_source_key(node)
+        slots = self.frame_code_slots
         if generated:
-            return SourceCallableDecision.GENERATED
+            decision = SourceCallableDecision.GENERATED
+        elif slots is not None and (slots.freevars or slots.cellvars):
+            decision = SourceCallableDecision.CLOSURE
+        else:
+            self._bind_source_callable(node, parameters)
+            decision = SourceCallableDecision.ACCEPTED
+        self.source_callable_decisions.setdefault(decision, []).append(owner)
+        if (
+            decision != SourceCallableDecision.ACCEPTED
+            and isinstance(node, ast.FunctionDef)
+            and self._body_has_exception_handlers(node.body)
+        ):
+            self._enter_exception_stack()
+        return decision
+
+    def _bind_source_callable(
+        self,
+        node: ast.FunctionDef | ast.Lambda,
+        parameters: list[str],
+    ) -> None:
         body = self._source_callable_nodes.get(node)
-        if body is None:
-            return SourceCallableDecision.SOURCE_UNSUPPORTED
         data = self.funcs_map[self.current_func_name]
+        where = f"{self.source_path or self.module_name}:{node.lineno}:{node.col_offset + 1} ({self.current_func_name})"
+        if body is None:
+            raise FrontendRejection(
+                Diagnostic.INTERNAL_INVARIANT,
+                f"{where} has no compiler-issued source body",
+            )
         slots = self.frame_code_slots
         if (
             slots is None
@@ -258,7 +267,7 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
             or slots.varnames != body.parameters + body.locals
             or slots.cellvars
             or slots.freevars
-            or tuple(data["params"]) != body.parameters
+            or data["params"] != parameters
             or self.frame_home_slots is None
             or self.function_exception_label != 1
             or data.get("frame_entry_failure_label") != 2
@@ -269,14 +278,23 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
             != [self.current_func_name, slots.frame_entry_value(self.target_python)]
             or self.current_ops[1].args != [2]
         ):
-            return SourceCallableDecision.FRAME_LAYOUT
-        if not self._source_callable_temporary_names.issubset(body.parameters):
-            return SourceCallableDecision.TEMPORARY_NAMES
-        if body.max_call_stack > STACK_USE_GUIDELINE:
-            return SourceCallableDecision.CALL_FORM
-        for read in body.reads:
+            raise FrontendRejection(
+                Diagnostic.INTERNAL_INVARIANT,
+                f"{where} source body disagrees with its frame layout",
+            )
+        if not body.live_frame and frame_locals_exposed(
+            self.target_python, self._frame_locals_writer()
+        ):
+            raise FrontendRejection(
+                Diagnostic.INTERNAL_INVARIANT,
+                f"{where} source body requires stable frame locals",
+            )
+        # Rust resolves local slots and emits the unbound checks. Keep a
+        # captured operand unless its use is proven safe through consumption.
+        required: set[PythonSourceKey] = set()
+        for capture in body.captures:
             fact = (
-                self.python_binding_index.expression_fact_at(read)
+                self.python_binding_index.expression_fact_at(capture.read)
                 if self.python_binding_index is not None
                 else None
             )
@@ -284,27 +302,34 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
                 fact is None
                 or fact.name_lookup != "lexical"
                 or not fact.binding_is_bound
+                or fact.binding_capture_required
+                or (body.live_frame and fact.binding_invalidated)
             ):
-                return SourceCallableDecision.BINDING
-            # A possible writer only changes the emitted load after a callback
-            # invalidates this read. An early read still sees its entry view.
-            if fact.binding_invalidated and frame_locals_exposed(
-                self.target_python, self._frame_locals_writer()
-            ):
-                return SourceCallableDecision.FRAME_WRITER
-            if fact.binding_capture_required:
-                required.add(read)
-        if required and not required.issubset(site.read for site in body.captures):
-            return SourceCallableDecision.CAPTURE
-        for index in body.dynamic_receivers:
-            name = body.parameters[index]
-            value = self.locals[name]
-            if (
-                value.type_hint not in ("Unknown", "Any")
-                or self._exact_fact_for_value(value, name, fields=True) is not None
-            ):
-                return SourceCallableDecision.DISPATCH
-        return SourceCallableDecision.ACCEPTED
+                required.add(capture.read)
+        bound = body.bind_captures(required)
+        # The fast class rows need a field layout or a callee entry that Rust
+        # discovery does not hold yet. The site stays a generic attribute or
+        # call operation; the build diagnostics name each loss.
+        if bound.declines:
+            counts = self.class_fact_declines.setdefault(self.current_func_name, {})
+            for site in bound.declines:
+                counts[site.missing] = counts.get(site.missing, 0) + 1
+            self.constructor_fallbacks.setdefault(self.current_func_name, []).extend(
+                f"{where}: line {site.line}: {site.name}: Rust lacks the {site.missing} fact"
+                for site in bound.declines
+            )
+        if bound.nested is not None:
+            self.source_callable_decisions.setdefault(
+                SourceCallableDecision.ACCEPTED, []
+            ).extend(
+                child.owner
+                for child in bound.nested.declarations.values()
+                if child.owner is not None
+            )
+            for symbol in bound.nested.slots:
+                self._register_code_symbol(symbol)
+        data["source_callable_body"] = bound
+        self.current_ops.clear()
 
     def _publish_python_frame_context(
         self,
@@ -662,30 +687,31 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
         else:
             self.funcs_map[name].pop("frame_entry_failure_label", None)
         if has_exception_handlers:
-            self.exception_stack_prev_baseline = MoltValue(
-                self.next_var(), type_hint="int"
-            )
-            self.emit(
-                MoltOp(
-                    kind="EXCEPTION_STACK_ENTER",
-                    args=[],
-                    result=self.exception_stack_prev_baseline,
-                )
-            )
-            self.exception_stack_depth_baseline = MoltValue(
-                self.next_var(), type_hint="int"
-            )
-            self.emit(
-                MoltOp(
-                    kind="EXCEPTION_STACK_DEPTH",
-                    args=[],
-                    result=self.exception_stack_depth_baseline,
-                )
-            )
+            self._enter_exception_stack()
         else:
             self.exception_stack_prev_baseline = None
             self.exception_stack_depth_baseline = None
         self._apply_type_facts(type_facts_name or name)
+
+    def _enter_exception_stack(self) -> None:
+        self.exception_stack_prev_baseline = MoltValue(self.next_var(), type_hint="int")
+        self.emit(
+            MoltOp(
+                kind="EXCEPTION_STACK_ENTER",
+                args=[],
+                result=self.exception_stack_prev_baseline,
+            )
+        )
+        self.exception_stack_depth_baseline = MoltValue(
+            self.next_var(), type_hint="int"
+        )
+        self.emit(
+            MoltOp(
+                kind="EXCEPTION_STACK_DEPTH",
+                args=[],
+                result=self.exception_stack_depth_baseline,
+            )
+        )
 
     @staticmethod
     def _python_first_positional_arg(arguments: ast.arguments) -> str | None:

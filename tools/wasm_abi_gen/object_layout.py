@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 
+from tools.gen_runtime_names import load_names
 from tools.op_kinds.render_wire import variant
 from tools.wasm_abi_gen.manifest import WasmAbiManifestError
 
@@ -3094,10 +3095,12 @@ def _class_declaration_word(layout: dict) -> tuple[list[str], list[int]]:
     exception_width = layout["builtin_exception_bits"]
     abstract = layout["abstract_bit"]
     subclass = layout["has_subclass_bit"]
+    patterns = layout["pattern_flag_bits"]
     occupied = [
         *bits.values(),
         abstract,
         subclass,
+        *(index for _, index in patterns),
         *range(native_shift, native_shift + len(native_slots)),
         *range(exception_shift, exception_shift + exception_width),
     ]
@@ -3105,6 +3108,7 @@ def _class_declaration_word(layout: dict) -> tuple[list[str], list[int]]:
         len(occupied) != len(set(occupied))
         or any(not 0 <= index < 64 for index in occupied)
         or exception_width != 16
+        or [name for name, _ in patterns] != ["sequence", "mapping", "match_self"]
         or len({name for name, _ in native_slots}) != len(native_slots)
         or any(family not in {"sequence", "mapping"} for _, family in native_slots)
     ):
@@ -3118,6 +3122,10 @@ def _class_declaration_word(layout: dict) -> tuple[list[str], list[int]]:
     lines = [
         f"pub const CLASS_STATE_ABSTRACT: u64 = 1 << {abstract};",
         f"pub const CLASS_STATE_HAS_SUBCLASS: u64 = 1 << {subclass};",
+        *(
+            f"pub const CLASS_PATTERN_{name.upper()}: u64 = 1 << {index};"
+            for name, index in patterns
+        ),
         f"const CLASS_NATIVE_PROTOCOL_SHIFT: u32 = {native_shift};",
         f"const CLASS_NATIVE_PROTOCOL_MASK: u64 = 0x{all_native:x};",
         f"const CLASS_BUILTIN_EXCEPTION_SHIFT: u32 = {exception_shift};",
@@ -3184,6 +3192,7 @@ def _class_declaration_word(layout: dict) -> tuple[list[str], list[int]]:
         *bits.values(),
         abstract,
         subclass,
+        *(index for _, index in patterns),
         native_shift,
         all_native,
         sequence,
@@ -3891,7 +3900,8 @@ def render_rust_method_site_storage(data: dict) -> str:
     defaults = layout["max_defaults"]
     empty = layout["empty_class"]
     lookups = layout["lookups"]
-    lookup_order = ("ordinary", "enter", "exit")
+    lookup_order = ("ordinary", "enter", "exit", "aenter", "aexit")
+    names = load_names()
     if (
         len(fields) != len(set(fields))
         or any(not re.fullmatch(r"[a-z][a-z0-9_]*", field) for field in fields)
@@ -3915,6 +3925,10 @@ def render_rust_method_site_storage(data: dict) -> str:
         *(
             f"pub const METHOD_SITE_LOOKUP_{key.upper()}: u64 = {lookups[key]};"
             for key in lookup_order
+        ),
+        *(
+            f"pub const METHOD_SITE_SPECIAL_{key.upper()}: &str = {json.dumps(names['Dunder' + key.capitalize()])};"
+            for key in lookup_order[1:]
         ),
         "",
         "#[repr(C)]",

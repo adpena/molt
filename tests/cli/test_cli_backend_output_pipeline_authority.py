@@ -34,6 +34,7 @@ from molt.cli.models import (
 from molt.cli.build_output_layout import _BuildOutputLayout
 from molt.cli.module_source import _ModuleSourceCatalog, _ModuleSourceLease
 from molt.cli.backend_artifact_contract import resolve_backend_artifact_contract
+from molt.cli.syntax_facts import default_syntax_facts_table
 
 import molt.cli as cli
 from molt.cli import backend_output_pipeline as cli_backend_output_pipeline
@@ -857,6 +858,7 @@ def test_frontend_preparation_failure_flushes_without_repeating_error_json(
     case = terminal_build
 
     stage_bundle = (
+        default_syntax_facts_table(),
         # The plan names a module the (empty) schedule does not compile.
         SimpleNamespace(direct_call_modules=frozenset({"orphan"})),
         SimpleNamespace(output_layout=case.args["output_layout"]),

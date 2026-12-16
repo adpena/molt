@@ -15,15 +15,18 @@ pub(crate) fn raise_missing_context_method(
     method: molt_codegen_abi::method_site::SpecialMethod,
 ) {
     use molt_codegen_abi::method_site::SpecialMethod;
-    let suffix = match method {
-        SpecialMethod::Exit => " (missed __exit__ method)",
-        SpecialMethod::Enter if crate::object::ops_sys::runtime_target_minor(py) >= 14 => {
-            " (missed __enter__ method)"
-        }
-        SpecialMethod::Enter => "",
+    let protocol = match method {
+        SpecialMethod::Enter | SpecialMethod::Exit => "context manager",
+        SpecialMethod::AEnter | SpecialMethod::AExit => "asynchronous context manager",
+    };
+    let suffix = if matches!(method, SpecialMethod::Enter | SpecialMethod::AEnter)
+        && crate::object::ops_sys::runtime_target_minor(py) < 14
+    {
+        String::new()
+    } else {
+        format!(" (missed {} method)", method.name())
     };
     let type_name = crate::object::ops::type_name(py, obj_from_bits(recv_bits));
-    let message =
-        format!("'{type_name}' object does not support the context manager protocol{suffix}");
+    let message = format!("'{type_name}' object does not support the {protocol} protocol{suffix}");
     raise_exception::<u64>(py, BuiltinExc::TypeError, &message);
 }

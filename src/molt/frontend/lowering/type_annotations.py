@@ -10,6 +10,12 @@ from __future__ import annotations
 import ast
 from contextlib import contextmanager
 from dataclasses import replace
+from molt.compiler_analysis.python_identity_catalog_generated import (
+    TYPE_ALIAS_FACTORY,
+    TYPE_EVALUATORS,
+    TYPE_PARAMETER_FACTORY,
+    TYPING_MODULE,
+)
 from molt.compiler_analysis.python_lexical_scope import (
     function_annotation_expressions,
     type_parameter_expressions,
@@ -601,7 +607,9 @@ class TypeAnnotationMixin(GeneratorMixinBase):
         type_params = owner.type_params
         if not type_params:
             return [], {}
-        type_param_func = self._emit_module_attr_get_on("typing", "_molt_type_param")
+        type_param_func = self._emit_module_attr_get_on(
+            TYPING_MODULE, TYPE_PARAMETER_FACTORY
+        )
         values: list[MoltValue] = []
         mapping: dict[str, TypeParameterBinding] = {}
         captured = self._type_parameter_capture_names(owner)
@@ -640,9 +648,7 @@ class TypeAnnotationMixin(GeneratorMixinBase):
                 Diagnostic.TYPE_FORM,
                 f"Unsupported type parameter: {type(param).__name__}",
             )
-        evaluator_setter = self._emit_module_attr_get_on(
-            "typing", "_molt_type_param_set_evaluators"
-        )
+        evaluator_setter = self._emit_module_attr_get_on(TYPING_MODULE, TYPE_EVALUATORS)
         previous_type_params = self.type_parameter_bindings
         merged = dict(previous_type_params)
         merged.update(mapping)
@@ -729,7 +735,7 @@ class TypeAnnotationMixin(GeneratorMixinBase):
             raise FrontendRejection(
                 Diagnostic.TYPE_FORM, "Unsupported type alias target"
             )
-        alias_fn = self._emit_module_attr_get_on("typing", "_molt_type_alias")
+        alias_fn = self._emit_module_attr_get_on(TYPING_MODULE, TYPE_ALIAS_FACTORY)
         name = python_source_field(node.name, "id")
         type_param_values, type_param_map = self._emit_type_params_values(
             node,

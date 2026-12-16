@@ -125,3 +125,29 @@ print(
     type(Callback.__type_params__[0]).__name__,
     type(Callback.__type_params__[0]).__qualname__,
 )
+
+
+def variadic_generic():
+    class Row[*Fields]:
+        pass
+
+    (fields,) = Row.__type_params__
+    (base,) = Row.__orig_bases__
+    (packed,) = base.__args__
+    print("variadic generic", packed.__args__[0] is fields, packed is fields)
+
+
+variadic_generic()
+
+
+def scoped_alias():
+    type Family[T: [lambda: T for T in (3, 4)]] = (T, [lambda: T for T in (1, 2)], T)
+    (T,) = Family.__type_params__
+    assert [read() for read in T.__bound__] == [4, 4]
+    before, readers, after = Family.__value__
+    assert before is T and after == 2
+    assert [read() for read in readers] == [2, 2]
+    print("alias cell", before is after, readers[0]())
+
+
+scoped_alias()

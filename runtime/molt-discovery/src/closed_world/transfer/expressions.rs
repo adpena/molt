@@ -2,6 +2,7 @@
 //! comprehensions and formatting.
 
 use super::*;
+use crate::SourceKind;
 
 impl<'a> Evaluator<'a> {
     /// The expression statement that discards `node`'s value: its own
@@ -48,7 +49,7 @@ impl<'a> Evaluator<'a> {
             let static_provenance = results
                 .keys(data.source_origins)
                 .iter()
-                .all(|origin| origin.kind == "arg");
+                .all(|origin| origin.kind == SourceKind::Arg);
             if fact.identities == PythonIdentity::STATIC_FALSE.mask() {
                 fact.result = results.scalar(
                     crate::value::Scalar::Bool(false),
@@ -185,7 +186,7 @@ impl<'a> Evaluator<'a> {
             if !origins.is_empty() {
                 let write = ElementRead {
                     source: SourceKey {
-                        kind: "Mapping.write",
+                        kind: SourceKind::MappingWrite,
                         ..self.tree.source_key(node)
                     },
                     protocol: ElementProtocol::MappingWrite,
@@ -228,8 +229,17 @@ impl<'a> Evaluator<'a> {
                     // With no closed set of callback writers, a callback may
                     // have installed any module-owned callable here: the
                     // module escapes through the value (`_resolve_name`).
+                    // When only the module's own computed stores open the
+                    // premise, each store escapes the value it stores
+                    // (`subscript_store`), so the read joins the static
+                    // binding with values already demanded and the module
+                    // does not escape. A foreign writer of an unspelled name,
+                    // or another globals mapping (code rebinding), stores
+                    // values no store here demands.
                     if (fact.invalidated || self.lookup_may_call(var))
                         && self.callback.is_unrestricted()
+                        && (self.callback.foreign_unrestricted()
+                            || !matches!(self.policy.code_rebinding, CodeRebinding::Closed))
                     {
                         let mut fields = results.fields_of(result);
                         let escape = results.intern_deferred(vec![module_escape(self.tree)]);
@@ -376,7 +386,7 @@ impl<'a> Evaluator<'a> {
                         .to_vec();
                     let write = ElementRead {
                         source: SourceKey {
-                            kind: "Mapping.write",
+                            kind: SourceKind::MappingWrite,
                             ..source
                         },
                         protocol: ElementProtocol::MappingWrite,
@@ -505,7 +515,7 @@ impl<'a> Evaluator<'a> {
                     ) {
                         refs.push(crate::facts::result::Deferred {
                             source: reference.source,
-                            phase: if reference.source.kind == "Module" {
+                            phase: if reference.source.kind == SourceKind::Module {
                                 crate::facts::result::DemandPhase::Escape
                             } else {
                                 phase
@@ -982,7 +992,7 @@ impl<'a> Evaluator<'a> {
                 })
                 .map(|reference| Deferred {
                     source: reference.source,
-                    phase: if reference.source.kind == "Module" {
+                    phase: if reference.source.kind == SourceKind::Module {
                         DemandPhase::Escape
                     } else {
                         phase

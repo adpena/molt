@@ -367,6 +367,7 @@
     "case": "range_zero_step",
     "pass": "range_devirt",
     "fired": false,
+    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":"ZeroStep"}}],
     "function": {
       "name": "test_range",
       "callee_symbols": [],
@@ -1608,6 +1609,7 @@
     "case": "range_generic_range_lookup_is_not_the_range_new_primitive",
     "pass": "range_devirt",
     "fired": false,
+    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":"IterableNotRange"}}],
     "function": {
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":10},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","name":"range","opcode":"CallBuiltin","operands":[0,1,2],"results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"GetIter","operands":[3],"results":[4],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[],"target":1}}}],
@@ -1640,6 +1642,7 @@
     "case": "range_generic_range_lookup_is_not_the_range_new_primitive_1",
     "pass": "range_devirt",
     "fired": false,
+    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":"IterableNotRange"}}],
     "function": {
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":10},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","name":"builtin_range","opcode":"CallBuiltin","operands":[0,1,2],"results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"GetIter","operands":[3],"results":[4],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[],"target":1}}}],
@@ -1672,6 +1675,7 @@
     "case": "range_generic_range_lookup_is_not_the_range_new_primitive_2",
     "pass": "range_devirt",
     "fired": false,
+    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":"IterableNotRange"}}],
     "function": {
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":10},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","name":"molt_range","opcode":"CallBuiltin","operands":[0,1,2],"results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"GetIter","operands":[3],"results":[4],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[],"target":1}}}],
@@ -1826,6 +1830,7 @@
     "case": "range_indexed_ranges_need_uniform_bounds_and_keep_the_index_operation_2",
     "pass": "range_devirt",
     "fired": false,
+    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":"TupleBoundsNotUniform"}}],
     "function": {
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":10},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","name":"range","opcode":"CallBuiltin","operands":[0,1,2],"origin":"range_new","results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":11},"results":[11],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","name":"range","opcode":"CallBuiltin","operands":[0,11,2],"origin":"range_new","results":[12],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"BuildTuple","operands":[3,12],"results":[4],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[13],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Index","operands":[4,13],"results":[14],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"GetIter","operands":[14],"results":[5],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[5],"target":1}}}],
@@ -1859,6 +1864,7 @@
     "case": "range_indexed_ranges_need_uniform_bounds_and_keep_the_index_operation_3",
     "pass": "range_devirt",
     "fired": false,
+    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":"TupleBoundsNotUniform"}}],
     "function": {
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":70368744177663},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":2},"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","name":"range","opcode":"CallBuiltin","operands":[0,1,2],"origin":"range_new","results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":70368744177663},"results":[11],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","name":"range","opcode":"CallBuiltin","operands":[0,11,2],"origin":"range_new","results":[12],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"BuildTuple","operands":[3,12],"results":[4],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[13],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Index","operands":[4,13],"results":[14],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"GetIter","operands":[14],"results":[5],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[5],"target":1}}}],
@@ -1892,6 +1898,7 @@
     "case": "range_no_devirt_non_range_loop",
     "pass": "range_devirt",
     "fired": false,
+    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":"IterableUnproduced"}}],
     "function": {
       "blocks": [
         [0,{"args":[{"id":0,"ty":"DynBox"}],"id":0,"ops":[{"dialect":"Molt","opcode":"GetIter","operands":[0],"results":[1],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[],"target":1}}}],
@@ -1924,6 +1931,7 @@
     "case": "range_no_devirt_when_a_second_step_reads_the_iterator",
     "pass": "range_devirt",
     "fired": false,
+    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":{"Step":"NotInLoop"}}},{"RangeLoop":{"site":"FunctionDeclaration","reason":{"Step":{"IteratorShared":{"Op":"IterNextUnboxed"}}}}}],
     "function": {
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":10},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","name":"range","opcode":"CallBuiltin","operands":[0,1,2],"origin":"range_new","results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"BuildTuple","operands":[3],"results":[4],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"GetIter","operands":[3],"results":[5],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"IterNextUnboxed","operands":[5],"results":[11,12],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[5],"target":1}}}],
@@ -1957,6 +1965,7 @@
     "case": "range_no_devirt_when_the_iterator_has_another_use",
     "pass": "range_devirt",
     "fired": false,
+    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":{"Step":{"IteratorShared":{"Op":"BuildTuple"}}}}}],
     "function": {
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":10},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","name":"range","opcode":"CallBuiltin","operands":[0,1,2],"origin":"range_new","results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"GetIter","operands":[3],"results":[4],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[],"target":1}}}],
@@ -1989,6 +1998,7 @@
     "case": "range_no_devirt_without_a_nonzero_constant_step",
     "pass": "range_devirt",
     "fired": false,
+    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":"StepNotConstant"}}],
     "function": {
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":10},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Copy","operands":[],"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","name":"range","opcode":"CallBuiltin","operands":[0,1,2],"origin":"range_new","results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"GetIter","operands":[3],"results":[4],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[],"target":1}}}],

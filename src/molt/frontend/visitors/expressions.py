@@ -12,7 +12,10 @@ from __future__ import annotations
 from molt.opcode_literal_payloads import integer_literal_bytes
 
 import ast
+from collections.abc import Iterator
 from molt.compiler_analysis.python_identity_catalog_generated import (
+    TEMPLATE_MODULE,
+    TEMPLATE_TYPE,
     BUILTIN_IDENTITIES,
     BUILTIN_SHAPE_NAMES,
     UNBOUND_IDENTITY,
@@ -27,11 +30,22 @@ from molt.frontend._types import (
     ClassId,
     MoltOp,
     MoltValue,
+    TypeHint,
 )
 from molt.frontend.diagnostics import FrontendDiagnostic as Diagnostic
 from molt.frontend.diagnostics import FrontendRejection
 from molt.frontend.lowering.op_kinds_generated import BINOP_OP_KIND
 from molt.frontend._mixin_base import GeneratorMixinBase
+
+
+def _record_elements(
+    generator: GeneratorMixinBase, result: MoltValue, hints: Iterator[TypeHint | None]
+) -> None:
+    first = next(hints, None)
+    if first in {"int", "float", "str", "bytes", "bytearray", "bool"} and all(
+        hint == first for hint in hints
+    ):
+        generator._record_container_elem_hint(result, first)
 
 
 class ExpressionVisitorMixin(GeneratorMixinBase):
@@ -149,6 +163,17 @@ class ExpressionVisitorMixin(GeneratorMixinBase):
                 if binding_fact is not None and binding_fact.name_lookup == "lexical"
                 else None
             )
+            if (
+                self.current_func_name == "molt_main"
+                and binding_fact is not None
+                and binding_fact.binding_global_lookup
+                and binding_fact.identities & UNBOUND_IDENTITY
+                and (node.id in self.locals or node.id in self.globals)
+            ):
+                # A forwarded module store holds only where the flow proves
+                # the name bound. A namespace write such as ``globals().pop``
+                # may have deleted it; LOAD_GLOBAL then raises NameError.
+                return self._emit_global_get(node.id)
             local = self._load_local_value(
                 node.id,
                 binding_invalidated=binding_invalidated,
@@ -502,7 +527,7 @@ class ExpressionVisitorMixin(GeneratorMixinBase):
             raise FrontendRejection(
                 Diagnostic.SYNTAX_FORM, "Unsupported t-string segment"
             )
-        template_class = self._emit_module_attr_get_on("string.templatelib", "Template")
+        template_class = self._emit_module_attr_get_on(TEMPLATE_MODULE, TEMPLATE_TYPE)
         callargs = MoltValue(self.next_var(), type_hint="callargs")
         self.emit(MoltOp(kind="CALLARGS_NEW", args=[], result=callargs))
         for val in positional_vals:
@@ -560,18 +585,19 @@ class ExpressionVisitorMixin(GeneratorMixinBase):
         elems = self._emit_expr_list(node.elts)
         res = MoltValue(self.next_var(), type_hint="list")
         self.emit(MoltOp(kind="LIST_NEW", args=elems, result=res))
-        if elems:
-            first = elems[0].type_hint
-            if first in {"int", "float", "str", "bytes", "bytearray", "bool"} and all(
-                elem.type_hint == first for elem in elems
-            ):
-                if self.current_func_name == "molt_main":
-                    self.global_elem_hints[res.name] = first
-                else:
-                    self.container_elem_hints[res.name] = first
+        _record_elements(self, res, (elem.type_hint for elem in elems))
         return res
 
     def visit_Tuple(self, node: ast.Tuple) -> Any:
+        if (shared := self._source_tuple(node)) is not None:
+            # Loading a pooled tuple skips element emission. Its immutable
+            # elements still have the binding authority's exact kinds.
+            _record_elements(
+                self,
+                shared,
+                (self._builtin_exact_type_from_expr(item) for item in node.elts),
+            )
+            return shared
         if any(isinstance(elt, ast.Starred) for elt in node.elts):
             items = MoltValue(self.next_var(), type_hint="list")
             self.emit(MoltOp(kind="LIST_NEW", args=[], result=items))
@@ -610,15 +636,7 @@ class ExpressionVisitorMixin(GeneratorMixinBase):
         elems = self._emit_expr_list(node.elts)
         res = MoltValue(self.next_var(), type_hint="tuple")
         self.emit(MoltOp(kind="TUPLE_NEW", args=elems, result=res))
-        if elems:
-            first = elems[0].type_hint
-            if first in {"int", "float", "str", "bytes", "bytearray", "bool"} and all(
-                elem.type_hint == first for elem in elems
-            ):
-                if self.current_func_name == "molt_main":
-                    self.global_elem_hints[res.name] = first
-                else:
-                    self.container_elem_hints[res.name] = first
+        _record_elements(self, res, (elem.type_hint for elem in elems))
         return res
 
     def visit_Set(self, node: ast.Set) -> Any:
@@ -657,15 +675,7 @@ class ExpressionVisitorMixin(GeneratorMixinBase):
         elems = self._emit_expr_list(node.elts)
         res = MoltValue(self.next_var(), type_hint="set")
         self.emit(MoltOp(kind="SET_NEW", args=elems, result=res))
-        if elems:
-            first = elems[0].type_hint
-            if first in {"int", "float", "str", "bytes", "bytearray", "bool"} and all(
-                elem.type_hint == first for elem in elems
-            ):
-                if self.current_func_name == "molt_main":
-                    self.global_elem_hints[res.name] = first
-                else:
-                    self.container_elem_hints[res.name] = first
+        _record_elements(self, res, (elem.type_hint for elem in elems))
         return res
 
     def visit_Dict(self, node: ast.Dict) -> Any:

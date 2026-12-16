@@ -278,6 +278,123 @@ pub(crate) unsafe fn class_native_protocols(class: *mut u8) -> Option<NativeProt
     }
 }
 
+// CPython's pattern-matching type flags live in the class declaration word at
+// the generated `CLASS_PATTERN_*` bits, apart from C's physical flag positions.
+pub(crate) type PatternFlags = std::os::raw::c_ulong;
+use molt_cpython_abi::abi_types::{
+    _Py_TPFLAGS_MATCH_SELF, Py_TPFLAGS_MAPPING, Py_TPFLAGS_SEQUENCE,
+};
+pub(crate) const COLLECTION_FLAGS: PatternFlags = Py_TPFLAGS_MAPPING | Py_TPFLAGS_SEQUENCE;
+
+// c_ulong is 32 bits on WASI and Windows, independent of our storage word.
+const PATTERN_BITS: [(PatternFlags, u64); 3] = [
+    (
+        Py_TPFLAGS_SEQUENCE,
+        molt_codegen_abi::CLASS_PATTERN_SEQUENCE,
+    ),
+    (Py_TPFLAGS_MAPPING, molt_codegen_abi::CLASS_PATTERN_MAPPING),
+    (
+        _Py_TPFLAGS_MATCH_SELF,
+        molt_codegen_abi::CLASS_PATTERN_MATCH_SELF,
+    ),
+];
+
+#[inline]
+fn encode_patterns(flags: PatternFlags) -> u64 {
+    PATTERN_BITS.into_iter().fold(0, |bits, (flag, bit)| {
+        bits | (u64::from(flags & flag != 0) * bit)
+    })
+}
+
+#[inline]
+pub(crate) unsafe fn class_pattern_flags(class: *mut u8) -> PatternFlags {
+    let word =
+        unsafe { &*ClassScalarStorage::declarations(class) }.load(super::AtomicOrdering::Acquire);
+    PATTERN_BITS.into_iter().fold(0, |flags, (flag, bit)| {
+        flags | (PatternFlags::from(word & bit != 0) * flag)
+    })
+}
+
+/// CPython type_ready_inherit: the dominant direct base supplies
+/// match-self. The first collection in C3 order supplies its category.
+/// All bases are managed and retained by the new hierarchy at this point.
+pub(crate) unsafe fn class_inherit_pattern_flags(
+    class: *mut u8,
+    best: super::class_layout::BestBase,
+    ancestors: &[u64],
+) {
+    let flags_of = |base| unsafe {
+        class_pattern_flags(crate::obj_from_bits(base).as_ptr().expect("validated base"))
+    };
+    let mut flags = unsafe { class_pattern_flags(class) };
+    flags |= flags_of(best.direct) & _Py_TPFLAGS_MATCH_SELF;
+    if flags & COLLECTION_FLAGS == 0 {
+        for &base in ancestors {
+            let category = flags_of(base) & COLLECTION_FLAGS;
+            if category != 0 {
+                flags |= category;
+                break;
+            }
+        }
+    }
+    unsafe { class_install_pattern_flags(class, flags) };
+}
+
+pub(crate) unsafe fn class_install_pattern_flags(class: *mut u8, flags: PatternFlags) {
+    let bits = encode_patterns(flags);
+    if bits == 0 {
+        return;
+    }
+    let replace = encode_patterns(if flags & COLLECTION_FLAGS == 0 {
+        0
+    } else {
+        COLLECTION_FLAGS
+    });
+    unsafe {
+        let _ = (*ClassScalarStorage::declarations(class)).try_update(
+            super::AtomicOrdering::AcqRel,
+            super::AtomicOrdering::Acquire,
+            |old| Some((old & !replace) | bits),
+        );
+    }
+}
+/// CPython's `set_flags_recursive` (Objects/typeobject.c): an immutable
+/// type keeps its flags, and a class whose collection flags already match
+/// stops the descent, so registering `str` as a Sequence changes nothing.
+pub(crate) unsafe fn class_register_collection(
+    class: *mut u8,
+    flags: PatternFlags,
+) -> Result<(), molt_cpython_abi::ErrorIndicatorSet> {
+    let flags = flags & COLLECTION_FLAGS;
+    if flags == 0 {
+        return Ok(());
+    }
+    let settled = |ptr| unsafe {
+        super::class_has_policy(ptr, super::ClassLayoutPolicyFlag::Immutable)
+            || class_pattern_flags(ptr) & COLLECTION_FLAGS == flags
+    };
+    let publish = |ptr| unsafe {
+        class_install_pattern_flags(ptr, flags);
+        molt_cpython_abi::bridge::GLOBAL_BRIDGE.publish_existing_type_flags(
+            MoltObject::from_ptr(ptr).bits(),
+            COLLECTION_FLAGS,
+            flags,
+        )
+    };
+    if settled(class) {
+        return Ok(());
+    }
+    publish(class)?;
+    let mut result = Ok(());
+    super::class_subclasses::walk_descendants(class, |child| {
+        if result.is_err() || settled(child) {
+            return false;
+        }
+        result = publish(child);
+        true
+    });
+    result
+}
 // Once a class has been a heap base, mutations inspect its subclass edges.
 pub(crate) unsafe fn class_mark_has_subclass(class: *mut u8) {
     unsafe {

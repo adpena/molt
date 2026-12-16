@@ -32,6 +32,8 @@ import pytest
 from molt.frontend import BuiltinClass, ClassId, MoltValue, SimpleTIRGenerator
 from molt.frontend.dataclass_init import DataclassInitField, project_initializer_fields
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 CK = importlib.import_module("molt.cli.cache_keys")
 MC = importlib.import_module("molt.cli.module_cache")
 
@@ -79,7 +81,7 @@ def _lowered_classes(module_name: str, source: str, known: dict | None = None):
     generator = SimpleTIRGenerator(
         module_name=module_name, known_classes=known, module_source_role="user"
     )
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     return generator, {
         class_id: generator.classes[class_id] for class_id in generator.local_class_ids
     }
@@ -149,8 +151,9 @@ def test_lowering_a_dependent_module_leaves_known_class_info_frozen() -> None:
         "    pass\n",
         known=known,
     )
-    # The consumer derived exception-subclass facts in its own side table.
-    assert consumer._exception_subclass_memo
+    # Force the dependent lookup even when Rust already lowered the reads.
+    assert consumer._class_is_exception_subclass(ClassId("pkg.base", "Error"))
+    assert not consumer._class_is_exception_subclass(ClassId("pkg.base", "Point"))
     assert _snapshot(known) == before, "a dependent module mutated a shared ClassModel"
     assert _digest(known) == digest_before
 
@@ -274,7 +277,7 @@ def test_dataclass_projection_reads_each_marker_as_the_decorator_does(
     generator = SimpleTIRGenerator(
         module_name="pkg.record", module_source_role="user", target_python=target
     )
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     dataclass_spec = generator.classes[ClassId("pkg.record", "Record")].dataclass
     assert dataclass_spec is not None
     projection = dataclass_spec.init_projection

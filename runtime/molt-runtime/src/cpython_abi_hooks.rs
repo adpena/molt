@@ -3759,7 +3759,8 @@ unsafe extern "C" fn hook_type_metadata(
             }
             TypeMetadataField::SemanticFlags => {
                 let mut flags = crate::object::class_storage::ClassSemanticPolicy::of(py, class)
-                    .cpython_flags();
+                    .cpython_flags()
+                    | crate::object::class_storage::class_pattern_flags(class);
                 if crate::object::class_instance_shape_id(class)
                     == crate::object::ObjectShapeId::TypesSentinel
                 {
@@ -5971,7 +5972,16 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 (&raw mut molt_cpython_abi::abi_types::PyCMethod_Type).cast::<PyObject>(),
             ),
         ] {
-            unsafe { runtime.bind_static_class(_py, type_object, class_bits, true) };
+            unsafe {
+                runtime.bind_static_class(_py, type_object, class_bits, true);
+                // Import the canonical type's flags once at bootstrap.
+                if let Some(class) = crate::obj_from_bits(class_bits).as_ptr() {
+                    crate::object::class_storage::class_install_pattern_flags(
+                        class,
+                        (*type_object.cast::<molt_cpython_abi::abi_types::PyTypeObject>()).tp_flags,
+                    );
+                }
+            }
         }
         for (kind, exception) in molt_cpython_abi::abi_types::exc_singletons() {
             let class_bits = crate::exception_class_bits(_py, kind);

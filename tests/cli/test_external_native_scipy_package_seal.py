@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tests.cli.native_link_test_support import resolve_native_artifact_plan
 from molt.compilation_target import admit_target
 
 import hashlib
@@ -13,7 +14,6 @@ import pytest
 
 from molt.cli import external_native as cli_external_native
 from molt.cli.extension_manifest import _default_molt_c_api_version
-from molt.cli.external_native import _resolve_external_package_native_artifact_plan
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 from molt.cli.source_extension_object_closure import (
     finalize_source_extension_object_closure,
@@ -185,7 +185,7 @@ def _stage_canonical_scipy_root(root: Path, *, omit: str | None = None) -> None:
 
 def _resolved_modules(root: Path) -> dict[str, str]:
     extension_set = _extension_set("scipy")
-    plan, errors = _resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=[root / "files"],
         admitted_packages={"scipy"},
         target=admit_target("wasm"),
@@ -231,7 +231,7 @@ def test_identical_duplicate_package_roots_are_order_independent(
     _stage_canonical_scipy_root(second)
     extension_set = _extension_set("scipy")
 
-    plan, errors = _resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=[first / "files", second / "files"],
         admitted_packages={"scipy"},
         target=admit_target("wasm"),
@@ -260,7 +260,7 @@ def test_conflicting_duplicate_package_roots_fail_before_order_can_choose(
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     extension_set = _extension_set("scipy")
 
-    plan, errors = _resolve_external_package_native_artifact_plan(
+    plan, errors = resolve_native_artifact_plan(
         external_module_roots=[first / "files", second / "files"],
         admitted_packages={"scipy"},
         target=admit_target("wasm"),

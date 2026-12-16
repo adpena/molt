@@ -1,14 +1,15 @@
 //! Import statements consume source identities and registry decisions.
 
 use super::{BodyRefusal, Emitter, Lowered};
+use molt_discovery::catalog_generated::compiler_intrinsic_callable;
 use molt_discovery::closed_world::scan::is_compiler_intrinsics_module;
-use molt_discovery::closed_world::scope::Storage;
 use molt_discovery::{Node, NodeId, Position, SourceKey};
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::op_kinds_generated::simpleir_qualified_callable_runtime_symbol;
 use molt_ir::{OpIR, OpKind};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ImportHook {
     Canonical,
     ObserveFrame,
@@ -89,14 +90,10 @@ impl Emitter<'_> {
                     let Node::Alias { name, asname } = tree.node(alias) else {
                         return Err(BodyRefusal::Statement);
                     };
-                    if is_compiler_intrinsics_module(name) {
-                        return Err(BodyRefusal::ImportDecision);
-                    }
-                    let mut value = self.import_value(tree.source_key(alias), name, &[], 0, pos)?;
+                    let mut value = self.import_value(alias, name, &[], 0, pos)?;
                     if asname.is_some() {
                         for attr in name.split('.').skip(1) {
-                            let name = self.string(attr);
-                            value = self.emit_value(OpKind::ModuleImportFrom, [value, name], pos);
+                            value = self.import_member(value, None, attr, pos);
                         }
                     }
                     self.store_import_name(tree.import_binding(alias), value, position)?;
@@ -115,11 +112,24 @@ impl Emitter<'_> {
                     // and code-object semantics before entering this owner.
                     return Err(BodyRefusal::ImportDecision);
                 }
-                if imported
-                    .as_deref()
-                    .is_some_and(is_compiler_intrinsics_module)
+                if *level == 0
+                    && imported
+                        .as_deref()
+                        .is_some_and(is_compiler_intrinsics_module)
                 {
-                    return Err(BodyRefusal::ImportDecision);
+                    // The provider is synthetic in every scope. Publish ordinary
+                    // bindings so later reads observe replacement and deletion.
+                    for &alias in names {
+                        let Node::Alias { name, .. } = tree.node(alias) else {
+                            return Err(BodyRefusal::Statement);
+                        };
+                        if name.as_ref() == "*" {
+                            return Err(BodyRefusal::ImportDecision);
+                        }
+                        let value = self.intrinsic_member(name, pos)?;
+                        self.store_import_name(tree.import_binding(alias), value, position)?;
+                    }
+                    return Ok(());
                 }
                 let mut fromlist = Vec::with_capacity(names.len());
                 for &alias in names {
@@ -134,7 +144,7 @@ impl Emitter<'_> {
                     fromlist.push(name.as_ref());
                 }
                 let value = self.import_value(
-                    tree.source_key(statement),
+                    statement,
                     imported.as_deref().unwrap_or(""),
                     &fromlist,
                     *level,
@@ -145,9 +155,12 @@ impl Emitter<'_> {
                         let module = self.module.clone().expect("admitted module star import");
                         self.emit_effect(OpKind::ModuleImportStar, [value.clone(), module], pos);
                     } else {
-                        let member = self.string(member);
-                        let member =
-                            self.emit_value(OpKind::ModuleImportFrom, [value.clone(), member], pos);
+                        let provider = if *level == 0 {
+                            imported.as_deref()
+                        } else {
+                            None
+                        };
+                        let member = self.import_member(value.clone(), provider, member, pos);
                         self.store_import_name(tree.import_binding(alias), member, position)?;
                     }
                 }
@@ -157,53 +170,66 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    fn intrinsic_member(&mut self, member: &str, pos: Option<Position>) -> Lowered<String> {
+        let Some(binding) = compiler_intrinsic_callable(member) else {
+            // Non-callable members have the inert value in discovery too.
+            return Ok(self.value(OpIR::new(OpKind::ConstNone), pos).name);
+        };
+        let entry = RuntimeFn::from_symbol(binding.symbol)
+            .filter(|entry| entry.callable().is_some())
+            .ok_or(BodyRefusal::CallBinding)?;
+        let mut op = OpIR::new(OpKind::BuiltinFunc);
+        op.args = Some(vec![self.string(entry.symbol())]);
+        op.s_value = Some(entry.symbol().to_owned());
+        op.value = Some(entry.params() as i64);
+        op.cold_mut().builtin_name = op.s_value.clone();
+        Ok(self.value(op, pos).name)
+    }
+
     fn store_import_name(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {
         if let Some(module) = self.module.clone() {
             self.store_source_name(&module, name, value, Some(pos));
             return Ok(());
         }
-        let (scopes, owner) = self.callable_scope.ok_or(BodyRefusal::DeclarationLayout)?;
-        match scopes.storage(owner, name) {
-            Storage::Fast => self.store_callable_local(name, value, pos),
-            Storage::Global => {
-                let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], Some(pos));
-                let name = self.string(name);
-                self.emit_effect(OpKind::DictSet, [globals, name, value], Some(pos));
-                Ok(())
-            }
-            Storage::ClassNamespace | Storage::Cell(_) => Err(BodyRefusal::DeclarationLayout),
+        self.store_callable_name(name, value, pos)
+    }
+
+    fn import_member(
+        &mut self,
+        module: String,
+        provider: Option<&str>,
+        name: &str,
+        pos: Option<Position>,
+    ) -> String {
+        let mut op = OpIR::new(OpKind::ModuleImportFrom);
+        if let Some(entry) =
+            provider.and_then(|module| simpleir_qualified_callable_runtime_symbol(module, name))
+        {
+            op.cold_mut().runtime_symbol = Some(entry);
         }
+        op.runtime_requirement_bits = super::simpleir_runtime_attribute_requirements(name).bits();
+        op.args = Some(vec![module, self.string(name)]);
+        self.value(op, pos).name
     }
 
     fn import_value(
         &mut self,
-        site: SourceKey,
+        site: NodeId,
         name: &str,
         members: &[&str],
         level: u32,
         pos: Option<Position>,
     ) -> Lowered<String> {
-        let decision = self
-            .module_imports
-            .expect("a source frame owns the import policy")
-            .decide(name, level, !members.is_empty());
+        let decision = self.module_imports.decide(name, level, !members.is_empty());
         self.used_module_imports.push(ImportDependency {
-            site,
+            site: self.tree.source_key(site),
             name: name.into(),
             level,
             fromlist: !members.is_empty(),
             decision,
         });
         let runtime = match decision {
-            ModuleImportDecision::LiveHook => {
-                if self.callable_scope.is_some() && !members.is_empty() {
-                    // A replacement hook can compare the tuple across calls and
-                    // across code objects compiled from this source unit.
-                    return Err(BodyRefusal::ImportDecision);
-                }
-                self.check_fromlist_identity(members)?;
-                RuntimeFn::ImportlibImportStatement
-            }
+            ModuleImportDecision::LiveHook => RuntimeFn::ImportlibImportStatement,
             ModuleImportDecision::Transaction => RuntimeFn::ImportlibImportTransaction,
             ModuleImportDecision::Fixed { prepare_fromlist } => {
                 let mut result = self.import_fixed_row(name, pos);
@@ -213,7 +239,7 @@ impl Emitter<'_> {
                 }
                 if prepare_fromlist {
                     let name = self.string(name);
-                    let members = self.fromlist(members, pos);
+                    let members = self.load_tuple(site, pos)?;
                     self.runtime_call(
                         RuntimeFn::ImportlibPrepareFromlist,
                         [name, result.clone(), members],
@@ -233,22 +259,14 @@ impl Emitter<'_> {
         let fromlist = if members.is_empty() {
             none.clone()
         } else {
-            self.fromlist(members, pos)
+            self.load_tuple(site, pos)?
         };
         let level = self.int(i64::from(level));
         Ok(self.runtime_call(runtime, [name, globals, none, fromlist, level], pos))
     }
 
-    fn fromlist(&mut self, members: &[&str], pos: Option<Position>) -> String {
-        let members: Vec<_> = members.iter().map(|name| self.string(name)).collect();
-        self.emit_value(OpKind::TupleNew, members, pos)
-    }
-
     fn import_fixed_row(&mut self, row: &str, pos: Option<Position>) -> String {
-        let mut slot = OpIR::new(OpKind::ModuleSlot);
-        slot.s_value = Some(row.to_owned());
-        let slot = self.value(slot, None).name;
-        let slot = self.emit_value(OpKind::Box, [slot], None);
+        let slot = self.boxed_module_slot(row);
         self.emit_value(OpKind::ModuleImportClosed, [slot], pos)
     }
 }

@@ -22,6 +22,13 @@ comparison_warning_pairs = [
     ["Bytes", "Str"], ["Bytes", "I64"], ["Bytes", "BigInt"], ["Bytes", "Bool"],
 ]
 
+# Builtin types whose __str__ and __repr__ are the builtin slots. A text
+# conversion (`kinds`) of a value whose exact type is one of these returns an
+# exact str: CPython's slot builds a fresh str, and a container's element hooks
+# may run but cannot change the result's type. A result-type fact only: it
+# grants no effect fact, since element hooks are user code.
+text_conversion_exact_str = { kinds = ["str_from_obj", "repr_from_obj"], tir_types = ["I64", "BigInt", "F64", "Bool", "None", "Str", "Bytes", "List", "Dict", "Set", "Tuple"] }
+
 # Exact primitive operation effects, shared by Rust passes and the Python
 # frontend. I64 denotes semantic unbounded int, not a physical carrier. Missing
 # operand combinations remain impure; in particular ~Bool retains warnings.
@@ -389,7 +396,7 @@ simpleir_exception_semantics_kinds = [
     "exception_stack_set_depth", "exception_stack_depth",
     "exception_set_last", "exception_context_set",
     "exception_last", "exception_last_pending", "exception_finally_pending_observer",
-    "exception_new", "exception_new_builtin", "exception_new_from_class",
+    "exception_new", "exception_new_builtin",
     "exception_new_builtin_empty", "exception_new_builtin_one",
     "exception_match_builtin", "exception_class",
     "exceptiongroup_match", "exceptiongroup_combine",
@@ -937,7 +944,6 @@ classifier_owned_value = [
     "exception_new_builtin",
     "exception_new_builtin_empty",
     "exception_new_builtin_one",
-    "exception_new_from_class",
     "exception_pop",
     "exception_push",
     "exception_set_last",
@@ -960,7 +966,6 @@ classifier_owned_value = [
     "gen_send",
     "gen_throw",
     "get_attr_name_default",
-    "get_attr_special_obj",
     "getframe",
     "has_attr_name",
     "id",
@@ -1098,7 +1103,6 @@ classifier_exception_creation_ref = [
     "exception_new_builtin",
     "exception_new_builtin_empty",
     "exception_new_builtin_one",
-    "exception_new_from_class",
 ]
 
 # copy_kind_mints_owned_alias_ref: result is operand 0's object bits, but the
@@ -1419,7 +1423,6 @@ runtime_argument_rules = [
 # Borrowed receiver plus the operation's UTF-8 name and byte count.
 # LoadAttr and StoreAttr also pass an inline cache site, after any value.
 raw_attribute_targets = [
-    { kinds = ["get_attr_special_obj"], opcode = "Copy", function = "get_attr_special" },
     { kinds = ["get_attr_generic_obj", "get_attr_generic_ptr"], opcode = "LoadAttr", function = "get_attr_object_ic" },
     { kinds = ["set_attr_generic_obj", "set_attr_generic_ptr"], opcode = "StoreAttr", function = "set_attr_object_ic" },
 ]
@@ -6352,10 +6355,6 @@ kind = "GETATTR_NAME_DEFAULT"
 reason = "frontend-internal: serializes to wire `get_attr_name_default` (attribute fetch with a default, returned when the attribute is absent)"
 
 [[frontend_raising_kind]]
-kind = "GETATTR_SPECIAL_OBJ"
-reason = "frontend-internal: serializes to wire `get_attr_special_obj` (dunder/special attribute fetch; raises AttributeError)"
-
-[[frontend_raising_kind]]
 kind = "GUARDED_GETATTR"
 reason = "frontend-internal: serializes to a guarded_field_get / get_attr_generic_* wire kind (LoadAttr family, may_throw); raises AttributeError"
 
@@ -6636,11 +6635,6 @@ reason = "lookup may invoke __getattribute__, descriptors, or __getattr__ callba
 kind = "GETATTR_NAME_DEFAULT"
 effect = "writes_heap"
 reason = "lookup with default may invoke __getattribute__, descriptors, or __getattr__ callbacks"
-
-[[frontend_effect_kind]]
-kind = "GETATTR_SPECIAL_OBJ"
-effect = "writes_heap"
-reason = "special-method lookup may invoke observable attribute machinery"
 
 [[frontend_effect_kind]]
 kind = "GUARDED_GETATTR"

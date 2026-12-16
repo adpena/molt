@@ -76,20 +76,14 @@ pub(crate) struct DaemonResponse {
     pub(crate) error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) health: Option<DaemonHealthResponse>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) source_body_records: Vec<super::super::schema_generated::StoredSourceBody>,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub(crate) source_body_write_errors: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) program_revision: Option<super::super::schema_generated::ProgramRevisionResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) image: Option<super::super::schema_generated::ImageResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) link_prepare: Option<super::super::schema_generated::LinkPrepareResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) owner_scans: Option<super::super::schema_generated::OwnerScansResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) syntax_facts: Option<super::super::schema_generated::SyntaxFactsResponse>,
-}
-
-fn is_zero(value: &usize) -> bool {
-    *value == 0
 }

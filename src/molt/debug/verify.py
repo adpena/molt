@@ -38,9 +38,6 @@ SPEC_OP_KIND_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType(
 REQUIRED_DIFF_PROBES = (
     "tests/differential/basic/call_indirect_dynamic_callable.py",
     "tests/differential/basic/call_indirect_noncallable_deopt.py",
-    "tests/differential/basic/invoke_ffi_os_getcwd.py",
-    "tests/differential/basic/invoke_ffi_bridge_capability_enabled.py",
-    "tests/differential/basic/invoke_ffi_bridge_capability_denied.py",
     "tests/differential/basic/guard_tag_type_hint_fail.py",
     "tests/differential/basic/guard_dict_shape_mutation.py",
 )

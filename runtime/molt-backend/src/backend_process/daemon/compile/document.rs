@@ -2,7 +2,6 @@ use molt_backend::module_registry::ApplicationRegistryPacker;
 use molt_ir::addressed_program::{
     AddressedProgram, FunctionDigest, ProgramAssemblyError, ResolvedProgram,
 };
-use molt_ir::builtin_bindings::BuiltinBindings;
 
 use super::super::DaemonIrSource;
 use super::super::cache::DaemonCache;
@@ -55,24 +54,19 @@ pub(super) fn read_daemon_job_document(
         .collect();
     // A missing input leaves the connection's typed bodies available for the
     // next request. Move them only after every wire body has been admitted.
-    let mut builtin_bindings = BuiltinBindings::NoOwnerSession;
     if let Some(owners) = owners {
         let fragments = owners.take_initializers(held).map_err(lease_error)?;
         program.supply_fragments(fragments).map_err(lease_error)?;
-        builtin_bindings = owners.builtin_bindings();
     }
     // Both admission and assembly visit the remaining unshipped positions in
     // program order.
     let mut resident = pinned.into_iter();
     let assembled = program.resolve(|_, _| resident.next());
     match assembled {
-        Ok(mut document) => {
-            document.builtin_bindings = builtin_bindings;
-            Ok(DaemonJobDocument::Ready(
-                Box::new(document),
-                AddressedInputIdentity::new(lease, function_digests),
-            ))
-        }
+        Ok(document) => Ok(DaemonJobDocument::Ready(
+            Box::new(document),
+            AddressedInputIdentity::new(lease, function_digests),
+        )),
         Err(ProgramAssemblyError::MissingFunctions(positions)) => {
             Ok(DaemonJobDocument::MissingFunctions(positions))
         }
@@ -150,19 +144,16 @@ mod tests {
         let text = "value = 7\ndef read(argument=3):\n    return value\n";
         let answer = owners
             .settle_program(&wire::ProgramRevisionRequest {
+                filesystem: None,
+                callables: None,
                 operation: 1,
                 revision: 1,
                 previous: None,
                 target_minor: 15,
                 target_sys_platform: None,
-                changed: Vec::new(),
-                withdrawn: Vec::new(),
-                entries: Vec::new(),
                 application_entries: None,
-                lowering: None,
-                projections: None,
-                splices: None,
                 initializers: Some(wire::ProgramInitializers {
+                    fixed_imports: Vec::new(),
                     store: std::env::temp_dir().to_str().unwrap().to_owned(),
                     modules: vec![wire::ProgramInitializer {
                         source: wire::SyntaxFactsSource {
@@ -172,7 +163,6 @@ mod tests {
                             package: None,
                             support_roots: Vec::new(),
                         },
-                        callable_supply: None,
                         context: wire::ProgramInitializerContext {
                             module: "provider".to_owned(),
                             symbol: "pyinit.provider".to_owned(),
@@ -186,7 +176,6 @@ mod tests {
                         },
                     }],
                     hold_for_link: true,
-                    request_callables: None,
                     materialize: None,
                 }),
             })

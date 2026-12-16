@@ -9,7 +9,6 @@ import pytest
 
 from molt.cli.module_source import PythonSourceSnapshot, _read_module_source
 from molt.cli.python_import_resolution import LocalPythonModuleResolver
-from molt.compiler_analysis.python_source_keys import python_ast_digest
 
 
 def _cached_snapshot_text(snapshot):
@@ -51,7 +50,7 @@ def test_plain_fork_reports_inherited_cached_source_bytes(tmp_path, changed):
         assert not ledger.refusals, "a matching plain-fork source is admissible"
 
 
-@pytest.mark.parametrize("access", ["text", "tree", "sha256", "ast_digest"])
+@pytest.mark.parametrize("access", ["text", "tree", "sha256"])
 def test_cached_snapshot_value_is_reported_in_each_recording(tmp_path, access):
     from molt import build_record
 
@@ -240,7 +239,6 @@ def test_snapshot_decodes_one_captured_generation(
     assert snapshot.sha256 == hashlib.sha256(content).hexdigest()
     assert ast.dump(snapshot.tree) == ast.dump(ast.parse(content))
     assert snapshot.tree is snapshot.tree
-    assert snapshot.ast_digest == python_ast_digest(snapshot.tree)
     assert reads == [path]
     assert _read_module_source(path) == expected
     assert reads == [path, path]
@@ -257,7 +255,6 @@ def test_snapshot_properties_do_not_reopen_mutated_source(tmp_path: Path) -> Non
     assert snapshot.text == "# coding: latin-1\nvalue = 'café'\n"
     assert snapshot.sha256 == hashlib.sha256(original).hexdigest()
     assert ast.literal_eval(snapshot.tree.body[0].value) == "café"
-    assert snapshot.ast_digest == python_ast_digest(ast.parse(original))
     path.unlink()
     assert snapshot.text.endswith("'café'\n")
     assert snapshot.tree is snapshot.tree

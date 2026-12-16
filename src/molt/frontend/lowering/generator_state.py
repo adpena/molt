@@ -17,7 +17,6 @@ from molt.compiler_analysis.python_namespace_writes import PythonOwnNamespaceWri
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
 
 import ast
-from collections import Counter
 from typing import TYPE_CHECKING, Any, Literal
 
 from molt.frontend._mixin_base import GeneratorMixinBase
@@ -368,9 +367,12 @@ class GeneratorStateMixin(GeneratorMixinBase):
         self.source_callable_bodies: SourceCallableBodies | None = (
             source_callable_bodies
         )
-        self.source_callable_decisions: Counter[SourceCallableDecision] = Counter()
+        self.source_callable_decisions: dict[
+            SourceCallableDecision, list[PythonSourceKey]
+        ] = {}
+        self._inline_source: tuple[ast.Module, str, str] | None = None
         self._source_callable_nodes: dict[ast.AST, SourceCallableBody] = {}
-        self._source_callable_temporary_names: set[str] = set()
+        self._source_tuple_slots: dict[ast.AST, int] = {}
         self.state_count: int = 0
         # Other modules' sealed class models; this module's classes join as
         # drafts while their statements lower and as models once sealed.
@@ -411,6 +413,8 @@ class GeneratorStateMixin(GeneratorMixinBase):
         # Serialization carries them as assembly metadata; integration
         # publishes them with the closed-world binding diagnostics.
         self.constructor_fallbacks: dict[str, list[str]] = {}
+        # Function -> missing Rust class fact -> generic source-body sites.
+        self.class_fact_declines: dict[str, dict[str, int]] = {}
         # Initializer symbol -> every construction site of its class, when
         # only resolved constructions enter it; and the construction sites
         # lowered to a direct entry (allocation plus inline or direct
@@ -430,7 +434,6 @@ class GeneratorStateMixin(GeneratorMixinBase):
         self.stable_module_classes: set[str] = set()
         self.module_defined_funcs: set[str] = set()
         self.module_elided_deleted_funcs: set[str] = set()
-        # Whether any scope of the module binds ``globals`` (HF-844).
         # Module-level class statements whose body has not finished lowering.
         self.class_definition_pending: set[ClassId] = set()
         self.module_global_mutations: set[str] = set()

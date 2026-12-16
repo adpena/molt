@@ -7,6 +7,7 @@ from .frontend_effects import (
 )
 from .registration import (
     frontend_kinds_for_wire_kind,
+    frontend_wire_kinds,
     registered_frontend_kinds,
     integration_lowered_kinds,
     registered_python_wire_kinds,
@@ -47,7 +48,7 @@ def _render_py_frozenset(name: str, values: list[str]) -> str:
     return "".join(out)
 
 
-def _render_py_binary_image_fact_sets(data: dict) -> str:
+def binary_image_facts(data: dict) -> dict[str, set[str]]:
     heap_roots = set(
         _canonical_kinds_for_opcodes(
             data, set(data.get("escape_alloc_site_opcodes", []))
@@ -98,6 +99,17 @@ def _render_py_binary_image_fact_sets(data: dict) -> str:
     )
     local_only_operands.update(data.get("classifier_no_heap_move", []))
 
+    return {
+        "heap_alloc_root": heap_roots,
+        "owned_value_root": owned_value_roots,
+        "stack_alloc_root": stack_roots,
+        "ref_retain": ref_retain,
+        "ref_release": ref_release,
+        "local_only_operand": local_only_operands,
+    }
+
+
+def _render_py_binary_image_fact_sets(data: dict) -> str:
     out: list[str] = []
     out.append("# Binary-image allocation/ownership analysis categories. These are\n")
     out.append(
@@ -110,28 +122,10 @@ def _render_py_binary_image_fact_sets(data: dict) -> str:
         "# The analyzer canonicalizes first-class aliases before checking these\n"
     )
     out.append("# sets; preserved Copy spellings stay explicit registry facts.\n")
-    out.append(
-        _render_py_frozenset("BINARY_IMAGE_HEAP_ALLOC_ROOT_KINDS", sorted(heap_roots))
-    )
-    out.append(
-        _render_py_frozenset(
-            "BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS", sorted(owned_value_roots)
+    for name, kinds in binary_image_facts(data).items():
+        out.append(
+            _render_py_frozenset(f"BINARY_IMAGE_{name.upper()}_KINDS", sorted(kinds))
         )
-    )
-    out.append(
-        _render_py_frozenset("BINARY_IMAGE_STACK_ALLOC_ROOT_KINDS", sorted(stack_roots))
-    )
-    out.append(
-        _render_py_frozenset("BINARY_IMAGE_REF_RETAIN_KINDS", sorted(ref_retain))
-    )
-    out.append(
-        _render_py_frozenset("BINARY_IMAGE_REF_RELEASE_KINDS", sorted(ref_release))
-    )
-    out.append(
-        _render_py_frozenset(
-            "BINARY_IMAGE_LOCAL_ONLY_OPERAND_KINDS", sorted(local_only_operands)
-        )
-    )
     return "".join(out)
 
 
@@ -370,14 +364,7 @@ def _render_py_kind_types(data: dict) -> str:
         "# Declared lowering spellings; never derive identity with str.lower().\n"
     )
     out.append("FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {\n")
-    lowering: dict[str, str] = {}
-    for wire in sorted(registered_python_wire_kinds(data)):
-        for frontend in frontend_kinds_for_wire_kind(data, wire):
-            lowering[frontend] = wire
-    for row in data.get("kind", []):
-        if row.get("group") == "gpu":
-            for wire in (row["canonical"], *row.get("aliases", [])):
-                lowering[wire] = wire
+    lowering = frontend_wire_kinds(data)
     for frontend, wire in sorted(lowering.items()):
         out.append(f"    {frontend!r}: {wire!r},\n")
     out.append("}\n\n")

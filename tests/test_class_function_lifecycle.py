@@ -11,12 +11,14 @@ from molt.compiler_analysis.python_lexical_scope import PythonDependencyAuthorit
 from molt.frontend import ClassId, SimpleTIRGenerator
 from tools.check_ir_structure import verify_frontend_tir
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 OWNER = ClassId("__main__", "Owner")
 
 
 def _compile(source, target=(3, 12)):
     generator = SimpleTIRGenerator(target_python=target)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     ir = generator.to_json()
     result = verify_frontend_tir(ir)
     assert result.ok, result.errors

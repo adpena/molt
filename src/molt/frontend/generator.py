@@ -103,9 +103,8 @@ def compile_to_tir(
     from molt.host_python import require_frontend_python
 
     require_frontend_python()
-    tree = ast.parse(source)
     gen = SimpleTIRGenerator(
         type_hint_policy=type_hint_policy,
     )
-    gen.visit(tree)
+    gen.visit(gen.prepare_source(source))
     return gen.to_json()

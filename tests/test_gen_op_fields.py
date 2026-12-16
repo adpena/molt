@@ -14,13 +14,16 @@ def test_generated_struct_matches_the_table() -> None:
     assert path.read_text(encoding="utf-8") == text
 
 
-def test_every_table_field_is_transported_in_table_order() -> None:
+def test_wire_fields_are_transported_in_table_order() -> None:
     fields = gen.load_fields()
     text = gen.OUTPUT.read_text(encoding="utf-8")
     listed = text.split("const OP_FIELDS: &[&str] = &[", 1)[1].split("];", 1)[0]
     assert [name.strip().strip('"') for name in listed.split(",") if name.strip()] == [
-        field.name for field in fields
+        field.name for field in fields if field.transport != "compiler_only"
     ]
+    serializer = text.split("impl serde::Serialize for OpIR", 1)[1].split(
+        "const OP_FIELDS", 1
+    )[0]
     # Each field lives in exactly one struct: hot inline, cold boxed.
     op_ir = text.split("pub struct OpIR {", 1)[1].split("\n}", 1)[0]
     op_cold = text.split("pub struct OpCold {", 1)[1].split("\n}", 1)[0]
@@ -28,6 +31,9 @@ def test_every_table_field_is_transported_in_table_order() -> None:
         declaration = f"pub {field.name}:"
         assert (declaration in op_ir) == (field.place == "hot"), field.name
         assert (declaration in op_cold) == (field.place == "cold"), field.name
+        assert (f'"{field.name}"' in serializer) == (
+            field.transport != "compiler_only"
+        ), field.name
 
 
 @pytest.mark.parametrize(

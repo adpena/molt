@@ -157,7 +157,6 @@ def test_auto_intent_keeps_micro_core_until_runtime_tier_selection() -> None:
         backend_cache_setup,
         backend_compile,
         backend_output_pipeline,
-        module_graph,
         module_stdlib_policy,
         runtime_build,
         runtime_callable_symbols,
@@ -176,7 +175,6 @@ def test_auto_intent_keeps_micro_core_until_runtime_tier_selection() -> None:
     # tier, their safe concrete fallback is micro, not the user-facing auto
     # intent.
     assert module_stdlib_policy.DEFAULT_STDLIB_PROFILE is DEFAULT_STDLIB_PROFILE
-    assert module_graph.DEFAULT_STDLIB_PROFILE is DEFAULT_STDLIB_PROFILE
     assert runtime_paths._normalize_runtime_stdlib_profile(None) == "micro"
     assert module_stdlib_policy._core_stdlib_module_names_for_profile(
         "auto"

@@ -2833,29 +2833,20 @@ impl ExecutionHost for Invocation<'_, '_> {
                         self.literal(molt_ir::literal_cell::LiteralKind::Str, text.as_bytes())?;
                     self.operands.insert(1, name.0);
                 }
-                AttributeName::Bytes(text) | AttributeName::Site(_, text) => {
-                    let site = if let AttributeName::Site(kind, _) = name {
-                        Some(MoltObject::from_int(self.cache_site(body, op, kind)?).bits())
-                    } else {
-                        None
-                    };
+                AttributeName::Site(kind, text) => {
+                    let site = MoltObject::from_int(self.cache_site(body, op, kind)?).bits();
                     let ptr = text.as_ptr();
                     let len = text.len() as u64;
                     // SAFETY: the interned bytes belong to this frozen row;
                     // all object inputs remain borrowed during the lookup.
                     let bits = unsafe {
-                        match (entry, args, site) {
-                            (RuntimeFn::GetAttrSpecial, [receiver], None) => {
-                                attributes::molt_get_attr_special_attached_body(
-                                    self.py, receiver.0, ptr, len,
-                                )
-                            }
-                            (RuntimeFn::GetAttrObjectIc, [receiver], Some(site)) => {
+                        match (entry, args) {
+                            (RuntimeFn::GetAttrObjectIc, [receiver]) => {
                                 attributes::molt_get_attr_object_ic_attached_body(
                                     self.py, receiver.0, ptr, len, site,
                                 )
                             }
-                            (RuntimeFn::SetAttrObjectIc, [receiver, value], Some(site)) => {
+                            (RuntimeFn::SetAttrObjectIc, [receiver, value]) => {
                                 attributes::molt_set_attr_object_ic_attached_body(
                                     self.py, receiver.0, ptr, len, value.0, site,
                                 )

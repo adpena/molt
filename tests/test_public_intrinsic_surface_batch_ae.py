@@ -9,13 +9,12 @@ from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 
 def _probe() -> str:
-    from molt.cli.module_resolution import _ModuleResolutionCache
+    from tools.check_stdlib_intrinsics import provider_paths
 
-    resolver = _ModuleResolutionCache()
+    sources = provider_paths()
     return f"""
 import importlib.util
 import sys
@@ -33,16 +32,16 @@ def _load_module(name, path_text):
 
 install_registry()
 
-cp424_mod = _load_module("molt_test_cp424", {str(resolver._stdlib_source("encodings.cp424", STDLIB_ROOT))!r})
-cp1252_mod = _load_module("molt_test_cp1252", {str(resolver._stdlib_source("encodings.cp1252", STDLIB_ROOT))!r})
-cp1253_mod = _load_module("molt_test_cp1253", {str(resolver._stdlib_source("encodings.cp1253", STDLIB_ROOT))!r})
-iso8859_2_mod = _load_module("molt_test_iso8859_2", {str(resolver._stdlib_source("encodings.iso8859_2", STDLIB_ROOT))!r})
-iso8859_3_mod = _load_module("molt_test_iso8859_3", {str(resolver._stdlib_source("encodings.iso8859_3", STDLIB_ROOT))!r})
-iso8859_4_mod = _load_module("molt_test_iso8859_4", {str(resolver._stdlib_source("encodings.iso8859_4", STDLIB_ROOT))!r})
-iso8859_6_mod = _load_module("molt_test_iso8859_6", {str(resolver._stdlib_source("encodings.iso8859_6", STDLIB_ROOT))!r})
-iso8859_10_mod = _load_module("molt_test_iso8859_10", {str(resolver._stdlib_source("encodings.iso8859_10", STDLIB_ROOT))!r})
-iso8859_14_mod = _load_module("molt_test_iso8859_14", {str(resolver._stdlib_source("encodings.iso8859_14", STDLIB_ROOT))!r})
-iso8859_15_mod = _load_module("molt_test_iso8859_15", {str(resolver._stdlib_source("encodings.iso8859_15", STDLIB_ROOT))!r})
+cp424_mod = _load_module("molt_test_cp424", {str(sources["encodings.cp424"])!r})
+cp1252_mod = _load_module("molt_test_cp1252", {str(sources["encodings.cp1252"])!r})
+cp1253_mod = _load_module("molt_test_cp1253", {str(sources["encodings.cp1253"])!r})
+iso8859_2_mod = _load_module("molt_test_iso8859_2", {str(sources["encodings.iso8859_2"])!r})
+iso8859_3_mod = _load_module("molt_test_iso8859_3", {str(sources["encodings.iso8859_3"])!r})
+iso8859_4_mod = _load_module("molt_test_iso8859_4", {str(sources["encodings.iso8859_4"])!r})
+iso8859_6_mod = _load_module("molt_test_iso8859_6", {str(sources["encodings.iso8859_6"])!r})
+iso8859_10_mod = _load_module("molt_test_iso8859_10", {str(sources["encodings.iso8859_10"])!r})
+iso8859_14_mod = _load_module("molt_test_iso8859_14", {str(sources["encodings.iso8859_14"])!r})
+iso8859_15_mod = _load_module("molt_test_iso8859_15", {str(sources["encodings.iso8859_15"])!r})
 
 checks = {{
     "cp424": cp424_mod.getregentry().name == "cp424" and "molt_capabilities_has" not in cp424_mod.__dict__,

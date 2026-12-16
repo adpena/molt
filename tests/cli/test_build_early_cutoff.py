@@ -27,21 +27,6 @@ from molt.cli.build_request import BuildRequest
 from tests.build_record_launcher import emulate_launcher, launcher_check
 
 
-def test_graph_replay_eligibility_is_independent_of_binary_cutoff(
-    tmp_path: Path,
-) -> None:
-    source = tmp_path / "entry.py"
-    source.write_text("pass\n", encoding="utf-8")
-
-    diagnostic = BuildRequest(file_path=str(source), diagnostics=True)
-    exact_capture = BuildRequest(file_path=str(source), capture_link_inputs=True)
-    no_cache = BuildRequest(file_path=str(source), cache=False)
-    assert not build_command._early_cutoff_request(diagnostic)
-    assert build_command._admit_import_graph_reuse(diagnostic)
-    assert not build_command._admit_import_graph_reuse(exact_capture)
-    assert not build_command._admit_import_graph_reuse(no_cache)
-
-
 def _fake_build(
     calls: list[str],
     *,

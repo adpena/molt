@@ -27,6 +27,7 @@ from molt.compiler_analysis.python_inlining import (
     inline_expression_is_frame_independent,
 )
 from molt.frontend._types import (
+    SourceCallableDecision,
     FunctionDefaults,
     GeneratedCallableId,
     GeneratedCallableReservation,
@@ -225,7 +226,7 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
         """The class ``item``'s first parameter exactly holds on every entry,
         or None (design 78, 3.8: exact ``self``).
 
-        The closed graph proves it (``PythonSourceDemands.exact_receivers``):
+        The closed graph proves it (``ReceiverFacts.exact_receivers``):
         every entry binds the receiver of a selection on an instance one class
         statement built, no call enters the method without a receiver, and no
         unseen code activates it. A special method is excluded, since the
@@ -255,7 +256,7 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
         self, class_node: ast.ClassDef, item: ast.FunctionDef, symbol: str
     ) -> None:
         """Note the construction sites of a class whose initializer only
-        resolved constructions enter (``PythonSourceDemands.resolved_initializers``);
+        resolved constructions enter (``ReceiverFacts.resolved_initializers``);
         serialization marks the initializer once each site entered it directly,
         so the backend's type flow joins no unseen caller's stores. Otherwise
         name the entry that refused it in the build's binding diagnostics."""
@@ -529,14 +530,13 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
         ):
             if method_name == "__init__":
                 self._record_initializer_entries(class_node, item, method_symbol)
+            receiver_hint = (
+                self._class_method_receiver_hint(defining_class, descriptor, 0)
+                if bind_receiver and (posonly or pos_or_kw)
+                else None
+            )
             for idx, arg in enumerate(arg_nodes):
-                hint = (
-                    self._class_method_receiver_hint(
-                        self._class_id_for_definition(class_node), descriptor, idx
-                    )
-                    if bind_receiver
-                    else None
-                )
+                hint = receiver_hint if idx == 0 else None
                 if self._hints_enabled():
                     explicit = self._bind_parameter_hint(arg, item.args)
                     if explicit is not None:
@@ -560,8 +560,13 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
             if receiver is not None and exact_receiver is not None:
                 self._stamp_exact_class(self.locals[receiver], exact_receiver)
                 self._publish_exact_local(receiver, exact_receiver)
-            if not self._adopt_source_callable(
-                item, generated=nested_callable is not None
+            if (
+                self._enter_direct_callable(
+                    item,
+                    params,
+                    generated=nested_callable is not None,
+                )
+                != SourceCallableDecision.ACCEPTED
             ):
                 self._prebox_scope_cell_vars(
                     cell_plan.captured, private_cells=cell_plan.private

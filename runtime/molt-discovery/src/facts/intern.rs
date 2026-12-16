@@ -42,6 +42,7 @@ impl<T> std::fmt::Debug for Id<T> {
 }
 
 /// One table of interned values.
+#[derive(Clone)]
 pub struct Interner<T> {
     values: IndexSet<T>,
 }

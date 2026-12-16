@@ -7,8 +7,6 @@ from typing import NoReturn
 import pytest
 import _intrinsics
 
-from molt.cli import module_graph_discovery, module_resolution, module_stdlib_policy
-
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
@@ -73,38 +71,3 @@ def test_active_buffer_owns_only_native_storage(monkeypatch):
     buffer.set(1, 2, 9)
     assert buffer.get(1, 2) == 9
     assert vars(buffer) == {"_native": buffer._native}
-
-
-@pytest.mark.parametrize(
-    ("source", "packages"),
-    [
-        (
-            "import molt_json as json_api\n"
-            "from molt_msgpack import parse as parse_msgpack\n"
-            "import molt_cbor\nimport molt_buffer as buffers\n",
-            {"molt_json", "molt_msgpack", "molt_cbor", "molt_buffer"},
-        ),
-        ("from molt_cbor import parse\n", {"molt_cbor", "molt_msgpack"}),
-    ],
-)
-def test_runtime_package_sources_and_transitive_imports_are_discovered(
-    tmp_path: Path, source: str, packages: set[str]
-) -> None:
-    repo = Path(__file__).resolve().parents[2]
-    entry = tmp_path / "main.py"
-    entry.write_text(source, encoding="utf-8")
-    stdlib_root = module_resolution._stdlib_root_path()
-    module_roots = [tmp_path, repo / "src"]
-    result = module_graph_discovery._discover_module_graph(
-        entry,
-        [*module_roots, stdlib_root],
-        module_roots,
-        stdlib_root,
-        tmp_path,
-        module_stdlib_policy._stdlib_allowlist(),
-    )
-    for package in packages:
-        assert (
-            result.graph[package].resolve()
-            == (repo / "src" / package / "__init__.py").resolve()
-        )

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Reserve a slot for each source occurrence, including multiple definitions
 /// of the same class attribute. The compiled name is independent of the
 /// visible Python binding. Stateful entries reserve their poll symbol too.
-pub(super) fn reserve(
+pub(in crate::backend_process::owner_scans) fn reserve(
     source: &ProgramSource,
     module_prefix: &str,
 ) -> Option<BTreeMap<SourceKey, String>> {
@@ -41,7 +41,7 @@ pub(super) fn reserve(
     // Module function reservations are visible before initializer effects.
     for &site in body {
         if let Node::FunctionDef { name, .. } = tree.node(site) {
-            let kind = source.named_callable_kind(site)?;
+            let kind = source.callable_kind(site)?;
             add(site, name.to_string(), kind != FunctionKind::Sync)?;
         }
     }
@@ -58,7 +58,7 @@ pub(super) fn reserve(
                     None => name.to_string(),
                 };
                 if tree.parent(site) != Some(Tree::ROOT) {
-                    let kind = source.named_callable_kind(site)?;
+                    let kind = source.callable_kind(site)?;
                     add(site, base.clone(), kind != FunctionKind::Sync)?;
                 }
                 suites.push((Some(base), body.iter()));
@@ -72,12 +72,50 @@ pub(super) fn reserve(
                 add(site, format!("{base}__class_body"), false)?;
                 suites.push((Some(base), body.iter()));
             }
-            Node::If { body, orelse, .. } => {
+            Node::With { body, .. }
+            | Node::ExceptHandler { body, .. }
+            | Node::MatchCase { body, .. }
+            | Node::Match { cases: body, .. } => {
+                let prefix = prefix.clone();
+                suites.push((prefix, body.iter()));
+            }
+            Node::Try {
+                body,
+                handlers,
+                orelse,
+                finalbody,
+                ..
+            } => {
+                let prefix = prefix.clone();
+                for suite in [finalbody, orelse, handlers, body] {
+                    suites.push((prefix.clone(), suite.iter()));
+                }
+            }
+            Node::If { body, orelse, .. }
+            | Node::For { body, orelse, .. }
+            | Node::While { body, orelse, .. } => {
                 let prefix = prefix.clone();
                 suites.push((prefix.clone(), orelse.iter()));
                 suites.push((prefix, body.iter()));
             }
             _ => (),
+        }
+    }
+    for scope in source
+        .lexical_scopes()
+        .nested_scopes(molt_discovery::closed_world::scope::ScopeId::MODULE)
+    {
+        let site = scope.node;
+        if matches!(
+            tree.node(site),
+            Node::Lambda { .. } | Node::GeneratorExp { .. }
+        ) {
+            let kind = source.callable_kind(site)?;
+            add(
+                site,
+                format!("$v{}", site.index()),
+                kind != FunctionKind::Sync,
+            )?;
         }
     }
     Some(symbols)

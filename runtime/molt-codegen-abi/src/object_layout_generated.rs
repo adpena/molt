@@ -3303,6 +3303,9 @@ pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     24,
     63,
     62,
+    48,
+    49,
+    50,
     13,
     2047,
     255,
@@ -3322,6 +3325,9 @@ pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([
 
 pub const CLASS_STATE_ABSTRACT: u64 = 1 << 63;
 pub const CLASS_STATE_HAS_SUBCLASS: u64 = 1 << 62;
+pub const CLASS_PATTERN_SEQUENCE: u64 = 1 << 48;
+pub const CLASS_PATTERN_MAPPING: u64 = 1 << 49;
+pub const CLASS_PATTERN_MATCH_SELF: u64 = 1 << 50;
 const CLASS_NATIVE_PROTOCOL_SHIFT: u32 = 13;
 const CLASS_NATIVE_PROTOCOL_MASK: u64 = 0x7ff;
 const CLASS_BUILTIN_EXCEPTION_SHIFT: u32 = 32;
@@ -3856,6 +3862,12 @@ pub const METHOD_SITE_NO_DICT: u64 = u64::MAX;
 pub const METHOD_SITE_LOOKUP_ORDINARY: u64 = 0;
 pub const METHOD_SITE_LOOKUP_ENTER: u64 = 1;
 pub const METHOD_SITE_LOOKUP_EXIT: u64 = 2;
+pub const METHOD_SITE_LOOKUP_AENTER: u64 = 3;
+pub const METHOD_SITE_LOOKUP_AEXIT: u64 = 4;
+pub const METHOD_SITE_SPECIAL_ENTER: &str = "__enter__";
+pub const METHOD_SITE_SPECIAL_EXIT: &str = "__exit__";
+pub const METHOD_SITE_SPECIAL_AENTER: &str = "__aenter__";
+pub const METHOD_SITE_SPECIAL_AEXIT: &str = "__aexit__";
 
 #[repr(C)]
 struct MethodSiteRecord {
@@ -3916,6 +3928,8 @@ pub const METHOD_SITE_LAYOUT_ABI: u64 = crate::fingerprint_words([
     METHOD_SITE_LOOKUP_ORDINARY,
     METHOD_SITE_LOOKUP_ENTER,
     METHOD_SITE_LOOKUP_EXIT,
+    METHOD_SITE_LOOKUP_AENTER,
+    METHOD_SITE_LOOKUP_AEXIT,
 ]);
 
 /// No table entry supplies this allocation's extent.
@@ -7372,13 +7386,13 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xe37d197b5aeed189;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 81;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x2a787bcc8c356d87;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 82;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_e37d197b5aeed189_", $mode, "_v81")
+        concat!("molt_generated_object_abi_2a787bcc8c356d87_", $mode, "_v82")
     };
 }

@@ -554,6 +554,7 @@ impl<'a> Evaluator<'a> {
         match source {
             WriteSource::Value(node) => self.expression(results, node),
             WriteSource::Parameter(parameter) => {
+                self.callback.observe_parameter();
                 if let Some((_, argument)) = self
                     .policy
                     .activation_arguments
@@ -618,7 +619,7 @@ impl<'a> Evaluator<'a> {
                     && is_compiler_intrinsics_module(module)
                 {
                     return match compiler_intrinsic_callable(name) {
-                        Some(identity) => identities(identity.mask()),
+                        Some(binding) => identities(binding.identity.mask()),
                         None => Fact {
                             effects: NO_EFFECTS,
                             identities: PythonIdentity::INERT_VALUE.mask(),

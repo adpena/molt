@@ -1,37 +1,47 @@
 //! Publish source declarations with executable bodies bound to their slots.
 
-use super::task::{TaskLayout, TaskLocal};
+use super::task::{TaskLayout, TaskLocals};
 use super::{
     BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclaration, ModuleCallableEntry,
     ModuleInitializerInput, Operand, located_operations,
 };
 use crate::source_bodies::ModuleCallableContext;
-use molt_codegen_abi::code_location::{CodeLocation, LocationRows};
 use molt_codegen_abi::exception_layout::BuiltinExc;
-use molt_discovery::closed_world::program::{CallableStatementPlan, ProgramSource};
+use molt_discovery::catalog_generated::SyntaxMember;
+use molt_discovery::closed_world::program::{CallableDefinitionPlan, ProgramSource};
 use molt_discovery::closed_world::scan::FunctionKind;
-use molt_discovery::closed_world::scope::ScopeKind;
-use molt_discovery::{
-    Constant, Node, NodeId, Position, SourceKey, TargetMinor, TargetPythonFeature,
-};
+use molt_discovery::{Constant, Node, NodeId, Position};
 use molt_ir::call_binding::PythonSignature;
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
-use molt_ir::frame_entry::{FRAME_ENTRY_STATEFUL, FrameEntryKind, FrameShape};
+use molt_ir::frame_entry::FrameShape;
 use molt_ir::runtime_fn_generated::RuntimeFn;
-use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{
     ExecutionContextPolicy, FunctionIR, FunctionReturnAbi, OpIR, OpKind, ParameterCustody,
 };
 
+pub(super) struct TypeBinding {
+    pub(super) variadic: bool,
+    pub(super) name: String,
+    pub(super) value: String,
+    pub(super) cell: String,
+}
+
+struct Annotations<'a> {
+    symbol: &'a str,
+    qualname: &'a str,
+    items: &'a [(&'a str, NodeId)],
+}
+
 struct CallablePublication<'a> {
     entry: ModuleCallableEntry,
+    freevars: &'a [&'a str],
+    cellvars: &'a [&'a str],
     symbol: &'a str,
     signature: PythonSignature,
     vararg: Option<&'a str>,
     varkw: Option<&'a str>,
     declaration: Vec<u8>,
     location: Position,
-    python_body: bool,
     execution: CodeExecutionKind,
 }
 
@@ -40,40 +50,25 @@ struct CallablePublication<'a> {
 pub(super) struct CallableExecutable {
     pub body: FunctionIR,
     pub line_table: Vec<u8>,
-    pub task_locals: Option<Vec<TaskLocal>>,
+    pub task_locals: Option<TaskLocals>,
 }
 
 /// The compiler-issued physical obligations of one direct or poll body.
 #[derive(Clone)]
-pub struct CallableFrameContract {
+pub(super) struct CallableFrameContract {
     pub symbol: String,
     pub parameters: Vec<String>,
-    pub frame: FrameEntryKind,
     pub execution: CodeExecutionKind,
     pub first_line: u32,
     pub frame_locals_exposed: bool,
 }
 
-#[derive(Clone)]
-pub struct RequestedCallableBody {
-    pub(super) entry: ModuleCallableEntry,
-    pub source: SourceKey,
-    pub contract: CallableFrameContract,
-    pub refusal: BodyRefusal,
-    pub qualname: String,
-    pub class_name: String,
-    pub variables: Vec<String>,
-    pub cells: Vec<String>,
-    pub free: Vec<String>,
-}
-
 impl CallableFrameContract {
     fn new(
-        plan: &CallableStatementPlan<'_>,
+        plan: &CallableDefinitionPlan<'_>,
         publication: &CallablePublication<'_>,
-        target: TargetMinor,
         frame_locals_exposed: bool,
-    ) -> Lowered<Self> {
+    ) -> Self {
         let CallablePublication {
             symbol,
             signature,
@@ -90,131 +85,31 @@ impl CallableFrameContract {
             .chain(*vararg)
             .chain(signature.keyword_only.iter().map(String::as_str))
             .chain(*varkw);
-        let code = &plan.code;
-        let homes = code.variables.len()
-            + code
-                .cellvars
-                .iter()
-                .filter(|name| !code.variables.contains(name))
-                .count()
-            + code.freevars.len();
-        let frame = if *execution == CodeExecutionKind::Direct {
-            FrameEntryKind::Synchronous(FrameShape {
-                homes: u32::try_from(homes).map_err(|_| BodyRefusal::DeclarationLayout)?,
-                descending: target.has(TargetPythonFeature::FrameClearDescending),
-            })
-        } else {
-            FrameEntryKind::Stateful
-        };
-        Ok(Self {
+        Self {
             symbol: (*symbol).to_owned(),
             parameters: parameters.map(str::to_owned).collect(),
-            frame,
             execution: *execution,
             first_line: plan.first_line,
             frame_locals_exposed,
-        })
-    }
-
-    pub(super) fn bind(
-        &self,
-        executable: &CallableExecutable,
-        module: &str,
-        filename: &str,
-    ) -> Lowered<()> {
-        let body = &executable.body;
-        let entry = body
-            .ops
-            .first()
-            .filter(|op| op.kind == OpKind::TraceEnterSlot)
-            .and_then(|op| op.s_value.as_deref().zip(op.value));
-        let entry_value = match self.frame {
-            FrameEntryKind::Synchronous(shape) => shape.entry_value(),
-            FrameEntryKind::Stateful => FRAME_ENTRY_STATEFUL,
-        };
-        let parameters_match = match self.frame {
-            FrameEntryKind::Synchronous(_) => {
-                self.parameters == body.params && executable.task_locals.is_none()
-            }
-            FrameEntryKind::Stateful => body.params == ["self"] && executable.task_locals.is_some(),
-        };
-        let transferred = body.params.iter().enumerate().all(|(index, parameter)| {
-            let expected = if self.frame == FrameEntryKind::Stateful
-                || parameter == molt_ir::MOLT_CLOSURE_PARAM_NAME
-            {
-                ParameterCustody::Borrowed
-            } else {
-                ParameterCustody::Transferred
-            };
-            body.parameter_custody
-                .get(index)
-                .copied()
-                .unwrap_or(ParameterCustody::Borrowed)
-                == expected
-        });
-        if body.name != self.symbol
-            || body.module.as_deref() != Some(module)
-            || body.source_file.as_deref() != Some(filename)
-            || body.return_abi != FunctionReturnAbi::Value
-            || body.execution_context != ExecutionContextPolicy::Local
-            || body.frame_locals_exposed != self.frame_locals_exposed
-            || body.is_extern
-            || body.codegen_partition
-            || !parameters_match
-            || !transferred
-            || entry != Some((self.symbol.as_str(), entry_value))
-            || !self.admits_locations(executable)
-        {
-            return Err(BodyRefusal::DeclarationLayout);
         }
-        Ok(())
-    }
-
-    fn admits_locations(&self, executable: &CallableExecutable) -> bool {
-        let line = i64::from(self.first_line);
-        let mut rows = LocationRows::new(&executable.line_table, line);
-        if rows.next()
-            != Some(Ok(CodeLocation {
-                line,
-                end_line: line,
-                column: -1,
-                end_column: -1,
-            }))
-        {
-            return false;
-        }
-        let Ok(row_count) = rows.try_fold(0_usize, |count, row| row.map(|_| count + 1)) else {
-            return false;
-        };
-        let admitted =
-            |location: i64| usize::try_from(location).is_ok_and(|index| index <= row_count);
-        executable.body.ops.iter().all(|op| {
-            op.cold().global_slot.is_none()
-                && !matches!(
-                    op.kind,
-                    OpKind::CodeSlotSet
-                        | OpKind::NamespaceCodeCompiled
-                        | OpKind::FunctionInitCompiled
-                        | OpKind::StatefulLocalsRegister
-                )
-                && (op.kind != OpKind::FrameSetLocation || op.value.is_some_and(admitted))
-                && op.cold().frame_location.is_none_or(admitted)
-        })
     }
 }
 
 impl Emitter<'_> {
-    pub(super) fn emit_function_definition(
+    pub(in crate::source_bodies) fn emit_callable(
         &mut self,
-        source: &ProgramSource,
-        input: &ModuleInitializerInput<'_>,
         id: NodeId,
-        frame_locals_exposed: bool,
-        declarations: &mut super::class::NamespaceDeclarations,
-    ) -> Lowered<[Option<FunctionIR>; 2]> {
+    ) -> Lowered<Option<String>> {
+        let context = self
+            .namespace
+            .as_ref()
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+        let source = context.source;
+        let input = context.input;
+        let frame_locals_exposed = context.frame_locals_exposed;
         let tree = self.tree;
         let plan = source
-            .callable_statement(id)
+            .callable_definition(id)
             .ok_or(BodyRefusal::DeclarationLayout)?;
         let source_declaration = plan.definition;
         let layout = &plan.code;
@@ -225,23 +120,34 @@ impl Emitter<'_> {
             FunctionKind::Async => CodeExecutionKind::Coroutine,
             FunctionKind::AsyncGenerator => CodeExecutionKind::AsyncGenerator,
         };
-        if !plan.parameters.is_empty()
-            || !self.declaration_binding_valid(plan.enclosing, plan.binding_storage)
+        if plan
+            .binding
+            .is_some_and(|(_, storage)| !self.declaration_binding_valid(plan.enclosing, storage))
         {
             return Err(BodyRefusal::DeclarationLayout);
         }
-        let Node::Arguments {
-            posonlyargs,
-            args,
-            vararg,
-            kwonlyargs,
-            kw_defaults,
-            kwarg,
-            defaults,
-        } = tree.node(plan.arguments)
-        else {
-            return Err(BodyRefusal::DeclarationLayout);
-        };
+        let (posonlyargs, args, vararg, kwonlyargs, kw_defaults, kwarg, defaults) =
+            match plan.arguments.map(|id| tree.node(id)) {
+                Some(Node::Arguments {
+                    posonlyargs,
+                    args,
+                    vararg,
+                    kwonlyargs,
+                    kw_defaults,
+                    kwarg,
+                    defaults,
+                }) => (
+                    posonlyargs.as_slice(),
+                    args.as_slice(),
+                    *vararg,
+                    kwonlyargs.as_slice(),
+                    kw_defaults.as_slice(),
+                    *kwarg,
+                    defaults.as_slice(),
+                ),
+                None => (&[][..], &[][..], None, &[][..], &[][..], None, &[][..]),
+                _ => return Err(BodyRefusal::DeclarationLayout),
+            };
         if kwonlyargs.len() != kw_defaults.len() {
             return Err(BodyRefusal::DeclarationLayout);
         }
@@ -254,25 +160,19 @@ impl Emitter<'_> {
         for &parameter in annotated_positional
             .into_iter()
             .flatten()
-            .chain(vararg)
+            .chain(&vararg)
             .chain(kwonlyargs)
-            .chain(kwarg)
+            .chain(&kwarg)
         {
             let Node::Arg { arg, annotation } = tree.node(parameter) else {
                 return Err(BodyRefusal::DeclarationLayout);
             };
             if let Some(annotation) = annotation {
-                let text = tree
-                    .annotation_text(*annotation)
-                    .ok_or(BodyRefusal::DeclarationLayout)?;
-                annotations.push((arg.as_ref(), text));
+                annotations.push((arg.as_ref(), *annotation));
             }
         }
         if let Some(returns) = plan.returns {
-            let text = tree
-                .annotation_text(returns)
-                .ok_or(BodyRefusal::DeclarationLayout)?;
-            annotations.push(("return", text));
+            annotations.push(("return", returns));
         }
         let reserved_symbol = *input
             .code_symbols
@@ -286,17 +186,6 @@ impl Emitter<'_> {
             poll_symbol = format!("{reserved_symbol}_poll");
             &poll_symbol
         };
-        let class_cell = match layout.freevars.as_slice() {
-            [] => None,
-            ["__class__"] => Some(
-                self.class_namespace
-                    .as_ref()
-                    .and_then(|class| class.cell.clone())
-                    .ok_or(BodyRefusal::DeclarationLayout)?,
-            ),
-            _ if execution != CodeExecutionKind::Direct => return Err(BodyRefusal::StatefulCells),
-            _ => return Err(BodyRefusal::DeclarationLayout),
-        };
         let doc = plan
             .statements
             .first()
@@ -305,7 +194,10 @@ impl Emitter<'_> {
                 Constant::Str(text) => Some(text),
                 _ => None,
             });
-        let positional_count = source_declaration.positional.len();
+        // The source-level call solver sees no user argument for a
+        // generator expression. Its code object takes the outer iterator.
+        let implicit = usize::from(plan.arguments.is_none());
+        let positional_count = source_declaration.positional.len() + implicit;
         let (positional, rest) = layout
             .variables
             .split_at_checked(positional_count)
@@ -330,7 +222,7 @@ impl Emitter<'_> {
         if !positional_or_keyword
             .iter()
             .map(|(name, _)| name.as_str())
-            .eq(positional[posonlyargs.len()..].iter().copied())
+            .eq(positional[implicit + posonlyargs.len()..].iter().copied())
             || !keyword_parameters
                 .iter()
                 .map(|(name, _)| name.as_str())
@@ -391,125 +283,64 @@ impl Emitter<'_> {
         .encode()
         .map_err(|_| BodyRefusal::DeclarationLayout)?;
         let entry = ModuleCallableEntry::Body(plan.owner);
-        let mut publication = CallablePublication {
+        let publication = CallablePublication {
             entry,
+            freevars: &layout.freevars,
+            cellvars: &layout.cellvars,
             symbol,
             signature: shape,
             vararg: vararg_name,
             varkw: varkw_name,
             declaration,
             location,
-            python_body: false,
             execution,
         };
-        let executable = match self.lower_declared_callable(
+        let context = self
+            .namespace
+            .take()
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+        let frame = CallableFrameContract::new(&plan, &publication, frame_locals_exposed);
+        let executable = self.lower_declared_callable(
             source,
             input,
             &plan,
             &publication,
-            frame_locals_exposed,
-            declarations,
-        ) {
-            Ok(executable) => Some(executable),
-            Err(_) if declarations.request_callable_bodies && plan.has_import_statement => {
-                // The ordinary frontend resolves statement imports against the
-                // program registry before publishing executable IR. An issued
-                // body has to cross executable admission before that step.
-                return Err(BodyRefusal::CallableImportIntegration);
-            }
-            Err(refusal)
-                if declarations.request_callable_bodies
-                    && self.class_namespace.is_some()
-                    && layout.cellvars.is_empty()
-                    && !source
-                        .lexical_scopes()
-                        .nested_scopes(plan.scope)
+            frame.clone(),
+            context.declarations,
+        )?;
+        // Decorators and defaults run in this activation. They can publish
+        // their own lambdas and generator expressions before the new binding.
+        self.namespace = Some(context);
+        let task = if let Some(slots) = executable.task_locals {
+            let variables = layout
+                .variables
+                .iter()
+                .chain(
+                    layout
+                        .cellvars
                         .iter()
-                        .any(|scope| {
-                            scope.kind != ScopeKind::Comprehension
-                                || matches!(tree.node(scope.node), Node::GeneratorExp { .. })
-                        }) =>
-            {
-                let owner = source_declaration.owner;
-                let contract = CallableFrameContract::new(
-                    &plan,
-                    &publication,
-                    source.target(),
-                    frame_locals_exposed,
-                )?;
-                declarations.requested.insert(
-                    owner,
-                    RequestedCallableBody {
-                        entry,
-                        source: owner,
-                        contract,
-                        refusal,
-                        qualname: plan.qualname.to_string(),
-                        class_name: tree
-                            .definition_name(source.lexical_scopes().scope(plan.enclosing).node)
-                            .ok_or(BodyRefusal::DeclarationLayout)?
-                            .to_owned(),
-                        variables: layout
-                            .variables
-                            .iter()
-                            .map(|name| (*name).to_owned())
-                            .collect(),
-                        cells: layout
-                            .cellvars
-                            .iter()
-                            .map(|name| (*name).to_owned())
-                            .collect(),
-                        free: layout
-                            .freevars
-                            .iter()
-                            .map(|name| (*name).to_owned())
-                            .collect(),
-                    },
-                );
-                publication.python_body = true;
-                None
-            }
-            Err(refusal) => return Err(refusal),
+                        .filter(|name| !layout.variables.contains(name)),
+                )
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>();
+            let free = layout
+                .freevars
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>();
+            Some(TaskLayout::admit(
+                execution,
+                &frame.parameters,
+                &publication.signature,
+                &variables,
+                &free,
+                slots,
+                &executable.body.ops,
+            )?)
+        } else {
+            None
         };
-
-        // A pending plan is incapable of publication. The attachment step
-        // fills this single reserved operand before a document can exist.
-        let (body, line_table, task) = match executable {
-            Some(executable) => {
-                let task = if let Some(slots) = executable.task_locals {
-                    let contract = CallableFrameContract::new(
-                        &plan,
-                        &publication,
-                        source.target(),
-                        frame_locals_exposed,
-                    )?;
-                    let variables = layout
-                        .variables
-                        .iter()
-                        .map(|name| (*name).to_owned())
-                        .collect::<Vec<_>>();
-                    let free = layout
-                        .freevars
-                        .iter()
-                        .map(|name| (*name).to_owned())
-                        .collect::<Vec<_>>();
-                    Some(TaskLayout::admit(
-                        execution,
-                        &contract.parameters,
-                        &publication.signature,
-                        &variables,
-                        &free,
-                        slots,
-                        &executable.body.ops,
-                    )?)
-                } else {
-                    None
-                };
-                (Some(executable.body), executable.line_table, task)
-            }
-            None => (None, Vec::new(), None),
-        };
-
+        let line_table = executable.line_table;
         let mut decorators = Vec::with_capacity(plan.decorators.len());
         for &decorator in plan.decorators {
             decorators.push((self.expression(decorator)?.name, tree.position(decorator)));
@@ -517,9 +348,12 @@ impl Emitter<'_> {
         let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
         // Defaults execute in the defining activation, in source order.
         // The signature only records which arguments can consume defaults.
-        self.check_default_tuple_identity(defaults)?;
         let defaults = if defaults.is_empty() {
             none.clone()
+        } else if let Some(site) = plan.arguments
+            && source.tuple_constants().at(site).is_some()
+        {
+            self.load_tuple(site, Some(location))?
         } else {
             let mut elements = Vec::with_capacity(defaults.len());
             for &default in defaults {
@@ -540,109 +374,163 @@ impl Emitter<'_> {
             self.emit_value(OpKind::DictNew, keywords, Some(location))
         };
 
-        let mut function = self.publish_source_callable(
+        let type_params = self.type_parameters(plan.parameters, location)?;
+        // The order is the child's co_freevars, irrespective of the
+        // order in which the enclosing activation produced those cells.
+        let mut captures = Vec::with_capacity(layout.freevars.len());
+        for &name in &layout.freevars {
+            let cell = if let Some(parameter) = type_params.iter().find(|param| param.name == name)
+            {
+                Some(parameter.cell.clone())
+            } else {
+                match source.lexical_scopes().storage(plan.scope, name) {
+                    molt_discovery::closed_world::scope::Storage::Cell(owner)
+                        if self
+                            .class_namespace
+                            .as_ref()
+                            .is_some_and(|class| class.scope == owner) =>
+                    {
+                        self.class_namespace
+                            .as_ref()
+                            .and_then(|class| class.cell.clone())
+                    }
+                    _ => self.binding_cell(name, Some(location)),
+                }
+            };
+            captures.push(cell.ok_or(BodyRefusal::DeclarationLayout)?);
+        }
+        let context = self
+            .namespace
+            .take()
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+        let (mut function, closure) = self.publish_source_callable(
             publication,
             line_table,
             [defaults, keyword_defaults],
-            class_cell,
-            task,
-            declarations,
+            captures,
+            task.as_ref(),
+            context.declarations,
         )?;
-        let annotations = self.publish_function_annotations(
-            source,
-            input,
-            plan.owner,
-            symbol,
-            qualname,
-            &function,
-            &annotations,
-            location,
-            frame_locals_exposed,
-            declarations,
-        )?;
+        context.declarations.functions.push(executable.body);
+        self.namespace = Some(context);
+        if let Node::GeneratorExp { generators, .. } = tree.node(id) {
+            // This fresh function cannot be replaced by evaluating the
+            // iterable. Construct its task directly with the admitted layout.
+            let task = task.ok_or(BodyRefusal::DeclarationLayout)?;
+            let Node::Comprehension { iter, is_async, .. } = tree.node(generators[0]) else {
+                return Err(BodyRefusal::Expression);
+            };
+            let pos = tree.position(*iter).ok_or(BodyRefusal::Expression)?;
+            let iterable = self.captured_expression(*iter)?;
+            let mut words = vec![function];
+            words.extend(closure);
+            if task.prepared_iterator.is_some() {
+                words.push(iterable.name.clone());
+            }
+            words.push(self.prepare_iterator(iterable, *is_async, pos)?);
+            let mut allocation = OpIR::new(OpKind::AllocTask);
+            allocation.s_value = Some(symbol.to_owned());
+            allocation.value = Some(task.size);
+            allocation.cold_mut().task_kind = Some(task.kind_name().into());
+            allocation.args = Some(words);
+            return Ok(Some(self.value(allocation, Some(location)).name));
+        }
+        if !annotations.is_empty() {
+            if source.target().minor() >= 14 {
+                let evaluator = self.deferred_type(
+                    plan.owner,
+                    &type_params,
+                    Some(Annotations {
+                        symbol,
+                        qualname,
+                        items: &annotations,
+                    }),
+                )?;
+                self.set_attribute(
+                    &function,
+                    molt_codegen_abi::NameId::DunderAnnotate.as_str(),
+                    evaluator,
+                );
+            } else {
+                let metadata =
+                    self.annotation_mapping(&annotations, Some(location), &type_params)?;
+                self.set_attribute(
+                    &function,
+                    molt_codegen_abi::NameId::DunderAnnotations.as_str(),
+                    metadata.name,
+                );
+            }
+        }
+        if !type_params.is_empty() {
+            let values = type_params.into_iter().map(|p| p.value).collect::<Vec<_>>();
+            let tuple = self.emit_value(OpKind::TupleNew, values, Some(location));
+            self.set_attribute(
+                &function,
+                molt_discovery::catalog_generated::TYPE_PARAMETERS,
+                tuple,
+            );
+        }
         for (decorator, position) in decorators.into_iter().rev() {
             function = self.emit_value(OpKind::CallFunc, [decorator, function], position);
         }
-        self.store_declaration(plan.binding, function, Some(location));
-
-        Ok([body, annotations])
+        if let Some((name, _)) = plan.binding {
+            self.store_declaration(name, function, location)?;
+            Ok(None)
+        } else {
+            Ok(Some(function))
+        }
     }
 
     fn lower_declared_callable(
         &mut self,
         source: &ProgramSource,
         input: &ModuleInitializerInput<'_>,
-        plan: &CallableStatementPlan<'_>,
+        plan: &CallableDefinitionPlan<'_>,
         publication: &CallablePublication<'_>,
-        frame_locals_exposed: bool,
+        frame: CallableFrameContract,
         declarations: &mut super::class::NamespaceDeclarations,
     ) -> Lowered<CallableExecutable> {
+        let frame_locals_exposed = frame.frame_locals_exposed;
+        let context = ModuleCallableContext {
+            scopes: source.lexical_scopes(),
+            scope: plan.scope,
+            variables: &plan.code.variables,
+            module: input.module,
+            global_layout: input.global_layout,
+            cellvars: &plan.code.cellvars,
+            freevars: &plan.code.freevars,
+            imports: input.imports,
+            reserved_code_symbols: self
+                .reserved_code_symbols
+                .ok_or(BodyRefusal::DeclarationLayout)?,
+        };
+        let enclosing_regions = std::mem::take(&mut declarations.regions);
+        let namespace = super::NamespaceEmission {
+            source,
+            input,
+            frame_locals_exposed,
+            declarations,
+        };
         if publication.execution != CodeExecutionKind::Direct {
-            let frame = CallableFrameContract::new(
-                plan,
-                publication,
-                source.target(),
-                frame_locals_exposed,
-            )?;
-            let context = ModuleCallableContext {
-                scopes: source.lexical_scopes(),
-                scope: plan.scope,
-                module: input.module,
-                global_layout: input.global_layout,
-                class_free: !plan.code.freevars.is_empty(),
-                imports: input.imports,
-                reserved_code_symbols: self
-                    .reserved_code_symbols
-                    .ok_or(BodyRefusal::DeclarationLayout)?,
-            };
-            let (executable, imports) =
-                Emitter::lower_stateful_callable(source, plan, &frame, context, input.filename)?;
+            let result = Emitter::lower_stateful_callable(source, plan, &frame, context, namespace);
+            declarations.regions = enclosing_regions;
+            let (executable, imports) = result?;
             self.used_module_imports.extend(imports);
             return Ok(executable);
         }
-        // The executable body fills an existing declaration's code slot. It
-        // cannot derive a different Python signature or change lexical homes.
-        let CallablePublication {
-            symbol, signature, ..
-        } = publication;
-        if signature.var_positional || signature.var_keyword || !plan.code.cellvars.is_empty() {
-            return Err(BodyRefusal::DeclarationLayout);
-        }
-        let class_free = !plan.code.freevars.is_empty();
-        let enclosing_regions = std::mem::take(&mut declarations.regions);
+        let has_closure = !context.freevars.is_empty();
         let body = Emitter::lower(
-            source.tree(),
+            source,
             plan.owner,
-            source.target(),
             frame_locals_exposed,
-            Some(ModuleCallableContext {
-                scopes: source.lexical_scopes(),
-                scope: plan.scope,
-                module: input.module,
-                global_layout: input.global_layout,
-                class_free,
-                imports: input.imports,
-                reserved_code_symbols: self
-                    .reserved_code_symbols
-                    .ok_or(BodyRefusal::DeclarationLayout)?,
-            }),
-            |emitter, statement| {
-                emitter.emit_namespace_statement(
-                    source,
-                    input,
-                    statement,
-                    frame_locals_exposed,
-                    declarations,
-                )
-            },
+            crate::source_bodies::BodyContext::Declared(context, namespace),
         );
         let regions = std::mem::replace(&mut declarations.regions, enclosing_regions);
-        let mut body = body?;
-        if !signature
-            .positional
-            .iter()
-            .chain(&signature.keyword_only)
-            .eq(body.parameters.iter())
+        let mut body = body.map_err(|(cause, _)| cause)?;
+        // Home slots follow co_varnames. At the physical entry *args
+        // precedes the keyword-only parameters. FrameHomeStore binds
+        // each incoming operand by name to its lexical slot.
+        if body.parameters.len() != publication.signature.parameter_count()
             || !plan.code.variables.iter().copied().eq(body
                 .parameters
                 .iter()
@@ -654,17 +542,23 @@ impl Emitter<'_> {
         self.used_global_slots.append(&mut body.used_global_slots);
         self.used_module_imports
             .append(&mut body.used_module_imports);
-        body.ops[0].op.s_value = Some((*symbol).to_owned());
+        body.ops[0].op.s_value = Some(frame.symbol.clone());
         let (ops, line_table) =
-            super::class::publish_locations(body.ops, regions, None, i64::from(plan.first_line));
-        let mut params = body.parameters;
+            super::class::publish_locations(body.ops, regions, |_, locations| {
+                locations.code_table(i64::from(plan.first_line))
+            });
+        let params = frame.parameters;
         let mut parameter_custody = vec![ParameterCustody::Transferred; params.len()];
-        if class_free {
-            params.insert(0, molt_ir::MOLT_CLOSURE_PARAM_NAME.to_owned());
-            parameter_custody.insert(0, ParameterCustody::Borrowed);
+        if has_closure {
+            if parameter_custody.len() == 1 {
+                // Closure-only entries transfer no parameters.
+                parameter_custody.clear();
+            } else {
+                parameter_custody[0] = ParameterCustody::Borrowed;
+            }
         }
         let function_body = FunctionIR {
-            name: (*symbol).to_owned(),
+            name: frame.symbol,
             module: Some(input.module.to_owned()),
             source_file: Some(input.filename.to_owned()),
             return_abi: FunctionReturnAbi::Value,
@@ -688,27 +582,32 @@ impl Emitter<'_> {
         publication: CallablePublication<'_>,
         locations: Vec<u8>,
         defaults: [String; 2],
-        class_cell: Option<String>,
-        task: Option<TaskLayout>,
+        captures: Vec<String>,
+        task: Option<&TaskLayout>,
         declarations: &mut super::class::NamespaceDeclarations,
-    ) -> Lowered<String> {
+    ) -> Lowered<(String, Option<String>)> {
         let CallablePublication {
             entry,
+            freevars,
+            cellvars,
             symbol,
             signature,
             vararg,
             varkw,
             declaration,
             location,
-            python_body,
             execution,
         } = publication;
         let position = Some(location);
         let [defaults, keyword_defaults] = defaults;
-        let mut make = if let Some(cell) = class_cell {
-            let closure = self.emit_value(OpKind::TupleNew, [cell], position);
+        if captures.len() != freevars.len() {
+            return Err(BodyRefusal::DeclarationLayout);
+        }
+        let closure =
+            (!captures.is_empty()).then(|| self.emit_value(OpKind::TupleNew, captures, position));
+        let mut make = if let Some(closure) = &closure {
             let mut make = OpIR::new(OpKind::FuncNewClosure);
-            make.args = Some(vec![closure]);
+            make.args = Some(vec![closure.clone()]);
             make
         } else {
             let mut make = OpIR::new(OpKind::FuncNew);
@@ -723,7 +622,7 @@ impl Emitter<'_> {
         if execution == CodeExecutionKind::Direct {
             make.cold_mut().python_signature = Some(signature.clone());
         }
-        if let Some(task) = task.as_ref() {
+        if let Some(task) = task {
             task.stamp_constructor(&mut make);
         }
         if declarations
@@ -732,12 +631,20 @@ impl Emitter<'_> {
             .insert(
                 entry,
                 ModuleCallableDeclaration {
+                    owner: match entry {
+                        ModuleCallableEntry::Body(owner) => {
+                            Some(self.tree.source_key(owner).coordinates())
+                        }
+                        ModuleCallableEntry::Annotation(_) | ModuleCallableEntry::TypeValue(_) => {
+                            None
+                        }
+                    },
                     symbol: symbol.to_owned(),
                     signature,
                     vararg: vararg.map(str::to_owned),
                     varkw: varkw.map(str::to_owned),
-                    class_cell: make.kind == OpKind::FuncNewClosure,
-                    python_body,
+                    freevars: freevars.iter().copied().map(String::from).collect(),
+                    cellvars: cellvars.iter().copied().map(String::from).collect(),
                     execution_kind: execution,
                 },
             )
@@ -748,7 +655,7 @@ impl Emitter<'_> {
         let function = self.value(make, position).name;
         self.check(self.exception_label);
         let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], position);
-        let name = self.string("__name__");
+        let name = self.string(molt_codegen_abi::NameId::DunderName.as_str());
         let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
         let runtime_name =
             self.emit_value(OpKind::DictGet, [globals.clone(), name, none], position);
@@ -790,178 +697,424 @@ impl Emitter<'_> {
             }
             self.check(self.exception_label);
         }
-        Ok(function)
+        Ok((function, closure))
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "ordered annotation ownership and frame custody"
-    )]
-    fn publish_function_annotations(
+    fn type_qualname(&self, name: &str) -> Lowered<String> {
+        let (owner, local) = if let Some(class) = &self.class_namespace {
+            (class.scope, false)
+        } else if let Some((_, owner)) = self.callable_scope {
+            (owner, true)
+        } else {
+            return Ok(name.to_owned());
+        };
+        let parent = self.source.lexical_scopes().scope(owner).node;
+        let qualname = self
+            .source
+            .definition_qualname(parent)
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+        Ok(if local {
+            format!("{qualname}.<locals>.{name}")
+        } else {
+            format!("{qualname}.{name}")
+        })
+    }
+
+    pub(super) fn emit_alias(
         &mut self,
-        source: &ProgramSource,
-        input: &ModuleInitializerInput<'_>,
-        syntax_owner: NodeId,
+        site: NodeId,
+        target: NodeId,
+        parameters: &[NodeId],
+        value: NodeId,
+    ) -> Lowered<()> {
+        let position = self.statement_line(site)?;
+        let pos = Some(position);
+        let Node::Name { id: binding, .. } = self.tree.node(target) else {
+            return Err(BodyRefusal::DeclarationLayout);
+        };
+        let name = &self
+            .source
+            .type_evaluator(value)
+            .ok_or(BodyRefusal::DeclarationLayout)?
+            .name;
+        let factory = self.syntax_member(SyntaxMember::Alias, pos);
+        let params = self.type_parameters(parameters, position)?;
+        let evaluator = self.type_value(value, &params)?;
+        let args = params.iter().map(|p| p.value.clone()).collect::<Vec<_>>();
+        let tuple = self.emit_value(OpKind::TupleNew, args, pos);
+        let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], pos);
+        let module_key = self.string(molt_codegen_abi::NameId::DunderName.as_str());
+        let module = self.emit_value(OpKind::Index, [globals, module_key], pos);
+        let qualname = self.string(&self.type_qualname(name)?);
+        let simple = self.string(name);
+        let alias = self.emit_value(
+            OpKind::CallFunc,
+            [factory, simple, evaluator, tuple, module, qualname],
+            pos,
+        );
+        self.store_declaration(binding, alias, position)
+    }
+
+    pub(super) fn type_parameters(
+        &mut self,
+        parameters: &[NodeId],
+        position: Position,
+    ) -> Lowered<Vec<TypeBinding>> {
+        if parameters.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pos = Some(position);
+        let factory = self.syntax_member(SyntaxMember::Parameter, pos);
+        let mut params = Vec::with_capacity(parameters.len());
+        let mut evaluators = Vec::with_capacity(parameters.len());
+        for &parameter in parameters {
+            let node = self.tree.node(parameter);
+            let (name, bound, default) = match node {
+                Node::TypeVar {
+                    name,
+                    bound,
+                    default_value,
+                } => (name, *bound, *default_value),
+                Node::ParamSpec {
+                    name,
+                    default_value,
+                }
+                | Node::TypeVarTuple {
+                    name,
+                    default_value,
+                } => (name, None, *default_value),
+                _ => return Err(BodyRefusal::DeclarationLayout),
+            };
+            let spelling = self.string(name);
+            let kind = self.string(node.kind().as_str());
+            let value = self.emit_value(OpKind::CallFunc, [factory.clone(), spelling, kind], pos);
+            let cell = self.runtime_call(RuntimeFn::CellNew, [value.clone()], pos);
+            params.push(TypeBinding {
+                variadic: matches!(node, Node::TypeVarTuple { .. }),
+                name: name.to_string(),
+                value,
+                cell,
+            });
+            evaluators.push((bound, default));
+        }
+        // A bound or default may reference any parameter, including itself.
+        // Install lazy code only after all cells have been allocated.
+        let mut attach = None;
+        for (parameter, (bound, default)) in params.iter().zip(evaluators) {
+            if bound.is_none() && default.is_none() {
+                continue;
+            }
+            let setter = attach
+                .get_or_insert_with(|| self.syntax_member(SyntaxMember::Evaluators, pos))
+                .clone();
+            let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
+            let (bound, constraints) = match bound {
+                Some(expr) if matches!(self.tree.node(expr), Node::Tuple { .. }) => {
+                    (none.clone(), self.type_value(expr, &params)?)
+                }
+                Some(expr) => (self.type_value(expr, &params)?, none.clone()),
+                None => (none.clone(), none.clone()),
+            };
+            let default = match default {
+                Some(expr) => self.type_value(expr, &params)?,
+                None => none,
+            };
+            self.emit_value(
+                OpKind::CallFunc,
+                [setter, parameter.value.clone(), bound, constraints, default],
+                pos,
+            );
+        }
+        Ok(params)
+    }
+
+    fn type_value(&mut self, expression: NodeId, parameters: &[TypeBinding]) -> Lowered<String> {
+        self.deferred_type(expression, parameters, None)
+    }
+
+    pub(super) fn class_annotation_function(
+        &mut self,
+        owner: NodeId,
         symbol: &str,
         qualname: &str,
-        function: &str,
-        items: &[(&str, &str)],
-        location: Position,
-        frame_locals_exposed: bool,
-        declarations: &mut super::class::NamespaceDeclarations,
-    ) -> Lowered<Option<FunctionIR>> {
-        if items.is_empty() {
-            return Ok(None);
-        }
+        items: &[(&str, NodeId)],
+    ) -> Lowered<String> {
+        self.deferred_type(
+            owner,
+            &[],
+            Some(Annotations {
+                symbol,
+                qualname,
+                items,
+            }),
+        )
+    }
+
+    fn deferred_type(
+        &mut self,
+        expression: NodeId,
+        parameters: &[TypeBinding],
+        annotations: Option<Annotations<'_>>,
+    ) -> Lowered<String> {
+        let ctx = self
+            .namespace
+            .as_ref()
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+        let source = ctx.source;
+        let input = ctx.input;
+        let exposed = ctx.frame_locals_exposed;
+        let info = source
+            .type_evaluator(expression)
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+        let location = self
+            .tree
+            .position(expression)
+            .ok_or(BodyRefusal::DeclarationLayout)?;
         let pos = Some(location);
-        let mut set = OpIR::new(OpKind::SetAttrGenericObj);
-        if source.target().minor() < 14 {
-            let metadata = self.annotation_mapping(items, pos);
-            set.s_value = Some("__annotations__".into());
-            set.args = Some(vec![function.to_owned(), metadata.name]);
-            self.effect(set, pos);
-            return Ok(None);
-        }
-        let symbol = format!("{symbol}__annotate__");
+        let format = source.target().minor() >= 14;
+        let (qualname, symbol, entry, names) = if let Some(annotation) = &annotations {
+            (
+                format!("{}.__annotate__", annotation.qualname),
+                format!("{}__annotate__", annotation.symbol),
+                ModuleCallableEntry::Annotation(expression),
+                vec!["format"],
+            )
+        } else {
+            (
+                self.type_qualname(&info.name)?,
+                format!("{}$type{}", input.symbol, expression.index()),
+                ModuleCallableEntry::TypeValue(expression),
+                if format {
+                    vec![molt_discovery::symtable::TYPE_FORMAT]
+                } else {
+                    Vec::new()
+                },
+            )
+        };
         if self
             .reserved_code_symbols
-            .is_some_and(|symbols| symbols.contains(symbol.as_str()))
+            .is_some_and(|names| names.contains(symbol.as_str()))
         {
             return Err(BodyRefusal::DeclarationLayout);
         }
-        let qualified_annotation = format!("{qualname}.__annotate__");
+        let has_default = format && annotations.is_none();
+        let freevars = info
+            .freevars
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<&str>>();
+        let globals = info
+            .globals
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<&str>>();
+        let mut captures = Vec::with_capacity(freevars.len());
+        for &name in &freevars {
+            let cell = parameters
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.cell.clone())
+                .or_else(|| self.binding_cell(name, pos))
+                .ok_or(BodyRefusal::DeclarationLayout)?;
+            captures.push(cell);
+        }
+        let mut variables = names.clone();
+        variables.extend(info.variables.iter().map(AsRef::as_ref));
+        let cells = info
+            .cellvars
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<&str>>();
         let declaration = CompiledDeclaration {
             first_line: location.line,
-            posonly: 0,
-            positional: 1,
+            posonly: u32::from(format),
+            positional: u32::from(format),
             keyword_only: 0,
             execution: CodeExecutionKind::Direct,
             vararg: false,
             varkw: false,
-            future_annotations: true,
+            future_annotations: source.future_annotations(),
             module_scope: false,
             method: false,
             has_docstring: false,
-            name: "__annotate__",
-            qualname: &qualified_annotation,
+            name: &info.name,
+            qualname: &qualname,
             filename: input.filename,
             doc: None,
-            varnames: &["format"],
-            code_names: &[],
-            freevars: &[],
-            cellvars: &[],
+            varnames: &variables,
+            code_names: &globals,
+            freevars: &freevars,
+            cellvars: &cells,
         }
         .encode()
         .map_err(|_| BodyRefusal::DeclarationLayout)?;
-        let mut evaluator = Emitter::new(
-            source.tree(),
-            [("format".to_owned(), 0)].into_iter().collect(),
+        let mut emit = Emitter::new(
+            source,
+            input.module,
+            input.global_layout,
+            names.iter().map(|name| (name.to_string(), 0)).collect(),
+            input.imports,
         );
+        emit.evaluating_type = true;
+        emit.namespace = self.namespace.take();
+        emit.reserved_code_symbols = self.reserved_code_symbols;
+        for &name in &variables[names.len()..] {
+            emit.local_slot(name);
+        }
+        emit.writable_frame = exposed;
         let mut enter = OpIR::new(OpKind::TraceEnterSlot);
         enter.s_value = Some(symbol.clone());
         enter.value = Some(
             FrameShape {
-                homes: 1,
-                descending: true,
+                homes: u32::try_from(variables.len() + freevars.len())
+                    .map_err(|_| BodyRefusal::DeclarationLayout)?,
+                descending: format,
             }
             .entry_value(),
         );
-        evaluator.push(enter, None);
-        evaluator.check(2);
-        let mut parameter = OpIR::new(OpKind::FrameHomeStore);
-        parameter.value = Some(0);
-        parameter.args = Some(vec!["format".into()]);
-        evaluator.value(parameter, None);
-        let mut load = OpIR::new(OpKind::FrameHomeLoad);
-        load.value = Some(0);
-        let format = evaluator.value(load, pos).name;
-        let limit = evaluator.int(2);
-        let ordering = evaluator.emit_value(OpKind::Gt, [format, limit], pos);
-        let no = evaluator.literal(&Constant::False, None)?.name;
-        let supported = evaluator.emit_value(OpKind::Is, [ordering, no], pos);
-        let unsupported = evaluator.emit_value(OpKind::Not, [supported], pos);
-        let mut branch = OpIR::new(OpKind::If);
-        branch.args = Some(vec![unsupported]);
-        branch.type_hint = Some("bool".into());
-        evaluator.push(branch, pos);
-        let mut error = OpIR::new(OpKind::ExceptionNewBuiltinEmpty);
-        let kind = BuiltinExc::NotImplementedError;
-        error.value = Some(i64::from(kind as u16));
-        error.args = Some(Vec::new());
-        let error = evaluator.value(error, pos).name;
-        evaluator.runtime_call(RuntimeFn::ExceptionTracePrepend, [error.clone()], pos);
-        let mut raise = OpIR::new(OpKind::Raise);
-        raise.args = Some(vec![error]);
-        evaluator.push(raise, pos);
-        // RAISE already carries an exception with its recorded source frame.
-        // Carry that pending exception through the function's cleanup edge.
-        let mut check = OpIR::new(OpKind::CheckException);
-        check.value = Some(evaluator.exception_label);
-        check.exception_edge = Some(ExceptionEdgeKind::Unwind);
-        evaluator.push(check, pos);
-        let mut leave = OpIR::new(OpKind::Jump);
-        leave.value = Some(evaluator.exception_label);
-        evaluator.push(leave, pos);
-        evaluator.push(OpIR::new(OpKind::EndIf), pos);
-        let result = evaluator.annotation_mapping(items, pos);
-        evaluator.exit(result, pos);
-        evaluator.append_callable_unwind();
-        let mut locations = FrameLocations::from_body(&evaluator.ops);
+        emit.push(enter, None);
+        emit.check(super::NO_FRAME_FAILURE);
+        if let Some(name) = names.first() {
+            let mut store = OpIR::new(OpKind::FrameHomeStore);
+            store.args = Some(vec![name.to_string()]);
+            store.value = Some(0);
+            let view = emit.value(store, None);
+            emit.bind_parameter(0, view.name);
+        }
+        for (index, &name) in freevars.iter().enumerate() {
+            let ordinal = emit.int(index as i64);
+            let cell = emit.runtime_call(
+                RuntimeFn::ClosureCell,
+                [molt_ir::MOLT_CLOSURE_PARAM_NAME.to_owned(), ordinal],
+                None,
+            );
+            emit.bind_cell_home(name, cell, index + variables.len(), cells.contains(&name));
+        }
+        if let Some(name) = names.first() {
+            let arg = emit.load_local(0, name, pos);
+            emit.check_annotation_format(arg.name, pos);
+        }
+        let result = if let Some(annotation) = annotations {
+            emit.annotation_mapping(annotation.items, pos, &[])?
+        } else {
+            emit.expression(expression)?
+        };
+        emit.exit(result, pos)?;
+        emit.append_callable_unwind();
+        self.namespace = emit.namespace.take();
+        self.used_global_slots.append(&mut emit.used_global_slots);
+        self.used_module_imports
+            .append(&mut emit.used_module_imports);
+        let mut locations = FrameLocations::from_body(&emit.ops);
         let table = locations.code_table(i64::from(location.line));
-        let ops = located_operations(evaluator.ops, &mut locations);
+        let ops = located_operations(emit.ops, &mut locations);
         let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
+        let defaults = if has_default {
+            let one = self.int(1);
+            self.emit_value(OpKind::TupleNew, [one], pos)
+        } else {
+            none.clone()
+        };
         let signature = PythonSignature {
-            positional: vec!["format".into()],
-            positional_only: 0,
+            positional: names.iter().map(|s| s.to_string()).collect(),
+            positional_only: u32::from(format),
             keyword_only: Vec::new(),
-            positional_defaults: 0,
+            positional_defaults: u32::from(has_default),
             keyword_only_defaults: Vec::new(),
             var_positional: false,
             var_keyword: false,
         };
-        let annotate = self.publish_source_callable(
+        let mut params = signature.positional.clone();
+        let mut custody = vec![ParameterCustody::Transferred; params.len()];
+        if !freevars.is_empty() {
+            params.insert(0, molt_ir::MOLT_CLOSURE_PARAM_NAME.to_owned());
+            if format {
+                custody.insert(0, ParameterCustody::Borrowed);
+            }
+        }
+        let ctx = self
+            .namespace
+            .take()
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+        let (function, _) = self.publish_source_callable(
             CallablePublication {
-                entry: ModuleCallableEntry::Annotation(syntax_owner),
+                entry,
                 symbol: &symbol,
                 signature,
                 vararg: None,
                 varkw: None,
                 declaration,
                 location,
-                python_body: false,
                 execution: CodeExecutionKind::Direct,
+                freevars: &freevars,
+                cellvars: &cells,
             },
             table,
-            [none.clone(), none],
+            [defaults, none],
+            captures,
             None,
-            None,
-            declarations,
+            ctx.declarations,
         )?;
-        set.s_value = Some("__annotate__".into());
-        set.args = Some(vec![function.to_owned(), annotate]);
-        self.effect(set, pos);
-        Ok(Some(FunctionIR {
+        ctx.declarations.functions.push(FunctionIR {
             name: symbol,
             module: Some(input.module.to_owned()),
             source_file: Some(input.filename.to_owned()),
             return_abi: FunctionReturnAbi::Value,
             execution_context: ExecutionContextPolicy::Local,
-            frame_locals_exposed,
-            parameter_custody: vec![ParameterCustody::Transferred],
-            param_types: Some(vec!["i64".into()]),
-            params: vec!["format".into()],
+            frame_locals_exposed: exposed,
+            parameter_custody: custody,
+            param_types: (!params.is_empty()).then(|| vec!["i64".to_owned(); params.len()]),
+            params,
             ops,
             ..FunctionIR::default()
-        }))
+        });
+        self.namespace = Some(ctx);
+        Ok(function)
     }
 
-    fn annotation_mapping(&mut self, items: &[(&str, &str)], pos: Option<Position>) -> Operand {
-        let args = items
-            .iter()
-            .flat_map(|&(key, value)| [self.string(key), self.string(value)])
-            .collect();
+    fn check_annotation_format(&mut self, format: String, pos: Option<Position>) {
+        let limit = self.int(2);
+        let ordering = self.emit_value(OpKind::Gt, [format, limit], pos);
+        let no = self.literal(&Constant::False, None).name;
+        let supported = self.emit_value(OpKind::Is, [ordering, no], pos);
+        let unsupported = self.emit_value(OpKind::Not, [supported], pos);
+        self.begin_if(unsupported, pos);
+        self.raise_builtin(BuiltinExc::NotImplementedError, None, pos);
+        self.push(OpIR::new(OpKind::EndIf), pos);
+    }
+
+    fn annotation_mapping(
+        &mut self,
+        items: &[(&str, NodeId)],
+        pos: Option<Position>,
+        parameters: &[TypeBinding],
+    ) -> Lowered<Operand> {
+        let mut args = Vec::with_capacity(items.len() * 2);
+        let enclosing = self.type_names.len();
+        self.type_names
+            .extend(parameters.iter().map(|p| (p.name.clone(), p.value.clone())));
+        for &(key, expr) in items {
+            args.push(self.string(key));
+            let value = if self.source.future_annotations() {
+                let text = self
+                    .tree
+                    .annotation_text(expr)
+                    .ok_or(BodyRefusal::DeclarationLayout)?;
+                self.string(text)
+            } else if let Node::Starred { value, .. } = self.tree.node(expr) {
+                // A variadic annotation unpacks exactly one item.
+                let value = self.captured_expression(*value)?;
+                self.unpack_items(value.name, 1, None, self.tree.position(expr))
+                    .next()
+                    .expect("one unpack target")
+            } else {
+                self.captured_expression(expr)?.name
+            };
+            args.push(value);
+        }
+        self.type_names.truncate(enclosing);
         let mut dict = OpIR::new(OpKind::DictNew);
         dict.args = Some(args);
-        self.value(dict, pos)
+        Ok(self.value(dict, pos))
     }
 }

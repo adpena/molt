@@ -104,7 +104,6 @@
         "MOLT_MEMGVN_DIAG",
         "MOLT_MEMGVN_DUMP",
         "MOLT_DEBUG_DROP",
-        "MOLT_DEBUG_LOWER_FUNC",
         "MOLT_STAGE_AUDIT",
         "MOLT_DROP_STAGE_AUDIT_FUNC",
         "MOLT_EMIT_PASS_DELTA",
@@ -132,6 +131,7 @@
       "diagnostic_bypass": false,
       "keys": [
         "MOLT_BACKEND_TIMING",
+        "MOLT_CORPUS_REQUEST_PATH",
         "MOLT_DEBUG_ARTIFACT_DIR"
       ],
       "request_reuse_only": false

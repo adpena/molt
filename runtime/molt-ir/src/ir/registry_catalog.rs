@@ -31,6 +31,10 @@ pub struct ModuleRegistryCatalogRow {
     pub portions: Vec<String>,
     pub globals: Vec<String>,
     pub static_cells: Option<u32>,
+    /// `IdentityMask` words: the builtins the module's global loads always
+    /// find, from the lowering plan (`ProgramLoweringModule::builtins`).
+    #[serde(default)]
+    pub builtins: [u64; 4],
 }
 
 /// The compiler's packing authority at the input boundary. The IR library

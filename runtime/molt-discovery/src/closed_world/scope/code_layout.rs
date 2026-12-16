@@ -32,6 +32,9 @@ impl ScopeTree {
         let scope = self.scope(owner);
         let (namespace, body, parameters) = match (scope.kind, tree.node(scope.node)) {
             (ScopeKind::Module, Node::Module { body }) => (true, body.as_slice(), &[][..]),
+            (ScopeKind::Comprehension, Node::GeneratorExp { .. }) => {
+                (false, scope.regions.as_ref()?.body.as_slice(), &[][..])
+            }
             (ScopeKind::Class | ScopeKind::Function, _) => {
                 let regions = scope.regions.as_ref()?;
                 (
@@ -55,6 +58,9 @@ impl ScopeTree {
             setup_annotations: false,
             deferred_annotation: false,
         };
+        if matches!(tree.node(scope.node), Node::GeneratorExp { .. }) {
+            layout.variables.insert(crate::symtable::OUTER_ITERATOR);
+        }
         let class_scope = scope.kind == ScopeKind::Class;
         if class_scope {
             layout
@@ -84,7 +90,7 @@ impl ScopeTree {
         }
         if layout.deferred_annotation {
             layout.names.insert(if class_scope {
-                "__annotate_func__"
+                crate::symtable::CLASS_ANNOTATE
             } else {
                 "__annotate__"
             });

@@ -10,6 +10,8 @@ import pytest
 from molt.frontend import MoltOp, SimpleTIRGenerator
 from molt.frontend._types import CodeSlotDeclaration
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 @pytest.mark.parametrize(
     "body",
@@ -354,10 +356,25 @@ def _ops(
     generator = SimpleTIRGenerator(
         module_name="condition_flow", enable_phi=phi, target_python=target_python
     )
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     if function_name is not None:
         return generator.funcs_map[function_name]["ops"]
     return [op for function in generator.funcs_map.values() for op in function["ops"]]
+
+
+def _poll_ops(
+    source: str, *, phi: bool, target_python: tuple[int, int] = (3, 12)
+) -> list[MoltOp]:
+    # Only visitor-owned bodies have MoltOps and switchable PHI construction.
+    # The polling function owns the coroutine body, including every join.
+    ops = _ops(
+        source,
+        phi=phi,
+        target_python=target_python,
+        function_name="py.condition_flow.f_poll",
+    )
+    assert ops
+    return ops
 
 
 @pytest.mark.parametrize("phi", [False, True])
@@ -374,14 +391,14 @@ def _ops(
 def test_short_circuit_values_never_reapply_binary_truth(
     expression: str, phi: bool
 ) -> None:
-    ops = _ops(f"def f(a, b, c, d):\n    return {expression}\n", phi=phi)
+    ops = _poll_ops(f"async def f(a, b, c, d):\n    return {expression}\n", phi=phi)
     assert not {"AND", "OR"}.intersection(op.kind for op in ops)
     assert "IF" in {op.kind for op in ops}
 
 
 @pytest.mark.parametrize("phi", [False, True])
 def test_rich_comparison_value_is_not_claimed_to_be_exact_bool(phi: bool) -> None:
-    ops = _ops("def f(a, b, c):\n    return a < b < c\n", phi=phi)
+    ops = _poll_ops("async def f(a, b, c):\n    return a < b < c\n", phi=phi)
     comparisons = [op for op in ops if op.kind == "LT"]
     assert len(comparisons) == 2
     assert all(op.result.type_hint == "Any" for op in comparisons)
@@ -389,7 +406,9 @@ def test_rich_comparison_value_is_not_claimed_to_be_exact_bool(phi: bool) -> Non
 
 @pytest.mark.parametrize("phi", [False, True])
 def test_flat_boolean_chain_has_nested_not_sequential_exit_tests(phi: bool) -> None:
-    ops = _ops("def f(a, b, c, d):\n    return a and b and c and d\n", phi=phi)
+    ops = _poll_ops(
+        "async def f(a, b, c, d):\n    return a and b and c and d\n", phi=phi
+    )
     controls = [op.kind for op in ops if op.kind in {"IF", "ELSE", "END_IF"}]
     assert controls == [
         "IF",
@@ -421,7 +440,7 @@ def test_flat_boolean_chain_has_nested_not_sequential_exit_tests(phi: bool) -> N
 def test_all_syntax_condition_consumers_use_shared_flow(
     statement: str, phi: bool
 ) -> None:
-    ops = _ops(f"def f(a, b, c):\n    {statement}\n", phi=phi)
+    ops = _poll_ops(f"async def f(a, b, c):\n    {statement}\n", phi=phi)
     assert not {"AND", "OR"}.intersection(op.kind for op in ops)
 
 
@@ -432,15 +451,13 @@ def test_suspending_boolean_flow_joins_as_in_any_function(
 ) -> None:
     # The coroutine frame split carries the left operand across the await, so
     # the join is the ordinary PHI (or compiler-local home), never frame storage.
-    ops = _ops(
+    ops = _poll_ops(
         f"async def f(a, b):\n    return a {operator} await b\n",
         phi=phi,
-        function_name="py.condition_flow.f_poll",
     )
-    baseline = _ops(
+    baseline = _poll_ops(
         "async def f(a, b):\n    return await b\n",
         phi=phi,
-        function_name="py.condition_flow.f_poll",
     )
     kinds = Counter(op.kind for op in ops)
     baseline_kinds = Counter(op.kind for op in baseline)
@@ -458,8 +475,8 @@ def test_suspending_boolean_flow_joins_as_in_any_function(
 def test_nested_value_boolop_retest_is_target_version_gated(
     target_python: tuple[int, int], phi: bool
 ) -> None:
-    ops = _ops(
-        "def f(a, b, c):\n    return (a and b) or c\n",
+    ops = _poll_ops(
+        "async def f(a, b, c):\n    return (a and b) or c\n",
         phi=phi,
         target_python=target_python,
     )
@@ -474,8 +491,8 @@ def test_nested_value_boolop_retest_is_target_version_gated(
 def test_comparison_and_ifexp_value_boundaries_always_retest(
     target_python: tuple[int, int], operand: str
 ) -> None:
-    ops = _ops(
-        f"def f(a, b, c, d):\n    return ({operand}) or d\n",
+    ops = _poll_ops(
+        f"async def f(a, b, c, d):\n    return ({operand}) or d\n",
         phi=True,
         target_python=target_python,
     )
@@ -496,7 +513,7 @@ def test_comparison_and_ifexp_value_boundaries_always_retest(
     ],
 )
 def test_conditional_walrus_retains_unbound_guard(body: str, phi: bool) -> None:
-    ops = _ops(f"def f(flag):\n    {body}\n", phi=phi)
+    ops = _poll_ops(f"async def f(flag):\n    {body}\n", phi=phi)
     assert any(
         op.kind == "CONST_STR"
         and op.args
@@ -508,8 +525,15 @@ def test_conditional_walrus_retains_unbound_guard(body: str, phi: bool) -> None:
 
 @pytest.mark.parametrize("phi", [False, True])
 def test_conditional_walrus_joins_local_type_hint(phi: bool) -> None:
+    # Keep x in a synchronous local home. The enclosing cell supplies the
+    # unknown predicate, so the visitor has to merge both types of x.
     ops = _ops(
-        "def f(flag):\n    x = 1\n    flag and (x := 'text')\n    return x\n",
+        "def factory(flag):\n"
+        "    def f():\n"
+        "        x = 1\n"
+        "        flag and (x := 'text')\n"
+        "        return x\n"
+        "    return f\n",
         phi=phi,
         function_name="py.condition_flow.f",
     )
@@ -537,7 +561,9 @@ def test_module_walrus_uses_live_namespace_after_conditional_join() -> None:
 def test_conditional_module_alias_retains_all_provenance_paths() -> None:
     generator = SimpleTIRGenerator(module_name="condition_flow")
     generator.visit(
-        ast.parse("import sys\nnamespace = sys\nflag and (namespace := object())\n")
+        generator.prepare_source(
+            "import sys\nnamespace = sys\nflag and (namespace := object())\n"
+        )
     )
     provenance = generator.imported_module_provenance["namespace"]
     assert "sys" in provenance
@@ -676,7 +702,7 @@ def test_if_lowering_keeps_cpython_branch_after_index_mutates_owner(phi: bool) -
     generator = SimpleTIRGenerator(
         module_name="condition_flow", enable_phi=phi, target_python=(3, 12)
     )
-    tree = ast.parse(source)
+    tree = generator.prepare_source(source)
     generator.visit(tree)
     live = generator._module_live_statements_for_target(tree.body)
     assert any(isinstance(node, ast.If) for node in live)
@@ -713,14 +739,16 @@ def test_sync_body_preserves_evaluation_and_only_emits_normal_successors(
             + indent(body, "    ")
             + "except ValueError:\n    effect('caught')\n"
         )
-    function = (
-        "def probe("
-        + ("self, " if method else "")
-        + "effect):\n"
-        + indent(body + "effect('successor')\n", "    ")
+    # reachable_statement_prefix consumes binding completions for synchronous
+    # closures. Capture the effect in both the function and the method.
+    function = ("def probe(self):\n" if method else "def probe():\n") + indent(
+        body + "effect('successor')\n", "    "
     )
-    source = "class Owner:\n" + indent(function, "    ") if method else function
-    ops = _ops(source, phi=False)
+    definition = "class Owner:\n" + indent(function, "    ") if method else function
+    source = "def factory(effect):\n" + indent(definition, "    ")
+    source += "    return Owner\n" if method else "    return probe\n"
+    symbol = "Owner_probe" if method else "probe"
+    ops = _ops(source, phi=False, function_name=f"py.condition_flow.{symbol}")
     strings = {op.args[0] for op in ops if op.kind == "CONST_STR"}
     assert {"evaluated", "raised"} <= strings
     assert ("caught" in strings) is caught

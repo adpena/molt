@@ -129,8 +129,8 @@ schema = "molt-perf-methodology-v1"
 # v225 rejects incomplete instruction observations instead of recording zero time
 # or empty streams. A missing RSS sample alone does not stop a closed launch.
 # v226 applies the same short-child rule to the legacy benchmark harness.
-version = 230
-content_sha256 = "b0158138917e073c9c3302959c5979fd9576fdf3974614637c03385e8cf8598c"
+version = 239
+content_sha256 = "444dde0813a13e24b81733dac05a208863264397a5d42019e677904d855740d0"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -581,10 +581,6 @@ path = "src/molt/compiler_analysis/python_namespace_writes.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies"
 
 [[methodology]]
-path = "src/molt/compiler_analysis/python_source_demands.py"
-role = "source-value activation and callable reachability determine admitted workload dependencies"
-
-[[methodology]]
 path = "src/molt/compiler_analysis/python_source_keys.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies"
 
@@ -899,6 +895,10 @@ role = "projects backend settings and diagnostic observations carried by measure
 [[methodology]]
 path = "src/molt/backend_environment.json"
 role = "defines which backend settings can affect compilation, diagnostics, and artifact reuse"
+
+[[mechanics]]
+path = "src/molt/cli/backend_ir_transport.py"
+reason = "syntax_facts imports BackendIrProgram only under TYPE_CHECKING to annotate its input. This import executes no transport and selects no workload dependency."
 
 [[methodology]]
 path = "src/molt/cli/syntax_facts.py"

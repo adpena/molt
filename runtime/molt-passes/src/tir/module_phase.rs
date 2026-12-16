@@ -630,13 +630,8 @@ pub(super) fn run_module_observed(
     // no-op, so this finalizer changes nothing there. The phase topology is
     // identical across every backend (the point of round-7).
     //
-    // A function whose drop phase changed either op layout (inserted
-    // `DecRef`/`IncRef`) or marker-only ownership facts (`drop_inserted`, which
-    // native codegen reads to suppress its competing automatic temp-RC) is added
-    // to `changed_functions` so the native/wasm drivers back-convert it to
-    // SimpleIR; the LLVM lane lowers the whole module directly and ignores the
-    // flag. A function with no drop-phase fact or op changes reports unchanged
-    // and is left out — no wasted back-conversion.
+    // Marker-only ownership changes matter even without physical RC ops.
+    // Report both kinds of mutation to consumers of the typed module.
     emit_module_stage_audit(
         environment,
         "before-drop-finalize",

@@ -269,7 +269,7 @@ fn unroll(func: &mut TirFunction, plan: &Plan) -> Result<usize, Refusal> {
     let snapshot = func.clone();
     let outcome = unroll_from(func, &snapshot, plan);
     if outcome.is_err() {
-        *func = snapshot;
+        func.restore(snapshot);
     }
     outcome
 }

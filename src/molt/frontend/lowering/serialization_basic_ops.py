@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from molt.frontend.sema.funcmeta import CALLABLE_TASK_KINDS
+from molt.frontend.module_publication import boxed_module_slot
 
 from molt.frontend.class_model import GuardedInitializerCandidate
 from molt.frontend.lowering.op_kinds_generated import (
@@ -489,6 +490,9 @@ class SerializationBasicOpsMixin(GeneratorMixinBase):
             if op.end_col_offset is not None:
                 d["end_col_offset"] = op.end_col_offset
             ctx.json_ops.append(d)
+        elif op.kind == FrontendKinds.MODULE_SLOT:
+            module, raw = op.args
+            ctx.json_ops.extend(boxed_module_slot(module, raw, op.result.name))
         elif op.kind == FrontendKinds.TRACE_ENTER_SLOT:
             symbol = ctx.code_owner_symbol(op.args[0])
             if len(op.args) > 1:

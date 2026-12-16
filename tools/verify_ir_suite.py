@@ -45,6 +45,7 @@ from tools.rust_ir_verifier import (  # noqa: E402
     close_process_local_verifier,
     start_process_local_verifier,
 )
+from molt.cli import syntax_facts  # noqa: E402
 from molt.compat import CompatibilityError  # noqa: E402
 
 
@@ -248,9 +249,11 @@ def _supervised_worker(
     worker_id: int,
     connection: Connection,
     max_cases: int,
+    producer: syntax_facts.SyntaxFactsProducer,
 ) -> None:
     """Serve a bounded number of cases, then retire for deterministic recycling."""
     startup_started = time.perf_counter()
+    from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
     from molt.frontend import compile_to_tir  # noqa: F401
 
     startup_duration = time.perf_counter() - startup_started
@@ -274,7 +277,12 @@ def _supervised_worker(
                 connection.send(("stopped", worker_id, pid, completed))
                 return
             index, source = task
-            result = _verify_source_worker(source)
+            # Share the admitted executable, never another case's source state.
+            with _source_tree_fingerprint_transaction(fresh=True):
+                syntax_facts.operation_syntax_facts_table(
+                    syntax_facts.SyntaxFactsTable(lambda: producer)
+                )
+                result = _verify_source_worker(source)
             completed += 1
             connection.send(("result", worker_id, pid, index, result))
             if completed >= max_cases:
@@ -328,8 +336,11 @@ def _run_worker_pool_owned(
     """
     if fail_fast:
         worker_count = 1
-    context = multiprocessing.get_context("spawn")
     started = time.perf_counter()
+    # Spawn cannot inherit the supervisor's admission. Resolve before the
+    # first case deadline and reuse the same identity across worker recycling.
+    producer = syntax_facts._default_producer() if files else None
+    context = multiprocessing.get_context("spawn")
     results: list[dict[str, object] | None] = [None] * len(files)
     workers: dict[int, dict[str, object]] = {}
     launched_pids: list[int] = []
@@ -348,13 +359,14 @@ def _run_worker_pool_owned(
 
     def launch_worker() -> None:
         nonlocal next_worker_id
+        assert producer is not None
         worker_id = next_worker_id
         next_worker_id += 1
         parent_connection, child_connection = context.Pipe(duplex=True)
         launched_at = time.perf_counter()
         process = context.Process(
             target=_supervised_worker,
-            args=(worker_id, child_connection, max_cases_per_worker),
+            args=(worker_id, child_connection, max_cases_per_worker, producer),
             name=f"molt-ir-compiler-{worker_id}",
         )
         process.start()

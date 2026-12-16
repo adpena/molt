@@ -1183,6 +1183,7 @@ pub enum RuntimeCallable {
     molt_exception_reduce = 0xFFFFFF85BCB01913,
     molt_exception_setstate = 0xFFFFFFD1DBDBFD8D,
     molt_exception_trace_prepend = 0xFFFFFF76A725764C,
+    molt_exception_traceback = 0xFFFFFFFD33404151,
     molt_exception_with_traceback = 0xFFFFFF3FF5487ADF,
     molt_exceptiongroup_combine = 0xFFFFFF800FCD51A7,
     molt_exceptiongroup_derive = 0xFFFFFFB4576B64A4,
@@ -1699,6 +1700,7 @@ pub enum RuntimeCallable {
     molt_iter_builtin = 0xFFFFFF9F5421A42F,
     molt_iter_checked = 0xFFFFFF527E6615F7,
     molt_iter_sentinel = 0xFFFFFF6138297F6A,
+    molt_iterator_send = 0xFFFFFF2F26916040,
     molt_iterator_throw = 0xFFFFFF1AEAC1E8FA,
     molt_itertools_accumulate_new = 0xFFFFFFD71012EFAE,
     molt_itertools_accumulate_next = 0xFFFFFF5F10D844D7,
@@ -4386,6 +4388,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_exception_reduce.key() == runtime_callable_key("molt_exception_reduce"));
     assert!(RuntimeCallable::molt_exception_setstate.key() == runtime_callable_key("molt_exception_setstate"));
     assert!(RuntimeCallable::molt_exception_trace_prepend.key() == runtime_callable_key("molt_exception_trace_prepend"));
+    assert!(RuntimeCallable::molt_exception_traceback.key() == runtime_callable_key("molt_exception_traceback"));
     assert!(RuntimeCallable::molt_exception_with_traceback.key() == runtime_callable_key("molt_exception_with_traceback"));
     assert!(RuntimeCallable::molt_exceptiongroup_combine.key() == runtime_callable_key("molt_exceptiongroup_combine"));
     assert!(RuntimeCallable::molt_exceptiongroup_derive.key() == runtime_callable_key("molt_exceptiongroup_derive"));
@@ -4902,6 +4905,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_iter_builtin.key() == runtime_callable_key("molt_iter_builtin"));
     assert!(RuntimeCallable::molt_iter_checked.key() == runtime_callable_key("molt_iter_checked"));
     assert!(RuntimeCallable::molt_iter_sentinel.key() == runtime_callable_key("molt_iter_sentinel"));
+    assert!(RuntimeCallable::molt_iterator_send.key() == runtime_callable_key("molt_iterator_send"));
     assert!(RuntimeCallable::molt_iterator_throw.key() == runtime_callable_key("molt_iterator_throw"));
     assert!(RuntimeCallable::molt_itertools_accumulate_new.key() == runtime_callable_key("molt_itertools_accumulate_new"));
     assert!(RuntimeCallable::molt_itertools_accumulate_next.key() == runtime_callable_key("molt_itertools_accumulate_next"));

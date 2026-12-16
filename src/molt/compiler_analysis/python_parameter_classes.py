@@ -1,9 +1,8 @@
 """Argument classes for parameters that a body observes only by literal tests.
 
-Discovery analyzes a function body once per distinct argument tuple
-(``PythonSourceDemands._activate``). A module's PEP 562 ``__getattr__`` is
-activated once per attribute name that other modules read; asyncio's hook
-compares ``name`` with four literals, yet discovery analyzed it 240 times.
+The binding analysis can classify calls to a module's PEP 562
+``__getattr__`` by which visible literals match. The original asyncio
+case compared a name with four literals across 240 activations.
 
 A positional parameter is *collapsible* when the binding flow can observe its
 value only through:
@@ -50,9 +49,6 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Final
 
-from molt.compiler_analysis.python_string_facts import (
-    SourceStringArguments,
-)
 from molt.compiler_analysis.python_identity_catalog_generated import (
     BUILTIN_CALLER_FRAME_IDENTITIES,
     BUILTIN_EXCEPTION_CLASS_IDENTITIES,
@@ -165,23 +161,6 @@ class ParameterLiteralPlan:
             else None
             for candidate in self._syntax()
         )
-
-
-def representative_arguments(
-    arguments: SourceStringArguments, classes: Sequence[ParameterLiteralClass]
-) -> SourceStringArguments:
-    """Map each collapsible argument outside its literal set to the sentinel."""
-    return tuple(
-        (
-            slot,
-            UNMATCHED_ARGUMENT
-            if slot < len(classes)
-            and (literal_class := classes[slot]) is not None
-            and argument not in literal_class
-            else argument,
-        )
-        for slot, argument in arguments
-    )
 
 
 def _string_literals(node: ast.expr) -> frozenset[str] | None:

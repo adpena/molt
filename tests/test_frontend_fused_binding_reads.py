@@ -1,30 +1,12 @@
-"""Fused loop consumers: admission, decline, and the bindings they read early.
+"""Binding reads in source loops before typed loop analysis (HF-1185).
 
-A fused reduction runs its loop in bounded chunks, each in one runtime kernel
-call inside a chunk loop whose back edge observes pending asynchronous work;
-the ordinary loop then continues on the same iterator. The split/count kernel
-and the fused statement ``d[k] = d.get(k, 0) + delta`` run whole or decline
-before any effect. The frontend only selects the shape; the kernel admits the
-values the loop reads or declines, so a reduction fuses on an iterable of
-unknown type and declines only one whose type the frontend knows the kernel
-declines. Where a fused op reads a binding before the
-loop does, it must read the binding's current value: from Python 3.13 a
-callback can rebind a running frame's local through ``frame.f_locals`` (PEP
-667), so a cached view serves only where the binding analysis proves the
-source read clean; 3.12 keeps it. A read the fused op moves ahead of the
-source's own must also be unable to raise: a callback may rebind a fast local
-but never delete it, while a global or a cell it may delete.
-
-Fills of ``bytearray(n)`` need an exact builtin identity for ``bytearray``
-and a proved length for the constructor's argument. The CPython-observable
-consequences are pinned by
-``tests/differential/basic/fused_loop_semantics.py`` and
-``tests/differential/basic/locals_mutation_semantics.py``.
+The Rust issuer preserves the source iteration and store sites. Only TIR has
+the facts to replace them. CPython observations live in fused_loop_semantics,
+vec_reduction_in_function and locals_mutation_semantics.
 """
 
 from __future__ import annotations
 
-import ast
 import inspect
 
 import pytest
@@ -37,7 +19,6 @@ from molt.frontend import SimpleTIRGenerator
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 TARGETS = [(3, 12), (3, 13), (3, 14)]
-_ALIASES = {"binding_alias", "copy", "copy_var", "identity_alias"}
 
 
 def _module_ops(
@@ -45,7 +26,7 @@ def _module_ops(
     target_python: tuple[int, int],
 ) -> dict[str, list[dict]]:
     gen = SimpleTIRGenerator(module_name="__main__", target_python=target_python)
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     functions = gen.to_json()["functions"]
     return {func["name"]: func["ops"] for func in functions}
 
@@ -65,37 +46,6 @@ def _kinds(ops: list[dict]) -> set[str]:
 
 def _vector_kinds(ops: list[dict]) -> set[str]:
     return {kind for kind in _kinds(ops) if kind.startswith("vec_")}
-
-
-def _source(ops: list[dict], name: str) -> dict:
-    """The op producing ``name``, through value aliases."""
-    producers = {op["out"]: op for op in ops if isinstance(op.get("out"), str)}
-    op = producers[name]
-    while op["kind"] in _ALIASES and op.get("args"):
-        op = producers[op["args"][0]]
-    return op
-
-
-def _source_kind(ops: list[dict], name: str) -> str:
-    return _source(ops, name)["kind"]
-
-
-def _branches(ops: list[dict], guard: int) -> tuple[range, range]:
-    """The then and else op ranges of the ``if`` at ``guard``."""
-    depth = 0
-    otherwise: int | None = None
-    for index in range(guard + 1, len(ops)):
-        kind = ops[index]["kind"]
-        if kind == "if":
-            depth += 1
-        elif kind == "else" and depth == 0:
-            otherwise = index
-        elif kind == "end_if":
-            if depth == 0:
-                split = index if otherwise is None else otherwise
-                return range(guard + 1, split), range(split + 1, index)
-            depth -= 1
-    raise AssertionError("unterminated if")
 
 
 REDUCTIONS = """
@@ -167,102 +117,15 @@ def reduce_str(callback):
 
 
 @pytest.mark.parametrize("target_python", TARGETS)
-@pytest.mark.parametrize(
-    ("name", "kind"),
-    [
-        ("reduce_list", "vec_sum"),
-        ("reduce_tuple_product", "vec_prod"),
-        ("reduce_min", "vec_min"),
-        ("reduce_max", "vec_max"),
-    ],
-)
-def test_sequence_reduction_selects_its_fused_op(
-    name: str, kind: str, target_python: tuple[int, int]
-) -> None:
-    assert _vector_kinds(_function_ops(REDUCTIONS, name, target_python)) == {kind}
-
-
-@pytest.mark.parametrize("target_python", TARGETS)
-def test_sequence_reduction_fuses_on_the_current_value_of_a_dirty_sequence(
+def test_reductions_preserve_source_iteration(
     target_python: tuple[int, int],
 ) -> None:
-    ops = _function_ops(REDUCTIONS, "reduce_list_after_call", target_python)
-    (fused,) = [op for op in ops if op["kind"] == "vec_sum"]
-    iterator = _source(ops, fused["args"][0])
-    assert iterator["kind"] == "iter"
-    iterable = _source_kind(ops, iterator["args"][0])
-    # From 3.13 the call may have rebound ``seq``: the loop iterates the
-    # binding's current value, whose type the frontend no longer knows, and
-    # the kernel admits or declines that value's iterator at run time.
-    if target_python >= (3, 13):
-        assert iterable == "frame_home_load"
-    else:
-        assert iterable != "frame_home_load"
-
-
-@pytest.mark.parametrize("target_python", TARGETS)
-def test_reduction_over_an_untyped_parameter_fuses(
-    target_python: tuple[int, int],
-) -> None:
-    ops = _function_ops(REDUCTIONS, "reduce_parameter", target_python)
-    assert _vector_kinds(ops) == {"vec_sum"}
-
-
-@pytest.mark.parametrize("target_python", TARGETS)
-@pytest.mark.parametrize("name", ["reduce_set", "reduce_str"])
-def test_reduction_over_a_known_non_sequence_does_not_fuse(
-    name: str, target_python: tuple[int, int]
-) -> None:
-    # The kernel declines a set or str iterator; the frontend knows the type,
-    # so it emits no kernel call that can only decline.
-    assert _vector_kinds(_function_ops(REDUCTIONS, name, target_python)) == set()
-
-
-@pytest.mark.parametrize("target_python", TARGETS)
-def test_fused_reduction_starts_from_the_accumulator_binding_itself(
-    target_python: tuple[int, int],
-) -> None:
-    ops = _function_ops(REDUCTIONS, "total_after_call", target_python)
-    (fused,) = [op for op in ops if op["kind"] == "vec_sum"]
-    accumulator = _source_kind(ops, fused["args"][1])
-    # From 3.13 a callback may have rebound ``total`` (to an int, say): the
-    # kernel must start from the binding, never the float cached before.
-    if target_python >= (3, 13):
-        assert accumulator == "frame_home_load"
-    else:
-        assert accumulator != "frame_home_load"
-
-
-@pytest.mark.parametrize("target_python", TARGETS)
-def test_fused_reduction_publishes_each_chunk_and_rereads_its_bindings(
-    target_python: tuple[int, int],
-) -> None:
-    ops = _function_ops(REDUCTIONS, "reduce_list", target_python)
-    kinds = [op["kind"] for op in ops]
-    (fused,) = [index for index, kind in enumerate(kinds) if kind == "vec_sum"]
-    chunk_start = max(index for index in range(fused) if kinds[index] == "loop_start")
-    chunk_end = kinds.index("loop_end", fused)
-    it, accumulator, target = ops[fused]["args"]
-    # One iterator, acquired before the chunk loop, serves the chunks and then
-    # the ordinary loop, which continues where the last chunk stopped.
-    assert kinds.count("iter") == 1
-    assert kinds.index("iter") < chunk_start
-    assert _source_kind(ops, it) == "iter"
-    assert "loop_start" in kinds[chunk_end:]
-    # The accumulator and loop target are reread on every pass: a signal
-    # handler or pending call serviced at the back edge may have rebound them.
-    for name in (accumulator, target):
-        assert chunk_start < ops.index(_source(ops, name)) < fused
-    if target_python >= (3, 13):
-        assert _source_kind(ops, accumulator) == "frame_home_load"
-    # After a chunk the loop target and then the accumulator are published,
-    # before the chunk loop's back edge.
-    stores = [
-        ops[index].get("var")
-        for index in range(fused, chunk_end)
-        if kinds[index] == "store_var"
-    ]
-    assert stores.index("item") < stores.index("total")
+    functions = _module_ops(REDUCTIONS, target_python)
+    for code in compile(REDUCTIONS, "<reductions>", "exec").co_consts:
+        if inspect.iscode(code):
+            ops = functions[f"py.__main__.{code.co_name}"]
+            assert {"iter", "loop_start", "iter_next"} <= _kinds(ops), code.co_name
+            assert not _vector_kinds(ops), code.co_name
 
 
 SCOPES = """
@@ -286,7 +149,7 @@ async def reduce_async():
 """
 
 
-def test_reductions_fuse_only_where_the_loop_target_is_a_frame_local() -> None:
+def test_namespace_and_coroutine_reductions_preserve_individual_stores() -> None:
     # A module's target is a module global, a class body's an entry of a
     # namespace mapping that may observe every store, and a coroutine's lives
     # across suspensions: one final store cannot stand for a store per item.
@@ -323,15 +186,15 @@ def test_fusion_never_follows_a_shadowed_builtin_spelling(
 
 
 @pytest.mark.parametrize(
-    ("target_python", "frame_writer", "fuses"),
+    ("target_python", "frame_writer"),
     [
-        ((3, 12), "observer:1", True),
-        ((3, 15), None, True),
-        ((3, 15), "observer:1", False),
+        ((3, 12), "observer:1"),
+        ((3, 15), None),
+        ((3, 15), "observer:1"),
     ],
 )
-def test_bytearray_fill_uses_the_reaching_constructor_length(
-    target_python: tuple[int, int], frame_writer: str | None, fuses: bool
+def test_bytearray_fill_keeps_the_loop_and_index_store(
+    target_python: tuple[int, int], frame_writer: str | None
 ) -> None:
     source = """
 def fill():
@@ -351,15 +214,17 @@ def fill():
         ),
     )
     generator.namespace_own_writes = rust_own_namespace_writes(source)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     (ops,) = [
         function["ops"]
         for function in generator.to_json()["functions"]
         if function["name"] == "py.__main__.fill"
     ]
-    kinds = _kinds(ops)
-    assert {"bytearray_from_obj", "store_index"} <= kinds
-    assert ("bytearray_fill_range" in kinds) == fuses
+    kinds = [op["kind"] for op in ops]
+    assert (
+        kinds.index("loop_start") < kinds.index("store_index") < kinds.index("loop_end")
+    )
+    assert "bytearray_fill_range" not in kinds
 
 
 COUNTED = """
@@ -386,44 +251,14 @@ def counted_from(start, callback):
 """
 
 
-def test_counted_while_fuses_where_no_callback_can_rebind_the_index() -> None:
-    for name in ("counted", "counted_with_call", "counted_from"):
-        ops = _function_ops(COUNTED, name, (3, 12))
-        assert "loop_index_start" in _kinds(ops), name
-
-
-@pytest.mark.parametrize("target_python", [(3, 13), (3, 14)])
-def test_counted_while_never_fuses_an_index_a_body_callback_may_rebind(
+@pytest.mark.parametrize("target_python", TARGETS)
+def test_while_condition_is_evaluated_in_the_loop(
     target_python: tuple[int, int],
 ) -> None:
-    ops = _function_ops(COUNTED, "counted_with_call", target_python)
-    assert "loop_index_start" not in _kinds(ops)
-
-
-def test_counted_while_counts_only_from_an_exact_int_start() -> None:
-    ops = _function_ops(COUNTED, "counted_from", (3, 12))
-    (type_check,) = [op for op in ops if op["kind"] == "type_of"]
-    (exact,) = [
-        op["out"]
-        for op in ops
-        if op["kind"] == "is" and type_check["out"] in op["args"]
-    ]
-    (guard,) = [
-        index
-        for index, op in enumerate(ops)
-        if op["kind"] == "if" and op["args"] == [exact]
-    ]
-    counted_branch, ordinary_branch = _branches(ops, guard)
-    (counted,) = [
-        ops[i] for i in counted_branch if ops[i]["kind"] == "loop_index_start"
-    ]
-    # The counted loop keeps the index in an int lane: it starts from the
-    # value whose exact type was checked, and a float, bool or int subclass
-    # start runs the ordinary loop in the else branch instead.
-    assert _source(ops, counted["args"][0]) is _source(ops, type_check["args"][0])
-    ordinary = {ops[i]["kind"] for i in ordinary_branch}
-    assert "loop_break_if_false" in ordinary
-    assert "loop_index_start" not in ordinary
+    for name in ("counted", "counted_with_call", "counted_from"):
+        kinds = [op["kind"] for op in _function_ops(COUNTED, name, target_python)]
+        assert kinds.index("loop_start") < kinds.index("loop_break_if_false"), name
+        assert "loop_index_start" not in kinds, name
 
 
 SPLIT_COUNTS = """
@@ -465,30 +300,19 @@ _SPLIT_KINDS = {"string_split_ws_dict_inc", "string_split_sep_dict_inc"}
 
 
 @pytest.mark.parametrize("target_python", TARGETS)
-def test_split_count_fuses_with_its_loop_as_fallback(
+def test_split_count_keeps_iteration_before_the_dictionary_store(
     target_python: tuple[int, int],
 ) -> None:
-    for name, kind in (
-        ("count_words", "string_split_ws_dict_inc"),
-        # A callback may rebind ``counts`` or ``step`` but never unbind them:
-        # the fused op reads their current values, which cannot raise.
-        ("count_fields_after_call", "string_split_sep_dict_inc"),
+    for name in (
+        "count_words",
+        "count_fields_after_call",
+        "count_maybe_unbound",
+        "count_reversed",
+        "count_by_target",
     ):
         ops = _function_ops(SPLIT_COUNTS, name, target_python)
         kinds = [op["kind"] for op in ops]
-        assert _kinds(ops) & _SPLIT_KINDS == {kind}, name
-        assert kinds.index(kind) < kinds.index("loop_start"), name
-
-
-@pytest.mark.parametrize("target_python", TARGETS)
-def test_split_count_declines_shapes_it_cannot_run_unobservably(
-    target_python: tuple[int, int],
-) -> None:
-    # A possibly unbound dict would raise before ``line.split()`` ran; the
-    # reversed sum calls ``delta.__add__`` first; a delta the loop rebinds
-    # changes per word.
-    for name in ("count_maybe_unbound", "count_reversed", "count_by_target"):
-        ops = _function_ops(SPLIT_COUNTS, name, target_python)
+        assert kinds.index("iter_next") < kinds.index("store_index"), name
         assert not _kinds(ops) & _SPLIT_KINDS, name
 
 
@@ -526,13 +350,13 @@ def increment_global(key, callback):
 
 
 @pytest.mark.parametrize("target_python", TARGETS)
-def test_dict_increment_fuses_with_its_statement_as_fallback(
+def test_dict_increment_keeps_the_item_store(
     target_python: tuple[int, int],
 ) -> None:
     for name in ("increment", "increment_after_call"):
-        ops = _function_ops(INCREMENTS, name, target_python)
-        kinds = [op["kind"] for op in ops]
-        assert kinds.count("dict_str_int_inc") == 1, name
+        kinds = _kinds(_function_ops(INCREMENTS, name, target_python))
+        assert "store_index" in kinds, name
+        assert "dict_str_int_inc" not in kinds, name
 
 
 @pytest.mark.parametrize("target_python", TARGETS)
@@ -606,20 +430,17 @@ def test_source_binding_fact_guards_empty_loop_and_deleted_local(source, target_
     if inspect.iscoroutinefunction(function):
         coroutine = function()
         try:
-            with pytest.raises(UnboundLocalError):
+            with pytest.raises(UnboundLocalError) as error:
                 coroutine.send(None)
         finally:
             coroutine.close()
     else:
-        with pytest.raises(UnboundLocalError):
+        with pytest.raises(UnboundLocalError) as error:
             function()
-    guarded = []
-
-    class RecordingGenerator(SimpleTIRGenerator):
-        def _emit_unbound_local_guard(self, value, name):
-            guarded.append(name)
-            super()._emit_unbound_local_guard(value, name)
-
-    gen = RecordingGenerator(module_name="__main__", target_python=target_python)
-    gen.visit(ast.parse(source))
-    assert "item" in guarded
+    ops = _module_ops(source, target_python)
+    assert any(
+        op["kind"] == "const_str" and op["s_value"] == str(error.value)
+        for name, body in ops.items()
+        if name.startswith("py.__main__.after_empty")
+        for op in body
+    )

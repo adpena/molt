@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, replace
-from enum import StrEnum
 from typing import Final, Literal, cast
 
 from molt.compiler_analysis.python_identity_catalog_generated import (
+    MappingWriteScope,
     BUILTIN_METHODS_BY_KIND,
     BUILTIN_SHAPE_NAMES,
     IdentityMask,
@@ -54,11 +54,6 @@ _REFERENCE_FREE_KINDS: Final[frozenset[ExpressionKind]] = frozenset(
 _BUILTIN_CONTAINER_KINDS: Final[frozenset[ExpressionKind]] = frozenset(
     {"bytearray", "tuple", "list", "set", "frozenset", "dict", "range"}
 )
-# Direct native receiver writes are separate from callbacks invoked by a method.
-# The identity catalog owns the table (``builtin_method`` rows).
-_METHODS_BY_KIND: Final[dict[ExpressionKind, dict[str, bool]]] = cast(
-    dict[ExpressionKind, dict[str, bool]], BUILTIN_METHODS_BY_KIND
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +79,7 @@ class BuiltinMethodCallShape:
 
 
 def builtin_method_descriptor_known(kind: ExpressionKind, method: str) -> bool:
-    return method in _METHODS_BY_KIND.get(kind, ())
+    return method in BUILTIN_METHODS_BY_KIND.get(kind, ())
 
 
 def builtin_method_writes_receiver(kind: Literal["list", "dict"], method: str) -> bool:
@@ -94,23 +89,11 @@ def builtin_method_writes_receiver(kind: Literal["list", "dict"], method: str) -
     A reached replacement of a standard import-hook object invalidates that
     premise separately. Unsupported native descriptors cannot mutate storage.
     """
-    return _METHODS_BY_KIND[kind].get(method, False)
-
-
-class MappingWriteScope(StrEnum):
-    KEY = "key"
-    UPDATE = "update"
-    CONTENTS = "contents"
+    return BUILTIN_METHODS_BY_KIND[kind].get(method) is not None
 
 
 def builtin_mapping_write_scope(method: str) -> MappingWriteScope | None:
-    if not builtin_method_writes_receiver("dict", method):
-        return None
-    if method in {"pop", "setdefault", "__setitem__", "__delitem__"}:
-        return MappingWriteScope.KEY
-    if method == "update":
-        return MappingWriteScope.UPDATE
-    return MappingWriteScope.CONTENTS
+    return BUILTIN_METHODS_BY_KIND["dict"].get(method)
 
 
 def literal_mapping_update_keys(

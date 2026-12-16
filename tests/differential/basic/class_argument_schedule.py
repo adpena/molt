@@ -47,6 +47,24 @@ except TypeError:
 print(events)
 
 events.clear()
+
+
+def expanded_class(kw):
+    class Example(*Bases(), **kw):
+        events.append("body")
+
+    try:
+
+        class Duplicate(*Bases(), **kw, metaclass=late()):
+            events.append("unreachable")
+    except TypeError:
+        events.append("duplicate")
+    return Example
+
+
+expanded_class(Keywords())
+print(events)
+events.clear()
 prepared_flag = False
 
 
@@ -198,3 +216,36 @@ class InitiallyPlainOwner:
 assert InitiallyPlainOwner.observed == "stored"
 assert InitiallyPlainOwner.after is True
 print("plain-namespace-retained-key-callback", InitiallyPlainOwner.after)
+
+
+def class_suite():
+    class Subject:
+        items = {}
+        for i in range(2):
+            items[i] = i + 1
+        try:
+            del missing
+        except NameError as error:
+            caught = type(error).__name__
+        annotation_type = int
+        field: annotation_type = 4
+
+    Subject.annotation_type = str
+    print(Subject.items, Subject.caught, hasattr(Subject, "error"))
+    print(Subject.field, Subject.__annotations__["field"].__name__)
+
+
+class_suite()
+
+
+def captured_class_targets():
+    class Subject:
+        source = (3, 5)
+        readers = [lambda: item for item in source]
+        values = [read() for read in readers]
+
+    assert Subject.values == [5, 5] and not hasattr(Subject, "item")
+    print("class comprehension", Subject.values)
+
+
+captured_class_targets()

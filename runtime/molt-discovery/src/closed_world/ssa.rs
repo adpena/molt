@@ -118,6 +118,8 @@ pub struct Ssa {
     /// Every write and delete event and the value it replaces, in block and
     /// event order.
     pub overwrites: Vec<(EventRef, ValueId)>,
+    /// Implicit reads precede the import effect, including on exceptional paths.
+    pub(super) package_reads: Vec<(EventRef, ValueId)>,
     /// Each variable's value where the scope's code falls off its end;
     /// empty when the end is unreachable.
     pub exits: Vec<(VarId, ValueId)>,
@@ -236,9 +238,29 @@ fn build_scope(cfg: &Cfg, initializer: Option<&Tree>) -> Ssa {
     builder.index_definitions();
     let mut reads = Vec::new();
     let mut overwrites = Vec::new();
+    let mut package_reads = Vec::new();
+    let package = cfg
+        .package_binding
+        .and_then(|var| builder.var_ids.get(&var).copied());
     for (index, block) in cfg.blocks.iter().enumerate() {
         let block_id = BlockId(index as u32);
         for (position, event) in block.events.iter().enumerate() {
+            if let (
+                Some(tree),
+                Some(var),
+                Event::Effect {
+                    node,
+                    kind: EffectKind::Import,
+                },
+            ) = (initializer, package, event)
+                && matches!(tree.node(*node), Node::ImportFrom { level, .. } if *level != 0)
+            {
+                let at = EventRef {
+                    block: block_id,
+                    index: position as u32,
+                };
+                package_reads.push((at, builder.read_before(block_id, position, var)));
+            }
             let (var, list) = match event {
                 Event::Read { var, .. } => (var, &mut reads),
                 Event::Write { var, .. } | Event::Delete { var, .. } => (var, &mut overwrites),
@@ -308,6 +330,7 @@ fn build_scope(cfg: &Cfg, initializer: Option<&Tree>) -> Ssa {
     };
     let reads = resolve(reads);
     let overwrites = resolve(overwrites);
+    let package_reads = resolve(package_reads);
     let exits = exits
         .into_iter()
         .map(|(var, value)| (var, builder.find(value)))
@@ -334,6 +357,7 @@ fn build_scope(cfg: &Cfg, initializer: Option<&Tree>) -> Ssa {
         captured_bindings,
         reads,
         overwrites,
+        package_reads,
         exits,
         order,
         loop_entries,

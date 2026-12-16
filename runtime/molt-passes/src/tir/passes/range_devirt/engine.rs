@@ -1,4 +1,5 @@
 use crate::tir::function::TirFunction;
+use molt_ir::tir::decline::{Decline, DeclineSite, RangeLoopDecline, RangeLoopRefusal};
 
 use super::super::PassStats;
 use super::candidate::{RangeBounds, find_candidates};
@@ -7,10 +8,22 @@ use super::transform::{apply_transform, remove_if_unused};
 pub fn run(func: &mut TirFunction) -> PassStats {
     let mut stats = PassStats::default();
 
-    let candidates: Vec<_> = find_candidates(func)
-        .into_iter()
-        .filter(|c| c.step.header != func.entry_block)
-        .collect();
+    let (found, declines) = find_candidates(func);
+    let mut candidates = Vec::with_capacity(found.len());
+    for candidate in found {
+        if candidate.step.header == func.entry_block {
+            let step = &func.block(candidate.step.step_block).ops[candidate.step.step_index];
+            func.declines.record(Decline::RangeLoop(RangeLoopDecline {
+                site: DeclineSite::of(step),
+                reason: RangeLoopRefusal::HeaderIsEntry,
+            }));
+        } else {
+            candidates.push(candidate);
+        }
+    }
+    for decline in declines {
+        func.declines.record(Decline::RangeLoop(decline));
+    }
     if candidates.is_empty() {
         return stats;
     }

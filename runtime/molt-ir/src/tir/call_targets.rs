@@ -12,7 +12,6 @@ use crate::runtime_fn_generated::{RuntimeBoxedAbi, RuntimeFn};
 pub enum AttributeName<'a> {
     Operand,
     Literal(&'a str),
-    Bytes(&'a str),
     Site(crate::OpKind, &'a str),
 }
 
@@ -32,14 +31,7 @@ impl TirOp {
                 return None;
             }
             let name = self.name(names)?;
-            return Some((
-                entry,
-                if opcode == OpCode::Copy {
-                    AttributeName::Bytes(name)
-                } else {
-                    AttributeName::Site(kind, name)
-                },
-            ));
+            return Some((entry, AttributeName::Site(kind, name)));
         }
         let (function, dynamic, count) =
             match (opcode_runtime_argument_rule_table(self.opcode), self.origin) {

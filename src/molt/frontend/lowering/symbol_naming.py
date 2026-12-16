@@ -8,6 +8,7 @@ serialization lowering.
 from __future__ import annotations
 
 import ast
+from molt.compiler_analysis.python_binding_facts import PythonExpressionFact
 
 from molt import compiled_symbols
 from molt.python_private_names import python_definition_name
@@ -28,6 +29,19 @@ from molt.compiler_analysis.python_function_kind import (
 )
 
 
+def callable_candidate(
+    generator: GeneratorMixinBase, fact: PythonExpressionFact | None
+) -> str | None:
+    if fact is None or not fact.identities & int(PythonIdentity.USER_FUNCTION):
+        return None
+    source = guarded_declaration_origin(fact.result.source_origins)
+    if source is None:
+        return None
+    return generator.source_callable_symbols.get(
+        CallableId(generator.module_name, source)
+    )
+
+
 class SymbolNamingMixin(GeneratorMixinBase):
     def _register_source_callable(
         self, node: ast.FunctionDef | ast.Lambda, symbol: str
@@ -44,12 +58,7 @@ class SymbolNamingMixin(GeneratorMixinBase):
         """
         index = self.python_binding_index
         fact = index.expression_fact(node) if index is not None else None
-        if fact is None or not fact.identities & int(PythonIdentity.USER_FUNCTION):
-            return None
-        source = guarded_declaration_origin(fact.result.source_origins)
-        if source is None:
-            return None
-        return self.source_callable_symbols.get(CallableId(self.module_name, source))
+        return callable_candidate(self, fact)
 
     def _local_symbol(self, local: str) -> str:
         """This module's function symbol for the local name ``local``."""
@@ -98,7 +107,8 @@ class SymbolNamingMixin(GeneratorMixinBase):
         node: ast.FunctionDef | ast.AsyncFunctionDef,
         *,
         kind: FunctionKind = FunctionKind.SYNC,
-    ) -> str:
+    ) -> tuple[str, bool]:
+        """Return the symbol and whether a generated definition reserved it."""
         definition = python_node_source_key(node)
         identity = (
             CallableId(self.module_name, definition)
@@ -111,8 +121,8 @@ class SymbolNamingMixin(GeneratorMixinBase):
             and reserved not in self.funcs_map
             and f"{reserved}_poll" not in self.funcs_map
         ):
-            return reserved
-        return self._function_symbol(node.name, kind=kind)
+            return reserved, isinstance(identity, GeneratedCallableId)
+        return self._function_symbol(node.name, kind=kind), False
 
     def _reserve_source_callables(self, tree: ast.Module) -> None:
         """Reserve code slots by source definition before lowering any body."""

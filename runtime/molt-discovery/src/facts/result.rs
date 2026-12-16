@@ -315,6 +315,7 @@ pub struct Fields {
 }
 
 /// One analysis's results and the sets they reference.
+#[derive(Clone)]
 pub struct Results {
     results: Interner<ResultData>,
     /// Structural height of each result, by `ResultId` index: 0 without

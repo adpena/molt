@@ -4,9 +4,10 @@ import ast
 
 import pytest
 
-from molt.compat import CompatibilityError
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator
 from tests.source_declaration_support import module_function
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
 IMPORT_BINDINGS = (
@@ -19,7 +20,7 @@ IMPORT_BINDINGS = (
 
 def _generate(source: str) -> tuple[SimpleTIRGenerator, list[list[MoltOp]]]:
     gen = SimpleTIRGenerator(known_modules={"nativepkg", "nativepkg.child"})
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     return gen, [fn["ops"] for fn in gen.funcs_map.values()]
 
 
@@ -44,6 +45,24 @@ def _module_named_stores(
     return [op for ops in functions for op in _named_stores(ops, kind, name)]
 
 
+def _published_stores(gen: SimpleTIRGenerator, name: str) -> list[tuple[dict, dict]]:
+    stores = []
+    for function in gen.to_json()["functions"]:
+        ops = function["ops"]
+        keys = {
+            op["out"]
+            for op in ops
+            if op["kind"] == "const_str" and op["s_value"] == name
+        }
+        for op in ops:
+            if (
+                op["kind"] in {"store_index", "module_set_attr", "dict_set"}
+                and op["args"][1] in keys
+            ):
+                stores.append((function, op))
+    return stores
+
+
 @pytest.mark.parametrize("statement", IMPORT_BINDINGS)
 @pytest.mark.parametrize("enclosing_global", [False, True])
 def test_class_import_publishes_to_class_mapping_not_enclosing_module(
@@ -54,12 +73,15 @@ def test_class_import_publishes_to_class_mapping_not_enclosing_module(
         body = "def outer():\n    global bound\n" + "".join(
             f"    {line}\n" for line in body.splitlines()
         )
-    gen, ops = _generate(body)
-    stores = _module_named_stores(ops, "STORE_INDEX", "bound")
-    assert len(stores) == 1
-    assert isinstance(stores[0].args[0], MoltValue)
-    assert stores[0].args[0] != gen.module_obj
-    assert not _module_named_stores(ops, "MODULE_SET_ATTR", "bound")
+    gen, _ = _generate(body)
+    ((function, store),) = _published_stores(gen, "bound")
+    assert store["kind"] == "store_index"
+    assert any(
+        op["kind"] == "call"
+        and op.get("s_value") == "molt_frame_class_locals_set"
+        and op["args"] == [store["args"][0]]
+        for op in function["ops"]
+    )
     assert "bound" not in gen.global_imported_modules
     assert "bound" not in gen.global_imported_names
     assert "bound" not in gen.imported_modules
@@ -80,8 +102,8 @@ def test_explicit_class_global_import_publishes_once_to_module(statement: str) -
 
 @pytest.mark.parametrize("statement", IMPORT_BINDINGS)
 def test_function_local_import_has_no_module_publication(statement: str) -> None:
-    gen, ops = _generate(f"def f():\n    {statement}\n    return bound\n")
-    assert not _module_named_stores(ops, "MODULE_SET_ATTR", "bound")
+    gen, _ = _generate(f"def f():\n    {statement}\n    return bound\n")
+    assert not _published_stores(gen, "bound")
     assert "bound" not in gen.global_imported_modules
     assert "bound" not in gen.global_imported_names
 
@@ -90,20 +112,16 @@ def test_function_local_import_has_no_module_publication(statement: str) -> None
 def test_function_global_import_publishes_once_to_active_globals(
     statement: str,
 ) -> None:
-    gen, ops = _generate(f"def f():\n    global bound\n    {statement}\n")
-    fn_ops = next(
-        fn["ops"] for name, fn in gen.funcs_map.items() if name.endswith(".f")
+    gen, _ = _generate(f"def f():\n    global bound\n    {statement}\n")
+    ((function, store),) = _published_stores(gen, "bound")
+    assert function["name"].endswith(".f")
+    assert store["kind"] == "dict_set"
+    assert any(
+        op["kind"] == "call"
+        and op.get("s_value") == "molt_globals_builtin"
+        and op["out"] == store["args"][0]
+        for op in function["ops"]
     )
-    active_globals = [
-        op.result
-        for op in fn_ops
-        if op.kind == "CALL" and op.args == ["molt_globals_builtin"]
-    ]
-    stores = _named_stores(fn_ops, "DICT_SET", "bound")
-    assert len(_module_named_stores(ops, "DICT_SET", "bound")) == 1
-    assert len(stores) == 1
-    assert stores[0].args[0] in active_globals
-    assert not _module_named_stores(ops, "MODULE_SET_ATTR", "bound")
 
 
 @pytest.mark.parametrize("statement", IMPORT_BINDINGS)
@@ -263,9 +281,7 @@ def test_class_global_import_replaces_outer_alias_provenance() -> None:
 def test_class_star_import_is_rejected_before_synthetic_or_normal_import(
     module: str,
 ) -> None:
-    with pytest.raises(
-        CompatibilityError, match="import \\* only allowed at module level"
-    ):
+    with pytest.raises(SyntaxError, match="import \\* only allowed at module level"):
         _generate(f"class C(metaclass=meta):\n    from {module} import *\n")
 
 
@@ -300,7 +316,7 @@ def _function_ir(
             for module in ("helper", "pkg.helper")
         },
     )
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     return gen, {
         func["name"]: func["ops"]
         for func in gen.to_json()["functions"]

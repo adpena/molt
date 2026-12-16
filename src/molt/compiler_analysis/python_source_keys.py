@@ -352,48 +352,6 @@ class PythonAstLineIdentity:
             dict(zip(self.lines, self.columns, strict=True)),
         )
 
-    def relocation_to(
-        self, target: PythonAstLineIdentity
-    ) -> PythonSourceLocations | None:
-        # For a semantic edit this is only a coordinate correspondence. Every
-        # consumed result still needs the new scan to establish equivalence.
-        if self.position_shape != target.position_shape:
-            return None
-        return PythonSourceLocations(
-            dict(zip(self.lines, target.lines, strict=True)),
-            dict(zip(self.lines, self.columns, strict=True)),
-            dict(zip(self.lines, target.columns, strict=True)),
-        )
-
-
-def python_ast_line_identity(tree: ast.AST) -> PythonAstLineIdentity:
-    # The exact digest still retains columns and every AST value. Position
-    # slots let a separately verified result survive shifts in token width.
-    points: dict[int, set[int]] = {}
-    spans: list[PythonSourceKey] = []
-    for node in ast.walk(tree):
-        if hasattr(node, "lineno"):
-            span = python_node_source_key(node)
-            spans.append(span)
-            line, column, end_line, end_column, _ = span
-            if line > 0:
-                points.setdefault(line, set()).add(column)
-            if end_line > 0:
-                points.setdefault(end_line, set()).add(end_column)
-    lines = tuple(sorted(points))
-    slots = {line: index for index, line in enumerate(lines, start=1)}
-    columns = {line: tuple(sorted(points[line])) for line in lines}
-    locations = PythonSourceLocations(slots, columns)
-    shape = hashlib.sha256()
-    for span in spans:
-        shape.update(repr(locations.key(span)).encode("ascii"))
-    return PythonAstLineIdentity(
-        python_ast_digest(tree, line_slots=slots),
-        lines,
-        tuple(columns.values()),
-        shape.hexdigest(),
-    )
-
 
 def python_ast_digest(
     tree: ast.AST, *, line_slots: Mapping[int, int] | None = None

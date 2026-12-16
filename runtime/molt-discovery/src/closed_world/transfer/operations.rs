@@ -2,6 +2,7 @@
 //! decorators, source calls and reflective builtins.
 
 use super::*;
+use crate::SourceKind;
 
 impl<'a> Evaluator<'a> {
     /// The effects of loading `owner[index]` (`_eval_expr`'s `Subscript`
@@ -297,7 +298,7 @@ impl<'a> Evaluator<'a> {
         member: &str,
         identities: IdentityMask,
     ) -> PythonEffectMask {
-        use crate::catalog_generated::{BuiltinContainer, builtin_method_descriptor_known};
+        use crate::catalog_generated::{BuiltinContainer, builtin_method_effect};
         use crate::effects_generated::{
             PYTHON_EFFECT_EXECUTES_ARBITRARY_PYTHON, PYTHON_EFFECT_INVOKES_DESCRIPTOR,
         };
@@ -313,7 +314,7 @@ impl<'a> Evaluator<'a> {
             _ => None,
         };
         if !identities.intersects(OTHER_IDENTITY)
-            || container.is_some_and(|kind| builtin_method_descriptor_known(kind, member))
+            || container.is_some_and(|kind| builtin_method_effect(kind, member).is_some())
         {
             return NO_EFFECTS;
         }
@@ -399,6 +400,32 @@ impl<'a> Evaluator<'a> {
         };
         let owner = self.expression(results, owner);
         if self.exact_globals(results, owner) {
+            // A literal key binds the global; the binding flow owns it. A
+            // computed key may bind any global, so the stored value escapes,
+            // as a published global assignment's does: a later read of any
+            // global joins it without escaping the whole module.
+            let literal = matches!(
+                self.tree.node(slice),
+                Node::Constant {
+                    value: crate::tree::Constant::Str(_)
+                }
+            );
+            if !literal
+                && !matches!(
+                    self.tree.node(target),
+                    Node::Subscript { ctx: Ctx::Del, .. }
+                )
+            {
+                let stored = self.stored_value(results, target, loaded);
+                let refs = crate::closed_world::deferred::operand_dispatch(
+                    results,
+                    NO_EFFECTS,
+                    &[stored],
+                    true,
+                    DemandPhase::Escape,
+                );
+                self.record_operation(target, refs);
+            }
             return;
         }
         let mut operands = vec![owner.result];
@@ -427,7 +454,7 @@ impl<'a> Evaluator<'a> {
         if results.get(owner.result).source_origins != results.empty_keys {
             refs.push(Deferred {
                 source: SourceKey {
-                    kind: "Mapping.write",
+                    kind: SourceKind::MappingWrite,
                     ..self.tree.source_key(target)
                 },
                 phase: DemandPhase::Mutate,
@@ -468,12 +495,23 @@ impl<'a> Evaluator<'a> {
                 | crate::effects_generated::PYTHON_EFFECT_WRITES_MODULE_METADATA;
         }
         let mut refs = Vec::new();
+        if op == ruff_python_ast::Operator::BitOr && self.exact_globals(results, target_fact) {
+            // `globals() |= mapping` stores the mapping's values under its
+            // keys: they escape as a computed-key store's value does.
+            refs.extend(crate::closed_world::deferred::operand_dispatch(
+                results,
+                NO_EFFECTS,
+                &[value.result],
+                true,
+                DemandPhase::Escape,
+            ));
+        }
         if op == ruff_python_ast::Operator::BitOr
             && results.get(target_fact.result).source_origins != results.empty_keys
         {
             refs.push(Deferred {
                 source: SourceKey {
-                    kind: "Mapping.write",
+                    kind: SourceKind::MappingWrite,
                     ..self.tree.source_key(target)
                 },
                 phase: DemandPhase::Mutate,
@@ -582,11 +620,11 @@ impl<'a> Evaluator<'a> {
                 for (identity, kind) in [
                     (
                         PythonIdentity::BUILTIN_CLASSMETHOD,
-                        "Decorator.class_method",
+                        SourceKind::DecoratorClassMethod,
                     ),
                     (
                         PythonIdentity::BUILTIN_STATICMETHOD,
-                        "Decorator.static_method",
+                        SourceKind::DecoratorStaticMethod,
                     ),
                 ] {
                     if !decorator.identities.intersects(identity.mask()) {
@@ -621,7 +659,7 @@ impl<'a> Evaluator<'a> {
             }
             callees.sort();
             let site = SourceKey {
-                kind: "Decorator.apply",
+                kind: SourceKind::DecoratorApply,
                 ..self.tree.source_key(expression)
             };
             let data = results.get(subject);
@@ -686,9 +724,50 @@ impl<'a> Evaluator<'a> {
         keywords: &[NodeId],
         arguments: &[Fact],
     ) {
+        if let Some(call) = self.source_call_row(results, node, callee, args, keywords, arguments) {
+            publish_call(&mut self.calls, call);
+        }
+    }
+
+    /// Publish `receiver.member(...)` whose receiver may be an instance:
+    /// the program dispatches it by member name to every live class that
+    /// defines the member (rapid type analysis).
+    pub(super) fn publish_member_call(
+        &mut self,
+        results: &mut Results,
+        node: NodeId,
+        callee: Fact,
+        args: &[NodeId],
+        keywords: &[NodeId],
+        arguments: &[Fact],
+    ) {
         let tree = self.tree;
         let Node::Call { func, .. } = tree.node(node) else {
             return;
+        };
+        let Node::Attribute { attr, .. } = tree.node(*func) else {
+            return;
+        };
+        if let Some(call) = self.source_call_row(results, node, callee, args, keywords, arguments) {
+            self.member_calls
+                .entry(call.owner)
+                .or_insert_with(|| attr.clone());
+            publish_call(&mut self.member_call_rows, call);
+        }
+    }
+
+    fn source_call_row(
+        &mut self,
+        results: &mut Results,
+        node: NodeId,
+        callee: Fact,
+        args: &[NodeId],
+        keywords: &[NodeId],
+        arguments: &[Fact],
+    ) -> Option<SourceCall> {
+        let tree = self.tree;
+        let Node::Call { func, .. } = tree.node(node) else {
+            return None;
         };
         let func = *func;
         let starred = |argument: &NodeId| matches!(tree.node(*argument), Node::Starred { .. });
@@ -743,7 +822,7 @@ impl<'a> Evaluator<'a> {
             if selector.is_some() && self.exact_globals(results, *fact) {
                 // The exact globals mapping reaches a formal as a capability.
                 let source = SourceKey {
-                    kind: "Argument.reflected_globals",
+                    kind: SourceKind::ArgumentReflectedGlobals,
                     ..tree.source_key(argument)
                 };
                 let read = ElementRead {
@@ -810,7 +889,7 @@ impl<'a> Evaluator<'a> {
             dispatch,
             frame,
         };
-        publish_call(&mut self.calls, call);
+        Some(call)
     }
 
     /// `setattr(owner, "name", value)` through the exact builtin
@@ -899,7 +978,7 @@ impl<'a> Evaluator<'a> {
         }
         let site = self.tree.source_key(node);
         let mapping = SourceKey {
-            kind: "Call.attribute",
+            kind: SourceKind::CallAttribute,
             ..site
         };
         if let Some((owner, member)) = intrinsic_attribute_read(callee)
@@ -931,7 +1010,7 @@ impl<'a> Evaluator<'a> {
             .to_vec();
         publish_attribute(&mut self.attributes, mapping, "__dict__", &owners);
         let selected = SourceKey {
-            kind: "Call.mapping_value",
+            kind: SourceKind::CallMappingValue,
             ..site
         };
         let key = match results.get(arguments[name].result).value.as_ref() {
@@ -989,7 +1068,7 @@ impl<'a> Evaluator<'a> {
         let mapping = results.make(fields);
         let shape = builtin_method_call_shape(results, mapping, method, &shaped[1..])?;
         let selected = SourceKey {
-            kind: "Call.mapping_value",
+            kind: SourceKind::CallMappingValue,
             ..self.tree.source_key(node)
         };
         let key = match results.get(arguments[1].result).value.as_ref() {
@@ -1070,7 +1149,7 @@ impl<'a> Evaluator<'a> {
     /// spelling, `python_string_spelling`, may rule both out).
     pub(super) fn can_select_builtin_environment(&self, operand: NodeId) -> bool {
         use crate::namespace_summary::{NameArg, Spelling, string_spelling};
-        const FIELDS: [&str; 2] = ["__builtins__", "f_builtins"];
+        const FIELDS: [&str; 2] = [crate::module_names::MODULE_BUILTINS, "f_builtins"];
         if !matches!(
             self.tree.node(operand),
             Node::JoinedStr { .. } | Node::BinOp { .. } | Node::Constant { .. }
@@ -1149,7 +1228,7 @@ impl<'a> Evaluator<'a> {
                     return None;
                 }
                 let selected = SourceKey {
-                    kind: "Call.reflected_builtins",
+                    kind: SourceKind::CallReflectedBuiltins,
                     ..site
                 };
                 let read = ElementRead {
@@ -1182,7 +1261,7 @@ impl<'a> Evaluator<'a> {
             }
         };
         let selected = SourceKey {
-            kind: "Call.attribute",
+            kind: SourceKind::CallAttribute,
             ..site
         };
         publish_attribute(&mut self.attributes, selected, &member, &owners);

@@ -818,6 +818,11 @@ def main() -> int:
         ),
     )
     ap.add_argument(
+        "--molt-corpus-request",
+        type=Path,
+        help="Record the first native edit's stdio input for direct compiler measurement.",
+    )
+    ap.add_argument(
         "--molt-profile",
         default="dev",
         help="Profile passed to real `molt build` scenarios (default: dev).",
@@ -1167,9 +1172,19 @@ def main() -> int:
                             "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                         },
                     )
+                    phase_env = run_env
+                    if (
+                        (capture := args.molt_corpus_request)
+                        and target == "native"
+                        and i == 0
+                        and phase == "edit"
+                    ):
+                        phase_env = dict(
+                            run_env, MOLT_CORPUS_REQUEST_PATH=str(capture.resolve())
+                        )
                     proc, raw_elapsed = _run_completed(
                         cmd,
-                        run_env,
+                        phase_env,
                         REPO_ROOT,
                         progress_label=(
                             f"dx-build {label} {phase} run {i + 1}/{args.runs}"

@@ -554,14 +554,23 @@ def _integrate_module_frontend_result_with_state(
     integration_state.module_functions[module_name] = ir_functions
     for symbol in sorted(metadata):
         row = metadata[symbol]
-        if "constructor_fallbacks" in row:
-            # A diagnostic, not an assembly fact: it leaves the metadata here,
-            # so no later function pruning can orphan it. The frontend's
+        if "constructor_fallbacks" in row or "class_fact_declines" in row:
+            # Diagnostics, not assembly facts: they leave the metadata here,
+            # so no later function pruning can orphan them. The frontend's
             # payload stays unchanged for any cache that holds it.
-            integration_state.constructor_fallbacks.extend(row["constructor_fallbacks"])
+            integration_state.constructor_fallbacks.extend(
+                row.get("constructor_fallbacks", ())
+            )
+            declines = integration_state.class_fact_declines
+            for fact, count in row.get("class_fact_declines", {}).items():
+                declines[fact] = declines.get(fact, 0) + count
             row = cast(
                 FunctionAssemblyMetadata,
-                {k: v for k, v in row.items() if k != "constructor_fallbacks"},
+                {
+                    k: v
+                    for k, v in row.items()
+                    if k not in {"constructor_fallbacks", "class_fact_declines"}
+                },
             )
         if row:
             integration_state.function_metadata[symbol] = row

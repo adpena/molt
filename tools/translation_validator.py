@@ -10,6 +10,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from tools.import_file import bind_repository_imports  # noqa: E402
+
+bind_repository_imports(__file__)
+
+from tools.pass_delta_dashboard import load_records  # noqa: E402
+
 
 # ---------------------------------------------------------------------------
 # Serialised-IR helpers
@@ -265,23 +275,6 @@ def _repr_transition_violation(before: str, after: str) -> str | None:
     return None
 
 
-def _load_pass_delta_records(path: Path) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for line_no, raw_line in enumerate(handle, start=1):
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"{path}:{line_no}: invalid JSONL row: {exc}") from exc
-            if not isinstance(row, dict):
-                raise ValueError(f"{path}:{line_no}: row must be a JSON object")
-            records.append(row)
-    return records
-
-
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -297,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pass-delta-jsonl", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        records = _load_pass_delta_records(args.pass_delta_jsonl)
+        records = load_records(args.pass_delta_jsonl)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2

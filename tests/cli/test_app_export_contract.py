@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import inspect
 import json
 from pathlib import Path
@@ -28,10 +27,12 @@ from molt.frontend._types import _MOLT_CLOSURE_PARAM
 from tests.source_declaration_support import module_function
 
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
+
 def _frontend_ir_and_contract(
     source: str,
 ) -> tuple[dict[str, object], dict[str, object]]:
-    tree = ast.parse(source)
     generator = SimpleTIRGenerator(
         module_name="probe",
         module_execution_kind="module",
@@ -43,7 +44,7 @@ def _frontend_ir_and_contract(
         # functions have linkable code symbols.
         direct_call_modules={"helpers"},
     )
-    generator.visit(tree)
+    generator.visit(generator.prepare_source(source))
     ir = generator.to_json(scope="module")
     return ir, build_app_export_contract(
         entry_module="probe",

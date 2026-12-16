@@ -1,8 +1,10 @@
 """Fixed sequence patterns use an owned unpack before subpattern callbacks."""
 
-import ast
-
 from molt.frontend import SimpleTIRGenerator
+
+import pytest
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
 def test_fixed_sequence_match_unpacks_before_comparing() -> None:
@@ -19,7 +21,7 @@ def nested(subject):
 """
     for minor in (12, 13, 14, 15):
         gen = SimpleTIRGenerator(target_python=(3, minor))
-        gen.visit(ast.parse(source))
+        gen.visit(gen.prepare_source(source))
         functions = {
             body["name"].rsplit(".", 1)[-1]: body["ops"]
             for body in gen.to_json()["functions"]

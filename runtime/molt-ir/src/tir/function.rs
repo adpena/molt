@@ -52,6 +52,13 @@ impl FrameHomePlacement {
 }
 
 /// A function in TIR: a collection of basic blocks in SSA form.
+///
+/// Rollback rule ([`TirFunction::restore`]): every field except `declines`
+/// states a fact about the body, so a rollback reverts it with the body, and
+/// a pass that writes one counts the write in its stats (drop insertion
+/// counts `drop_placement` as a fact change), so a run that writes it never
+/// nets zero. `declines` alone observes the run, not the body: a rollback
+/// keeps it, and recording one is not a change.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TirFunction {
     pub name: String,
@@ -127,9 +134,21 @@ pub struct TirFunction {
     /// `loop_break_if_*` test in SimpleIR. This lets later lowering reuse the
     /// real loop condition block instead of rediscovering it heuristically.
     pub loop_cond_blocks: HashMap<BlockId, BlockId>,
+    /// Why readers left proven facts unused here (`decline`): one store.
+    pub declines: super::decline::Declines,
 }
 
 impl TirFunction {
+    /// Roll the body back to `snapshot`, an earlier clone of this function,
+    /// and keep every decline recorded since. A decline observes a refusal;
+    /// undoing a rewrite does not undo the refusal. The store only grows, so
+    /// the current store holds the snapshot's.
+    pub fn restore(&mut self, snapshot: TirFunction) {
+        let declines = std::mem::take(&mut self.declines);
+        *self = snapshot;
+        self.declines = declines;
+    }
+
     pub fn names(&self) -> &TirNameInterner {
         &self.names
     }
@@ -219,8 +238,12 @@ impl TirFunction {
         self.blocks.get_mut(&id)
     }
 
+    #[track_caller]
     pub fn block(&self, id: BlockId) -> &TirBlock {
-        &self.blocks[&id]
+        let Some(block) = self.get_block(id) else {
+            panic!("missing TIR block {id:?} in {}", self.name);
+        };
+        block
     }
 
     pub fn block_mut(&mut self, id: BlockId) -> &mut TirBlock {
@@ -457,6 +480,7 @@ impl TirFunction {
             loop_pairs: HashMap::default(),
             loop_break_kinds: HashMap::default(),
             loop_cond_blocks: HashMap::default(),
+            declines: super::decline::Declines::default(),
         }
     }
 

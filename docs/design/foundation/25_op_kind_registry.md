@@ -1057,9 +1057,9 @@ ends its link to that frame.
 
 The `TaskWait` primitive lends the current poll frame and a pollable
 child to the runtime scheduler. A missing frame or invalid child refuses
-execution. The `raw_attribute_targets` rows join each preserved or cached
+execution. The `raw_attribute_targets` rows join each cached
 attribute access to its typed runtime entry. Both consumers use the same
-borrowed UTF-8 name, with a site only on cached operations. The ABI
+borrowed UTF-8 name and site. The ABI
 generator checks the machine signature and owned result.
 Binary owned
 selections declare `select_right_when_truthy`. Native lowering and reference

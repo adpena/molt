@@ -122,15 +122,18 @@ does not expose every function in a verified module. Starred call arguments and
 class bases use their evaluated operand facts through that same publication
 boundary.
 
-`compiler_analysis/python_import_scan.py` is the sole source-import producer.
-It projects `PythonBindingIndex` origins and the shared lexical execution regions
-into typed import sites, requests, source keys, value
-bindings, execution demands, export facts, and unevaluated loader/runpy paths.
-The CLI scanner owns topology completion and runtime import custody; policy and
-core-lane admission consume these facts instead of resolving imports again.
+The compiler consumes the Rust import sites from
+`runtime/molt-discovery/src/closed_world/scan.rs`. The filesystem stage
+resolves those sites against one ordered search plan. The Python
+`compiler_analysis/python_import_scan.py` projects lexical facts for
+standalone source inventories. The stdlib policy and core-lane audits
+complete star exports within their supplied module graphs.
 
-`compiler_analysis/python_source_demands.py` owns the existing value-candidate
-and activation worklist used by compiler discovery.
+`runtime/molt-discovery/src/closed_world/program/demand.rs` owns callable
+reachability. Its worklist uses the initializer exit bindings in
+`publication.rs` and tracks receiver facts for lowering. The following
+rules specify what activation must preserve.
+
 Aliases and imported members resolve through the same namespaces. Availability-only
 `expose` requests retain source closure without claiming execution. Calling a
 generator/coroutine factory creates a suspended value; resumption executes its

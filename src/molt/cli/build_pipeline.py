@@ -139,7 +139,7 @@ def _run_build_pipeline(
         link_host = None
         if (
             defer_link_policy
-            and prepared_frontend_pipeline_bundle.module_source_catalog.initializer_sources
+            and prepared_frontend_pipeline_bundle.module_source_catalog.body_sources
         ):
             table = prepared_frontend_pipeline_bundle.syntax_facts
             assert table is not None

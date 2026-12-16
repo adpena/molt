@@ -3,9 +3,8 @@
 The contract is "Discovery and entry resolution contract" in
 docs/design/rust_compiler_pipeline.md. The oracle is the target minor's own
 CPython: ``importlib.machinery.PathFinder`` over the same ordered roots, after
-the modules its isolated startup has already imported. The subject is the
-production resolver (``_ModuleResolutionCache.resolve_module`` and
-``package_locations``); slice 1a puts the Rust resolver in its place.
+the modules its isolated startup has already imported. Molt resolves the same roots with the production filesystem operation and the
+native development build's selected producer.
 
 Two universes:
 
@@ -21,19 +20,31 @@ A difference is either one of the contract's stated exceptions or a defect.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import time
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from molt.backend_protocol_generated import (
+    ProgramFilesystemResult,
+    ProgramRootKind,
+    ProgramRootPath,
+)
+from molt.cli.syntax_facts import (
+    close_producer_host,
+)
+from molt.cli.module_graph import _upstream_lib
 from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
-from molt.cli.module_resolution import _ModuleResolutionCache, _stdlib_root_path
-from molt.cli.module_stdlib_policy import _stdlib_allowlist
+from molt.cli.module_resolution import _stdlib_root_path
 from molt._stdlib_members_generated import STDLIB_INDEX
 from molt.target_python import TargetPythonVersion, _parse_target_python_version
 from molt.target_python_policy import REQUIRED_TARGET_PYTHON_SHORT_VERSIONS
 from tests.test_molt_discovery_syntax import _cpython
+from tests.namespace_summary_test_support import discover_filesystem
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -178,42 +189,73 @@ def _oracle(target: TargetPythonVersion, roots: list[Path]) -> dict[str, Row]:
     return rows
 
 
-def _molt(
-    target: TargetPythonVersion, names: list[str], roots: list[Path]
+def _rust_rows(
+    result: ProgramFilesystemResult,
+    roots: list[tuple[ProgramRootKind, Path]],
+    tag: Callable[[Path], str],
 ) -> dict[str, Row]:
-    stdlib = _stdlib_root_path()
-    allowlist = _stdlib_allowlist(target)
-    cache = _ModuleResolutionCache(target_python=target, module_root_aliases=())
-    bases = [(root.resolve(), "root") for root in roots] + [(stdlib, "stdlib")]
+    def path(location: ProgramRootPath | None) -> str:
+        assert location is not None
+        return tag(roots[location.root][1] / location.relative_path)
+
+    rows: dict[str, Row] = {}
+    for name, module in zip(result.module_names, result.modules, strict=True):
+        kind = module.kind
+        if kind in ("source", "package"):
+            row = ("source", path(module.location), kind == "package", ())
+        elif kind == "namespace":
+            row = ("namespace", None, True, tuple(map(path, module.portions)))
+        elif kind == "extension":
+            row = ("extension", path(module.location), False, ())
+        else:
+            row = ("builtin", None, False, ())
+        rows[name] = row
+    return rows
+
+
+def _unlisted(name: str) -> Row:
+    """The row for a name the result does not list. The resolver answers a
+    declared fixed provider before any search, and a runtime-only provider
+    holds no graph slot, so the request's declaration is its answer."""
+    if name in RUNTIME_BUILTIN_MODULES:
+        return ("builtin", None, False, ())
+    return ("absent", None, False, ())
+
+
+def _resolution_roots(
+    target: TargetPythonVersion, roots: list[Path]
+) -> list[tuple[ProgramRootKind, Path]]:
+    return [
+        *(("program", root.resolve()) for root in roots),
+        ("stdlib", _stdlib_root_path()),
+        ("upstream", _upstream_lib(target).lib),
+    ]
+
+
+def _rust(
+    target: TargetPythonVersion,
+    names: list[str],
+    roots: list[Path],
+) -> dict[str, Row]:
+    search = _resolution_roots(target, roots)
+    bases = [(path, "root" if kind == "program" else "stdlib") for kind, path in search]
 
     def tag(path: Path) -> str:
         real = path.resolve()
-        if real in cache.upstream_sources:
-            assert cache._managed_lib is not None
-            return f"stdlib:{real.relative_to(cache._managed_lib).as_posix()}"
         for base, label in bases:
             if real.is_relative_to(base):
                 return f"{label}:{real.relative_to(base)}"
         return f"other:{real}"
 
-    # The build searches its module roots, then the stdlib root
-    # (module_graph.py, `module_roots + [stdlib_root]`), as CPython puts Lib
-    # after the script directory.
-    search = [*roots, stdlib]
-    rows: dict[str, Row] = {}
-    for name in names:
-        source = cache.resolve_module(name, search, stdlib, allowlist)
-        portions = cache.package_locations(name, search, stdlib, allowlist)
-        if source is not None:
-            row = ("source", tag(source), source.name == "__init__.py", ())
-        elif portions:
-            row = ("namespace", None, True, tuple(tag(p) for p in portions))
-        elif name.partition(".")[0] in RUNTIME_BUILTIN_MODULES:
-            row = ("builtin", None, False, ())
-        else:
-            row = ("absent", None, False, ())
-        rows[name] = row
-    return rows
+    # Provider selection and reachability are separate claims. Constructing
+    # an executable with every module as an import forces the entire Lib
+    # call graph into memory before answering a single location query.
+    if not names:
+        return {}
+    result = discover_filesystem(target, tuple(names), search)
+    assert result is not None
+    answered = _rust_rows(result, search, tag)
+    return {name: answered.get(name, _unlisted(name)) for name in names}
 
 
 UNAVAILABLE = "unavailable (HF-855)"
@@ -243,6 +285,8 @@ def _classify(
     kind, origin, _package, portions = expected
     if kind.startswith("error:"):
         return "oracle-error"
+    if actual[0].startswith("error:"):
+        return "subject-error"
     if kind == "sysconfig-build-data":
         return "E4" if actual[0] == "absent" else "host-build-data"
     if actual[0] == "absent":
@@ -287,7 +331,14 @@ def _program_roots() -> list[Path]:
 
 def _defects(target: TargetPythonVersion, roots: list[Path]) -> Counter[str]:
     expected = _oracle(target, roots)
-    actual = _molt(target, sorted(expected), roots)
+    started = time.perf_counter()
+    try:
+        actual = _rust(target, sorted(expected), roots)
+    finally:
+        close_producer_host()
+    print(
+        f"rust subject: {len(expected)} names in {time.perf_counter() - started:.2f} s"
+    )
     classes: Counter[str] = Counter()
     for name, row in expected.items():
         if verdict := _classify(name, row, actual[name], target):
@@ -311,3 +362,149 @@ def test_program_root_resolution_matches_cpython(
     for root in roots:
         defects.update(_defects(target, [root]))
     assert defects == Counter()
+
+
+# Closure soundness (contract invariant 2). Trace imports from the entry
+# rather than attributing isolated startup, runpy and the oracle to the user.
+_CLOSURE_ORACLE = r"""
+import builtins, os, runpy, sys
+sys.argv = sys.stdin.read().split("\0")
+script = sys.argv[0]
+os.chdir(os.path.dirname(os.path.dirname(script)))
+sys.path.insert(0, os.path.dirname(script))
+edges = set()
+real_import = builtins.__import__
+bootstrap = sys.modules["_frozen_importlib"]
+
+def observe(name, globals=None, locals=None, fromlist=(), level=0):
+    # The import fast path can return a module from sys.modules without
+    # calling _find_and_load. Keep its importer even on the second request.
+    value = real_import(name, globals, locals, fromlist, level)
+    caller = (globals or {}).get("__name__") or sys._getframe(1).f_globals.get("__name__")
+    target = value.__name__ if level else name
+    edges.add((caller, target))
+    for item in fromlist or ():
+        child = target + "." + item
+        if child in sys.modules:
+            edges.add((caller, child))
+    return value
+
+def profile(frame, event, arg):
+    # importlib and extension imports can bypass builtins.__import__.
+    if event != "call" or frame.f_code is not bootstrap._find_and_load.__code__:
+        return
+    parent = frame.f_back
+    while parent and (parent.f_code is observe.__code__ or
+                      parent.f_globals.get("__name__", "").startswith("importlib._bootstrap")):
+        parent = parent.f_back
+    if parent:
+        edges.add((parent.f_globals.get("__name__"), frame.f_locals["name"]))
+
+stdout = sys.stdout
+with open(os.devnull, "w") as sink:
+    sys.stdout = sink
+    builtins.__import__ = observe
+    sys.setprofile(profile)
+    try:
+        runpy.run_path(script, run_name="__main__")
+    finally:
+        sys.setprofile(None)
+        builtins.__import__ = real_import
+        sys.stdout = stdout
+
+def stdlib(module):
+    spec = getattr(module, "__spec__", None)
+    origin = getattr(spec, "origin", None)
+    return origin in ("frozen", "built-in") or (
+        origin and os.path.realpath(origin).startswith(os.path.realpath(sys._stdlib_dir) + os.sep)
+    )
+
+modules = {name: bool(stdlib(value)) for name, value in sys.modules.items() if value is not None}
+import json
+print(json.dumps([modules, sorted((a,b) for a,b in edges if a and b in modules)]))
+"""
+
+# E4 boundaries, keyed by the *importer*. A program importing the same
+# dependency directly must still find it, as must any unpatched importer.
+_PROVIDER_EDGES = {
+    "dataclasses": {"annotationlib"},
+    "datetime": {"_datetime"},
+    "decimal": {"_decimal"},
+    "heapq": {"_heapq"},
+    "importlib.metadata": {
+        "email",
+        "importlib.metadata._context",
+        "importlib.metadata._typing",
+    },
+    "inspect": {"annotationlib", "ast", "dis", "linecache", "token", "tokenize"},
+    "json": {"json.decoder", "json.encoder"},
+    "pathlib": {"errno", "grp", "ntpath", "pathlib._os", "stat"},
+    "re": {"_sre", "re._compiler", "re._parser"},
+    "string": {"_string"},
+    "threading": {"_weakrefset"},
+    "traceback": {"_missing_stdlib_info", "codeop", "linecache", "tokenize"},
+    "typing": {"_typing", "annotationlib"},
+    "warnings": {"_py_warnings"},
+    "weakref": {"_weakrefset"},
+}
+
+_CLOSURE_PROGRAM = os.environ.get("MOLT_CLOSURE_PROGRAM")
+
+
+@pytest.mark.skipif(
+    _CLOSURE_PROGRAM is None,
+    reason="needs MOLT_CLOSURE_PROGRAM",
+)
+def test_program_closure_contains_cpython_imports(
+    target: TargetPythonVersion,
+) -> None:
+    assert _CLOSURE_PROGRAM is not None
+    entry = Path(_CLOSURE_PROGRAM).resolve()
+    argv = [str(entry), *json.loads(os.environ.get("MOLT_CLOSURE_ARGS", "[]"))]
+    stdlib, edges = json.loads(
+        _cpython(target, _CLOSURE_ORACLE, "\0".join(argv), site=False)
+    )
+    roots = _resolution_roots(target, [entry.parent])
+    try:
+        result = discover_filesystem(target, entry, roots)
+    finally:
+        close_producer_host()
+    assert result is not None
+    # A patched edge ends the corresponding CPython provider's internal
+    # subtree only when both endpoints belong to the oracle's stdlib and
+    # the subject selected its own stdlib provider for the importer.
+    actual = set(result.module_names) | set(RUNTIME_BUILTIN_MODULES)
+    patched = {
+        name
+        for name, module in zip(result.module_names, result.modules, strict=True)
+        if module.location and roots[module.location.root][0] == "stdlib"
+    }
+    (selected,) = result.entries
+    assert selected.module is not None
+    location = result.modules[selected.module].location
+    assert location is not None
+    assert roots[location.root][1] / location.relative_path == entry
+    graph: dict[str, set[str]] = {}
+    for importer, name in edges:
+        if (
+            importer in patched
+            and stdlib.get(importer)
+            and stdlib.get(name)
+            and name in _PROVIDER_EDGES.get(importer, ())
+        ):
+            continue
+        graph.setdefault(importer, set()).add(name)
+    pending = ["__main__"]
+    reached: set[str] = set()
+    while pending:
+        caller = pending.pop()
+        if caller not in reached:
+            reached.add(caller)
+            pending.extend(graph.get(caller, ()))
+    missing = {
+        (caller, name)
+        for caller in reached
+        for name in graph.get(caller, ())
+        if name != "__main__" and name not in actual
+    }
+    assert not missing

@@ -314,8 +314,7 @@ fn representation_conversions_require_one_operand_independent_of_result_use() {
                 &ir.functions[0],
             );
             molt_backend::tir::verify::verify_operation_shapes(&tir).unwrap();
-            let roundtrip =
-                molt_backend::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &tir);
+            let roundtrip = molt_backend::tir::lower_to_simple::lower_to_simple_ir(&tir);
             let conversions: Vec<_> = roundtrip
                 .iter()
                 .filter(|op| matches!(op.kind, molt_ir::OpKind::Box | molt_ir::OpKind::Unbox))

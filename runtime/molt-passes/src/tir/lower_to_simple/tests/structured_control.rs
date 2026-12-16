@@ -70,7 +70,7 @@ fn structured_if_skips_join_with_external_predecessor() {
         terminator: Terminator::Return { values: vec![] },
     });
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert!(
         validate_labels(&ops),
         "shared join labels must remain valid after lower_to_simple: {ops:?}"
@@ -160,7 +160,7 @@ fn structured_if_skips_arm_with_external_predecessor() {
         terminator: Terminator::Return { values: vec![] },
     });
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert!(
         validate_labels(&ops),
         "shared-arm lowering must remain label-valid after lower_to_simple: {ops:?}"
@@ -237,7 +237,7 @@ fn structured_if_emits_join_arg_store_load_without_phi() {
         },
     });
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let kinds: Vec<molt_ir::OpKind> = ops.iter().map(|op| op.kind).collect();
 
     assert!(kinds.contains(&molt_ir::OpKind::If), "{ops:?}");
@@ -306,7 +306,7 @@ fn check_exception_materializes_handler_arg_stores() {
     func.has_exception_handling = true;
     func.label_id_map.insert(handler_block.0, 100);
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let handler_param = format!("_bb{}_arg0", handler_block.0);
     let handler_value = SimpleValueNames::canonical_value_name(handler_arg);
     let entry_value = SimpleValueNames::canonical_value_name(value);
@@ -378,7 +378,7 @@ fn try_start_materializes_handler_arg_stores() {
     func.has_exception_handling = true;
     func.label_id_map.insert(handler_block.0, 100);
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let handler_param = format!("_bb{}_arg0", handler_block.0);
     let handler_value = SimpleValueNames::canonical_value_name(handler_arg);
     let entry_value = SimpleValueNames::canonical_value_name(value);
@@ -448,7 +448,7 @@ fn structured_if_skips_one_return_one_continue_shape() {
         terminator: Terminator::Return { values: vec![] },
     });
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert!(
         validate_labels(&ops),
         "mixed return/fallthrough shape must keep valid labels after lower_to_simple: {ops:?}"
@@ -508,7 +508,7 @@ fn structured_if_skips_successor_with_nested_scf() {
         terminator: Terminator::Return { values: vec![] },
     });
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert!(
         validate_labels(&ops),
         "nested-scf successor lowering must keep valid labels after lower_to_simple: {ops:?}"
@@ -579,7 +579,7 @@ fn structured_if_skips_successor_with_try_region_markers() {
         ops: vec![],
         terminator: Terminator::Return { values: vec![] },
     });
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert!(
         validate_labels(&ops),
         "try-region successor lowering must keep valid labels after lower_to_simple: {ops:?}"
@@ -641,7 +641,7 @@ fn structured_if_skips_join_that_is_loop_header() {
     func.loop_roles
         .insert(join_blk, crate::tir::blocks::LoopRole::LoopHeader);
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert!(
         validate_labels(&ops),
         "loop-header join lowering must keep valid labels after lower_to_simple: {ops:?}"
@@ -690,7 +690,7 @@ fn loop_end_block_target_must_keep_its_label() {
     func.loop_roles
         .insert(target_block, crate::tir::blocks::LoopRole::LoopEnd);
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert!(
         validate_labels(&ops),
         "loop-end block labels must survive when explicit branches still target them: {ops:?}"
@@ -1048,7 +1048,7 @@ fn terminal_structured_if_roundtrips_without_a_fabricated_return() {
             },
         });
     }
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert_eq!(ops.last().unwrap().kind, molt_ir::OpKind::EndIf, "{ops:?}");
     assert_eq!(
         ops.iter()
@@ -1134,7 +1134,7 @@ fn structured_terminal_arms_preserve_generic_unreachable_emission() {
             ops: vec![],
             terminator: Terminator::Return { values: vec![] },
         });
-        let ops = lower_to_simple_ir(&Default::default(), &func);
+        let ops = lower_to_simple_ir(&func);
         assert_eq!(ops.last().unwrap().kind, molt_ir::OpKind::EndIf);
         assert_eq!(
             ops.iter()

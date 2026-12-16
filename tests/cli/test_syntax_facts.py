@@ -1,8 +1,8 @@
 """The syntax facts carrier: CLI to ``molt-backend --stdio`` (HF-938 R2, Q1).
 
 The CPython differential (``tests/test_molt_discovery_syntax.py``) proves
-the declarations; the recorded vectors (``namespace_summary_vectors.rs``)
-and ``tests/test_python_namespace_writes.py`` prove the namespace summary.
+the declarations; ``tests/test_python_namespace_writes.py`` proves the
+namespace summary.
 These tests prove the boundary: one wave per flush, the content-addressed
 store and its miss reasons, one record per package and support selection,
 text sent for sources another process cannot decode, a file that changed
@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from molt.backend_protocol_generated import ProgramProjectionGroup, SyntaxFactsSource
+from molt.backend_protocol_generated import SyntaxFactsSource
 from molt.cli import syntax_facts
 from molt.cli.module_source import PythonSourceSnapshot
 from molt.cli.syntax_facts import (
@@ -32,7 +32,6 @@ pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 if TYPE_CHECKING:
     from molt.cli.owner_scans import ResidentTransfer
-    from molt.compiler_analysis.python_source_keys import PythonSourceKey
 
 
 PY312 = TargetPythonVersion(3, 12, 0)
@@ -74,10 +73,13 @@ def test_one_wave_describes_every_expected_source(tmp_path: Path) -> None:
     assert c.has_star_import and c.initializer == "unsupported"
     literal = table.names(sources["literal"], PY315)
     assert literal is not None and literal.initializer == "literal"
-    immutable_tuple = table.names(sources["immutable_tuple"], PY315)
-    assert immutable_tuple is not None and immutable_tuple.initializer == "ordered"
-    mutable_tuple = table.names(sources["mutable_tuple"], PY315)
-    assert mutable_tuple is not None and mutable_tuple.initializer == "literal"
+    assert not literal.needs_body_publication
+    # Literal initializers skip import analysis. Tuple sites still reach
+    # the source publisher, which owns constant sharing.
+    for key in ("immutable_tuple", "mutable_tuple"):
+        names = table.names(sources[key], PY315)
+        assert names is not None and names.initializer == "literal"
+        assert names.needs_body_publication
     # Answers come from the table: no further wave, and one decoded value per
     # source, so every premise built from a universe shares one frozenset.
     assert table.names(sources["a"], PY315) is a
@@ -166,46 +168,6 @@ def test_cache_eviction_sees_each_record_file(tmp_path: Path) -> None:
         path in collected for path in record.parents if store in path.parents
     )
     assert store not in collected
-
-
-def test_projection_revision_rebinds_and_its_segments_follow_cache_retention(
-    tmp_path: Path,
-) -> None:
-    from molt.cache_eviction import _collect_entries
-    from molt.default_paths import syntax_facts_store_root
-
-    store = syntax_facts_store_root(tmp_path)
-    first, second = _table(store), _table(store)
-    producer, source, raw, digest = map(
-        text_key, ("encoder", "source", "raw", "result")
-    )
-    row = ProgramProjectionGroup(
-        source=source, layout="physical", locations=None, records=(raw,), digests=()
-    )
-    install = ProgramProjectionGroup(
-        source=source,
-        layout="physical",
-        locations=None,
-        records=(raw,),
-        digests=(digest,),
-    )
-    assert first.source_projections(PY315, "linux", producer, (install,)) == ({}, {})
-    assert second.source_projections(PY312, "linux", producer, (row,)) == ({}, {})
-    expected = {(source, raw): digest}, {}
-    assert first.source_projections(PY315, "linux", producer, (row,)) == expected
-    assert first.source_projections(PY315, "darwin", producer, (row,)) == ({}, {})
-    syntax_facts.close_producer_host()
-    assert first.source_projections(PY315, "linux", producer, (row,)) == expected
-    (segment,) = (store / "source-projections").glob("*/*/physical/*")
-    stage = segment.parent / ".unpublished"
-    stage.write_bytes(b"stage")
-    collected = {entry.path for entry in _collect_entries(tmp_path)}
-    assert segment in collected
-    assert stage not in collected
-    assert segment.parent not in collected
-    segment.unlink()
-    syntax_facts.close_producer_host()
-    assert first.source_projections(PY315, "linux", producer, (row,)) == ({}, {})
 
 
 def test_wire_top_level_package_spellings_describe_the_same_source() -> None:
@@ -354,118 +316,6 @@ def test_every_table_shares_one_producer_child(tmp_path: Path) -> None:
         assert len(_live_producer_children()) == 1
     close_producer_host()
     assert _live_producer_children() == []
-
-
-def test_deferred_owner_wave_uses_only_the_queued_revision(tmp_path: Path) -> None:
-    from dataclasses import replace
-
-    from molt.compiler_analysis.python_identity_catalog_generated import PythonIdentity
-    from molt.compiler_analysis.python_import_scan import (
-        collect_scan_premise_reads,
-        record_resident_scan_premise,
-    )
-    from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
-
-    table = _table(None)
-    path = tmp_path / "producer.py"
-    original = (
-        "def first(value):\n    return value\n"
-        "def second(value):\n    return value.member\n"
-        "def importing():\n    return __import__('active')\n"
-    )
-    path.write_text(original, encoding="utf-8")
-    table.expect(original, PY312, path, utf8_file=True, package="")
-    table.flush()
-    candidates = sorted(table.candidate_owners(original, PY312))
-    assert [k[0] for k in candidates] == [1, 3, 5]
-    premise = PythonNamespacePremise((), 0, 0, (), opaque_activation_sources=())
-    # Simulate an editor winning the race with the child's first path read.
-    changed = original.replace("return value.member", "return value.other")
-    path.write_text(changed, encoding="utf-8")
-
-    def query(
-        text: str,
-        owner: PythonSourceKey,
-        pending: tuple[PythonSourceKey, ...] = (),
-        *,
-        policy: PythonNamespacePremise = premise,
-    ) -> ResidentTransfer | None:
-        return table.resident_owners.query(
-            table,
-            text,
-            path,
-            PY312,
-            "darwin",
-            "producer",
-            False,
-            policy,
-            owner,
-            (),
-            pending,
-        )
-
-    first, second, runtime_import = candidates
-    answer = query(original, first, (second,))
-    assert answer is not None and answer.requests.source_values.functions[0].returned
-    assert table.stats.owner_queries == 2 and table.stats.owner_waves == 1
-    answer = query(original, second)
-    assert answer is not None
-    assert [name for _, name, _ in answer.requests.source_values.attributes] == [
-        "member"
-    ]
-    assert table.stats.owner_waves == 1
-
-    table.expect(changed, PY312, path, utf8_file=True, package="")
-    table.flush()
-    revised = sorted(table.candidate_owners(changed, PY312))[1]
-    answer = query(changed, revised)
-    assert answer is not None
-    assert [name for _, name, _ in answer.requests.source_values.attributes] == [
-        "other"
-    ]
-    assert table.stats.owner_waves == 2
-    assert query(changed, second) is None
-
-    assert query(original, runtime_import) is None
-
-    path.write_text(original, encoding="utf-8")
-    restored = query(original, second)
-    assert restored is not None
-    assert [name for _, name, _ in restored.requests.source_values.attributes] == [
-        "member"
-    ]
-    changed_premise = PythonNamespacePremise(("__all__",), 0, 0, ())
-    with collect_scan_premise_reads(premise) as freeze:
-        assert restored.premise_read is not None
-        record_resident_scan_premise(restored.premise_read)
-    certificate = freeze()
-    assert certificate.holds_under(premise)
-
-    archive_path = int(PythonIdentity.INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH)
-    selected = replace(premise, normal_none_intrinsics=archive_path)
-    assert certificate.holds_under(selected)
-    assert not certificate.holds_under(changed_premise)
-    assert not certificate.holds_under(None)
-    assert certificate.holds_under(PythonNamespacePremise(("unrelated",), 0, 0, ()))
-
-    source = (
-        "from _intrinsics import require_intrinsic\n"
-        "probe = require_intrinsic('molt_importlib_zip_archive_path')\n"
-        "result = probe('example.zip')\n"
-        "def first():\n    return result\n"
-        "def second():\n    return result\n"
-    )
-    path.write_text(source, encoding="utf-8")
-    table.expect(source, PY312, path, utf8_file=True, package="")
-    table.flush()
-    first, second = sorted(table.candidate_owners(source, PY312))
-    for current, changed_policy in ((premise, selected), (selected, premise)):
-        for owner in (first, second):
-            transfer = query(source, owner, policy=current)
-            assert transfer is not None and transfer.premise_read is not None
-            assert transfer.premise_read.normal_result_reads == archive_path
-            assert transfer.premise_read.holds_under(current)
-            assert not transfer.premise_read.holds_under(changed_policy)
 
 
 def test_resident_call_preserves_runtime_plans_and_file_loader_custody(

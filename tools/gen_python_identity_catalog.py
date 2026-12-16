@@ -20,6 +20,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
+from tools.gen_runtime_names import load_names as load_runtime_names  # noqa: E402
 from tools.generator_io import generator_main, rustfmt_source  # noqa: E402
 from tools.intrinsic_manifest import parse_intrinsic_manifest  # noqa: E402
 from tools.public_objects import (  # noqa: E402
@@ -59,11 +60,36 @@ class BuiltinRole(StrEnum):
     is declared: the builtin reads the calling frame's local bindings
     (CPython ``bltinmodule.c``: ``locals``, ``vars`` and ``eval``/``exec``
     without explicit mappings; ``super_init_without_args`` in
-    ``typeobject.c``).
+    ``typeobject.c``). ``observes_arguments`` is declared: the call reads its
+    arguments and neither keeps one nor returns a bound member of one, so a
+    namespace passed to it gains no writer. ``type_test`` is declared: the
+    call hands its first argument to the metaclass check of its class operand
+    (``__instancecheck__``, ``__subclasscheck__``) and otherwise only reads
+    it (CPython ``object_isinstance``/``object_issubclass``), so it observes
+    the subject exactly when that check is ``type``'s own.
     """
 
     EXCEPTION_CLASS = "exception_class"
     CALLER_FRAME = "caller_frame"
+    OBSERVES_ARGUMENTS = "observes_arguments"
+    TYPE_TEST = "type_test"
+
+
+class MethodEffect(StrEnum):
+    """What a native container descriptor does to its receiver."""
+
+    OBSERVES = "observes"
+    WRITES = "writes"
+    WRITES_KEY = "writes_key"
+    WRITES_UPDATE = "writes_update"
+    BINDS = "binds"
+
+
+_WRITE_SCOPE = {
+    MethodEffect.WRITES: "CONTENTS",
+    MethodEffect.WRITES_KEY: "KEY",
+    MethodEffect.WRITES_UPDATE: "UPDATE",
+}
 
 
 class IteratorPayloadShape(StrEnum):
@@ -129,10 +155,27 @@ class ImportCallable:
 
 
 @dataclass(frozen=True)
+class TypingProvider:
+    module: str
+    parameter: str
+    evaluators: str
+    alias: str
+    unpack: str
+
+
+@dataclass(frozen=True)
+class TemplateProvider:
+    module: str
+    template: str
+    interpolation: str
+
+
+@dataclass(frozen=True)
 class Schema:
     identity_bits: tuple[tuple[str, int], ...]
     member_bits: tuple[tuple[str, int], ...]
     builtins: tuple[BuiltinRow, ...]
+    guarded: tuple[str, ...]
     modules: tuple[tuple[str, str], ...]
     acquisitions: tuple[tuple[str, str, str, str], ...]
     writes: tuple[tuple[str, str, tuple[str, ...]], ...]
@@ -145,8 +188,14 @@ class Schema:
     native_initializers: tuple[tuple[str, tuple[str, ...]], ...]
     iterator_members: tuple[tuple[str, str, str, IteratorPayload], ...]
     import_spec_attributes: tuple[str, ...]
-    # (container kind, ((method, writes receiver), ...)), in catalog order.
-    builtin_methods: tuple[tuple[str, tuple[tuple[str, bool], ...]], ...]
+    typing_provider: TypingProvider
+    template_provider: TemplateProvider
+    import_spec_initializing: str
+    # (variant name, attribute): the attributes whose write changes an
+    # instance's type or a closure cell's contents.
+    identity_writes: tuple[tuple[str, str], ...]
+    # (container kind, ((method, effect on the receiver), ...)), in catalog order.
+    builtin_methods: tuple[tuple[str, tuple[tuple[str, MethodEffect], ...]], ...]
     # The catalog's `source_callables` table: builtins whose call values a
     # source scan follows as iterations, the operator selector
     # constructors, and the other followed callables.
@@ -225,7 +274,7 @@ _BUILTIN_METHOD_KINDS: Final = {
 
 def _builtin_methods(
     raw: object,
-) -> tuple[tuple[str, tuple[tuple[str, bool], ...]], ...]:
+) -> tuple[tuple[str, tuple[tuple[str, MethodEffect], ...]], ...]:
     if not isinstance(raw, dict) or set(raw) != set(_BUILTIN_METHOD_KINDS):
         raise SchemaError("builtin_method must describe exactly the container kinds")
     rows = []
@@ -235,11 +284,20 @@ def _builtin_methods(
             raise SchemaError(f"builtin_method.{kind} must be a nonempty table")
         if any(
             re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None
-            or type(writes) is not bool
-            for name, writes in methods.items()
+            or effect not in tuple(MethodEffect)
+            or (
+                kind != "dict"
+                and effect in (MethodEffect.WRITES_KEY, MethodEffect.WRITES_UPDATE)
+            )
+            for name, effect in methods.items()
         ):
-            raise SchemaError(f"builtin_method.{kind} maps identifiers to booleans")
-        rows.append((kind, tuple(methods.items())))
+            raise SchemaError(f"builtin_method.{kind} maps identifiers to effects")
+        rows.append(
+            (
+                kind,
+                tuple((name, MethodEffect(effect)) for name, effect in methods.items()),
+            )
+        )
     return tuple(rows)
 
 
@@ -347,7 +405,11 @@ def load_schema(
         "import_callable",
         "native_initializer",
         "iterator_member",
+        "typing_provider",
+        "template_provider",
         "import_spec_attributes",
+        "import_spec_initializing",
+        "identity_write",
         "builtin_method",
         "source_callables",
         "demand_phase",
@@ -869,6 +931,7 @@ def load_schema(
         identities,
         members,
         tuple(builtins),
+        tuple(guarded),
         tuple(modules),
         tuple(acquisitions),
         tuple(writes),
@@ -881,6 +944,10 @@ def load_schema(
         tuple(native_initializers),
         tuple(iterator_members),
         _import_spec_attributes(data["import_spec_attributes"]),
+        _typing_provider(data["typing_provider"]),
+        _template_provider(data["template_provider"]),
+        _name(data["import_spec_initializing"], "import_spec_initializing"),
+        _identity_writes(data["identity_write"]),
         _builtin_methods(data["builtin_method"]),
         *_source_callables(data["source_callables"], identity_names),
         *_demand_phases(data["demand_phase"]),
@@ -982,6 +1049,34 @@ def _source_callables(
     return lists[0], lists[1], lists[2]
 
 
+def _typing_provider(raw: object) -> TypingProvider:
+    if not isinstance(raw, dict) or set(raw) != {
+        "module",
+        "parameter",
+        "evaluators",
+        "alias",
+        "unpack",
+    }:
+        raise SchemaError("invalid typing provider")
+    return TypingProvider(
+        _name(raw["module"], "typing module", dotted=True),
+        _name(raw["parameter"], "type parameter factory"),
+        _name(raw["evaluators"], "type evaluator binding"),
+        _name(raw["alias"], "type alias factory"),
+        _name(raw["unpack"], "variadic type subscript"),
+    )
+
+
+def _template_provider(raw: object) -> TemplateProvider:
+    if not isinstance(raw, dict) or set(raw) != {"module", "template", "interpolation"}:
+        raise SchemaError("invalid template provider")
+    return TemplateProvider(
+        _name(raw["module"], "template module", dotted=True),
+        _name(raw["template"], "template constructor"),
+        _name(raw["interpolation"], "interpolation constructor"),
+    )
+
+
 def _import_spec_attributes(raw: object) -> tuple[str, ...]:
     if (
         not isinstance(raw, list)
@@ -994,6 +1089,24 @@ def _import_spec_attributes(raw: object) -> tuple[str, ...]:
     ):
         raise SchemaError("import_spec_attributes must list distinct dunder names")
     return tuple(raw)
+
+
+def _identity_writes(raw: object) -> tuple[tuple[str, str], ...]:
+    if (
+        not isinstance(raw, dict)
+        or not raw
+        or any(
+            re.fullmatch(r"[a-z][a-z_]*", variant) is None
+            or not isinstance(attribute, str)
+            or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", attribute) is None
+            for variant, attribute in raw.items()
+        )
+        or len(set(raw.values())) != len(raw)
+    ):
+        raise SchemaError(
+            "identity_write maps snake_case variants to distinct attributes"
+        )
+    return tuple(raw.items())
 
 
 def render_python(schema: Schema) -> str:
@@ -1458,15 +1571,35 @@ def render_python(schema: Schema) -> str:
     lines.append(f"ANY_CANONICAL_MODULE_IDENTITY: Final[IdentityMask] = {any_module}\n")
     lines.append(
         "# The module attributes the import protocol reads on a done module.\n"
+        f"TYPING_MODULE: Final[str] = {schema.typing_provider.module!r}\n"
+        f"TYPE_PARAMETER_FACTORY: Final[str] = {schema.typing_provider.parameter!r}\n"
+        f"TYPE_EVALUATORS: Final[str] = {schema.typing_provider.evaluators!r}\n"
+        f"TYPE_ALIAS_FACTORY: Final[str] = {schema.typing_provider.alias!r}\n"
+        f"TEMPLATE_MODULE: Final[str] = {schema.template_provider.module!r}\n"
+        f"TEMPLATE_TYPE: Final[str] = {schema.template_provider.template!r}\n"
+        f"INTERPOLATION_TYPE: Final[str] = {schema.template_provider.interpolation!r}\n"
         f"IMPORT_SPEC_ATTRIBUTES: Final[frozenset[str]] = frozenset({schema.import_spec_attributes!r})\n"
+        f"IMPORT_SPEC_INITIALIZING: Final[str] = {schema.import_spec_initializing!r}\n"
+        "\n\nclass IdentityWrite(StrEnum):\n"
+    )
+    lines.extend(
+        f"    {variant.upper()} = {attribute!r}\n"
+        for variant, attribute in schema.identity_writes
     )
     lines.append(
-        "# Native builtin container descriptors: whether each writes its receiver.\n"
-        "BUILTIN_METHODS_BY_KIND: Final[dict[str, dict[str, bool]]] = {\n"
+        "\n\nclass MappingWriteScope(StrEnum):\n"
+        '    KEY = "key"\n'
+        '    UPDATE = "update"\n'
+        '    CONTENTS = "contents"\n\n\n'
+        "# Known native descriptors and the scope of their direct writes.\n"
+        "BUILTIN_METHODS_BY_KIND: Final[dict[str, dict[str, MappingWriteScope | None]]] = {\n"
     )
     for kind, methods in schema.builtin_methods:
         lines.append(f"    {kind!r}: {{\n")
-        lines.extend(f"        {name!r}: {writes!r},\n" for name, writes in methods)
+        for name, effect in methods:
+            scope = _WRITE_SCOPE.get(effect)
+            value = "None" if scope is None else f"MappingWriteScope.{scope}"
+            lines.append(f"        {name!r}: {value},\n")
         lines.append("    },\n")
     lines.append("}\n")
     return "".join(lines)
@@ -1489,6 +1622,85 @@ def render_discovery_rust(schema: Schema) -> str:
         "//! `python_identity_catalog_generated.py`.\n\n",
         "use molt_python_identity::{Bits, IdentityMask, MemberMask, PythonIdentity, PythonMember};\n\n",
     ]
+
+    # Member selection uses the runtime registry's protocol names. A user
+    # spelling enters the program interner only when no such role applies.
+    registry = load_runtime_names()
+    roles = ("Call", "Getattr", "Init", "Class", "Dict")
+    lines.extend(
+        [
+            "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n",
+            "pub(crate) enum DemandProtocol {\n",
+            *(f"    {role},\n" for role in roles),
+            "}\nimpl DemandProtocol {\n",
+            "pub(crate) fn from_source(name: &str) -> Option<Self> { match name {\n",
+            *(
+                f'    "{registry["Dunder" + role]}" => Some(Self::{role}),\n'
+                for role in roles
+            ),
+            "_ => None,\n} }\n}\n",
+        ]
+    )
+
+    for enum, roles in (
+        ("DictLookup", ("Get", "Pop", "Setdefault")),
+        ("ContainerMethod", ("Split", "Update", "Join", "Startswith", "Endswith")),
+    ):
+        lines.extend(
+            [
+                "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
+                f"pub enum {enum} {{\n",
+                *(f"    {role},\n" for role in roles),
+                f"}}\nimpl {enum} {{\n",
+                "pub fn from_source(name: &str) -> Option<Self> { match name {\n",
+                *(f'    "{registry[role]}" => Some(Self::{role}),\n' for role in roles),
+                "_ => None,\n} }\n}\n",
+            ]
+        )
+
+    # Match the bit order consumed by the runtime's active-frame guard.
+    identities = {row.name: row.identity for row in schema.builtins}
+    lines.append(
+        "pub fn builtin_guard_mask(identity: PythonIdentity) -> Option<i64> {\n"
+        "    match identity {\n"
+    )
+    for bit, name in enumerate(schema.guarded):
+        lines.append(
+            f"        PythonIdentity::{identities[name]} => Some(1 << {bit}),\n"
+        )
+    lines.append("        _ => None,\n    }\n}\n")
+
+    # Use the same frame links as the runtime and the same callable identities
+    # as the IR frame-introspection effect. Only the source reader sees text.
+    operations = tomllib.loads(
+        (ROOT / "runtime/molt-ir/src/tir/op_kinds.toml").read_text(encoding="utf-8")
+    )
+    qualified = {
+        row["symbol"]: row["qualified"].rsplit(".", 1)
+        for row in operations["simpleir_runtime_qualified_callable"]
+    }
+    lines.append(
+        f'pub const FRAME_LOCALS: &str = "{registry["FLocals"]}";\n'
+        "#[derive(Clone, Copy, PartialEq, Eq, Hash)]\n"
+        "pub enum FrameSource { Link, Suspension, Factory, Callback }\n"
+        "pub fn frame_source(module: Option<&str>, member: &str) -> Option<FrameSource> {\n"
+        "match (module, member) {\n"
+    )
+    for link in ("FBack", "TbFrame"):
+        lines.append(f'(_, "{registry[link]}") => Some(FrameSource::Link),\n')
+    for link in ("GiFrame", "CrFrame", "AgFrame"):
+        lines.append(f'(_, "{registry[link]}") => Some(FrameSource::Suspension),\n')
+    for symbol, role in (
+        ("molt_getframe", "Factory"),
+        ("molt_inspect_currentframe", "Factory"),
+        ("molt_sys_settrace", "Callback"),
+        ("molt_sys_setprofile", "Callback"),
+    ):
+        module, member = qualified[symbol]
+        lines.append(
+            f'(None | Some("{module}"), "{member}") => Some(FrameSource::{role}),\n'
+        )
+    lines.append("_ => None,\n}\n}\n\n")
 
     def phase_variant(phase: str) -> str:
         return "".join(part.capitalize() for part in phase.split("_"))
@@ -1558,12 +1770,58 @@ def render_discovery_rust(schema: Schema) -> str:
             f"pub const ALL_INVALID_MEMBERS: MemberMask = Bits([{_rust_words(all_members, member_words)}]);\n",
         ]
     )
+    # The same role fixes both the module registry slot and its member.
+    typing = schema.typing_provider
+    template = schema.template_provider
+    lines.append(
+        f'pub const TYPING_MODULE: &str = "{typing.module}";\n'
+        f'pub const TEMPLATE_MODULE: &str = "{template.module}";\n'
+        f'pub const TYPE_PARAMETERS: &str = "{registry["DunderTypeParams"]}";\n'
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n"
+        "pub enum SyntaxMember { Parameter, Evaluators, Alias, Generic, Unpack, Template, Interpolation }\n"
+        "impl SyntaxMember { pub const fn binding(self) -> (&'static str, &'static str) { match self {\n"
+        f'Self::Parameter => (TYPING_MODULE, "{typing.parameter}"),\n'
+        f'Self::Evaluators => (TYPING_MODULE, "{typing.evaluators}"),\n'
+        f'Self::Alias => (TYPING_MODULE, "{typing.alias}"),\n'
+        f'Self::Unpack => (TYPING_MODULE, "{typing.unpack}"),\n'
+        f'Self::Generic => (TYPING_MODULE, "{registry["Generic"]}"),\n'
+        f'Self::Template => (TEMPLATE_MODULE, "{template.template}"),\n'
+        f'Self::Interpolation => (TEMPLATE_MODULE, "{template.interpolation}"),\n'
+        "} } }\n"
+    )
     spec = schema.import_spec_attributes
     lines.append(
         "\n/// The module attributes the import protocol reads on a done module.\n"
         f"pub const IMPORT_SPEC_ATTRIBUTES: [&str; {len(spec)}] = ["
         + ", ".join(f'"{name}"' for name in spec)
         + "];\n\n"
+    )
+    lines.append(
+        f'pub const IMPORT_SPEC_INITIALIZING: &str = "{schema.import_spec_initializing}";\n\n'
+    )
+    variants = [
+        ("".join(part.title() for part in variant.split("_")), attribute)
+        for variant, attribute in schema.identity_writes
+    ]
+    lines.append(
+        "/// An attribute whose write changes an instance's type or a closure\n"
+        "/// cell's contents (`identity_write`).\n"
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]\n"
+        "pub enum IdentityWrite {\n"
+        + "".join(f"    {name},\n" for name, _ in variants)
+        + "}\n\n"
+        "impl IdentityWrite {\n"
+        f"    pub const ALL: [Self; {len(variants)}] = ["
+        + ", ".join(f"Self::{name}" for name, _ in variants)
+        + "];\n\n"
+        "    /// The attribute's spelling, for matching source names.\n"
+        "    pub const fn attribute(self) -> &'static str {\n"
+        "        match self {\n"
+        + "".join(
+            f'            Self::{name} => "{attribute}",\n'
+            for name, attribute in variants
+        )
+        + "        }\n    }\n}\n\n"
     )
     lines.append(
         "/// An exact builtin container kind with catalogued native descriptors.\n"
@@ -1575,45 +1833,45 @@ def render_discovery_rust(schema: Schema) -> str:
     )
     lines.append("}\n\n")
     lines.append(
-        "/// Whether a native descriptor of `kind` directly writes its receiver\n"
-        "/// (`builtin_method_writes_receiver`); unknown descriptors cannot.\n"
-        "pub fn builtin_method_writes_receiver(kind: BuiltinContainer, method: &str) -> bool {\n"
-        "    match kind {\n"
+        "/// Which entries a receiver write may change.\n"
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n"
+        "pub enum MappingWriteScope { Key, Update, Contents }\n\n"
+        "/// What a native descriptor does to its receiver.\n"
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n"
+        "pub enum BuiltinMethodEffect {\n"
+        "    /// Reads the receiver.\n"
+        "    Observes,\n"
+        "    /// Changes the receiver directly.\n"
+        "    Writes(MappingWriteScope),\n"
+        "    /// Returns the receiver's members, so a bound writer can escape.\n"
+        "    Binds,\n"
+        "}\n\n"
+        "/// The effect of the catalogued native descriptor `method` of `kind`\n"
+        "/// (`builtin_method_effect`); `None` when it is not catalogued.\n"
+        "pub fn builtin_method_effect(\n"
+        "    kind: BuiltinContainer,\n"
+        "    method: &str,\n"
+        ") -> Option<BuiltinMethodEffect> {\n"
+        "    Some(match (kind, method) {\n"
     )
+    effect_variants = {
+        MethodEffect.OBSERVES: "Observes",
+        **{
+            effect: f"Writes(MappingWriteScope::{scope.title()})"
+            for effect, scope in _WRITE_SCOPE.items()
+        },
+        MethodEffect.BINDS: "Binds",
+    }
     for kind, methods in schema.builtin_methods:
-        writers = [name for name, writes in methods if writes]
-        pattern = " | ".join(f'"{name}"' for name in writers) if writers else None
         variant = _BUILTIN_METHOD_KINDS[kind]
-        if pattern is None:
-            lines.append(f"        BuiltinContainer::{variant} => false,\n")
-        else:
-            lines.append(
-                f"        BuiltinContainer::{variant} => matches!(method, {pattern}),\n"
-            )
-    lines.append("    }\n}\n")
-    lines.append(
-        "\n/// Whether `kind` has a catalogued native descriptor `method`\n"
-        "/// (`builtin_method_descriptor_known`).\n"
-        "pub fn builtin_method_descriptor_known(kind: BuiltinContainer, method: &str) -> bool {\n"
-        "    match kind {\n"
-    )
-    for kind, methods in schema.builtin_methods:
-        names = " | ".join(f'"{name}"' for name, _ in methods)
-        lines.append(
-            f"        BuiltinContainer::{_BUILTIN_METHOD_KINDS[kind]} => "
-            f"matches!(method, {names}),\n"
-        )
-    lines.append("    }\n}\n")
-    lines.append(
-        "\n/// The builtin a module-level name reads when no binding shadows it,\n"
-        "/// with the `builtins` member that guards it (`BUILTIN_IDENTITIES`).\n"
-        "pub fn builtin_identity(name: &str) -> Option<(PythonIdentity, PythonMember)> {\n"
-        "    Some(match name {\n"
-    )
-    lines.extend(
-        f'        "{row.name}" => (PythonIdentity::{row.identity}, PythonMember::{row.guard}),\n'
-        for row in schema.builtins
-    )
+        for effect in MethodEffect:
+            names = [name for name, value in methods if value is effect]
+            if names:
+                pattern = " | ".join(f'"{name}"' for name in names)
+                lines.append(
+                    f"        (BuiltinContainer::{variant}, {pattern}) => "
+                    f"BuiltinMethodEffect::{effect_variants[effect]},\n"
+                )
     lines.append("        _ => return None,\n    })\n}\n")
     lines.append(
         "\n/// The identity an import of a standard module yields when the import\n"
@@ -1626,7 +1884,16 @@ def render_discovery_rust(schema: Schema) -> str:
         for name, identity in schema.modules
     )
     lines.append("        _ => return None,\n    })\n}\n")
+    lines.append(
+        "\n/// The modules `canonical_import_identity` answers, sorted.\n"
+        "pub const CANONICAL_IMPORT_MODULES: &[&str] = &["
+        + ", ".join(f'"{name}"' for name in sorted(name for name, _ in schema.modules))
+        + "];\n"
+    )
     builtin_owner = dict(schema.modules)["builtins"]
+    lines.append(
+        f'pub const BUILTINS_MODULE_NAME: &str = "{next(name for name, owner in schema.modules if owner == builtin_owner)}";\n'
+    )
     acquisitions = [
         *schema.acquisitions,
         *(
@@ -1659,8 +1926,11 @@ def render_discovery_rust(schema: Schema) -> str:
     write_guards: dict[str, dict[str, list[str]]] = {}
     for owner, name, _identity, guard in acquisitions:
         write_guards.setdefault(name, {}).setdefault(owner, []).append(guard)
+    wildcard_guards: dict[str, list[str]] = {}
     for owner, name, guards in schema.writes:
-        if name != "*":
+        if name == "*":
+            wildcard_guards.setdefault(owner, []).extend(guards)
+        else:
             write_guards.setdefault(name, {}).setdefault(owner, []).extend(guards)
     lines.append(
         "\n/// The members a write of each named member may change, per owner\n"
@@ -1677,6 +1947,26 @@ def render_discovery_rust(schema: Schema) -> str:
         )
         lines.append(f'        "{name}" => &[{rows}],\n')
     lines.append("        _ => &[],\n    }\n}\n")
+    lines.append(
+        "\n/// The members a write of any name may change, per owner\n"
+        "/// (`CANONICAL_WILDCARD_WRITES`).\n"
+        "pub const CANONICAL_WILDCARD_WRITES: &[(PythonIdentity, &[PythonMember])] = &[\n"
+    )
+    lines.extend(
+        f"    (PythonIdentity::{owner}, &["
+        + ", ".join(f"PythonMember::{guard}" for guard in dict.fromkeys(guards))
+        + "]),\n"
+        for owner, guards in wildcard_guards.items()
+    )
+    lines.append("];\n")
+    identity_bit = dict(schema.identity_bits)
+    any_module = 0
+    for _, identity in schema.modules:
+        any_module |= 1 << identity_bit[identity]
+    lines.append(
+        "\n/// Every canonical module (`ANY_CANONICAL_MODULE_IDENTITY`).\n"
+        f"pub const ANY_CANONICAL_MODULE_IDENTITY: IdentityMask = Bits([{_rust_words(any_module, identity_words)}]);\n"
+    )
     lines.append(
         "\n/// The callable `require_intrinsic(NAME)` returns\n"
         "/// (`INTRINSIC_CALLABLE_IDENTITIES`).\n"
@@ -1863,13 +2153,18 @@ def render_discovery_rust(schema: Schema) -> str:
     )
     lines.append("];\n")
     lines.append(
+        "\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n"
+        "pub struct CompilerIntrinsic {\n"
+        "    pub identity: PythonIdentity,\n"
+        "    pub symbol: &'static str,\n"
+        "}\n"
         "\n/// The callable a `from _intrinsics import NAME` binds\n"
         "/// (`COMPILER_INTRINSIC_CALLABLES`).\n"
-        "pub fn compiler_intrinsic_callable(name: &str) -> Option<PythonIdentity> {\n"
+        "pub fn compiler_intrinsic_callable(name: &str) -> Option<CompilerIntrinsic> {\n"
         "    Some(match name {\n"
     )
     lines.extend(
-        f'        "{member}" => PythonIdentity::{row.identity},\n'
+        f'        "{member}" => CompilerIntrinsic {{ identity: PythonIdentity::{row.identity}, symbol: "{row.name}" }},\n'
         for row in schema.intrinsic_callables
         for member in row.compiler_from
     )
@@ -1920,6 +2215,17 @@ def render_identity_rust(schema: Schema) -> str:
             f'            Self::{member} => "{member}",\n' for member, _ in rows
         )
         lines.append("        }\n    }\n}\n\n")
+    lines.append(
+        "/// The builtin a module-level name reads when no binding shadows it,\n"
+        "/// with the `builtins` member that guards it (`BUILTIN_IDENTITIES`).\n"
+        "pub fn builtin_identity(name: &str) -> Option<(PythonIdentity, PythonMember)> {\n"
+        "    Some(match name {\n"
+    )
+    lines.extend(
+        f'        "{row.name}" => (PythonIdentity::{row.identity}, PythonMember::{row.guard}),\n'
+        for row in schema.builtins
+    )
+    lines.append("        _ => return None,\n    })\n}\n")
     return "".join(lines).rstrip("\n") + "\n"
 
 

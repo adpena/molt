@@ -71,12 +71,61 @@ pub fn print_function(func: &TirFunction) -> String {
             out.push_str(&print_block(block, func.names()));
         }
     }
+    for decline in func.declines.as_slice() {
+        out.push_str(&format!("  {}\n", print_decline(decline)));
+    }
 
     out.push('}');
     out
 }
 
 /// Print a single basic block.
+/// One decline line: `decline <reader> @<site> [callee] <reason>`.
+fn print_decline(decline: &super::decline::Decline) -> String {
+    use super::decline::Decline;
+    let site = |site: super::decline::DeclineSite| match site {
+        super::decline::DeclineSite::Source(key) => {
+            let part = |field: Option<u32>| {
+                field.map_or_else(|| "?".to_owned(), |value| value.to_string())
+            };
+            format!(
+                "{}:{}-{}:{}{}",
+                key.line,
+                part(key.col),
+                part(key.end_line),
+                part(key.end_col),
+                key.kind.map_or_else(String::new, |kind| format!(" {kind}"))
+            )
+        }
+        super::decline::DeclineSite::FunctionDeclaration => "function".to_owned(),
+    };
+    match decline {
+        Decline::Bind(bind) => format!(
+            "decline bind @{} callee={} {:?}",
+            site(bind.site),
+            bind.callee.name(),
+            bind.reason
+        ),
+        Decline::CheckedIntLoop {
+            site: origin,
+            header,
+            reason,
+        } => {
+            format!(
+                "decline checked_int_loop ^{header} @{} {reason:?}",
+                site(*origin)
+            )
+        }
+        Decline::RangeLoop(range) => {
+            format!(
+                "decline range_loop @{} {:?}",
+                site(range.site),
+                range.reason
+            )
+        }
+    }
+}
+
 fn print_block(block: &TirBlock, names: &TirNameInterner) -> String {
     let mut out = String::new();
 

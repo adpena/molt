@@ -76,6 +76,7 @@ from molt.compiler_analysis.python_namespace_writes import (
     python_package_name,
 )
 from molt.compiler_analysis.python_identity_catalog_generated import (
+    TEMPLATE_MODULE,
     IMPORT_CALLABLES,
     PythonImportBehavior,
     PythonImportCallable,
@@ -122,7 +123,6 @@ from molt.compiler_analysis.python_source_keys import (
     python_pattern_capture_names,
     _PythonAstDigestAdmission,
 )
-from molt.compiler_analysis.python_parameter_classes import ParameterLiteralClass
 
 
 _IMPORT_SCAN_MODES = frozenset(get_args(ImportScanMode))
@@ -173,45 +173,6 @@ def _source_binding_policy(
         own_namespace_writes=admitted_own_namespace_writes(
             admission, target_python=target_python.feature_version
         ),
-    )
-
-
-def source_body_argument_classes(
-    tree: ast.Module,
-    admission: _PythonAstDigestAdmission,
-    owner: PythonSourceKey,
-    *,
-    module_name: str,
-    is_package: bool,
-    namespace_premise: PythonNamespacePremise | None,
-    target_sys_platform: str | None,
-    target_python: TargetPythonVersion,
-) -> tuple[ParameterLiteralClass, ...] | None:
-    """Prove argument classes without discovering or admitting imports."""
-    node = admission.deferred_nodes.get(owner)
-    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-        return None
-    facts = analyze_python_binding_facts(
-        tree,
-        source_digest=admission.digest,
-        ast_digest_admission=admission,
-        policy=_source_binding_policy(
-            admission=admission,
-            target_sys_platform=target_sys_platform,
-            target_python=target_python,
-            module_name=module_name,
-            is_package=is_package,
-            namespace_premise=namespace_premise,
-            deferred_binding_path=admission.deferred_binding_path(owner),
-        ).flow_policy(),
-    )
-    return next(
-        (
-            item.classes
-            for item in facts.source_activation_partitions
-            if item.owner == owner
-        ),
-        None,
     )
 
 
@@ -309,22 +270,6 @@ _SCAN_PREMISE_LOG: contextvars.ContextVar[_ScanPremiseLog | None] = (
 )
 
 
-def record_resident_scan_premise(read: ResidentPremiseRead) -> None:
-    """Record the source-bound dependency proof from a completed Rust solve."""
-    log = _SCAN_PREMISE_LOG.get()
-    if log is not None:
-        log.resident.add(read)
-
-
-def replay_scan_premise_reads(reads: ScanPremiseReads) -> None:
-    """Attribute a served scan's answers to the recording scan, if any."""
-    log = _SCAN_PREMISE_LOG.get()
-    if log is not None:
-        log.resident.update(reads.resident)
-        log.export_answers.update(reads.export_answers)
-        replay_binding_premise_reads(reads.bindings)
-
-
 @contextlib.contextmanager
 def collect_scan_premise_reads(
     premise: PythonNamespacePremise | None,
@@ -345,11 +290,6 @@ def collect_scan_premise_reads(
             )
     finally:
         _SCAN_PREMISE_LOG.reset(token)
-
-
-def _module_import_scan_mode(module_name: str, *, full_scan: bool) -> ImportScanMode:
-    """Explicit roots own full scans; imported sources start at initialization."""
-    return "full" if full_scan else "module_init"
 
 
 @dataclass(slots=True)
@@ -854,24 +794,6 @@ def _module_init_scan_nodes(
     return _static_scan_nodes(
         tree,
         include_function_bodies=False,
-        target_sys_platform=target_sys_platform,
-        target_python=target_python,
-        namespace_premise=namespace_premise,
-        ast_digest_admission=ast_digest_admission,
-    )
-
-
-def _full_static_scan_nodes(
-    tree: ast.AST,
-    *,
-    namespace_premise: PythonNamespacePremise | None = None,
-    target_sys_platform: str | None = None,
-    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-    ast_digest_admission: _PythonAstDigestAdmission | None = None,
-) -> tuple[ast.AST, ...]:
-    return _static_scan_nodes(
-        tree,
-        include_function_bodies=True,
         target_sys_platform=target_sys_platform,
         target_python=target_python,
         namespace_premise=namespace_premise,
@@ -2793,7 +2715,7 @@ def _collect_imports(
     if needs_typing:
         imports.append("typing")
     if needs_string_templatelib:
-        imports.append("string.templatelib")
+        imports.append(TEMPLATE_MODULE)
     return imports
 
 
@@ -3028,38 +2950,6 @@ def _compute_static_module_all_exports(
         if exports is None
         else SourceAllExports("known", exports)
     )
-
-
-def _collect_import_star_modules(
-    tree: ast.AST,
-    module_name: str | None = None,
-    is_package: bool = False,
-    *,
-    import_scan_mode: ImportScanMode = "full",
-    namespace_premise: PythonNamespacePremise | None = None,
-    target_sys_platform: str | None = None,
-    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-    ast_digest_admission: _PythonAstDigestAdmission | None = None,
-    _dynamic_relative_import_discovery: _DynamicRelativeImportDiscovery | None = None,
-    _dynamic_star_modules: list[str] | None = None,
-) -> tuple[str, ...]:
-    # Use the same binding facts, helper forwarding, request planner and scan
-    # depth as ordinary imports. Star collection is a projection, not an analyzer.
-    out: list[str] = []
-    _collect_imports(
-        tree,
-        module_name,
-        is_package,
-        import_scan_mode=import_scan_mode,
-        target_sys_platform=target_sys_platform,
-        target_python=target_python,
-        namespace_premise=namespace_premise,
-        ast_digest_admission=ast_digest_admission,
-        _dynamic_relative_import_discovery=_dynamic_relative_import_discovery,
-        _star_modules=out,
-        _dynamic_star_modules=_dynamic_star_modules,
-    )
-    return tuple(dict.fromkeys(out))
 
 
 def _collect_import_scan_requests(

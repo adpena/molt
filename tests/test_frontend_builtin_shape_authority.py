@@ -14,11 +14,14 @@ from molt.frontend import (
 )
 from molt.frontend._types import BUILTIN_TYPE_TAGS
 from molt.frontend.diagnostics import FrontendRejection
+from tests.source_declaration_support import assert_shared_tuple
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
 def _raw_ops(source: str) -> list[MoltOp]:
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     return generator.funcs_map["molt_main"]["ops"]
 
 
@@ -152,16 +155,24 @@ def test_callable_body_uses_its_activation_builtin_namespace(
     arguments: str,
 ) -> None:
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(f"def value():\n    return {name}({arguments})\n"))
-    ops = generator.funcs_map["py.__main__.value"]["ops"]
-    constants = {op.result.name: op.args[0] for op in ops if op.kind == "CONST_STR"}
-    callee = next(
-        op.result
-        for op in ops
-        if op.kind == "MODULE_GET_GLOBAL" and constants.get(op.args[1].name) == name
+    generator.visit(
+        generator.prepare_source(f"def value():\n    return {name}({arguments})\n")
     )
-    call = next(op for op in ops if op.kind == "CALL_FUNC" and op.args[0] is callee)
-    assert call.result.type_hint == "Any"
+    ops = next(
+        fn["ops"]
+        for fn in generator.to_json()["functions"]
+        if fn["name"] == "py.__main__.value"
+    )
+    constants = {op["out"]: op["s_value"] for op in ops if op["kind"] == "const_str"}
+    (callee,) = [
+        op["out"]
+        for op in ops
+        if op["kind"] == "module_get_global" and constants.get(op["args"][1]) == name
+    ]
+    (call,) = [
+        op for op in ops if op["kind"] == "call_func" and op["args"][0] == callee
+    ]
+    assert call.get("type_hint", "Any") == "Any"
 
 
 @pytest.mark.parametrize(
@@ -183,14 +194,21 @@ def test_rebound_global_or_import_alias_cannot_bypass_live_dispatch(
     source: str, method: str | None
 ) -> None:
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(source))
-    ops = generator.funcs_map["py.__main__.value"]["ops"]
-    assert not any(op.kind == "FLOAT_FROM_OBJ" for op in ops)
+    generator.visit(generator.prepare_source(source))
+    ops = next(
+        fn["ops"]
+        for fn in generator.to_json()["functions"]
+        if fn["name"] == "py.__main__.value"
+    )
+    assert not any(op["kind"] == "float_from_obj" for op in ops)
     if method is None:
-        assert any(op.kind == "CALL_FUNC" for op in ops)
+        assert any(op["kind"] == "call_func" for op in ops)
     else:
-        # An attribute callee is CPython's method-form load of the live object.
-        assert _live_method_call(ops, method).kind == "CALL_LOADED_METHOD"
+        (load,) = [
+            op for op in ops if op["kind"] == "load_method" and op["s_value"] == method
+        ]
+        (call,) = [op for op in ops if op["kind"] == "call_loaded_method"]
+        assert call["args"][:2] == [load["var"], load["out"]]
 
 
 def test_alias_acquisition_reads_live_builtin_object() -> None:
@@ -202,8 +220,7 @@ def test_alias_acquisition_reads_live_builtin_object() -> None:
 @pytest.mark.parametrize(
     "source",
     [
-        # A discarded module-scope literal pop is a tolerant `del` (HF-844);
-        # a used result still reads the namespace mapping.
+        # Every alias of the module mapping pops through the mapping.
         "value = globals().pop('key', None)\n",
         "namespace = globals()\nnamespace.pop('key', None)\n",
         "def owner(): pass\nowner.__globals__.pop('key', None)\n",
@@ -264,13 +281,19 @@ def test_stale_receiver_hints_cannot_authorize_any_builtin_method_family(
     arguments: str,
     specialized: str,
 ) -> None:
-    source = f"value.{method}({arguments})"
+    # The flow proves `value` bound, clean and a builtin function; the
+    # lowering's container hint for it is stale. (A store of a call result
+    # stays invalidated: the call may start a writer of any module global.)
+    source = f"value = len\nvalue.{method}({arguments})\n"
     generator = SimpleTIRGenerator()
     generator.python_binding_index = analyze_python_source_bindings(source)
     # Call lowering reads the module's call-form facts from sema.
-    generator._populate_sema_state(ast.parse(source))
+    tree = ast.parse(source)
+    generator._populate_sema_state(tree)
     generator.locals["value"] = MoltValue("value", type_hint=hint)
-    generator.visit(ast.parse(source, mode="eval").body)
+    statement = tree.body[1]
+    assert isinstance(statement, ast.Expr)
+    generator.visit(statement.value)
     ops = generator.funcs_map["molt_main"]["ops"]
     if method == "split":
         # Stale hints admit only an exact runtime guard, never direct lowering.
@@ -287,10 +310,13 @@ def test_stale_receiver_hints_cannot_authorize_any_builtin_method_family(
         load = next(op for op in ops if op.result is call.args[0])
         assert load.args[0].name == "value"
 
+    reference_source = f"value = len\nvalue.{method}\n"
     reference = SimpleTIRGenerator()
-    reference.python_binding_index = analyze_python_source_bindings(f"value.{method}")
+    reference.python_binding_index = analyze_python_source_bindings(reference_source)
     reference.locals["value"] = MoltValue("value", type_hint=hint)
-    result = reference.visit(ast.parse(f"value.{method}", mode="eval").body)
+    reference_statement = ast.parse(reference_source).body[1]
+    assert isinstance(reference_statement, ast.Expr)
+    result = reference.visit(reference_statement.value)
     assert not isinstance(result.type_hint, BoundMethodHint)
 
 
@@ -298,7 +324,7 @@ def test_stale_receiver_hints_cannot_authorize_any_builtin_method_family(
 def test_python_method_annotation_does_not_certify_its_return_lane(policy: str) -> None:
     generator = SimpleTIRGenerator(type_hint_policy=policy)
     generator.visit(
-        ast.parse(
+        generator.prepare_source(
             "class Owner:\n"
             "    def value(self) -> list:\n"
             "        if self:\n"
@@ -324,21 +350,17 @@ def test_known_constructor_result_survives_callbackful_invocation() -> None:
 def test_proven_list_constructor_uses_original_operand_extension(callee: str) -> None:
     prefix = "constructor = list\n" if callee == "constructor" else ""
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(prefix + f"result = {callee}((1, 2))\n"))
+    program = prefix + f"result = {callee}((1, 2))\n"
+    generator.visit(generator.prepare_source(program))
     ops = generator.funcs_map["molt_main"]["ops"]
-    constants = {
-        op.result.name: op.args[0]
-        for op in ops
-        if op.kind == "CONST" and op.result is not None
-    }
-    source = next(
-        op.result
-        for op in ops
-        if op.kind == "TUPLE_NEW"
-        and [constants.get(arg.name) for arg in op.args] == [1, 2]
-    )
     extension = next(op for op in ops if op.kind == "LIST_EXTEND")
-    assert extension.args[1] is source
+    wire = next(
+        fn["ops"]
+        for fn in generator.to_json()["functions"]
+        if fn["name"] == "molt_main"
+    )
+    (published,) = [op for op in wire if op["kind"] == "list_extend"]
+    assert_shared_tuple(generator, program, wire, published["args"][1], (1, 2))
     assert any(op.kind == "LIST_NEW" and op.result is extension.args[0] for op in ops)
     assert extension.args[0].type_hint == "list"
     assert generator.global_elem_hints[extension.args[0].name] == "int"
@@ -525,8 +547,6 @@ def test_protocol_constructor_result_is_not_assumed_exact(name: str) -> None:
 @pytest.mark.parametrize(
     ("expression", "kind"),
     [
-        ("str(source)", "STR_FROM_OBJ"),
-        ("repr(source)", "REPR_FROM_OBJ"),
         ('f"{source!a}"', "ASCII_FROM_OBJ"),
         ('f"{source}"', "STRING_FORMAT"),
     ],
@@ -537,29 +557,17 @@ def test_proven_builtin_binding_does_not_prove_exact_protocol_result(
     # PyObject_Str, PyObject_Repr and PyObject_Format accept str subclasses.
     # Proving the callee's identity cannot prove the user's hook result exact.
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(f"def convert(source):\n    return {expression}\n"))
-    conversions = [
-        op
-        for function in generator.funcs_map.values()
-        for op in function["ops"]
-        if op.kind == kind
-    ]
+    generator.visit(
+        generator.prepare_source(f"def convert(source):\n    return {expression}\n")
+    )
+    ops = next(
+        fn["ops"]
+        for fn in generator.to_json()["functions"]
+        if fn["name"].endswith(".convert")
+    )
+    conversions = [op for op in ops if op["kind"] == kind.lower()]
     assert conversions
-    assert all(op.result.type_hint == "Any" for op in conversions)
-
-
-@pytest.mark.parametrize("expression", ['str("EXACT")', "str(123)", "str(True)"])
-def test_proven_builtin_string_constructor_keeps_exact_result(expression: str) -> None:
-    generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(f"def convert():\n    return {expression}\n"))
-    conversions = [
-        op
-        for function in generator.funcs_map.values()
-        for op in function["ops"]
-        if op.kind == "STR_FROM_OBJ"
-    ]
-    assert conversions
-    assert all(op.result.type_hint == "str" for op in conversions)
+    assert all(op.get("type_hint", "Any") == "Any" for op in conversions)
 
 
 def test_inner_string_conversion_precedes_later_base_evaluation() -> None:

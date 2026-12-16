@@ -214,7 +214,6 @@ FrontendOpKind = Literal[
     'EXCEPTION_NEW_BUILTIN',
     'EXCEPTION_NEW_BUILTIN_EMPTY',
     'EXCEPTION_NEW_BUILTIN_ONE',
-    'EXCEPTION_NEW_FROM_CLASS',
     'EXCEPTION_PENDING',
     'EXCEPTION_POP',
     'EXCEPTION_PUSH',
@@ -265,14 +264,12 @@ FrontendOpKind = Literal[
     'GETATTR_GENERIC_PTR',
     'GETATTR_NAME',
     'GETATTR_NAME_DEFAULT',
-    'GETATTR_SPECIAL_OBJ',
     'GETFRAME',
     'GET_ATTR',
     'GET_ATTR_GENERIC_OBJ',
     'GET_ATTR_GENERIC_PTR',
     'GET_ATTR_NAME',
     'GET_ATTR_NAME_DEFAULT',
-    'GET_ATTR_SPECIAL_OBJ',
     'GET_ITEM',
     'GET_ITER',
     'GLOBAL_SLOT_GET',
@@ -748,7 +745,6 @@ WireOpKind = Literal[
     'exception_new_builtin',
     'exception_new_builtin_empty',
     'exception_new_builtin_one',
-    'exception_new_from_class',
     'exception_pending',
     'exception_pop',
     'exception_push',
@@ -799,7 +795,6 @@ WireOpKind = Literal[
     'get_attr_generic_ptr',
     'get_attr_name',
     'get_attr_name_default',
-    'get_attr_special_obj',
     'get_item',
     'get_iter',
     'getframe',
@@ -1257,7 +1252,6 @@ class FrontendKinds:
     EXCEPTION_NEW_BUILTIN: Final = 'EXCEPTION_NEW_BUILTIN'
     EXCEPTION_NEW_BUILTIN_EMPTY: Final = 'EXCEPTION_NEW_BUILTIN_EMPTY'
     EXCEPTION_NEW_BUILTIN_ONE: Final = 'EXCEPTION_NEW_BUILTIN_ONE'
-    EXCEPTION_NEW_FROM_CLASS: Final = 'EXCEPTION_NEW_FROM_CLASS'
     EXCEPTION_PENDING: Final = 'EXCEPTION_PENDING'
     EXCEPTION_POP: Final = 'EXCEPTION_POP'
     EXCEPTION_PUSH: Final = 'EXCEPTION_PUSH'
@@ -1308,14 +1302,12 @@ class FrontendKinds:
     GETATTR_GENERIC_PTR: Final = 'GETATTR_GENERIC_PTR'
     GETATTR_NAME: Final = 'GETATTR_NAME'
     GETATTR_NAME_DEFAULT: Final = 'GETATTR_NAME_DEFAULT'
-    GETATTR_SPECIAL_OBJ: Final = 'GETATTR_SPECIAL_OBJ'
     GETFRAME: Final = 'GETFRAME'
     GET_ATTR: Final = 'GET_ATTR'
     GET_ATTR_GENERIC_OBJ: Final = 'GET_ATTR_GENERIC_OBJ'
     GET_ATTR_GENERIC_PTR: Final = 'GET_ATTR_GENERIC_PTR'
     GET_ATTR_NAME: Final = 'GET_ATTR_NAME'
     GET_ATTR_NAME_DEFAULT: Final = 'GET_ATTR_NAME_DEFAULT'
-    GET_ATTR_SPECIAL_OBJ: Final = 'GET_ATTR_SPECIAL_OBJ'
     GET_ITEM: Final = 'GET_ITEM'
     GET_ITER: Final = 'GET_ITER'
     GLOBAL_SLOT_GET: Final = 'GLOBAL_SLOT_GET'
@@ -1791,7 +1783,6 @@ class WireKinds:
     EXCEPTION_NEW_BUILTIN: Final = 'exception_new_builtin'
     EXCEPTION_NEW_BUILTIN_EMPTY: Final = 'exception_new_builtin_empty'
     EXCEPTION_NEW_BUILTIN_ONE: Final = 'exception_new_builtin_one'
-    EXCEPTION_NEW_FROM_CLASS: Final = 'exception_new_from_class'
     EXCEPTION_PENDING: Final = 'exception_pending'
     EXCEPTION_POP: Final = 'exception_pop'
     EXCEPTION_PUSH: Final = 'exception_push'
@@ -1842,7 +1833,6 @@ class WireKinds:
     GET_ATTR_GENERIC_PTR: Final = 'get_attr_generic_ptr'
     GET_ATTR_NAME: Final = 'get_attr_name'
     GET_ATTR_NAME_DEFAULT: Final = 'get_attr_name_default'
-    GET_ATTR_SPECIAL_OBJ: Final = 'get_attr_special_obj'
     GET_ITEM: Final = 'get_item'
     GET_ITER: Final = 'get_iter'
     GETFRAME: Final = 'getframe'
@@ -2299,7 +2289,6 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'EXCEPTION_NEW_BUILTIN': 'exception_new_builtin',
     'EXCEPTION_NEW_BUILTIN_EMPTY': 'exception_new_builtin_empty',
     'EXCEPTION_NEW_BUILTIN_ONE': 'exception_new_builtin_one',
-    'EXCEPTION_NEW_FROM_CLASS': 'exception_new_from_class',
     'EXCEPTION_PENDING': 'exception_pending',
     'EXCEPTION_POP': 'exception_pop',
     'EXCEPTION_PUSH': 'exception_push',
@@ -2351,7 +2340,6 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'GET_ATTR_GENERIC_PTR': 'get_attr_generic_ptr',
     'GET_ATTR_NAME': 'get_attr_name',
     'GET_ATTR_NAME_DEFAULT': 'get_attr_name_default',
-    'GET_ATTR_SPECIAL_OBJ': 'get_attr_special_obj',
     'GET_ITEM': 'get_item',
     'GET_ITER': 'get_iter',
     'GLOBAL_SLOT_GET': 'global_slot_get',
@@ -2828,7 +2816,6 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "exception_new_builtin",
         "exception_new_builtin_empty",
         "exception_new_builtin_one",
-        "exception_new_from_class",
         "exception_pending",
         "exception_pop",
         "exception_push",
@@ -2879,7 +2866,6 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "get_attr_generic_ptr",
         "get_attr_name",
         "get_attr_name_default",
-        "get_attr_special_obj",
         "get_item",
         "get_iter",
         "getframe",
@@ -3338,7 +3324,6 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "EXCEPTION_NEW_BUILTIN",
         "EXCEPTION_NEW_BUILTIN_EMPTY",
         "EXCEPTION_NEW_BUILTIN_ONE",
-        "EXCEPTION_NEW_FROM_CLASS",
         "EXCEPTION_PENDING",
         "EXCEPTION_POP",
         "EXCEPTION_PUSH",
@@ -3389,14 +3374,12 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "GETATTR_GENERIC_PTR",
         "GETATTR_NAME",
         "GETATTR_NAME_DEFAULT",
-        "GETATTR_SPECIAL_OBJ",
         "GETFRAME",
         "GET_ATTR",
         "GET_ATTR_GENERIC_OBJ",
         "GET_ATTR_GENERIC_PTR",
         "GET_ATTR_NAME",
         "GET_ATTR_NAME_DEFAULT",
-        "GET_ATTR_SPECIAL_OBJ",
         "GET_ITEM",
         "GET_ITER",
         "GLOBAL_SLOT_GET",
@@ -4328,7 +4311,6 @@ FRONTEND_ARBITRARY_HEAP_EFFECT: dict[FrontendOpKind, bool] = {
     "GETATTR_GENERIC_PTR": True,
     "GETATTR_NAME": True,
     "GETATTR_NAME_DEFAULT": True,
-    "GETATTR_SPECIAL_OBJ": True,
     "GET_ATTR": True,
     "GET_ATTR_GENERIC_OBJ": True,
     "GET_ATTR_GENERIC_PTR": True,
@@ -4760,7 +4742,6 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
     "exception_new_builtin": 4,
     "exception_new_builtin_empty": 4,
     "exception_new_builtin_one": 4,
-    "exception_new_from_class": 4,
     "exception_pending": 4,
     "exception_pop": 4,
     "exception_push": 4,
@@ -5419,7 +5400,6 @@ BINARY_IMAGE_HEAP_ALLOC_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "exception_new_builtin",
         "exception_new_builtin_empty",
         "exception_new_builtin_one",
-        "exception_new_from_class",
         "frozenset_new",
         "list_new",
         "object_new_bound",
@@ -5513,7 +5493,6 @@ BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "exception_new_builtin",
         "exception_new_builtin_empty",
         "exception_new_builtin_one",
-        "exception_new_from_class",
         "exception_pop",
         "exception_push",
         "exception_set_last",
@@ -5537,7 +5516,6 @@ BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "gen_send",
         "gen_throw",
         "get_attr_name_default",
-        "get_attr_special_obj",
         "getframe",
         "has_attr_name",
         "id",

@@ -5,7 +5,6 @@ from molt import compiled_symbols
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 
-import ast
 from functools import partial
 import inspect
 from pathlib import Path
@@ -24,6 +23,8 @@ from molt.cli.models import (
 )
 from molt.cli.module_source import _ModuleSourceLease
 from molt.frontend import SimpleTIRGenerator
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 _FRONTEND_EXECUTION_NAMES = (
     "_consume_frontend_module_result",
@@ -166,7 +167,7 @@ def test_parallel_persistence_seeds_follow_parent_received_body_owners(
     path.write_bytes(b"def answer(value):\n    return value + 1\n")
     lease = _ModuleSourceLease.path_backed(path)
     generator = SimpleTIRGenerator(module_name="m")
-    generator.visit(ast.parse(path.read_bytes()))
+    generator.visit(generator.prepare_source(path.read_text(encoding="utf-8")))
     document = generator.to_json(scope="module")
     worker_result = frontend_worker._module_frontend_payload(
         generator,
@@ -348,7 +349,7 @@ def test_module_result_consumer_keeps_canonical_records(
     path.write_bytes(b"VALUE = 1\n")
     lease = _ModuleSourceLease.path_backed(path)
     generator = SimpleTIRGenerator(module_name="m")
-    generator.visit(ast.parse(path.read_bytes()))
+    generator.visit(generator.prepare_source(path.read_text(encoding="utf-8")))
     document = generator.to_json(scope="module")
     result = frontend_worker._module_frontend_payload(
         generator,

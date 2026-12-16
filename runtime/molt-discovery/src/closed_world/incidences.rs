@@ -40,6 +40,10 @@ impl<C: Eq + Hash, D: Eq + Hash> Incidences<C, D> {
         self.demands.iter()
     }
 
+    pub fn candidates(&self) -> impl Iterator<Item = &C> {
+        self.candidates.iter()
+    }
+
     /// Dispatch every newly enabled pair before advancing the cursors.
     /// Consequences that feed this value are queued for the next visit.
     pub fn drain(&mut self, mut dispatch: impl FnMut(&C, &D)) {

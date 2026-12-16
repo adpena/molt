@@ -196,7 +196,7 @@ class PythonSourceCallDispatch(StrEnum):
 
 class ResolvedInitializer(NamedTuple):
     """A class statement whose initializer only resolved constructions enter
-    (``PythonSourceDemands.resolved_initializers``)."""
+    (``ReceiverFacts.resolved_initializers``)."""
 
     initializer: PythonSourceKey
     owner: PythonSourceKey

@@ -5,6 +5,133 @@
 
 use molt_python_identity::{Bits, IdentityMask, MemberMask, PythonIdentity, PythonMember};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DemandProtocol {
+    Call,
+    Getattr,
+    Init,
+    Class,
+    Dict,
+}
+impl DemandProtocol {
+    pub(crate) fn from_source(name: &str) -> Option<Self> {
+        match name {
+            "__call__" => Some(Self::Call),
+            "__getattr__" => Some(Self::Getattr),
+            "__init__" => Some(Self::Init),
+            "__class__" => Some(Self::Class),
+            "__dict__" => Some(Self::Dict),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DictLookup {
+    Get,
+    Pop,
+    Setdefault,
+}
+impl DictLookup {
+    pub fn from_source(name: &str) -> Option<Self> {
+        match name {
+            "get" => Some(Self::Get),
+            "pop" => Some(Self::Pop),
+            "setdefault" => Some(Self::Setdefault),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContainerMethod {
+    Split,
+    Update,
+    Join,
+    Startswith,
+    Endswith,
+}
+impl ContainerMethod {
+    pub fn from_source(name: &str) -> Option<Self> {
+        match name {
+            "split" => Some(Self::Split),
+            "update" => Some(Self::Update),
+            "join" => Some(Self::Join),
+            "startswith" => Some(Self::Startswith),
+            "endswith" => Some(Self::Endswith),
+            _ => None,
+        }
+    }
+}
+pub fn builtin_guard_mask(identity: PythonIdentity) -> Option<i64> {
+    match identity {
+        PythonIdentity::BUILTIN_BUILD_CLASS => Some(1 << 0),
+        PythonIdentity::BUILTIN_ABS => Some(1 << 1),
+        PythonIdentity::BUILTIN_ALL => Some(1 << 2),
+        PythonIdentity::BUILTIN_ANY => Some(1 << 3),
+        PythonIdentity::BUILTIN_BOOL => Some(1 << 4),
+        PythonIdentity::BUILTIN_BYTEARRAY => Some(1 << 5),
+        PythonIdentity::BUILTIN_BYTES => Some(1 << 6),
+        PythonIdentity::BUILTIN_CALLABLE => Some(1 << 7),
+        PythonIdentity::BUILTIN_CHR => Some(1 << 8),
+        PythonIdentity::BUILTIN_DICT => Some(1 << 9),
+        PythonIdentity::BUILTIN_DIVMOD => Some(1 << 10),
+        PythonIdentity::BUILTIN_ENUMERATE => Some(1 << 11),
+        PythonIdentity::BUILTIN_FILTER => Some(1 << 12),
+        PythonIdentity::BUILTIN_FLOAT => Some(1 << 13),
+        PythonIdentity::BUILTIN_FORMAT => Some(1 << 14),
+        PythonIdentity::BUILTIN_FROZENSET => Some(1 << 15),
+        PythonIdentity::BUILTIN_HASH => Some(1 << 16),
+        PythonIdentity::BUILTIN_ID => Some(1 << 17),
+        PythonIdentity::BUILTIN_INT => Some(1 << 18),
+        PythonIdentity::BUILTIN_ISINSTANCE => Some(1 << 19),
+        PythonIdentity::BUILTIN_ISSUBCLASS => Some(1 << 20),
+        PythonIdentity::BUILTIN_ITER => Some(1 << 21),
+        PythonIdentity::BUILTIN_LEN => Some(1 << 22),
+        PythonIdentity::BUILTIN_LIST => Some(1 << 23),
+        PythonIdentity::BUILTIN_MAP => Some(1 << 24),
+        PythonIdentity::BUILTIN_MAX => Some(1 << 25),
+        PythonIdentity::BUILTIN_MIN => Some(1 << 26),
+        PythonIdentity::BUILTIN_NEXT => Some(1 << 27),
+        PythonIdentity::BUILTIN_OBJECT => Some(1 << 28),
+        PythonIdentity::BUILTIN_ORD => Some(1 << 29),
+        PythonIdentity::BUILTIN_PRINT => Some(1 << 30),
+        PythonIdentity::BUILTIN_RANGE => Some(1 << 31),
+        PythonIdentity::BUILTIN_REPR => Some(1 << 32),
+        PythonIdentity::BUILTIN_REVERSED => Some(1 << 33),
+        PythonIdentity::BUILTIN_SET => Some(1 << 34),
+        PythonIdentity::BUILTIN_SLICE => Some(1 << 35),
+        PythonIdentity::BUILTIN_SORTED => Some(1 << 36),
+        PythonIdentity::BUILTIN_STR => Some(1 << 37),
+        PythonIdentity::BUILTIN_SUM => Some(1 << 38),
+        PythonIdentity::BUILTIN_SUPER => Some(1 << 39),
+        PythonIdentity::BUILTIN_TUPLE => Some(1 << 40),
+        PythonIdentity::BUILTIN_TYPE => Some(1 << 41),
+        PythonIdentity::BUILTIN_ZIP => Some(1 << 42),
+        _ => None,
+    }
+}
+pub const FRAME_LOCALS: &str = "f_locals";
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FrameSource {
+    Link,
+    Suspension,
+    Factory,
+    Callback,
+}
+pub fn frame_source(module: Option<&str>, member: &str) -> Option<FrameSource> {
+    match (module, member) {
+        (_, "f_back") => Some(FrameSource::Link),
+        (_, "tb_frame") => Some(FrameSource::Link),
+        (_, "gi_frame") => Some(FrameSource::Suspension),
+        (_, "cr_frame") => Some(FrameSource::Suspension),
+        (_, "ag_frame") => Some(FrameSource::Suspension),
+        (None | Some("sys"), "_getframe") => Some(FrameSource::Factory),
+        (None | Some("inspect"), "currentframe") => Some(FrameSource::Factory),
+        (None | Some("sys"), "settrace") => Some(FrameSource::Callback),
+        (None | Some("sys"), "setprofile") => Some(FrameSource::Callback),
+        _ => None,
+    }
+}
+
 /// `SourceDemandPhase`: why a source value's deferred code may run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DemandPhase {
@@ -177,9 +304,57 @@ pub const SENTINEL_IDENTITIES: IdentityMask = UNKNOWN_IDENTITY;
 pub const NO_INVALID_MEMBERS: MemberMask = MemberMask::EMPTY;
 pub const ALL_INVALID_MEMBERS: MemberMask =
     Bits([0xffffffffffffffff, 0xffffffffffffffff, 0x00000001ffffffff]);
+pub const TYPING_MODULE: &str = "typing";
+pub const TEMPLATE_MODULE: &str = "string.templatelib";
+pub const TYPE_PARAMETERS: &str = "__type_params__";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyntaxMember {
+    Parameter,
+    Evaluators,
+    Alias,
+    Generic,
+    Unpack,
+    Template,
+    Interpolation,
+}
+impl SyntaxMember {
+    pub const fn binding(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Parameter => (TYPING_MODULE, "_molt_type_param"),
+            Self::Evaluators => (TYPING_MODULE, "_molt_type_param_set_evaluators"),
+            Self::Alias => (TYPING_MODULE, "_molt_type_alias"),
+            Self::Unpack => (TYPING_MODULE, "Unpack"),
+            Self::Generic => (TYPING_MODULE, "Generic"),
+            Self::Template => (TEMPLATE_MODULE, "Template"),
+            Self::Interpolation => (TEMPLATE_MODULE, "Interpolation"),
+        }
+    }
+}
 
 /// The module attributes the import protocol reads on a done module.
 pub const IMPORT_SPEC_ATTRIBUTES: [&str; 3] = ["__spec__", "__class__", "__path__"];
+
+pub const IMPORT_SPEC_INITIALIZING: &str = "_initializing";
+
+/// An attribute whose write changes an instance's type or a closure
+/// cell's contents (`identity_write`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum IdentityWrite {
+    InstanceClass,
+    CellContents,
+}
+
+impl IdentityWrite {
+    pub const ALL: [Self; 2] = [Self::InstanceClass, Self::CellContents];
+
+    /// The attribute's spelling, for matching source names.
+    pub const fn attribute(self) -> &'static str {
+        match self {
+            Self::InstanceClass => "__class__",
+            Self::CellContents => "cell_contents",
+        }
+    }
+}
 
 /// An exact builtin container kind with catalogued native descriptors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -192,577 +367,73 @@ pub enum BuiltinContainer {
     Bytearray,
 }
 
-/// Whether a native descriptor of `kind` directly writes its receiver
-/// (`builtin_method_writes_receiver`); unknown descriptors cannot.
-pub fn builtin_method_writes_receiver(kind: BuiltinContainer, method: &str) -> bool {
-    match kind {
-        BuiltinContainer::List => matches!(
-            method,
-            "__delitem__"
-                | "__iadd__"
-                | "__imul__"
-                | "__init__"
-                | "__setitem__"
-                | "append"
-                | "clear"
-                | "extend"
-                | "insert"
-                | "pop"
-                | "remove"
-                | "reverse"
-                | "sort"
-        ),
-        BuiltinContainer::Dict => matches!(
-            method,
-            "__delitem__"
-                | "__init__"
-                | "__ior__"
-                | "__setitem__"
-                | "clear"
-                | "pop"
-                | "popitem"
-                | "setdefault"
-                | "update"
-        ),
-        BuiltinContainer::Tuple => false,
-        BuiltinContainer::Str => false,
-        BuiltinContainer::Bytes => false,
-        BuiltinContainer::Bytearray => false,
-    }
+/// Which entries a receiver write may change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MappingWriteScope {
+    Key,
+    Update,
+    Contents,
 }
 
-/// Whether `kind` has a catalogued native descriptor `method`
-/// (`builtin_method_descriptor_known`).
-pub fn builtin_method_descriptor_known(kind: BuiltinContainer, method: &str) -> bool {
-    match kind {
-        BuiltinContainer::List => matches!(
-            method,
-            "__add__"
-                | "__class_getitem__"
-                | "__contains__"
-                | "__delitem__"
-                | "__eq__"
-                | "__ge__"
-                | "__getattribute__"
-                | "__getitem__"
-                | "__gt__"
-                | "__iadd__"
-                | "__imul__"
-                | "__init__"
-                | "__iter__"
-                | "__le__"
-                | "__len__"
-                | "__lt__"
-                | "__mul__"
-                | "__ne__"
-                | "__new__"
-                | "__repr__"
-                | "__reversed__"
-                | "__rmul__"
-                | "__setitem__"
-                | "__sizeof__"
-                | "append"
-                | "clear"
-                | "copy"
-                | "count"
-                | "extend"
-                | "index"
-                | "insert"
-                | "pop"
-                | "remove"
-                | "reverse"
-                | "sort"
-        ),
-        BuiltinContainer::Dict => matches!(
-            method,
-            "__class_getitem__"
-                | "__contains__"
-                | "__delitem__"
-                | "__eq__"
-                | "__ge__"
-                | "__getattribute__"
-                | "__getitem__"
-                | "__gt__"
-                | "__init__"
-                | "__ior__"
-                | "__iter__"
-                | "__le__"
-                | "__len__"
-                | "__lt__"
-                | "__ne__"
-                | "__new__"
-                | "__or__"
-                | "__repr__"
-                | "__reversed__"
-                | "__ror__"
-                | "__setitem__"
-                | "__sizeof__"
-                | "clear"
-                | "copy"
-                | "fromkeys"
-                | "get"
-                | "items"
-                | "keys"
-                | "pop"
-                | "popitem"
-                | "setdefault"
-                | "update"
-                | "values"
-        ),
-        BuiltinContainer::Tuple => matches!(method, "count" | "index"),
-        BuiltinContainer::Str => matches!(
-            method,
-            "find"
-                | "split"
-                | "replace"
-                | "startswith"
-                | "endswith"
-                | "count"
-                | "join"
-                | "lstrip"
-                | "rstrip"
-                | "strip"
-        ),
-        BuiltinContainer::Bytes => matches!(
-            method,
-            "find" | "split" | "replace" | "startswith" | "endswith" | "count" | "join"
-        ),
-        BuiltinContainer::Bytearray => matches!(
-            method,
-            "find" | "split" | "replace" | "startswith" | "endswith" | "count" | "join"
-        ),
-    }
+/// What a native descriptor does to its receiver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinMethodEffect {
+    /// Reads the receiver.
+    Observes,
+    /// Changes the receiver directly.
+    Writes(MappingWriteScope),
+    /// Returns the receiver's members, so a bound writer can escape.
+    Binds,
 }
 
-/// The builtin a module-level name reads when no binding shadows it,
-/// with the `builtins` member that guards it (`BUILTIN_IDENTITIES`).
-pub fn builtin_identity(name: &str) -> Option<(PythonIdentity, PythonMember)> {
-    Some(match name {
-        "__build_class__" => (
-            PythonIdentity::BUILTIN_BUILD_CLASS,
-            PythonMember::BUILTINS_BUILD_CLASS,
-        ),
-        "__import__" => (
-            PythonIdentity::BUILTINS_IMPORT,
-            PythonMember::BUILTINS_IMPORT,
-        ),
-        "globals" => (
-            PythonIdentity::BUILTIN_GLOBALS,
-            PythonMember::BUILTINS_GLOBALS,
-        ),
-        "locals" => (
-            PythonIdentity::BUILTIN_LOCALS,
-            PythonMember::BUILTINS_LOCALS,
-        ),
-        "vars" => (PythonIdentity::BUILTIN_VARS, PythonMember::BUILTINS_VARS),
-        "setattr" => (
-            PythonIdentity::BUILTIN_SETATTR,
-            PythonMember::BUILTINS_SETATTR,
-        ),
-        "getattr" => (
-            PythonIdentity::BUILTIN_GETATTR,
-            PythonMember::BUILTINS_GETATTR,
-        ),
-        "hasattr" => (
-            PythonIdentity::BUILTIN_HASATTR,
-            PythonMember::BUILTINS_HASATTR,
-        ),
-        "delattr" => (
-            PythonIdentity::BUILTIN_DELATTR,
-            PythonMember::BUILTINS_DELATTR,
-        ),
-        "eval" => (PythonIdentity::BUILTIN_EVAL, PythonMember::BUILTINS_EVAL),
-        "exec" => (PythonIdentity::BUILTIN_EXEC, PythonMember::BUILTINS_EXEC),
-        "bool" => (PythonIdentity::BUILTIN_BOOL, PythonMember::BUILTINS_BOOL),
-        "bytearray" => (
-            PythonIdentity::BUILTIN_BYTEARRAY,
-            PythonMember::BUILTINS_BYTEARRAY,
-        ),
-        "bytes" => (PythonIdentity::BUILTIN_BYTES, PythonMember::BUILTINS_BYTES),
-        "complex" => (
-            PythonIdentity::BUILTIN_COMPLEX,
-            PythonMember::BUILTINS_COMPLEX,
-        ),
-        "dict" => (PythonIdentity::BUILTIN_DICT, PythonMember::BUILTINS_DICT),
-        "float" => (PythonIdentity::BUILTIN_FLOAT, PythonMember::BUILTINS_FLOAT),
-        "frozenset" => (
-            PythonIdentity::BUILTIN_FROZENSET,
-            PythonMember::BUILTINS_FROZENSET,
-        ),
-        "int" => (PythonIdentity::BUILTIN_INT, PythonMember::BUILTINS_INT),
-        "len" => (PythonIdentity::BUILTIN_LEN, PythonMember::BUILTINS_LEN),
-        "list" => (PythonIdentity::BUILTIN_LIST, PythonMember::BUILTINS_LIST),
-        "open" => (PythonIdentity::BUILTIN_OPEN, PythonMember::BUILTINS_OPEN),
-        "range" => (PythonIdentity::BUILTIN_RANGE, PythonMember::BUILTINS_RANGE),
-        "set" => (PythonIdentity::BUILTIN_SET, PythonMember::BUILTINS_SET),
-        "str" => (PythonIdentity::BUILTIN_STR, PythonMember::BUILTINS_STR),
-        "tuple" => (PythonIdentity::BUILTIN_TUPLE, PythonMember::BUILTINS_TUPLE),
-        "classmethod" => (
-            PythonIdentity::BUILTIN_CLASSMETHOD,
-            PythonMember::BUILTINS_CLASSMETHOD,
-        ),
-        "staticmethod" => (
-            PythonIdentity::BUILTIN_STATICMETHOD,
-            PythonMember::BUILTINS_STATICMETHOD,
-        ),
-        "property" => (
-            PythonIdentity::BUILTIN_PROPERTY,
-            PythonMember::BUILTINS_PROPERTY,
-        ),
-        "isinstance" => (
-            PythonIdentity::BUILTIN_ISINSTANCE,
-            PythonMember::BUILTINS_ISINSTANCE,
-        ),
-        "issubclass" => (
-            PythonIdentity::BUILTIN_ISSUBCLASS,
-            PythonMember::BUILTINS_ISSUBCLASS,
-        ),
-        "abs" => (PythonIdentity::BUILTIN_ABS, PythonMember::BUILTINS_ABS),
-        "aiter" => (PythonIdentity::BUILTIN_AITER, PythonMember::BUILTINS_AITER),
-        "all" => (PythonIdentity::BUILTIN_ALL, PythonMember::BUILTINS_ALL),
-        "anext" => (PythonIdentity::BUILTIN_ANEXT, PythonMember::BUILTINS_ANEXT),
-        "any" => (PythonIdentity::BUILTIN_ANY, PythonMember::BUILTINS_ANY),
-        "ascii" => (PythonIdentity::BUILTIN_ASCII, PythonMember::BUILTINS_ASCII),
-        "bin" => (PythonIdentity::BUILTIN_BIN, PythonMember::BUILTINS_BIN),
-        "callable" => (
-            PythonIdentity::BUILTIN_CALLABLE,
-            PythonMember::BUILTINS_CALLABLE,
-        ),
-        "chr" => (PythonIdentity::BUILTIN_CHR, PythonMember::BUILTINS_CHR),
-        "compile" => (
-            PythonIdentity::BUILTIN_COMPILE,
-            PythonMember::BUILTINS_COMPILE,
-        ),
-        "dir" => (PythonIdentity::BUILTIN_DIR, PythonMember::BUILTINS_DIR),
-        "divmod" => (
-            PythonIdentity::BUILTIN_DIVMOD,
-            PythonMember::BUILTINS_DIVMOD,
-        ),
-        "enumerate" => (
-            PythonIdentity::BUILTIN_ENUMERATE,
-            PythonMember::BUILTINS_ENUMERATE,
-        ),
-        "filter" => (
-            PythonIdentity::BUILTIN_FILTER,
-            PythonMember::BUILTINS_FILTER,
-        ),
-        "format" => (
-            PythonIdentity::BUILTIN_FORMAT,
-            PythonMember::BUILTINS_FORMAT,
-        ),
-        "hash" => (PythonIdentity::BUILTIN_HASH, PythonMember::BUILTINS_HASH),
-        "hex" => (PythonIdentity::BUILTIN_HEX, PythonMember::BUILTINS_HEX),
-        "id" => (PythonIdentity::BUILTIN_ID, PythonMember::BUILTINS_ID),
-        "iter" => (PythonIdentity::BUILTIN_ITER, PythonMember::BUILTINS_ITER),
-        "map" => (PythonIdentity::BUILTIN_MAP, PythonMember::BUILTINS_MAP),
-        "max" => (PythonIdentity::BUILTIN_MAX, PythonMember::BUILTINS_MAX),
-        "min" => (PythonIdentity::BUILTIN_MIN, PythonMember::BUILTINS_MIN),
-        "next" => (PythonIdentity::BUILTIN_NEXT, PythonMember::BUILTINS_NEXT),
-        "object" => (
-            PythonIdentity::BUILTIN_OBJECT,
-            PythonMember::BUILTINS_OBJECT,
-        ),
-        "oct" => (PythonIdentity::BUILTIN_OCT, PythonMember::BUILTINS_OCT),
-        "ord" => (PythonIdentity::BUILTIN_ORD, PythonMember::BUILTINS_ORD),
-        "print" => (PythonIdentity::BUILTIN_PRINT, PythonMember::BUILTINS_PRINT),
-        "repr" => (PythonIdentity::BUILTIN_REPR, PythonMember::BUILTINS_REPR),
-        "reversed" => (
-            PythonIdentity::BUILTIN_REVERSED,
-            PythonMember::BUILTINS_REVERSED,
-        ),
-        "slice" => (PythonIdentity::BUILTIN_SLICE, PythonMember::BUILTINS_SLICE),
-        "sorted" => (
-            PythonIdentity::BUILTIN_SORTED,
-            PythonMember::BUILTINS_SORTED,
-        ),
-        "sum" => (PythonIdentity::BUILTIN_SUM, PythonMember::BUILTINS_SUM),
-        "super" => (PythonIdentity::BUILTIN_SUPER, PythonMember::BUILTINS_SUPER),
-        "type" => (PythonIdentity::BUILTIN_TYPE, PythonMember::BUILTINS_TYPE),
-        "zip" => (PythonIdentity::BUILTIN_ZIP, PythonMember::BUILTINS_ZIP),
-        "Ellipsis" => (
-            PythonIdentity::BUILTIN_ELLIPSIS,
-            PythonMember::BUILTINS_ELLIPSIS,
-        ),
-        "NotImplemented" => (
-            PythonIdentity::BUILTIN_NOTIMPLEMENTED,
-            PythonMember::BUILTINS_NOTIMPLEMENTED,
-        ),
-        "ArithmeticError" => (
-            PythonIdentity::BUILTIN_ARITHMETICERROR,
-            PythonMember::BUILTINS_ARITHMETICERROR,
-        ),
-        "AssertionError" => (
-            PythonIdentity::BUILTIN_ASSERTIONERROR,
-            PythonMember::BUILTINS_ASSERTIONERROR,
-        ),
-        "AttributeError" => (
-            PythonIdentity::BUILTIN_ATTRIBUTEERROR,
-            PythonMember::BUILTINS_ATTRIBUTEERROR,
-        ),
-        "BaseException" => (
-            PythonIdentity::BUILTIN_BASEEXCEPTION,
-            PythonMember::BUILTINS_BASEEXCEPTION,
-        ),
-        "BaseExceptionGroup" => (
-            PythonIdentity::BUILTIN_BASEEXCEPTIONGROUP,
-            PythonMember::BUILTINS_BASEEXCEPTIONGROUP,
-        ),
-        "BlockingIOError" => (
-            PythonIdentity::BUILTIN_BLOCKINGIOERROR,
-            PythonMember::BUILTINS_BLOCKINGIOERROR,
-        ),
-        "BrokenPipeError" => (
-            PythonIdentity::BUILTIN_BROKENPIPEERROR,
-            PythonMember::BUILTINS_BROKENPIPEERROR,
-        ),
-        "BufferError" => (
-            PythonIdentity::BUILTIN_BUFFERERROR,
-            PythonMember::BUILTINS_BUFFERERROR,
-        ),
-        "BytesWarning" => (
-            PythonIdentity::BUILTIN_BYTESWARNING,
-            PythonMember::BUILTINS_BYTESWARNING,
-        ),
-        "ChildProcessError" => (
-            PythonIdentity::BUILTIN_CHILDPROCESSERROR,
-            PythonMember::BUILTINS_CHILDPROCESSERROR,
-        ),
-        "ConnectionAbortedError" => (
-            PythonIdentity::BUILTIN_CONNECTIONABORTEDERROR,
-            PythonMember::BUILTINS_CONNECTIONABORTEDERROR,
-        ),
-        "ConnectionError" => (
-            PythonIdentity::BUILTIN_CONNECTIONERROR,
-            PythonMember::BUILTINS_CONNECTIONERROR,
-        ),
-        "ConnectionRefusedError" => (
-            PythonIdentity::BUILTIN_CONNECTIONREFUSEDERROR,
-            PythonMember::BUILTINS_CONNECTIONREFUSEDERROR,
-        ),
-        "ConnectionResetError" => (
-            PythonIdentity::BUILTIN_CONNECTIONRESETERROR,
-            PythonMember::BUILTINS_CONNECTIONRESETERROR,
-        ),
-        "DeprecationWarning" => (
-            PythonIdentity::BUILTIN_DEPRECATIONWARNING,
-            PythonMember::BUILTINS_DEPRECATIONWARNING,
-        ),
-        "EOFError" => (
-            PythonIdentity::BUILTIN_EOFERROR,
-            PythonMember::BUILTINS_EOFERROR,
-        ),
-        "EncodingWarning" => (
-            PythonIdentity::BUILTIN_ENCODINGWARNING,
-            PythonMember::BUILTINS_ENCODINGWARNING,
-        ),
-        "EnvironmentError" => (
-            PythonIdentity::BUILTIN_ENVIRONMENTERROR,
-            PythonMember::BUILTINS_ENVIRONMENTERROR,
-        ),
-        "Exception" => (
-            PythonIdentity::BUILTIN_EXCEPTION,
-            PythonMember::BUILTINS_EXCEPTION,
-        ),
-        "ExceptionGroup" => (
-            PythonIdentity::BUILTIN_EXCEPTIONGROUP,
-            PythonMember::BUILTINS_EXCEPTIONGROUP,
-        ),
-        "FileExistsError" => (
-            PythonIdentity::BUILTIN_FILEEXISTSERROR,
-            PythonMember::BUILTINS_FILEEXISTSERROR,
-        ),
-        "FileNotFoundError" => (
-            PythonIdentity::BUILTIN_FILENOTFOUNDERROR,
-            PythonMember::BUILTINS_FILENOTFOUNDERROR,
-        ),
-        "FloatingPointError" => (
-            PythonIdentity::BUILTIN_FLOATINGPOINTERROR,
-            PythonMember::BUILTINS_FLOATINGPOINTERROR,
-        ),
-        "FutureWarning" => (
-            PythonIdentity::BUILTIN_FUTUREWARNING,
-            PythonMember::BUILTINS_FUTUREWARNING,
-        ),
-        "GeneratorExit" => (
-            PythonIdentity::BUILTIN_GENERATOREXIT,
-            PythonMember::BUILTINS_GENERATOREXIT,
-        ),
-        "IOError" => (
-            PythonIdentity::BUILTIN_IOERROR,
-            PythonMember::BUILTINS_IOERROR,
-        ),
-        "ImportError" => (
-            PythonIdentity::BUILTIN_IMPORTERROR,
-            PythonMember::BUILTINS_IMPORTERROR,
-        ),
-        "ImportWarning" => (
-            PythonIdentity::BUILTIN_IMPORTWARNING,
-            PythonMember::BUILTINS_IMPORTWARNING,
-        ),
-        "IndentationError" => (
-            PythonIdentity::BUILTIN_INDENTATIONERROR,
-            PythonMember::BUILTINS_INDENTATIONERROR,
-        ),
-        "IndexError" => (
-            PythonIdentity::BUILTIN_INDEXERROR,
-            PythonMember::BUILTINS_INDEXERROR,
-        ),
-        "InterruptedError" => (
-            PythonIdentity::BUILTIN_INTERRUPTEDERROR,
-            PythonMember::BUILTINS_INTERRUPTEDERROR,
-        ),
-        "IsADirectoryError" => (
-            PythonIdentity::BUILTIN_ISADIRECTORYERROR,
-            PythonMember::BUILTINS_ISADIRECTORYERROR,
-        ),
-        "KeyError" => (
-            PythonIdentity::BUILTIN_KEYERROR,
-            PythonMember::BUILTINS_KEYERROR,
-        ),
-        "KeyboardInterrupt" => (
-            PythonIdentity::BUILTIN_KEYBOARDINTERRUPT,
-            PythonMember::BUILTINS_KEYBOARDINTERRUPT,
-        ),
-        "LookupError" => (
-            PythonIdentity::BUILTIN_LOOKUPERROR,
-            PythonMember::BUILTINS_LOOKUPERROR,
-        ),
-        "MemoryError" => (
-            PythonIdentity::BUILTIN_MEMORYERROR,
-            PythonMember::BUILTINS_MEMORYERROR,
-        ),
-        "ModuleNotFoundError" => (
-            PythonIdentity::BUILTIN_MODULENOTFOUNDERROR,
-            PythonMember::BUILTINS_MODULENOTFOUNDERROR,
-        ),
-        "NameError" => (
-            PythonIdentity::BUILTIN_NAMEERROR,
-            PythonMember::BUILTINS_NAMEERROR,
-        ),
-        "NotADirectoryError" => (
-            PythonIdentity::BUILTIN_NOTADIRECTORYERROR,
-            PythonMember::BUILTINS_NOTADIRECTORYERROR,
-        ),
-        "NotImplementedError" => (
-            PythonIdentity::BUILTIN_NOTIMPLEMENTEDERROR,
-            PythonMember::BUILTINS_NOTIMPLEMENTEDERROR,
-        ),
-        "OSError" => (
-            PythonIdentity::BUILTIN_OSERROR,
-            PythonMember::BUILTINS_OSERROR,
-        ),
-        "OverflowError" => (
-            PythonIdentity::BUILTIN_OVERFLOWERROR,
-            PythonMember::BUILTINS_OVERFLOWERROR,
-        ),
-        "PendingDeprecationWarning" => (
-            PythonIdentity::BUILTIN_PENDINGDEPRECATIONWARNING,
-            PythonMember::BUILTINS_PENDINGDEPRECATIONWARNING,
-        ),
-        "PermissionError" => (
-            PythonIdentity::BUILTIN_PERMISSIONERROR,
-            PythonMember::BUILTINS_PERMISSIONERROR,
-        ),
-        "ProcessLookupError" => (
-            PythonIdentity::BUILTIN_PROCESSLOOKUPERROR,
-            PythonMember::BUILTINS_PROCESSLOOKUPERROR,
-        ),
-        "RecursionError" => (
-            PythonIdentity::BUILTIN_RECURSIONERROR,
-            PythonMember::BUILTINS_RECURSIONERROR,
-        ),
-        "ReferenceError" => (
-            PythonIdentity::BUILTIN_REFERENCEERROR,
-            PythonMember::BUILTINS_REFERENCEERROR,
-        ),
-        "ResourceWarning" => (
-            PythonIdentity::BUILTIN_RESOURCEWARNING,
-            PythonMember::BUILTINS_RESOURCEWARNING,
-        ),
-        "RuntimeError" => (
-            PythonIdentity::BUILTIN_RUNTIMEERROR,
-            PythonMember::BUILTINS_RUNTIMEERROR,
-        ),
-        "RuntimeWarning" => (
-            PythonIdentity::BUILTIN_RUNTIMEWARNING,
-            PythonMember::BUILTINS_RUNTIMEWARNING,
-        ),
-        "StopAsyncIteration" => (
-            PythonIdentity::BUILTIN_STOPASYNCITERATION,
-            PythonMember::BUILTINS_STOPASYNCITERATION,
-        ),
-        "StopIteration" => (
-            PythonIdentity::BUILTIN_STOPITERATION,
-            PythonMember::BUILTINS_STOPITERATION,
-        ),
-        "SyntaxError" => (
-            PythonIdentity::BUILTIN_SYNTAXERROR,
-            PythonMember::BUILTINS_SYNTAXERROR,
-        ),
-        "SyntaxWarning" => (
-            PythonIdentity::BUILTIN_SYNTAXWARNING,
-            PythonMember::BUILTINS_SYNTAXWARNING,
-        ),
-        "SystemError" => (
-            PythonIdentity::BUILTIN_SYSTEMERROR,
-            PythonMember::BUILTINS_SYSTEMERROR,
-        ),
-        "SystemExit" => (
-            PythonIdentity::BUILTIN_SYSTEMEXIT,
-            PythonMember::BUILTINS_SYSTEMEXIT,
-        ),
-        "TabError" => (
-            PythonIdentity::BUILTIN_TABERROR,
-            PythonMember::BUILTINS_TABERROR,
-        ),
-        "TimeoutError" => (
-            PythonIdentity::BUILTIN_TIMEOUTERROR,
-            PythonMember::BUILTINS_TIMEOUTERROR,
-        ),
-        "TypeError" => (
-            PythonIdentity::BUILTIN_TYPEERROR,
-            PythonMember::BUILTINS_TYPEERROR,
-        ),
-        "UnboundLocalError" => (
-            PythonIdentity::BUILTIN_UNBOUNDLOCALERROR,
-            PythonMember::BUILTINS_UNBOUNDLOCALERROR,
-        ),
-        "UnicodeDecodeError" => (
-            PythonIdentity::BUILTIN_UNICODEDECODEERROR,
-            PythonMember::BUILTINS_UNICODEDECODEERROR,
-        ),
-        "UnicodeEncodeError" => (
-            PythonIdentity::BUILTIN_UNICODEENCODEERROR,
-            PythonMember::BUILTINS_UNICODEENCODEERROR,
-        ),
-        "UnicodeError" => (
-            PythonIdentity::BUILTIN_UNICODEERROR,
-            PythonMember::BUILTINS_UNICODEERROR,
-        ),
-        "UnicodeTranslateError" => (
-            PythonIdentity::BUILTIN_UNICODETRANSLATEERROR,
-            PythonMember::BUILTINS_UNICODETRANSLATEERROR,
-        ),
-        "UnicodeWarning" => (
-            PythonIdentity::BUILTIN_UNICODEWARNING,
-            PythonMember::BUILTINS_UNICODEWARNING,
-        ),
-        "UserWarning" => (
-            PythonIdentity::BUILTIN_USERWARNING,
-            PythonMember::BUILTINS_USERWARNING,
-        ),
-        "ValueError" => (
-            PythonIdentity::BUILTIN_VALUEERROR,
-            PythonMember::BUILTINS_VALUEERROR,
-        ),
-        "Warning" => (
-            PythonIdentity::BUILTIN_WARNING,
-            PythonMember::BUILTINS_WARNING,
-        ),
-        "ZeroDivisionError" => (
-            PythonIdentity::BUILTIN_ZERODIVISIONERROR,
-            PythonMember::BUILTINS_ZERODIVISIONERROR,
-        ),
+/// The effect of the catalogued native descriptor `method` of `kind`
+/// (`builtin_method_effect`); `None` when it is not catalogued.
+pub fn builtin_method_effect(kind: BuiltinContainer, method: &str) -> Option<BuiltinMethodEffect> {
+    Some(match (kind, method) {
+        (
+            BuiltinContainer::List,
+            "__add__" | "__class_getitem__" | "__contains__" | "__eq__" | "__ge__" | "__getitem__"
+            | "__gt__" | "__iter__" | "__le__" | "__len__" | "__lt__" | "__mul__" | "__ne__"
+            | "__new__" | "__repr__" | "__reversed__" | "__rmul__" | "__sizeof__" | "copy"
+            | "count" | "index",
+        ) => BuiltinMethodEffect::Observes,
+        (
+            BuiltinContainer::List,
+            "__delitem__" | "__iadd__" | "__imul__" | "__init__" | "__setitem__" | "append"
+            | "clear" | "extend" | "insert" | "pop" | "remove" | "reverse" | "sort",
+        ) => BuiltinMethodEffect::Writes(MappingWriteScope::Contents),
+        (BuiltinContainer::List, "__getattribute__") => BuiltinMethodEffect::Binds,
+        (
+            BuiltinContainer::Dict,
+            "__class_getitem__" | "__contains__" | "__eq__" | "__ge__" | "__getitem__" | "__gt__"
+            | "__iter__" | "__le__" | "__len__" | "__lt__" | "__ne__" | "__new__" | "__or__"
+            | "__repr__" | "__reversed__" | "__ror__" | "__sizeof__" | "copy" | "fromkeys" | "get"
+            | "items" | "keys" | "values",
+        ) => BuiltinMethodEffect::Observes,
+        (BuiltinContainer::Dict, "__init__" | "__ior__" | "clear" | "popitem") => {
+            BuiltinMethodEffect::Writes(MappingWriteScope::Contents)
+        }
+        (BuiltinContainer::Dict, "__delitem__" | "__setitem__" | "pop" | "setdefault") => {
+            BuiltinMethodEffect::Writes(MappingWriteScope::Key)
+        }
+        (BuiltinContainer::Dict, "update") => {
+            BuiltinMethodEffect::Writes(MappingWriteScope::Update)
+        }
+        (BuiltinContainer::Dict, "__getattribute__") => BuiltinMethodEffect::Binds,
+        (BuiltinContainer::Tuple, "count" | "index") => BuiltinMethodEffect::Observes,
+        (
+            BuiltinContainer::Str,
+            "find" | "split" | "replace" | "startswith" | "endswith" | "count" | "join" | "lstrip"
+            | "rstrip" | "strip",
+        ) => BuiltinMethodEffect::Observes,
+        (
+            BuiltinContainer::Bytes,
+            "find" | "split" | "replace" | "startswith" | "endswith" | "count" | "join",
+        ) => BuiltinMethodEffect::Observes,
+        (
+            BuiltinContainer::Bytearray,
+            "find" | "split" | "replace" | "startswith" | "endswith" | "count" | "join",
+        ) => BuiltinMethodEffect::Observes,
         _ => return None,
     })
 }
@@ -788,6 +459,25 @@ pub fn canonical_import_identity(module: &str) -> Option<PythonIdentity> {
         _ => return None,
     })
 }
+
+/// The modules `canonical_import_identity` answers, sorted.
+pub const CANONICAL_IMPORT_MODULES: &[&str] = &[
+    "__future__",
+    "_intrinsics",
+    "builtins",
+    "dataclasses",
+    "importlib",
+    "importlib.machinery",
+    "importlib.util",
+    "inspect",
+    "molt",
+    "molt.gpu",
+    "operator",
+    "sys",
+    "typing",
+    "typing_extensions",
+];
+pub const BUILTINS_MODULE_NAME: &str = "builtins";
 
 /// The canonical values a member read can select, as (owner, value,
 /// guard) rows (`CANONICAL_MEMBER_IDENTITIES`): a row applies when the
@@ -2248,6 +1938,21 @@ pub fn canonical_member_writes(
     }
 }
 
+/// The members a write of any name may change, per owner
+/// (`CANONICAL_WILDCARD_WRITES`).
+pub const CANONICAL_WILDCARD_WRITES: &[(PythonIdentity, &[PythonMember])] = &[(
+    PythonIdentity::MODULE_SPEC_CLASS,
+    &[PythonMember::MODULE_SPEC_CLASS],
+)];
+
+/// Every canonical module (`ANY_CANONICAL_MODULE_IDENTITY`).
+pub const ANY_CANONICAL_MODULE_IDENTITY: IdentityMask = Bits([
+    0x00000000550002a5,
+    0x0000000000000019,
+    0x0000000000000000,
+    0x0000000000400000,
+]);
+
 /// The callable `require_intrinsic(NAME)` returns
 /// (`INTRINSIC_CALLABLE_IDENTITIES`).
 pub fn intrinsic_callable_identity(name: &str) -> Option<PythonIdentity> {
@@ -2325,6 +2030,20 @@ pub const BUILTIN_EXCEPTION_CLASS_IDENTITIES: IdentityMask = Bits([
 pub const BUILTIN_CALLER_FRAME_IDENTITIES: IdentityMask = Bits([
     0x00000000001b0000,
     0x0004000000000000,
+    0x0000000000000000,
+    0x0000000000000000,
+]);
+
+pub const BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES: IdentityMask = Bits([
+    0x0000be4400000000,
+    0x0009701a40001000,
+    0x0000000000000000,
+    0x0000000000000000,
+]);
+
+pub const BUILTIN_TYPE_TEST_IDENTITIES: IdentityMask = Bits([
+    0x0000000000000000,
+    0x0000000000030000,
     0x0000000000000000,
     0x0000000000000000,
 ]);
@@ -2655,15 +2374,36 @@ pub const IMPORT_CALLABLE_IDENTITIES: &[PythonIdentity] = &[
     PythonIdentity::INTRINSIC_IMPORTLIB_FIND_SPEC,
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompilerIntrinsic {
+    pub identity: PythonIdentity,
+    pub symbol: &'static str,
+}
+
 /// The callable a `from _intrinsics import NAME` binds
 /// (`COMPILER_INTRINSIC_CALLABLES`).
-pub fn compiler_intrinsic_callable(name: &str) -> Option<PythonIdentity> {
+pub fn compiler_intrinsic_callable(name: &str) -> Option<CompilerIntrinsic> {
     Some(match name {
-        "require_intrinsic" => PythonIdentity::INTRINSICS_REQUIRE,
-        "_require_intrinsic" => PythonIdentity::INTRINSICS_REQUIRE,
-        "load_intrinsic" => PythonIdentity::INTRINSICS_LOAD,
-        "_load_intrinsic" => PythonIdentity::INTRINSICS_LOAD,
-        "runtime_active" => PythonIdentity::INTRINSICS_RUNTIME_ACTIVE,
+        "require_intrinsic" => CompilerIntrinsic {
+            identity: PythonIdentity::INTRINSICS_REQUIRE,
+            symbol: "molt_require_intrinsic_runtime",
+        },
+        "_require_intrinsic" => CompilerIntrinsic {
+            identity: PythonIdentity::INTRINSICS_REQUIRE,
+            symbol: "molt_require_intrinsic_runtime",
+        },
+        "load_intrinsic" => CompilerIntrinsic {
+            identity: PythonIdentity::INTRINSICS_LOAD,
+            symbol: "molt_load_intrinsic_runtime",
+        },
+        "_load_intrinsic" => CompilerIntrinsic {
+            identity: PythonIdentity::INTRINSICS_LOAD,
+            symbol: "molt_load_intrinsic_runtime",
+        },
+        "runtime_active" => CompilerIntrinsic {
+            identity: PythonIdentity::INTRINSICS_RUNTIME_ACTIVE,
+            symbol: "molt_runtime_active_runtime",
+        },
         _ => return None,
     })
 }

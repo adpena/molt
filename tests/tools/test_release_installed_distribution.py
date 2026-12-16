@@ -1147,11 +1147,6 @@ def test_release_compilation_receiver_binds_candidate_product_and_raw_command(
         wasm_facts={"path": "bin/facts"},
         runtime={"cells": ["runtime"]},
         files=tuple(files),
-        stdlib_source_summaries={
-            "path": compiler_distribution.STDLIB_SOURCE_SUMMARIES_PATH,
-            "size": 1,
-            "sha256": "c" * 64,
-        },
     )
     monkeypatch.setattr(type(installed), "verify_launcher", lambda self: None)
     monkeypatch.setattr(type(installed), "verify_wasm_facts", lambda self: None)

@@ -14,6 +14,8 @@ from molt.compiler_analysis.python_binding_flow import (
 from molt.frontend import compile_to_tir
 from molt.frontend import SimpleTIRGenerator
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def _probed_names(ops: list[dict]) -> list[str]:
     strings = {op["out"]: op["s_value"] for op in ops if op.get("kind") == "const_str"}

@@ -2,26 +2,23 @@
 
 use super::{
     BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
-    ModuleInitializerInput, NO_FRAME_FAILURE, Operand, RequestedCallableBody, SourceOp,
+    ModuleInitializerInput, Operand, SourceOp,
 };
 use crate::source_bodies::ClassNamespace;
 use molt_discovery::closed_world::program::{ClassStatementPlan, ProgramSource};
 use molt_discovery::closed_world::scope::{ScopeId, Storage};
-use molt_discovery::{Node, NodeId, Position, SourceKey};
+use molt_discovery::{Node, NodeId, Position};
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{FunctionIR, OpIR, OpKind};
-use std::collections::BTreeMap;
 use std::ops::Range;
 
 #[derive(Default)]
-pub(super) struct NamespaceDeclarations {
+pub(in crate::source_bodies) struct NamespaceDeclarations {
     pub(super) functions: Vec<FunctionIR>,
     pub(super) regions: Vec<ClassRegion>,
     pub(super) published: ModuleCallableDeclarations,
-    pub(super) request_callable_bodies: bool,
-    pub(super) requested: BTreeMap<SourceKey, RequestedCallableBody>,
 }
 
 pub(super) struct ClassRegion {
@@ -36,8 +33,6 @@ impl<'t> Emitter<'t> {
         source: &'t ProgramSource,
         input: &ModuleInitializerInput<'_>,
         id: NodeId,
-        frame_locals_exposed: bool,
-        declarations: &mut NamespaceDeclarations,
     ) -> Lowered<()> {
         let tree = self.tree;
         let plan = source
@@ -63,9 +58,6 @@ impl<'t> Emitter<'t> {
             globals: global_names,
         } = plan;
         if !self.declaration_binding_valid(enclosing, binding_storage)
-            || !parameters.is_empty()
-            || !layout.freevars.is_empty()
-            || !layout.variables.is_empty()
             || layout.class_cells.conditional_annotations
         {
             return Err(BodyRefusal::DeclarationLayout);
@@ -92,9 +84,9 @@ impl<'t> Emitter<'t> {
             qualname: &qualname,
             filename: input.filename,
             doc: None,
-            varnames: &[],
+            varnames: &layout.variables,
             code_names: &layout.names,
-            freevars: &[],
+            freevars: &layout.freevars,
             cellvars: &layout.cellvars,
         }
         .encode()
@@ -103,6 +95,51 @@ impl<'t> Emitter<'t> {
         for &decorator in decorator_list {
             decorators.push((self.expression(decorator)?.name, tree.position(decorator)));
         }
+        let params = self.type_parameters(parameters, position)?;
+        let scope_start = self.type_names.len();
+        self.type_names.extend(
+            params
+                .iter()
+                .map(|param| (param.name.clone(), param.value.clone())),
+        );
+        let generic = if params.is_empty() {
+            None
+        } else {
+            // The class cell carries the original parameters. Generic receives
+            // an Unpack subscription for each variadic one (typevarobject.c).
+            let entries = params.iter().map(|p| p.value.clone()).collect::<Vec<_>>();
+            let tuple = self.emit_value(OpKind::TupleNew, entries, Some(position));
+            let generic = self.syntax_member(
+                molt_discovery::catalog_generated::SyntaxMember::Generic,
+                Some(position),
+            );
+            let arguments = if params.iter().any(|param| param.variadic) {
+                let unpack = self.syntax_member(
+                    molt_discovery::catalog_generated::SyntaxMember::Unpack,
+                    Some(position),
+                );
+                let entries = params
+                    .iter()
+                    .map(|param| {
+                        if param.variadic {
+                            self.emit_value(
+                                OpKind::Index,
+                                [unpack.clone(), param.value.clone()],
+                                Some(position),
+                            )
+                        } else {
+                            param.value.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                self.emit_value(OpKind::TupleNew, entries, Some(position))
+            } else {
+                tuple.clone()
+            };
+            let base = self.emit_value(OpKind::Index, [generic, arguments], Some(position));
+            let cell = self.runtime_call(RuntimeFn::CellNew, [tuple.clone()], Some(position));
+            Some((base, tuple, cell))
+        };
         self.runtime_call(RuntimeFn::ClassBuilderCheck, [], Some(position));
         let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], Some(position));
         // MAKE_FUNCTION captures builtins before any base or metaclass expression.
@@ -111,13 +148,33 @@ impl<'t> Emitter<'t> {
             [globals.clone()],
             Some(position),
         );
-        let mut base_values = Vec::with_capacity(bases.len());
-        for &base in bases {
-            base_values.push(self.expression(base)?.name);
-        }
-        let bases = self.emit_value(OpKind::TupleNew, base_values, Some(position));
+        // The implicit body and class name precede all user bases.
+        // Even a sole *bases therefore expands before keyword evaluation.
+        let bases = self
+            .sequence_display(
+                OpKind::TupleNew,
+                bases,
+                generic.as_ref().map(|(base, _, _)| base.clone()),
+                Some(position),
+            )?
+            .name;
         let keywords = if keywords.is_empty() {
             self.value(OpIR::new(OpKind::ConstNone), None).name
+        } else if keywords
+            .iter()
+            .any(|&id| matches!(tree.node(id), Node::Keyword { arg: None, .. }))
+        {
+            // Reuse the call binder for mapping expansion, preserving
+            // duplicate-key failures and the order of explicit keywords.
+            let tag = self.int(molt_codegen_abi::BuiltinTypeTag::Dict as i64);
+            let constructor = self.emit_value(OpKind::BuiltinType, [tag], Some(position));
+            self.builder_call(
+                crate::source_bodies::BuilderTarget::Expanded(constructor),
+                &[],
+                keywords,
+                Some(position),
+            )?
+            .name
         } else {
             let mut values = Vec::with_capacity(keywords.len() * 2);
             for &keyword in keywords {
@@ -133,6 +190,7 @@ impl<'t> Emitter<'t> {
             }
             self.emit_value(OpKind::DictNew, values, Some(position))
         };
+        self.type_names.truncate(scope_start);
         let (code, table_op) = self.namespace_code(symbol, declaration, Some(position));
         let mut bind = OpIR::new(OpKind::CodeSlotSet);
         bind.args = Some(vec![code.clone(), globals.clone()]);
@@ -149,8 +207,8 @@ impl<'t> Emitter<'t> {
 
         // One landing per inline class. It exits only this class if the entry
         // actually linked a frame, then continues in the outer initializer.
-        let cleanup = NO_FRAME_FAILURE + 1 + 2 * i64::from(id.0);
-        let done = cleanup + 1;
+        let cleanup = self.label();
+        let done = self.label();
         let outer_failure = std::mem::replace(&mut self.exception_label, cleanup);
         self.runtime_call(
             RuntimeFn::ClassFrameEnter,
@@ -169,27 +227,81 @@ impl<'t> Emitter<'t> {
             .module
             .clone()
             .unwrap_or_else(|| self.value(OpIR::new(OpKind::ConstNone), None).name);
+        // A class suite executes in its prepared mapping. In particular the
+        // enclosing function's fast homes, annotations, handler targets and
+        // loop exits are not available inside this frame.
+        let mut inherited = Vec::with_capacity(layout.freevars.len());
+        for &free in &layout.freevars {
+            let cell = if free == molt_discovery::symtable::TYPE_TUPLE {
+                generic.as_ref().map(|(_, _, cell)| cell.clone())
+            } else if let Some(parameter) = params.iter().find(|p| p.name == free) {
+                Some(parameter.cell.clone())
+            } else {
+                self.binding_cell(free, Some(position))
+            }
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+            inherited.push((free, cell));
+        }
+        let enclosing_callable = self.callable_scope.take();
+        let enclosing_task = self.stateful.take();
+        let enclosing_regions = std::mem::take(&mut self.regions);
         let enclosing_module = self.module.replace(module.clone());
         let class_cell = layout.class_cells.class.then(|| {
             let missing = self.value(OpIR::new(OpKind::Missing), None).name;
             self.runtime_call(RuntimeFn::CellNew, [missing], Some(position))
         });
+        let namespace_cell = layout
+            .class_cells
+            .namespace
+            .then(|| self.runtime_call(RuntimeFn::CellNew, [namespace.clone()], Some(position)));
+        if let Some(cell) = &namespace_cell {
+            inherited.push((molt_discovery::symtable::CLASS_MAPPING_CELL, cell.clone()));
+        }
         let enclosing_class = self.class_namespace.replace(ClassNamespace {
             scope,
             mapping: namespace.clone(),
             cell: class_cell.clone(),
             globals: global_names,
+            inherited,
+            annotations: Vec::new(),
         });
-        let module_name = self.load_class_name(module.clone(), "__name__", Some(position))?;
-        self.store_source_name(&module, "__module__", module_name.name, Some(position));
+        let module_name = self.load_class_name(
+            module.clone(),
+            molt_codegen_abi::NameId::DunderName.as_str(),
+            Some(position),
+        )?;
+        self.store_source_name(
+            &module,
+            molt_codegen_abi::NameId::DunderModule.as_str(),
+            module_name.name,
+            Some(position),
+        );
         let qualified_name = self.string(&qualname);
-        self.store_source_name(&module, "__qualname__", qualified_name, Some(position));
+        self.store_source_name(
+            &module,
+            molt_codegen_abi::NameId::DunderQualname.as_str(),
+            qualified_name,
+            Some(position),
+        );
         let source_keys = source.target().minor() >= 13;
         if source_keys {
             let first_line = self.int(i64::from(first_line));
-            self.store_source_name(&module, "__firstlineno__", first_line, Some(position));
+            self.store_source_name(
+                &module,
+                molt_codegen_abi::NameId::DunderFirstlineno.as_str(),
+                first_line,
+                Some(position),
+            );
         }
-        if source.future_annotations() && layout.setup_annotations {
+        if let Some((_, tuple, _)) = generic {
+            self.store_source_name(
+                &module,
+                molt_discovery::catalog_generated::TYPE_PARAMETERS,
+                tuple,
+                Some(position),
+            );
+        }
+        if layout.setup_annotations {
             self.setup_string_annotations(namespace.clone(), Some(position));
         }
         let mut statements = body;
@@ -197,18 +309,34 @@ impl<'t> Emitter<'t> {
             && let Some(doc) = tree.statement_docstring(first)
         {
             let doc_position = self.statement_line(first)?;
-            let doc = self.literal(doc, Some(doc_position))?;
-            self.store_source_name(&module, "__doc__", doc.name, Some(doc_position));
+            let doc = self.literal(doc, Some(doc_position));
+            self.store_source_name(
+                &module,
+                molt_codegen_abi::NameId::DunderDoc.as_str(),
+                doc.name,
+                Some(doc_position),
+            );
             statements = rest;
         }
         for &statement in statements {
-            self.emit_namespace_statement(
-                source,
-                input,
-                statement,
-                frame_locals_exposed,
-                declarations,
-            )?;
+            self.statement(statement)?;
+        }
+        let annotations = std::mem::take(
+            &mut self
+                .class_namespace
+                .as_mut()
+                .expect("active class body")
+                .annotations,
+        );
+        if !annotations.is_empty() {
+            let evaluator =
+                self.class_annotation_function(owner, symbol, &qualname, &annotations)?;
+            self.store_source_name(
+                &module,
+                molt_discovery::symtable::CLASS_ANNOTATE,
+                evaluator,
+                Some(position),
+            );
         }
         if source_keys {
             let names: Vec<_> = static_attributes
@@ -218,20 +346,32 @@ impl<'t> Emitter<'t> {
             let static_attributes = self.emit_value(OpKind::TupleNew, names, Some(position));
             self.store_source_name(
                 &module,
-                "__static_attributes__",
+                molt_codegen_abi::NameId::DunderStaticAttributes.as_str(),
                 static_attributes,
                 Some(position),
             );
         }
-        if layout.class_cells.namespace {
-            let cell = self.runtime_call(RuntimeFn::CellNew, [namespace], Some(position));
-            self.store_source_name(&module, "__classdictcell__", cell, Some(position));
+        if let Some(cell) = namespace_cell {
+            self.store_source_name(
+                &module,
+                molt_codegen_abi::NameId::DunderClassdictcell.as_str(),
+                cell,
+                Some(position),
+            );
         }
         if let Some(cell) = class_cell.as_ref() {
-            self.store_source_name(&module, "__classcell__", cell.clone(), Some(position));
+            self.store_source_name(
+                &module,
+                molt_codegen_abi::NameId::DunderClasscell.as_str(),
+                cell.clone(),
+                Some(position),
+            );
         }
         self.class_namespace = enclosing_class;
         self.module = enclosing_module;
+        self.callable_scope = enclosing_callable;
+        self.stateful = enclosing_task;
+        self.regions = enclosing_regions;
         let end = self.ops.len();
         self.current_line = Some(position.line);
         self.exception_label = outer_failure;
@@ -257,34 +397,48 @@ impl<'t> Emitter<'t> {
         for (decorator, position) in decorators.into_iter().rev() {
             class = self.emit_value(OpKind::CallFunc, [decorator, class], position);
         }
-        self.store_declaration(binding, class, Some(position));
-        declarations.regions.push(ClassRegion {
-            body: start..end,
-            table_op,
-            first_line: i64::from(first_line),
-        });
+        self.store_declaration(binding, class, position)?;
+        self.namespace
+            .as_mut()
+            .ok_or(BodyRefusal::DeclarationLayout)?
+            .declarations
+            .regions
+            .push(ClassRegion {
+                body: start..end,
+                table_op,
+                first_line: i64::from(first_line),
+            });
         Ok(())
     }
 
     pub(super) fn declaration_binding_valid(&self, enclosing: ScopeId, storage: Storage) -> bool {
         if let Some(class) = &self.class_namespace {
             return enclosing == class.scope
-                && matches!(storage, Storage::ClassNamespace | Storage::Global);
+                && matches!(
+                    storage,
+                    Storage::ClassNamespace | Storage::Global | Storage::Cell(_)
+                );
         }
         if let Some((_, scope)) = self.callable_scope {
-            return enclosing == scope && storage == Storage::Fast;
+            return enclosing == scope
+                && matches!(storage, Storage::Fast | Storage::Cell(_) | Storage::Global);
         }
         enclosing == ScopeId::MODULE && self.module.is_some() && storage == Storage::Global
     }
 
-    pub(super) fn store_declaration(&mut self, name: &str, value: String, pos: Option<Position>) {
+    pub(super) fn store_declaration(
+        &mut self,
+        name: &str,
+        value: String,
+        pos: Position,
+    ) -> Lowered<()> {
         if let Some(module) = self.module.clone() {
-            self.store_source_name(&module, name, value, pos);
+            self.store_source_name(&module, name, value, Some(pos));
+            Ok(())
         } else {
-            self.store_fast_name(name, value, pos);
+            self.store_callable_name(name, value, pos)
         }
     }
-
     fn exit_class_frame(&mut self, code: &str) {
         let mut call = OpIR::new(OpKind::Call);
         call.s_value = Some(RuntimeFn::ClassFrameExit.symbol().to_owned());
@@ -329,6 +483,34 @@ impl<'t> Emitter<'t> {
             return self.load_module_global(module, name, pos);
         }
         let namespace = class.mapping.clone();
+        let free = if matches!(
+            self.source.lexical_scopes().storage(class.scope, name),
+            Storage::Cell(_)
+        ) {
+            Some(
+                class
+                    .inherited_cell(name)
+                    .ok_or(BodyRefusal::DeclarationLayout)?,
+            )
+        } else if matches!(
+            self.source.lexical_scopes().storage(class.scope, name),
+            Storage::Global
+        ) {
+            class.inherited_cell(name)
+        } else {
+            None
+        };
+        self.lookup_class_mapping(namespace, module, name, free, pos)
+    }
+
+    pub(in crate::source_bodies) fn lookup_class_mapping(
+        &mut self,
+        namespace: String,
+        module: String,
+        name: &str,
+        free: Option<String>,
+        pos: Option<Position>,
+    ) -> Lowered<Operand> {
         let key = self.string(name);
         let missing = self.value(OpIR::new(OpKind::Missing), None).name;
         let value = self.runtime_call(
@@ -339,9 +521,15 @@ impl<'t> Emitter<'t> {
         let absent = self.emit_value(OpKind::Is, [value.clone(), missing], pos);
         let mut branch = OpIR::new(OpKind::If);
         branch.args = Some(vec![absent]);
-        branch.type_hint = Some("bool".into());
+        branch.type_hint =
+            crate::source_bodies::kind_hint(molt_discovery::facts::result::Kind::Bool);
         self.push(branch, pos);
-        let fallback = self.load_module_global(module, name, pos)?;
+        // LOAD_FROM_DICT_OR_DEREF consults the prepared mapping first.
+        let fallback = if let Some(cell) = free {
+            self.load_free_cell(name, cell, pos)
+        } else {
+            self.load_module_global(module, name, pos)?
+        };
         self.push(OpIR::new(OpKind::Else), pos);
         self.push(OpIR::new(OpKind::EndIf), pos);
         Ok(Operand::owned(self.emit_value(
@@ -360,9 +548,17 @@ impl<'t> Emitter<'t> {
     ) {
         if let Some(namespace) = &self.class_namespace {
             if namespace.globals.contains(name) {
-                let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], pos);
-                let key = self.string(name);
-                self.emit_effect(OpKind::DictSet, [globals, key, value], pos);
+                self.store_global(name, value, pos);
+                return;
+            }
+            if matches!(
+                self.source.lexical_scopes().storage(namespace.scope, name),
+                Storage::Cell(_)
+            ) {
+                let cell = namespace
+                    .inherited_cell(name)
+                    .expect("class nonlocal admitted with its cell");
+                self.runtime_call(RuntimeFn::CellSet, [cell, value], pos);
                 return;
             }
             let mapping = namespace.mapping.clone();
@@ -408,15 +604,14 @@ fn frame_spans(regions: &[ClassRegion], count: usize) -> Vec<(usize, Range<usize
     spans
 }
 
-pub(super) fn publish_locations(
+pub(super) fn publish_locations<T>(
     mut rows: Vec<SourceOp>,
     mut regions: Vec<ClassRegion>,
-    enclosing_table: Option<usize>,
-    first_line: i64,
-) -> (Vec<OpIR>, Vec<u8>) {
+    publish: impl FnOnce(&mut [SourceOp], &FrameLocations) -> T,
+) -> (Vec<OpIR>, T) {
     if regions.is_empty() {
         let mut locations = FrameLocations::from_body(&rows);
-        let line_table = enclosing_locations(&mut rows, enclosing_table, &locations, first_line);
+        let line_table = publish(&mut rows, &locations);
         return (super::located_operations(rows, &mut locations), line_table);
     }
     regions.sort_unstable_by_key(|class| (class.body.start, std::cmp::Reverse(class.body.end)));
@@ -429,7 +624,7 @@ pub(super) fn publish_locations(
         .into_iter()
         .map(|spans| FrameLocations::from_rows(spans.into_iter().flat_map(|span| &rows[span])))
         .collect();
-    let line_table = enclosing_locations(&mut rows, enclosing_table, &locations[0], first_line);
+    let line_table = publish(&mut rows, &locations[0]);
     for (class, table) in regions.iter().zip(&locations[1..]) {
         rows[class.table_op].op.bytes = Some(table.code_table(class.first_line));
     }
@@ -458,21 +653,6 @@ pub(super) fn publish_locations(
         }
     }
     (ops, line_table)
-}
-
-fn enclosing_locations(
-    rows: &mut [SourceOp],
-    table_op: Option<usize>,
-    locations: &FrameLocations,
-    first_line: i64,
-) -> Vec<u8> {
-    let table = locations.code_table(first_line);
-    if let Some(op) = table_op {
-        rows[op].op.bytes = Some(table);
-        Vec::new()
-    } else {
-        table
-    }
 }
 
 #[cfg(test)]

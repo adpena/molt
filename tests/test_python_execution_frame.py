@@ -1,6 +1,8 @@
 """Source-frame argument zero and PEP 709 storage ownership."""
 
 import ast
+from types import CodeType
+from typing import Literal, get_args
 
 import pytest
 
@@ -11,10 +13,13 @@ from molt.frontend._types import (
     BUILTIN_TYPE_TAGS,
     FRAME_ENTRY_STATEFUL,
     CodeSlotDeclaration,
+    SimpleIROp,
 )
 from molt.frontend.lowering.function_lifecycle import FunctionLifecycleMixin
 from tests.compiled_declaration_support import compiled_declaration
 from tools.check_ir_structure import verify_frontend_tir
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
 def test_location_encoding_is_decoded_by_cpython_without_source_inference():
@@ -40,7 +45,6 @@ def test_location_encoding_is_decoded_by_cpython_without_source_inference():
 
 @pytest.mark.usefixtures("host_ir_verifier")
 def test_class_code_locations_and_first_line_follow_the_cpython_code_owner():
-    from types import CodeType
 
     source = "@decorate\nclass Subject:\n    raise RuntimeError('class body')\n"
     oracle = next(
@@ -71,8 +75,10 @@ def test_class_code_locations_and_first_line_follow_the_cpython_code_owner():
 
 @pytest.mark.usefixtures("host_ir_verifier")
 def test_class_location_survives_synthetic_exception_checks() -> None:
+    # A list cannot be folded into the module constant pool. Unlike a
+    # class-name lookup it introduces no branch that rejoins at the same site.
     source = (
-        "class Subject:\n    def method(self, value=(1, 2, 3)):\n        return value\n"
+        "class Subject:\n    def method(self, value=[1, 2, 3]):\n        return value\n"
     )
     _, ir = compile_source(source, (3, 15))
     main = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "molt_main")
@@ -87,27 +93,35 @@ def test_class_location_survives_synthetic_exception_checks() -> None:
     assert sum(op["kind"] == "check_exception" for op in main) > len(location_indices)
 
 
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_multiline_frame_reads_publish_the_expression_position():
-    source = "def sample(frame):\n    return (\n        frame.f_lineno,\n        frame.f_lasti,\n    )\n"
-    _, ir = compile_source(source, (3, 12))
-    function = next(f for f in ir["functions"] if f["name"].endswith(".sample"))
-    module = next(f for f in ir["functions"] if f["name"] == "molt_main")
-    definitions = {op["out"]: op for op in module["ops"] if op.get("out")}
+def _function_positions(
+    ops: list[SimpleIROp], symbol: str, code_object: CodeType
+) -> list[tuple[int | None, int | None, int | None, int | None]]:
+    definitions = {op["out"]: op for op in ops if op.get("out")}
     constructor = next(
-        op
-        for op in module["ops"]
-        if op["kind"] == "code_slot_set" and op["s_value"] == function["name"]
+        op for op in ops if op["kind"] == "code_slot_set" and op["s_value"] == symbol
     )
     code = definitions[constructor["args"][0]]
     assert code["kind"] == "function_init_compiled"
     locations = definitions[code["args"][5]]
     assert locations["kind"] == "const_bytes"
     table = bytes(locations["bytes"])
-    positions = list(
-        compile("pass", "<position-oracle>", "exec")
-        .replace(co_firstlineno=1, co_linetable=table)
-        .co_positions()
+    return list(code_object.replace(co_linetable=table).co_positions())
+
+
+@pytest.mark.usefixtures("host_ir_verifier")
+def test_multiline_frame_reads_publish_the_expression_position() -> None:
+    source = "def sample(frame):\n    return (\n        frame.f_lineno,\n        frame.f_lasti,\n    )\n"
+    _, ir = compile_source(source, (3, 12))
+    function = next(f for f in ir["functions"] if f["name"].endswith(".sample"))
+    code = next(
+        item
+        for item in compile(source, "<oracle>", "exec").co_consts
+        if isinstance(item, CodeType)
+    )
+    positions = _function_positions(
+        next(f["ops"] for f in ir["functions"] if f["name"] == "molt_main"),
+        function["name"],
+        code,
     )
     published = [
         positions[op["value"]]
@@ -121,7 +135,6 @@ def test_multiline_frame_reads_publish_the_expression_position():
 
 def test_multiline_method_lookup_and_call_keep_their_own_ranges() -> None:
     import dis
-    from types import CodeType
 
     source = "def example(receiver, value):\n    return receiver.pick(\n        value\n    )\n"
     code = next(
@@ -133,17 +146,21 @@ def test_multiline_method_lookup_and_call_keep_their_own_ranges() -> None:
     lookup = next(item.positions for item in instructions if item.argval == "pick")
     call = next(item.positions for item in instructions if item.opname == "CALL")
     gen = SimpleTIRGenerator(module_name="position")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     symbol = "py.position.example"
-    ops = gen.map_ops_to_json(gen.funcs_map[symbol]["ops"], function_name=symbol)
-    for kind, expected in (("load_method", lookup), ("call_loaded_method", call)):
-        op = next(row for row in ops if row["kind"] == kind)
-        assert (
-            op["source_line"],
-            op["source_end_line"],
-            op["col_offset"],
-            op["end_col_offset"],
-        ) == expected
+    functions = gen.to_json()["functions"]
+    ops = next(fn["ops"] for fn in functions if fn["name"] == symbol)
+    positions = _function_positions(
+        next(f["ops"] for f in functions if f["name"] == "molt_main"), symbol, code
+    )
+    current = None
+    observed = {}
+    for op in ops:
+        if op["kind"] == "frame_set_location":
+            current = positions[op["value"]]
+        elif op["kind"] in {"load_method", "call_loaded_method"}:
+            observed[op["kind"]] = current
+    assert observed == {"load_method": lookup, "call_loaded_method": call}
 
 
 @pytest.mark.usefixtures("host_ir_verifier")
@@ -174,15 +191,23 @@ def test_counted_range_loop_index_machinery_emits_no_exception_check():
     # increment cannot raise and own no Origin event. Each exceptional check
     # there would be a pending read per iteration (call_anatomy.md, "Location
     # publication cost", M3). The authored body keeps its own checks.
+    # The counted-loop producer still serves closures. A direct source
+    # callable emits an ordinary iterator for the TIR solver.
     source = (
-        "def run(n):\n"
-        "    total = 0\n"
-        "    for i in range(n):\n"
-        "        total += i\n"
-        "    return total\n"
+        "def outer(marker):\n"
+        "    def run(n):\n"
+        "        total = 0\n"
+        "        for i in range(n):\n"
+        "            total += i\n"
+        "        return total, marker\n"
+        "    return run\n"
     )
     _, ir = compile_source(source, (3, 12))
-    ops = next(f for f in ir["functions"] if f["name"].endswith(".run"))["ops"]
+    (ops,) = [
+        f["ops"]
+        for f in ir["functions"]
+        if any(op["kind"] == "loop_index_start" for op in f["ops"])
+    ]
     start = next(i for i, op in enumerate(ops) if op["kind"] == "loop_index_start")
     body = next(i for i in range(start, len(ops)) if ops[i]["kind"] == "line")
     step = next(i for i in range(body, len(ops)) if ops[i]["kind"] == "loop_index_next")
@@ -202,7 +227,7 @@ def test_counted_range_loop_index_machinery_emits_no_exception_check():
 
 def compile_source(source, target=(3, 14)):
     generator = SimpleTIRGenerator(target_python=target)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     ir = generator.to_json()
     verification = verify_frontend_tir(ir)
     assert verification.ok, verification.errors
@@ -218,14 +243,14 @@ def compile_source(source, target=(3, 14)):
 def test_explicit_super_uses_ordinary_call_dispatch(expression, target):
     # Exercise module and function scope through their real semantic analysis.
     # Expanded calls require the module's argument plan before lowering.
-    generator = SimpleTIRGenerator(target_python=target)
-    generator.visit(ast.parse(expression))
-    assert_explicit_super_arguments(generator.current_ops, expression)
-    assert not runtime_calls(generator.current_ops, "molt_super_from_frame")
-    compiled, _ = compile_source(f"def probe(): return {expression}\n", target)
-    ops = super_consumer_ops(compiled)
-    assert_explicit_super_arguments(ops, expression)
-    assert not runtime_calls(ops, "molt_super_from_frame")
+    for source, symbol in (
+        (expression, "molt_main"),
+        (f"def probe(): return {expression}\n", "py.__main__.probe"),
+    ):
+        _, ir = compile_source(source, target)
+        ops = next(fn["ops"] for fn in ir["functions"] if fn["name"] == symbol)
+        assert_explicit_super_arguments(ops, expression)
+        assert not any(op.get("s_value") == "molt_super_from_frame" for op in ops)
 
 
 def runtime_calls(ops: list[MoltOp], symbol: str) -> list[int]:
@@ -269,56 +294,79 @@ def builtin_calls(ops: list[MoltOp], name: str = "super") -> list[int]:
     return calls
 
 
-def assert_explicit_super_arguments(ops: list[MoltOp], expression: str) -> MoltOp:
-    (index,) = builtin_calls(ops)
-    call = ops[index]
-    producers = {op.result.name: op for op in ops[:index]}
-    assert names_callable(producers, call.args[0], "super")
+def _callee_values(ops: list[SimpleIROp], name: str) -> set[str]:
+    from tests.test_frontend_builtin_call_lowering import (
+        _binding_reads,
+        _module_attr_accesses,
+    )
 
-    def assert_pair(values):
-        assert len(values) == 2
-        assert names_callable(producers, values[0], "int")
-        assert producers[values[1].name].kind == "CONST"
-        assert producers[values[1].name].args == [1]
+    values = set(_module_attr_accesses(ops, "module_get_global", name))
+    if name in BUILTIN_TYPE_TAGS:
+        tags = {
+            op["out"]
+            for op in ops
+            if op["kind"] == "const" and op.get("value") == BUILTIN_TYPE_TAGS[name]
+        }
+        values.update(
+            op["out"]
+            for op in ops
+            if op["kind"] == "builtin_type" and op["args"][0] in tags
+        )
+    return _binding_reads(ops, values)
+
+
+def _super_call(ops: list[SimpleIROp]) -> SimpleIROp:
+    values = _callee_values(ops, "super")
+    (call,) = [
+        op
+        for op in ops
+        if op["kind"] in {"call_func", "call_keywords", "call_bind", "call_indirect"}
+        and op["args"][0] in values
+    ]
+    return call
+
+
+def assert_explicit_super_arguments(ops: list[SimpleIROp], expression: str) -> None:
+    call = _super_call(ops)
+    before = ops[: ops.index(call)]
+    producers = {op["out"]: op for op in before if "out" in op}
+
+    def assert_pair(values: list[str]) -> None:
+        cls, value = values
+        assert cls in _callee_values(before, "int")
+        assert producers[value]["kind"] == "const" and producers[value]["value"] == 1
 
     if expression == "super(int, 1)":
-        assert call.kind == "CALL_FUNC"
-        assert_pair(call.args[1:])
-        return call
-
+        assert call["kind"] == "call_func"
+        assert_pair(call["args"][1:])
+        return
     if expression == "super(type=int, object=1)":
-        # Named keywords and no star: one keyword call (HF-670 slice 4).
-        assert call.kind == "CALL_KEYWORDS"
-        assert (call.metadata or {})["keyword_names"] == ["type", "object"]
-        assert_pair(call.args[1:])
-        return call
-
-    assert call.kind in {"CALL_BIND", "CALL_INDIRECT"}
-    assert len(call.args) == 2
-    builder = call.args[1]
-    assert producers[builder.name].kind == "CALLARGS_NEW"
-    steps = [
+        assert call["kind"] == "call_keywords"
+        assert call["keyword_names"] == ["type", "object"]
+        assert_pair(call["args"][1:])
+        return
+    assert call["kind"] in {"call_bind", "call_indirect"}
+    _, builder = call["args"]
+    assert producers[builder]["kind"] == "callargs_new"
+    (expand,) = [
         op
-        for op in ops[:index]
-        if op.kind.startswith("CALLARGS_") and op.args and op.args[0] == builder
+        for op in before
+        if op["kind"].startswith("callargs_")
+        and op.get("args")
+        and op["args"][0] == builder
     ]
+    value = producers[expand["args"][1]]
     if expression == "super(*(int, 1))":
-        (expand,) = steps
-        assert expand.kind == "CALLARGS_EXPAND_STAR"
-        materialized = producers[expand.args[1].name]
-        assert materialized.kind == "CALL_FUNC"
-        assert len(materialized.args) == 2
-        assert names_callable(producers, materialized.args[0], "tuple")
-        pair = producers[materialized.args[1].name]
-        assert pair.kind == "TUPLE_NEW"
-        assert_pair(pair.args)
+        assert expand["kind"] == "callargs_expand_star"
+        assert value["kind"] == "call_func"
+        constructor, items = value["args"]
+        assert constructor in _callee_values(before, "tuple")
+        assert producers[items]["kind"] == "tuple_new"
+        assert_pair(producers[items]["args"])
     else:
         assert expression == "super(**{})"
-        (expand,) = steps
-        assert expand.kind == "CALLARGS_EXPAND_KWSTAR"
-        mapping = producers[expand.args[1].name]
-        assert mapping.kind == "DICT_NEW" and mapping.args == []
-    return call
+        assert expand["kind"] == "callargs_expand_kwstar"
+        assert value["kind"] == "dict_new" and not value.get("args")
 
 
 @pytest.mark.parametrize("kind", ["CALL_FUNC", "CALL_BIND", "CALL_INDIRECT"])
@@ -474,21 +522,26 @@ def test_argzero_is_source_positional_not_transport_or_keyword(signature, expect
     assert isinstance(node, ast.FunctionDef)
     assert FunctionLifecycleMixin._python_first_positional_arg(node.args) == expected
     source = f"def function({signature}): return super()\n"
-    generator, _ = compile_source(source)
-    ops = super_consumer_ops(generator)
-    synchronous_entry(ops)
+    generator, ir = compile_source(source)
+    symbol = "py.__main__.function"
+    ops = next(fn["ops"] for fn in ir["functions"] if fn["name"] == symbol)
+    assert ops[0]["kind"] == "trace_enter_slot"
+    assert len(_super_call(ops)["args"]) == 1
     # "No arguments" is the code's own fact, as in CPython.
     code = next(
         const
         for const in compile(source, "<argzero>", "exec").co_consts
         if hasattr(const, "co_varnames")
     )
+    assert code_argcount(generator, symbol) == code.co_argcount
     assert (code.co_argcount == 0) == (expected is None)
     if expected is not None:
         # Code slot 0, CPython's localsplus[0], is the positional parameter.
         assert code.co_varnames[0] == expected
-        store = ops[home_stores(ops, 0)[0]]
-        assert storage_owner(ops, store.args[0])[-1] == expected
+        store = next(
+            op for op in ops if op["kind"] == "frame_home_store" and op["value"] == 0
+        )
+        assert store["args"] == [expected]
 
 
 def test_source_frame_argument_is_reset_and_restored():
@@ -595,26 +648,20 @@ def test_frame_observing_generator_reductions_retain_real_frame(reducer):
 
 @pytest.mark.usefixtures("host_ir_verifier")
 def test_deferred_arithmetic_reduction_retains_live_callable_and_generator():
-    generator, ir = compile_source(
+    from tests.test_frontend_builtin_call_lowering import _positional_call
+
+    _, ir = compile_source(
         "def total(values): return sum(item * item for item in values)\n"
     )
-    assert any("genexpr_" in fn["name"] for fn in ir["functions"])
-    ((ops, index),) = [
-        (function["ops"], index)
-        for function in generator.funcs_map.values()
-        for index in builtin_calls(function["ops"], "sum")
-    ]
-    call = ops[index]
-    assert call.kind == "CALL_FUNC" and len(call.args) == 2
-    producers = {op.result.name: op for op in ops[:index]}
-    # The generator is allocated directly from its poll function, with the
-    # live genexpr callable as its function edge (ALLOC_TASK operand 3).
-    argument = producers[call.args[1].name]
-    assert argument.kind == "ALLOC_TASK"
-    assert "genexpr_" in argument.args[0]
-    constructor = producers[argument.args[3].name]
-    assert constructor.kind in {"FUNC_NEW", "FUNC_NEW_CLOSURE"}
-    assert "genexpr_" in constructor.args[0]
+    ops = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "py.__main__.total")
+    call = _positional_call(ops, _callee_values(ops, "sum"), 1)
+    producers = {op["out"]: op for op in ops[: ops.index(call)] if "out" in op}
+    task = producers[call["args"][1]]
+    assert task["kind"] == "alloc_task"
+    constructor = producers[task["args"][0]]
+    assert constructor["kind"] in {"func_new", "func_new_closure"}
+    assert task["s_value"] == constructor["s_value"]
+    assert any(fn["name"] == task["s_value"] for fn in ir["functions"])
 
 
 @pytest.mark.parametrize(
@@ -676,22 +723,31 @@ def test_class_name_target_does_not_replace_frame_cell(outer_super):
 
 @pytest.mark.usefixtures("host_ir_verifier")
 def test_argument_replacement_and_deletion_write_only_the_home():
-    generator, _ = compile_source(
+    _, ir = compile_source(
         "def frame(receiver, replacement):\n"
         "    receiver = replacement\n"
         "    del receiver\n"
         "    return super()\n"
     )
-    ops = super_consumer_ops(generator)
-    # super() reads argument zero from its home when it runs, so it sees the
-    # deletion without any publication or snapshot.
-    entry = synchronous_entry(ops)
-    parameter, replacement = home_stores(ops, 0)
-    (clear,) = home_stores(ops, 0, "FRAME_HOME_CLEAR")
-    (consumer,) = builtin_calls(ops)
-    assert entry < parameter < replacement < clear < consumer
-    assert storage_owner(ops, ops[parameter].args[0])[-1] == "receiver"
-    assert not any(op.kind in {"DELETE_VAR", "DEL_BOUNDARY"} for op in ops)
+    from tests.test_frontend_builtin_call_lowering import _local_reads
+
+    ops = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "py.__main__.frame")
+    assert ops[0]["kind"] == "trace_enter_slot"
+    parameter, replacement = [
+        op for op in ops if op["kind"] == "frame_home_store" and op["value"] == 0
+    ]
+    (clear,) = [
+        op for op in ops if op["kind"] == "frame_home_clear" and op["value"] == 0
+    ]
+    assert (
+        ops.index(parameter)
+        < ops.index(replacement)
+        < ops.index(clear)
+        < ops.index(_super_call(ops))
+    )
+    assert parameter["args"] == ["receiver"]
+    assert replacement["args"][0] in _local_reads(ops, "replacement")
+    assert not any(op["kind"] in {"delete_var", "del_boundary"} for op in ops)
 
 
 @pytest.mark.usefixtures("host_ir_verifier")
@@ -911,7 +967,14 @@ def test_channel_names_retain_live_calls_without_implicit_suspension(send_first,
     )
 
 
-def annotation_evaluator_tree(kind, *, in_class):
+AnnotationCase = Literal[
+    "alias", "bound", "constraints", "default", "function", "variable"
+]
+
+
+def annotation_evaluator_tree(
+    generator: SimpleTIRGenerator, kind: AnnotationCase, *, in_class: bool
+) -> ast.Module:
     source = {
         "alias": "type Alias = super()",
         "bound": "def function[T: super()](): pass",
@@ -922,7 +985,7 @@ def annotation_evaluator_tree(kind, *, in_class):
     }[kind]
     if in_class:
         source = "class Owner:\n    " + source
-    tree = ast.parse(source)
+    tree = generator.prepare_source(source)
     if kind == "default":
         owner = tree.body[0]
         if in_class:
@@ -938,9 +1001,7 @@ def annotation_evaluator_tree(kind, *, in_class):
 
 @pytest.mark.parametrize("target", [(3, 12), (3, 13), (3, 14)])
 @pytest.mark.parametrize("in_class", [False, True])
-@pytest.mark.parametrize(
-    "kind", ["alias", "bound", "constraints", "default", "function", "variable"]
-)
+@pytest.mark.parametrize("kind", get_args(AnnotationCase))
 @pytest.mark.usefixtures("host_ir_verifier")
 def test_annotation_evaluator_publishes_versioned_argument_and_real_class_cell(
     target, in_class, kind
@@ -949,8 +1010,8 @@ def test_annotation_evaluator_publishes_versioned_argument_and_real_class_cell(
         pytest.skip("ordinary annotations use eager evaluation before Python 3.14")
     if kind == "default" and target < (3, 13):
         pytest.skip("type parameter defaults require Python 3.13")
-    tree = annotation_evaluator_tree(kind, in_class=in_class)
     generator = SimpleTIRGenerator(target_python=target)
+    tree = annotation_evaluator_tree(generator, kind, in_class=in_class)
     generator.visit(tree)
     ir = generator.to_json()
     verification = verify_frontend_tir(ir)
@@ -1057,16 +1118,15 @@ def test_annotation_evaluator_publishes_versioned_argument_and_real_class_cell(
         assert call_index < verify_index
 
 
-@pytest.mark.parametrize(
-    "kind", ["alias", "bound", "constraints", "default", "function", "variable"]
-)
+@pytest.mark.parametrize("kind", get_args(AnnotationCase))
 def test_annotation_dependency_authority_requests_implicit_class_cell(kind):
     from molt.compiler_analysis.python_lexical_scope import PythonDependencyAuthority
 
-    tree = annotation_evaluator_tree(kind, in_class=True)
+    tree = annotation_evaluator_tree(SimpleTIRGenerator(), kind, in_class=True)
     authority = PythonDependencyAuthority(
         eager_annotations=False, future_annotations=False
     )
+    assert isinstance(tree.body[0], ast.ClassDef)
     assert authority.summary(tree.body[0]).class_cell_required
 
 
@@ -1084,7 +1144,8 @@ def test_annotation_format_transport_is_not_a_source_binding(scope, kind, expres
     )
     source = {
         "module": f"format = 42\n{definition}\n",
-        "closure": f"def factory(format):\n    {definition}\n",
+        # Keep the closure case a closure even if the comprehension shadows format.
+        "closure": f"def factory(format):\n    def read(): return format\n    {definition}\n",
         "class": f"class Owner:\n    format = 42\n    {definition}\n",
     }[scope]
     generator, _ = compile_source(source)

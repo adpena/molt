@@ -20,7 +20,6 @@ from molt.frontend.lowering.op_kinds_generated import (
     validate_serialized_kind,
 )
 
-from collections.abc import Mapping
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -699,7 +698,6 @@ class SerializationMixin(
         *,
         scope: Literal["program", "module"] = "program",
         publish_source_frames: bool = False,
-        external_code_declarations: Mapping[str, int] | None = None,
     ) -> dict[str, Any]:
         if scope not in {"program", "module"}:
             raise ValueError(f"unsupported IR serialization scope: {scope}")
@@ -718,16 +716,11 @@ class SerializationMixin(
         )
         # DETERMINISM: sort to ensure stable output regardless of dict insertion order
         for name, data in sorted(self.funcs_map.items()):
-            if external_code_declarations is not None and name == "molt_main":
-                if data["ops"]:
-                    raise ValueError(
-                        "body supplier emitted a Python module initializer"
-                    )
-                continue
             source_body = data.get("source_callable_body")
             frame = (
                 source_body.direct_frame()
-                if source_body is not None and publish_source_frames
+                if source_body is not None
+                and (publish_source_frames or source_body.nested is not None)
                 else None
             )
             if frame is not None and source_body is not None:
@@ -771,7 +764,7 @@ class SerializationMixin(
                 if "transferred" in custody:
                     func_entry["parameter_custody"] = custody
             metadata: FunctionAssemblyMetadata = {}
-            if frame is not None:
+            if source_body is not None and (publish_source_frames or frame is not None):
                 metadata["source_callable_body"] = True
             if declaration := self.callable_declarations.get(name):
                 metadata["callable_declaration"] = declaration
@@ -837,6 +830,8 @@ class SerializationMixin(
                 metadata["constructor_fallbacks"] = list(
                     self.constructor_fallbacks[name]
                 )
+            if name in self.class_fact_declines:
+                metadata["class_fact_declines"] = dict(self.class_fact_declines[name])
             if name == "molt_main" and self.is_entry_module:
                 metadata["app_callable_bindings"] = [
                     dict(self.app_callable_bindings[binding_name])
@@ -857,13 +852,13 @@ class SerializationMixin(
             if frame is not None:
                 from molt.source_callable_bodies import (
                     PublishedSourceFunction,
-                    SourceAssemblyFacts,
+                    SourceModuleBodyFacts,
                 )
 
                 func_entry = PublishedSourceFunction(
                     func_entry,
                     frame.bind(name),
-                    SourceAssemblyFacts(
+                    SourceModuleBodyFacts(
                         frame.entry_value,
                         frame.tail_len + 1,
                         tuple(sorted(frame.kinds)),
@@ -896,12 +891,29 @@ class SerializationMixin(
             )
             is not None
         }
-        external_locations = publish_frame_locations(
+        publish_frame_locations(
             funcs_json,
             module_code_symbol=module_init_symbol or "molt_main",
             source_frames=source_frames,
-            external_declarations=external_code_declarations,
         )
+        # A selected parent already contains its nested code and class
+        # location tables. Attach those exact executables after location binding.
+        for body, _ in source_frames.values():
+            if body.nested is None:
+                continue
+            for child in body.nested.functions:
+                symbol = child.get("name")
+                if (
+                    not isinstance(symbol, str)
+                    or symbol in function_metadata
+                    or symbol in self.funcs_map
+                    or symbol not in self.func_code_ids
+                ):
+                    raise ValueError("nested source body has no unique code slot")
+                function_metadata[symbol] = body.nested.declarations[symbol].metadata(
+                    child
+                )
+                funcs_json.append(child)
         for function in funcs_json:
             if function["name"] in publication_anchors:
                 function_metadata[function["name"]]["source_module_publication"][
@@ -911,15 +923,6 @@ class SerializationMixin(
                     for index, op in enumerate(function["ops"])
                     if op is publication_anchors[function["name"]]
                 )
-        if external_code_declarations is not None:
-            if set(external_code_declarations) != {
-                function["name"] for function in funcs_json
-            }:
-                raise ValueError("body supplier emitted an unissued code owner")
-            return {
-                "functions": funcs_json,
-                "external_code_locations": external_locations,
-            }
         return {
             "functions": funcs_json,
             "function_metadata": function_metadata,

@@ -2645,6 +2645,7 @@ fn program_slot_objects_import_stable_symbols_and_bind_program_owned_dense_value
                         extension: false,
                         init_symbol: None,
                         static_cells: None,
+                        builtins: [0; 4],
                     })
                     .collect(),
                 ..Default::default()

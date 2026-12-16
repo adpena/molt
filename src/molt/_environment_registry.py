@@ -1970,6 +1970,16 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
+      "audience": "internal",
+      "default": "",
+      "kind": "path",
+      "name": "MOLT_CORPUS_REQUEST_PATH",
+      "output_neutral": false,
+      "owner": "runtime/molt-backend/src/backend_process/stdio.rs",
+      "summary": "Capture one local stdio filesystem admission as a frontend corpus request at a fresh path. The request refers to live sources and includes absolute paths. Unset disables capture.",
+      "values": []
+    },
+    {
       "audience": "user",
       "default": "0",
       "kind": "bool",
@@ -2541,16 +2551,6 @@ _REGISTRY_JSON = r"""{
       "output_neutral": false,
       "owner": "runtime/molt-runtime/src/builtins/frames.rs",
       "summary": "Set to 1 to print a 'molt debug locals frame_locals_set' line on stderr with frame depth, previous locals, code, and new dict bits each time a frame's locals dict is replaced; default off.",
-      "values": []
-    },
-    {
-      "audience": "user",
-      "default": "",
-      "kind": "string",
-      "name": "MOLT_DEBUG_LOWER_FUNC",
-      "output_neutral": false,
-      "owner": "runtime/molt-passes/src/tir/lower_to_simple/runner.rs",
-      "summary": "Exact function name for which TIR-to-SimpleIR lowering prints the reverse-postorder block visit order (LOWER_DEBUG_RPO) on stderr; unset prints nothing.",
       "values": []
     },
     {
@@ -3527,7 +3527,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_DUMP_REWRITTEN_FUNC",
       "output_neutral": false,
       "owner": "runtime/molt-backend-native/src/native_backend/simple_backend/program_pipeline.rs",
-      "summary": "Exact function name; after module and ownership finalization native or LLVM writes that function's final projected op list to tmp/rewritten_func_ir.txt, and unset writes nothing.",
+      "summary": "Exact function name; after module and ownership finalization native or LLVM writes that function's final typed SSA body to tmp/rewritten_func_ir.txt, and unset writes nothing.",
       "values": []
     },
     {
@@ -3557,7 +3557,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_EMIT_PASS_DELTA",
       "output_neutral": false,
       "owner": "runtime/molt-passes/src/tir/pass_delta.rs",
-      "summary": "Emits per-pass fact-profile deltas from the TIR pass manager as debug artifacts when set to exactly 1; default off.",
+      "summary": "Set to 1 to emit TIR pass deltas. With --corpus and MOLT_PASS_DELTA_PATH, include compiler stages and repeated work keys.",
       "values": []
     },
     {
@@ -4174,7 +4174,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_MAX_FUNCTION_OPS",
       "output_neutral": false,
       "owner": "runtime/molt-tir/src/passes/megafunction_split.rs",
-      "summary": "Op count above which the TIR megafunction-split pass breaks a function into private chunk functions at top-level statement boundaries; a value that does not parse as an unsigned integer falls back to 2000.",
+      "summary": "Source operation count above which native preparation attempts to split a function into private chunks at top-level statement boundaries before lifting to TIR. An invalid unsigned integer selects 2000.",
       "values": []
     },
     {
@@ -4444,7 +4444,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_PASS_DELTA_PATH",
       "output_neutral": false,
       "owner": "runtime/molt-passes/src/tir/pass_delta.rs",
-      "summary": "File that receives appended pass-delta JSON lines while MOLT_EMIT_PASS_DELTA=1 is active; missing parent directories are created; when unset the lines go to the tir/pass_delta.jsonl debug artifact.",
+      "summary": "With MOLT_EMIT_PASS_DELTA=1, append pass deltas here or use the tir/pass_delta.jsonl debug artifact when unset. For --corpus, supply a fresh path for one session of compiler events. Missing parent directories are created.",
       "values": []
     },
     {
@@ -5780,7 +5780,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_TIR_TRACE_FUNC",
       "output_neutral": false,
       "owner": "runtime/molt-tir/src/tir/pipeline_cache.rs",
-      "summary": "Enables per-stage TIR pipeline trace lines on stderr; 1 traces every function and any other value traces the functions whose name contains it; unset traces nothing.",
+      "summary": "Trace TIR stages to stderr and include the post-pass TIR in emitted pass deltas. Use 1 for all functions or a function name substring. Unset traces nothing.",
       "values": []
     },
     {

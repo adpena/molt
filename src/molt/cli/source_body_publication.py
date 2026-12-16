@@ -1,8 +1,7 @@
-"""Admit binary companions of existing syntax records on cold lowering only."""
+"""Publish complete initializers and the remaining ordinary source bodies."""
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import re
 from collections.abc import Callable
@@ -14,10 +13,12 @@ import msgspec
 
 from molt.backend_protocol_generated import (
     ProgramApplicationEntries,
+    ProgramCallableSource,
+    ProgramFixedImport,
+    ProgramFrameLocals,
     ProgramImportHook,
     ProgramInitializer,
     ProgramInitializerBody,
-    ProgramInitializerCallableSupply,
     ProgramInitializerContext,
     ProgramInitializerMode,
     ProgramInitializerResult,
@@ -31,8 +32,6 @@ from molt.cli.function_records import (
 )
 from molt.cli.module_source import _ModuleSourceLease
 from molt.compiled_symbols import module_function_prefix, module_init_symbol
-from molt.file_publication import PublicationDurability, atomic_write_bytes
-from molt.frontend._types import _MOLT_CLOSURE_PARAM
 from molt.frontend.module_publication import FunctionAssemblyMetadata
 from molt.source_callable_bodies import (
     PublishedSourceFunction,
@@ -46,6 +45,7 @@ from molt.source_callable_bodies import (
 if TYPE_CHECKING:
     from molt.cli.frontend_pipeline import _PreparedFrontendPipelineBundle
     from molt.cli.module_registry import ModuleRegistry
+    from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
     from molt.target_python import TargetPythonVersion
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -58,7 +58,6 @@ class SourceBodyPublicationError(ValueError):
 @dataclass(frozen=True, slots=True)
 class SourceBodyPublication:
     store: Path
-    producer_fingerprint: str
     record: StoredSourceBody
     source_sha256: str
     source_path: Path
@@ -91,16 +90,80 @@ class SourceBodyPublication:
                 encoded, source_key=self.record.source_key, target_minor=target_minor
             )
         except (OSError, ValueError, OverflowError, msgspec.DecodeError) as error:
-            # An immutable digest can be regenerated without removing a fact
-            # or racing another writer's replacement of the published bytes.
-            with contextlib.suppress(OSError):
-                atomic_write_bytes(
-                    path.with_suffix(".repair"),
-                    b"",
-                    durability=PublicationDurability.RECONSTRUCTIBLE,
-                    purpose="source-body-repair",
-                )
             raise SourceBodyPublicationError(str(error)) from error
+
+
+def _frame_locals(premise: PythonNamespacePremise | None) -> ProgramFrameLocals:
+    return (
+        "stable"
+        if premise is not None and premise.frame_locals_writer is None
+        else "may_write"
+    )
+
+
+def inline_callable_bodies(
+    text: str,
+    module: str,
+    filename: str,
+    version: tuple[int, int],
+    mode: ProgramInitializerMode,
+    premise: PythonNamespacePremise | None,
+) -> SourceCallableBodies | None:
+    """Use the selected source producer for an in-memory compilation unit."""
+    from molt.cli.syntax_facts import SyntaxFactsRefusal
+    from molt.target_python import (
+        _parse_target_python_version,
+        diagnose_rejected_source,
+    )
+
+    lease = _ModuleSourceLease.inline(Path(filename), text)
+    target = _parse_target_python_version(f"{version[0]}.{version[1]}")
+    try:
+        publication = publish_callable_source(
+            lease, module, filename, target, mode, premise
+        )
+    except SyntaxFactsRefusal:
+        diagnose_rejected_source(text, filename=filename, target_python=target)
+        raise
+    return publication.read(lease, target.minor) if publication is not None else None
+
+
+def publish_callable_source(
+    lease: _ModuleSourceLease,
+    module: str,
+    filename: str,
+    target: TargetPythonVersion,
+    mode: ProgramInitializerMode,
+    premise: PythonNamespacePremise | None,
+) -> SourceBodyPublication | None:
+    """Issue a single source revision without a closed module registry."""
+    from molt.cli.syntax_facts import default_syntax_facts_table
+
+    table = default_syntax_facts_table()
+    source = table.source_request(lease.read(), None, package=module.rpartition(".")[0])
+    # Inline compilation has no registry to qualify an import hook.
+    context = ProgramInitializerContext(
+        module=module,
+        symbol=module_init_symbol(module),
+        function_prefix=module_function_prefix(module),
+        filename=filename,
+        mode=mode,
+        package_directory=None,
+        global_layout=(),
+        import_hook="observe_frame",
+        frame_locals=_frame_locals(premise),
+    )
+    store = table.publication_store()
+    (answer,) = table.publish_callables(
+        target,
+        None,
+        (ProgramCallableSource(source=source, context=context),),
+        (),
+        store,
+    )
+    if answer.record is None:
+        return None
+    return SourceBodyPublication(store, answer.record, lease.source_sha256, lease.path)
 
 
 def _read_initializer_body(store: Path, digest: str, size: int) -> bytes:
@@ -235,8 +298,6 @@ def read_module_initializer(
     function_names: set[str] = set()
     metadata: dict[str, FunctionAssemblyMetadata] = {}
     rust_operations = 0
-    python_operations = 0
-    python_bodies = 0
 
     def record_code_slots(facts: SourceAssemblyFacts) -> None:
         for _, kind, _, symbol in facts.string_operands:
@@ -285,54 +346,11 @@ def read_module_initializer(
             declaration = initializer.initializer.declarations.get(name)
             if declaration is None:
                 raise ValueError("module declaration lost its exact signature")
-            signature = declaration.signature
-            positional = signature["positional"]
-            keyword_only = signature["keyword_only"]
-            posonly = signature["positional_only"]
-            transport = function.get("params")
-            if declaration.execution_kind == "sync":
-                transport_params = (
-                    [_MOLT_CLOSURE_PARAM] if declaration.class_cell else []
-                )
-                transport_params.extend(positional)
-                if declaration.vararg is not None:
-                    transport_params.append(declaration.vararg)
-                transport_params.extend(keyword_only)
-                if declaration.varkw is not None:
-                    transport_params.append(declaration.varkw)
-                valid_transport = transport == transport_params
-            else:
-                valid_transport = transport == ["self"]
-            if (
-                not valid_transport
-                or bool(declaration.vararg) != signature["var_positional"]
-                or bool(declaration.varkw) != signature["var_keyword"]
-                or not 0 <= posonly <= len(positional)
-            ):
-                raise ValueError("module declaration lost its supported call shape")
-            metadata[name] = {
-                "source_callable_body": True,
-                "callable_declaration": {
-                    "execution_kind": declaration.execution_kind,
-                    "positional_only": positional[:posonly],
-                    "positional_or_keyword": positional[posonly:],
-                    "keyword_only": keyword_only,
-                    "vararg": declaration.vararg,
-                    "varkw": declaration.varkw,
-                    "positional_default_count": signature["positional_defaults"],
-                    "keyword_defaults": signature["keyword_only_defaults"],
-                    "freevars": ["__class__"] if declaration.class_cell else [],
-                    "cellvars": [],
-                },
-            }
+            metadata[name] = declaration.metadata(function)
             function_names.add(name)
             seeds.append(seed)
             record_code_slots(facts)
-            if declaration.python_body:
-                python_bodies += 1
-                python_operations += facts.op_count
-            else:
-                rust_operations += facts.op_count
+            rust_operations += facts.op_count
         if (
             not function_names.issubset(code_ids)
             or initializer.initializer.declarations.keys() != metadata.keys()
@@ -348,12 +366,10 @@ def read_module_initializer(
     counts = {
         "rust_modules": 1,
         "rust_module_initializers": 1,
-        "rust_bodies": len(seeds) - python_bodies,
+        "rust_bodies": len(seeds),
         "rust_ops": rust_operations,
         "rust_initializer_source_reparses": int(record.source_parsed),
     }
-    if python_bodies:
-        counts.update(python_bodies=python_bodies, python_ops=python_operations)
     return {
         "source_sha256": source.source_sha256,
         "functions": [seed.function for seed in seeds],
@@ -364,6 +380,13 @@ def read_module_initializer(
         # bodies already own the frame and exception operations.
         "function_metadata": metadata,
         "source_lowering_counts": counts,
+        "source_body_owners": {
+            "accepted": [
+                item.owner
+                for item in initializer.initializer.declarations.values()
+                if item.owner is not None
+            ],
+        },
     }
 
 
@@ -376,14 +399,9 @@ def publish_module_initializers(
     hold_for_link: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Collect complete initializers before offering modules to Python workers."""
-    from msgspec.structs import replace
-    from molt.cli.backend_execution import _write_backend_ir_lease
-    from molt.cli.models import _FrontendModuleResultTimings
-    from molt.cli.frontend_worker import _lower_issued_class_bodies, _phase_timeout
-
     table = frontend.syntax_facts
     catalog = frontend.module_source_catalog
-    if table is None or registry is None or not catalog.initializer_sources:
+    if table is None or registry is None or not catalog.body_sources:
         return {}
     execution = frontend.prepared_frontend_run_ticket.frontend_layer_execution_context
     metadata = execution.module_graph_metadata
@@ -392,10 +410,11 @@ def publish_module_initializers(
         spec.module for spec in frontend.native_artifact_plan.native_module_init_specs()
     }
     candidates: dict[str, ProgramInitializer] = {}
+    sources: list[ProgramCallableSource] = []
     for module in frontend.module_order:
         row = registry.row_of(module)
-        source = catalog.initializer_sources.get(module)
-        if row is None or source is None or module in native_modules:
+        source = catalog.body_sources.get(module)
+        if row is None or source is None:
             continue
         namespace = integration.module_namespace_facts.get(module)
         premise = namespace.premise if namespace is not None else None
@@ -410,109 +429,80 @@ def publish_module_initializers(
             and namespace.stable_reason("__builtins__") is None
             else "observe_frame"
         )
+        declaration = catalog.namespace_declarations[module]
         filename = metadata.logical_source_path_by_module[module]
         mode: ProgramInitializerMode
         if module != entry_module:
             mode = "imported"
-        elif "multiprocessing.spawn" in execution.known_modules:
-            if metadata.module_execution_kind_by_module[module] == "script":
-                # Script metadata and a spawn-guarded alias must be kept
-                # together when this invocation form moves.
-                continue
-            mode = "main_unless_spawning"
         elif metadata.module_execution_kind_by_module[module] == "script":
             mode = "script"
+        elif "multiprocessing.spawn" in execution.known_modules:
+            mode = "main_unless_spawning"
         else:
             mode = "main"
+        context = ProgramInitializerContext(
+            module=module,
+            symbol=module_init_symbol(module),
+            function_prefix=module_function_prefix(module),
+            filename=filename,
+            mode=mode,
+            package_directory=(
+                Path(filename).parent.as_posix()
+                if metadata.module_is_package_by_module[module]
+                else None
+            ),
+            global_layout=row.globals,
+            import_hook=import_hook,
+            frame_locals=_frame_locals(premise),
+        )
+        if declaration.needs_body_publication:
+            sources.append(ProgramCallableSource(source=source, context=context))
+        if source.support_roots or module in native_modules:
+            continue
+        shape = declaration.initializer
+        if shape != "literal" and (shape != "ordered" or module == entry_module):
+            continue
+        if mode == "script" and "multiprocessing.spawn" in execution.known_modules:
+            # Script metadata and the spawn guard still belong together.
+            continue
         candidates[module] = ProgramInitializer(
             source=source,
-            callable_supply=None,
-            context=ProgramInitializerContext(
-                module=module,
-                symbol=module_init_symbol(module),
-                function_prefix=module_function_prefix(module),
-                filename=filename,
-                mode=mode,
-                package_directory=(
-                    Path(filename).parent.as_posix()
-                    if metadata.module_is_package_by_module[module]
-                    else None
-                ),
-                global_layout=row.globals,
-                import_hook=import_hook,
-                # Proving a stable frame requires resolving computed getters.
-                frame_locals="may_write",
-            ),
+            context=context,
         )
+    fixed_imports = tuple(
+        ProgramFixedImport(
+            name=row.name,
+            probe_fromlist=registry.requires_fromlist_path_probe(row.name),
+        )
+        for row in registry.rows
+        if registry.closed_import_id(row.name) is not None
+    )
     published = table.publish_initializers(
         target_python,
         execution.target_sys_platform,
         tuple(candidates.values()),
+        fixed_imports=fixed_imports,
         hold_for_link=hold_for_link,
-        request_callables=True if execution.project_root is not None else None,
     )
     if published is None:
         return {}
     store, records = published
-    ready = {
-        record.publication.context.module: record
-        for record in records
-        if record.pending_callables is None
-    }
-    method_timings: dict[str, _FrontendModuleResultTimings] = {}
-    if any(record.pending_callables is not None for record in records):
-        assert execution.project_root is not None
-        with contextlib.ExitStack() as temporary_leases:
-            completions = []
-            source_parses = set()
-            for record in records:
-                pending = record.pending_callables
-                if pending is None:
-                    continue
-                module = record.publication.context.module
-                candidate = candidates[module]
-                if record.source_parsed:
-                    source_parses.add(module)
-                try:
-                    with _phase_timeout(
-                        execution.frontend_phase_timeout,
-                        phase_name=f"frontend method bodies ({module})",
-                    ):
-                        lowered = _lower_issued_class_bodies(
-                            candidate, pending, execution
-                        )
-                except TimeoutError as error:
-                    raise SourceBodyPublicationError(str(error)) from error
-                if lowered is not None:
-                    program, locations, method_timings[module] = lowered
-                    lease = _write_backend_ir_lease(execution.project_root, program)
-                    temporary_leases.callback(lease.path.unlink, missing_ok=True)
-                    candidate = replace(
-                        candidate,
-                        callable_supply=ProgramInitializerCallableSupply(
-                            lease_path=str(lease.path),
-                            function_digests=program.digest_hex(),
-                            locations=locations,
-                        ),
-                    )
-                completions.append(candidate)
-            completed = table.publish_initializers(
-                target_python,
-                execution.target_sys_platform,
-                tuple(completions),
-                hold_for_link=hold_for_link,
+    ready = {record.publication.context.module: record for record in records}
+    for answer_row in table.publish_callables(
+        target_python,
+        execution.target_sys_platform,
+        tuple(source for source in sources if source.context.module not in ready),
+        fixed_imports,
+        store,
+    ):
+        if answer_row.record is not None:
+            lease = catalog.leases[answer_row.module]
+            catalog.source_body_publications[answer_row.module] = SourceBodyPublication(
+                store,
+                answer_row.record,
+                lease.source_sha256,
+                lease.path,
             )
-            if completed is None or completed[0] != store:
-                raise SourceBodyPublicationError(
-                    "callable body publication lost its compiler"
-                )
-            for record in completed[1]:
-                module = record.publication.context.module
-                ready[module] = (
-                    replace(record, source_parsed=True)
-                    if module in source_parses and not record.source_parsed
-                    else record
-                )
 
     def admit(module: str) -> dict[str, Any]:
         candidate, record = candidates[module], ready[module]
@@ -522,6 +512,7 @@ def publish_module_initializers(
                 target_python,
                 execution.target_sys_platform,
                 (candidate,),
+                fixed_imports=fixed_imports,
                 materialize=digest,
             )
             if answer is None:
@@ -554,8 +545,6 @@ def publish_module_initializers(
             materialize=materialize if hold_for_link else None,
         )
 
-        if module in method_timings:
-            result["issued_method_timings"] = method_timings[module]
         return result
 
     return {

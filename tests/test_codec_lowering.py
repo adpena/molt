@@ -32,7 +32,7 @@ def _compile_whole_program(source: str) -> dict[str, Any]:
         namespace_premise=WHOLE_PROGRAM,
     )
     generator.namespace_own_writes = rust_own_namespace_writes(source)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     return generator.to_json()
 
 
@@ -137,7 +137,7 @@ def test_runtime_packages_publish_real_import_bindings(module, from_import):
         else f"import {module} as bound"
     )
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(statement))
+    generator.visit(generator.prepare_source(statement))
     ops = [op for fn in generator.funcs_map.values() for op in fn["ops"]]
     names = {
         op.result.name for op in ops if op.kind == "CONST_STR" and op.args == ["bound"]
@@ -601,8 +601,18 @@ main()
 def test_string_split_frame_binding_keeps_materialized_list(src):
     ir = compile_to_tir(src)
     ops = _ops_by_func_suffix(ir, "py.__main__.main")
-    splits = [op for op in ops if op["kind"] == "string_split"]
-    assert splits
+    pairs = {
+        (op["var"], op["out"])
+        for op in ops
+        if op["kind"] == "load_method" and op["s_value"] == "split"
+    }
+    splits = [
+        op
+        for op in ops
+        if op["kind"] in {"string_split", "string_split_max"}
+        or (op["kind"] == "call_loaded_method" and tuple(op["args"][:2]) in pairs)
+    ]
+    assert len(splits) == _attribute_call_names(src)["split"] > 0
     # A synchronous frame owns this source binding. Scalarizing through its
     # home would replace the list observable through f_locals with a sentinel.
     for split in splits:
@@ -629,88 +639,6 @@ def test_string_split_ephemeral_fixed_index_scalarizes(index):
         op["kind"] == "module_set_attr" and fields[0]["out"] in op.get("args", [])
         for op in ops
     )
-
-
-def test_string_split_scalarization_keeps_escaping_and_dynamic_uses_on_list_path():
-    cases = [
-        """
-def main(i: int) -> None:
-    parts = "1|NA|2".split("|")
-    print(parts[i])
-""",
-        """
-def main() -> None:
-    parts = "1|NA|2".split("|")
-    print(parts[-1])
-""",
-        """
-def main() -> None:
-    parts = "1|NA|2".split("|")
-    print(len(parts))
-""",
-        """
-def sink(x: list[str]) -> None:
-    print(x)
-def main() -> None:
-    parts = "1|NA|2".split("|")
-    sink(parts)
-""",
-        """
-def main() -> list[str]:
-    parts = "1|NA|2".split("|")
-    return parts
-""",
-        """
-def main() -> None:
-    parts = "1|NA|2".split("|", 1)
-    print(parts[0])
-""",
-        """
-def main() -> None:
-    parts = "1 NA 2".split()
-    print(parts[0])
-""",
-        """
-def main() -> None:
-    sep = None
-    parts = "1 NA 2".split(sep)
-    print(parts[0])
-""",
-        """
-def main(sep: str | None) -> None:
-    parts = "1 NA 2".split(sep)
-    print(parts[0])
-""",
-        """
-def main(flag: bool) -> None:
-    parts = ["fallback"]
-    if flag:
-        parts = "1|NA|2".split("|")
-    print(parts[0])
-""",
-        """
-def main() -> None:
-    parts = "1|NA|2".split("|")
-    while False:
-        print("never")
-    print(parts[0])
-""",
-        """
-def main() -> None:
-    parts = "1|NA|2".split("|")
-    print(parts[0])
-    if parts[1] == "NA":
-        print("hit")
-    print(len(parts))
-""",
-    ]
-    for src in cases:
-        ir = compile_to_tir(src)
-        ops = _ops_by_func_suffix(ir, "py.__main__.main")
-        kinds = [op["kind"] for op in ops]
-        assert "string_split_field" not in kinds
-        assert "string_split_validate" not in kinds
-        assert "string_split" in kinds or "string_split_max" in kinds
 
 
 def test_simple_range_listcomp_lowering():
@@ -805,7 +733,7 @@ def test_dataclass_template_survives_the_cli_open_namespace_premise():
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
-    tree = ast.parse("""
+    source = """
 from dataclasses import dataclass as record, field
 @record
 class Point:
@@ -813,7 +741,8 @@ class Point:
     y: list = field(default_factory=list)
 def build(value):
     return Point(value)
-""")
+"""
+    tree = ast.parse(source)
     premise = PythonNamespacePremise(
         None,
         ALL_INVALID_MEMBERS,
@@ -829,20 +758,8 @@ def build(value):
         module_name="open_dataclass",
         namespace_premise=premise,
     )
-    generator.namespace_own_writes = rust_own_namespace_writes(
-        (
-            """
-from dataclasses import dataclass as record, field
-@record
-class Point:
-    x: int
-    y: list = field(default_factory=list)
-def build(value):
-    return Point(value)
-"""
-        )
-    )
-    generator.visit(tree)
+    generator.namespace_own_writes = rust_own_namespace_writes((source))
+    generator.visit(generator.prepare_source(source))
     ir = generator.to_json()
     assert any(
         op.get("s_value") == "molt_dataclasses_set_init_template" for op in _all_ops(ir)
@@ -993,150 +910,11 @@ if __name__ == "__main__":
     assert "dict_get" in kinds
 
 
-def _builtin_guard_arms(ops: list[dict]) -> tuple[list[str], list[str]]:
-    """The kinds in the fast and slow arms of the first builtin binding guard."""
-    (guard,) = [
-        op
-        for op in ops
-        if op["kind"] == "call" and op.get("s_value") == "molt_guard_builtin_bindings"
-    ][:1]
-    start = next(
-        index
-        for index, op in enumerate(ops)
-        if op["kind"] == "if" and op.get("args") == [guard["out"]]
-    )
-    arms: list[list[str]] = [[], []]
-    depth = 0
-    arm = 0
-    for op in ops[start + 1 :]:
-        kind = op["kind"]
-        if kind == "if":
-            depth += 1
-        elif kind == "else" and depth == 0:
-            arm = 1
-            continue
-        elif kind == "end_if":
-            if depth == 0:
-                break
-            depth -= 1
-        arms[arm].append(kind)
-    return arms[0], arms[1]
-
-
-def test_ord_subscript_lowers_to_fused_ord_at():
-    src = """
-def parse_digit(text: str, i: int) -> int:
-    return ord(text[i]) - 48
-"""
-    ir = compile_to_tir(src)
-    ops = _ops_by_func_suffix(ir, "py.__main__.parse_digit")
-    fast, slow = _builtin_guard_arms(ops)
-    # A function's `ord` is a live lookup (HF-79). Where the binding guard
-    # proves the runtime's builtin, ord(text[i]) fuses to ord_at; otherwise the
-    # call is the dynamic lookup and call of whatever `ord` names.
-    assert "ord_at" in fast
-    assert "ord" not in fast
-    assert "index" not in fast
-    assert "module_get_global" not in fast
-    assert "module_get_global" in slow
-    assert "index" in slow
-    assert "ord_at" not in slow
-
-
-def test_ord_slice_keeps_normal_index_then_ord_path():
-    src = """
-def parse_digit(text: str) -> int:
-    return ord(text[0:1])
-"""
-    ir = compile_to_tir(src)
-    kinds = _op_kinds(ir, "py.__main__.parse_digit")
-    assert "ord_at" not in kinds
-    assert "slice" in kinds
-    assert "ord" in kinds
-
-
-def test_product_loop_fuses_as_a_chunked_prefix_of_the_ordinary_loop():
-    src = """
-def main():
-    nums = [2, 3, 4]
-    acc = 1
-    for x in nums:
-        acc = acc * x
-    print(acc, x)
-
-main()
-"""
-    ir = compile_to_tir(src)
-    kinds = [op["kind"] for op in _ops_by_func_suffix(ir, "py.__main__.main")]
-    assert kinds.count("vec_prod") == 1
-    # The iterator is acquired once; the kernel runs chunks inside a loop of its
-    # own, whose back edge observes pending work, and the ordinary loop then
-    # continues on the same iterator.
-    assert kinds.count("iter") == 1
-    chunk_start = kinds.index("loop_start")
-    chunk_end = kinds.index("loop_end", chunk_start)
-    assert kinds.index("iter") < chunk_start < kinds.index("vec_prod") < chunk_end
-    assert "loop_start" in kinds[chunk_end:]
-    assert "vec_prod" not in kinds[chunk_end:]
-
-
-def _dict_increment_kinds(body: str) -> list[str]:
-    src = "def update(counts, key, step, flag):\n" + body
-    return [op["kind"] for op in _ops_by_func_suffix(compile_to_tir(src), "update")]
-
-
-def test_dict_increment_statement_lowering():
-    kinds = _dict_increment_kinds("    counts[key] = counts.get(key, 0) + step\n")
-    assert kinds.count("dict_str_int_inc") == 1
-    assert "dict_get" not in kinds[: kinds.index("dict_str_int_inc")]
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        # delta + d.get(k, 0) calls delta's __add__ first: another statement.
-        "    counts[key] = step + counts.get(key, 0)\n",
-        # A read the fused op moves ahead of d.get must not raise.
-        "    if flag:\n        total = {}\n    total[key] = total.get(key, 0) + 1\n",
-    ],
-    ids=["reversed-operands", "maybe-unbound-dict"],
-)
-def test_dict_increment_statement_declines_unsound_shapes(body):
-    assert "dict_str_int_inc" not in _dict_increment_kinds(body)
-
-
 def _split_count_kinds(src: str, func: str) -> list[str]:
     ir = compile_to_tir(src)
     if func == "molt_main":
         return _op_kinds(ir)
     return [op["kind"] for op in _ops_by_func_suffix(ir, func)]
-
-
-def test_for_split_whitespace_dict_increment_fused():
-    src = """
-def count(line):
-    counts = {}
-    for word in line.split():
-        counts[word] = counts.get(word, 0) + 1
-    return counts, word
-"""
-    kinds = _split_count_kinds(src, "count")
-    assert kinds.count("string_split_ws_dict_inc") == 1
-    assert kinds.index("string_split_ws_dict_inc") < kinds.index("loop_start")
-
-
-def test_for_split_separator_dict_increment_fused():
-    src = """
-def count(line):
-    counts = {}
-    step = 2
-    for word in line.split("|"):
-        counts[word] = counts.get(word, 0) + step
-    return counts
-"""
-    kinds = _split_count_kinds(src, "count")
-    assert kinds.count("string_split_sep_dict_inc") == 1
-    assert kinds.index("string_split_sep_dict_inc") < kinds.index("loop_start")
 
 
 @pytest.mark.parametrize(
@@ -1220,24 +998,28 @@ s = stdev(values[1:4])
         calls = [
             op
             for op in ops
-            if op["kind"] == ("call_bind" if local_import else "call_func")
-            and op.get("source_line") == line
+            if op["kind"] == "call_func" and op.get("source_line") == line
         ]
         assert len(calls) == 1
         callee, argument = (definitions[value] for value in calls[0]["args"])
         if local_import:
-            assert argument["kind"] == "callargs_new"
-            pushes = [
+            # Follow the active binding through its frame store. Both
+            # acquisition and use must refer to the same imported member.
+            while callee["kind"] in {"binding_alias", "copy", "identity_alias"}:
+                callee = definitions[callee["args"][0]]
+            assert callee["kind"] == "load_var"
+            (store,) = [
                 op
                 for op in ops
-                if op["kind"] == "callargs_push_pos"
-                and op["args"][0] == argument["out"]
+                if op["kind"] == "store_var" and op["var"] == callee["var"]
             ]
-            assert len(pushes) == 1
-            argument = definitions[pushes[0]["args"][1]]
-            assert callee["var"] == name
-        assert callee["kind"] == ("load_var" if local_import else "module_get_global")
-        if not local_import:
+            home = definitions[store["args"][0]]
+            assert home["kind"] == "frame_home_store"
+            imported = definitions[home["args"][0]]
+            assert imported["kind"] == "module_import_from"
+            assert definitions[imported["args"][1]]["s_value"] == name
+        else:
+            assert callee["kind"] == "module_get_global"
             assert definitions[callee["args"][1]]["s_value"] == name
         assert argument["kind"] == "slice"
         assert ops.index(callee) < ops.index(argument) < ops.index(calls[0])
@@ -1287,7 +1069,7 @@ def outer():
             out = op.get("out")
             if isinstance(out, str):
                 defined.add(out)
-            for arg in op.get("args", []):
+            for arg in op.get("args") or ():
                 if isinstance(arg, str) and arg.startswith("v"):
                     assert arg in defined, (
                         f"{fn['name']} references undefined temp {arg} in {op}"

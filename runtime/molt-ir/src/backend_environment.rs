@@ -7,9 +7,9 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Write};
 use std::process::Command;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::content_digest::CompilationCacheKey;
 use crate::debug_artifacts::DebugArtifacts;
@@ -84,6 +84,32 @@ pub fn daemon_request_env_keys() -> impl Iterator<Item = BackendEnv> {
         .filter(|key| key.group().request_scoped())
 }
 
+/// One invocation owns the stream. Worker copies share its writer and first
+/// error so a failed diagnostic write cannot publish a successful profile.
+#[derive(Clone)]
+pub struct ProfileStream(Arc<Mutex<io::Result<io::BufWriter<std::fs::File>>>>);
+
+impl ProfileStream {
+    pub fn record(&self, value: &impl serde::Serialize) {
+        let mut state = self.0.lock().expect("compiler profile writer");
+        if let Ok(writer) = &mut *state {
+            let result = serde_json::to_writer(&mut *writer, value)
+                .map_err(io::Error::from)
+                .and_then(|()| writer.write_all(b"\n"));
+            if let Err(error) = result {
+                *state = Err(error);
+            }
+        }
+    }
+
+    pub fn finish(&self) -> io::Result<()> {
+        match &mut *self.0.lock().expect("compiler profile writer") {
+            Ok(writer) => writer.flush(),
+            Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
+        }
+    }
+}
+
 /// One admitted compiler environment. An absent setting and an empty value
 /// are distinct. Read-only facts are shared by all of the request's workers.
 #[derive(Default)]
@@ -95,6 +121,7 @@ pub struct BackendEnvironment {
     runtime_callable_symbols:
         OnceLock<Arc<crate::runtime_callable_symbols::RuntimeCallableSymbols>>,
     debug_artifacts: OnceLock<DebugArtifacts>,
+    profile: OnceLock<ProfileStream>,
     audit_stage: OnceLock<Option<AuditStage>>,
 }
 
@@ -157,6 +184,22 @@ impl PartialEq for BackendEnvironment {
 impl Eq for BackendEnvironment {}
 
 impl BackendEnvironment {
+    pub fn begin_profile(&self, path: &std::path::Path) -> io::Result<()> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::File::create_new(path)?;
+        self.profile
+            .set(ProfileStream(Arc::new(Mutex::new(Ok(io::BufWriter::new(
+                file,
+            ))))))
+            .map_err(|_| io::Error::other("compiler profile already active"))
+    }
+
+    pub fn profile(&self) -> Option<&ProfileStream> {
+        self.profile.get()
+    }
+
     /// Capture a standalone command's settings and paths before compilation.
     pub fn capture() -> Result<Self, BackendEnvironmentRefusal> {
         Self::from_process_settings(std::env::vars_os())
@@ -425,7 +468,7 @@ mod tests {
         };
 
         for key in [
-            BackendEnv::MOLT_DEBUG_LOWER_FUNC,
+            BackendEnv::MOLT_DUMP_REWRITTEN_FUNC,
             BackendEnv::MOLT_STDLIB_OBJ,
             BackendEnv::MOLT_BACKEND_BATCH_SIZE,
         ] {

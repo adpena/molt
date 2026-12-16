@@ -117,6 +117,25 @@ def _render_predicate_semantics(opcodes: list[dict], data: dict) -> str:
     return "".join(lines)
 
 
+def _render_text_conversion_exact_str(data: dict) -> str:
+    from .validate import TIR_CONTAINER_TYPES
+
+    fact = data["text_conversion_exact_str"]
+    kinds = " | ".join(kind_ref(kind) for kind in fact["kinds"])
+    types = " | ".join(
+        f"TirType::{ty}(..)" if ty in TIR_CONTAINER_TYPES else f"TirType::{ty}"
+        for ty in fact["tir_types"]
+    )
+    return (
+        "/// A text conversion of an operand whose exact type has the builtin\n"
+        "/// __str__/__repr__ slot returns an exact str (result type only; no effect fact).\n"
+        "pub fn text_conversion_result_is_exact_str(origin: Option<OpKind>, operand: &crate::tir::types::TirType) -> bool {\n"
+        "    use crate::tir::types::TirType;\n"
+        f"    matches!(origin, Some({kinds})) && matches!(operand.semantic_type(), {types})\n"
+        "}\n\n"
+    )
+
+
 def _render_operand_independent_result_type(opcodes: list[dict]) -> str:
     lines = [
         "/// Canonical semantic operand admission; ungoverned opcodes remain permissive.\n",

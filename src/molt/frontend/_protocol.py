@@ -35,7 +35,6 @@ from contextlib import contextmanager
 
 from molt.frontend._types import (
     ActiveException,
-    AsyncContextExit,
     AsyncFrameSlot,
     AsyncFrameSlotRole,
     BoundMethodHint,
@@ -80,7 +79,6 @@ if TYPE_CHECKING:
     from molt.frontend.lowering.class_resolution import ClassDefinitionIndex
     from molt.frontend.class_model import ClassModel
     from molt.frontend.class_model import ClassView
-    from collections import Counter
     from molt.frontend.lowering.function_lifecycle import FrameRestoreScope
     from molt.compiler_analysis.python_function_kind import FunctionKind
     from molt.frontend.class_model import Member
@@ -119,6 +117,7 @@ if TYPE_CHECKING:
 
 
 class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
+    global_imported_module_attr_mutations: set[tuple[str, str]]
     global_imported_module_provenance: dict[str, frozenset[str]]
     global_imported_modules: dict[str, str]
     global_imported_names: dict[str, str]
@@ -197,7 +196,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     return_unwind_depth: Any
     scope_assigned: set[str]
     source_callable_bodies: SourceCallableBodies | None
-    source_callable_decisions: Counter[SourceCallableDecision]
+    source_callable_decisions: dict[SourceCallableDecision, list[PythonSourceKey]]
     source_callable_symbols: dict[CallableId, str]
     source_module_functions: Mapping[str, SourceFunctionDeclaration]
     source_path: Any
@@ -252,10 +251,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _active_class_ns_scope(self, name: str) -> "_ClassNsScope | None": ...
 
     def _active_exception_value(self, exc: ActiveException) -> MoltValue: ...
-
-    def _adopt_source_callable(
-        self, node: ast.FunctionDef | ast.Lambda, *, generated: bool = ...
-    ) -> bool: ...
 
     def _advance_exact_class_token(self) -> int: ...
 
@@ -319,6 +314,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _bind_parameter_hint(
         self, arg: ast.arg, arguments: ast.arguments
     ) -> TypeHint | None: ...
+
+    def _bind_source_callable(
+        self, node: ast.FunctionDef | ast.Lambda, parameters: list[str]
+    ) -> None: ...
 
     def _binding_read_needs_home(self, binding_invalidated: bool | None) -> bool: ...
 
@@ -828,7 +827,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     ) -> tuple[MoltValue, ...]: ...
 
     def _emit_bootstrap_from_import(
-        self, module_name: str, fromlist_names: Sequence[str]
+        self, module_name: str, fromlist_names: Sequence[str], from_site: ast.ImportFrom
     ) -> MoltValue: ...
 
     def _emit_builtin_exception_match(
@@ -935,16 +934,12 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self,
         node: ast.With | ast.AsyncWith,
         entered: MoltValue,
-        action: LoadedContextExit | AsyncContextExit,
+        action: LoadedContextExit,
     ) -> None: ...
-
-    def _emit_context_entry(
-        self, action: AsyncContextExit, enter: MoltValue
-    ) -> MoltValue: ...
 
     def _emit_context_exit(
         self,
-        action: LoadedContextExit | AsyncContextExit,
+        action: LoadedContextExit,
         *,
         exception: MoltValue | None = ...,
         level: HandlerLevel = ...,
@@ -992,10 +987,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _emit_exception_new_from_args(
         self, kind: str, args: list[MoltValue]
-    ) -> MoltValue: ...
-
-    def _emit_exception_new_from_class(
-        self, class_val: MoltValue, args: list[MoltValue]
     ) -> MoltValue: ...
 
     def _emit_expr_list(self, exprs: list[ast.expr]) -> list[MoltValue]: ...
@@ -1064,6 +1055,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         default_exprs: list[ast.expr],
         kw_default_exprs: list[ast.expr | None],
         kwonly_params: list[str],
+        *,
+        owner: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | None = ...,
     ) -> FunctionDefaults: ...
 
     def _emit_function_definition(
@@ -1216,13 +1209,16 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _emit_import_alias_binding(self, module_name: str) -> MoltValue: ...
 
-    def _emit_import_fromlist(self, names: Sequence[str]) -> MoltValue: ...
+    def _emit_import_fromlist(
+        self, names: Sequence[str], site: ast.ImportFrom | None
+    ) -> MoltValue: ...
 
     def _emit_import_name(
         self,
         module_name: str,
         *,
         fromlist_names: Sequence[str] = ...,
+        from_site: ast.ImportFrom | None = ...,
         level: int = ...,
         form: ImportForm = ...,
     ) -> MoltValue: ...
@@ -1329,7 +1325,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _emit_list_int_filled(self, count: MoltValue, fill: MoltValue) -> MoltValue: ...
 
     def _emit_loaded_context_entry(
-        self, manager: MoltValue
+        self, manager: MoltValue, *, is_async: bool = ...
     ) -> tuple[LoadedContextExit, MoltValue]: ...
 
     def _emit_loaded_method_call(
@@ -1705,6 +1701,16 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _ensure_code_slots_init(self) -> None: ...
 
     def _ensure_module_annotation_exec_map(self) -> MoltValue: ...
+
+    def _enter_direct_callable(
+        self,
+        node: ast.FunctionDef | ast.Lambda,
+        parameters: list[str],
+        *,
+        generated: bool = ...,
+    ) -> SourceCallableDecision: ...
+
+    def _enter_exception_stack(self) -> None: ...
 
     def _enter_frame_restore_scope(
         self, restore: Callable[[], object]
@@ -2142,7 +2148,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _normalized_return_hint(self, returns: ast.expr | None) -> str | None: ...
 
     def _object_new_bound_metadata(
-        self, node: ast.Call, class_id: ClassId, class_info: ClassView
+        self, line: int, class_id: ClassId, class_info: ClassView
     ) -> dict[str, object]: ...
 
     def _parameter_value(
@@ -2486,20 +2492,14 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _source_callable_candidate(self, node: ast.expr) -> str | None: ...
 
-    def _source_callable_decision(
-        self,
-        node: ast.FunctionDef | ast.Lambda,
-        *,
-        generated: bool,
-        required: set[PythonSourceKey],
-    ) -> SourceCallableDecision: ...
-
     def _source_definition_symbol(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef, *, kind: FunctionKind = ...
-    ) -> str: ...
+    ) -> tuple[str, bool]: ...
 
     @contextmanager
     def _source_location_scope(self, node: ast.AST | None) -> Any: ...
+
+    def _source_tuple(self, node: ast.AST | None) -> MoltValue | None: ...
 
     def _specializable_builtin_name(self, node: ast.AST) -> str | None: ...
 
@@ -2585,10 +2585,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     ) -> Any: ...
 
     def _try_emit_imported_classlike_call_bind(
-        self, node: ast.Call, *, func_id: str, imported_from: str | None
-    ) -> Any: ...
-
-    def _try_emit_imported_exception_class_constructor(
         self, node: ast.Call, *, func_id: str, imported_from: str | None
     ) -> Any: ...
 
@@ -2764,6 +2760,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def next_var(self) -> str: ...
 
+    def prepare_source(self, source: str, *, filename: str = ...) -> ast.Module: ...
+
     def resume_function(self, name: str) -> None: ...
 
     def start_function(
@@ -2785,7 +2783,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         *,
         scope: Literal["program", "module"] = ...,
         publish_source_frames: bool = ...,
-        external_code_declarations: Mapping[str, int] | None = ...,
     ) -> dict[str, Any]: ...
 
     def visit(self, node: ast.AST) -> Any: ...
@@ -2829,8 +2826,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def visit_Dict(self, node: ast.Dict) -> Any: ...
 
     def visit_DictComp(self, node: ast.DictComp) -> Any: ...
-
-    def visit_Expr(self, node: ast.Expr) -> None: ...
 
     def visit_For(self, node: ast.For) -> None: ...
 

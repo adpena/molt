@@ -416,7 +416,7 @@ impl PassManager {
 
         let total_changes: usize = stats.iter().map(|run| run.stats.total_changes()).sum();
         if total_changes == 0 {
-            *func = snapshot;
+            func.restore(snapshot);
             observe(PassBoundary::Restored, func);
         }
 

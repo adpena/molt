@@ -15,6 +15,7 @@
 //! its definition does. A nested function body never executes in its
 //! definer's unit.
 
+use crate::SourceKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -29,7 +30,8 @@ use crate::closed_world::regions::{RegionPhase, execution_regions, visit_lowerin
 use crate::closed_world::scope::{ScopeId, ScopeKind};
 use crate::closed_world::table::ModuleTable;
 use crate::closed_world::transfer::{
-    LoaderImportAnchor, ModuleEvaluation, SourceAttribute, SourceCall, SourceElement, is_loaded,
+    LoaderImportAnchor, MemberCall, ModuleEvaluation, SourceAttribute, SourceCall, SourceClass,
+    SourceElement, is_loaded,
 };
 use crate::facts::result::DemandPhase;
 use crate::tree::{Node, NodeId, SourceKey, Tree};
@@ -49,7 +51,37 @@ pub struct ModuleContext<'a> {
 pub struct SourceBinding {
     pub alias: SourceKey,
     pub bases: Vec<String>,
-    pub member: Option<String>,
+    pub member: ImportedMember,
+}
+
+/// What an import alias binds of its base modules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportedMember {
+    /// The module itself: `import a.b`, or a module an import call returns.
+    Module,
+    /// Every public name: `from m import *`.
+    All,
+    /// One member: `from m import x`.
+    Name(Box<str>),
+}
+
+impl ImportedMember {
+    fn of(member: &str) -> Self {
+        if member == "*" {
+            ImportedMember::All
+        } else {
+            ImportedMember::Name(member.into())
+        }
+    }
+
+    /// The `from` spelling, for the Python parity fixtures.
+    pub fn spelling(&self) -> Option<&str> {
+        match self {
+            ImportedMember::Module => None,
+            ImportedMember::All => Some("*"),
+            ImportedMember::Name(name) => Some(name),
+        }
+    }
 }
 
 /// The code one scan projects (`_collect_imports`' `source_owner`).
@@ -257,6 +289,12 @@ pub struct ImportSite {
 }
 
 impl ImportSite {
+    pub(super) fn requests_star(&self) -> bool {
+        self.request
+            .as_ref()
+            .is_some_and(|request| request.fromlist.iter().any(|member| member == "*"))
+    }
+
     /// A site whose request resolves statically to `name` and `fromlist`.
     fn proven(source: SourceKey, request: ImportRequest, base: &str) -> Self {
         let members: Vec<&str> = request.fromlist.iter().map(String::as_str).collect();
@@ -327,17 +365,15 @@ pub struct Declaration {
 }
 
 /// A named definition already classified by the source symbol-table pass.
-pub(crate) struct NamedDeclaration {
+pub(crate) struct CallableDeclaration {
     pub kind: FunctionKind,
-    pub has_import_statement: bool,
     declaration: OnceLock<Option<Box<Declaration>>>,
 }
 
-impl NamedDeclaration {
-    pub(crate) fn new(kind: FunctionKind, has_import_statement: bool) -> Self {
+impl CallableDeclaration {
+    pub(crate) fn new(kind: FunctionKind) -> Self {
         Self {
             kind,
-            has_import_statement,
             declaration: OnceLock::new(),
         }
     }
@@ -345,14 +381,16 @@ impl NamedDeclaration {
     pub(crate) fn get(&self, tree: &Tree, owner: NodeId) -> Option<&Declaration> {
         self.declaration
             .get_or_init(|| {
-                let Node::FunctionDef { args, .. } = tree.node(owner) else {
-                    return None;
+                let arguments = match tree.node(owner) {
+                    Node::FunctionDef { args, .. } | Node::Lambda { args, .. } => Some(*args),
+                    Node::GeneratorExp { .. } => None,
+                    _ => return None,
                 };
                 Some(Box::new(declaration_shape(
                     tree,
                     tree.source_key(owner),
                     self.kind,
-                    Some(*args),
+                    arguments,
                 )))
             })
             .as_deref()
@@ -410,6 +448,12 @@ pub struct UnitScan {
     /// Member reads of source values in the unit's region, in key order
     /// (`source_values.attributes`).
     pub attributes: Vec<SourceAttribute>,
+    /// The member facts of each class statement executed in the unit's
+    /// region, in key order.
+    pub classes: Vec<SourceClass>,
+    /// The calls whose receiver may be an instance, which the program
+    /// dispatches by member name, in key order.
+    pub member_calls: Vec<MemberCall>,
     /// Each evaluated expression in the unit's region that may be a source
     /// callable, with those identities, in key order
     /// (`source_values.callables`).
@@ -429,8 +473,8 @@ pub struct UnitScan {
     /// Exact local callees of reachable initializer sites, in evaluation order.
     pub local_calls: Vec<LocalFunctionCall>,
     pub(super) initializer_flow: Option<InitializerFlow>,
-    /// Reached call expressions in immediate regions, in source-key order.
-    /// The transfer can also record deferred or dead call expressions.
+    /// Reached sites of the source and member calls above. Other call
+    /// expressions cannot add an edge to the cross-module flow.
     pub(super) reached_call_sites: Vec<SourceKey>,
     /// Each `await` or `yield from` of a source value in the unit's region,
     /// with that value's origins, in key order (`source_values.completions`).
@@ -833,21 +877,57 @@ pub fn scan_unit(
         out.partitions = vec![(tree.source_key(owner), classes)];
     }
     out.attributes = evaluation.source_attributes(region, &scopes);
+    out.classes = evaluation.source_classes(region, &scopes);
     out.elements = evaluation.source_elements(region, &scopes);
     out.calls = evaluation.source_calls(region, &scopes);
+    out.member_calls = evaluation.source_member_calls(region, &scopes);
+    out.reached_call_sites.retain(|site| {
+        out.calls
+            .binary_search_by_key(site, |call| call.owner)
+            .is_ok()
+            || out
+                .member_calls
+                .binary_search_by_key(site, |row| row.call.owner)
+                .is_ok()
+    });
     out.completions = evaluation.source_completions(region, &scopes);
-    // Executing a type parameter list or a `type` statement imports
-    // `typing`, after every other import (`needs_typing`).
-    if executed.iter().any(|&node| match tree.node(node) {
-        Node::FunctionDef { type_params, .. } | Node::ClassDef { type_params, .. } => {
-            !type_params.is_empty()
-        }
-        Node::TypeAlias { .. } => true,
-        _ => false,
-    }) {
-        out.imports.push("typing".to_owned());
+    // Execution admits providers only for reached syntax. The lowering
+    // inventory below uses the same rules over all emitted regions.
+    let mut providers = SyntaxProviders::default();
+    for node in executed {
+        providers.observe(tree.node(node));
     }
+    out.imports.extend(providers.names());
     Some(out)
+}
+
+#[derive(Default)]
+struct SyntaxProviders {
+    typing: bool,
+    template: bool,
+}
+
+impl SyntaxProviders {
+    fn observe(&mut self, node: &Node) {
+        match node {
+            Node::FunctionDef { type_params, .. } | Node::ClassDef { type_params, .. } => {
+                self.typing |= !type_params.is_empty();
+            }
+            Node::TypeAlias { .. } => self.typing = true,
+            Node::TemplateStr { .. } => self.template = true,
+            _ => {}
+        }
+    }
+
+    fn names(self) -> impl Iterator<Item = String> {
+        use crate::catalog_generated::{TEMPLATE_MODULE, TYPING_MODULE};
+        // Stable order after explicit imports, independent of node iteration.
+        self.typing
+            .then_some(TYPING_MODULE)
+            .into_iter()
+            .chain(self.template.then_some(TEMPLATE_MODULE))
+            .map(str::to_owned)
+    }
 }
 
 /// Possible module reads while lowering the selected source. These sites do
@@ -882,6 +962,7 @@ pub(super) fn lowering_import_inventory(
         unreachable!("a program source is a module");
     };
     let mut nodes = Vec::new();
+    let mut providers = SyntaxProviders::default();
     let mut included = HashSet::new();
     // Plain import syntax already carries its declaration. Only the relative
     // projector needs to test a statement against its execution region.
@@ -895,17 +976,8 @@ pub(super) fn lowering_import_inventory(
                 included.insert(node);
                 nodes.push(node);
             }
-            Node::Import { .. }
-            | Node::ImportFrom { .. }
-            | Node::Call { .. }
-            | Node::TypeAlias { .. }
-            | Node::TemplateStr { .. } => nodes.push(node),
-            Node::FunctionDef { type_params, .. } | Node::ClassDef { type_params, .. }
-                if !type_params.is_empty() =>
-            {
-                nodes.push(node)
-            }
-            _ => {}
+            Node::Import { .. } | Node::ImportFrom { .. } | Node::Call { .. } => nodes.push(node),
+            other => providers.observe(other),
         },
     );
     let mut projector = Projector {
@@ -984,22 +1056,13 @@ pub(super) fn lowering_import_inventory(
                         .push(ImportSite::runtime(tree.source_key(node)));
                 }
             }
-            Node::TypeAlias { .. } => {
-                extra.insert("typing".to_owned());
-            }
-            Node::FunctionDef { type_params, .. } | Node::ClassDef { type_params, .. }
-                if !type_params.is_empty() =>
-            {
-                extra.insert("typing".to_owned());
-            }
-            Node::TemplateStr { .. } => {
-                extra.insert("string.templatelib".to_owned());
-            }
-            _ => {}
+            _ => unreachable!("only explicit import candidates were collected"),
         }
     }
+    extra.extend(providers.names());
     extra.extend(projector.out.imports);
     for site in projector.out.sites {
+        let requests_star = site.requests_star();
         if site.plan.requires_runtime {
             obligations
                 .entry((site.source, LoweringImportRequirement::ResolveAtRuntime))
@@ -1014,10 +1077,7 @@ pub(super) fn lowering_import_inventory(
                 site.owner_plan.modules.clone(),
             );
         }
-        if site
-            .request
-            .is_some_and(|request| request.fromlist.iter().any(|member| member == "*"))
-        {
+        if requests_star {
             extra.extend(site.owner_plan.modules.iter().cloned());
             obligations.insert(
                 (site.source, LoweringImportRequirement::ReadStarExports),
@@ -1205,7 +1265,9 @@ impl Demands<'_, '_, '_> {
                 DemandPhase::Escape
             };
             for deferred in refs {
-                if deferred.source.kind == "Module" && deferred.phase == DemandPhase::Escape {
+                if deferred.source.kind == SourceKind::Module
+                    && deferred.phase == DemandPhase::Escape
+                {
                     self.row(deferred.source, escape, None);
                 }
             }
@@ -1892,7 +1954,7 @@ fn function_result(
                 evaluation.element_origins(
                     *value,
                     SourceKey {
-                        kind: "YieldFrom.elements",
+                        kind: SourceKind::YieldFromElements,
                         ..key
                     },
                 )
@@ -2149,7 +2211,7 @@ impl Projector<'_, '_, '_> {
             self.out.bindings.push(SourceBinding {
                 alias: tree.source_key(alias),
                 bases: vec![bound],
-                member: None,
+                member: ImportedMember::Module,
             });
         }
     }
@@ -2168,17 +2230,19 @@ impl Projector<'_, '_, '_> {
             return;
         }
         let members = import_members(tree, names);
-        let base = if level == 0 {
-            Some(module.unwrap_or("").to_owned())
-        } else {
-            relative_base(self.context, level, module)
+        // The reaching package binding takes precedence over the loader,
+        // even for a top-level entry with no lexical package.
+        let anchor = (level != 0).then(|| self.loader_anchor(statement));
+        let base = match &anchor {
+            None => Some(module.unwrap_or("").to_owned()),
+            Some(LoaderImportAnchor::ExplicitPackage(package)) => {
+                package_relative_name(package, level as usize, module.unwrap_or(""))
+            }
+            Some(_) => relative_base(self.context, level, module),
         };
         let Some(base) = base else {
             return;
         };
-        // A relative import resolves statically only while the loader's
-        // `__package__` is proven at the statement; otherwise the runtime
-        // package anchor resolves it and the binding keeps its lexical base.
         let source = tree.source_key(statement);
         let request = ImportRequest {
             kind: ImportRequestKind::Statement,
@@ -2189,18 +2253,23 @@ impl Projector<'_, '_, '_> {
             package_argument: None,
             level_is_invalid: false,
         };
-        let anchor = (level != 0).then(|| self.loader_anchor(statement));
         let mut site = match anchor {
             None | Some(LoaderImportAnchor::PackageAndSpec) => {
                 ImportSite::proven(source, request, &base)
             }
-            Some(LoaderImportAnchor::PackageOnly) => {
+            Some(LoaderImportAnchor::PackageOnly | LoaderImportAnchor::ExplicitPackage(_)) => {
                 let mut site = ImportSite::proven(source, request, &base);
                 site.plan.requires_runtime_execution = true;
                 site.owner_plan.requires_runtime_execution = true;
                 site
             }
             Some(LoaderImportAnchor::UnknownPackage) => {
+                // Code the pass cannot follow may rebind `__package__`, so
+                // the run-time loader resolves the target. The lexical
+                // package is the one the lowered body names, so its
+                // candidates enter the image as witnesses.
+                let lexical = ImportSite::proven(source, request.clone(), &base);
+                self.out.imports.extend(lexical.plan.modules);
                 let plan = ImportPlan {
                     modules: Vec::new(),
                     errors: vec![ImportError::UnknownPackage],
@@ -2235,7 +2304,7 @@ impl Projector<'_, '_, '_> {
             self.out.bindings.push(SourceBinding {
                 alias: tree.source_key(alias),
                 bases: vec![base.clone()],
-                member: Some((*member).to_owned()),
+                member: ImportedMember::of(member),
             });
         }
     }
@@ -2389,7 +2458,7 @@ impl Projector<'_, '_, '_> {
                 self.out.bindings.push(SourceBinding {
                     alias: source,
                     bases: plan.modules.clone(),
-                    member: None,
+                    member: ImportedMember::Module,
                 });
             }
             self.out.sites.push(ImportSite {
@@ -2454,10 +2523,8 @@ impl Projector<'_, '_, '_> {
                     .sites
                     .push(ImportSite::proven(source, request, name));
             }
-            if members.contains(&"*") {
-                // A star fromlist expands the module's exports at run time.
-                return;
-            }
+            // The call imports its name for any fromlist. A star member names
+            // no child: discovery expands it through the provider's `__all__`.
             self.out.imports.extend(candidates(name, &members));
         } else {
             // A fromlist no fact proves leaves the children to run time.
@@ -2468,7 +2535,7 @@ impl Projector<'_, '_, '_> {
         self.out.bindings.push(SourceBinding {
             alias: source,
             bases: absolute_dunder_returned_modules(&[name.to_string()], fromlist_truth),
-            member: None,
+            member: ImportedMember::Module,
         });
     }
 }

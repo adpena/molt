@@ -75,7 +75,7 @@ _BUILD_STAGES = {
     "molt.cli.models",
     "molt.cli.build_inputs",
     "molt.cli.frontend_pipeline",
-    "molt.cli.module_graph_discovery",
+    "molt.cli.module_graph",
     "molt.cli.build_pipeline",
 }
 

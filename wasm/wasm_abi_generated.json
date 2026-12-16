@@ -7730,6 +7730,10 @@
       "context": "Attached",
       "physical_symbol": "molt_exception_trace_prepend__molt_context_66fa900595616b00"
     },
+    "molt_exception_traceback": {
+      "context": "Attached",
+      "physical_symbol": "molt_exception_traceback__molt_context_66fa900595616b00"
+    },
     "molt_exception_with_traceback": {
       "context": "Attached",
       "physical_symbol": "molt_exception_with_traceback__molt_context_66fa900595616b00"
@@ -8705,10 +8709,6 @@
     "molt_get_attr_ptr": {
       "context": "Attached",
       "physical_symbol": "molt_get_attr_ptr__molt_context_66fa900595616b00"
-    },
-    "molt_get_attr_special": {
-      "context": "Attached",
-      "physical_symbol": "molt_get_attr_special__molt_context_66fa900595616b00"
     },
     "molt_get_awaitable": {
       "context": "Attached",
@@ -10470,6 +10470,10 @@
       "context": "Attached",
       "physical_symbol": "molt_iter_sentinel__molt_context_66fa900595616b00"
     },
+    "molt_iterator_send": {
+      "context": "Attached",
+      "physical_symbol": "molt_iterator_send__molt_context_66fa900595616b00"
+    },
     "molt_iterator_throw": {
       "context": "Attached",
       "physical_symbol": "molt_iterator_throw__molt_context_66fa900595616b00"
@@ -11374,6 +11378,22 @@
       "context": "Attached",
       "physical_symbol": "molt_marshal_version__molt_context_66fa900595616b00"
     },
+    "molt_match_class": {
+      "context": "Attached",
+      "physical_symbol": "molt_match_class__molt_context_66fa900595616b00"
+    },
+    "molt_match_keys": {
+      "context": "Attached",
+      "physical_symbol": "molt_match_keys__molt_context_66fa900595616b00"
+    },
+    "molt_match_mapping": {
+      "context": "Attached",
+      "physical_symbol": "molt_match_mapping__molt_context_66fa900595616b00"
+    },
+    "molt_match_sequence": {
+      "context": "Attached",
+      "physical_symbol": "molt_match_sequence__molt_context_66fa900595616b00"
+    },
     "molt_math_acos": {
       "context": "Attached",
       "physical_symbol": "molt_math_acos__molt_context_66fa900595616b00"
@@ -11729,6 +11749,14 @@
     "molt_module_capi_register": {
       "context": "Attached",
       "physical_symbol": "molt_module_capi_register__molt_context_66fa900595616b00"
+    },
+    "molt_module_constant": {
+      "context": "Attached",
+      "physical_symbol": "molt_module_constant__molt_context_66fa900595616b00"
+    },
+    "molt_module_constants_install": {
+      "context": "Attached",
+      "physical_symbol": "molt_module_constants_install__molt_context_66fa900595616b00"
     },
     "molt_module_create": {
       "context": "Attached",
@@ -19550,6 +19578,7 @@
     "exception_stack_exit": "molt_exception_stack_exit__molt_context_66fa900595616b00",
     "exception_stack_set_depth": "molt_exception_stack_set_depth__molt_context_66fa900595616b00",
     "exception_trace_prepend": "molt_exception_trace_prepend__molt_context_66fa900595616b00",
+    "exception_traceback": "molt_exception_traceback__molt_context_66fa900595616b00",
     "exceptiongroup_combine": "molt_exceptiongroup_combine__molt_context_66fa900595616b00",
     "exceptiongroup_init": "molt_exceptiongroup_init__molt_context_66fa900595616b00",
     "exceptiongroup_match": "molt_exceptiongroup_match__molt_context_66fa900595616b00",
@@ -19717,7 +19746,6 @@
     "get_attr_name_default": "molt_get_attr_name_default__molt_context_66fa900595616b00",
     "get_attr_object": "molt_get_attr_object__molt_context_66fa900595616b00",
     "get_attr_object_ic": "molt_get_attr_object_ic__molt_context_66fa900595616b00",
-    "get_attr_special": "molt_get_attr_special__molt_context_66fa900595616b00",
     "get_awaitable": "molt_get_awaitable__molt_context_66fa900595616b00",
     "getargv": "molt_getargv__molt_context_66fa900595616b00",
     "getattr_builtin": "molt_getattr_builtin__molt_context_66fa900595616b00",
@@ -20058,6 +20086,7 @@
     "iter_next_unboxed": "molt_iter_next_unboxed__molt_context_66fa900595616b00",
     "iter_next_unpack2": "molt_iter_next_unpack2__molt_context_66fa900595616b00",
     "iter_sentinel": "molt_iter_sentinel__molt_context_66fa900595616b00",
+    "iterator_send": "molt_iterator_send__molt_context_66fa900595616b00",
     "iterator_throw": "molt_iterator_throw__molt_context_66fa900595616b00",
     "itertools_accumulate_new": "molt_itertools_accumulate_new__molt_context_66fa900595616b00",
     "itertools_accumulate_type": "molt_itertools_accumulate_type__molt_context_66fa900595616b00",
@@ -20224,6 +20253,10 @@
     "marshal_load": "molt_marshal_load__molt_context_66fa900595616b00",
     "marshal_loads": "molt_marshal_loads__molt_context_66fa900595616b00",
     "marshal_version": "molt_marshal_version__molt_context_66fa900595616b00",
+    "match_class": "molt_match_class__molt_context_66fa900595616b00",
+    "match_keys": "molt_match_keys__molt_context_66fa900595616b00",
+    "match_mapping": "molt_match_mapping__molt_context_66fa900595616b00",
+    "match_sequence": "molt_match_sequence__molt_context_66fa900595616b00",
     "math_acos": "molt_math_acos__molt_context_66fa900595616b00",
     "math_acosh": "molt_math_acosh__molt_context_66fa900595616b00",
     "math_asin": "molt_math_asin__molt_context_66fa900595616b00",
@@ -20297,6 +20330,8 @@
     "module_cache_del": "molt_module_cache_del__molt_context_66fa900595616b00",
     "module_cache_get": "molt_module_cache_get__molt_context_66fa900595616b00",
     "module_cache_set": "molt_module_cache_set__molt_context_66fa900595616b00",
+    "module_constant": "molt_module_constant__molt_context_66fa900595616b00",
+    "module_constants_install": "molt_module_constants_install__molt_context_66fa900595616b00",
     "module_del_global": "molt_module_del_global__molt_context_66fa900595616b00",
     "module_del_global_if_present": "molt_module_del_global_if_present__molt_context_66fa900595616b00",
     "module_delattr": "molt_module_delattr__molt_context_66fa900595616b00",
@@ -22329,6 +22364,7 @@
     "molt_exception_stack_exit__molt_context_66fa900595616b00": "molt_exception_stack_exit__molt_context_66fa900595616b00",
     "molt_exception_stack_set_depth__molt_context_66fa900595616b00": "molt_exception_stack_set_depth__molt_context_66fa900595616b00",
     "molt_exception_trace_prepend__molt_context_66fa900595616b00": "molt_exception_trace_prepend__molt_context_66fa900595616b00",
+    "molt_exception_traceback__molt_context_66fa900595616b00": "molt_exception_traceback__molt_context_66fa900595616b00",
     "molt_exception_with_traceback__molt_context_66fa900595616b00": "molt_exception_with_traceback__molt_context_66fa900595616b00",
     "molt_exceptiongroup_combine__molt_context_66fa900595616b00": "molt_exceptiongroup_combine__molt_context_66fa900595616b00",
     "molt_exceptiongroup_derive__molt_context_66fa900595616b00": "molt_exceptiongroup_derive__molt_context_66fa900595616b00",
@@ -22574,7 +22610,6 @@
     "molt_get_attr_object__molt_context_66fa900595616b00": "molt_get_attr_object__molt_context_66fa900595616b00",
     "molt_get_attr_object_ic__molt_context_66fa900595616b00": "molt_get_attr_object_ic__molt_context_66fa900595616b00",
     "molt_get_attr_ptr__molt_context_66fa900595616b00": "molt_get_attr_ptr__molt_context_66fa900595616b00",
-    "molt_get_attr_special__molt_context_66fa900595616b00": "molt_get_attr_special__molt_context_66fa900595616b00",
     "molt_get_awaitable__molt_context_66fa900595616b00": "molt_get_awaitable__molt_context_66fa900595616b00",
     "molt_getargv__molt_context_66fa900595616b00": "molt_getargv__molt_context_66fa900595616b00",
     "molt_getattr_builtin__molt_context_66fa900595616b00": "molt_getattr_builtin__molt_context_66fa900595616b00",
@@ -23043,6 +23078,7 @@
     "molt_iter_next_unboxed__molt_context_66fa900595616b00": "molt_iter_next_unboxed__molt_context_66fa900595616b00",
     "molt_iter_next_unpack2__molt_context_66fa900595616b00": "molt_iter_next_unpack2__molt_context_66fa900595616b00",
     "molt_iter_sentinel__molt_context_66fa900595616b00": "molt_iter_sentinel__molt_context_66fa900595616b00",
+    "molt_iterator_send__molt_context_66fa900595616b00": "molt_iterator_send__molt_context_66fa900595616b00",
     "molt_iterator_throw__molt_context_66fa900595616b00": "molt_iterator_throw__molt_context_66fa900595616b00",
     "molt_itertools_accumulate_new__molt_context_66fa900595616b00": "molt_itertools_accumulate_new__molt_context_66fa900595616b00",
     "molt_itertools_accumulate_next__molt_context_66fa900595616b00": "molt_itertools_accumulate_next__molt_context_66fa900595616b00",
@@ -23275,6 +23311,10 @@
     "molt_marshal_load__molt_context_66fa900595616b00": "molt_marshal_load__molt_context_66fa900595616b00",
     "molt_marshal_loads__molt_context_66fa900595616b00": "molt_marshal_loads__molt_context_66fa900595616b00",
     "molt_marshal_version__molt_context_66fa900595616b00": "molt_marshal_version__molt_context_66fa900595616b00",
+    "molt_match_class__molt_context_66fa900595616b00": "molt_match_class__molt_context_66fa900595616b00",
+    "molt_match_keys__molt_context_66fa900595616b00": "molt_match_keys__molt_context_66fa900595616b00",
+    "molt_match_mapping__molt_context_66fa900595616b00": "molt_match_mapping__molt_context_66fa900595616b00",
+    "molt_match_sequence__molt_context_66fa900595616b00": "molt_match_sequence__molt_context_66fa900595616b00",
     "molt_math_acos__molt_context_66fa900595616b00": "molt_math_acos__molt_context_66fa900595616b00",
     "molt_math_acosh__molt_context_66fa900595616b00": "molt_math_acosh__molt_context_66fa900595616b00",
     "molt_math_asin__molt_context_66fa900595616b00": "molt_math_asin__molt_context_66fa900595616b00",
@@ -23378,6 +23418,8 @@
     "molt_module_capi_get_state__molt_context_66fa900595616b00": "molt_module_capi_get_state__molt_context_66fa900595616b00",
     "molt_module_capi_register": "molt_module_capi_register",
     "molt_module_capi_register__molt_context_66fa900595616b00": "molt_module_capi_register__molt_context_66fa900595616b00",
+    "molt_module_constant__molt_context_66fa900595616b00": "molt_module_constant__molt_context_66fa900595616b00",
+    "molt_module_constants_install__molt_context_66fa900595616b00": "molt_module_constants_install__molt_context_66fa900595616b00",
     "molt_module_create": "molt_module_create",
     "molt_module_create__molt_context_66fa900595616b00": "molt_module_create__molt_context_66fa900595616b00",
     "molt_module_del_global__molt_context_66fa900595616b00": "molt_module_del_global__molt_context_66fa900595616b00",

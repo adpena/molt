@@ -18,7 +18,6 @@ pub use self::dead_functions::{
     eliminate_dead_functions, eliminate_dead_functions_with_roots, reachable_functions,
     reachable_with_callees, reachable_with_entries, visit_function_reference_targets,
 };
-pub(crate) use self::megafunction_split::split_megafunctions_at_limit;
 pub use self::megafunction_split::{
     SourceSplit, SourceSplitNames, SourceSplitOutcome, max_function_ops, prepare_source_split,
     split_large_function, split_megafunctions, split_megafunctions_observing,

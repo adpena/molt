@@ -1,6 +1,6 @@
 """Shadow len, int and isinstance through every namespace path (HF-79).
 
-Molt specializes a builtin call in a function behind a guard on the module
+The suspended probes specialize builtin calls behind a guard on the module
 and builtins namespaces. Guard bits never clear, so a path switches a call
 from the specialized arm to the generic arm only if it is the first to touch
 that name in that namespace. Each run therefore pairs every name with one
@@ -33,40 +33,71 @@ SHADOWS = {"len": fake_len, "int": float, "isinstance": fake_isinstance}
 
 
 # Probes for the builtins paths. This module never binds the three names, so
-# its own reads are guarded as well.
+# its suspended probes can use the same guards.
 def builtins_size(value):
     return len(value)
+
+
+def builtins_size_suspended(value):
+    yield len(value)
 
 
 def builtins_to_int(text):
     return int(text)
 
 
+def builtins_to_int_suspended(text):
+    yield int(text)
+
+
 def builtins_is_int(value):
     return isinstance(value, int)
 
 
-def guarded_probe(name):
-    if name == "len":
-        return guarded.size([1, 2, 3])
-    if name == "int":
-        return guarded.to_int("7"), guarded.is_int(5)
-    return guarded.is_int(5)
+def builtins_is_int_suspended(value):
+    yield isinstance(value, int)
 
 
-def builtins_probe(name):
+def choose(direct, generator, value, suspended):
+    if suspended:
+        return next(generator(value))
+    return direct(value)
+
+
+def guarded_probe(name, suspended):
     if name == "len":
-        return builtins_size([1, 2, 3])
+        return choose(guarded.size, guarded.size_suspended, [1, 2, 3], suspended)
     if name == "int":
-        return builtins_to_int("7"), builtins_is_int(5)
-    return builtins_is_int(5)
+        return (
+            choose(guarded.to_int, guarded.to_int_suspended, "7", suspended),
+            choose(guarded.is_int, guarded.is_int_suspended, 5, suspended),
+        )
+    return choose(guarded.is_int, guarded.is_int_suspended, 5, suspended)
+
+
+def builtins_probe(name, suspended):
+    if name == "len":
+        return choose(builtins_size, builtins_size_suspended, [1, 2, 3], suspended)
+    if name == "int":
+        return (
+            choose(builtins_to_int, builtins_to_int_suspended, "7", suspended),
+            choose(builtins_is_int, builtins_is_int_suspended, 5, suspended),
+        )
+    return choose(builtins_is_int, builtins_is_int_suspended, 5, suspended)
+
+
+def read(probe, name, suspended):
+    try:
+        return probe(name, suspended)
+    except NameError as error:
+        return type(error).__name__
 
 
 def observe(probe, name):
-    try:
-        return probe(name)
-    except NameError as error:
-        return type(error).__name__
+    live = read(probe, name, False)
+    covered = read(probe, name, True)
+    assert live == covered, (name, live, covered)
+    return live
 
 
 def module_setattr(name, shadow):
@@ -131,7 +162,7 @@ def run(rotation):
     guarded.__dict__.clear()
     guarded.__dict__.update(saved)
     guarded.__dict__.update({"len": fake_len})
-    print("module-clear-refill", guarded_probe("len"))
+    print("module-clear-refill", observe(guarded_probe, "len"))
     guarded.__dict__.pop("len")
-    print("module-clear-restored", guarded_probe("len"), guarded_probe("int"))
+    print("module-clear-restored", observe(guarded_probe, "len"), observe(guarded_probe, "int"))
     assert all(getattr(builtins, name) is ORIGINALS[name] for name in NAMES)

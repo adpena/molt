@@ -19,6 +19,45 @@ from molt.frontend.lowering.serialization_context import (
 from molt.frontend._mixin_base import GeneratorMixinBase
 
 
+def bind_allocation_facts(
+    generator: GeneratorMixinBase, operation: SimpleIROp, facts: dict[str, object]
+) -> None:
+    # The allocating constructor bound the class at emission. Its
+    # result is exactly an instance of the class statement it names
+    # (HF-847 slice 1, D6): the backend's typed `ClassId` comes from
+    # this symbol, never from a spelled class name.
+    class_id = facts["class_id"]
+    if not isinstance(class_id, ClassId):
+        raise TypeError("OBJECT_NEW_BOUND requires its ClassId")
+    definition = generator._class_layout_definition(class_id)
+    if definition is None:
+        raise TypeError(
+            "OBJECT_NEW_BOUND requires a class statement that stamps its identity"
+        )
+    operation["class_definition"] = definition
+    # The initializer the construction site proved, as a function
+    # reference decode resolves to the op's typed callee.
+    initializer = facts.get("initializer")
+    if isinstance(initializer, str):
+        operation["s_value"] = initializer
+    if generator._instance_class_writer() is None:
+        operation["stable_instance_class"] = True
+    size = facts.get("class_size_bytes")
+    if isinstance(size, int) and size > 0:
+        operation["value"] = size
+    # The class's instance plan, when its layout proves one
+    # (``class_model.release_plan``): the field word count.
+    plan = facts.get("release_plan")
+    if isinstance(plan, int) and not isinstance(plan, bool):
+        operation["release_plan"] = plan
+    # Positive finalizer metadata constrains lifetime transformations.
+    # Its absence does not prove finalizer freedom: a mutable class
+    # can acquire __del__ later. Owned allocation always retains RC.
+    finalizer, _ = generator._resolve_member(class_id, "__del__")
+    if finalizer is not None:
+        operation["defines_del"] = True
+
+
 class SerializationFunctionOpsMixin(GeneratorMixinBase):
     def _serialize_function_op(self, op: MoltOp, ctx: SerializationContext) -> bool:
         if op.kind == FrontendKinds.CODE_SLOTS_INIT:
@@ -137,41 +176,7 @@ class SerializationFunctionOpsMixin(GeneratorMixinBase):
                 "args": [arg.name for arg in op.args],
                 "out": op.result.name,
             }
-            # The allocating constructor bound the class at emission. Its
-            # result is exactly an instance of the class statement it names
-            # (HF-847 slice 1, D6): the backend's typed `ClassId` comes from
-            # this symbol, never from a spelled class name.
-            _onb_md = op.metadata or {}
-            _onb_class = _onb_md["class_id"]
-            if not isinstance(_onb_class, ClassId):
-                raise TypeError("OBJECT_NEW_BOUND requires its ClassId")
-            _onb_definition = self._class_layout_definition(_onb_class)
-            if _onb_definition is None:
-                raise TypeError(
-                    "OBJECT_NEW_BOUND requires a class statement that stamps its identity"
-                )
-            _onb_op["class_definition"] = _onb_definition
-            # The initializer the construction site proved, as a function
-            # reference decode resolves to the op's typed callee.
-            _onb_initializer = _onb_md.get("initializer")
-            if isinstance(_onb_initializer, str):
-                _onb_op["s_value"] = _onb_initializer
-            if self._instance_class_writer() is None:
-                _onb_op["stable_instance_class"] = True
-            _onb_size = _onb_md.get("class_size_bytes")
-            if isinstance(_onb_size, int) and _onb_size > 0:
-                _onb_op["value"] = _onb_size
-            # The class's instance plan, when its layout proves one
-            # (``class_model.release_plan``): the field word count.
-            _onb_plan = _onb_md.get("release_plan")
-            if isinstance(_onb_plan, int) and not isinstance(_onb_plan, bool):
-                _onb_op["release_plan"] = _onb_plan
-            # Positive finalizer metadata constrains lifetime transformations.
-            # Its absence does not prove finalizer freedom: a mutable class
-            # can acquire __del__ later. Owned allocation always retains RC.
-            _del_member, _ = self._resolve_member(_onb_class, "__del__")
-            if _del_member is not None:
-                _onb_op["defines_del"] = True
+            bind_allocation_facts(self, _onb_op, op.metadata or {})
             ctx.json_ops.append(_onb_op)
         elif op.kind == FrontendKinds.CLASSMETHOD_NEW:
             ctx.json_ops.append(

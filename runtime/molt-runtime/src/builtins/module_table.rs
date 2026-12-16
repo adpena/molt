@@ -764,6 +764,15 @@ pub(crate) fn module_execution_target_has_body(name: &str) -> Option<bool> {
     )
 }
 
+/// The registry alias row `name` names (`math.integer`). CPython's provider
+/// publishes such a child in `sys.modules` itself, so the parent need not be
+/// a package; `module_ensure` of the row co-publishes it (design §4.3).
+pub(crate) fn module_alias_id(name: &str) -> Option<u32> {
+    let registry = module_registry()?;
+    let id = registry.id_of(name)?;
+    (registry.row(id).kind == RegistryKind::Alias).then_some(id)
+}
+
 pub(crate) fn module_catalog_is_package(name: &str) -> Option<bool> {
     let registry = module_registry()?;
     let id = registry.id_of(name)?;
@@ -1038,6 +1047,9 @@ pub(crate) struct ModuleTable {
 }
 
 struct ModuleInitialization {
+    /// The source compilation unit's constant tuple. Owned until this
+    /// interpreter retires, independent of sys.modules and re-execution.
+    constants: Box<[AtomicU64]>,
     states: Box<[ModuleLifecycleWord]>,
     slots: Box<[AtomicU64]>,
     /// Original specs retained only through their active initializer's finally.
@@ -1061,6 +1073,7 @@ impl ModuleTable {
         self.initialization.get_or_init(|| {
             let n = module_registry().expect("compiled module registry").count() as usize;
             ModuleInitialization {
+                constants: (0..n).map(|_| AtomicU64::new(0)).collect(),
                 states: (0..n).map(|_| ModuleLifecycleWord::new()).collect(),
                 slots: (0..n).map(|_| AtomicU64::new(0)).collect(),
                 specs: (0..n).map(|_| AtomicU64::new(0)).collect(),
@@ -1482,6 +1495,14 @@ pub(crate) fn retire_module_dictionary(py: &PyToken<'_>) {
         let bits = table.dictionary.swap(none_bits(), Ordering::AcqRel);
         if bits != 0 && !is_none_bits(bits) {
             dec_ref_bits(py, bits);
+        }
+        if let Some(initialization) = table.initialization.get() {
+            for pool in &initialization.constants {
+                let bits = pool.swap(0, Ordering::AcqRel);
+                if bits != 0 {
+                    dec_ref_bits(py, bits);
+                }
+            }
         }
     }
 }
@@ -2424,6 +2445,72 @@ pub(crate) fn module_execution_owns_initializing_globals(
     globals_bits: u64,
 ) -> bool {
     module_execution_initializing_globals(_py, name) == Some(globals_bits)
+}
+
+fn constant_slot(py: &PyToken<'_>, module: u64) -> Option<&'static AtomicU64> {
+    let index = usize::try_from(crate::to_i64(obj_from_bits(module))?).ok()?;
+    module_table(py)?.initialization().constants.get(index)
+}
+
+pub(crate) fn molt_module_constants_install_attached_body(
+    _py: &crate::PyToken<'_>,
+    module: u64,
+    constants: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let Some(slot) = constant_slot(py, module) else {
+            return raise_exception::<_>(
+                py,
+                BuiltinExc::SystemError,
+                "invalid source constant owner",
+            );
+        };
+        if !obj_from_bits(constants)
+            .as_ptr()
+            .is_some_and(|ptr| unsafe { crate::object_type_id(ptr) == crate::TYPE_ID_TUPLE })
+        {
+            return raise_exception::<_>(
+                py,
+                BuiltinExc::SystemError,
+                "invalid source constant table",
+            );
+        }
+        // Publish a fully constructed tuple and keep the original identity
+        // when the host re-enters the application in the same interpreter.
+        inc_ref_bits(py, constants);
+        if slot
+            .compare_exchange(0, constants, Ordering::Release, Ordering::Relaxed)
+            .is_err()
+        {
+            dec_ref_bits(py, constants);
+        }
+        none_bits()
+    })
+}
+
+pub(crate) fn molt_module_constant_attached_body(
+    _py: &crate::PyToken<'_>,
+    module: u64,
+    index: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let value = constant_slot(py, module)
+            .and_then(|slot| obj_from_bits(slot.load(Ordering::Acquire)).as_ptr())
+            .and_then(|tuple| {
+                let index = usize::try_from(crate::to_i64(obj_from_bits(index))?).ok()?;
+                // The owning interpreter outlives every attached reader.
+                unsafe { crate::object::seq_access::initialized_tuple_item(py, tuple, index) }
+            });
+        let Some(bits) = value else {
+            return raise_exception::<_>(
+                py,
+                BuiltinExc::SystemError,
+                "invalid source constant slot",
+            );
+        };
+        inc_ref_bits(py, bits);
+        bits
+    })
 }
 
 /// ABI entry: `ensure(const ModuleId)` — what compiled literal import sites

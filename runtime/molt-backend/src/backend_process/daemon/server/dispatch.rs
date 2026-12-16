@@ -79,6 +79,18 @@ fn handle_versioned_request(
         )
     };
 
+    if req.image.is_some() {
+        let _slot = state.compile_slot();
+        return match state.images.observe(owners, &req) {
+            Ok(report) => {
+                let mut response =
+                    daemon_jobs_response(Vec::new(), include_health.then(|| state.health()));
+                response.image = Some(report);
+                (response, RequestActivity::Work)
+            }
+            Err(error) => refuse(error),
+        };
+    }
     if let Some(request) = &req.link_release {
         if req.jobs.is_some()
             || req.link_prepare.is_some()
@@ -119,6 +131,10 @@ fn handle_versioned_request(
         };
     }
     if let Some(batch) = &req.program_revision {
+        #[cfg(feature = "filesystem-discovery")]
+        if batch.filesystem.is_some() {
+            owners.observe_graph(&state.filesystem);
+        }
         return match owners.settle_program(batch) {
             Ok(answer) => {
                 let mut response =

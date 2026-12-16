@@ -14,6 +14,9 @@ use crate::backend_process::protocol::DaemonHealthResponse;
 pub(crate) struct DaemonState {
     pub(crate) resources: crate::backend_process::BackendResources,
     pub(crate) cache: DaemonCache,
+    pub(super) images: crate::backend_process::image::Observations,
+    #[cfg(feature = "filesystem-discovery")]
+    pub(super) filesystem: Mutex<crate::backend_process::owner_scans::FilesystemState>,
     pub(crate) stats: Mutex<DaemonStats>,
     pub(crate) spawn_config_digest: Option<String>,
     /// The most recent request's configuration digest, for health reports.
@@ -201,6 +204,9 @@ impl DaemonState {
         Self {
             resources,
             cache,
+            images: Default::default(),
+            #[cfg(feature = "filesystem-discovery")]
+            filesystem: Mutex::default(),
             stats: Mutex::new(DaemonStats::default()),
             spawn_config_digest,
             last_config_digest: Mutex::new(None),

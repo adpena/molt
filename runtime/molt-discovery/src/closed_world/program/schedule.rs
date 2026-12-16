@@ -190,6 +190,7 @@ struct CachedInventory {
 struct PlannedModule {
     name: Box<str>,
     inventory: Arc<LoweringImportInventory>,
+    discovered: BTreeSet<ModuleId>,
 }
 
 struct RetainedPlan {
@@ -248,11 +249,15 @@ impl InventoryCache {
 
 impl ProgramScanCache {
     /// Plan lowering from admitted source revisions. Execution discovery
-    /// still owns which modules must be admitted to the catalog.
+    /// still owns which modules must be admitted to the catalog: `selected`
+    /// maps each one to the admitted providers its reached units import.
+    /// Those include contextual imports (`import_module(f"pkg.{key}")` under
+    /// a proven `key`) that the lexical inventory cannot name, so a provider
+    /// reached only that way is still a dependency and a dispatch root.
     pub fn plan_lowering(
         &mut self,
         catalog: &ProgramCatalog<'_, '_, '_>,
-        selected: &BTreeSet<ModuleId>,
+        selected: &BTreeMap<ModuleId, BTreeSet<ModuleId>>,
     ) -> Result<Arc<LoweringPlan>, ProgramInputError> {
         let retained = [
             self.lowering.pending.clone(),
@@ -261,7 +266,7 @@ impl ProgramScanCache {
         for prior in retained.into_iter().flatten() {
             if prior.modules.len() == selected.len()
                 && prior.modules.iter().all(|(id, planned)| {
-                    selected.contains(id)
+                    selected.get(id) == Some(&planned.discovered)
                         && catalog
                             .modules
                             .get(id)
@@ -278,7 +283,7 @@ impl ProgramScanCache {
             }
         }
         let mut ordered = selected
-            .iter()
+            .keys()
             .map(|&id| {
                 catalog
                     .modules
@@ -299,7 +304,9 @@ impl ProgramScanCache {
             .enumerate()
             .map(|(rank, (module, _))| (*module, rank))
             .collect();
-        self.lowering.answers.retain(|id, _| selected.contains(id));
+        self.lowering
+            .answers
+            .retain(|id, _| selected.contains_key(id));
         for (id, module) in ordered {
             let inventory = self.lowering.answer(id, module);
             let mut providers = BTreeSet::new();
@@ -338,6 +345,7 @@ impl ProgramScanCache {
                     );
                 }
             }
+            providers.extend(selected[&id].iter().copied().filter(|dep| *dep != id));
             dependencies.insert(id, providers);
             if !unresolved.is_empty() {
                 provider_queries.insert(id, unresolved);
@@ -358,12 +366,13 @@ impl ProgramScanCache {
         // can advance while a successor resolves its providers.
         let modules = selected
             .iter()
-            .map(|&id| {
+            .map(|(&id, discovered)| {
                 (
                     id,
                     PlannedModule {
                         name: catalog.modules[&id].name.into(),
                         inventory: Arc::clone(&self.lowering.answers[&id].answer),
+                        discovered: discovered.clone(),
                     },
                 )
             })
