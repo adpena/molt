@@ -110,7 +110,7 @@ pub(super) fn wire_fused_loop(
         let (target, args) = if exception_exit {
             (candidate.handler, candidate.handler_args.clone())
         } else {
-            (candidate.exit_block, Vec::new())
+            (candidate.exit_block, candidate.exit_args.clone())
         };
         if caller
             .get_block(target)

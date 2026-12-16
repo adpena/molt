@@ -122,6 +122,9 @@ pub enum PollRefusal {
     DoneUses(usize),
     /// The step's Origin check names no handler block.
     NoHandler,
+    /// An edge out of the step carries a value defined in a block the splice
+    /// deletes: the step's block, its chain or the old loop header.
+    EdgeCarriesDeletedValue,
 }
 
 /// One op of the consumer: its block and its index in that block.
@@ -201,6 +204,9 @@ impl std::fmt::Display for PollRefusal {
             ),
             Self::DoneUses(count) => write!(f, "the done flag has {count} uses, not one"),
             Self::NoHandler => f.write_str("the step's Origin check names no handler block"),
+            Self::EdgeCarriesDeletedValue => f.write_str(
+                "an edge out of the step carries a value the splice deletes with the step",
+            ),
         }
     }
 }
@@ -402,6 +408,24 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
                     .get(h)
                     .is_some_and(|cond| *cond == next.block || next.chain.contains(cond))
             });
+            // The splice deletes the step's block, its chain and the old
+            // header. A value an edge out of the step carries must outlive
+            // them: defined before the loop, or a header argument, which the
+            // wiring threads through the fused body.
+            let deleted: HashSet<ValueId> = std::iter::once(next.block)
+                .chain(loop_header)
+                .chain(next.chain.iter().copied())
+                .flat_map(|block| &caller.block(block).ops)
+                .flat_map(|op| op.results.iter().copied())
+                .collect();
+            if next
+                .exit_args
+                .iter()
+                .chain(&next.check_args)
+                .any(|value| deleted.contains(value))
+            {
+                return decline(PollRefusal::EdgeCarriesDeletedValue);
+            }
 
             return Some(Ok(FusionCandidate {
                 alloc_block,
@@ -418,6 +442,7 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
                 handler_args: next.check_args.clone(),
                 call_location,
                 exit_block: next.exit_block,
+                exit_args: next.exit_args,
                 body_block: next.body_block,
                 loop_header,
             }));
@@ -551,6 +576,8 @@ struct Iteration {
     /// The `done == true` (loop exit) and `done == false` (loop body) targets.
     exit_block: BlockId,
     body_block: BlockId,
+    /// The values the done test passes the loop exit.
+    exit_args: Vec<ValueId>,
 }
 
 /// Recognize the consumer's iteration over `iter_val`:
@@ -559,8 +586,11 @@ struct Iteration {
 ///   %elem, %done = iter_next_unboxed %it     ; the only ops are the step,
 ///   check_exception (Origin) -> handler       ; its check and location
 ///   br chain...                               ; publications
-///   cond_br %done, exit, body                 ; in an empty chain block
+///   cond_br %done, exit(args...), body        ; in an empty chain block
 /// ```
+///
+/// The exit edge may carry values to a join, as a loop that also leaves by
+/// `break` with another value does; the body edge carries none.
 fn recognize_iteration(caller: &TirFunction, iter_val: ValueId) -> Option<Iteration> {
     let mut block_ids: Vec<BlockId> = caller.block_ids().collect();
     block_ids.sort_by_key(|b| b.0);
@@ -613,7 +643,7 @@ fn recognize_iteration(caller: &TirFunction, iter_val: ValueId) -> Option<Iterat
                 then_args,
                 else_block,
                 else_args,
-            } if *cond == done && then_args.is_empty() && else_args.is_empty() => {
+            } if *cond == done && else_args.is_empty() => {
                 return Some(Iteration {
                     block,
                     index,
@@ -624,6 +654,7 @@ fn recognize_iteration(caller: &TirFunction, iter_val: ValueId) -> Option<Iterat
                     chain,
                     exit_block: *then_block,
                     body_block: *else_block,
+                    exit_args: then_args.clone(),
                 });
             }
             // A branch with arguments, a test of another value, and every

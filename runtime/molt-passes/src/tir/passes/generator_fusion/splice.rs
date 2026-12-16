@@ -62,16 +62,14 @@ pub(in crate::tir::passes::generator_fusion) fn apply_fusion(
 
     // Keep the commit itself infallible: even debug overflow must be detected
     // before replacing the caller so a panic cannot expose half-committed state.
-    let next_frames_elided = stats
-        .frames_elided
-        .checked_add(1)
-        .expect("generator-fusion frame statistic overflow");
+    let fused = (poll.name.clone(), caller.name.clone());
+    stats.fused_polls.reserve(1);
     let next_yield_sites_spliced = stats
         .yield_sites_spliced
         .checked_add(1)
         .expect("generator-fusion yield statistic overflow");
     *caller = staged;
-    stats.frames_elided = next_frames_elided;
+    stats.fused_polls.push(fused);
     stats.yield_sites_spliced = next_yield_sites_spliced;
     // The owners are decided on refined facts, so a slot whose refined range
     // proves it a raw integer holds no reference and its reads stay plain
