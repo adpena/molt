@@ -4134,6 +4134,50 @@ def launch_worker(record_path: Path) -> int:
             raise
 
 
+@contextlib.contextmanager
+def cell_resources(
+    record: dict,
+    cell: str,
+    purpose: cross_run.FarmPurpose,
+    argv: list[str],
+    child: dict[str, str],
+) -> Iterator[None]:
+    """Own the CPU and memory grant through the proof child's exit.
+
+    A landing has its own per-batch scheduler. A direct plan command
+    previously took a numbered writer lock but no development lease.
+    """
+    if "landing" in record:
+        yield
+        return
+    from molt import host_capacity
+    from tools.molt_dev_gates import cell_work_demand
+    from tools.proof_plan import ProofCommand
+
+    checkout = Path(record["checkout"])
+    command = ProofCommand(cell, record["selection"]["commands"][cell])
+    with host_capacity.host_work_slot(
+        host_capacity.host_work_dir(checkout, child),
+        label=f"proof {cell} ({record['run_id']})",
+        work=purpose.work_class,
+        demand=cell_work_demand(command, checkout, host_capacity.execution_cpu_count()),
+        say=lambda line: print(line, flush=True),
+    ) as admission:
+        lease = admission.lease
+        if lease is not None:
+            argv.extend(("--cpu-grant", str(lease.cpus)))
+            child.update(host_capacity.held_slot_environment())
+            child["MOLT_DIFF_MAX_JOBS"] = str(lease.cpus)
+            if lease.limit_bytes is not None:
+                child[host_capacity.MEMORY_SLICE_ENV] = str(lease.limit_bytes)
+            print(
+                f"farm lease: {cell} cpus={lease.cpus} bytes={lease.memory_bytes} "
+                f"limit={lease.limit_bytes} waited={admission.waited_seconds:.3f}s",
+                flush=True,
+            )
+        yield
+
+
 def worker(record_path: Path) -> int:
     stage = record_path.parent
     # Bind standard streams before loading repository authorities. No
@@ -4362,26 +4406,33 @@ def worker(record_path: Path) -> int:
                 ]
                 if slot_fd is not None:
                     argv.extend(("--slot-fd", str(slot_fd)))
-            write_json(
-                directory / "cmd.json",
-                {"argv": argv, "commit": record["commit"], "cwd": record["checkout"]},
-            )
-            from tools.detached_execution import _exec_wait_rc
-
-            with (
-                chdir(record["checkout"]),
-                (directory / "run.log").open("w", encoding="utf-8", buffering=1) as log,
-            ):
-                returncode = _exec_wait_rc(
-                    argv,
-                    child,
-                    log,
-                    pass_fds=(
-                        (slot_fd,)
-                        if slot_fd is not None and "landing" in record
-                        else ()
-                    ),
+            with cell_resources(record, cell, purpose, argv, child):
+                write_json(
+                    directory / "cmd.json",
+                    {
+                        "argv": argv,
+                        "commit": record["commit"],
+                        "cwd": record["checkout"],
+                    },
                 )
+                from tools.detached_execution import _exec_wait_rc
+
+                with (
+                    chdir(record["checkout"]),
+                    (directory / "run.log").open(
+                        "w", encoding="utf-8", buffering=1
+                    ) as log,
+                ):
+                    returncode = _exec_wait_rc(
+                        argv,
+                        child,
+                        log,
+                        pass_fds=(
+                            (slot_fd,)
+                            if slot_fd is not None and "landing" in record
+                            else ()
+                        ),
+                    )
             (directory / "rc").write_text(str(returncode) + "\n", encoding="ascii")
             receipt_path = directory / "receipt.json"
             if not receipt_path.is_file():

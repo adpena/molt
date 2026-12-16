@@ -156,18 +156,16 @@ postsubmit for one minute. After that, later arrivals cannot pass it. This
 bounds overtaking given finite holders and a polling worker. It gives no
 wall-clock completion bound. The minute is a policy choice comparable to
 the measured 85 s shared-target wait. The numbered lock budgets concurrent
-builds. Worker placement preserves the build floor of a live landing or
-precheck after charging the incoming run's declared growth. Each Linux
-run owns its mutable target through stage retirement.
-A separate integration lock preserves
-publication order. A command-free collector tries the host collector lock,
-even while every numbered slot is occupied, and skips protected targets.
+builds. The [host capacity transition table](host_capacity.md#farm-placement-and-admission)
+separates workspace admission, resource grants and publication. A separate
+integration lock preserves publication order. A command-free collector
+tries the host collector lock even while every numbered slot is occupied
+and skips protected targets.
 
-The small Quint model in `formal/quint/molt_farm_admission.qnt` checks
-that two overlapping numbered writers keep the floor once their declared
-growth is written, the lone-writer exemption and the late-arrival
-boundary. Real flocks, resource probes, process closure, growth beyond
-the declared bound and unbounded liveness remain execution obligations.
+The priority check in `formal/quint/molt_farm_admission.qnt` covers the
+late-arrival boundary. Its historical growth model assumes each writer
+declares a bound. It cannot establish physical isolation for sparse images.
+Storage authority owns the backing allocation and overrun proofs.
 
 ### Postsubmit mechanics
 

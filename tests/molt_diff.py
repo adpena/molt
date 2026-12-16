@@ -1456,9 +1456,6 @@ def _default_jobs() -> int:
     count = host_capacity.cpu_count()
     guard = _diff_memory_guard_config()
     count = min(count, _memory_guard_max_jobs(guard))
-    max_jobs = os.environ.get("MOLT_DIFF_MAX_JOBS", "").strip()
-    if max_jobs.isdigit():
-        count = min(count, max(1, int(max_jobs)))
     return max(1, count)
 
 
@@ -1517,7 +1514,9 @@ def _diff_resource_pressure_plan(
 
 
 def _memory_guard_max_jobs(config: _DiffMemoryGuardConfig) -> int:
-    return _diff_resource_pressure_plan(config).diff_max_jobs
+    count = _diff_resource_pressure_plan(config).diff_max_jobs
+    maximum = os.environ.get("MOLT_DIFF_MAX_JOBS", "").strip()
+    return min(count, max(1, int(maximum))) if maximum.isdigit() else count
 
 
 def _config_payload(config: _DiffMemoryGuardConfig) -> dict[str, object]:

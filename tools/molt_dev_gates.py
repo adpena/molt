@@ -62,7 +62,7 @@ if TYPE_CHECKING:
     )
     from molt.host_capacity import Demand, HostBudget, HostWorkClass, Lease
     from tools.disk_guard import ReclaimResult
-    from tools.proof_plan import ToolchainPolicy
+    from tools.proof_plan import ProofCommand, ToolchainPolicy
 
 # Local always gates share the repository-policy resource class with their CI
 # commands; a policy without that class admits up to the executor ceiling.
@@ -706,11 +706,27 @@ def gate_failure(
     return failure
 
 
+def cell_work_demand(command: ProofCommand, repo: Path, worker_limit: int) -> Demand:
+    """Project the subject's selected cell onto the same lease as a landing."""
+    from tools.molt_dev_policy import SelectedGate
+
+    gate = SelectedGate(command.argv, command.toolchains)
+    unit = command.data.get("env", {}).get("MOLT_DIFF_MEM_PER_JOB_GB")
+    return _gate_work_demand(
+        gate,
+        repo,
+        worker_limit,
+        shard_bytes=None if unit is None else int(float(unit) * (1 << 30)),
+    )
+
+
 def _gate_work_demand(
     gate: SelectedGate,
     repo: Path,
     worker_limit: int,
     observation: GateMemoryObservation | None = None,
+    *,
+    shard_bytes: int | None = None,
 ) -> Demand:
     """Use the command's own worker request inside its memory envelope.
 
@@ -730,8 +746,10 @@ def _gate_work_demand(
     if observation is not None:
         floor = max(floor, observation.budget_bytes)
     if gate.native_corpus:
+        shard_bytes = NATIVE_SHARD_BYTES
+    if shard_bytes is not None:
         return Demand(
-            worker_limit, NATIVE_SHARD_BYTES, minimum_cpus=1, memory_floor_bytes=floor
+            worker_limit, shard_bytes, minimum_cpus=1, memory_floor_bytes=floor
         )
     if not gate_runs_pytest(gate, repo=repo):
         return Demand(1, max(CONCURRENT_GATE_BYTES, floor))
