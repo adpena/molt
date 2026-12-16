@@ -261,6 +261,11 @@ for the intermediate tree. A red, cancelled or inconclusive run leaves the
 green baseline in place. On 2026-12-09, `3b2c0d1801..1565dedce2` changed
 1,108 paths and selected 136 gates.
 
+Completed farm and local gates share one receipt even if main advances during
+local admission. An interrupted receipt cannot authorize publication. On
+replay, the same dependency check as for a completed run decides which gates
+must run again. Deferred work needs its own completion before it counts.
+
 After each run the runner fetches main and repins to its current controller.
 When the common tracking ref moves, the controller stops its own local gates
 and the collector cancels its own farm run by record. The controller holds
