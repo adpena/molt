@@ -1392,6 +1392,15 @@ measurement on the next publication. Retirement removes the charge.
 The 16 GiB per-kind target still protects the last hour of readers. It
 does not guarantee a hard limit when every candidate is protected.
 
+**Linked closures (2026-12-15, S3).** On Lima 726 linked stdlib
+images occupied 15,038,765,520 bytes even after the linker released the
+archives. The host owns the runtime image. The run owns its linked stdlib
+closures and application storage images through the last launch. Native
+and JIT use the same placement. Launch checks membership against the host
+and the current run only. Run teardown removes these entries and their
+locks together. Existing host entries retire through normal retention.
+Outside a run the developer's launch products retain their host lifetime.
+
 **Selector admission (2026-12-15, requirement 4).** On molt-linux at
 `85a6e30fb3`, run `dda3ad4eac62d5b075896129cf9fb653`, all 6 Cargo cells
 replayed 5,337 passes and 1 ignored test with identical counts. The cold

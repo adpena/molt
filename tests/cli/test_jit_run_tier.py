@@ -797,14 +797,19 @@ def test_launch_renews_every_store_entry_a_jit_start_reads(
 
     # The store a build of the compiler checkout uses under this artifact
     # root; the cache reader must resolve the same one (review v4).
-    artifacts = tmp_path / "artifacts"
-    artifacts.mkdir()
-    monkeypatch.setenv("MOLT_EXT_ROOT", str(artifacts))
+    artifact_root = tmp_path / "artifacts"
+    artifact_root.mkdir()
+    monkeypatch.setenv("MOLT_EXT_ROOT", str(artifact_root))
     monkeypatch.setenv("MOLT_PREFER_EXTERNAL_ARTIFACTS", "1")
     monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
-    root = artifacts / "target" / PRODUCT_STORE_DIRNAME / LAYOUT_VERSION
+    root = artifact_root / "target" / PRODUCT_STORE_DIRNAME / LAYOUT_VERSION
     identity, variant = "a" * 64, "b" * 64
     runtime = ProductStore(root / "native-runtime")
+    workspace = artifact_root / "run"
+    monkeypatch.setenv("MOLT_RUN_WORKSPACE", str(workspace))
+    images = ProductStore(root / "jit-runtime-image")
+    program = images.for_program()
+    assert program.root.is_relative_to(workspace)
     generation = runtime.entry(identity) / variant / ".molt-native-generations" / "c"
     files = {
         "runner": (
@@ -815,17 +820,16 @@ def test_launch_renews_every_store_entry_a_jit_start_reads(
             ),
         ),
         "runtime_image": (
-            ProductStore(root / "jit-runtime-image"),
-            ProductStore(root / "jit-runtime-image").entry(identity)
-            / "libmolt_runtime.dylib",
+            images,
+            images.entry(identity) / "libmolt_runtime.dylib",
         ),
         "stdlib_image": (
-            ProductStore(root / "jit-runtime-image"),
-            ProductStore(root / "jit-runtime-image").entry("d" * 64) / "stdlib.dylib",
+            program,
+            program.entry("d" * 64) / "stdlib.dylib",
         ),
         "program_data": (
-            ProductStore(root / "jit-runtime-image"),
-            ProductStore(root / "jit-runtime-image").entry("e" * 64) / "program.dylib",
+            program,
+            program.entry("e" * 64) / "program.dylib",
         ),
         "callable_symbols": (
             runtime,
@@ -856,6 +860,11 @@ def test_launch_renews_every_store_entry_a_jit_start_reads(
         ledger = json.loads((store.root / ".product-store.json").read_text("utf-8"))
         key = _path.relative_to(store.root).parts[0]
         assert key in ledger["last_used"], store.kind
+    monkeypatch.setenv("MOLT_RUN_WORKSPACE", str(artifact_root / "other-run"))
+    with pytest.raises(ValueError, match="no longer retained"):
+        launch.renew_images(tuple(artifacts), ProcessEnvironment(os.environ))
+    monkeypatch.delenv("MOLT_RUN_WORKSPACE")
+    assert images.for_program() == images
     # Eviction (idle or `molt cache evict`) removes the entry and its record.
     assert runtime.evict(identity)
     with pytest.raises(ValueError, match="changed after publication"):
