@@ -1750,7 +1750,19 @@ remaining program declared a time zone missing from its replay inputs.
 Both scheduled cells now use the same 8,400 s deadline inside the
 9,000 s shipping budget. This preserves every per-item reservation.
 The two receipts establish coverage only for their combined selection.
-A fresh single run is needed to check admission under the revised budget.
+At `5235b01144` one four-worker Linux run admitted and reported all 200
+in 2,328.08 seconds excluding queue time (5.15 programs and 4.64
+comparisons per minute). The sample remained red. Of 137 agreements,
+the union of reached late opcodes was 97. Of 43 differences, 42 matched
+the native result and one diverged from both native and CPython on
+`time_zone_constants_kolkata.py`. Fourteen worker callbacks lacked the
+document, four executions exhausted fuel and two hit the callback bound.
+
+A failed proof must identify the operation that supplied it. On the
+HF-1029 tee witness, an integer claim on a string result named only
+`Call`. Report the function, block, operation index, source span and
+callee identity when available. When a call returns, resolve this site
+in the suspended caller before resuming its register file.
 
 The comparison unit is a program on one selected backend. Each stream owns
 one guarded reference process and the differential batch compiler. A
