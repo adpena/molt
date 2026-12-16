@@ -1,3 +1,4 @@
+# MOLT_ENV: PYTHONPATH=src:tests/differential/basic
 """A module whose first import fails after its globals are partly bound."""
 
 from import_redirect_support import control

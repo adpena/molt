@@ -1,3 +1,4 @@
+# MOLT_ENV: PYTHONPATH=src:tests/differential/basic
 """Purpose: differential coverage for package init."""
 
 import pkg_basic.submod as submod
