@@ -395,6 +395,7 @@ class FunctionMetadataMixin(GeneratorMixinBase):
             node.args.defaults,
             node.args.kw_defaults,
             [argument.arg for argument in node.args.kwonlyargs],
+            owner=node,
         )
         values, bindings = self._emit_type_params_values(node)
         return FunctionDefinitionValues(
@@ -413,8 +414,12 @@ class FunctionMetadataMixin(GeneratorMixinBase):
         default_exprs: list[ast.expr],
         kw_default_exprs: list[ast.expr | None],
         kwonly_params: list[str],
+        *,
+        owner: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | None = None,
     ) -> FunctionDefaults:
-        if default_exprs:
+        if (shared := self._source_tuple(owner)) is not None:
+            defaults_val = shared
+        elif default_exprs:
             default_vals: list[MoltValue] = []
             for expr in default_exprs:
                 val = self.visit(expr)
@@ -572,16 +577,26 @@ class FunctionMetadataMixin(GeneratorMixinBase):
         self, *, func_symbol: str, func_name: str
     ) -> str:
         func_info = self.funcs_map[func_symbol]
+        params = list(func_info["params"])
+        body = func_info.get("source_callable_body")
+        if body is not None and body.nested is not None:
+            projection = {"unsupported": "kernel declares nested code"}
+        else:
+            # Project the same CPU body the descriptor is attached to, before
+            # the frame publisher adds source-position markers.
+            ops = (
+                body.materialize_ops(func_symbol)
+                if body is not None
+                else self.map_ops_to_json(func_info["ops"], function_name=func_symbol)
+            )
+            projection = project_kernel_ops(params, ops)
         payload = {
             "schema_version": 4,
             "kind": "molt_gpu_kernel",
             "symbol": func_symbol,
             "name": func_name,
-            "params": list(func_info["params"]),
-            **project_kernel_ops(
-                list(func_info["params"]),
-                self.map_ops_to_json(func_info["ops"], function_name=func_name),
-            ),
+            "params": params,
+            **projection,
         }
         return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 

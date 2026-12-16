@@ -35,7 +35,7 @@ fn block(tree: &Tree, scopes: &ScopeTree, id: ScopeId) -> (&'static str, String)
         Node::SetComp { .. } => "setcomp".to_owned(),
         Node::DictComp { .. } => "dictcomp".to_owned(),
         Node::GeneratorExp { .. } => "genexpr".to_owned(),
-        other => other.kind().to_owned(),
+        other => other.kind().to_string(),
     };
     (kind, name)
 }

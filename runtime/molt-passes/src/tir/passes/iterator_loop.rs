@@ -53,6 +53,7 @@ use crate::tir::op_kinds_generated::{RangeDevirtRole, opcode_range_devirt_role_t
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 use molt_ir::OpKind;
+use molt_ir::tir::decline::{DeclineSite, IteratorReader, StepLoopRefusal};
 
 use super::value_identity::forwarded_python_value_source;
 
@@ -354,8 +355,14 @@ impl DefUse {
     }
 
     /// Whether the step at `step` is the only operation that advances or
-    /// reads the iterator `root` (fact 4 of the module documentation).
-    fn sole_consumer(&self, func: &TirFunction, root: ValueId, step: (BlockId, usize)) -> bool {
+    /// reads the iterator `root` (fact 4 of the module documentation); if
+    /// not, the first reader that shares it.
+    fn sole_consumer(
+        &self,
+        func: &TirFunction,
+        root: ValueId,
+        step: (BlockId, usize),
+    ) -> Result<(), IteratorReader> {
         let aliases = self.aliases(func, root);
         let mut steps = 0usize;
         for &value in &aliases {
@@ -374,20 +381,24 @@ impl DefUse {
                             || matches!(op.opcode, OpCode::Is | OpCode::IsNot)
                             || op.runtime == Some(RuntimeFn::SplicedFrameBindHome);
                         if !observes {
-                            return false;
+                            return Err(IteratorReader::Op(op.opcode));
                         }
                     }
                     Use::Edge { target, index, .. } => {
                         let carried = func.block(target).args.get(index).map(|p| p.id);
                         if !carried.is_some_and(|param| aliases.contains(&param)) {
-                            return false;
+                            return Err(IteratorReader::UnboundEdge);
                         }
                     }
-                    Use::Terminator { .. } => return false,
+                    Use::Terminator { .. } => return Err(IteratorReader::Terminator),
                 }
             }
         }
-        steps == 1
+        if steps == 1 {
+            Ok(())
+        } else {
+            Err(IteratorReader::StepTwice)
+        }
     }
 }
 
@@ -468,6 +479,18 @@ impl StepLoopFacts {
 
     /// Every step that forms a [`StepLoop`], in block order.
     pub(super) fn step_loops(&self, func: &TirFunction) -> Vec<StepLoop> {
+        self.step_loop_outcomes(func)
+            .into_iter()
+            .filter_map(|(_, outcome)| outcome.ok())
+            .collect()
+    }
+
+    /// Every `next` step that could start a step loop, with the loop or the
+    /// fact that refused it.
+    pub(super) fn step_loop_outcomes(
+        &self,
+        func: &TirFunction,
+    ) -> Vec<(DeclineSite, Result<StepLoop, StepLoopRefusal>)> {
         let mut blocks: Vec<BlockId> = func.block_ids().collect();
         blocks.sort_unstable();
         let mut found = Vec::new();
@@ -475,38 +498,46 @@ impl StepLoopFacts {
             for (index, op) in func.block(block).ops.iter().enumerate() {
                 if opcode_range_devirt_role_table(op.opcode)
                     == RangeDevirtRole::NextUnboxedCandidate
-                    && let Some(step) = self.step_loop(func, block, index)
                 {
-                    found.push(step);
+                    found.push((DeclineSite::of(op), self.step_loop(func, block, index)));
                 }
             }
         }
         found
     }
 
-    fn step_loop(&self, func: &TirFunction, block: BlockId, index: usize) -> Option<StepLoop> {
+    fn step_loop(
+        &self,
+        func: &TirFunction,
+        block: BlockId,
+        index: usize,
+    ) -> Result<StepLoop, StepLoopRefusal> {
+        use StepLoopRefusal as Refusal;
         let op = &func.block(block).ops[index];
         let ([iterator_use], [item, done]) = (op.operands.as_slice(), op.results.as_slice()) else {
-            return None;
+            return Err(Refusal::Shape);
         };
         if op.is_async_work_poll() {
-            return None;
+            return Err(Refusal::AsyncWorkPoll);
         }
-        let header = *self.innermost.get(&block)?;
+        let header = *self.innermost.get(&block).ok_or(Refusal::NotInLoop)?;
         let body = self.body(header);
         let latches: Vec<BlockId> = self
             .terminator_preds
-            .get(&header)?
+            .get(&header)
+            .ok_or(Refusal::NoLatch)?
             .iter()
             .copied()
             .filter(|pred| body.contains(pred))
             .collect();
         if latches.is_empty() {
-            return None;
+            return Err(Refusal::NoLatch);
         }
         // Fact 2: `done` is read only by the test's branch.
-        let [Use::Terminator { block: test }] = self.def_use.uses.get(done)?.as_slice() else {
-            return None;
+        let Some([Use::Terminator { block: test }]) =
+            self.def_use.uses.get(done).map(Vec::as_slice)
+        else {
+            return Err(Refusal::DoneReadElsewhere);
         };
         let Terminator::CondBranch {
             cond,
@@ -515,7 +546,7 @@ impl StepLoopFacts {
             ..
         } = &func.block(*test).terminator
         else {
-            return None;
+            return Err(Refusal::TestShape);
         };
         let (test, exit, next) = (*test, *exit, *next);
         if *cond != *done
@@ -525,7 +556,7 @@ impl StepLoopFacts {
             || self.terminator_preds.get(&next).map(Vec::as_slice) != Some(&[test])
             || self.def_use.exception_targets.contains(&next)
         {
-            return None;
+            return Err(Refusal::TestShape);
         }
         // Fact 1: the test, and so the step, runs once on every iteration.
         if !self.dominators.dominates(block, test)
@@ -533,7 +564,7 @@ impl StepLoopFacts {
                 .iter()
                 .all(|&latch| self.dominators.dominates(next, latch))
         {
-            return None;
+            return Err(Refusal::NotEveryIteration);
         }
         // Fact 2: the item is read only where the step produced one.
         for site in self.def_use.uses.get(item).into_iter().flatten() {
@@ -548,30 +579,33 @@ impl StepLoopFacts {
                 Use::Terminator { block } => block,
             };
             if !self.dominators.dominates(next, at) {
-                return None;
+                return Err(Refusal::ItemOutsideStep);
             }
         }
         // Fact 3: the iterator is one `GetIter` outside the loop.
         let iterator = self.def_use.root(*iterator_use);
-        let constructor = self.def_use.op(func, iterator)?;
+        let constructor = self
+            .def_use
+            .op(func, iterator)
+            .ok_or(Refusal::IteratorNotConstructed)?;
         let Def::Op {
             block: constructor_block,
             ..
         } = self.def_use.defs[&iterator]
         else {
-            return None;
+            return Err(Refusal::IteratorNotConstructed);
         };
         let [source] = constructor.operands.as_slice() else {
-            return None;
+            return Err(Refusal::IteratorNotConstructed);
         };
         if !is_iterator_constructor(constructor) || body.contains(&constructor_block) {
-            return None;
+            return Err(Refusal::IteratorNotConstructed);
         }
         // Fact 4: nothing else advances or reads it.
-        if !self.def_use.sole_consumer(func, iterator, (block, index)) {
-            return None;
-        }
-        Some(StepLoop {
+        self.def_use
+            .sole_consumer(func, iterator, (block, index))
+            .map_err(Refusal::IteratorShared)?;
+        Ok(StepLoop {
             header,
             latches,
             step_block: block,

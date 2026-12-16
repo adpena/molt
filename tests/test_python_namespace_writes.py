@@ -8,12 +8,10 @@ import sys
 from types import ModuleType
 
 import pytest
-from tests.process_guard_common import run_guarded_test_process
 
 from molt.compiler_analysis.python_namespace_writes import (
     PythonNamespaceSummary,
     admitted_namespace_summary,
-    own_namespace_literal_delete,
     decode_python_namespace_write,
     python_namespace_write_payload,
 )
@@ -354,260 +352,21 @@ def test_own_mapping_writes_distinguish_initialization_from_later_callback(opera
             assert namespace["flag"] == 1
 
 
-def test_escaping_initial_namespace_still_grants_future_writer_custody():
-    source = (
-        "flag = 0\nnamespace = globals()\ndef callback():\n    namespace['flag'] = 1\n"
-    )
+@pytest.mark.parametrize(
+    "source",
+    [
+        "flag = 0\nnamespace = globals()\ndef callback():\n    namespace['flag'] = 1\n",
+        "flag = 0\ndef len(mapping):\n    mapping['flag'] = 1\n"
+        "def forward(mapping):\n    len(mapping)\ndef callback():\n    forward(globals())\n",
+    ],
+)
+def test_escaping_namespace_still_grants_future_writer_custody(source: str) -> None:
     namespace = {}
     exec(compile(source, "<escaped-own-writer>", "exec"), namespace)
     assert namespace["flag"] == 0
     namespace["callback"]()
     assert namespace["flag"] == 1
     assert _summary(source).own_names is None
-
-
-@pytest.mark.parametrize(
-    ("operation", "condition"),
-    [
-        ("globals()['TYPE_CHECKING'] = True", "TYPE_CHECKING"),
-        ("globals().__setitem__('TYPE_CHECKING', True)", "TYPE_CHECKING"),
-        ("globals().update(TYPE_CHECKING=True)", "TYPE_CHECKING"),
-        ("globals().update({'TYPE_CHECKING': True})", "TYPE_CHECKING"),
-        (
-            "def replacements(): return {'TYPE_CHECKING': True}\n"
-            "globals().update(replacements())",
-            "TYPE_CHECKING",
-        ),
-        (
-            "def replacements(): return {'TYPE_CHECKING': True}\n"
-            "globals().update(**replacements())",
-            "TYPE_CHECKING",
-        ),
-        ("globals().__ior__({'TYPE_CHECKING': True})", "TYPE_CHECKING"),
-        ("globals().__init__({'TYPE_CHECKING': True})", "TYPE_CHECKING"),
-        (
-            "del TYPE_CHECKING\nglobals().setdefault('TYPE_CHECKING', True)",
-            "TYPE_CHECKING",
-        ),
-        (
-            "TYPE_CHECKING = True\nselected = globals().pop('TYPE_CHECKING')",
-            "selected",
-        ),
-        (
-            "TYPE_CHECKING = True\nselected = globals().popitem()[1]",
-            "selected",
-        ),
-        (
-            "globals().clear()\nselected = globals().get('TYPE_CHECKING', True)",
-            "selected",
-        ),
-        (
-            "globals().__delitem__('TYPE_CHECKING')\n"
-            "selected = globals().get('TYPE_CHECKING', True)",
-            "selected",
-        ),
-        (
-            "def key(): return 'TYPE_CHECKING'\nglobals()[key()] = True",
-            "TYPE_CHECKING",
-        ),
-        (
-            "def key(): return 'bridge'\nglobals()[key()] = globals()\n"
-            "globals().get('bridge')['TYPE_CHECKING'] = True",
-            "TYPE_CHECKING",
-        ),
-        (
-            "def mutate_box():\n    box[0] = True\n    return None\n"
-            "globals().update({'x': (box := [False])}, y=mutate_box())",
-            "x[0]",
-        ),
-        *(
-            (
-                "globals()['namespace_alias'] = globals()\nselected = "
-                + read
-                + "\nselected['TYPE_CHECKING'] = True",
-                "TYPE_CHECKING",
-            )
-            for read in (
-                "globals()['namespace_alias']",
-                "globals().get('namespace_alias')",
-                "globals().__getitem__('namespace_alias')",
-            )
-        ),
-    ],
-)
-def test_immediate_namespace_mutation_keeps_actual_branch_imports(
-    tmp_path, operation, condition
-):
-    import json
-    import sys
-    from molt.compiler_analysis.python_import_scan import _collect_imports
-    from molt.compiler_analysis.python_namespace_graph import (
-        PythonGraphNamespaceIndex,
-        graph_python_namespace_writes,
-    )
-
-    source = (
-        "from typing import TYPE_CHECKING\n"
-        + operation
-        + f"\nif {condition}:\n    import namespace_mutation_leaf\n"
-    )
-    (tmp_path / "namespace_mutation_leaf.py").write_text(
-        "VALUE = 1\n", encoding="utf-8"
-    )
-    observed = run_guarded_test_process(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            "-c",
-            "import json,sys\nsys.path.insert(0,sys.argv[1])\n"
-            "exec(compile(sys.argv[2], '<own-mutation-oracle>', 'exec'), {})\n"
-            "print(json.dumps('namespace_mutation_leaf' in sys.modules))\n",
-            str(tmp_path),
-            source,
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert json.loads(observed.stdout) is True
-    tree = ast.parse(source)
-    index = PythonGraphNamespaceIndex()
-    index.merge(
-        graph_python_namespace_writes(
-            rust_namespace_summary(source).foreign_writes, lambda _name: None
-        )
-    )
-    imports = _collect_imports(
-        tree,
-        import_scan_mode="module_init",
-        ast_digest_admission=seeded_admission(source, tree),
-        namespace_premise=index.premise(tmp_path / "entry.py", frozenset()),
-    )
-    assert "namespace_mutation_leaf" in imports
-
-
-@pytest.mark.parametrize("method", ["setdefault", "pop"])
-def test_unknown_namespace_key_preserves_actual_importer_default(method):
-    import json
-    import sys
-    from molt.compiler_analysis.python_import_scan import _collect_imports
-    from molt.compiler_analysis.python_namespace_graph import (
-        PythonGraphNamespaceIndex,
-        graph_python_namespace_writes,
-    )
-    from pathlib import Path
-
-    source = (
-        "def dynamic_key(): return 'late_loader'\n"
-        f"loader = globals().{method}(dynamic_key(), __import__)\n"
-        "loader('math')\n"
-    )
-    observed = run_guarded_test_process(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            "-c",
-            "import json,sys\nsys.modules.pop('math',None)\n"
-            "exec(compile(sys.argv[1], '<namespace-importer-default>', 'exec'), {})\n"
-            "print(json.dumps('math' in sys.modules))\n",
-            source,
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert json.loads(observed.stdout) is True
-    tree = ast.parse(source)
-    index = PythonGraphNamespaceIndex()
-    index.merge(
-        graph_python_namespace_writes(
-            rust_namespace_summary(source).foreign_writes, lambda _name: None
-        )
-    )
-    assert "math" in _collect_imports(
-        tree,
-        import_scan_mode="module_init",
-        ast_digest_admission=seeded_admission(source, tree),
-        namespace_premise=index.premise(Path("entry.py"), frozenset()),
-    )
-
-
-@pytest.mark.parametrize("collision", [False, True])
-def test_namespace_collision_keeps_relative_import_metadata_custody(
-    tmp_path, collision
-):
-    import json
-    import sys
-    from molt.compiler_analysis.python_import_scan import _collect_imports
-    from molt.compiler_analysis.python_imports import UnresolvedStaticImportError
-    from molt.compiler_analysis.python_namespace_graph import (
-        PythonGraphNamespaceIndex,
-        graph_python_namespace_writes,
-    )
-
-    for package in ("pkg", "other"):
-        root = tmp_path / package
-        root.mkdir()
-        (root / "__init__.py").write_text("", encoding="utf-8")
-        (root / "leaf.py").write_text("VALUE = 1\n", encoding="utf-8")
-    source = (
-        "class Collision:\n"
-        "    def __hash__(self): return hash('trigger')\n"
-        "    def __eq__(self, other):\n"
-        "        global __package__\n        __package__ = 'other'\n        return False\n"
-        # An undeclared loader slot is not a proven absent/inert value. Give
-        # the negative cell an actual inert binding; the positive cell instead
-        # forces a comparison against an existing custom key after reset.
-        + ("globals()[Collision()] = 1\n" if collision else "trigger = False\n")
-        + "__package__ = 'pkg'\nglobals().setdefault('trigger', False)\nfrom . import leaf\n"
-    )
-    observed = run_guarded_test_process(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            "-c",
-            "import json,sys\nsys.path.insert(0,sys.argv[1])\n"
-            "ns={'__name__':'pkg.worker','__package__':'pkg'}\n"
-            "exec(compile(sys.argv[2], '<namespace-key-collision>', 'exec'), ns)\n"
-            "print(json.dumps([ns['__package__'],ns['leaf'].__name__]))\n",
-            str(tmp_path),
-            source,
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    package = "other" if collision else "pkg"
-    assert json.loads(observed.stdout) == [package, package + ".leaf"]
-    tree = ast.parse(source)
-    index = PythonGraphNamespaceIndex()
-    index.merge(
-        graph_python_namespace_writes(
-            rust_namespace_summary(source).foreign_writes, lambda _name: None
-        )
-    )
-    premise = index.premise(tmp_path / "pkg" / "worker.py", frozenset())
-    admission = seeded_admission(source, tree, module_name="pkg.worker")
-    if collision:
-        with pytest.raises(UnresolvedStaticImportError, match="runtime import custody"):
-            _collect_imports(
-                tree,
-                module_name="pkg.worker",
-                import_scan_mode="module_init",
-                namespace_premise=premise,
-                ast_digest_admission=admission,
-            )
-    else:
-        assert "pkg.leaf" in _collect_imports(
-            tree,
-            module_name="pkg.worker",
-            import_scan_mode="module_init",
-            namespace_premise=premise,
-            ast_digest_admission=admission,
-        )
 
 
 @pytest.mark.parametrize("future", [False, True])
@@ -1681,7 +1440,8 @@ def test_inplace_write_reaches_function_builtins_before_attribute_store() -> Non
             "    ns = getattr(caller, 'f_globals', None)\n"
             "    if isinstance(ns, dict):\n"
             "        return ns.get('__name__')\n",
-            set(),
+            # An instance check can call user code with the mapping.
+            {None},
         ),
         # An alias that reads a non-dunder key is a reflection.
         (
@@ -1821,55 +1581,13 @@ def test_code_object_reads_are_code_rows(source: str, rows: int) -> None:
         ("x = 1\ndef f():\n    return globals().get('x')\n", 3),
         ("x = 1\nexec('y = 2')\n", 2),
         ("x = 1\nprint(x)\n", 0),
-        # HF-844: a module-scope statement that pops a literal key with a
-        # constant default is a tolerant module global delete.
-        ("x = 1\nglobals().pop('x', None)\n", 0),
-        ("x = 1\nif x:\n    globals().pop('x', 0)\n", 0),
-        # Its value is used, its key or default is computed, or it is not at
-        # module scope: the mapping is reached.
-        ("x = 1\ny = globals().pop('x', None)\n", 2),
-        ("x = 1\nk = 'x'\nglobals().pop(k, None)\n", 3),
-        ("x = 1\nd = None\nglobals().pop('x', d)\n", 3),
-        ("x = 1\nglobals().pop('x')\n", 2),
-        ("x = 1\nglobals().pop('x', None, )\nglobals().get('x')\n", 3),
+        # A keyed mapping call reaches the mapping in any position.
+        ("x = 1\nglobals().pop('x', None)\n", 2),
         ("x = 1\ndef f():\n    globals().pop('x', None)\n", 3),
-        ("x = 1\nclass C:\n    globals().pop('x', None)\n", 3),
-        ("x = 1\nglobals().__delitem__('x')\n", 2),
-        # A possible module binding defeats the proof.
-        ("x = 1\nglobals().pop('x', None)\nglobals = dict\n", 2),
-        ("from m import *\nglobals().pop('x', None)\n", 2),
-        ("def f(globals):\n    pass\nglobals().pop('x', None)\n", 0),
-        (
-            "for _ in [globals for globals in ()]:\n    pass\nglobals().pop('x', None)\n",
-            0,
-        ),
-        ("[(globals := f) for f in fs]\nglobals().pop('x', None)\n", 2),
-        (
-            "def f():\n    global globals\n    globals = dict\nf()\nglobals().pop('x', None)\n",
-            5,
-        ),
     ],
 )
 def test_own_namespace_reach_is_any_use(source: str, line: int) -> None:
     assert _summary(source, None).own_namespace_line == line
-
-
-@pytest.mark.parametrize(
-    ("source", "name"),
-    [
-        ("globals().pop('_require_intrinsic', None)\n", "_require_intrinsic"),
-        ("globals().pop('x', 'fallback')\n", "x"),
-        ("globals().pop(name, None)\n", None),
-        ("globals().pop('x', None).y\n", None),
-        ("del_ = globals().pop('x', None)\n", None),
-        ("globals(1).pop('x', None)\n", None),
-        ("vars().pop('x', None)\n", None),
-        ("globals().pop('x', default=None)\n", None),
-    ],
-)
-def test_own_namespace_literal_delete_spelling(source: str, name: str | None) -> None:
-    deletion = own_namespace_literal_delete(ast.parse(source).body[0])
-    assert (deletion.name if deletion is not None else None) == name
 
 
 @pytest.mark.parametrize(

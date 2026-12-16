@@ -6,6 +6,28 @@ use super::types::TirType;
 )]
 pub struct ValueId(pub u32);
 
+/// The machine carrier alone cannot say whether a definition can flow
+/// through a block argument. An activation place is borrowed by identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueKind {
+    Data,
+    ActivationPlace,
+}
+
+impl ValueKind {
+    pub fn of_definition(op: &super::ops::TirOp) -> Self {
+        if op.reserves_activation_place() {
+            Self::ActivationPlace
+        } else {
+            Self::Data
+        }
+    }
+
+    pub fn can_join(self) -> bool {
+        matches!(self, Self::Data)
+    }
+}
+
 /// A typed SSA value.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct TirValue {

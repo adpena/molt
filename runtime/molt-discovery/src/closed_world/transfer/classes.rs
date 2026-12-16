@@ -88,7 +88,20 @@ impl<'a> Evaluator<'a> {
             }
             records.extend(refs);
         }
+        let base_origins: Vec<SourceKey> = argument_data[..bases.len()]
+            .iter()
+            .flat_map(|data| results.keys(data.source_origins).iter().copied())
+            .collect();
+        // A base with no source origin other than `object` may supply
+        // members the facts cannot name.
+        let unknown_base = base_identities
+            .iter()
+            .zip(&argument_data)
+            .any(|(identities, data)| {
+                *identities != object && data.source_origins == results.empty_keys
+            });
         let Some(mut body) = self.class_body(results, definition) else {
+            self.record_class(definition, base_origins, Vec::new(), true);
             return (results.unknown, records, false);
         };
         let class_scope = body.scope;
@@ -124,6 +137,21 @@ impl<'a> Evaluator<'a> {
                 namespace.push((name, resolution));
             }
         }
+        let members = namespace
+            .iter()
+            .map(|(name, resolution)| {
+                let origins = results
+                    .keys(results.get(resolution.result).source_origins)
+                    .to_vec();
+                let runs_nothing = !resolution.identities.intersects(OTHER_IDENTITY);
+                let known = !origins.is_empty() || runs_nothing;
+                (name.clone(), known.then_some(origins))
+            })
+            .collect();
+        let nested = std::mem::take(&mut body.classes);
+        self.classes.extend(nested);
+        let open = unknown_base || !keywords.is_empty() || decorated || body.dynamic_namespace;
+        self.record_class(definition, base_origins, members, open);
         let held = PythonIdentity::INERT_VALUE.mask()
             | PythonIdentity::STATIC_FALSE.mask()
             | PythonIdentity::USER_FUNCTION.mask()
@@ -309,6 +337,61 @@ impl<'a> Evaluator<'a> {
         fields.instance_attribute_hooks = instance_hooks;
         fields.class_call_proofs = class_call_proofs;
         (results.make(fields), records, plain_creation)
+    }
+
+    /// Record a class statement's member facts with the functions and
+    /// lambdas its body defines outside any nested function: a class body,
+    /// a nested class body or a comprehension may enclose them.
+    fn record_class(
+        &mut self,
+        definition: NodeId,
+        mut bases: Vec<SourceKey>,
+        members: Vec<(Box<str>, Option<Vec<SourceKey>>)>,
+        open: bool,
+    ) {
+        use crate::closed_world::scope::ScopeKind;
+        let scopes = &self.table.scopes;
+        let Some(class_scope) = scopes.scope_of(definition) else {
+            return;
+        };
+        let mut definitions: Vec<SourceKey> = scopes
+            .nested_scopes(class_scope)
+            .iter()
+            .filter(|scope| {
+                scope.kind == ScopeKind::Function
+                    && std::iter::successors(scope.parent, |&parent| scopes.scope(parent).parent)
+                        .take_while(|&parent| parent != class_scope)
+                        .all(|parent| scopes.scope(parent).kind != ScopeKind::Function)
+            })
+            .map(|scope| self.tree.source_key(scope.node))
+            .collect();
+        definitions.sort();
+        let mut defined: Vec<(Box<str>, SourceKey)> = scopes
+            .nested_scopes(class_scope)
+            .iter()
+            .filter(|scope| scope.parent == Some(class_scope))
+            .filter_map(|scope| match self.tree.node(scope.node) {
+                Node::FunctionDef { name, .. } | Node::ClassDef { name, .. } => {
+                    Some((name.clone(), self.tree.source_key(scope.node)))
+                }
+                _ => None,
+            })
+            .collect();
+        defined.sort_by_key(|(_, key)| *key);
+        bases.sort();
+        bases.dedup();
+        let source = self.tree.source_key(definition);
+        self.classes.insert(
+            source,
+            SourceClass {
+                source,
+                bases,
+                members,
+                definitions,
+                defined,
+                open,
+            },
+        );
     }
 
     /// `class_result` through this scope's cache: the class body's captured

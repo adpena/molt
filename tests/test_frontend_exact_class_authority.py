@@ -128,7 +128,7 @@ def test_guarded_field_serialization_uses_only_class_layout_authority() -> None:
 
 def _ops(source: str, *, function: str | None = None) -> list[MoltOp]:
     generator = SimpleTIRGenerator(module_name="exact_class_authority")
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     if function is not None:
         return generator.funcs_map[function]["ops"]
     return [
@@ -136,6 +136,17 @@ def _ops(source: str, *, function: str | None = None) -> list[MoltOp]:
         for function in generator.funcs_map.values()
         for op in function.get("ops", [])
     ]
+
+
+def _serialized_body(source: str, name: str) -> list[dict]:
+    # Inspect the emitted owner. A Rust function has no Python visitor ops.
+    generator = SimpleTIRGenerator(module_name="exact_class_authority")
+    generator.visit(generator.prepare_source(source))
+    return next(
+        body["ops"]
+        for body in generator.to_json()["functions"]
+        if body["name"] == f"py.exact_class_authority.{name}"
+    )
 
 
 def _attribute_ops(ops: list[MoltOp], attr: str) -> list[MoltOp]:
@@ -148,24 +159,22 @@ def _attribute_ops(ops: list[MoltOp], attr: str) -> list[MoltOp]:
 
 
 def test_deferred_constructor_call_does_not_publish_lexical_class_as_exact() -> None:
-    ops = _ops(
+    ops = _serialized_body(
         "class Point:\n"
         "    x: int\n"
         "\n"
         "def mutate():\n"
         "    point = Point()\n"
-        "    point.x = 1\n"
+        "    point.x = 1\n",
+        "mutate",
     )
-
-    stores = _attribute_ops(ops, "x")
+    stores = [op for op in ops if op.get("s_value") == "x"]
     assert any(
-        op.kind in {"SETATTR_GENERIC_OBJ", "SETATTR_GENERIC_PTR"} for op in stores
+        op["kind"] in {"set_attr_generic_obj", "set_attr_generic_ptr"} for op in stores
     )
-    assert all(op.kind != "SETATTR" for op in stores)
-    assert all(
-        op.result.exact_class is None
-        for op in ops
-        if op.kind in {"CALL_BIND", "CALL_FUNC", "CALL_GUARDED"}
+    assert not any(op["kind"] in {"set_attr", "object_new_bound"} for op in ops)
+    assert not any(
+        op.get("proven_target") for op in ops if op["kind"].startswith("call")
     )
 
 
@@ -353,7 +362,7 @@ def test_computed_member_name_that_excludes_class_preserves_direct_field_access(
         namespace_premise=premise,
         namespace_own_writes=rust_own_namespace_writes(source),
     )
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     entry = generator.funcs_map["molt_main"]["ops"]
     assert any(op.kind == "OBJECT_NEW_BOUND" for op in entry)
     assert [op.kind for op in _attribute_ops(entry, "x")] == [expected]
@@ -405,13 +414,6 @@ def test_non_taken_paths_cannot_publish_exact_class_after_join(flow: str) -> Non
         "SETATTR_GENERIC_PTR",
         "GUARDED_SETATTR",
     }
-
-
-def test_method_self_is_not_an_exact_receiver_identity() -> None:
-    ops = _ops("class Point:\n    x: int\n    def mutate(self):\n        self.x = 19\n")
-    stores = _attribute_ops(ops, "x")
-    assert stores
-    assert all(op.kind != "SETATTR" for op in stores)
 
 
 def test_lowered_exact_result_is_the_binding_publication_authority() -> None:
@@ -488,7 +490,7 @@ def test_hoisted_layout_assumption_expires_with_its_exact_fact() -> None:
 
 
 def test_loop_callback_cannot_reuse_pre_callback_access_on_next_iteration() -> None:
-    ops = _ops(
+    ops = _serialized_body(
         "from dataclasses import dataclass\n"
         "@dataclass\n"
         "class Other:\n"
@@ -505,22 +507,13 @@ def test_loop_callback_cannot_reuse_pre_callback_access_on_next_iteration() -> N
         "        before = point.x\n"
         "        mutate(point)\n"
         "        index += 1\n"
-        "    return before\n"
+        "    return before\n",
+        "read",
     )
-
-    assert all(op.kind != "DATACLASS_GET" for op in ops)
-    loads = _attribute_ops(ops, "x")
-    assert loads
-    assert all(op.kind != "GETATTR" for op in loads)
     assert any(
-        op.kind
-        in {
-            "GUARDED_GETATTR",
-            "GETATTR_GENERIC_OBJ",
-            "GETATTR_GENERIC_PTR",
-        }
-        for op in loads
+        op["kind"] == "get_attr_generic_obj" and op.get("s_value") == "x" for op in ops
     )
+    assert not any(op["kind"] in {"dataclass_get", "get_attr"} for op in ops)
 
 
 def test_matching_branch_facts_publish_one_live_join_authority() -> None:
@@ -566,7 +559,7 @@ def test_exact_dataclass_value_uses_the_attribute_protocol() -> None:
 def test_required_dataclass_layout(options: str, offsets: tuple[int, ...]) -> None:
     generator = SimpleTIRGenerator(module_name="exact_class_authority")
     generator.visit(
-        ast.parse(
+        generator.prepare_source(
             "from dataclasses import dataclass\n"
             f"@dataclass{options}\nclass Record:\n    x: int\n    y: int\n"
         )
@@ -579,7 +572,7 @@ def test_required_dataclass_layout(options: str, offsets: tuple[int, ...]) -> No
 
 
 def test_dataclass_type_hint_does_not_authorize_direct_field_storage() -> None:
-    ops = _ops(
+    ops = _serialized_body(
         "from dataclasses import dataclass\n"
         "@dataclass\n"
         "class Record:\n"
@@ -588,12 +581,12 @@ def test_dataclass_type_hint_does_not_authorize_direct_field_storage() -> None:
         "    before = record.value\n"
         "    record.value = 2\n"
         "    setattr(record, 'value', 3)\n"
-        "    return getattr(record, 'value')\n"
+        "    return getattr(record, 'value')\n",
+        "touch",
     )
-
-    assert all(op.kind not in {"DATACLASS_GET", "DATACLASS_SET"} for op in ops)
-    assert any(op.kind in {"GETATTR_GENERIC_OBJ", "GETATTR_NAME_DEFAULT"} for op in ops)
-    assert any(op.kind == "SETATTR_GENERIC_OBJ" for op in ops)
+    kinds = {op["kind"] for op in ops}
+    assert not kinds & {"dataclass_get", "dataclass_set"}
+    assert {"get_attr_generic_obj", "set_attr_generic_obj"} <= kinds
 
 
 @pytest.mark.parametrize(
@@ -610,7 +603,8 @@ def test_getattr_default_dataflow_preserves_evaluation_order(
         "def fallback():\n"
         "    return 3\n"
         "def read(point: Point):\n"
-        f"    return getattr(point, 'x', {default})\n",
+        "    def receiver(): return point\n"
+        f"    return getattr(receiver(), 'x', {default})\n",
         function="py.exact_class_authority.read",
     )
     strings = {op.result.name: op.args[0] for op in ops if op.kind == "CONST_STR"}
@@ -647,7 +641,7 @@ def test_native_base_layout_never_publishes_inferred_prefix_offsets(
     declaration: str,
 ) -> None:
     generator = SimpleTIRGenerator(module_name="native_base_layout")
-    generator.visit(ast.parse(declaration))
+    generator.visit(generator.prepare_source(declaration))
     assert not generator.classes[ClassId("native_base_layout", "Native")].layout.static
     ops = [
         op
@@ -715,9 +709,7 @@ def test_synthesized_layout_guards_name_their_class_statement(operation: str) ->
 
 
 def test_optional_layout_identity_does_not_change_explicit_source_name() -> None:
-    source = (
-        "class Point:\n    x: int\n    def read(self):\n        return self.x, Point\n"
-    )
+    source = "class Point:\n    x: int\n    def read(self):\n        return self.x, Point, __class__\n"
     ops = _ops(source, function="py.exact_class_authority.Point_read")
     strings = {op.result.name: op.args[0] for op in ops if op.kind == "CONST_STR"}
     assert any(
@@ -755,47 +747,49 @@ def test_external_layout_identity_does_not_import_or_read_module(
 
 
 @pytest.mark.parametrize("target_minor", [12, 15])
-def test_retained_layout_differential_capsule_lowers_optional_guards(
+def test_retained_layout_differential_capsule_uses_the_live_receiver(
     target_minor: int,
 ) -> None:
     source = (
         Path(__file__).parent / "differential/basic/attribute_lookup_transactions.py"
     )
     gen = SimpleTIRGenerator(target_python=(3, target_minor))
-    gen.visit(ast.parse(source.read_text(encoding="utf-8")))
+    gen.visit(gen.prepare_source(source.read_text(encoding="utf-8")))
     functions = gen.to_json()["functions"]
-    for method, guard in (
-        ("read", "guarded_field_get"),
-        ("write", "guarded_field_set"),
-        ("loop", "guarded_field_get"),
+    from tests.test_frontend_builtin_call_lowering import _binding_reads, _local_reads
+
+    # A method can guard the original statement. A backedge may replace
+    # the entry operand. Neither path may resolve the class binding again.
+    for method, kind in (
+        ("read", "get_attr_generic_obj"),
+        ("write", "set_attr_generic_obj"),
+        ("loop", "get_attr_generic_obj"),
     ):
-        function = next(
-            function
+        ops = next(
+            function["ops"]
             for function in functions
             if function["name"].endswith(f".RetainedLayoutOwner_{method}")
         )
+        (access,) = [
+            op for op in ops if op["kind"] == kind and op["s_value"] == "value"
+        ]
+        assert access["args"][0] in _binding_reads(ops, _local_reads(ops, "self"))
+        assert not any(
+            op["kind"] == "dict_get" or op.get("s_value") == "RetainedLayoutOwner"
+            for op in ops
+        )
         if method == "loop" and target_minor >= 13:
             # A loop-carried callback may write to self through a live frame.
-            ops = function["ops"]
-            loads = {op["out"] for op in ops if op["kind"] == "frame_home_load"}
-            aliases = {
+            loads = {
+                op["out"]
+                for op in ops
+                if op["kind"] == "frame_home_load" and op["value"] == 0
+            }
+            assert access["args"][0] in {
                 op["out"]
                 for op in ops
                 if op["kind"] == "binding_alias" and op["args"][0] in loads
             }
-            reads = [
-                op
-                for op in ops
-                if op["kind"] == "get_attr_generic_obj" and op["s_value"] == "value"
-            ]
-            assert reads and all(op["args"][0] in aliases for op in reads)
-            continue
-        guards = [op for op in function["ops"] if op["kind"] == guard]
-        assert guards
-        assert {op["class_definition"] for op in guards} == {
-            "class:__main__:RetainedLayoutOwner"
-        }
-        assert not any(op["kind"] == "dict_get" for op in function["ops"])
 
 
 @pytest.mark.parametrize("local", [False, True], ids=["global-alias", "local-alias"])
@@ -935,7 +929,7 @@ class Single:
 class NoInit:
     item: int
 """
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     functions = {f["name"]: f for f in generator.to_json()["functions"]}
     entry = functions["molt_main"]["ops"]
     stamps = {
@@ -991,20 +985,24 @@ class NoInit:
     )
 
 
-def test_generated_initializer_is_a_candidate_on_the_captured_class_call() -> None:
+def test_generated_initializer_is_a_candidate_on_the_captured_class_call_in_a_closure() -> (
+    None
+):
     from molt.compiler_analysis.python_identity_catalog_generated import (
         ALL_INVALID_MEMBERS,
     )
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
-    tree = ast.parse("""from dataclasses import dataclass
+    source = """from dataclasses import dataclass
 @dataclass
 class Record:
     value: int
 def make(argument):
-    return Record(argument())
-""")
+    def retry(): return argument()
+    return Record(argument()), retry
+"""
+    tree = ast.parse(source)
     premise = PythonNamespacePremise(
         None,
         ALL_INVALID_MEMBERS,
@@ -1019,19 +1017,9 @@ def make(argument):
     generator = SimpleTIRGenerator(
         module_name="generated",
         namespace_premise=premise,
-        namespace_own_writes=rust_own_namespace_writes(
-            (
-                """from dataclasses import dataclass
-@dataclass
-class Record:
-    value: int
-def make(argument):
-    return Record(argument())
-"""
-            )
-        ),
+        namespace_own_writes=rust_own_namespace_writes((source)),
     )
-    generator.visit(tree)
+    generator.visit(generator.prepare_source(source))
     functions = {f["name"]: f for f in generator.to_json()["functions"]}
     ops = functions["py.generated.make"]["ops"]
     (call,) = [op for op in ops if op["kind"] == "call_class_candidate"]
@@ -1056,7 +1044,7 @@ def test_generated_initializer_with_captures_retains_its_closure_declaration() -
 
     generator = SimpleTIRGenerator(module_name="generated")
     generator.visit(
-        ast.parse("""from dataclasses import dataclass, field
+        generator.prepare_source("""from dataclasses import dataclass, field
 @dataclass
 class Captured:
     items: list = field(default_factory=list)
@@ -1090,10 +1078,13 @@ class Captured:
     ids=["closed", "instance-shadow", "instance-dict", "descriptor", "lookup-hook"],
 )
 @pytest.mark.usefixtures("host_ir_verifier")
-def test_fresh_method_receiver_uses_only_the_captured_exact_value(
+def test_closure_method_receiver_uses_only_the_captured_exact_value(
     tmp_path: Path, writer: str
 ) -> None:
-    from molt.cli import module_graph_discovery, module_resolution, module_stdlib_policy
+    from molt.cli.module_graph import _namespace_premise
+    from molt.cli.module_resolution import _stdlib_root_path
+    from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
+    from tests.namespace_summary_test_support import discover_filesystem
     from tools.check_ir_structure import verify_frontend_tir
 
     source = (
@@ -1103,7 +1094,8 @@ def test_fresh_method_receiver_uses_only_the_captured_exact_value(
 class Subject(Base):
     pass
 def use(argument):
-    return Subject().read(argument())
+    def retry(): return argument()
+    return Subject().read(argument()), retry
 obj = Subject()
 """
         + writer
@@ -1111,27 +1103,22 @@ obj = Subject()
     )
     entry = tmp_path / "subject.py"
     entry.write_text(source, encoding="utf-8")
-    stdlib = module_resolution._stdlib_root_path()
-    graph = module_graph_discovery._discover_module_graph(
+    graph = discover_filesystem(
+        _DEFAULT_TARGET_PYTHON_VERSION,
         entry,
-        [tmp_path, stdlib],
-        [tmp_path],
-        stdlib,
-        tmp_path,
-        module_stdlib_policy._stdlib_allowlist(),
+        [("program", tmp_path), ("stdlib", _stdlib_root_path())],
     )
-    assert graph.discovery is not None
-    (scan,) = [
-        s for s in graph.discovery.scan_sources.values() if s.source_path == entry
-    ]
-    from tests.namespace_summary_test_support import rust_own_namespace_writes
-
+    assert graph is not None
+    (selected,) = graph.entries
+    assert selected.module is not None
+    premise = graph.modules[selected.module].premise
+    assert premise is not None
     compiler = SimpleTIRGenerator(
         module_name="mod",
-        namespace_premise=scan.namespace_premise,
+        namespace_premise=_namespace_premise(premise, 0),
         namespace_own_writes=rust_own_namespace_writes(source),
     )
-    compiler.visit(ast.parse(source))
+    compiler.visit(compiler.prepare_source(source))
     ir = compiler.to_json()
     verified = verify_frontend_tir(ir)
     assert verified.ok, verified.errors

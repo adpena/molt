@@ -9,13 +9,12 @@ from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 
 def _probe() -> str:
-    from molt.cli.module_resolution import _ModuleResolutionCache
+    from tools.check_stdlib_intrinsics import provider_paths
 
-    resolver = _ModuleResolutionCache()
+    sources = provider_paths()
     return f"""
 import importlib.util
 import sys
@@ -61,16 +60,16 @@ codecs_tw = types.ModuleType("_codecs_tw")
 codecs_tw.getcodec = lambda name: _Codec()
 sys.modules["_codecs_tw"] = codecs_tw
 
-ptcp154_mod = _load_module("molt_test_ptcp154", {str(resolver._stdlib_source("encodings.ptcp154", STDLIB_ROOT))!r})
-cp932_mod = _load_module("molt_test_cp932", {str(resolver._stdlib_source("encodings.cp932", STDLIB_ROOT))!r})
-cp950_mod = _load_module("molt_test_cp950", {str(resolver._stdlib_source("encodings.cp950", STDLIB_ROOT))!r})
-shift_jisx0213_mod = _load_module("molt_test_shift_jisx0213", {str(resolver._stdlib_source("encodings.shift_jisx0213", STDLIB_ROOT))!r})
-raw_unicode_escape_mod = _load_module("molt_test_raw_unicode_escape", {str(resolver._stdlib_source("encodings.raw_unicode_escape", STDLIB_ROOT))!r})
-unicode_escape_mod = _load_module("molt_test_unicode_escape", {str(resolver._stdlib_source("encodings.unicode_escape", STDLIB_ROOT))!r})
-rot_13_mod = _load_module("molt_test_rot_13", {str(resolver._stdlib_source("encodings.rot_13", STDLIB_ROOT))!r})
-punycode_mod = _load_module("molt_test_punycode", {str(resolver._stdlib_source("encodings.punycode", STDLIB_ROOT))!r})
-undefined_mod = _load_module("molt_test_undefined", {str(resolver._stdlib_source("encodings.undefined", STDLIB_ROOT))!r})
-idna_mod = _load_module("molt_test_idna", {str(resolver._stdlib_source("encodings.idna", STDLIB_ROOT))!r})
+ptcp154_mod = _load_module("molt_test_ptcp154", {str(sources["encodings.ptcp154"])!r})
+cp932_mod = _load_module("molt_test_cp932", {str(sources["encodings.cp932"])!r})
+cp950_mod = _load_module("molt_test_cp950", {str(sources["encodings.cp950"])!r})
+shift_jisx0213_mod = _load_module("molt_test_shift_jisx0213", {str(sources["encodings.shift_jisx0213"])!r})
+raw_unicode_escape_mod = _load_module("molt_test_raw_unicode_escape", {str(sources["encodings.raw_unicode_escape"])!r})
+unicode_escape_mod = _load_module("molt_test_unicode_escape", {str(sources["encodings.unicode_escape"])!r})
+rot_13_mod = _load_module("molt_test_rot_13", {str(sources["encodings.rot_13"])!r})
+punycode_mod = _load_module("molt_test_punycode", {str(sources["encodings.punycode"])!r})
+undefined_mod = _load_module("molt_test_undefined", {str(sources["encodings.undefined"])!r})
+idna_mod = _load_module("molt_test_idna", {str(sources["encodings.idna"])!r})
 
 checks = {{
     "ptcp154": ptcp154_mod.getregentry().name == "ptcp154" and "molt_capabilities_has" not in ptcp154_mod.__dict__,

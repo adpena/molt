@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import copy
 import struct
 
@@ -14,6 +13,8 @@ from molt.compiler_analysis.static_truth import _same_scalar_value
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator
 from molt.frontend.lowering import serialization
 from molt.frontend.lowering.serialization_context import SerializationContext
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
 @pytest.mark.parametrize("defined", [False, True])
@@ -38,7 +39,9 @@ def test_identity_serialization_never_invents_or_redefines_none_inputs(
 def _serialization_generator() -> SimpleTIRGenerator:
     gen = SimpleTIRGenerator(module_name="pkg.sample")
     gen.visit(
-        ast.parse("def identity(value):\n    return value\nanswer = identity(7)\n")
+        gen.prepare_source(
+            "def identity(value):\n    return value\nanswer = identity(7)\n"
+        )
     )
     return gen
 
@@ -139,8 +142,16 @@ def test_serialization_context_allocation_is_per_function_not_per_operation(
     assert sum(len(function["ops"]) for function in ir["functions"]) > len(
         ir["functions"]
     )
-    assert len(constructed) == len(ir["functions"])
-    assert {context.function_name for context in constructed} == set(gen.funcs_map)
+    # Rust has already serialized the callable. Only locally emitted
+    # functions should allocate a mapping context.
+    local = {
+        name
+        for name, data in gen.funcs_map.items()
+        if data.get("source_callable_body") is None
+    }
+    assert 0 < len(local) < len(ir["functions"])
+    assert len(constructed) == len(local)
+    assert {context.function_name for context in constructed} == local
 
 
 def _float(bits: int) -> float:

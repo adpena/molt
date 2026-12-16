@@ -48,6 +48,10 @@ from molt.frontend.lowering.generator_state import (
 from tests.process_guard_common import run_guarded_test_process
 from tools.python_source_index import PythonSourceIndex
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = ROOT / "src" / "molt" / "frontend"
 

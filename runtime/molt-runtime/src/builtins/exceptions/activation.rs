@@ -200,11 +200,10 @@ impl ActivationExceptionScope {
             stack.replace(state.active)
         };
         exception_context_fallback_push(innermost_handled(&caller_active));
-        if kind.owns_baseline()
-            && let Some(baseline) = state.baseline
-        {
-            EXCEPTION_STACK_BASELINE.of(py).set(baseline);
-        }
+        // The baseline belongs to the activation, never its resumer. A
+        // suspension in an except block saves a depth above that baseline.
+        let baseline = state.baseline.unwrap_or_else(|| kind.initial_depth());
+        EXCEPTION_STACK_BASELINE.of(py).set(baseline);
         exception_stack_set_depth(py, state.depth);
         Self {
             owner,
@@ -224,13 +223,10 @@ impl ActivationExceptionScope {
         let kind = self.kind;
         let depth = EXCEPTION_HANDLER_DEPTH.of(py).get();
         exception_context_align_depth(py, depth);
-        let baseline = if kind.owns_baseline() {
-            let baseline = EXCEPTION_STACK_BASELINE.of(py).get();
-            EXCEPTION_STACK_BASELINE.of(py).set(self.caller_baseline);
-            Some(baseline)
-        } else {
-            None
-        };
+        let baseline = kind
+            .owns_baseline()
+            .then(|| EXCEPTION_STACK_BASELINE.of(py).get());
+        EXCEPTION_STACK_BASELINE.of(py).set(self.caller_baseline);
         if kind.owns_handlers() {
             // Restore the task caller's handler depth before releasing any
             // fallback context: its finalizer can observe the caller here.

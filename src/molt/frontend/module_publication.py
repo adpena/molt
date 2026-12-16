@@ -4,9 +4,25 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict, cast
 
 from molt.compiler_analysis.python_function_kind import normalize_function_kind
+
+
+if TYPE_CHECKING:
+    from molt.frontend._types import SimpleIROp
+
+MODULE_CONSTANT_SYMBOL: Final = "molt_module_constant"
+
+
+def boxed_module_slot(
+    module: str, raw: str, boxed: str
+) -> tuple[SimpleIROp, SimpleIROp]:
+    """The linker assigns a row number. Calls consume the boxed ModuleId."""
+    return (
+        {"kind": "module_slot", "s_value": module, "out": raw},
+        {"kind": "box", "args": [raw], "out": boxed},
+    )
 
 
 def operation_string_operands(
@@ -54,6 +70,7 @@ class FunctionAssemblyMetadata(TypedDict, total=False):
     gpu_body_origin: dict[str, Any]
     app_callable_bindings: list[dict[str, Any]]
     constructor_fallbacks: list[str]
+    class_fact_declines: dict[str, int]
 
 
 _FUNCTION_METADATA_FIELDS = frozenset(FunctionAssemblyMetadata.__annotations__)
@@ -187,6 +204,14 @@ def parse_function_metadata(
             and all(isinstance(line, str) for line in row["constructor_fallbacks"])
         ):
             raise ValueError(f"invalid constructor fallbacks for function {symbol!r}")
+        if "class_fact_declines" in row and not (
+            isinstance(row["class_fact_declines"], dict)
+            and all(
+                fact in {"field_layout", "call_target"} and type(count) is int
+                for fact, count in row["class_fact_declines"].items()
+            )
+        ):
+            raise ValueError(f"invalid class fact declines for function {symbol!r}")
     return cast(dict[str, FunctionAssemblyMetadata], payload)
 
 

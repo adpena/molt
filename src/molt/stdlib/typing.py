@@ -98,6 +98,7 @@ __all__ = [
     "TypeIs",
     "TypeVar",
     "TypeVarTuple",
+    "Unpack",
     "TypedDict",
     "ValuesView",
     "Union",
@@ -711,6 +712,7 @@ Annotated = _SpecialForm("Annotated", _make_annotated)
 ClassVar = _SpecialForm(
     "ClassVar", lambda params: _GenericAlias(ClassVar, params, "ClassVar")
 )
+Unpack = _SpecialForm("Unpack", lambda params: _GenericAlias(Unpack, params, "Unpack"))
 Final = _SpecialForm("Final", lambda params: _GenericAlias(Final, params, "Final"))
 Concatenate = _SpecialForm("Concatenate", _make_concatenate)
 Callable = _SpecialForm("Callable", _make_callable)

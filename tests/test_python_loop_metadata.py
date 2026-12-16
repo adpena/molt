@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from molt.compiler_analysis import python_import_scan as _source_import_scan
 
 import ast
 
 import pytest
 
-from tests.namespace_summary_test_support import seeded_admission
 
 from molt.compiler_analysis.python_binding_flow import analyze_python_bindings
 from molt.compiler_analysis.python_source_keys import python_ast_digest
@@ -155,34 +153,6 @@ def test_completion_and_assignment_siblings_preserve_closed_anchors(
     exec(compile(prefix, "<closed-metadata-storage-oracle>", "exec"), namespace)
     assert namespace["__package__"] == "pkg"
     assert _modules(prefix + "from .child import value\n", (3, 12)) == ("pkg.child",)
-
-
-def test_import_consumers_share_loop_metadata_facts() -> None:
-    tree = ast.parse(_SAFE)
-    admission = seeded_admission(_SAFE, tree, module_name="pkg.entry")
-    assert set(
-        _source_import_scan._collect_imports(
-            tree,
-            module_name="pkg.entry",
-            is_package=False,
-            ast_digest_admission=admission,
-        )
-    ) == {"pkg.child", "pkg.child.value"}
-    star_source = _SAFE.replace("import value", "import *")
-    star = ast.parse(star_source)
-    assert _source_import_scan._collect_import_star_modules(
-        star,
-        module_name="pkg.entry",
-        is_package=False,
-        ast_digest_admission=seeded_admission(
-            star_source, star, module_name="pkg.entry"
-        ),
-    ) == ("pkg.child",)
-    # The reached `from .child import value` names its module: the registry
-    # serves it, with no runtime import protocol (D8, HF-841).
-    assert not _source_import_scan._collect_imports_for_graph(
-        tree, "pkg.entry", False, ast_digest_admission=admission
-    ).uses_runtime_import_protocol
 
 
 def test_fresh_container_provenance_does_not_follow_walrus_publication() -> None:
@@ -1168,63 +1138,3 @@ def test_unknown_truth_can_replace_scalar_binding_before_loop(monkeypatch):
     assert truth.truth_effects & NO_PYTHON_CALLBACKS_FORBIDDEN_EFFECTS
     with pytest.raises(UnresolvedStaticImportError, match="runtime import custody"):
         _modules(source, (3, 12))
-
-
-@pytest.mark.parametrize("source_discovery", [False, True])
-def test_metadata_initializer_reuses_only_matching_inputs(
-    source_discovery: bool,
-) -> None:
-    from molt.compiler_analysis.python_imports import (
-        ModuleImportFlow,
-        _ImportInitializerCache,
-        _analyze_module_import_flow_uncached,
-    )
-    from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
-
-    tree = ast.parse(
-        "marker = 1\n"
-        "def first():\n    from .first_child import value\n"
-        "def second():\n    from .second_child import value\n"
-    )
-    assignment, first, second = tree.body
-    assert isinstance(assignment, ast.Assign)
-    admission = _PythonAstDigestAdmission.for_tree(tree)
-    cache = _ImportInitializerCache()
-    context = ModuleImportContext("pkg.entry", False)
-
-    def analyze(owner: ast.stmt, *, known: bool, reuse: bool) -> ModuleImportFlow:
-        return _analyze_module_import_flow_uncached(
-            tree,
-            context,
-            statement_facts={},
-            iteration_facts={},
-            expression_facts={},
-            assignment_effects={admission.source_key(assignment.targets[0]): 0}
-            if known
-            else {},
-            call_facts={},
-            argument_plan=admission.call_argument_plan,
-            source_key=admission.source_key,
-            ast_digest_admission=admission,
-            source_discovery=source_discovery,
-            deferred_binding_path=frozenset({admission.source_key(owner)}),
-            initializer_cache=cache if reuse else None,
-        )
-
-    controls = []
-    prefixes = []
-    for owner, known in (
-        (first, False),
-        (second, False),
-        (first, True),
-        (second, True),
-    ):
-        expected = analyze(owner, known=known, reuse=False)
-        assert analyze(owner, known=known, reuse=True) == expected
-        controls.append(expected)
-        assert len(cache._entries) == 1
-        prefixes.append(next(iter(cache._entries.values())))
-    assert controls[0].final_states != controls[2].final_states
-    assert prefixes[0] is prefixes[1]
-    assert prefixes[0] is not prefixes[2]
-    assert prefixes[2] is prefixes[3]

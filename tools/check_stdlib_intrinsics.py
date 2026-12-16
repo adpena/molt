@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import re
 import runpy
@@ -267,7 +268,8 @@ def _module_entry(path: Path) -> tuple[str, str]:
 
 def _provider_sources(target: TargetPythonVersion) -> Iterator[tuple[Path, Path]]:
     """Yield SDK-relative identities and the actual bytes selected for the audit."""
-    from molt.cli.module_resolution import _ModuleResolutionCache, _stdlib_root_path
+    from molt.cli.module_graph import _upstream_lib
+    from molt.cli.module_resolution import _stdlib_root_path
 
     for path in sorted(STDLIB_ROOT.rglob("*.py")):
         if not path.name.startswith("."):
@@ -275,18 +277,28 @@ def _provider_sources(target: TargetPythonVersion) -> Iterator[tuple[Path, Path]
     # A standalone source tree has no claim on the compiler SDK's cohort.
     if STDLIB_ROOT.resolve() != _stdlib_root_path():
         return
-    resolver = _ModuleResolutionCache(target_python=target)
+    lib = _upstream_lib(target).lib
     index = STDLIB_INDEX[target.short]
     for module, member in sorted(index.upstream.items()):
         logical = STDLIB_ROOT / member.relative
         if logical.exists():
             raise RuntimeError(f"multiple stdlib providers for {module}")
-        source = resolver._stdlib_source(module, STDLIB_ROOT)
-        if source is None:
-            raise RuntimeError(
-                f"missing pinned provider for {module} on {index.release}"
-            )
+        source = lib / member.relative
+        if (
+            source.resolve(strict=True) != source
+            or hashlib.sha256(source.read_bytes()).hexdigest() != member.sha256
+        ):
+            raise RuntimeError(f"pinned source changed for {module} on {index.release}")
         yield logical, source
+
+
+def provider_paths(
+    target: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
+) -> dict[str, Path]:
+    """Give surface probes the same verified source inventory as the audit."""
+    return {
+        _module_entry(logical)[0]: path for logical, path in _provider_sources(target)
+    }
 
 
 RATCHET_FIELDS = ("max_intrinsic_partial", "max_stub")

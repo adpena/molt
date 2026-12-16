@@ -11,6 +11,7 @@ pub(crate) enum SyntaxRefusalKind {
     SymbolTable,
     ModuleScopeNonlocal,
     DocstringEncoding,
+    CodegenSyntax,
 }
 
 /// Why Rust lowering refused a callable body: the first refusal its emitter met (`source_bodies::BodyRefusal`).
@@ -18,19 +19,13 @@ pub(crate) enum SyntaxRefusalKind {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BodyRefusalKind {
     ExecutionKind,
-    StatefulCells,
-    StatefulDelegation,
-    StatefulProtectedControl,
-    StatefulCleanupSuspension,
-    StatefulAsyncIteration,
     DeclarationLayout,
     Statement,
     Expression,
     NonParameterRead,
     CallBinding,
     ImportDecision,
-    CallableImportIntegration,
-    LiteralRepresentation,
+    Closure,
     AmbiguousOwner,
     ReservedNameWrite,
 }
@@ -183,23 +178,95 @@ pub(crate) enum ProgramInitializerMode {
     MainUnlessSpawning,
 }
 
-/// Compiler-issued execution kind of the requested body.
+/// The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded and native_artifact before lookup; discovery finds namespace and refused_source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ProgramInitializerCallableExecution {
-    Sync,
-    Gen,
-    Async,
-    Asyncgen,
-}
-
-/// The authority for a provider without an admitted source body.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ProgramLoweringProviderKind {
+pub(crate) enum ProgramProviderKind {
+    RuntimeOnly,
+    PolicyExcluded,
     NativeArtifact,
+    RefusedNativeArtifact,
     Namespace,
     RefusedSource,
+}
+
+/// The authority that admitted a search root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramRootKind {
+    Program,
+    External,
+    Stdlib,
+    Alias,
+    Search,
+    Upstream,
+}
+
+/// An unresolved selector after command and configuration precedence has been applied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramEntrySelectorKind {
+    File,
+    Module,
+    Provider,
+}
+
+/// The builtin class: SyntaxError, IndentationError or TabError.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramSyntaxErrorKind {
+    Syntax,
+    Indentation,
+    Tab,
+}
+
+/// A SyntaxError attribute that an override can set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramSyntaxAttribute {
+    Msg,
+    Filename,
+    Lineno,
+    Offset,
+    Text,
+    EndLineno,
+    EndOffset,
+    PrintFileAndLine,
+}
+
+/// Why the build admitted a root outside the entry's imports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramSupportRole {
+    Explicit,
+    Core,
+    NativeRuntime,
+    Spawn,
+    ImportMachinery,
+}
+
+/// How the import system provides a module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramModuleKind {
+    Source,
+    Package,
+    Namespace,
+    Extension,
+    Builtin,
+    Fixed,
+}
+
+/// The contract's stated exception that refuses a program (docs/design/rust_compiler_pipeline.md, E1-E7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramResolutionRefusalKind {
+    DynamicImport,
+    SearchPathWrite,
+    UnreadPathEntry,
+    UnadmittedNativeExtension,
+    OtherTarget,
+    UnresolvedEntry,
 }
 
 /// The remaining evidence or runtime protocol required at a lowering site.
@@ -227,13 +294,16 @@ pub(crate) struct SyntaxFactsSource {
     pub(crate) support_roots: Vec<String>,
 }
 
-/// An upstream Python source demanded by the resolver.
+/// The pinned CPython Lib that supplies the listed modules. Discovery resolves each listed module only there, and admits a file only if its bytes match the backend's pinned SHA-256 for that release and module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct StdlibMember {
+pub(crate) struct UpstreamStdlib {
+    /// The exact CPython release, for example 3.15.2; it must belong to the target minor.
     pub(crate) release: String,
-    pub(crate) lib: String,
-    pub(crate) module: String,
+    /// The index of the upstream root that holds that release's Lib directory.
+    pub(crate) root: u32,
+    /// The modules the pinned inventory supplies from Lib; each must have a pinned digest.
+    pub(crate) modules: Vec<String>,
 }
 
 /// One discovery wave: every newly admitted source, described for one target minor.
@@ -247,7 +317,6 @@ pub(crate) struct SyntaxFactsRequest {
     /// The content-addressed table store root, or null for none.
     pub(crate) store: Option<String>,
     pub(crate) sources: Vec<SyntaxFactsSource>,
-    pub(crate) stdlib_member: Option<StdlibMember>,
 }
 
 /// A node's CPython location and class name (`PythonSourceKey`).
@@ -320,6 +389,8 @@ pub(crate) struct ModuleNamesFacts {
     pub(crate) functions: Vec<ModuleFunctionFacts>,
     /// Sorted module symbols that are assigned, imported or define a namespace.
     pub(crate) initializer_bindings: Vec<String>,
+    /// The source may need callable bodies or shared immutable objects.
+    pub(crate) needs_body_publication: bool,
     /// An import can write names absent from the initializer's lexical symbols.
     pub(crate) has_star_import: bool,
     pub(crate) initializer: InitializerShape,
@@ -387,6 +458,20 @@ pub(crate) struct NamespaceSummaryFacts {
     pub(crate) own_namespace_line: u32,
 }
 
+/// The target's five UnicodeEncodeError arguments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UnicodeEncodeErrorArgs {
+    pub(crate) encoding: String,
+    /// Python string code points, including surrogates.
+    pub(crate) object: Vec<u32>,
+    /// First rejected Python code point.
+    pub(crate) start: u64,
+    /// Exclusive end of the rejected span.
+    pub(crate) end: u64,
+    pub(crate) reason: String,
+}
+
 /// A source refusal issued by the same target analysis that produces declarations.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -397,8 +482,12 @@ pub(crate) struct SyntaxRefusal {
     pub(crate) lineno: u32,
     /// Zero-based UTF-8 byte column.
     pub(crate) col_offset: u32,
-    /// Original Python text for a docstring encoding refusal.
-    pub(crate) docstring_code_points: Option<Vec<u32>>,
+    /// One-based end line, or zero when not recorded.
+    pub(crate) end_lineno: u32,
+    /// Exclusive zero-based UTF-8 byte column.
+    pub(crate) end_col_offset: u32,
+    /// Present for a docstring encoding refusal.
+    pub(crate) encoding_error: Option<UnicodeEncodeErrorArgs>,
 }
 
 /// One source's module-local syntax facts for one target minor, package and selection: the stored table record.
@@ -410,14 +499,10 @@ pub(crate) struct ModuleSyntaxFacts {
     pub(crate) support_roots: Vec<String>,
     /// The declarations of an admitted source.
     pub(crate) names: Option<ModuleNamesFacts>,
-    /// Callable declarations issued by the requested native support selection, if any.
-    pub(crate) selected_functions: Option<Vec<ModuleFunctionFacts>>,
     /// Present unless parsing failed or a support root names no top-level binding.
     pub(crate) namespace: Option<NamespaceSummaryFacts>,
     /// The parser or symbol-table reason for a refused source.
     pub(crate) refusal: Option<SyntaxRefusal>,
-    /// Callable bodies Rust lowering refused, in owner order. Empty unless the source declares callables.
-    pub(crate) body_refusals: Vec<SourceBodyRefusal>,
 }
 
 /// One callable body Rust lowering refused: its owner, the first refusal and the innermost node whose lowering refused.
@@ -446,8 +531,6 @@ pub(crate) struct SyntaxFactsResponse {
     /// The producer fingerprint: the digest of the molt-discovery sources that computed the facts.
     pub(crate) producer: String,
     pub(crate) results: Vec<SyntaxFactsResult>,
-    /// Verified upstream bytes, before syntax reuse.
-    pub(crate) member_sha256: Option<String>,
     /// Producer wall time for the wave, in microseconds.
     pub(crate) elapsed_us: u64,
 }
@@ -691,116 +774,6 @@ pub(crate) struct OwnerScansResponse {
     pub(crate) answers: Vec<OwnerScanAnswer>,
 }
 
-/// One source and binding policy admitted by the current resolver.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramSourceInput {
-    pub(crate) name: String,
-    pub(crate) source: SyntaxFactsSource,
-    pub(crate) context_name: Option<String>,
-    /// The admitted ordered roots and resolver policy digest for this importer.
-    pub(crate) resolver_context: Option<String>,
-    pub(crate) is_package: bool,
-    pub(crate) canonical_imports: bool,
-    pub(crate) namespace_reflected: bool,
-    pub(crate) native_class_preparation: bool,
-    pub(crate) premise: OwnerScanPremise,
-}
-
-/// The caller's last installed result for this entry, or null for a complete answer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramEntryRequest {
-    pub(crate) name: String,
-    pub(crate) since: Option<u64>,
-}
-
-/// The parser's source identity and compressed line/column slots for one immutable source and target.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramSourceLayout {
-    pub(crate) digest: String,
-    pub(crate) shape: String,
-    pub(crate) packed: String,
-}
-
-/// A retained parser layout for the corresponding admitted source.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramLayoutHit {
-    pub(crate) group: u32,
-    pub(crate) locations: ProgramSourceLayout,
-}
-
-/// Immutable import-result observations from one source and physical-to-logical location table. Empty digests request retained answers. Otherwise each digest installs the canonical source projection at the corresponding raw record key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramProjectionGroup {
-    pub(crate) source: String,
-    pub(crate) layout: Option<String>,
-    pub(crate) locations: Option<ProgramSourceLayout>,
-    pub(crate) records: Vec<String>,
-    pub(crate) digests: Vec<String>,
-}
-
-/// One publication's exact source record generations, qualified by the source encoder.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramProjections {
-    pub(crate) producer: String,
-    pub(crate) store: Option<String>,
-    pub(crate) groups: Vec<ProgramProjectionGroup>,
-}
-
-/// A retained canonical source projection for the corresponding group and row of this request.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramProjectionHit {
-    pub(crate) group: u32,
-    pub(crate) row: u32,
-    pub(crate) digest: String,
-}
-
-/// A live path and the immutable source generations on either side of a source edit.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramSpliceInput {
-    pub(crate) path: String,
-    pub(crate) source: String,
-    pub(crate) prior: String,
-    pub(crate) prior_size: u64,
-    pub(crate) prior_path: Option<String>,
-}
-
-/// All changed source generations considered by this replay operation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramSpliceInputs {
-    pub(crate) files: Vec<ProgramSpliceInput>,
-}
-
-/// A checked parser node correspondence across two authenticated source generations.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramSourceCoordinates {
-    pub(crate) prior: SourceKey,
-    pub(crate) current: SourceKey,
-}
-
-/// The edit starts on the same physical line in both sources. The retained suffixes can differ in offset. Only admitted inserted expressions expose release-only call sites.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramSplice {
-    pub(crate) source: String,
-    pub(crate) prior: String,
-    pub(crate) start: u32,
-    pub(crate) prior_suffix: u32,
-    pub(crate) current_suffix: u32,
-    pub(crate) owner: Option<ProgramSourceCoordinates>,
-    pub(crate) subexpressions: Vec<ProgramSourceCoordinates>,
-    pub(crate) release_sites: Vec<SourceKey>,
-}
-
 /// A named module initializer in the source-target import dispatcher.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -836,7 +809,6 @@ pub(crate) struct ProgramApplicationEntries {
 pub(crate) struct ProgramInitializer {
     pub(crate) source: SyntaxFactsSource,
     pub(crate) context: ProgramInitializerContext,
-    pub(crate) callable_supply: Option<ProgramInitializerCallableSupply>,
 }
 
 /// The logical owner and execution inputs of one initializer.
@@ -854,15 +826,23 @@ pub(crate) struct ProgramInitializerContext {
     pub(crate) frame_locals: ProgramFrameLocals,
 }
 
+/// A symbolic registry row with an admitted closed import lane.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramFixedImport {
+    pub(crate) name: String,
+    pub(crate) probe_fromlist: bool,
+}
+
 /// Batch of complete initializer requests, sharing one compiler generation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramInitializers {
     pub(crate) store: String,
     pub(crate) modules: Vec<ProgramInitializer>,
+    /// Closed imports shared by this batch. Registry IDs belong to final placement.
+    pub(crate) fixed_imports: Vec<ProgramFixedImport>,
     pub(crate) hold_for_link: bool,
-    /// Allow the live issuer to request unsupported physical method bodies.
-    pub(crate) request_callables: Option<bool>,
     /// Write only this exact body on an explicit edit or diagnostic read.
     pub(crate) materialize: Option<String>,
 }
@@ -874,8 +854,6 @@ pub(crate) struct ProgramInitializerResult {
     pub(crate) publication: ProgramInitializerReceipt,
     /// The initializer first, followed by declared callable bodies in source order.
     pub(crate) bodies: Vec<ProgramInitializerBody>,
-    /// When present, the issuer has not published any executable body for this module.
-    pub(crate) pending_callables: Option<ProgramInitializerPendingCallables>,
     /// The initializer request parsed a source revision that the connection had not retained.
     pub(crate) source_parsed: bool,
 }
@@ -891,62 +869,6 @@ pub(crate) struct ProgramInitializerBody {
     pub(crate) wire_size: Option<u64>,
 }
 
-/// Physical bodies requested by the retained initializer, in source occurrence order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramInitializerPendingCallables {
-    pub(crate) module_import_names: Vec<String>,
-    pub(crate) slots: Vec<ProgramInitializerCallableSlot>,
-}
-
-/// Exact code-owner coordinates and frame inputs for the executable-only supplier.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramInitializerCallableSlot {
-    pub(crate) source: SourceKey,
-    pub(crate) symbol: String,
-    pub(crate) qualname: String,
-    pub(crate) class_name: String,
-    pub(crate) execution: ProgramInitializerCallableExecution,
-    /// Source parameters in callable ABI order, preceded by the closure operand for a direct closure.
-    pub(crate) parameters: Vec<String>,
-    pub(crate) locals: Vec<String>,
-    pub(crate) cells: Vec<String>,
-    pub(crate) free: Vec<String>,
-    pub(crate) first_line: u32,
-    pub(crate) exposed_frame_locals: bool,
-    pub(crate) refusal: String,
-}
-
-/// One complete existing addressed IR lease and positions for its requested code owners.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramInitializerCallableSupply {
-    pub(crate) lease_path: String,
-    pub(crate) function_digests: String,
-    pub(crate) locations: Vec<ProgramInitializerCallableLocations>,
-}
-
-/// Positions to install in the issuer's exact reserved code declaration.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramInitializerCallableLocations {
-    pub(crate) source: SourceKey,
-    /// Bytes in the shared co_linetable encoding.
-    pub(crate) table: Vec<u8>,
-    /// Physical public locals of an attached poll body, in payload order.
-    pub(crate) task_locals: Option<Vec<ProgramInitializerTaskLocal>>,
-}
-
-/// One visible binding with a physical offset and optional cell ordinal.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramInitializerTaskLocal {
-    pub(crate) name: String,
-    pub(crate) offset: u64,
-    pub(crate) cell: Option<u32>,
-}
-
 /// Exact revision and execution context for the module body set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -957,26 +879,382 @@ pub(crate) struct ProgramInitializerReceipt {
     pub(crate) target_sys_platform: Option<String>,
 }
 
-/// An admitted provider that constrains lowering dependencies and has no source job.
+/// One admitted directory. Its index is its identity in this request and its result; the path is only where to read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ProgramLoweringProvider {
+pub(crate) struct ProgramRoot {
+    pub(crate) kind: ProgramRootKind,
+    pub(crate) path: String,
+}
+
+/// A location as a root index and a relative path with `/` separators.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramRootPath {
+    pub(crate) root: u32,
+    pub(crate) relative_path: String,
+}
+
+/// A file or module entry, or a batch of provider names. Provider selection stops before source admission and holds no revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramEntrySelector {
+    pub(crate) kind: ProgramEntrySelectorKind,
+    pub(crate) value: String,
+}
+
+/// Source authorities from the selected SDK, target release, toolchain and regression suite. The filesystem resolver derives all package search orders.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSdkSearch {
+    pub(crate) stdlib_modules: Vec<String>,
+    pub(crate) extension_modules: Vec<String>,
+    pub(crate) toolchain_package: String,
+    pub(crate) toolchain_members: Vec<String>,
+    pub(crate) regression_package: String,
+    pub(crate) regression_data: String,
+    pub(crate) use_checkout_tests: bool,
+}
+
+/// A package name registered at one alias root.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSourceAlias {
+    pub(crate) package: String,
+    pub(crate) root: u32,
+}
+
+/// One stdlib or SDK source member by its path under the stdlib root and its raw SHA-256. The member list, not the root's path, is the stdlib's identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSdkMember {
+    pub(crate) relative_path: String,
+    pub(crate) sha256: Vec<u8>,
+}
+
+/// One provider the build's target policy selects before lookup: runtime_only, policy_excluded or native_artifact. A native artifact carries its admitted digest and the imports its manifest declares.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramFixedProvider {
     pub(crate) name: String,
-    pub(crate) kind: ProgramLoweringProviderKind,
+    pub(crate) kind: ProgramProviderKind,
+    pub(crate) sha256: Option<Vec<u8>>,
+    /// Artifact exports. Only a source-excluded native package admits these as providers.
+    pub(crate) python_exports: Vec<String>,
+    pub(crate) runtime_imports: Vec<String>,
 }
 
-/// The units to schedule and the source revision of the caller's retained plan for this selection.
+/// One Python support source of an admitted native artifact, pinned by its manifest digest, and the callable exports it provides.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ProgramLoweringRequest {
-    pub(crate) modules: Vec<String>,
-    pub(crate) leaves: Vec<ProgramLoweringProvider>,
-    /// Project dependency closures for a consumer that uses transitive premises.
-    pub(crate) with_closures: bool,
-    pub(crate) since: Option<u64>,
+pub(crate) struct ProgramNativeSupport {
+    /// The digest of the artifact whose manifest pins this source. Every provider row of that artifact carries the same digest.
+    pub(crate) artifact: Vec<u8>,
+    pub(crate) module: String,
+    pub(crate) path: String,
+    pub(crate) digest: Vec<u8>,
+    pub(crate) exports: Vec<String>,
 }
 
-/// One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals.
+/// An attribute that differs from the one the constructor derives from the arguments. Absent text and number denote None.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSyntaxOverride {
+    pub(crate) attribute: ProgramSyntaxAttribute,
+    pub(crate) text: Option<String>,
+    pub(crate) number: Option<i64>,
+}
+
+/// The location argument: four items, or six when `end` is set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSyntaxLocation {
+    pub(crate) filename: Option<String>,
+    pub(crate) lineno: Option<i64>,
+    pub(crate) offset: Option<i64>,
+    pub(crate) text: Option<String>,
+    pub(crate) end: bool,
+    pub(crate) end_lineno: Option<i64>,
+    pub(crate) end_offset: Option<i64>,
+}
+
+/// The exception class, constructor arguments and attribute overrides a guest import of the refused source raises.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSyntaxDiagnostic {
+    pub(crate) kind: ProgramSyntaxErrorKind,
+    pub(crate) message: String,
+    pub(crate) location: Option<ProgramSyntaxLocation>,
+    pub(crate) overrides: Vec<ProgramSyntaxOverride>,
+}
+
+/// One undiagnosed generation's answer: a diagnostic, or text decoded by a codec the compiler lacks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSourceAssessment {
+    pub(crate) path: String,
+    pub(crate) raw_digest: String,
+    pub(crate) diagnostic: Option<ProgramSyntaxDiagnostic>,
+    pub(crate) decoded_text: Option<String>,
+}
+
+/// A verified generation the compiler rejected and the request did not assess.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramUndiagnosedSource {
+    pub(crate) path: String,
+    pub(crate) raw_digest: String,
+}
+
+/// A refused provider or entry, named by module and the physical generation the compiler held.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramRefusedSource {
+    pub(crate) module: String,
+    pub(crate) path: String,
+    pub(crate) raw_digest: String,
+    pub(crate) diagnostic: Option<ProgramSyntaxDiagnostic>,
+    /// One compiler-owned code generation refusal in place of a parser diagnostic.
+    pub(crate) codegen_refusal: Option<SyntaxRefusal>,
+}
+
+/// The admitted source roots of one support role. Closures derive from the lowering plan's dependencies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSupportRoots {
+    pub(crate) role: ProgramSupportRole,
+    pub(crate) modules: Vec<String>,
+}
+
+/// One immutable filesystem and provider policy for discovery and lowering. Missing change-set evidence requires fresh provider lookup. Module spellings appear only here, as admitted user and configuration text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramFilesystemInputs {
+    pub(crate) cwd: String,
+    pub(crate) selectors: Vec<ProgramEntrySelector>,
+    pub(crate) roots: Vec<ProgramRoot>,
+    /// The default ordered search roots.
+    pub(crate) search: Vec<u32>,
+    pub(crate) sdk_search: Option<ProgramSdkSearch>,
+    pub(crate) aliases: Vec<ProgramSourceAlias>,
+    pub(crate) external_packages: Vec<String>,
+    /// Present when the stdlib root is a sealed SDK; absent members are refused, not looked up.
+    pub(crate) stdlib_members: Option<Vec<ProgramSdkMember>>,
+    pub(crate) upstream_stdlib: Option<UpstreamStdlib>,
+    pub(crate) explicit_roots: Vec<String>,
+    pub(crate) core_roots: Vec<String>,
+    pub(crate) spawn_root: Option<String>,
+    pub(crate) providers: Vec<ProgramFixedProvider>,
+    /// Target runtime identity words. The program owns its initial namespace facts.
+    pub(crate) normal_none_intrinsics: Vec<u64>,
+    pub(crate) canonical_imports: bool,
+    pub(crate) diagnostic_authority: Vec<u8>,
+    /// The import machinery's modules, admitted when reached code may invoke the import protocol or write import state. Empty when the target's registry serves every import.
+    pub(crate) machinery_roots: Vec<String>,
+    /// Modules that implement the import protocol; their own bodies do not demand the machinery.
+    pub(crate) machinery_implementation: Vec<String>,
+    /// Packages whose native artifacts own their code. Their sources enter only as native support sources.
+    pub(crate) native_source_packages: Vec<String>,
+    /// Every admitted artifact's support sources. A reached artifact roots its sources; inside a native source package each one is sliced to the definitions its exports reach.
+    pub(crate) native_support: Vec<ProgramNativeSupport>,
+    /// The diagnostic authority's answers for sources an earlier response of this operation left undiagnosed.
+    pub(crate) assessments: Vec<ProgramSourceAssessment>,
+}
+
+/// A name and the first site that writes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramNamedWriter {
+    pub(crate) name: String,
+    pub(crate) writer: String,
+}
+
+/// One lowered module's namespace premise over the held graph (`PythonNamespacePremise`). Writer fields name the first site that may perform each identity-sensitive write.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramNamespacePremise {
+    /// Names code outside the module writes into its namespace; absent when a written name is computed.
+    pub(crate) foreign_writes: Option<Vec<String>>,
+    /// The first site that writes a computed name into the namespace, when `foreign_writes` is absent.
+    pub(crate) foreign_writer: Option<String>,
+    pub(crate) member_writes: Vec<u64>,
+    pub(crate) entry_member_writes: Vec<u64>,
+    pub(crate) noncanonical_imports: Vec<String>,
+    pub(crate) opaque_activation_sources: Option<Vec<SourceKey>>,
+    pub(crate) namespace_reflected: bool,
+    pub(crate) code_rebinding: bool,
+    pub(crate) escape_writes: Vec<ProgramNamedWriter>,
+    pub(crate) instance_class_writer: Option<String>,
+    pub(crate) frame_locals_writer: Option<String>,
+    pub(crate) cell_writer: Option<String>,
+    /// Methods whose first parameter always holds an instance of exactly one class statement of the module (design 78, 3.8).
+    pub(crate) exact_receivers: Vec<ProgramExactReceiver>,
+    pub(crate) resolved_initializers: Vec<ProgramResolvedInitializer>,
+    pub(crate) initializer_refusals: Vec<ProgramInitializerRefusal>,
+}
+
+/// A method and the one class statement whose instances every entry binds to its first parameter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramExactReceiver {
+    pub(crate) function: SourceKey,
+    pub(crate) owner: SourceKey,
+}
+
+/// An initializer and the complete set of its construction sites in the defining module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramResolvedInitializer {
+    pub(crate) initializer: SourceKey,
+    pub(crate) owner: SourceKey,
+    pub(crate) sites: Vec<SourceKey>,
+}
+
+/// A constructed class statement whose initializer an unresolved entry may enter, with the first such entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramInitializerRefusal {
+    pub(crate) owner: SourceKey,
+    pub(crate) reason: String,
+}
+
+/// One site that may change what an import yields: `module:line` and what it does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramImportWriter {
+    pub(crate) site: String,
+    pub(crate) construct: String,
+}
+
+/// An exact `sys.modules` key and its writer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramKeyWriter {
+    pub(crate) key: String,
+    pub(crate) writer: ProgramImportWriter,
+}
+
+/// A computed `sys.modules` key's bound and its writer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramBoundWriter {
+    pub(crate) bound: StringBound,
+    pub(crate) writer: ProgramImportWriter,
+}
+
+/// An import under a swallowing handler: its exact name, its bound, or neither when unbounded, with the modules completed whenever it runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramGuardedImport {
+    pub(crate) name: Option<String>,
+    pub(crate) bound: Option<StringBound>,
+    pub(crate) writer: ProgramImportWriter,
+    pub(crate) initialized: Vec<String>,
+}
+
+/// A writer of one module's import spec, or of every module's when the module is absent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSpecWriter {
+    pub(crate) module: Option<String>,
+    pub(crate) writer: ProgramImportWriter,
+}
+
+/// Who can change what an import yields over the held graph (`ImportRedirects`, bedrock §13).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramImportRedirects {
+    pub(crate) global_writers: Vec<ProgramImportWriter>,
+    pub(crate) key_writers: Vec<ProgramKeyWriter>,
+    pub(crate) bound_writers: Vec<ProgramBoundWriter>,
+    pub(crate) guarded: Vec<ProgramGuardedImport>,
+    pub(crate) spec_writers: Vec<ProgramSpecWriter>,
+    pub(crate) spec_member_stores: Vec<ProgramImportWriter>,
+    /// Modules whose values escape; absent when some value escapes unbounded.
+    pub(crate) escaped: Option<Vec<String>>,
+    pub(crate) import_hook_writers: Vec<ProgramImportWriter>,
+}
+
+/// One module at its wire slot. Provider lookup returns locations and ordered namespace portions. Source admission adds raw and decoded-syntax digests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramFilesystemModule {
+    /// The effective writer premise for an admitted source.
+    pub(crate) premise: Option<ProgramNamespacePremise>,
+    pub(crate) kind: ProgramModuleKind,
+    pub(crate) location: Option<ProgramRootPath>,
+    pub(crate) raw_sha256: Option<Vec<u8>>,
+    pub(crate) syntax_sha256: Option<Vec<u8>>,
+    pub(crate) portions: Vec<ProgramRootPath>,
+    /// The fixed or discovered provider of a module without a source body.
+    pub(crate) provider: Option<ProgramProviderKind>,
+    pub(crate) diagnostic: Option<ProgramSyntaxDiagnostic>,
+    pub(crate) codegen_refusal: Option<SyntaxRefusal>,
+}
+
+/// A refusal and the diagnostic the user sees. The message is text for the user only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramResolutionRefusal {
+    pub(crate) kind: ProgramResolutionRefusalKind,
+    pub(crate) module: Option<u32>,
+    pub(crate) message: String,
+}
+
+/// One selector's answer, in selector order: the entry module slot and the root CPython would put first on sys.path, or the refusal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramEntryResolution {
+    pub(crate) module: Option<u32>,
+    pub(crate) path_root: Option<u32>,
+    pub(crate) refusal: Option<ProgramResolutionRefusal>,
+}
+
+/// The held graph for the same operation as the lowering plan. Every module reference is a slot into `module_names`, which serves reflection and messages only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramFilesystemResult {
+    pub(crate) import_redirects: ProgramImportRedirects,
+    pub(crate) module_names: Vec<String>,
+    /// One row per slot of `module_names`.
+    pub(crate) modules: Vec<ProgramFilesystemModule>,
+    pub(crate) entries: Vec<ProgramEntryResolution>,
+    pub(crate) refusals: Vec<ProgramResolutionRefusal>,
+    /// Set when the entry itself is refused; no graph is held.
+    pub(crate) rejected_entry: Option<ProgramRefusedSource>,
+    /// Nonempty when the request must be repeated with these assessments; no graph is held.
+    pub(crate) undiagnosed: Vec<ProgramUndiagnosedSource>,
+    pub(crate) support: Vec<ProgramSupportRoots>,
+}
+
+/// A source revision whose ordinary declarations need executable bodies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramCallableSource {
+    pub(crate) source: SyntaxFactsSource,
+    pub(crate) context: ProgramInitializerContext,
+}
+
+/// Publish callable bodies after initializer selection and registry admission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramCallables {
+    pub(crate) store: String,
+    pub(crate) modules: Vec<ProgramCallableSource>,
+    pub(crate) fixed_imports: Vec<ProgramFixedImport>,
+}
+
+/// The selected source's body record and refusal census from the same lowering.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramCallableResult {
+    pub(crate) module: String,
+    pub(crate) source_key: String,
+    pub(crate) record: Option<StoredSourceBody>,
+    pub(crate) refusals: Vec<SourceBodyRefusal>,
+}
+
+/// Discover one filesystem revision or publish bodies against its held sources.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramRevisionRequest {
@@ -985,38 +1263,10 @@ pub(crate) struct ProgramRevisionRequest {
     pub(crate) previous: Option<u64>,
     pub(crate) target_minor: u8,
     pub(crate) target_sys_platform: Option<String>,
-    pub(crate) changed: Vec<ProgramSourceInput>,
-    pub(crate) withdrawn: Vec<String>,
-    pub(crate) entries: Vec<ProgramEntryRequest>,
-    pub(crate) projections: Option<ProgramProjections>,
-    pub(crate) splices: Option<ProgramSpliceInputs>,
     pub(crate) initializers: Option<ProgramInitializers>,
+    pub(crate) callables: Option<ProgramCallables>,
     pub(crate) application_entries: Option<ProgramApplicationEntries>,
-    pub(crate) lowering: Option<ProgramLoweringRequest>,
-}
-
-/// The reached source revision and its positive callable observations. Runtime and resolver obligations remain with the held program.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramModuleResult {
-    pub(crate) name: String,
-    pub(crate) source_key: String,
-    pub(crate) resolver_context: Option<String>,
-    pub(crate) bodies: Vec<DeferredOwnerQuery>,
-    pub(crate) reads: Vec<SourceKey>,
-    /// Unanswered names in this row's source and resolver context.
-    pub(crate) requires_resolver: Vec<String>,
-}
-
-/// Changed source results and removed modules for one entry relative to its prior result on this connection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramEntryResult {
-    pub(crate) entry: String,
-    pub(crate) reset: bool,
-    pub(crate) changed: Vec<ProgramModuleResult>,
-    pub(crate) withdrawn: Vec<String>,
-    pub(crate) open_demands: u64,
+    pub(crate) filesystem: Option<ProgramFilesystemInputs>,
 }
 
 /// An import obligation of the selected source. Candidate names are provider queries, and do not certify execution or absence.
@@ -1033,7 +1283,12 @@ pub(crate) struct ProgramLoweringImport {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramLoweringModule {
     pub(crate) name: String,
-    pub(crate) source_key: String,
+    /// Lexical declarations of the admitted revision with functions restricted to the selected support view.
+    pub(crate) declarations: ModuleNamesFacts,
+    /// The held revision and support view to use for body requests.
+    pub(crate) source: SyntaxFactsSource,
+    /// The selected view can issue a callable or module body.
+    pub(crate) can_publish: bool,
     pub(crate) resolver_context: Option<String>,
     pub(crate) dependencies: Vec<String>,
     /// The shared premise closure of the module's component.
@@ -1041,6 +1296,24 @@ pub(crate) struct ProgramLoweringModule {
     pub(crate) open_imports: Vec<ProgramLoweringImport>,
     /// Unanswered names in this row's source and resolver context.
     pub(crate) provider_queries: Vec<String>,
+    /// IdentityMask words: the builtins this module reads that no writer reaches.
+    pub(crate) builtins: Vec<u64>,
+    /// The builtin names this module reads that a writer reaches, each with its writer.
+    pub(crate) builtin_refusals: Vec<ProgramBuiltinRefusal>,
+    /// Globals the module's own deferred code may rebind; absent when it reflects its own namespace.
+    pub(crate) own_names: Option<Vec<String>>,
+    /// The first line whose code reaches the module's own namespace mapping by identity; 0 for none.
+    pub(crate) own_namespace_line: u32,
+    /// The module's callables whose values reached code reads or whose bodies it demands.
+    pub(crate) demanded_callables: Vec<SourceKey>,
+}
+
+/// A builtin name read in a module whose load stays generic, and the writer that reaches it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramBuiltinRefusal {
+    pub(crate) name: String,
+    pub(crate) writer: String,
 }
 
 /// A dependency-ordered wave of independent units or one serial import cycle.
@@ -1082,13 +1355,130 @@ pub(crate) struct ProgramLoweringResult {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramRevisionResponse {
     pub(crate) revision: u64,
-    pub(crate) entries: Vec<ProgramEntryResult>,
-    pub(crate) projection_hits: Vec<ProgramProjectionHit>,
-    pub(crate) layout_hits: Vec<ProgramLayoutHit>,
-    pub(crate) splices: Vec<ProgramSplice>,
     pub(crate) initializers: Vec<ProgramInitializerResult>,
+    pub(crate) callables: Vec<ProgramCallableResult>,
     pub(crate) application_entries: Option<Vec<ProgramInitializerBody>>,
     pub(crate) lowering: Option<ProgramLoweringResult>,
+    pub(crate) filesystem: Option<ProgramFilesystemResult>,
+}
+
+/// One operation kind total.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageKindCount {
+    pub(crate) kind: String,
+    pub(crate) count: u64,
+}
+
+/// One function's operation and location counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageFunctionCount {
+    pub(crate) function: String,
+    pub(crate) ops: u64,
+    pub(crate) source_site_ops: u64,
+}
+
+/// One source line's operations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageLineCount {
+    pub(crate) source_file: String,
+    pub(crate) line: u64,
+    pub(crate) ops: u64,
+}
+
+/// Events in one ownership category.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageCategoryCount {
+    pub(crate) category: String,
+    pub(crate) events: u64,
+}
+
+/// Events of one operation kind and category.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageCategoryKind {
+    pub(crate) category_kind: String,
+    pub(crate) events: u64,
+}
+
+/// One source line's events in one category.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageCategoryLine {
+    pub(crate) source_file: String,
+    pub(crate) line: u64,
+    pub(crate) category: String,
+    pub(crate) events: u64,
+}
+
+/// Counts over the ordered compiler input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageOperationCounts {
+    pub(crate) function_count: u64,
+    pub(crate) op_count: u64,
+    pub(crate) call_op_count: u64,
+    pub(crate) op_kind_count: u64,
+    pub(crate) op_kind_top: Vec<ImageKindCount>,
+    pub(crate) top_functions_by_ops: Vec<ImageFunctionCount>,
+    pub(crate) function_order_hash: String,
+}
+
+/// Operation locations before linking.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageSites {
+    pub(crate) attributed_op_count: u64,
+    pub(crate) unattributed_op_count: u64,
+    pub(crate) function_count_with_source: u64,
+    pub(crate) line_count: u64,
+    pub(crate) explicit_source_line_count: u64,
+    pub(crate) line_marker_fallback_count: u64,
+    pub(crate) source_site_digest: String,
+    pub(crate) top_source_lines_by_ops: Vec<ImageLineCount>,
+}
+
+/// Allocation and ownership diagnostics before linking.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageOwnership {
+    pub(crate) event_count: u64,
+    pub(crate) source_attributed_event_count: u64,
+    pub(crate) unattributed_event_count: u64,
+    pub(crate) events_by_category: Vec<ImageCategoryCount>,
+    pub(crate) top_category_kinds: Vec<ImageCategoryKind>,
+    pub(crate) top_source_lines_by_events: Vec<ImageCategoryLine>,
+    pub(crate) allocation_ownership_digest: String,
+}
+
+/// An ordered fold of exact symbolic body observations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageObservation {
+    pub(crate) backend_ir: ImageOperationCounts,
+    pub(crate) source_sites: ImageSites,
+    pub(crate) allocation_ownership: ImageOwnership,
+    pub(crate) observed_bodies: u64,
+    pub(crate) reused_bodies: u64,
+}
+
+/// Inspect symbolic bodies by digest without consuming the link selection. Supply a partial lease only for requested positions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageRequest {
+    pub(crate) digests: String,
+    pub(crate) ir_path: Option<String>,
+}
+
+/// A completed observation or the outstanding positions for this order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageResponse {
+    pub(crate) missing_functions: Vec<u32>,
+    pub(crate) observation: Option<ImageObservation>,
 }
 
 /// Admit the finalized program for pre-link policy and hold it for compilation.
@@ -1121,7 +1511,7 @@ pub(crate) struct LinkReleaseRequest {
     pub(crate) generation: u64,
 }
 
-/// A content-addressed binary callable companion to an admitted syntax record.
+/// An addressed callable record after binding the selected registry decisions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StoredSourceBody {

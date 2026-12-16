@@ -3,9 +3,6 @@ from __future__ import annotations
 from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind
 
 
-import ast
-
-
 import random
 
 
@@ -72,7 +69,7 @@ for i in range(3):
     total += i
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     ops = next(func["ops"] for func in ir["functions"] if func["name"] == "molt_main")
 
@@ -92,7 +89,7 @@ else:
     state = "runtime"
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     ops = next(func["ops"] for func in ir["functions"] if func["name"] == "molt_main")
 
@@ -131,7 +128,7 @@ else:
         ),
     }
     for config_name, gen in generators.items():
-        gen.visit(ast.parse(source))
+        gen.visit(gen.prepare_source(source))
         ir = gen.to_json()
 
         global_read_funcs = [
@@ -160,7 +157,7 @@ if flag:
 value = len(globals())
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     ops = next(func["ops"] for func in ir["functions"] if func["name"] == "molt_main")
 
@@ -188,7 +185,7 @@ def test_module_chunks_share_the_enclosing_python_execution_frame() -> None:
         module_chunking=True,
         module_chunk_max_ops=1,
     )
-    gen.visit(ast.parse("print(42)\n"))
+    gen.visit(gen.prepare_source("print(42)\n"))
     ir = gen.to_json()
 
     chunks = [
@@ -248,7 +245,7 @@ def test_module_metadata_follows_builtin_capture_and_owns_attempt_cleanup(
         module_chunking=chunked,
         module_chunk_max_ops=1,
     )
-    gen.visit(ast.parse("value = 1\n"))
+    gen.visit(gen.prepare_source("value = 1\n"))
     # Inspect authored language-lowering obligations at the frontend boundary.
     ops = gen.funcs_map["molt_main"]["ops"]
     kinds = [op.kind for op in ops]
@@ -355,7 +352,7 @@ def test_importlib_machinery_owns_a_local_frame_and_threads_it_to_chunks() -> No
         module_chunking=True,
         module_chunk_max_ops=1,
     )
-    gen.visit(ast.parse("first = 1\nsecond = 2\n"))
+    gen.visit(gen.prepare_source("first = 1\nsecond = 2\n"))
     ir = gen.to_json()
 
     module_init = next(func for func in ir["functions"] if func["name"] == "molt_main")
@@ -391,7 +388,7 @@ def test_local_frame_entry_is_typed_checked_and_serialization_is_deterministic()
 ):
     gen = SimpleTIRGenerator(module_name="frame_entry", target_python=(3, 14))
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "value: int = 1\n"
             "def leaf():\n    return 1\n"
             "def guarded():\n"
@@ -416,6 +413,8 @@ def test_local_frame_entry_is_typed_checked_and_serialization_is_deterministic()
     assert any(".lambda_" in name for name in local_functions)
     for name, data in local_functions.items():
         assert data["return_abi"] == "value", name
+        if "source_callable_body" in data:
+            continue  # Rust publishes directly to the shared wire checks below.
         ops = data["ops"]
         failure_label = data["frame_entry_failure_label"]
         assert ops[0].kind == "TRACE_ENTER_SLOT", name
@@ -449,12 +448,16 @@ def test_local_frame_entry_is_typed_checked_and_serialization_is_deterministic()
         if function["name"] not in local_functions:
             continue
         ops = function["ops"]
-        source_entry = gen.funcs_map[function["name"]]["ops"][0]
-        expected = {"kind": "trace_enter_slot", "s_value": function["name"]}
-        if len(source_entry.args) == 2:
-            # The frame shape travels as the wire op's `value`.
-            expected["value"] = source_entry.args[1]
-        assert ops[0] == expected
+        data = local_functions[function["name"]]
+        assert ops[0]["kind"] == "trace_enter_slot"
+        assert ops[0]["s_value"] == function["name"]
+        shape = ops[0]["value"]
+        assert isinstance(shape, int)
+        if "stateful_frame_plan" in data:
+            assert shape == FRAME_ENTRY_STATEFUL
+        else:
+            assert shape >= 0
+        assert ops[1]["value"] == data["frame_entry_failure_label"]
         assert ops[1]["kind"] == "check_exception"
         entry_cleanup = next(
             index
@@ -470,7 +473,12 @@ def test_local_frame_entry_is_typed_checked_and_serialization_is_deterministic()
 
 def test_return_abi_survives_removal_of_all_value_returns() -> None:
     gen = SimpleTIRGenerator(module_name="return_abi")
-    gen.visit(ast.parse("def leaf():\n    return 1\n"))
+    # Mutate a visitor-owned body. Rust functions have no mutable MoltOps.
+    gen.visit(
+        gen.prepare_source(
+            "def outer(value):\n    def leaf():\n        return value\n    return leaf\n"
+        )
+    )
     name = next(name for name in gen.funcs_map if name.endswith("leaf"))
     function = gen.funcs_map[name]
     assert function["return_abi"] == "value"
@@ -488,7 +496,7 @@ def test_return_abi_survives_removal_of_all_value_returns() -> None:
 def test_function_lifecycle_is_the_only_trace_exit_authority() -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             """
 def explicit(flag):
     if flag:
@@ -552,7 +560,7 @@ def test_frame_introspection_imports_emit_canonical_runtime_callable_provenance(
     source: str, symbol: str
 ) -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     symbols = {
         op["runtime_symbol"]
@@ -701,7 +709,7 @@ def test_runtime_callable_capability_is_preserved_at_every_frontend_acquisition(
     symbol: str,
 ) -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     function_ops = [
         op
@@ -780,7 +788,7 @@ def test_runtime_callable_unknown_parameter_receiver_is_stamped_fail_closed(
 ) -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             f"import sys as system\ndef f({signature}):\n    return system._getframe\n"
         )
     )
@@ -839,12 +847,24 @@ def test_runtime_callable_unknown_parameter_receiver_is_stamped_fail_closed(
             "tuple-module-alias",
             "import sys\ndef f():\n    s, value = sys, 1\n    return s._getframe\n",
             ".f",
+            None,
+        ),
+        (
+            "async-tuple-module-alias",
+            "import sys\nasync def f():\n    s, value = sys, 1\n    return s._getframe\n",
+            ".f_poll",
             "molt_getframe",
         ),
         (
             "walrus-module-alias",
             "import sys\ndef f():\n    return (s := sys)._getframe\n",
             ".f",
+            None,
+        ),
+        (
+            "async-walrus-module-alias",
+            "import sys\nasync def f():\n    return (s := sys)._getframe\n",
+            ".f_poll",
             "molt_getframe",
         ),
         (
@@ -881,13 +901,18 @@ def test_runtime_callable_module_alias_provenance_joins_conservatively(
         namespace_premise=_CLOSED_NO_FRAME_WRITER,
     )
     gen.namespace_own_writes = rust_own_namespace_writes(source)
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     function = next(
         function
         for function in gen.to_json()["functions"]
         if function["name"].endswith(function_suffix)
     )
     if expected_symbol is None:
+        # The import hook can supply a non-module even when tuple/walrus
+        # transport preserves the object.
+        assert not any(
+            op.get("runtime_symbol") == "molt_getframe" for op in function["ops"]
+        ), case
         assert any(
             op.get("runtime_requirement_bits")
             == SIMPLEIR_RUNTIME_REQUIREMENT_FRAME_INTROSPECTION
@@ -904,7 +929,7 @@ def test_runtime_callable_unknown_rebind_loses_exact_symbol_but_keeps_capability
 ):
     gen = SimpleTIRGenerator(module_name="__main__")
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "import sys\n"
             "def f(flag, left, right):\n"
             "    s = sys\n"
@@ -952,7 +977,7 @@ def test_runtime_callable_protected_acquisition_survives_value_transport(
         f"    return {expression}._getframe\n"
     )
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     function = next(
         function
         for function in gen.to_json()["functions"]
@@ -986,7 +1011,7 @@ def test_runtime_callable_protected_acquisition_survives_value_transport(
 )
 def test_runtime_callable_import_requirements_survive_acquisition(source: str) -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     function = next(
         function
         for function in gen.to_json()["functions"]
@@ -1007,7 +1032,7 @@ def test_live_global_requirement_unions_imported_binding_with_builtin_fallback()
 ):
     gen = SimpleTIRGenerator(module_name="__main__")
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "from sys import gettrace as __import__\ndef f():\n    return __import__\n"
         )
     )
@@ -1029,7 +1054,7 @@ def test_runtime_protected_builtin_parameter_shadows_are_not_stamped(
     name: str,
 ) -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(f"def f({name}):\n    return {name}\n"))
+    gen.visit(gen.prepare_source(f"def f({name}):\n    return {name}\n"))
     function = next(
         function
         for function in gen.to_json()["functions"]
@@ -1094,7 +1119,7 @@ def test_runtime_callable_protected_acquisition_covers_reflection_gateways(
         f"    return {expression}\n"
     )
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     function = next(
         function
         for function in gen.to_json()["functions"]
@@ -1168,7 +1193,7 @@ def test_runtime_protected_gateway_callable_identity_is_stamped_at_acquisition(
     transport: str, source: str, expected_kind: WireOpKind
 ) -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     function = next(
         function
         for function in gen.to_json()["functions"]
@@ -1189,7 +1214,7 @@ def test_runtime_protected_gateway_callable_identity_is_stamped_at_acquisition(
 def test_foreign_import_keeps_recursive_gateway_dispatch_dynamic() -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "import operator as op\n"
             "def f():\n"
             "    direct = op.attrgetter\n"
@@ -1242,7 +1267,7 @@ def test_runtime_protected_gateway_from_import_stamps_import_and_global_load(
 ) -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             f"from {module_name} import {attr_name} as gateway\n"
             "def f():\n"
             "    return gateway\n"
@@ -1261,7 +1286,7 @@ def test_runtime_protected_gateway_from_import_stamps_import_and_global_load(
 def test_runtime_gateway_deferred_global_class_receiver_is_fail_closed() -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "class Safe:\n"
             "    attrgetter = 1\n"
             "def f():\n"
@@ -1289,7 +1314,7 @@ def test_runtime_gateway_deferred_global_class_receiver_is_fail_closed() -> None
 def test_runtime_callable_reflection_gateways_fail_closed_for_deferred_class() -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "class Safe:\n"
             "    def __init__(self):\n"
             "        self._getframe = 1\n"
@@ -1320,7 +1345,9 @@ def test_runtime_callable_reflection_gateways_fail_closed_for_deferred_class() -
 
 def test_live_getattr_acquisition_retains_requirements_for_safe_literal() -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse('def f(value):\n    return getattr(value, "safe_name")\n'))
+    gen.visit(
+        gen.prepare_source('def f(value):\n    return getattr(value, "safe_name")\n')
+    )
     function = next(
         function
         for function in gen.to_json()["functions"]
@@ -1350,6 +1377,17 @@ def test_live_getattr_acquisition_retains_requirements_for_safe_literal() -> Non
             "    after = s._getframe\n"
             "    return before, after\n",
             ".f",
+            0,
+        ),
+        (
+            "async-local-shadow-after-import",
+            "async def f(value):\n"
+            "    import sys as s\n"
+            "    before = s._getframe\n"
+            "    s = value\n"
+            "    after = s._getframe\n"
+            "    return before, after\n",
+            ".f_poll",
             1,
         ),
         (
@@ -1388,7 +1426,7 @@ def test_runtime_callable_provenance_stops_exactly_at_lexical_rebinding(
         namespace_premise=_CLOSED_NO_FRAME_WRITER,
     )
     gen.namespace_own_writes = rust_own_namespace_writes(source)
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     function = next(
         function
         for function in gen.to_json()["functions"]
@@ -1401,6 +1439,20 @@ def test_runtime_callable_provenance_stops_exactly_at_lexical_rebinding(
         and op.get("runtime_symbol") == "molt_getframe"
     ]
     assert len(frame_reads) == expected_exact_reads, (scope, frame_reads)
+    if scope == "local-shadow-after-import":
+        assert (
+            len(
+                [
+                    op
+                    for op in function["ops"]
+                    if op["kind"] == "get_attr_generic_obj"
+                    and op.get("s_value") == "_getframe"
+                    and op.get("runtime_requirement_bits", 0)
+                    & SIMPLEIR_RUNTIME_REQUIREMENT_FRAME_INTROSPECTION
+                ]
+            )
+            == 2
+        )
     if expected_exact_reads == 0:
         assert not any(
             op.get("runtime_symbol") == "molt_getframe" for op in function["ops"]
@@ -1415,7 +1467,7 @@ def test_runtime_callable_provenance_stops_exactly_at_lexical_rebinding(
 def test_branch_local_import_stamps_the_acquisition_without_downstream_taint() -> None:
     gen = SimpleTIRGenerator(module_name="__main__")
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "def f(flag):\n"
             "    if flag:\n"
             "        from sys import _getframe as gf\n"
@@ -1460,7 +1512,7 @@ def test_captured_imports_are_mutable_activation_inputs(
         + "\n    return inner\n"
     )
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ops = next(
         function["ops"]
         for function in gen.to_json()["functions"]
@@ -1489,7 +1541,7 @@ except NameError:
     marker = 1
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     ops = next(func["ops"] for func in ir["functions"] if func["name"] == "molt_main")
 
@@ -1507,7 +1559,7 @@ def make():
     return Point(3)
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     ops = next(
         func["ops"] for func in ir["functions"] if func["name"].endswith(".make")
@@ -1516,10 +1568,9 @@ def make():
     assert not any(op.get("kind") == "object_new_bound" for op in ops)
     (callee,) = _module_global_reads_named(ops, "Point")
     assert any(
-        op["kind"] == "call_class_candidate"
+        op["kind"] == "call_func"
         and op.get("args")
         and op["args"][0] == callee["out"]
-        and op["s_value"] == "py.__main__.Point___init__"
         and op.get("type_hint") != "Point"
         for op in ops
     )
@@ -1544,7 +1595,7 @@ inherited = Inherited(3)
 overridden = Overridden(4)
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     ops = next(func["ops"] for func in ir["functions"] if func["name"] == "molt_main")
 
@@ -1598,7 +1649,7 @@ def f(xs):
         return 0
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     ops = next(func["ops"] for func in ir["functions"] if func["name"].endswith("f"))
 
@@ -1651,7 +1702,7 @@ def _home_slots(ops: list[dict], kind: WireOpKind) -> set[int]:
 
 def _lowered_function(source: str, suffix: str, **options: object) -> dict:
     gen = SimpleTIRGenerator(module_name="__main__", **options)
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     return next(
         func for func in gen.to_json()["functions"] if func["name"].endswith(suffix)
     )
@@ -1749,7 +1800,7 @@ def make(x):
     yield x
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     functions = gen.to_json()["functions"]
     f = next(func for func in functions if func["name"].endswith(".f"))
     g = next(func for func in functions if func["name"].endswith(".g"))
@@ -1782,7 +1833,7 @@ def suspended():
     yield 1
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     functions = gen.to_json()["functions"]
 
     def by_suffix(suffix: str) -> dict:
@@ -1944,7 +1995,7 @@ def f():
         target_python >= (3, 13)
     )
     assert gen._builtin_exception_is_available("WindowsError") == (platform == "win32")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ops = next(
         func["ops"] for func in gen.to_json()["functions"] if func["name"].endswith("f")
     )
@@ -1985,7 +2036,7 @@ def f(cm):
     return x
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     ops = next(func["ops"] for func in ir["functions"] if func["name"].endswith("f"))
 
@@ -2023,7 +2074,7 @@ def f(cm):
     return x
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     kinds = [
         op.get("kind")
@@ -2050,7 +2101,7 @@ def test_try_finally_opens_its_level_only_on_the_exceptional_side(
         f"def f():\n    try:\n        work()\n{clause}    finally:\n        done()\n"
     )
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     kinds = [
         op.get("kind")
@@ -2063,10 +2114,10 @@ def test_try_finally_opens_its_level_only_on_the_exceptional_side(
     # Zero-cost: no region opens with a push; every level opens right after
     # a region end (the handler, or a guarded body's failure continuation).
     assert all(kinds[idx - 1] == "try_end" for idx in pushes)
-    # The exceptional finally copy publishes the pending exception into the
-    # try's level (and a handler publishes and restores its own); the normal
-    # copy has no level to write, one write fewer than a pushed try.
-    assert kinds.count("exception_context_set") == (3 if handlers else 1)
+    # The exceptional finally copy and each matched handler publish once.
+    # Popping the handler restores the previous context. The normal finally
+    # copy must never overwrite it.
+    assert kinds.count("exception_context_set") == (2 if handlers else 1)
 
 
 def test_rebound_same_module_class_call_keeps_runtime_lookup() -> None:
@@ -2079,7 +2130,7 @@ Point = int
 value = Point(3)
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     ops = next(func["ops"] for func in ir["functions"] if func["name"] == "molt_main")
 
@@ -2096,7 +2147,7 @@ ns = globals()
 value = Point(3)
 """
     gen = SimpleTIRGenerator(module_name="__main__")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     ops = next(func["ops"] for func in ir["functions"] if func["name"] == "molt_main")
 
@@ -2126,7 +2177,7 @@ def main():
         i += 1
 """
     gen = SimpleTIRGenerator(module_name="__main__", target_python=target_python)
-    gen.visit(ast.parse(source.replace("LOOP", loop)))
+    gen.visit(gen.prepare_source(source.replace("LOOP", loop)))
     ir = gen.to_json()
     func_ops = next(
         func["ops"] for func in ir["functions"] if func["name"] == "py.__main__.main"
@@ -2158,10 +2209,7 @@ def main():
         elif op in callees:
             assert loop_exits and loop_exits[-1]
             checked_callees.add(op["out"])
-        elif (
-            kind == "call_class_candidate"
-            and op.get("args", [None])[0] in checked_callees
-        ):
+        elif kind == "call_func" and op.get("args", [None])[0] in checked_callees:
             assert loop_exits and loop_exits[-1]
             called_callees.add(op["args"][0])
     assert called_callees == {op["out"] for op in callees}
@@ -2197,7 +2245,7 @@ def test_serialization_keeps_dynamic_arithmetic_inside_source_loop() -> None:
 
 def _stateful_polls(source: str) -> dict[str, list[MoltOp]]:
     gen = SimpleTIRGenerator()
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     return {
         name: function["ops"]
         for name, function in gen.funcs_map.items()
@@ -2252,7 +2300,7 @@ def test_values_read_after_a_resume_inside_a_loop_are_defined(source: str) -> No
     # SimpleIR verifier checks every read is defined on every path of that form
     # (HF-104), and that each stateful poll still dispatches unsplit.
     gen = SimpleTIRGenerator()
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     verification = verify_frontend_tir(ir)
     assert verification.ok, verification.errors
@@ -2273,7 +2321,16 @@ def test_dictionary_display_uses_strict_mapping_primitive() -> None:
         "def f(mapping):\n    return {1: 2, **mapping, 3: 4, **mapping}\n", "f"
     )
     operations = function["ops"]
-    assert sum(op["kind"] == "dict_unpack" for op in operations) == 2
+    # CPython also merges the explicit key run after **mapping as a
+    # temporary dictionary. Check both user operands independently of it.
+    temporaries = {op["out"] for op in operations if op["kind"] == "dict_new"}
+    assert (
+        sum(
+            op["kind"] == "dict_unpack" and op["args"][1] not in temporaries
+            for op in operations
+        )
+        == 2
+    )
     assert not any(op["kind"] == "dict_update" for op in operations)
     for op in operations:
         if op["kind"] == "dict_unpack":
@@ -2281,9 +2338,16 @@ def test_dictionary_display_uses_strict_mapping_primitive() -> None:
 
 
 def test_general_dictionary_update_keeps_pair_iterable_primitive() -> None:
-    function = _lowered_function(
-        "def f(pairs):\n    value = {}\n    value.update(pairs)\n    return value\n",
-        "f",
+    source = (
+        "def f(pairs):\n    value = {}\n    value.update(pairs)\n    return value\n"
+    )
+    gen = SimpleTIRGenerator(
+        module_name="__main__", namespace_premise=_CLOSED_NO_FRAME_WRITER
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
+    gen.visit(gen.prepare_source(source))
+    function = next(
+        fn for fn in gen.to_json()["functions"] if fn["name"].endswith(".f")
     )
     assert any(op["kind"] == "dict_update" for op in function["ops"])
     assert not any(op["kind"] == "dict_unpack" for op in function["ops"])

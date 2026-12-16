@@ -593,6 +593,46 @@ fn abc_init_impl(_py: &crate::PyToken<'_>, cls_bits: u64) -> Result<(), u64> {
     dec_ref_bits(_py, cache_bits);
     dec_ref_bits(_py, neg_cache_bits);
     dec_ref_bits(_py, direct_subclasses_bits);
+    // ABCMeta consumes the flag even if it is not an exact int.
+    let class = maybe_ptr_from_bits(cls_bits).expect("validated ABC");
+    let none = MoltObject::none().bits();
+    if let Some(dict) = maybe_ptr_from_bits(unsafe { class_dict_bits(class) })
+        && let Some(entry) = unsafe {
+            crate::object::ops::dict_del_deferred(
+                _py,
+                dict,
+                crate::NameId::DunderAbcTpflags.bits(_py),
+            )
+        }
+        .map_err(|()| none)?
+    {
+        let [key, flags] = entry.into_owned_storage();
+        dec_ref_bits(_py, key);
+        let flags = crate::builtins::exceptions::ExceptionValue::adopt(_py, flags);
+        if type_of_bits(_py, flags.bits()) == builtin_classes(_py).int {
+            use crate::object::class_storage::{
+                COLLECTION_FLAGS, PatternFlags, class_register_collection,
+            };
+            let raw = crate::to_i64(obj_from_bits(flags.bits()))
+                .and_then(|v| std::os::raw::c_long::try_from(v).ok())
+                .ok_or_else(|| {
+                    raise_exception::<u64>(
+                        _py,
+                        BuiltinExc::OverflowError,
+                        "Python int too large to convert to C long",
+                    )
+                })?;
+            let flags = raw as PatternFlags & COLLECTION_FLAGS;
+            if flags == COLLECTION_FLAGS {
+                return Err(raise_exception::<_>(
+                    _py,
+                    BuiltinExc::TypeError,
+                    "__abc_tpflags__ cannot be both Py_TPFLAGS_SEQUENCE and Py_TPFLAGS_MAPPING",
+                ));
+            }
+            unsafe { class_register_collection(class, flags) }.map_err(|_| none)?;
+        }
+    }
     Ok(())
 }
 
@@ -1100,6 +1140,17 @@ pub(crate) fn molt_abc_register_attached_body(
             return bits;
         }
         let _ = abc_counter_inc(_py);
+        unsafe {
+            use crate::object::class_storage::{class_pattern_flags, class_register_collection};
+            if class_register_collection(
+                maybe_ptr_from_bits(subclass_bits).expect("validated subclass"),
+                class_pattern_flags(maybe_ptr_from_bits(cls_bits).expect("validated ABC")),
+            )
+            .is_err()
+            {
+                return MoltObject::none().bits();
+            }
+        }
         if let Err(bits) = abc_sync_negative_cache_version(_py, cls_bits) {
             return bits;
         }

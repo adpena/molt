@@ -1,10 +1,5 @@
-//! TIR -> SimpleIR lowering.
-//!
-//! This module is the canonical custody boundary for projecting optimized TIR
-//! back into the SimpleIR stream used by source-level transformations,
-//! the structural splitter and explicit diagnostic and round-trip consumers.  It preserves SimpleIR naming facts, labels, structured
-//! control flow, exception edges, and non-semantic backend metadata without
-//! duplicating ownership or representation authority.
+//! Test fixtures for the remaining SimpleIR producers and their lift.
+//! Product compilation keeps SSA through finalization and code generation.
 
 mod cfg;
 mod cleanup;

@@ -1,7 +1,8 @@
 """Guarded builtin specialization in functions (HF-79).
 
-A builtin read inside a function is a live lookup, so the frontend may only
-specialize it behind ``molt_guard_builtin_bindings``. These tests pin where the
+A published positional call captures its callee before evaluating arguments.
+The visitor still specializes suspended bodies behind a binding guard when
+it lacks a closed namespace proof. These tests pin where the
 guard sits, what one guard covers, and that the fallback arm is the dynamic
 lookup and call. ``tests/differential/basic/builtin_binding_guards.py`` and
 the ``builtin_binding_guards_matrix_*.py`` rotations prove the runtime
@@ -86,7 +87,7 @@ def _premise_ops(
         namespace_premise=premise,
     )
     generator.namespace_own_writes = rust_own_namespace_writes(source)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     (function,) = [
         f for f in generator.to_json()["functions"] if f["name"].endswith(suffix)
     ]
@@ -165,7 +166,9 @@ top = len([1])
 
 
 def test_builtin_call_is_specialized_only_in_the_guarded_arm() -> None:
-    ops = _ops("def size(xs: list[int]) -> int:\n    return len(xs)\n", "size")
+    ops = _ops(
+        "async def size(xs: list[int]) -> int:\n    return len(xs)\n", "size_poll"
+    )
     (guard,) = _guards(ops)
     assert _guard_mask(ops, guard) == _bit("len")
     fast, slow = _arms(ops, guard)
@@ -177,9 +180,17 @@ def test_builtin_call_is_specialized_only_in_the_guarded_arm() -> None:
 
 def test_guard_precedes_argument_evaluation() -> None:
     ops = _ops(
-        "def show(callback):\n    print('x', callback())\n",
-        "show",
+        "async def show(callback):\n    print('x', callback())\n",
+        "show_poll",
     )
+    live = _ops("def show(callback):\n    print('x', callback())\n", "show")
+    (read,) = [op for op in live if op["kind"] == "module_get_global"]
+    callback, call = [op for op in live if op["kind"] == "call_func"]
+    assert _global_reads(live) == ["print"]
+    assert live.index(read) < live.index(callback) < live.index(call)
+    assert call["args"][0] == read["out"]
+    assert call["args"][-1] == callback["out"]
+
     (guard,) = _guards(ops)
     guard_index = ops.index(guard)
     calls = [
@@ -197,9 +208,9 @@ def test_guard_precedes_argument_evaluation() -> None:
 
 def test_one_guard_covers_reads_that_precede_any_python_code() -> None:
     ops = _ops(
-        "def nested(xs):\n    total = 0\n    for i in range(len(xs)):\n"
+        "async def nested(xs):\n    total = 0\n    for i in range(len(xs)):\n"
         "        total += i\n    return total\n",
-        "nested",
+        "nested_poll",
     )
     (guard,) = _guards(ops)
     assert _guard_mask(ops, guard) == _bit("range", "len")
@@ -212,15 +223,15 @@ def test_one_guard_covers_reads_that_precede_any_python_code() -> None:
 
 def test_a_python_callback_ends_coverage() -> None:
     ops = _ops(
-        "def check(probe):\n    return isinstance(probe.value, int)\n",
-        "check",
+        "async def check(probe):\n    return isinstance(probe.value, int)\n",
+        "check_poll",
     )
     (guard,) = _guards(ops)
     # The attribute load may run a property that rebinds `int`.
     assert _guard_mask(ops, guard) == _bit("isinstance")
     covered = _ops(
-        "def check(value):\n    return isinstance(value, int)\n",
-        "check",
+        "async def check(value):\n    return isinstance(value, int)\n",
+        "check_poll",
     )
     (covered_guard,) = _guards(covered)
     assert _guard_mask(covered, covered_guard) == _bit("isinstance", "int")
@@ -254,28 +265,28 @@ def test_regions_with_nested_scopes_stay_dynamic() -> None:
 
 
 def test_shadowing_matrix_probes_compile_behind_guards() -> None:
-    """Each probe the shadowing matrix rebinds starts on the guarded arm.
-
-    The matrix rotations compare with CPython, which has no guard, so they
-    cannot see which arm ran. This pins that every probe they shadow is a
-    guarded call: a shadow then switches it from the specialized arm to the
-    generic one, rather than exercising only the dynamic lowering.
-    """
+    """Exercise the live callee and the guarded call under each matrix write."""
     expected = {
-        "size": _bit("len"),
-        "to_int": _bit("int"),
-        "is_int": _bit("isinstance", "int"),
+        "size": ["len"],
+        "to_int": ["int"],
+        "is_int": ["isinstance", "int"],
     }
     for module, prefix in (("guarded.py", ""), ("matrix.py", "builtins_")):
         source = (MATRIX_SUPPORT / module).read_text(encoding="utf-8")
-        for name, mask in expected.items():
+        for name, reads in expected.items():
             ops = _ops(source, f".{prefix}{name}")
-            (guard,) = _guards(ops)
-            assert _guard_mask(ops, guard) == mask, (module, name)
+            assert _global_reads(ops) == reads
+            loads = [op["out"] for op in ops if op["kind"] == "module_get_global"]
+            (call,) = [op for op in ops if op["kind"] == "call_func"]
+            assert call["args"][0] == loads[0]
+            assert call["args"][2:] == loads[1:]
+            suspended = _ops(source, f".{prefix}{name}_suspended_poll")
+            (guard,) = _guards(suspended)
+            assert _guard_mask(suspended, guard) == _bit(*reads), (module, name)
 
 
 COUNT_STRINGS = """
-def run(objs, n):
+async def run(objs, n):
     count = 0
     for i in range(n):
         if isinstance(objs[i & 63], str):
@@ -286,7 +297,7 @@ def run(objs, n):
 
 def test_closed_premise_proves_builtins_without_guard_or_lookup() -> None:
     """HF-226: the flow's exact identity replaces the runtime guard."""
-    ops = _premise_ops(COUNT_STRINGS, "run")
+    ops = _premise_ops(COUNT_STRINGS, "run_poll")
     assert not _guards(ops)
     assert _global_reads(ops) == []
     kinds = _kinds(ops)
@@ -294,7 +305,7 @@ def test_closed_premise_proves_builtins_without_guard_or_lookup() -> None:
     assert kinds.count("loop_start") == 1 and "loop_index_start" in kinds
     assert {"builtin_type", "isinstance"} <= set(kinds)
     # Standalone compilation has no graph premise and keeps both guards.
-    standalone = _ops(COUNT_STRINGS, "run")
+    standalone = _ops(COUNT_STRINGS, "run_poll")
     assert len(_guards(standalone)) == 2
     assert "str" in _global_reads(standalone)
 
@@ -321,13 +332,13 @@ def test_closed_premise_proves_builtins_without_guard_or_lookup() -> None:
 def test_any_writer_keeps_the_live_read(
     prefix: str, premise: PythonNamespacePremise
 ) -> None:
-    ops = _premise_ops(prefix + COUNT_STRINGS, "run", premise)
+    ops = _premise_ops(prefix + COUNT_STRINGS, "run_poll", premise)
     assert "str" in _global_reads(ops)
     assert "builtin_type" not in _kinds(ops)
 
 
 def test_mapping_writer_withdraws_every_builtin_proof() -> None:
-    ops = _premise_ops("__builtins__ = {}\n" + COUNT_STRINGS, "run")
+    ops = _premise_ops("__builtins__ = {}\n" + COUNT_STRINGS, "run_poll")
     # range keeps its guard; the loop is the guarded fast/slow pair again.
     assert _guard_mask(ops, _guards(ops)[0]) & _bit("range")
 
@@ -359,8 +370,8 @@ def test_unproved_catalogued_builtin_calls_its_live_binding() -> None:
     `__builtins__` writer could not replace it (CPython calls the writer's
     object). The typed identity now requires a proof for the named lowering.
     """
-    source = "__builtins__ = {}\ndef check(value):\n    return isinstance(value, int)\n"
-    for ops in (_premise_ops(source, "check"), _ops(source, "check")):
+    source = "__builtins__ = {}\nasync def check(value):\n    return isinstance(value, int)\n"
+    for ops in (_premise_ops(source, "check_poll"), _ops(source, "check_poll")):
         (guard,) = _guards(ops)
         fast, slow = _arms(ops, guard)
         assert "isinstance" in _kinds(fast)
@@ -428,11 +439,11 @@ def test_every_named_builtin_lowering_requires_its_proof(
     `builtins` member writer could not replace `type` or `ord` (CPython calls
     the writer's object).
     """
-    source = f"def f(x):\n    return {expression}\n"
-    proved = _premise_ops(source, "f")
+    source = f"async def f(x):\n    return {expression}\n"
+    proved = _premise_ops(source, "f_poll")
     assert operation in _kinds(proved)
     assert not _guards(proved) and name not in _global_reads(proved)
-    ops = _premise_ops(source, "f", _member_writer(name))
+    ops = _premise_ops(source, "f_poll", _member_writer(name))
     guards = _guards(ops)
     if name in BUILTIN_BINDING_GUARD_BITS:
         # The guard's fast arm proves the read; its slow arm has no proof.
@@ -450,7 +461,7 @@ def test_every_named_builtin_lowering_requires_its_proof(
 def test_closed_premise_proves_every_family_without_guard_or_lookup() -> None:
     names = [name for name, _, _ in NAMED_LOWERINGS]
     body = ", ".join(expression for _, expression, _ in NAMED_LOWERINGS)
-    ops = _premise_ops(f"def f(x):\n    return {body}\n", "f")
+    ops = _premise_ops(f"async def f(x):\n    return {body}\n", "f_poll")
     assert not _guards(ops)
     assert not set(names) & set(_global_reads(ops))
 

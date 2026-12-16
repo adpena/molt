@@ -29,8 +29,8 @@ Two gaps stop a mechanical rename:
 
 - **G1. Non-word signatures have no identity.** `RuntimeFn` covers only rows whose wasm32
   signature is all `i64` (`runtime_fn_specs`, `tools/wasm_abi_gen/manifest.py:1095`). The native
-  backends call 14 entries that pass a pointer or return an `i32` status or a pointer:
-  `get_attr_object`, `get_attr_object_ic`, `get_attr_special`, `set_attr_object_ic`,
+  backends call 13 entries that pass a pointer or return an `i32` status or a pointer:
+  `get_attr_object`, `get_attr_object_ic`, `set_attr_object_ic`,
   `del_attr_object`, `load_method`, `load_super_method`, `dict_from_pairs`, `string_from_bytes`,
   `bytes_from_bytes`, `bigint_from_bytes`, `bytes_as_ptr`, `handle_resolve`, `sleep_register`.
   The manifest spells a native pointer as wasm32 `i32`, so an `i32` result is ambiguous: a status

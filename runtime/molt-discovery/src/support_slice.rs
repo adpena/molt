@@ -56,6 +56,12 @@ fn definition_name(tree: &Tree, statement: NodeId) -> Option<&str> {
     }
 }
 
+/// The top-level names a support module binds: the names a slice root or
+/// a cross-module read can select.
+pub fn support_binding_names(tree: &Tree) -> BTreeSet<Box<str>> {
+    support_bindings(tree).into_keys().collect()
+}
+
 /// `top_level_support_bindings`: each top-level name and the statement
 /// that last binds it.
 fn support_bindings(tree: &Tree) -> BTreeMap<Box<str>, NodeId> {
@@ -114,12 +120,15 @@ fn import_bound_names(tree: &Tree, statement: NodeId) -> BTreeSet<Box<str>> {
     }
 }
 
-/// Prune a canonical tree to the slice its support `roots` reach
-/// (`prune_native_support_module`).
-///
-/// Returns the sorted roots no top-level statement binds; the tree is then
-/// left unchanged, and Python refuses the selection.
-pub fn prune_support_slice(tree: &mut Tree, roots: &[Box<str>]) -> Result<(), Vec<Box<str>>> {
+/// The top-level statements `roots` reach, and every name their bodies load.
+struct Reach {
+    bindings: BTreeMap<Box<str>, NodeId>,
+    reachable: BTreeSet<Box<str>>,
+    loaded: BTreeSet<Box<str>>,
+}
+
+/// Returns the sorted roots no top-level statement binds.
+fn reach(tree: &Tree, roots: &[Box<str>]) -> Result<Reach, Vec<Box<str>>> {
     let bindings = support_bindings(tree);
     let root_set: BTreeSet<Box<str>> = roots
         .iter()
@@ -136,7 +145,7 @@ pub fn prune_support_slice(tree: &mut Tree, roots: &[Box<str>]) -> Result<(), Ve
     }
     let mut reachable = root_set.clone();
     let mut queue: Vec<Box<str>> = root_set.into_iter().collect();
-    let mut needed_imports = BTreeSet::new();
+    let mut loaded = BTreeSet::new();
     let mut visited = BTreeSet::new();
     while let Some(current) = queue.pop() {
         let definition = bindings[&current];
@@ -150,8 +159,140 @@ pub fn prune_support_slice(tree: &mut Tree, roots: &[Box<str>]) -> Result<(), Ve
                 queue.push(reference.clone());
             }
         }
-        needed_imports.append(&mut names);
+        loaded.append(&mut names);
     }
+    Ok(Reach {
+        bindings,
+        reachable,
+        loaded,
+    })
+}
+
+/// One read of another module's top-level name: `(module, name)`.
+pub type ImportRead = (Box<str>, Box<str>);
+
+/// The top-level names a slice reads from other modules
+/// (`_native_support_function_roots_by_module`): `(module, name)` for each
+/// load in a reached statement of a name `from module import name` binds,
+/// and for each `alias.name` where `import module as alias` binds `alias`.
+/// `from . import child` binds a module. Relative imports resolve against
+/// `package`; one that leaves it reads nothing.
+pub fn support_import_reads(
+    tree: &Tree,
+    roots: &[Box<str>],
+    package: Option<&str>,
+) -> Result<BTreeSet<ImportRead>, Vec<Box<str>>> {
+    let reach = reach(tree, roots)?;
+    let mut names: BTreeMap<Box<str>, (Box<str>, Box<str>)> = BTreeMap::new();
+    let mut modules: BTreeMap<Box<str>, Box<str>> = BTreeMap::new();
+    for statement in module_body(tree) {
+        match tree.node(statement) {
+            Node::Import { names: aliases, .. } => {
+                for &alias in aliases {
+                    if let Node::Alias { name, asname } = tree.node(alias) {
+                        let module = match asname {
+                            Some(_) => name.clone(),
+                            None => name.split('.').next().unwrap_or(name).into(),
+                        };
+                        modules.insert(tree.import_binding(alias).into(), module);
+                    }
+                }
+            }
+            Node::ImportFrom {
+                module,
+                names: aliases,
+                level,
+                ..
+            } => {
+                let Some(source) = resolve_import_from(module.as_deref(), *level, package) else {
+                    continue;
+                };
+                for &alias in aliases {
+                    let Node::Alias { name, asname } = tree.node(alias) else {
+                        continue;
+                    };
+                    if &**name == "*" {
+                        continue;
+                    }
+                    let bound = asname.clone().unwrap_or_else(|| name.clone());
+                    if module.is_none() {
+                        modules.insert(bound, format!("{source}.{name}").into());
+                    } else {
+                        names.insert(bound, (source.clone(), name.clone()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut reads: BTreeSet<(Box<str>, Box<str>)> = reach
+        .loaded
+        .iter()
+        .filter_map(|name| names.get(name).cloned())
+        .collect();
+    let definitions: BTreeSet<NodeId> = reach
+        .reachable
+        .iter()
+        .map(|name| reach.bindings[name])
+        .collect();
+    for definition in definitions {
+        let mut pending: Vec<NodeId> = match tree.node(definition) {
+            Node::FunctionDef { decorator_list, .. } | Node::ClassDef { decorator_list, .. } => {
+                tree.children(definition)
+                    .into_iter()
+                    .filter(|child| !decorator_list.contains(child))
+                    .collect()
+            }
+            _ => vec![definition],
+        };
+        while let Some(node) = pending.pop() {
+            if let Node::Attribute { value, attr, .. } = tree.node(node)
+                && let Node::Name { id, .. } = tree.node(*value)
+                && let Some(module) = modules.get(id)
+            {
+                reads.insert((module.clone(), attr.clone()));
+            }
+            tree.node(node).for_each_child(|child| pending.push(child));
+        }
+    }
+    Ok(reads)
+}
+
+/// The absolute module an `ImportFrom` names: `level` dots strip
+/// `level - 1` trailing parts of `package`.
+fn resolve_import_from(
+    module: Option<&str>,
+    level: u32,
+    package: Option<&str>,
+) -> Option<Box<str>> {
+    if level == 0 {
+        return module.map(Into::into);
+    }
+    let mut parts: Vec<&str> = package?.split('.').collect();
+    for _ in 1..level {
+        parts.pop()?;
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let base = parts.join(".");
+    Some(match module {
+        Some(module) => format!("{base}.{module}").into(),
+        None => base.into(),
+    })
+}
+
+/// Prune a canonical tree to the slice its support `roots` reach
+/// (`prune_native_support_module`).
+///
+/// Returns the sorted roots no top-level statement binds; the tree is then
+/// left unchanged, and Python refuses the selection.
+pub fn prune_support_slice(tree: &mut Tree, roots: &[Box<str>]) -> Result<(), Vec<Box<str>>> {
+    let Reach {
+        reachable,
+        loaded: needed_imports,
+        ..
+    } = reach(tree, roots)?;
     let mut body = Vec::new();
     for statement in module_body(tree) {
         match tree.node(statement) {

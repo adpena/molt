@@ -1221,7 +1221,7 @@ fn unrolls_real_multiarg_header_with_accumulator() {
     // away there is no structured loop region, and any leftover `LoopEnd`
     // marker (none here, but exercised by the dead-marker test) would make
     // the back-conversion abort.
-    let _simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
+    let _simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
 }
 
 /// Negative step on the multi-arg shape: `for i in range(3,0,-1): total += i`
@@ -1313,7 +1313,7 @@ fn dead_loop_end_block_is_not_a_second_preheader() {
         "no orphaned LoopEnd role may remain after the loop is unrolled away"
     );
     crate::tir::verify::verify_function(&func).expect("verifier");
-    let _simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
+    let _simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
 }
 
 /// Recognizer refusal: a non-constant `stop` (not a ConstInt) yields `None`
@@ -1538,7 +1538,7 @@ fn unrolled_inplace_add_shared_exit_round_trips_to_simple_ir() {
     // The back-conversion must terminate without panicking on the unrolled,
     // shared-exit, store-slot-bearing IR, and leave NO loop markers (a stray
     // loop_start/loop_end would make the native loop reconstruction hang).
-    let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
+    let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
     for op in &simple {
         assert!(
             !matches!(

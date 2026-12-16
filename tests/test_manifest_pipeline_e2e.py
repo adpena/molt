@@ -442,10 +442,10 @@ def test_native_build_diagnostics_observe_held_module_initializers(
     report = json.loads(diagnostics.read_text(encoding="utf-8"))
     stages = report["frontend_parallel"]
     assert "provider" in stages["rust_module_initializer_owners"]
-    assert (
-        stages["rust_module_initializer_source_lowering"]["provider"]["python_bodies"]
-        == 1
-    )
+    provider = stages["rust_module_initializer_source_lowering"]["provider"]
+    assert provider["rust_module_initializers"] == 1
+    assert provider["rust_bodies"] == 2  # Initializer and Value.read.
+    assert "python_bodies" not in provider
     assert stages["backend_link_projection"] == "held"
     analysis = report["binary_image_analysis"]["backend_ir"]
     assert analysis["source_sites"]["attributed_op_count"] > 0

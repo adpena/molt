@@ -343,10 +343,8 @@ fn assert_callback_rewrite_preserves_oracle(mut function: FunctionIR) -> Functio
     // These source rewrite fixtures intentionally run before final-only expansion.
     // Re-emit just this fixture to check its source-level rewrites below.
     let mut source = finalized.ir().functions[0].clone();
-    source.ops = crate::tir::lower_to_simple::lower_to_simple_ir(
-        &Default::default(),
-        finalized.bodies().next().unwrap(),
-    );
+    source.ops =
+        crate::tir::lower_to_simple::lower_to_simple_ir(finalized.bodies().next().unwrap());
     source
 }
 
@@ -956,7 +954,15 @@ fn rewritten_dump_can_show_a_final_only_operation() {
         .block_mut(function.entry_block)
         .ops
         .push(TirOp::new(OpCode::RecursionRelease, vec![], vec![]));
-    let text = super::super::program_pipeline::rewritten_ir_text(&Default::default(), &function);
+    use super::super::program_pipeline::rewritten_ir_text;
+    let mut ordinary = function.clone();
+    ordinary.name = "ordinary".into();
+    ordinary.block_mut(ordinary.entry_block).ops.clear();
+    let bodies = [&ordinary, &function];
+    assert!(rewritten_ir_text(bodies.into_iter(), "absent").is_none());
+    let plain = rewritten_ir_text(bodies.into_iter(), "ordinary").unwrap();
+    assert!(plain.contains("func @ordinary"), "{plain}");
+    let text = rewritten_ir_text(bodies.into_iter(), "poll").unwrap();
     assert!(text.contains("recursion_release"), "{text}");
     assert!(text.contains("func @poll"), "{text}");
 }

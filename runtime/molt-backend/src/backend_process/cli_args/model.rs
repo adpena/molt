@@ -18,6 +18,8 @@ pub(crate) enum BackendCommand<'a> {
     /// `--stdio`: serve protocol requests on stdin and stdout, one JSON line
     /// each, until stdin closes (the daemon protocol's second carrier).
     Stdio,
+    /// One typed input with independent program selectors and a shared host policy.
+    Corpus,
     /// `--daemon --socket PATH`: serve compile jobs on a Unix socket.
     #[cfg(molt_backend_daemon)]
     Daemon {

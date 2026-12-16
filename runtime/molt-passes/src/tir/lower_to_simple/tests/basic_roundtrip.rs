@@ -72,7 +72,7 @@ fn module_slots_survive_ssa_sccp_gvn_and_have_bounded_raw_carriers() {
                 "symbolic binding must not fold to an ID"
             );
         }
-        function.ops = lower_to_simple_ir(&Default::default(), &tir);
+        function.ops = lower_to_simple_ir(&tir);
         let slots: Vec<_> = function
             .ops
             .iter()
@@ -148,7 +148,7 @@ fn owned_literal_payload_survives_repeated_ssa_sccp_roundtrips() {
         for _ in 0..2 {
             let mut tir = lower_to_tir(&Default::default(), &function);
             crate::tir::passes::sccp::run(&Default::default(), &mut tir);
-            function.ops = lower_to_simple_ir(&Default::default(), &tir);
+            function.ops = lower_to_simple_ir(&tir);
             let actual = function
                 .ops
                 .iter()
@@ -202,7 +202,7 @@ fn boxed_projection_preserves_independent_box_and_unbox_drop_obligations() {
             "independent owner {owner:?} must have a terminal release"
         );
     }
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert!(
         ops.iter()
             .any(|op| op.kind == molt_ir::OpKind::DropInserted)
@@ -239,7 +239,7 @@ fn discarded_boxing_effect_survives_simple_ir_roundtrip() {
         vec![],
     ));
     entry.terminator = Terminator::Return { values: vec![] };
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let boxed = ops
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::Box)
@@ -255,7 +255,7 @@ fn discarded_boxing_effect_survives_simple_ir_roundtrip() {
 #[test]
 fn linearize_simple_function_compiles() {
     let func = add_function();
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     // Must produce at least one op.
     assert!(!ops.is_empty(), "expected non-empty ops for add function");
 }
@@ -263,7 +263,7 @@ fn linearize_simple_function_compiles() {
 #[test]
 fn linearize_emits_return() {
     let func = add_function();
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let has_ret = ops.iter().any(|op| op.kind.is_return_terminator());
     assert!(has_ret, "expected a return op, got: {:?}", ops);
 }
@@ -298,10 +298,7 @@ fn callable_provenance_and_execution_context_survive_tir_roundtrip() {
         ..FunctionIR::default()
     };
 
-    let round_tripped = lower_to_simple_ir(
-        &Default::default(),
-        &lower_to_tir(&Default::default(), &func),
-    );
+    let round_tripped = lower_to_simple_ir(&lower_to_tir(&Default::default(), &func));
     let callable = round_tripped
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::ModuleGetAttr)
@@ -351,10 +348,7 @@ fn named_builtin_encoding_survives_repeated_tir_roundtrips() {
             ..FunctionIR::default()
         };
         for _ in 0..2 {
-            function.ops = lower_to_simple_ir(
-                &Default::default(),
-                &lower_to_tir(&Default::default(), &function),
-            );
+            function.ops = lower_to_simple_ir(&lower_to_tir(&Default::default(), &function));
             let builtin = function
                 .ops
                 .iter()
@@ -424,7 +418,7 @@ fn positional_runtime_candidate_keeps_dynamic_callee_and_custody() {
                 call.definition_facts().runtime_candidate,
                 admitted.then_some(candidate)
             );
-            func.ops = lower_to_simple_ir(&Default::default(), &tir);
+            func.ops = lower_to_simple_ir(&tir);
         }
     }
 }
@@ -519,7 +513,7 @@ fn source_call_argument_custody_survives_tir_roundtrip() {
         expected.each_ref().map(|custody| custody.as_deref())
     );
 
-    let lowered = lower_to_simple_ir(&Default::default(), &tir)
+    let lowered = lower_to_simple_ir(&tir)
         .into_iter()
         .filter(|op| {
             matches!(
@@ -588,10 +582,7 @@ fn every_runtime_requirement_carrier_survives_tir_roundtrip() {
         ..FunctionIR::default()
     };
 
-    let round_tripped = lower_to_simple_ir(
-        &Default::default(),
-        &lower_to_tir(&Default::default(), &func),
-    );
+    let round_tripped = lower_to_simple_ir(&lower_to_tir(&Default::default(), &func));
     for &kind in carrier_kinds {
         let op = round_tripped
             .iter()
@@ -631,10 +622,7 @@ fn every_runtime_symbol_carrier_survives_tir_roundtrip() {
         ..FunctionIR::default()
     };
 
-    let round_tripped = lower_to_simple_ir(
-        &Default::default(),
-        &lower_to_tir(&Default::default(), &func),
-    );
+    let round_tripped = lower_to_simple_ir(&lower_to_tir(&Default::default(), &func));
     for &kind in carrier_kinds {
         let op = round_tripped
             .iter()
@@ -660,7 +648,7 @@ fn lower_to_simple_emits_separate_drop_fact_markers() {
     func.drop_placement.exception_regions = true;
     func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
 
     assert_eq!(
         ops.iter().take(2).map(|op| op.kind).collect::<Vec<_>>(),
@@ -720,7 +708,7 @@ fn state_yield_resume_continuation_is_linearized_immediately_after_suspend() {
         },
     });
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let state_yield_idx = ops
         .iter()
         .position(|op| op.kind == molt_ir::OpKind::StateYield)
@@ -793,7 +781,7 @@ fn result_carrying_store_var_lowers_to_defined_alias_value() {
         };
     }
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
 
     let source_name = SimpleValueNames::canonical_value_name(source);
     let stored_name = SimpleValueNames::canonical_value_name(stored);
@@ -896,7 +884,7 @@ fn copy_var_reemission_uses_ssa_source_not_preserved_local_metadata() {
         };
     }
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let copied_name = SimpleValueNames::canonical_value_name(copied);
     let copy = ops
         .iter()
@@ -1040,7 +1028,7 @@ fn lower_shift_ops_use_runtime_simple_ir_names() {
         .push(TirOp::new(OpCode::Shr, vec![shl, ValueId(1)], vec![shr]));
     entry.terminator = Terminator::Return { values: vec![shr] };
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert!(ops.iter().any(|op| op.kind == molt_ir::OpKind::Lshift));
     assert!(ops.iter().any(|op| op.kind == molt_ir::OpKind::Rshift));
     assert!(!ops.iter().any(|op| op.kind == molt_ir::OpKind::Shl));
@@ -1070,7 +1058,7 @@ fn lower_import_with_operand_roundtrips_as_module_import() {
         values: vec![imported],
     };
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let import_op = ops
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::ModuleImportClosed)
@@ -1093,7 +1081,7 @@ fn assert_module_mutation_roundtrips(opcode: OpCode, simple_kind: molt_ir::OpKin
     ));
     entry.terminator = Terminator::Return { values: vec![] };
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let module_op = ops
         .iter()
         .find(|op| op.kind == simple_kind)
@@ -1150,7 +1138,7 @@ fn value_return_abi_survives_empty_and_unreachable_returns_without_payload_synth
             molt_ir::FunctionReturnAbi::Value,
         );
         func.block_mut(func.entry_block).terminator = terminator;
-        let ops = lower_to_simple_ir(&Default::default(), &func);
+        let ops = lower_to_simple_ir(&func);
         assert!(
             !ops.iter()
                 .any(|op| op.kind == molt_ir::OpKind::ConstNone || op.kind == molt_ir::OpKind::Ret)
@@ -1178,7 +1166,7 @@ fn value_return_abi_survives_empty_and_unreachable_returns_without_payload_synth
 #[test]
 fn ret_op_has_args_set() {
     let func = add_function();
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let ret_op = ops
         .iter()
         .find(|o| o.kind == molt_ir::OpKind::Ret)
@@ -1230,7 +1218,7 @@ fn tir_round_trip_preserves_ret_args() {
 
     let mut tir_func = lower_to_tir(&Default::default(), &func_ir);
     type_refine::refine_types(&mut tir_func);
-    let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
+    let round_tripped = lower_to_simple_ir(&tir_func);
 
     let ret_op = round_tripped
         .iter()
@@ -1332,7 +1320,7 @@ fn checked_add_two_result_round_trip_survives_relift() {
     );
 
     // Re-emit: same kind, same var/out convention, distinct outputs.
-    let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
+    let round_tripped = lower_to_simple_ir(&tir_func);
     let ca = round_tripped
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::CheckedAdd)
@@ -1418,7 +1406,7 @@ fn checked_mul_two_result_round_trip_survives_relift() {
         "overflow flag must refine to Bool"
     );
 
-    let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
+    let round_tripped = lower_to_simple_ir(&tir_func);
     let cm = round_tripped
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::CheckedMul)
@@ -1432,7 +1420,7 @@ fn checked_mul_two_result_round_trip_survives_relift() {
 #[test]
 fn linearize_emits_add_op() {
     let func = add_function();
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let has_add = ops.iter().any(|o| o.kind == molt_ir::OpKind::Add);
     assert!(has_add, "expected an 'add' op, got: {:?}", ops);
 }
@@ -1475,7 +1463,7 @@ fn linearize_multi_block_emits_labels() {
         terminator: Terminator::Return { values: vec![v2] },
     });
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let kinds: Vec<molt_ir::OpKind> = ops.iter().map(|o| o.kind).collect();
     // Simple CondBranch with both successors returning is now emitted
     // as structured if/else/end_if instead of labels + jumps.
@@ -1564,7 +1552,7 @@ fn loaded_method_receiver_prefix_preserves_ownership_through_roundtrip() {
             opcode_operand_ownership_table(prefix.opcode, 1),
             OperandOwnership::Consumed
         );
-        function.ops = lower_to_simple_ir(&Default::default(), &tir);
+        function.ops = lower_to_simple_ir(&tir);
         let prefix = function
             .ops
             .iter()

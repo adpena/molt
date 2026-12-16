@@ -7,6 +7,7 @@ pub mod drop_phase;
 pub mod exception_regions;
 pub mod fact_graph;
 pub mod lower_from_simple;
+#[cfg(any(test, feature = "test-util"))]
 pub mod lower_to_simple;
 pub mod module_phase;
 pub mod pass_delta;
@@ -22,6 +23,7 @@ pub use semantics::reference::{
 };
 #[cfg(feature = "reference")]
 pub use semantics::{ConstVal, literal};
+#[cfg(any(test, feature = "test-util"))]
 pub mod simple_value_names;
 pub mod ssa_update;
 pub mod translation_validator;

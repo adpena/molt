@@ -78,7 +78,7 @@ prefixes = [
     "runtime_init", "runtime_shutdown", "sys_set_version_info",
     "print_obj", "print_newline",
     "profile_",
-    "gen_locals", "get_awaitable", "iterator_throw", "task_new", "task_register_execution",
+    "gen_locals", "get_awaitable", "iterator_send", "iterator_throw", "task_new", "task_register_execution",
     "types_bootstrap",
     "abc_bootstrap", "collections_abc_runtime", "builtin_class_lookup",
     "capabilities_",

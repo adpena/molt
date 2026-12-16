@@ -7,9 +7,14 @@ import re
 from tools.generator_io import rustfmt_source
 
 from . import render_wire as _wire
+from .render_python import binary_image_facts
 from .frontend_effects import frame_location_kinds
 from .primitive_effects import render_primitive_effects_rs
-from .registration import registered_simpleir_kinds, frontend_kinds_for_wire_kind
+from .registration import (
+    frontend_kinds_for_wire_kind,
+    frontend_wire_kinds,
+    registered_simpleir_kinds,
+)
 from .runtime_calls import render_runtime_calls
 from .runtime_requirements import (
     INTEGER_SEMANTIC_ROLES,
@@ -43,6 +48,7 @@ from .render_rust_analysis import (
     _render_counted_loop_comparison_roles,
     _render_module_slot_promotion_roles,
     _render_operand_independent_result_type,
+    _render_text_conversion_exact_str,
     _render_range_devirt_role,
     _render_repr_raw_i64_seed_rules,
     _render_residual_tir_semantic_roles,
@@ -221,6 +227,38 @@ def _render_proof_kinds(data: dict) -> str:
     return "\n".join(lines)
 
 
+def _render_image_facts(data: dict) -> str:
+    categories = binary_image_facts(data)
+    fields = "".join(f"pub {field}: bool,\n" for field in categories)
+    aliases = {
+        alias: row["canonical"]
+        for row in data.get("kind", [])
+        for alias in row.get("aliases", [])
+    }
+
+    # This generator consumes the TOML spellings that define OpKind.
+    def facts(spelling: str) -> str:
+        canonical = aliases.get(spelling, spelling)
+        fields = ", ".join(
+            f"{field}: {str(canonical in kinds).lower()}"
+            for field, kinds in categories.items()
+        )
+        name = _wire.kind_ref(canonical) if canonical != spelling else "kind"
+        return f"BinaryImageFacts {{ canonical: {name}, {fields} }}"
+
+    return (
+        "#[derive(Clone, Copy)]\npub struct BinaryImageFacts {\n"
+        f"pub canonical: OpKind,\n{fields}}}\n"
+        + _wire.fact(
+            data,
+            "binary_image_facts",
+            "BinaryImageFacts",
+            {kind: facts(kind) for kind in registered_simpleir_kinds(data)},
+            "unreachable!()",
+        )
+    )
+
+
 def _render_rs_unformatted(data: dict) -> str:
     opcodes = data["opcode"]
     kinds = data.get("kind", [])
@@ -228,6 +266,22 @@ def _render_rs_unformatted(data: dict) -> str:
     out: list[str] = [_RS_HEADER]
 
     out.append(_wire.render_enum(data))
+    out.append(_render_image_facts(data))
+    # Keep Ruff in discovery. The exhaustive match expands where the
+    # frontend and IR types meet, using the same rows as the Python emitter.
+    lowering = frontend_wire_kinds(data)
+    out.append(
+        "/// Ordinary and in-place operations for a source binary operator.\n"
+        "#[macro_export]\nmacro_rules! binary_operator_kinds {\n"
+        "    ($operator:ident, $value:expr) => {\n        match $value {\n"
+    )
+    for row in data.get("binary_op", []):
+        binary = _wire.kind_ref(lowering[row["binop_kind"]])
+        inplace = _wire.kind_ref(lowering[row["augassign_kind"]])
+        out.append(
+            f"            $operator::{row['ast_op']} => ($crate::{binary}, $crate::{inplace}),\n"
+        )
+    out.append("        }\n    };\n}\n")
     edges = data["exception_edge_kind"]
     out.append(
         "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]\n"
@@ -411,6 +465,7 @@ def _render_rs_unformatted(data: dict) -> str:
     out.append(_render_predicate_semantics(opcodes, data))
     out.append(render_primitive_effects_rs(data))
     out.append(_render_operand_independent_result_type(opcodes))
+    out.append(_render_text_conversion_exact_str(data))
     out.append("\n")
     out.append(_render_type_refine_attr_result_type_rule(opcodes, data))
     out.append("\n")
@@ -1342,15 +1397,19 @@ def _render_simpleir_runtime_semantics(data: dict) -> str:
             "}\n\n",
             "/// Canonical runtime symbol for a statically resolved Python module callable.\n",
             "#[inline]\n",
-            "pub fn simpleir_qualified_callable_runtime_symbol(qualified: &str) -> Option<&'static str> {\n",
-            "    match qualified {\n",
+            "pub fn simpleir_qualified_callable_runtime_symbol(module: &str, member: &str) -> Option<crate::runtime_fn_generated::RuntimeFn> {\n",
+            "    match (module, member) {\n",
         ]
     )
     for row in sorted(
         data.get("simpleir_runtime_qualified_callable", []),
         key=lambda item: item["qualified"],
     ):
-        lines.append(f'        "{row["qualified"]}" => Some("{row["symbol"]}"),\n')
+        module, member = row["qualified"].rsplit(".", 1)
+        variant = _wire.variant(row["symbol"].removeprefix("molt_"))
+        lines.append(
+            f'        ("{module}", "{member}") => Some(crate::runtime_fn_generated::RuntimeFn::{variant}),\n'
+        )
     lines.extend(
         [
             "        _ => None,\n",

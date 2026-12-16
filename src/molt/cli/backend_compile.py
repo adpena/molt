@@ -811,6 +811,38 @@ def _prepare_backend_dispatch(
     except (OSError, RuntimeError, ValueError) as exc:
         return None, _fail(str(exc), json_output, command="build")
 
+    return _prepare_compiler_process(
+        molt_root=molt_root,
+        backend_cargo_profile=backend_cargo_profile,
+        backend_env=backend_env,
+        backend_bin=backend_bin,
+        backend_binary_observation=backend_binary_observation,
+        target_triple=target_triple,
+        backend_features=backend_features,
+        start_daemon=start_daemon,
+        backend_daemon_config_digest=backend_daemon_config_digest,
+        phase_starts=phase_starts if diagnostics_enabled else None,
+        json_output=json_output,
+        warnings=warnings,
+    )
+
+
+def _prepare_compiler_process(
+    *,
+    molt_root: Path,
+    backend_cargo_profile: str,
+    backend_env: dict[str, str],
+    backend_bin: Path,
+    backend_binary_observation: StableRegularFileObservation | None,
+    target_triple: str | None,
+    backend_features: tuple[str, ...],
+    start_daemon: bool,
+    backend_daemon_config_digest: str | None,
+    phase_starts: dict[str, float] | None,
+    json_output: bool,
+    warnings: list[str],
+) -> tuple[_PreparedBackendDispatch | None, _CliFailure | None]:
+    """Acquire the same compiler process for source and code generation."""
     daemon_socket: Path | None = None
     daemon_ready = False
     daemon_config_digest = backend_daemon_config_digest
@@ -835,7 +867,7 @@ def _prepare_backend_dispatch(
             )
         except CompilerIdentityError as exc:
             return None, _fail(str(exc), json_output, command="build")
-        if diagnostics_enabled and "backend_daemon_setup" not in phase_starts:
+        if phase_starts is not None and "backend_daemon_setup" not in phase_starts:
             phase_starts["backend_daemon_setup"] = time.perf_counter()
         daemon_socket = _backend_daemon_socket_path(
             molt_root,

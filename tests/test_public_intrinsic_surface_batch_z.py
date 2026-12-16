@@ -9,13 +9,12 @@ from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 
 def _probe() -> str:
-    from molt.cli.module_resolution import _ModuleResolutionCache
+    from tools.check_stdlib_intrinsics import provider_paths
 
-    resolver = _ModuleResolutionCache()
+    sources = provider_paths()
     return f"""
 import importlib.util
 import sys
@@ -54,16 +53,16 @@ codecs_jp = types.ModuleType("_codecs_jp")
 codecs_jp.getcodec = lambda name: _Codec()
 sys.modules["_codecs_jp"] = codecs_jp
 
-cp1125_mod = _load_module("molt_test_cp1125", {str(resolver._stdlib_source("encodings.cp1125", STDLIB_ROOT))!r})
-iso8859_8_mod = _load_module("molt_test_iso8859_8", {str(resolver._stdlib_source("encodings.iso8859_8", STDLIB_ROOT))!r})
-iso8859_1_mod = _load_module("molt_test_iso8859_1", {str(resolver._stdlib_source("encodings.iso8859_1", STDLIB_ROOT))!r})
-mac_roman_mod = _load_module("molt_test_mac_roman", {str(resolver._stdlib_source("encodings.mac_roman", STDLIB_ROOT))!r})
-hp_roman8_mod = _load_module("molt_test_hp_roman8", {str(resolver._stdlib_source("encodings.hp_roman8", STDLIB_ROOT))!r})
-euc_jis_2004_mod = _load_module("molt_test_euc_jis_2004", {str(resolver._stdlib_source("encodings.euc_jis_2004", STDLIB_ROOT))!r})
-cp1140_mod = _load_module("molt_test_cp1140", {str(resolver._stdlib_source("encodings.cp1140", STDLIB_ROOT))!r})
-ascii_mod = _load_module("molt_test_ascii", {str(resolver._stdlib_source("encodings.ascii", STDLIB_ROOT))!r})
-cp869_mod = _load_module("molt_test_cp869", {str(resolver._stdlib_source("encodings.cp869", STDLIB_ROOT))!r})
-cp775_mod = _load_module("molt_test_cp775", {str(resolver._stdlib_source("encodings.cp775", STDLIB_ROOT))!r})
+cp1125_mod = _load_module("molt_test_cp1125", {str(sources["encodings.cp1125"])!r})
+iso8859_8_mod = _load_module("molt_test_iso8859_8", {str(sources["encodings.iso8859_8"])!r})
+iso8859_1_mod = _load_module("molt_test_iso8859_1", {str(sources["encodings.iso8859_1"])!r})
+mac_roman_mod = _load_module("molt_test_mac_roman", {str(sources["encodings.mac_roman"])!r})
+hp_roman8_mod = _load_module("molt_test_hp_roman8", {str(sources["encodings.hp_roman8"])!r})
+euc_jis_2004_mod = _load_module("molt_test_euc_jis_2004", {str(sources["encodings.euc_jis_2004"])!r})
+cp1140_mod = _load_module("molt_test_cp1140", {str(sources["encodings.cp1140"])!r})
+ascii_mod = _load_module("molt_test_ascii", {str(sources["encodings.ascii"])!r})
+cp869_mod = _load_module("molt_test_cp869", {str(sources["encodings.cp869"])!r})
+cp775_mod = _load_module("molt_test_cp775", {str(sources["encodings.cp775"])!r})
 
 checks = {{
     "cp1125": cp1125_mod.getregentry().name == "cp1125" and "molt_capabilities_has" not in cp1125_mod.__dict__,

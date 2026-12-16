@@ -16,6 +16,14 @@ print(f(*(1, 2, 3), **{"d": 4}))
 print(g(1, 2, 3, x=4, y=5))
 
 
+def mixed(first, *rest, required, optional=4, **named):
+    return first, rest, required, optional, named
+
+
+print(mixed(1, 2, 3, required=5, extra=6))
+print(mixed.__code__.co_varnames)
+
+
 def h(a, /, b, *, c):
     return (a, b, c)
 

@@ -24,6 +24,8 @@ import pytest
 
 from tests.native_process_guard import run_native_test_process
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 if TYPE_CHECKING:
     from molt.cli.cache_keys import FunctionDigests
 
@@ -195,14 +197,29 @@ def _compile_ir_subprocess_with_env(
 ) -> str:
     # Imports stay outside the typed compiler-error boundary: missing dependencies,
     # crashes, SystemExit and serializer failures must never become stable outcomes.
+    # Carry the session's admitted compiler into the fresh hash-seed
+    # process. Its private record store still forces independent issuance.
+    from molt.cli.syntax_facts import _default_producer
+
+    producer = _default_producer()
     script = f"""
-import json, sys
+import json, sys, tempfile
+from pathlib import Path
 sys.path[:0] = [{str(ROOT / "src")!r}, {str(ROOT)!r}]
 from molt.frontend import compile_to_tir, CompatibilityError
 from tests.determinism.test_ir_determinism import _production_ir_record
+from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
+from molt.cli.syntax_facts import (
+    SyntaxFactsProducer, SyntaxFactsTable, operation_syntax_facts_table,
+)
 source = sys.stdin.read()
 try:
-    ir = compile_to_tir(source)
+    with tempfile.TemporaryDirectory() as store, _source_tree_fingerprint_transaction():
+        producer = SyntaxFactsProducer(
+            Path(sys.argv[1]), Path(store), {producer.cache_compiler_fingerprint!r}
+        )
+        operation_syntax_facts_table(SyntaxFactsTable(lambda: producer))
+        ir = compile_to_tir(source)
 except CompatibilityError as exc:
     record = {{'kind': 'unsupported', 'exception': 'CompatibilityError', 'message': str(exc)}}
 else:
@@ -211,7 +228,7 @@ print(json.dumps(record))
 """
     env = {**os.environ, "PYTHONHASHSEED": pythonhashseed, **extra_env}
     result = run_native_test_process(
-        [sys.executable, "-c", script],
+        [sys.executable, "-c", script, str(producer.binary)],
         input=source_text,
         capture_output=True,
         text=True,

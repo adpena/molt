@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import datetime as dt
 import glob
 import hashlib
@@ -31,7 +30,7 @@ DEFAULT_MANIFEST = ROOT / "tests" / "differential" / "basic" / "CORE_TESTS.txt"
 
 
 import cProfile  # noqa: E402
-import pstats  # noqa: E402
+from types import CodeType  # noqa: E402
 
 
 from molt.cli.module_resolution import _toolchain_package_root  # noqa: E402
@@ -184,10 +183,17 @@ def _module_name_for_path(path: Path) -> str:
 def _frontend_cprofile_rows(
     profiler: cProfile.Profile, *, limit: int
 ) -> list[dict[str, Any]]:
-    stats = pstats.Stats(profiler)
     rows: list[dict[str, Any]] = []
-    for (filename, line, function), values in stats.stats.items():
-        _primitive_calls, total_calls, self_s, cumulative_s, _callers = values
+    for sample in profiler.getstats():
+        code = sample.code
+        if not isinstance(code, CodeType):
+            continue
+        filename, line, function = code.co_filename, code.co_firstlineno, code.co_name
+        total_calls, self_s, cumulative_s = (
+            sample.callcount,
+            sample.inlinetime,
+            sample.totaltime,
+        )
         if not filename or filename.startswith("<"):
             continue
         path = Path(filename)
@@ -314,15 +320,15 @@ def profile_one(
                 "serialize_ms": 0.0,
             }, []
         profiler.enable()
-        parse_start = time.perf_counter()
-        tree = ast.parse(source, filename=str(path))
-        parse_ms = (time.perf_counter() - parse_start) * 1000.0
         gen = SimpleTIRGenerator(
             module_name=_module_name_for_path(path),
             # The path a build emits, so a stdlib module gets its build policy.
             source_path=_toolchain_package_root().logical_source_path(path.resolve()),
             target_python=target_python,
         )
+        parse_start = time.perf_counter()
+        tree = gen.prepare_source(source, filename=str(path))
+        parse_ms = (time.perf_counter() - parse_start) * 1000.0
         visit_start = time.perf_counter()
         gen.visit(tree)
         visit_ms = (time.perf_counter() - visit_start) * 1000.0

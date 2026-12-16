@@ -23,5 +23,13 @@ pub(crate) fn handle_daemon_connection(
             handle_daemon_request_bytes(&raw_bytes, state, &mut owners, &mut prepared);
         connection.record(activity);
         write_daemon_response(stream, &response)?;
+        #[cfg(feature = "filesystem-discovery")]
+        if response
+            .program_revision
+            .as_ref()
+            .is_some_and(|answer| answer.filesystem.is_some() && answer.lowering.is_some())
+        {
+            owners.accept_graph(&state.filesystem);
+        }
     }
 }

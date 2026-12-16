@@ -14,10 +14,6 @@ from molt.frontend.lowering.op_kinds_generated import (
 
 import ast
 
-from molt.compiler_analysis.python_identity_catalog_generated import PythonIdentity
-from molt.compiler_analysis.python_namespace_writes import (
-    own_namespace_literal_delete,
-)
 from molt.frontend._types import (
     MoltOp,
     MoltValue,
@@ -233,24 +229,6 @@ class AssignmentStatementVisitorMixin(GeneratorMixinBase):
         self.emit(MoltOp(kind="IF", args=[declined], result=MoltValue("none")))
         self._emit_assign_statement(node)
         self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        """Lower a module-scope ``globals().pop("name", <constant>)`` statement
-        as the tolerant module global delete it equals (HF-844), so it reaches
-        no namespace mapping; the HF-226 authority classifies the same
-        statements through the same predicate."""
-        delete = own_namespace_literal_delete(node)
-        if (
-            delete is not None
-            and self.current_func_name == "molt_main"
-            and not self._class_ns_stack
-            and self._proven_builtin_identity(delete.globals_read)
-            is PythonIdentity.BUILTIN_GLOBALS
-        ):
-            self._emit_delete_name(delete.name, allow_missing=True)
-            return None
-        self.generic_visit(node)
-        return None
 
     def visit_Delete(self, node: ast.Delete) -> None:
         def delete_target(target: ast.AST) -> None:

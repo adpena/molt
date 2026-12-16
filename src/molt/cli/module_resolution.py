@@ -1,63 +1,23 @@
 from __future__ import annotations
 
-from molt.compiler_analysis.python_string_facts import (
-    SourceStringArguments,
-)
-from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 
 import ast
-from collections import Counter
-from collections.abc import Callable, Generator, Mapping, Sequence, Set as AbstractSet
-from contextlib import contextmanager
+from collections.abc import Mapping
 import functools
-import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from time import perf_counter
-from typing import Literal, TYPE_CHECKING, TypedDict
+from typing import Literal, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from molt.cli.python_import_resolution import LocalPythonModuleResolver
-    from molt.cli.stdlib_source_summaries import InstalledStdlibSourceSummaries
 
-from molt._python_release_generated import CPYTHON_C_MODULES
-from molt._stdlib_members_generated import STDLIB_INDEX
-from molt.backend_protocol_generated import StdlibMember
 from molt.cli import module_source as _module_source
 from molt.cli.python_import_topology import ExactEntryKind, PythonImportTopology
 from molt.source_root import compiler_source_root
-from molt.compiler_analysis.python_imports import ImportScanMode
-from molt.cli.models import (
-    _RuntimeImportScanCustody,
-    ImportQueryClosure,
-    ImportScanAdmission,
-    ImportScanObservation,
-    PersistedImportScanObservation,
-    ImportScanEvidence,
-    ImportScanQuery,
-    _CompleteImportScan,
-)
-from molt.compiler_analysis.python_imports import _ImportDiscoveryProjection
-from molt.compiler_analysis.python_import_scan import (
-    ScanPremiseReads,
-    SourceImportPurpose,
-    collect_scan_premise_reads,
-    replay_scan_premise_reads,
-)
-from molt.compiler_analysis.python_namespace_graph import (
-    SourceModulePublications,
-    PythonNamespacePremise,
-)
-from molt.compiler_analysis.python_identity_catalog_generated import (
-    CANONICAL_IMPORT_IDENTITIES,
-)
 from molt.compiler_analysis.python_source_keys import (
-    PythonSourceKey,
-    PythonSourceLocations,
     _PythonAstDigestAdmission,
 )
-from molt.python_canonical_ast import canonical_module_digest
 from molt.target_python import (
     TargetPythonVersion,
     _DEFAULT_TARGET_PYTHON_VERSION,
@@ -73,22 +33,6 @@ from molt.cli.syntax_facts import SyntaxFactsTable, default_syntax_facts_table
 from molt.logical_source_paths import ToolchainPackageRoot
 
 _ModuleRootAliases = tuple[tuple[str, Path], ...]
-_ResolutionContext = tuple[tuple[Path, ...], Path, frozenset[str]]
-_ImportScanCacheKey = tuple[
-    Path,
-    str | None,
-    bool,
-    ImportScanMode,
-    PythonSourceKey | None,
-    SourceStringArguments,
-    str,
-    str | None,
-    str,
-    # A runtime-import owner's scan: it defers to the catalog, any generation.
-    bool,
-    SourceImportPurpose,
-]
-_ImportScanCacheEntry = tuple[_ImportDiscoveryProjection, ScanPremiseReads]
 
 
 @dataclass(frozen=True, slots=True)
@@ -517,323 +461,24 @@ class _ParsedModuleAst:
         return _PythonAstDigestAdmission(self.tree)
 
 
-# Source text digest, target tag and native roots -> pruned AST digest. The key
-# names the content, so entries stay valid across builds; FIFO bounds it.
-_MODULE_AST_DIGESTS: dict[tuple[bytes, str, tuple[str, ...]], str] = {}
-_MODULE_AST_DIGEST_LIMIT = 4096
-
-
-@dataclass
-class _ImportScanWork:
-    loads: Counter[ImportScanAdmission] = field(default_factory=Counter)
-    source_parses: int = 0
-    elapsed_ns: Counter[ImportScanAdmission] = field(default_factory=Counter)
-
-
-class _ImportScanDiagnosticRow(TypedDict):
-    loads: dict[ImportScanAdmission, int]
-    load_seconds: float
-    load_seconds_by_admission: dict[ImportScanAdmission, float]
-    source_parses: int
-    observations: int
-    syntax_scopes: int
-    premise_reuse_observations: int
-
-
 type _ImportGraphStage = Literal["replay", "discovery", "publication"]
-
-
-class _ImportScanDiagnostics:
-    """One build's import work, including attempts discarded during replay."""
-
-    def __init__(self) -> None:
-        self._modules: dict[str, _ImportScanWork] = {}
-        self.graph_stage_sec: dict[str, float] = {}
-
-    @contextmanager
-    def graph_stage(self, stage: _ImportGraphStage) -> Generator[None]:
-        began = perf_counter()
-        published_before = self.graph_stage_sec.get("publication", 0.0)
-        try:
-            yield
-        finally:
-            elapsed = perf_counter() - began
-            if stage == "replay":
-                # An accepted edit may republish while replay still owns the
-                # verified graph. Charge those seconds only to publication.
-                elapsed -= (
-                    self.graph_stage_sec.get("publication", 0.0) - published_before
-                )
-            self.graph_stage_sec[stage] = self.graph_stage_sec.get(stage, 0.0) + max(
-                0.0, elapsed
-            )
-
-    def record(
-        self,
-        module: str,
-        admission: ImportScanAdmission,
-        *,
-        source_parsed: bool,
-        elapsed_ns: int,
-    ) -> None:
-        work = self._modules.get(module)
-        if work is None:
-            work = self._modules[module] = _ImportScanWork()
-        work.loads[admission] += 1
-        work.source_parses += int(source_parsed)
-        work.elapsed_ns[admission] += elapsed_ns
-
-    def payload(
-        self, closure: ImportQueryClosure
-    ) -> dict[str, _ImportScanDiagnosticRow]:
-        observations: Counter[str] = Counter()
-        reused_premises: Counter[str] = Counter()
-        scopes: dict[str, set[tuple[object, ...]]] = {}
-        for evidence in closure.observations:
-            query = evidence.query
-            module = query.module_name
-            observations[module] += 1
-            reused_premises[module] += (
-                ImportScanAdmission.PREMISE_REUSE in evidence.admissions
-            )
-            scopes.setdefault(module, set()).add(
-                (
-                    query.source_path,
-                    query.purpose,
-                    query.mode,
-                    query.source_owner,
-                    query.source_arguments,
-                    query.body_selection,
-                )
-            )
-        rows: dict[str, _ImportScanDiagnosticRow] = {}
-        for module in sorted(observations.keys() | self._modules.keys()):
-            work = self._modules.get(module)
-            rows[module] = {
-                "loads": {} if work is None else dict(sorted(work.loads.items())),
-                "load_seconds": 0.0
-                if work is None
-                else sum(work.elapsed_ns.values()) / 1_000_000_000,
-                "load_seconds_by_admission": {}
-                if work is None
-                else {
-                    admission: elapsed / 1_000_000_000
-                    for admission, elapsed in sorted(work.elapsed_ns.items())
-                },
-                "source_parses": 0 if work is None else work.source_parses,
-                "observations": observations[module],
-                "syntax_scopes": len(scopes.get(module, ())),
-                "premise_reuse_observations": reused_premises[module],
-            }
-        return rows
 
 
 @dataclass
 class _ModuleResolutionCache:
-    entry_source: tuple[str, _module_source.PythonSourceSnapshot] | None = field(
-        default=None, init=False
-    )
     # One source-analysis operation; None denotes genuinely unknown runtime OS.
     target_sys_platform: str | None = None
     target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION
     import_topology: PythonImportTopology = field(default_factory=PythonImportTopology)
-    import_scan_diagnostics: _ImportScanDiagnostics | None = None
-    import_scan_queries: dict[ImportScanQuery, ImportScanEvidence] = field(
-        default_factory=dict, init=False, repr=False
-    )
-    # Complete publication inputs and the union of named namespace writes
-    # seen before narrowing scan premises to the source's lexical names.
-    import_publications: dict[tuple[Path, str], SourceModulePublications] = field(
-        default_factory=dict, init=False, repr=False
-    )
-    import_foreign_writes: dict[str, set[str]] = field(
-        default_factory=dict, init=False, repr=False
-    )
-    coalesced_import_arguments: set[tuple[Path, str]] = field(
-        default_factory=set, init=False, repr=False
-    )
-    _import_query_allowlists: dict[frozenset[str], frozenset[str]] = field(
-        default_factory=dict, init=False, repr=False
-    )
-    _import_query_source_leases: dict[
-        tuple[Path, str], _module_source._ModuleSourceLease
-    ] = field(default_factory=dict, init=False, repr=False)
     # Module-local syntax facts from the Rust producer, one wave at a time.
     syntax_facts: SyntaxFactsTable = field(
         default_factory=default_syntax_facts_table, repr=False, compare=False
     )
 
-    def module_universe(
-        self,
-        text: str | None,
-        target_python: TargetPythonVersion,
-        snapshot: _module_source.PythonSourceSnapshot | None = None,
-    ) -> frozenset[str] | None:
-        """The names a module's own code can spell (``SyntaxFactsTable.universe``)."""
-        if snapshot is not None and text is not None:
-            return self.syntax_facts.universe(
-                text, target_python, snapshot.path, utf8_file=snapshot.utf8_file
-            )
-        return self.syntax_facts.universe(text, target_python)
-
-    def source_publications(
-        self,
-        snapshot: _module_source.PythonSourceSnapshot,
-        target_python: TargetPythonVersion,
-    ) -> SourceModulePublications | None:
-        names = self.syntax_facts.names(
-            snapshot.text, target_python, snapshot.path, utf8_file=snapshot.utf8_file
-        )
-        return None if names is None else names.publications
-
-    def observe_import_foreign_writes(
-        self, module: str, premise: PythonNamespacePremise
-    ) -> None:
-        # An open writer set is never narrowed and needs no hidden-name guard.
-        if premise.foreign_writes is not None:
-            assert premise.foreign_universe is None
-            self.import_foreign_writes.setdefault(module, set()).update(
-                premise.foreign_writes
-            )
-
-    def import_query_source_lease(
-        self, snapshot: _module_source.PythonSourceSnapshot
-    ) -> _module_source._ModuleSourceLease:
-        key = (snapshot.path, snapshot.sha256)
-        lease = self._import_query_source_leases.get(key)
-        if lease is None:
-            lease = _module_source._ModuleSourceLease.path_backed(
-                snapshot.path, snapshot=snapshot
-            )
-            self._import_query_source_leases[key] = lease
-        return lease
-
-    def import_query_allowlist(
-        self, allowlist: set[str] | None
-    ) -> frozenset[str] | None:
-        if allowlist is None:
-            return None
-        frozen = frozenset(allowlist)
-        return self._import_query_allowlists.setdefault(frozen, frozen)
-
-    def observe_import_scan(
-        self,
-        query: ImportScanQuery,
-        result: _CompleteImportScan,
-        admission: ImportScanAdmission,
-        source_record_digest: str | None = None,
-    ) -> None:
-        previous = self.import_scan_queries.get(query)
-        admissions = frozenset((admission,))
-        if previous is not None:
-            if not self._same_import_result(
-                previous, ImportScanObservation(query, result, admissions)
-            ):
-                raise ValueError(
-                    f"equal import queries produced different results: {query.module_name!r}"
-                )
-            admissions |= previous.admissions
-        self.import_scan_queries[query] = ImportScanObservation(
-            query, result, admissions, source_record_digest
-        )
-
-    @staticmethod
-    def _same_import_result(
-        left: ImportScanEvidence, right: ImportScanEvidence
-    ) -> bool:
-        if isinstance(left, PersistedImportScanObservation):
-            if isinstance(right, PersistedImportScanObservation):
-                return left.result_digest == right.result_digest
-        elif isinstance(right, PersistedImportScanObservation):
-            left, right = right, left
-        else:
-            return left.result == right.result
-        from molt.cli.import_graph_record import ImportResultDigests
-
-        return left.result_digest == ImportResultDigests().digest(
-            right.query, right.result, left.result_locations
-        )
-
-    def observe_persisted_import_scan(
-        self,
-        query: ImportScanQuery,
-        result_digest: str,
-        result_locations: PythonSourceLocations,
-    ) -> None:
-        current = PersistedImportScanObservation(query, result_digest, result_locations)
-        previous = self.import_scan_queries.get(query)
-        if previous is not None and not self._same_import_result(previous, current):
-            raise ValueError("persisted import query changed its semantic result")
-        if previous is None:
-            self.import_scan_queries[query] = current
-
-    def import_query_closure(
-        self, previous: ImportQueryClosure | None = None
-    ) -> ImportQueryClosure:
-        if previous is not None:
-            if previous.import_topology is not self.import_topology:
-                raise ValueError("import query closure changed resolver custody")
-            for observed in previous.observations:
-                current = self.import_scan_queries.get(observed.query)
-                if current is None or not self._same_import_result(current, observed):
-                    raise ValueError("import query closure lost a prepared observation")
-        return ImportQueryClosure(
-            tuple(self.import_scan_queries.values()), self.import_topology
-        )
-
     module_root_aliases: _ModuleRootAliases | None = None
     normal_none_intrinsics: int = 0
-    python_resolvers: dict[tuple[Path, ...], "LocalPythonModuleResolver"] = field(
-        default_factory=dict
-    )
-    canonical_provider_exclusions: dict[_ResolutionContext, tuple[str, ...]] = field(
-        default_factory=dict
-    )
-
-    @functools.cached_property
-    def installed_stdlib_source_summaries(
-        self,
-    ) -> InstalledStdlibSourceSummaries | None:
-        from molt.cli.stdlib_source_summaries import InstalledStdlibSourceSummaries
-
-        return InstalledStdlibSourceSummaries.selected()
-
-    def installed_stdlib_initializer(self, key: str) -> bytes | None:
-        summaries = self.installed_stdlib_source_summaries
-        return None if summaries is None else summaries.initializer(key)
-
-    def noncanonical_imports(
-        self, roots: tuple[Path, ...], stdlib_root: Path, allowlist: frozenset[str]
-    ) -> tuple[str, ...]:
-        """Resolve canonical names through the operation's actual source topology."""
-        context = (roots, stdlib_root, allowlist)
-        if context not in self.canonical_provider_exclusions:
-            compiler_sources = compiler_source_root() / "src"
-            excluded = []
-            for module in CANONICAL_IMPORT_IDENTITIES:
-                resolved = self.resolve_module(module, roots, stdlib_root, allowlist)
-                if resolved is None:
-                    # Runtime-owned canonical modules need no Python body.
-                    continue
-                relative = Path(*module.split("."))
-                providers = (
-                    stdlib_root / relative.with_suffix(".py"),
-                    stdlib_root / relative / "__init__.py",
-                )
-                if module == "molt" or module.startswith("molt."):
-                    providers += (
-                        compiler_sources / relative.with_suffix(".py"),
-                        compiler_sources / relative / "__init__.py",
-                    )
-                if self.resolved_path(resolved) not in {
-                    self.resolved_path(path) for path in providers
-                }:
-                    excluded.append(module)
-            self.canonical_provider_exclusions[context] = tuple(sorted(excluded))
-        return self.canonical_provider_exclusions[context]
 
     def __post_init__(self) -> None:
-        self._stdlib = STDLIB_INDEX[self.target_python.short]
         if self.module_root_aliases is None:
             self.module_root_aliases = _module_root_aliases_from_env(
                 import_topology=self.import_topology
@@ -842,20 +487,6 @@ class _ModuleResolutionCache:
             for _prefix, path in self.module_root_aliases:
                 self.import_topology.probe(path)
 
-    def _python_resolver(self, roots: list[Path]) -> "LocalPythonModuleResolver":
-        key = tuple(roots)
-        if key not in self.python_resolvers:
-            self.python_resolvers[key] = _python_module_resolver(
-                key, self.import_topology
-            )
-        return self.python_resolvers[key]
-
-    roots_cache: dict[tuple[str, _ResolutionContext], list[Path]] = field(
-        default_factory=dict
-    )
-    resolve_cache: dict[
-        tuple[str, _ModuleRootAliases, _ResolutionContext], Path | None
-    ] = field(default_factory=dict)
     resolved_path_cache: dict[Path, Path] = field(default_factory=dict)
     resolved_roots_cache: dict[tuple[Path, ...], tuple[Path, ...]] = field(
         default_factory=dict
@@ -876,214 +507,9 @@ class _ModuleResolutionCache:
         tuple[tuple[Path, ...], Path, Path | None, _ModuleRootAliases] | None
     ) = None
     module_name_context_cache: dict[Path, str] = field(default_factory=dict)
-    stdlib_path_cache: dict[tuple[Path, Path], bool] = field(default_factory=dict)
-    # Exact premises serve their projection directly. A revised premise may
-    # reuse it when the scan's reads still hold (HF-938 M1).
-    graph_import_scan_cache: dict[
-        _ImportScanCacheKey, dict[PythonNamespacePremise | None, _ImportScanCacheEntry]
-    ] = field(default_factory=dict)
-    path_stat_cache: dict[Path, os.stat_result] = field(default_factory=dict)
-    path_stat_error_cache: dict[Path, OSError] = field(default_factory=dict)
     cpython_test_root_cache: Path | None = None
     cpython_test_root_cache_populated: bool = False
     source_parse_count: int = 0
-    source_prune_count: int = 0
-    native_support_view_cache: dict[
-        tuple[Path, str], tuple[str, ModuleBodySelection, _ParsedModuleAst]
-    ] = field(default_factory=dict)
-
-    def roots_for_module(
-        self,
-        module_name: str,
-        roots: Sequence[Path],
-        stdlib_root: Path,
-        stdlib_allowlist: AbstractSet[str],
-    ) -> list[Path]:
-        key = (module_name, (tuple(roots), stdlib_root, frozenset(stdlib_allowlist)))
-        candidate_roots = self.roots_cache.get(key)
-        if candidate_roots is None:
-            candidate_roots = _roots_for_module(
-                module_name,
-                roots if isinstance(roots, list) else list(roots),
-                stdlib_root,
-                stdlib_allowlist,
-                self.target_python,
-            )
-            self.roots_cache[key] = candidate_roots
-        return candidate_roots
-
-    upstream_sources: dict[Path, str] = field(default_factory=dict, init=False)
-    _managed_lib: Path | None = field(default=None, init=False)
-
-    def runtime_imports(self, path: Path) -> tuple[str, ...]:
-        member = self.upstream_sources.get(path)
-        if member is None:
-            return ()
-        return self._stdlib.upstream[member].runtime_imports
-
-    def upstream_children(self, package: str) -> frozenset[str]:
-        return frozenset(
-            module.rpartition(".")[2]
-            for module in self._stdlib.upstream
-            if module.rpartition(".")[0] == package
-        )
-
-    def _stdlib_source(self, module: str, root: Path) -> Path | None:
-        from molt.uv_environment import managed_stdlib_root
-
-        if module.partition(".")[0] in self._stdlib.absent_roots:
-            return None
-        member = self._stdlib.upstream.get(module)
-        if member is None:
-            return self._python_resolver([root]).source_for_module(module)
-        release = self._stdlib.release
-        if self._managed_lib is None:
-            self._managed_lib = managed_stdlib_root(compiler_source_root(), release)
-        path = self._managed_lib / member.relative
-        if path not in self.upstream_sources:
-            digest = self.syntax_facts.admit_stdlib_member(
-                self.target_python.minor,
-                StdlibMember(
-                    module=module, release=release, lib=str(self._managed_lib)
-                ),
-            )
-            if self.resolved_path(path) != path:
-                raise ValueError(
-                    f"{module}: CPython {release} source changed path: {path}"
-                )
-            snapshot = _module_source.PythonSourceSnapshot.capture(path)
-            if snapshot.sha256 != digest:
-                raise _module_source.PythonSourceChangedError(
-                    f"{module}: CPython {release} source changed after admission: {path}"
-                )
-            self.source_cache[path] = snapshot
-            self.upstream_sources[path] = module
-        return path
-
-    def resolve_module(
-        self,
-        module_name: str,
-        roots: Sequence[Path],
-        stdlib_root: Path,
-        stdlib_allowlist: AbstractSet[str],
-    ) -> Path | None:
-        cache_name = module_name
-        if module_name.startswith("molt.stdlib."):
-            cache_name = f"stdlib:{module_name}"
-        module_root_aliases = self.module_root_aliases
-        assert module_root_aliases is not None
-        cache_key = (
-            cache_name,
-            module_root_aliases,
-            (tuple(roots), stdlib_root, frozenset(stdlib_allowlist)),
-        )
-        if cache_key not in self.resolve_cache:
-            match = _module_root_alias_match(module_name, module_root_aliases)
-            if match is not None and match[2]:
-                alias_path = self._python_resolver([match[1]]).source_for_module(
-                    match[2]
-                )
-            else:
-                alias_path = _resolve_module_alias_path(
-                    module_name,
-                    module_root_aliases,
-                    import_topology=self.import_topology,
-                )
-            if alias_path is not None:
-                self.resolve_cache[cache_key] = alias_path
-            elif cache_name.startswith("stdlib:"):
-                stdlib_candidate = module_name[len("molt.stdlib.") :]
-                self.resolve_cache[cache_key] = self._stdlib_source(
-                    stdlib_candidate, stdlib_root
-                )
-            else:
-                candidate_roots = self.roots_for_module(
-                    module_name, roots, stdlib_root, stdlib_allowlist
-                )
-                if candidate_roots == [stdlib_root]:
-                    source = self._stdlib_source(module_name, stdlib_root)
-                elif candidate_roots:
-                    resolver = self._python_resolver(candidate_roots)
-                    source = resolver.source_for_module(module_name)
-                    # An ordinary package owns its child search path. A miss
-                    # in a user package must never borrow the SDK's child.
-                    if (
-                        source is None
-                        and stdlib_root in candidate_roots
-                        and module_name in self._stdlib.upstream
-                    ):
-                        parent = module_name.rpartition(".")[0]
-                        if not parent or stdlib_root.joinpath(
-                            *parent.split(".")
-                        ) in resolver.package_locations(parent):
-                            source = self._stdlib_source(module_name, stdlib_root)
-                else:
-                    source = None
-                self.resolve_cache[cache_key] = source
-        return self.resolve_cache[cache_key]
-
-    def package_locations(
-        self,
-        module_name: str,
-        roots: list[Path],
-        stdlib_root: Path,
-        stdlib_allowlist: set[str],
-    ) -> tuple[Path, ...]:
-        aliases = self.module_root_aliases
-        assert aliases is not None
-        match = _module_root_alias_match(module_name, aliases)
-        if match is not None:
-            _prefix, root, suffix = match
-            if not suffix:
-                if self.import_topology.is_file(root / "__init__.py"):
-                    return (root,)
-                if self.import_topology.is_file(root.with_suffix(".py")):
-                    return ()
-                alias_locations = (root,) if self.import_topology.is_dir(root) else ()
-            else:
-                resolver = self._python_resolver([root])
-                alias_locations = resolver.package_locations(suffix)
-                if resolver.source_for_module(suffix) is not None:
-                    return alias_locations
-            # A source-less alias may fall through to an ordinary source, as
-            # source lookup does. Retain namespace portions only if no source
-            # won the normal lookup below.
-            if (
-                self.resolve_module(module_name, roots, stdlib_root, stdlib_allowlist)
-                is None
-            ):
-                if alias_locations:
-                    return alias_locations
-        if module_name.startswith("molt.stdlib."):
-            if (
-                module_name.removeprefix("molt.stdlib.").partition(".")[0]
-                in self._stdlib.absent_roots
-            ):
-                return ()
-            return self._python_resolver([stdlib_root]).package_locations(
-                module_name[len("molt.stdlib.") :]
-            )
-        candidates = self.roots_for_module(
-            module_name, roots, stdlib_root, stdlib_allowlist
-        )
-        return (
-            self._python_resolver(candidates).package_locations(module_name)
-            if candidates
-            else ()
-        )
-
-    def has_namespace_dir(
-        self,
-        module_name: str,
-        roots: list[Path],
-        stdlib_root: Path,
-        stdlib_allowlist: set[str],
-    ) -> bool:
-        return self.resolve_module(
-            module_name, roots, stdlib_root, stdlib_allowlist
-        ) is None and bool(
-            self.package_locations(module_name, roots, stdlib_root, stdlib_allowlist)
-        )
 
     def resolved_path(self, path: Path) -> Path:
         resolved = self.resolved_path_cache.get(path)
@@ -1112,8 +538,6 @@ class _ModuleResolutionCache:
         self, path: Path, roots: list[Path], stdlib_root: Path
     ) -> str:
         resolved = self.resolved_path(path)
-        if resolved in self.upstream_sources:
-            return self.upstream_sources[resolved]
         resolved_roots = self.resolved_roots(roots)
         resolved_stdlib_root = self.resolved_path(stdlib_root)
         cpython_test_root = self.cpython_test_root()
@@ -1164,21 +588,9 @@ class _ModuleResolutionCache:
             self.cpython_test_root_cache_populated = True
         return self.cpython_test_root_cache
 
-    def is_stdlib_path(self, path: Path, stdlib_root: Path) -> bool:
-        resolved_path = self.resolved_path(path)
-        resolved_stdlib_root = self.resolved_path(stdlib_root)
-        cache_key = (resolved_path, resolved_stdlib_root)
-        if resolved_path in self.upstream_sources:
-            return True
-        cached = self.stdlib_path_cache.get(cache_key)
-        if cached is None:
-            cached = _is_stdlib_resolved_path(resolved_path, resolved_stdlib_root)
-            self.stdlib_path_cache[cache_key] = cached
-        return cached
-
     def read_module_source(self, path: Path, *, retain: bool = True) -> str:
         cache_key = self.resolved_path(path)
-        if not retain and cache_key not in self.upstream_sources:
+        if not retain:
             return _module_source._read_module_source(path)
         snapshot = self.source_cache.get(cache_key)
         if snapshot is None:
@@ -1190,22 +602,6 @@ class _ModuleResolutionCache:
                 f"cached source lost path custody: {path}"
             )
         return snapshot.text_for_filename(str(path))
-
-    def path_stat(self, path: Path) -> os.stat_result:
-        cache_key = self.resolved_path(path)
-        cached = self.path_stat_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        cached_error = self.path_stat_error_cache.get(cache_key)
-        if cached_error is not None:
-            raise cached_error
-        try:
-            stat_result = path.stat()
-        except OSError as exc:
-            self.path_stat_error_cache[cache_key] = exc
-            raise
-        self.path_stat_cache[cache_key] = stat_result
-        return stat_result
 
     def parse_module_ast(
         self,
@@ -1252,209 +648,6 @@ class _ModuleResolutionCache:
         self.ast_cache[cache_key] = tree
         return tree
 
-    def hold_entry_source(
-        self,
-        module: str,
-        snapshot: _module_source.PythonSourceSnapshot,
-        tree: ast.Module,
-    ) -> None:
-        self.entry_source = module, snapshot
-        self.ast_cache[
-            self.resolved_path(snapshot.path), self.target_python.tag, snapshot.text
-        ] = _ParsedModuleAst(tree)
-
-    def module_ast_digest(
-        self,
-        path: Path,
-        *,
-        native_roots: tuple[str, ...],
-        target_python: TargetPythonVersion,
-        snapshot: _module_source.PythonSourceSnapshot | None = None,
-    ) -> str:
-        """The AST digest of an admitted source, pruned to ``native_roots``.
-
-        The digest is a function of the source text, the target and the roots,
-        so it is memoized by those values: finalization asks once per round
-        for every runtime-import owner, and a resident process asks again on
-        every build.
-        """
-        if snapshot is not None and snapshot.path != path:
-            raise ValueError(f"AST digest snapshot lost path custody: {path}")
-        source = (
-            self.read_module_source(path, retain=False)
-            if snapshot is None
-            else snapshot.text_for_filename(str(path))
-        )
-        key = (
-            hashlib.sha256(source.encode("utf-8", "surrogatepass")).digest(),
-            target_python.tag,
-            native_roots,
-        )
-        digest = _MODULE_AST_DIGESTS.get(key)
-        if digest is not None:
-            return digest
-        parsed = self.parse_module_ast(
-            path,
-            source,
-            filename=str(path),
-            retain=bool(native_roots),
-            target_python=target_python,
-        )
-        if native_roots:
-            parsed, _pruned = self.native_support_view(
-                path,
-                parsed.tree,
-                ModuleBodySelection.from_requested_roots(native_roots),
-                ast_digest_admission=parsed.admission,
-                target_python=target_python,
-            )
-        digest = canonical_module_digest(parsed.tree)
-        if len(_MODULE_AST_DIGESTS) >= _MODULE_AST_DIGEST_LIMIT:
-            _MODULE_AST_DIGESTS.pop(next(iter(_MODULE_AST_DIGESTS)))
-        _MODULE_AST_DIGESTS[key] = digest
-        return digest
-
-    def native_support_view(
-        self,
-        path: Path,
-        tree: ast.Module,
-        selection: ModuleBodySelection,
-        *,
-        ast_digest_admission: _PythonAstDigestAdmission,
-        target_python: TargetPythonVersion,
-    ) -> tuple[_ParsedModuleAst, bool]:
-        from molt.compiler_analysis.native_support_slice import (
-            prune_native_support_module,
-        )
-
-        admission = _PythonAstDigestAdmission.for_tree(tree, ast_digest_admission)
-        key = (self.resolved_path(path), target_python.tag)
-        cached = self.native_support_view_cache.get(key)
-        if cached is not None and cached[:2] == (admission.digest, selection):
-            return cached[2], False
-        self.source_prune_count += 1
-        tree, _reachable, missing = prune_native_support_module(tree, selection)
-        if missing:
-            raise ValueError(
-                f"native support roots lack source custody in {path}: {list(missing)}"
-            )
-        selected = _ParsedModuleAst(tree)
-        # One current view per source/target, never a retained AST per root prefix.
-        self.native_support_view_cache[key] = (admission.digest, selection, selected)
-        return selected, True
-
-    def collect_graph_imports(
-        self,
-        path: Path,
-        tree: ast.AST,
-        *,
-        collector: Callable[..., _ImportDiscoveryProjection],
-        module_name: str | None = None,
-        is_package: bool = False,
-        import_scan_mode: ImportScanMode = "full",
-        source_owner: PythonSourceKey | None = None,
-        source_arguments: SourceStringArguments = (),
-        target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-        runtime_import_custody: _RuntimeImportScanCustody | None = None,
-        ast_digest_admission: _PythonAstDigestAdmission | None = None,
-        namespace_premise: PythonNamespacePremise | None = None,
-        purpose: SourceImportPurpose = SourceImportPurpose.EXECUTION,
-    ) -> _ImportDiscoveryProjection:
-        """Cache source graph facts, never strict import acceptance or live edges."""
-        ast_digest_admission = _PythonAstDigestAdmission.for_tree(
-            tree, ast_digest_admission
-        )
-        runtime_catalog_owner = False
-        if runtime_import_custody is not None:
-            source_path = path.resolve()
-            if runtime_import_custody.owns(module_name, source_path):
-                if source_owner is not None:
-                    raise ValueError(
-                        "runtime import custody requires full-depth owner scans"
-                    )
-                runtime_import_custody.validate_scan_mode(
-                    module_name, source_path, import_scan_mode
-                )
-                runtime_import_custody.admits_scan(
-                    module_name, source_path, ast_digest_admission.digest
-                )
-                runtime_catalog_owner = True
-        # An owner's scan defers to the catalog, so every custody generation of
-        # one owner source shares it; completion applies each live catalog.
-        cache_key = (
-            self.resolved_path(path),
-            module_name,
-            is_package,
-            import_scan_mode,
-            source_owner,
-            source_arguments,
-            target_python.tag,
-            self.target_sys_platform,
-            ast_digest_admission.digest,
-            runtime_catalog_owner,
-            purpose,
-        )
-        entries = self.graph_import_scan_cache.setdefault(cache_key, {})
-        cached = entries.get(namespace_premise)
-        if cached is None:
-            # The discovery cutoff may have kept a scan under a refined
-            # premise. Use its read-set authority before re-running it here.
-            cached = next(
-                (
-                    entry
-                    for entry in entries.values()
-                    if entry[1].holds_under(namespace_premise)
-                ),
-                None,
-            )
-            if cached is None:
-                owner_kwargs = (
-                    {"runtime_catalog_owner": True} if runtime_catalog_owner else {}
-                )
-                with collect_scan_premise_reads(namespace_premise) as freeze:
-                    result = collector(
-                        tree,
-                        module_name,
-                        is_package,
-                        import_scan_mode=import_scan_mode,
-                        source_owner=source_owner,
-                        source_arguments=source_arguments,
-                        target_python=target_python,
-                        target_sys_platform=self.target_sys_platform,
-                        ast_digest_admission=ast_digest_admission,
-                        namespace_premise=namespace_premise,
-                        purpose=purpose,
-                        **owner_kwargs,
-                    )
-                cached = (result, freeze())
-            entries[namespace_premise] = cached
-        # A served result still read these premise answers.
-        replay_scan_premise_reads(cached[1])
-        return cached[0]
-
-
-def _has_namespace_dir(
-    module_name: str,
-    roots: list[Path],
-    *,
-    import_topology: PythonImportTopology | None = None,
-) -> bool:
-    if not roots:
-        return False
-    resolver = _python_module_resolver(
-        tuple(roots), import_topology or PythonImportTopology()
-    )
-    return resolver.source_for_module(module_name) is None and bool(
-        resolver.package_locations(module_name)
-    )
-
-
-def _is_stdlib_resolved_path(resolved: Path, resolved_stdlib_root: Path) -> bool:
-    return (
-        _relative_parts_if_within(resolved.parts, resolved_stdlib_root.parts)
-        is not None
-    )
-
 
 def _relative_parts_if_within(
     candidate_parts: tuple[str, ...], root_parts: tuple[str, ...]
@@ -1485,53 +678,6 @@ def _module_name_from_relative_parts(
     return ".".join(filtered)
 
 
-def _is_stdlib_module(name: str, stdlib_allowlist: AbstractSet[str]) -> bool:
-    if name.startswith("molt."):
-        return False
-    if name in stdlib_allowlist:
-        return True
-    top = name.split(".", 1)[0]
-    return top in stdlib_allowlist
-
-
-def _roots_for_module(
-    module_name: str,
-    roots: list[Path],
-    stdlib_root: Path,
-    stdlib_allowlist: AbstractSet[str],
-    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-) -> list[Path]:
-    # A release difference removes only the SDK candidate. User sources and
-    # explicitly mapped roots still resolve under normal Python precedence.
-    if module_name.partition(".")[0] in STDLIB_INDEX[target_python.short].absent_roots:
-        return [root for root in roots if root != stdlib_root]
-    if _is_stdlib_module(module_name, stdlib_allowlist):
-        if module_name == "test.tokenizedata" or module_name.startswith(
-            "test.tokenizedata."
-        ):
-            return [stdlib_root] + [root for root in roots if root != stdlib_root]
-        if module_name == "test" or module_name.startswith("test."):
-            if os.environ.get("MOLT_REGRTEST_CPYTHON_DIR"):
-                return roots
-            return [stdlib_root]
-        return [stdlib_root]
-    if module_name.partition(".")[0] in CPYTHON_C_MODULES[target_python.short]:
-        # Paths in the SDK can stand in for target C providers. Look for an
-        # admitted SDK member first and keep ordinary lookup after a miss.
-        return [stdlib_root, *(root for root in roots if root != stdlib_root)]
-    if _is_runtime_owned_module(module_name, stdlib_root):
-        # The selected compiler ships these with its stdlib; a program that
-        # does not provide them imports them from it (HF-970: `molt run` of a
-        # program outside a project built with only the program's directory
-        # as a root, so `molt.gpu` compiled out and failed at run time).
-        toolchain_sources = stdlib_root.parent.parent
-        return [
-            *(root for root in roots if root != toolchain_sources),
-            toolchain_sources,
-        ]
-    return roots
-
-
 # Submodules a non-package stdlib module publishes from another module's body.
 # A registry alias row serves each (``backend_ir`` registry construction), so
 # the publisher writes no import state (HF-841, bedrock §13 D8): CPython 3.15's
@@ -1547,18 +693,6 @@ def _runtime_owned_module_roots(stdlib_root: Path | None = None) -> tuple[Path, 
         package_root / "gpu",
         package_root / "lib",
     )
-
-
-def _is_runtime_owned_module(module_name: str, stdlib_root: Path) -> bool:
-    """``molt`` itself, or a module of a package the toolchain ships."""
-    if module_name == "molt":
-        return True
-    sources = stdlib_root.resolve().parent.parent
-    for root in _runtime_owned_module_roots(stdlib_root):
-        package = ".".join(root.relative_to(sources).parts)
-        if module_name == package or module_name.startswith(package + "."):
-            return True
-    return False
 
 
 def _is_runtime_owned_module_path(module_path: Path) -> bool:

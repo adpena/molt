@@ -18,7 +18,7 @@ from molt.compiler_analysis.python_identity_catalog_generated import (
     UNBOUND_IDENTITY,
 )
 from molt.frontend import SimpleTIRGenerator
-from molt.frontend._types import MoltOp, MoltValue
+from molt.frontend._types import MoltOp, MoltValue, SimpleIROp
 from molt.frontend.lowering.op_kinds_generated import FrontendOpKind
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
@@ -33,19 +33,16 @@ pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 def test_parameter_and_body_stores_take_no_exception_check(
     target: tuple[int, int],
 ) -> None:
-    gen = SimpleTIRGenerator(module_name="home_edges", target_python=target)
-    gen.visit(
-        ast.parse(
-            "def probe(parameter):\n    try:\n        value = 33554432 * 33554432\n    except MemoryError:\n        return parameter\n    return value\n"
-        )
+    ops = _probe_ops(
+        "def probe(parameter):\n    try:\n        value = 33554432 * 33554432\n    except MemoryError:\n        return parameter\n    return value\n",
+        target,
     )
-    ops = gen.funcs_map["py.home_edges.probe"]["ops"]
-    stores = [index for index, op in enumerate(ops) if op.kind == "FRAME_HOME_STORE"]
+    stores = [index for index, op in enumerate(ops) if op["kind"] == "frame_home_store"]
     assert len(stores) >= 2, (
         "parameter prologue and local assignment both publish homes"
     )
     for index in stores:
-        assert ops[index + 1].kind != "CHECK_EXCEPTION"
+        assert ops[index + 1]["kind"] != "check_exception"
 
 
 def test_nested_cleanup_store_and_boxed_restore_take_no_exception_check() -> None:
@@ -147,10 +144,19 @@ def _bound_read_facts(
     return [index.expression_fact(node) for node in reads]
 
 
-def _probe_ops(source: str, target: tuple[int, int]) -> list[MoltOp]:
-    gen = SimpleTIRGenerator(module_name="home_edges", target_python=target)
-    gen.visit(ast.parse(source))
-    return gen.funcs_map["py.home_edges.probe"]["ops"]
+def _probe_ops(source: str, target: tuple[int, int]) -> list[SimpleIROp]:
+    gen = SimpleTIRGenerator(
+        module_name="home_edges",
+        target_python=target,
+        namespace_premise=PythonNamespacePremise((), 0, 0, ()),
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(source, target_python=target)
+    gen.visit(gen.prepare_source(source))
+    return next(
+        row["ops"]
+        for row in gen.to_json()["functions"]
+        if row["name"] == "py.home_edges.probe"
+    )
 
 
 @pytest.mark.parametrize("name", _BINDING_REGION_SOURCES)
@@ -171,7 +177,8 @@ def test_only_a_maybe_unbound_read_checks_the_home(
 ) -> None:
     ops = _probe_ops(_BINDING_REGION_SOURCES[name], target)
     checked = any(
-        op.kind == "CONST_STR" and op.args == [_UNBOUND_BOUND_MESSAGE] for op in ops
+        op["kind"] == "const_str" and op["s_value"] == _UNBOUND_BOUND_MESSAGE
+        for op in ops
     )
     assert checked == (name not in _DEFINITELY_BOUND)
 
@@ -188,7 +195,8 @@ def test_an_earlier_binding_keeps_a_with_target_read_bound() -> None:
     assert fact is not None and not fact.identities & UNBOUND_IDENTITY
     ops = _probe_ops(source, (3, 12))
     assert not any(
-        op.kind == "CONST_STR" and op.args == [_UNBOUND_BOUND_MESSAGE] for op in ops
+        op["kind"] == "const_str" and op["s_value"] == _UNBOUND_BOUND_MESSAGE
+        for op in ops
     )
 
 
@@ -232,7 +240,7 @@ def _exposure(
         )
     )
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "def probe(n):\n    for i in range(n):\n        yield i\n"
             "def probe_plain(): return 1\n"
         )

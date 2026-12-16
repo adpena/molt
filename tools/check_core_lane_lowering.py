@@ -74,9 +74,6 @@ def _collect_seed_modules(manifest: Path, known_modules: dict[str, Path]) -> set
         completed = _complete_import_scan(
             evidence.source_scan,
             source_path=test_path,
-            roots=None,
-            stdlib_root=None,
-            stdlib_allowlist=None,
             resolution_cache=_ModuleResolutionCache(),
             target_python=stdlib_audit._DEFAULT_TARGET_PYTHON_VERSION,
             module_graph=paths,

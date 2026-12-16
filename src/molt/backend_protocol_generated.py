@@ -9,25 +9,23 @@ import msgspec
 
 # Which target analysis refused a source.
 type SyntaxRefusalKind = Literal[
-    "parse", "symbol_table", "module_scope_nonlocal", "docstring_encoding"
+    "parse",
+    "symbol_table",
+    "module_scope_nonlocal",
+    "docstring_encoding",
+    "codegen_syntax",
 ]
 
 # Why Rust lowering refused a callable body: the first refusal its emitter met (`source_bodies::BodyRefusal`).
 type BodyRefusalKind = Literal[
     "execution_kind",
-    "stateful_cells",
-    "stateful_delegation",
-    "stateful_protected_control",
-    "stateful_cleanup_suspension",
-    "stateful_async_iteration",
     "declaration_layout",
     "statement",
     "expression",
     "non_parameter_read",
     "call_binding",
     "import_decision",
-    "callable_import_integration",
-    "literal_representation",
+    "closure",
     "ambiguous_owner",
     "reserved_name_write",
 ]
@@ -148,12 +146,57 @@ type ProgramInitializerMode = Literal[
     "script", "imported", "main", "main_unless_spawning"
 ]
 
-# Compiler-issued execution kind of the requested body.
-type ProgramInitializerCallableExecution = Literal["sync", "gen", "async", "asyncgen"]
+# The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded and native_artifact before lookup; discovery finds namespace and refused_source.
+type ProgramProviderKind = Literal[
+    "runtime_only",
+    "policy_excluded",
+    "native_artifact",
+    "refused_native_artifact",
+    "namespace",
+    "refused_source",
+]
 
-# The authority for a provider without an admitted source body.
-type ProgramLoweringProviderKind = Literal[
-    "native_artifact", "namespace", "refused_source"
+# The authority that admitted a search root.
+type ProgramRootKind = Literal[
+    "program", "external", "stdlib", "alias", "search", "upstream"
+]
+
+# An unresolved selector after command and configuration precedence has been applied.
+type ProgramEntrySelectorKind = Literal["file", "module", "provider"]
+
+# The builtin class: SyntaxError, IndentationError or TabError.
+type ProgramSyntaxErrorKind = Literal["syntax", "indentation", "tab"]
+
+# A SyntaxError attribute that an override can set.
+type ProgramSyntaxAttribute = Literal[
+    "msg",
+    "filename",
+    "lineno",
+    "offset",
+    "text",
+    "end_lineno",
+    "end_offset",
+    "print_file_and_line",
+]
+
+# Why the build admitted a root outside the entry's imports.
+type ProgramSupportRole = Literal[
+    "explicit", "core", "native_runtime", "spawn", "import_machinery"
+]
+
+# How the import system provides a module.
+type ProgramModuleKind = Literal[
+    "source", "package", "namespace", "extension", "builtin", "fixed"
+]
+
+# The contract's stated exception that refuses a program (docs/design/rust_compiler_pipeline.md, E1-E7).
+type ProgramResolutionRefusalKind = Literal[
+    "dynamic_import",
+    "search_path_write",
+    "unread_path_entry",
+    "unadmitted_native_extension",
+    "other_target",
+    "unresolved_entry",
 ]
 
 # The remaining evidence or runtime protocol required at a lowering site.
@@ -179,14 +222,17 @@ class SyntaxFactsSource(
     support_roots: tuple[str, ...]
 
 
-class StdlibMember(
+class UpstreamStdlib(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """An upstream Python source demanded by the resolver."""
+    """The pinned CPython Lib that supplies the listed modules. Discovery resolves each listed module only there, and admits a file only if its bytes match the backend's pinned SHA-256 for that release and module."""
 
+    # The exact CPython release, for example 3.15.2; it must belong to the target minor.
     release: str
-    lib: str
-    module: str
+    # The index of the upstream root that holds that release's Lib directory.
+    root: int
+    # The modules the pinned inventory supplies from Lib; each must have a pinned digest.
+    modules: tuple[str, ...]
 
 
 class SyntaxFactsRequest(
@@ -201,7 +247,6 @@ class SyntaxFactsRequest(
     # The content-addressed table store root, or null for none.
     store: str | None
     sources: tuple[SyntaxFactsSource, ...]
-    stdlib_member: StdlibMember | None
 
 
 class SourceKey(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -279,6 +324,8 @@ class ModuleNamesFacts(
     functions: tuple[ModuleFunctionFacts, ...]
     # Sorted module symbols that are assigned, imported or define a namespace.
     initializer_bindings: tuple[str, ...]
+    # The source may need callable bodies or shared immutable objects.
+    needs_body_publication: bool
     # An import can write names absent from the initializer's lexical symbols.
     has_star_import: bool
     initializer: InitializerShape
@@ -350,6 +397,21 @@ class NamespaceSummaryFacts(
     own_namespace_line: int
 
 
+class UnicodeEncodeErrorArgs(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The target's five UnicodeEncodeError arguments."""
+
+    encoding: str
+    # Python string code points, including surrogates.
+    object: tuple[int, ...]
+    # First rejected Python code point.
+    start: int
+    # Exclusive end of the rejected span.
+    end: int
+    reason: str
+
+
 class SyntaxRefusal(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -361,8 +423,12 @@ class SyntaxRefusal(
     lineno: int
     # Zero-based UTF-8 byte column.
     col_offset: int
-    # Original Python text for a docstring encoding refusal.
-    docstring_code_points: tuple[int, ...] | None
+    # One-based end line, or zero when not recorded.
+    end_lineno: int
+    # Exclusive zero-based UTF-8 byte column.
+    end_col_offset: int
+    # Present for a docstring encoding refusal.
+    encoding_error: UnicodeEncodeErrorArgs | None
 
 
 class ModuleSyntaxFacts(
@@ -375,14 +441,10 @@ class ModuleSyntaxFacts(
     support_roots: tuple[str, ...]
     # The declarations of an admitted source.
     names: ModuleNamesFacts | None
-    # Callable declarations issued by the requested native support selection, if any.
-    selected_functions: tuple[ModuleFunctionFacts, ...] | None
     # Present unless parsing failed or a support root names no top-level binding.
     namespace: NamespaceSummaryFacts | None
     # The parser or symbol-table reason for a refused source.
     refusal: SyntaxRefusal | None
-    # Callable bodies Rust lowering refused, in owner order. Empty unless the source declares callables.
-    body_refusals: tuple[SourceBodyRefusal, ...]
 
 
 class SourceBodyRefusal(
@@ -414,8 +476,6 @@ class SyntaxFactsResponse(
     # The producer fingerprint: the digest of the molt-discovery sources that computed the facts.
     producer: str
     results: tuple[SyntaxFactsResult, ...]
-    # Verified upstream bytes, before syntax reuse.
-    member_sha256: str | None
     # Producer wall time for the wave, in microseconds.
     elapsed_us: int
 
@@ -677,127 +737,6 @@ class OwnerScansResponse(
     answers: tuple[OwnerScanAnswer, ...]
 
 
-class ProgramSourceInput(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """One source and binding policy admitted by the current resolver."""
-
-    name: str
-    source: SyntaxFactsSource
-    context_name: str | None
-    # The admitted ordered roots and resolver policy digest for this importer.
-    resolver_context: str | None
-    is_package: bool
-    canonical_imports: bool
-    namespace_reflected: bool
-    native_class_preparation: bool
-    premise: OwnerScanPremise
-
-
-class ProgramEntryRequest(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """The caller's last installed result for this entry, or null for a complete answer."""
-
-    name: str
-    since: int | None
-
-
-class ProgramSourceLayout(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """The parser's source identity and compressed line/column slots for one immutable source and target."""
-
-    digest: str
-    shape: str
-    packed: str
-
-
-class ProgramLayoutHit(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """A retained parser layout for the corresponding admitted source."""
-
-    group: int
-    locations: ProgramSourceLayout
-
-
-class ProgramProjectionGroup(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """Immutable import-result observations from one source and physical-to-logical location table. Empty digests request retained answers. Otherwise each digest installs the canonical source projection at the corresponding raw record key."""
-
-    source: str
-    layout: str | None
-    locations: ProgramSourceLayout | None
-    records: tuple[str, ...]
-    digests: tuple[str, ...]
-
-
-class ProgramProjections(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """One publication's exact source record generations, qualified by the source encoder."""
-
-    producer: str
-    store: str | None
-    groups: tuple[ProgramProjectionGroup, ...]
-
-
-class ProgramProjectionHit(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """A retained canonical source projection for the corresponding group and row of this request."""
-
-    group: int
-    row: int
-    digest: str
-
-
-class ProgramSpliceInput(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """A live path and the immutable source generations on either side of a source edit."""
-
-    path: str
-    source: str
-    prior: str
-    prior_size: int
-    prior_path: str | None
-
-
-class ProgramSpliceInputs(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """All changed source generations considered by this replay operation."""
-
-    files: tuple[ProgramSpliceInput, ...]
-
-
-class ProgramSourceCoordinates(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """A checked parser node correspondence across two authenticated source generations."""
-
-    prior: SourceKey
-    current: SourceKey
-
-
-class ProgramSplice(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """The edit starts on the same physical line in both sources. The retained suffixes can differ in offset. Only admitted inserted expressions expose release-only call sites."""
-
-    source: str
-    prior: str
-    start: int
-    prior_suffix: int
-    current_suffix: int
-    owner: ProgramSourceCoordinates | None
-    subexpressions: tuple[ProgramSourceCoordinates, ...]
-    release_sites: tuple[SourceKey, ...]
-
-
 class ProgramApplicationImport(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -836,7 +775,6 @@ class ProgramInitializer(
 
     source: SyntaxFactsSource
     context: ProgramInitializerContext
-    callable_supply: ProgramInitializerCallableSupply | None
 
 
 class ProgramInitializerContext(
@@ -855,6 +793,15 @@ class ProgramInitializerContext(
     frame_locals: ProgramFrameLocals
 
 
+class ProgramFixedImport(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A symbolic registry row with an admitted closed import lane."""
+
+    name: str
+    probe_fromlist: bool
+
+
 class ProgramInitializers(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -862,9 +809,9 @@ class ProgramInitializers(
 
     store: str
     modules: tuple[ProgramInitializer, ...]
+    # Closed imports shared by this batch. Registry IDs belong to final placement.
+    fixed_imports: tuple[ProgramFixedImport, ...]
     hold_for_link: bool
-    # Allow the live issuer to request unsupported physical method bodies.
-    request_callables: bool | None
     # Write only this exact body on an explicit edit or diagnostic read.
     materialize: str | None
 
@@ -877,8 +824,6 @@ class ProgramInitializerResult(
     publication: ProgramInitializerReceipt
     # The initializer first, followed by declared callable bodies in source order.
     bodies: tuple[ProgramInitializerBody, ...]
-    # When present, the issuer has not published any executable body for this module.
-    pending_callables: ProgramInitializerPendingCallables | None
     # The initializer request parsed a source revision that the connection had not retained.
     source_parsed: bool
 
@@ -895,67 +840,6 @@ class ProgramInitializerBody(
     wire_size: int | None
 
 
-class ProgramInitializerPendingCallables(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """Physical bodies requested by the retained initializer, in source occurrence order."""
-
-    module_import_names: tuple[str, ...]
-    slots: tuple[ProgramInitializerCallableSlot, ...]
-
-
-class ProgramInitializerCallableSlot(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """Exact code-owner coordinates and frame inputs for the executable-only supplier."""
-
-    source: SourceKey
-    symbol: str
-    qualname: str
-    class_name: str
-    execution: ProgramInitializerCallableExecution
-    # Source parameters in callable ABI order, preceded by the closure operand for a direct closure.
-    parameters: tuple[str, ...]
-    locals: tuple[str, ...]
-    cells: tuple[str, ...]
-    free: tuple[str, ...]
-    first_line: int
-    exposed_frame_locals: bool
-    refusal: str
-
-
-class ProgramInitializerCallableSupply(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """One complete existing addressed IR lease and positions for its requested code owners."""
-
-    lease_path: str
-    function_digests: str
-    locations: tuple[ProgramInitializerCallableLocations, ...]
-
-
-class ProgramInitializerCallableLocations(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """Positions to install in the issuer's exact reserved code declaration."""
-
-    source: SourceKey
-    # Bytes in the shared co_linetable encoding.
-    table: tuple[int, ...]
-    # Physical public locals of an attached poll body, in payload order.
-    task_locals: tuple[ProgramInitializerTaskLocal, ...] | None
-
-
-class ProgramInitializerTaskLocal(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """One visible binding with a physical offset and optional cell ordinal."""
-
-    name: str
-    offset: int
-    cell: int | None
-
-
 class ProgramInitializerReceipt(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -967,71 +851,429 @@ class ProgramInitializerReceipt(
     target_sys_platform: str | None
 
 
-class ProgramLoweringProvider(
+class ProgramRoot(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """An admitted provider that constrains lowering dependencies and has no source job."""
+    """One admitted directory. Its index is its identity in this request and its result; the path is only where to read."""
+
+    kind: ProgramRootKind
+    path: str
+
+
+class ProgramRootPath(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A location as a root index and a relative path with `/` separators."""
+
+    root: int
+    relative_path: str
+
+
+class ProgramEntrySelector(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A file or module entry, or a batch of provider names. Provider selection stops before source admission and holds no revision."""
+
+    kind: ProgramEntrySelectorKind
+    value: str
+
+
+class ProgramSdkSearch(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Source authorities from the selected SDK, target release, toolchain and regression suite. The filesystem resolver derives all package search orders."""
+
+    stdlib_modules: tuple[str, ...]
+    extension_modules: tuple[str, ...]
+    toolchain_package: str
+    toolchain_members: tuple[str, ...]
+    regression_package: str
+    regression_data: str
+    use_checkout_tests: bool
+
+
+class ProgramSourceAlias(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A package name registered at one alias root."""
+
+    package: str
+    root: int
+
+
+class ProgramSdkMember(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One stdlib or SDK source member by its path under the stdlib root and its raw SHA-256. The member list, not the root's path, is the stdlib's identity."""
+
+    relative_path: str
+    sha256: tuple[int, ...]
+
+
+class ProgramFixedProvider(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One provider the build's target policy selects before lookup: runtime_only, policy_excluded or native_artifact. A native artifact carries its admitted digest and the imports its manifest declares."""
 
     name: str
-    kind: ProgramLoweringProviderKind
+    kind: ProgramProviderKind
+    sha256: tuple[int, ...] | None
+    # Artifact exports. Only a source-excluded native package admits these as providers.
+    python_exports: tuple[str, ...]
+    runtime_imports: tuple[str, ...]
 
 
-class ProgramLoweringRequest(
+class ProgramNativeSupport(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """The units to schedule and the source revision of the caller's retained plan for this selection."""
+    """One Python support source of an admitted native artifact, pinned by its manifest digest, and the callable exports it provides."""
 
+    # The digest of the artifact whose manifest pins this source. Every provider row of that artifact carries the same digest.
+    artifact: tuple[int, ...]
+    module: str
+    path: str
+    digest: tuple[int, ...]
+    exports: tuple[str, ...]
+
+
+class ProgramSyntaxOverride(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An attribute that differs from the one the constructor derives from the arguments. Absent text and number denote None."""
+
+    attribute: ProgramSyntaxAttribute
+    text: str | None
+    number: int | None
+
+
+class ProgramSyntaxLocation(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The location argument: four items, or six when `end` is set."""
+
+    filename: str | None
+    lineno: int | None
+    offset: int | None
+    text: str | None
+    end: bool
+    end_lineno: int | None
+    end_offset: int | None
+
+
+class ProgramSyntaxDiagnostic(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The exception class, constructor arguments and attribute overrides a guest import of the refused source raises."""
+
+    kind: ProgramSyntaxErrorKind
+    message: str
+    location: ProgramSyntaxLocation | None
+    overrides: tuple[ProgramSyntaxOverride, ...]
+
+
+class ProgramSourceAssessment(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One undiagnosed generation's answer: a diagnostic, or text decoded by a codec the compiler lacks."""
+
+    path: str
+    raw_digest: str
+    diagnostic: ProgramSyntaxDiagnostic | None
+    decoded_text: str | None
+
+
+class ProgramUndiagnosedSource(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A verified generation the compiler rejected and the request did not assess."""
+
+    path: str
+    raw_digest: str
+
+
+class ProgramRefusedSource(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A refused provider or entry, named by module and the physical generation the compiler held."""
+
+    module: str
+    path: str
+    raw_digest: str
+    diagnostic: ProgramSyntaxDiagnostic | None
+    # One compiler-owned code generation refusal in place of a parser diagnostic.
+    codegen_refusal: SyntaxRefusal | None
+
+
+class ProgramSupportRoots(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The admitted source roots of one support role. Closures derive from the lowering plan's dependencies."""
+
+    role: ProgramSupportRole
     modules: tuple[str, ...]
-    leaves: tuple[ProgramLoweringProvider, ...]
-    # Project dependency closures for a consumer that uses transitive premises.
-    with_closures: bool
-    since: int | None
+
+
+class ProgramFilesystemInputs(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One immutable filesystem and provider policy for discovery and lowering. Missing change-set evidence requires fresh provider lookup. Module spellings appear only here, as admitted user and configuration text."""
+
+    cwd: str
+    selectors: tuple[ProgramEntrySelector, ...]
+    roots: tuple[ProgramRoot, ...]
+    # The default ordered search roots.
+    search: tuple[int, ...]
+    sdk_search: ProgramSdkSearch | None
+    aliases: tuple[ProgramSourceAlias, ...]
+    external_packages: tuple[str, ...]
+    # Present when the stdlib root is a sealed SDK; absent members are refused, not looked up.
+    stdlib_members: tuple[ProgramSdkMember, ...] | None
+    upstream_stdlib: UpstreamStdlib | None
+    explicit_roots: tuple[str, ...]
+    core_roots: tuple[str, ...]
+    spawn_root: str | None
+    providers: tuple[ProgramFixedProvider, ...]
+    # Target runtime identity words. The program owns its initial namespace facts.
+    normal_none_intrinsics: tuple[int, ...]
+    canonical_imports: bool
+    diagnostic_authority: tuple[int, ...]
+    # The import machinery's modules, admitted when reached code may invoke the import protocol or write import state. Empty when the target's registry serves every import.
+    machinery_roots: tuple[str, ...]
+    # Modules that implement the import protocol; their own bodies do not demand the machinery.
+    machinery_implementation: tuple[str, ...]
+    # Packages whose native artifacts own their code. Their sources enter only as native support sources.
+    native_source_packages: tuple[str, ...]
+    # Every admitted artifact's support sources. A reached artifact roots its sources; inside a native source package each one is sliced to the definitions its exports reach.
+    native_support: tuple[ProgramNativeSupport, ...]
+    # The diagnostic authority's answers for sources an earlier response of this operation left undiagnosed.
+    assessments: tuple[ProgramSourceAssessment, ...]
+
+
+class ProgramNamedWriter(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A name and the first site that writes it."""
+
+    name: str
+    writer: str
+
+
+class ProgramNamespacePremise(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One lowered module's namespace premise over the held graph (`PythonNamespacePremise`). Writer fields name the first site that may perform each identity-sensitive write."""
+
+    # Names code outside the module writes into its namespace; absent when a written name is computed.
+    foreign_writes: tuple[str, ...] | None
+    # The first site that writes a computed name into the namespace, when `foreign_writes` is absent.
+    foreign_writer: str | None
+    member_writes: tuple[int, ...]
+    entry_member_writes: tuple[int, ...]
+    noncanonical_imports: tuple[str, ...]
+    opaque_activation_sources: tuple[SourceKey, ...] | None
+    namespace_reflected: bool
+    code_rebinding: bool
+    escape_writes: tuple[ProgramNamedWriter, ...]
+    instance_class_writer: str | None
+    frame_locals_writer: str | None
+    cell_writer: str | None
+    # Methods whose first parameter always holds an instance of exactly one class statement of the module (design 78, 3.8).
+    exact_receivers: tuple[ProgramExactReceiver, ...]
+    resolved_initializers: tuple[ProgramResolvedInitializer, ...]
+    initializer_refusals: tuple[ProgramInitializerRefusal, ...]
+
+
+class ProgramExactReceiver(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A method and the one class statement whose instances every entry binds to its first parameter."""
+
+    function: SourceKey
+    owner: SourceKey
+
+
+class ProgramResolvedInitializer(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An initializer and the complete set of its construction sites in the defining module."""
+
+    initializer: SourceKey
+    owner: SourceKey
+    sites: tuple[SourceKey, ...]
+
+
+class ProgramInitializerRefusal(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A constructed class statement whose initializer an unresolved entry may enter, with the first such entry."""
+
+    owner: SourceKey
+    reason: str
+
+
+class ProgramImportWriter(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One site that may change what an import yields: `module:line` and what it does."""
+
+    site: str
+    construct: str
+
+
+class ProgramKeyWriter(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An exact `sys.modules` key and its writer."""
+
+    key: str
+    writer: ProgramImportWriter
+
+
+class ProgramBoundWriter(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A computed `sys.modules` key's bound and its writer."""
+
+    bound: StringBound
+    writer: ProgramImportWriter
+
+
+class ProgramGuardedImport(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An import under a swallowing handler: its exact name, its bound, or neither when unbounded, with the modules completed whenever it runs."""
+
+    name: str | None
+    bound: StringBound | None
+    writer: ProgramImportWriter
+    initialized: tuple[str, ...]
+
+
+class ProgramSpecWriter(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A writer of one module's import spec, or of every module's when the module is absent."""
+
+    module: str | None
+    writer: ProgramImportWriter
+
+
+class ProgramImportRedirects(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Who can change what an import yields over the held graph (`ImportRedirects`, bedrock §13)."""
+
+    global_writers: tuple[ProgramImportWriter, ...]
+    key_writers: tuple[ProgramKeyWriter, ...]
+    bound_writers: tuple[ProgramBoundWriter, ...]
+    guarded: tuple[ProgramGuardedImport, ...]
+    spec_writers: tuple[ProgramSpecWriter, ...]
+    spec_member_stores: tuple[ProgramImportWriter, ...]
+    # Modules whose values escape; absent when some value escapes unbounded.
+    escaped: tuple[str, ...] | None
+    import_hook_writers: tuple[ProgramImportWriter, ...]
+
+
+class ProgramFilesystemModule(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One module at its wire slot. Provider lookup returns locations and ordered namespace portions. Source admission adds raw and decoded-syntax digests."""
+
+    # The effective writer premise for an admitted source.
+    premise: ProgramNamespacePremise | None
+    kind: ProgramModuleKind
+    location: ProgramRootPath | None
+    raw_sha256: tuple[int, ...] | None
+    syntax_sha256: tuple[int, ...] | None
+    portions: tuple[ProgramRootPath, ...]
+    # The fixed or discovered provider of a module without a source body.
+    provider: ProgramProviderKind | None
+    diagnostic: ProgramSyntaxDiagnostic | None
+    codegen_refusal: SyntaxRefusal | None
+
+
+class ProgramResolutionRefusal(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A refusal and the diagnostic the user sees. The message is text for the user only."""
+
+    kind: ProgramResolutionRefusalKind
+    module: int | None
+    message: str
+
+
+class ProgramEntryResolution(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One selector's answer, in selector order: the entry module slot and the root CPython would put first on sys.path, or the refusal."""
+
+    module: int | None
+    path_root: int | None
+    refusal: ProgramResolutionRefusal | None
+
+
+class ProgramFilesystemResult(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The held graph for the same operation as the lowering plan. Every module reference is a slot into `module_names`, which serves reflection and messages only."""
+
+    import_redirects: ProgramImportRedirects
+    module_names: tuple[str, ...]
+    # One row per slot of `module_names`.
+    modules: tuple[ProgramFilesystemModule, ...]
+    entries: tuple[ProgramEntryResolution, ...]
+    refusals: tuple[ProgramResolutionRefusal, ...]
+    # Set when the entry itself is refused; no graph is held.
+    rejected_entry: ProgramRefusedSource | None
+    # Nonempty when the request must be repeated with these assessments; no graph is held.
+    undiagnosed: tuple[ProgramUndiagnosedSource, ...]
+    support: tuple[ProgramSupportRoots, ...]
+
+
+class ProgramCallableSource(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A source revision whose ordinary declarations need executable bodies."""
+
+    source: SyntaxFactsSource
+    context: ProgramInitializerContext
+
+
+class ProgramCallables(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Publish callable bodies after initializer selection and registry admission."""
+
+    store: str
+    modules: tuple[ProgramCallableSource, ...]
+    fixed_imports: tuple[ProgramFixedImport, ...]
+
+
+class ProgramCallableResult(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The selected source's body record and refusal census from the same lowering."""
+
+    module: str
+    source_key: str
+    record: StoredSourceBody | None
+    refusals: tuple[SourceBodyRefusal, ...]
 
 
 class ProgramRevisionRequest(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals."""
+    """Discover one filesystem revision or publish bodies against its held sources."""
 
     operation: int
     revision: int
     previous: int | None
     target_minor: int
     target_sys_platform: str | None
-    changed: tuple[ProgramSourceInput, ...]
-    withdrawn: tuple[str, ...]
-    entries: tuple[ProgramEntryRequest, ...]
-    projections: ProgramProjections | None
-    splices: ProgramSpliceInputs | None
     initializers: ProgramInitializers | None
+    callables: ProgramCallables | None
     application_entries: ProgramApplicationEntries | None
-    lowering: ProgramLoweringRequest | None
-
-
-class ProgramModuleResult(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """The reached source revision and its positive callable observations. Runtime and resolver obligations remain with the held program."""
-
-    name: str
-    source_key: str
-    resolver_context: str | None
-    bodies: tuple[DeferredOwnerQuery, ...]
-    reads: tuple[SourceKey, ...]
-    # Unanswered names in this row's source and resolver context.
-    requires_resolver: tuple[str, ...]
-
-
-class ProgramEntryResult(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """Changed source results and removed modules for one entry relative to its prior result on this connection."""
-
-    entry: str
-    reset: bool
-    changed: tuple[ProgramModuleResult, ...]
-    withdrawn: tuple[str, ...]
-    open_demands: int
+    filesystem: ProgramFilesystemInputs | None
 
 
 class ProgramLoweringImport(
@@ -1050,7 +1292,12 @@ class ProgramLoweringModule(
     """The source and direct providers of one selected lowering unit, with pending import and admission questions in its context."""
 
     name: str
-    source_key: str
+    # Lexical declarations of the admitted revision with functions restricted to the selected support view.
+    declarations: ModuleNamesFacts
+    # The held revision and support view to use for body requests.
+    source: SyntaxFactsSource
+    # The selected view can issue a callable or module body.
+    can_publish: bool
     resolver_context: str | None
     dependencies: tuple[str, ...]
     # The shared premise closure of the module's component.
@@ -1058,6 +1305,25 @@ class ProgramLoweringModule(
     open_imports: tuple[ProgramLoweringImport, ...]
     # Unanswered names in this row's source and resolver context.
     provider_queries: tuple[str, ...]
+    # IdentityMask words: the builtins this module reads that no writer reaches.
+    builtins: tuple[int, ...]
+    # The builtin names this module reads that a writer reaches, each with its writer.
+    builtin_refusals: tuple[ProgramBuiltinRefusal, ...]
+    # Globals the module's own deferred code may rebind; absent when it reflects its own namespace.
+    own_names: tuple[str, ...] | None
+    # The first line whose code reaches the module's own namespace mapping by identity; 0 for none.
+    own_namespace_line: int
+    # The module's callables whose values reached code reads or whose bodies it demands.
+    demanded_callables: tuple[SourceKey, ...]
+
+
+class ProgramBuiltinRefusal(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A builtin name read in a module whose load stays generic, and the writer that reaches it."""
+
+    name: str
+    writer: str
 
 
 class ProgramLoweringStage(
@@ -1104,13 +1370,140 @@ class ProgramRevisionResponse(
     """The resident program holds complete source coordinates and unresolved observations for each reported entry."""
 
     revision: int
-    entries: tuple[ProgramEntryResult, ...]
-    projection_hits: tuple[ProgramProjectionHit, ...]
-    layout_hits: tuple[ProgramLayoutHit, ...]
-    splices: tuple[ProgramSplice, ...]
     initializers: tuple[ProgramInitializerResult, ...]
+    callables: tuple[ProgramCallableResult, ...]
     application_entries: tuple[ProgramInitializerBody, ...] | None
     lowering: ProgramLoweringResult | None
+    filesystem: ProgramFilesystemResult | None
+
+
+class ImageKindCount(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One operation kind total."""
+
+    kind: str
+    count: int
+
+
+class ImageFunctionCount(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One function's operation and location counts."""
+
+    function: str
+    ops: int
+    source_site_ops: int
+
+
+class ImageLineCount(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One source line's operations."""
+
+    source_file: str
+    line: int
+    ops: int
+
+
+class ImageCategoryCount(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Events in one ownership category."""
+
+    category: str
+    events: int
+
+
+class ImageCategoryKind(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Events of one operation kind and category."""
+
+    category_kind: str
+    events: int
+
+
+class ImageCategoryLine(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One source line's events in one category."""
+
+    source_file: str
+    line: int
+    category: str
+    events: int
+
+
+class ImageOperationCounts(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Counts over the ordered compiler input."""
+
+    function_count: int
+    op_count: int
+    call_op_count: int
+    op_kind_count: int
+    op_kind_top: tuple[ImageKindCount, ...]
+    top_functions_by_ops: tuple[ImageFunctionCount, ...]
+    function_order_hash: str
+
+
+class ImageSites(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """Operation locations before linking."""
+
+    attributed_op_count: int
+    unattributed_op_count: int
+    function_count_with_source: int
+    line_count: int
+    explicit_source_line_count: int
+    line_marker_fallback_count: int
+    source_site_digest: str
+    top_source_lines_by_ops: tuple[ImageLineCount, ...]
+
+
+class ImageOwnership(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Allocation and ownership diagnostics before linking."""
+
+    event_count: int
+    source_attributed_event_count: int
+    unattributed_event_count: int
+    events_by_category: tuple[ImageCategoryCount, ...]
+    top_category_kinds: tuple[ImageCategoryKind, ...]
+    top_source_lines_by_events: tuple[ImageCategoryLine, ...]
+    allocation_ownership_digest: str
+
+
+class ImageObservation(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An ordered fold of exact symbolic body observations."""
+
+    backend_ir: ImageOperationCounts
+    source_sites: ImageSites
+    allocation_ownership: ImageOwnership
+    observed_bodies: int
+    reused_bodies: int
+
+
+class ImageRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Inspect symbolic bodies by digest without consuming the link selection. Supply a partial lease only for requested positions."""
+
+    digests: str
+    ir_path: str | None
+
+
+class ImageResponse(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A completed observation or the outstanding positions for this order."""
+
+    missing_functions: tuple[int, ...]
+    observation: ImageObservation | None
 
 
 class LinkPrepareRequest(
@@ -1149,7 +1542,7 @@ class LinkReleaseRequest(
 class StoredSourceBody(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """A content-addressed binary callable companion to an admitted syntax record."""
+    """An addressed callable record after binding the selected registry decisions."""
 
     source_key: str
     size: int

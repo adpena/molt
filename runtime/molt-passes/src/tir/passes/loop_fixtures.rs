@@ -2,7 +2,7 @@
 //! that runs on it, and whether that pass fires. The pass runs as its default
 //! pipeline slot runs it, and the result must verify. A fired case records
 //! the slot's output text as `after`; an unfired case must leave its input
-//! unchanged. `open` marks a recorded bit that is a known defect; the fix
+//! unchanged except for the `declines` it names. `open` marks a recorded bit that is a known defect; the fix
 //! flips the bit and removes the mark. See "What the fired check found on day
 //! zero" in docs/design/foundation/25_op_kind_registry.md.
 
@@ -40,12 +40,18 @@ fn loop_passes_fire_as_recorded() {
             &print_function_text(&func, &Default::default()).expect("print the result"),
         )
         .expect("printed TIR is JSON");
+        // An unfired case leaves its input unchanged except for the
+        // declines it records (`molt_ir::tir::decline`), which it names.
         let expected = if fired {
-            case.get("after")
+            case.get("after").cloned()
         } else {
-            Some(&case["function"])
+            let mut unchanged = case["function"].clone();
+            if let Some(declines) = case.get("declines") {
+                unchanged["declines"] = declines.clone();
+            }
+            Some(unchanged)
         };
-        if expected != Some(&printed) {
+        if expected.as_ref() != Some(&printed) {
             wrong.push(format!("{name}: {pass} output is now {printed}"));
         }
     }

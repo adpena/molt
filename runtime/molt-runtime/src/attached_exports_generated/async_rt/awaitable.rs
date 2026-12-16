@@ -159,3 +159,11 @@ pub unsafe extern "C" fn molt_iterator_throw(__context: u64, iterator: u64, argu
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_iterator_throw_attached_body(_py, iterator, arguments)
 }
+#[unsafe(export_name = "molt_iterator_send__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_iterator_send(__context: u64, iterator: u64, value: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_iterator_send);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_iterator_send_attached_body(_py, iterator, value)
+}

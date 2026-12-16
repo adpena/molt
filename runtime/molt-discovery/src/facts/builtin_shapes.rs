@@ -5,7 +5,7 @@
 //! invoking it is callback-free; an exact output kind is not permission to
 //! elide evaluation or dispatch.
 
-use crate::catalog_generated::{BuiltinShape, OTHER_IDENTITY};
+use crate::catalog_generated::{BuiltinShape, DictLookup, OTHER_IDENTITY};
 use crate::effects_generated::{
     PYTHON_EFFECT_ALLOCATES, PYTHON_EFFECT_EXECUTES_ARBITRARY_PYTHON,
     PYTHON_EFFECT_INVOKES_ITERATION_CALLBACK, PYTHON_EFFECT_RAISES,
@@ -1295,11 +1295,11 @@ pub fn builtin_method_call_shape(
         Kind::Dict => {
             let key = first;
             let safe = dict_lookup_callback_free(results, receiver, key);
-            if matches!(method, "get" | "pop" | "setdefault")
+            if let Some(lookup) = DictLookup::from_source(method)
                 && let Some(key) = key
             {
                 let valid = no_keywords && (1..=2).contains(&positional.len());
-                let mutates = method != "get";
+                let mutates = lookup != DictLookup::Get;
                 let mut effects = base;
                 if mutates {
                     effects |= WRITES;
@@ -1308,7 +1308,7 @@ pub fn builtin_method_call_shape(
                     effects |= PYTHON_EFFECT_EXECUTES_ARBITRARY_PYTHON | COMPARISON;
                 }
                 let element = results.iterable_element(receiver);
-                if method == "pop"
+                if lookup == DictLookup::Pop
                     && receiver_data.truth != Some(false)
                     && element.is_none_or(|element| results.get(element).release_may_call)
                 {
@@ -1331,17 +1331,17 @@ pub fn builtin_method_call_shape(
                 };
                 let mut after = None;
                 if mutates && safe && effects & RELEASE_CALLBACK_EFFECTS == 0 {
-                    let element = if method == "setdefault" {
+                    let element = if lookup == DictLookup::Setdefault {
                         joined_element(results, receiver, Some(key))
                     } else {
                         element
                     };
                     let release = receiver_data.release_may_call
-                        || method == "setdefault"
+                        || lookup == DictLookup::Setdefault
                             && (results.get(key).release_may_call
                                 || results.get(default).release_may_call);
                     let mut made = receiver_with_element(results, receiver, element, release);
-                    if method == "setdefault" {
+                    if lookup == DictLookup::Setdefault {
                         let default_data = results.get(default).clone();
                         let mut fields = results.fields_of(made);
                         fields.exposed_deferred = results
@@ -1357,10 +1357,14 @@ pub fn builtin_method_call_shape(
                     effects,
                     after,
                     valid,
-                    method == "setdefault",
+                    lookup == DictLookup::Setdefault,
                 );
                 // Setting a key of an empty dictionary roots both operands.
-                if valid && method == "setdefault" && receiver_data.truth == Some(false) && safe {
+                if valid
+                    && lookup == DictLookup::Setdefault
+                    && receiver_data.truth == Some(false)
+                    && safe
+                {
                     selected.retained = ArgumentSet::ALL;
                 }
                 return Some(selected);

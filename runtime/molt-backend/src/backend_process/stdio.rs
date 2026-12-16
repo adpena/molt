@@ -30,8 +30,7 @@ fn response(error: Option<String>, pong: bool) -> DaemonResponse {
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
-        source_body_records: Vec::new(),
-        source_body_write_errors: 0,
+        image: None,
         link_prepare: None,
     }
 }
@@ -44,11 +43,9 @@ pub(super) fn serve_protocol_syntax_facts(
     owners: &mut OwnerSession,
 ) -> (DaemonResponse, Option<PendingRecords>) {
     match syntax_facts::serve_syntax_facts(request, owners) {
-        Ok((facts, bodies, records)) => (
+        Ok((facts, records)) => (
             DaemonResponse {
                 syntax_facts: Some(facts),
-                source_body_records: bodies.records,
-                source_body_write_errors: bodies.write_errors,
                 health,
                 ..response(None, false)
             },
@@ -66,8 +63,10 @@ pub(super) fn serve_protocol_syntax_facts(
 
 #[derive(Default)]
 struct StdioSession {
+    capture_destination: Option<std::ffi::OsString>,
     resources: super::BackendResources,
     owners: OwnerSession,
+    images: super::image::Observations,
     #[cfg(feature = "native-backend")]
     prepared: super::prepared_link::PreparedLinkSession,
 }
@@ -116,12 +115,11 @@ impl StdioSession {
             else {
                 return Err("stdio link preparation requires a materialized lease".into());
             };
-            let CompiledJobOutput::WrittenToPath(artifact) = target.compile(
-                environment,
-                *document,
-                "MOLT_BACKEND(stdio)",
-                &self.resources,
-            )?;
+            let resources = &self.resources;
+            let CompiledJobOutput::WrittenToPath(artifact) =
+                self.owners.publish_program_output(|| {
+                    target.compile(environment, *document, "MOLT_BACKEND(stdio)", resources)
+                })?;
             Ok(EmissionOrigin::new(
                 &self.resources.emission_scope,
                 ProducerKind::OneShot,
@@ -172,6 +170,18 @@ fn handle_answer(
     if request.ping.unwrap_or(false) {
         return (response(None, true), None);
     }
+    if request.image.is_some() {
+        return (
+            match session.images.observe(&mut session.owners, &request) {
+                Ok(report) => DaemonResponse {
+                    image: Some(report),
+                    ..response(None, false)
+                },
+                Err(error) => response(Some(error), false),
+            },
+            None,
+        );
+    }
     #[cfg(feature = "native-backend")]
     if let Some(link) = &request.link_release {
         if request.jobs.is_some()
@@ -221,6 +231,17 @@ fn handle_answer(
     }
     let owners = &mut session.owners;
     if let Some(batch) = &request.program_revision {
+        if let Err(error) =
+            super::owner_scans::capture_request(&mut session.capture_destination, batch)
+        {
+            return (
+                response(
+                    Some(format!("corpus request capture failed: {error}")),
+                    false,
+                ),
+                None,
+            );
+        }
         return (
             match owners.settle_program(batch) {
                 Ok(batch) => DaemonResponse {
@@ -279,6 +300,9 @@ fn handle_answer(
 pub(crate) fn run_stdio(resources: super::BackendResources) -> io::Result<()> {
     let limit = stdin_request_limit_bytes();
     let mut session = StdioSession {
+        capture_destination: resources
+            .environment
+            .var_os(molt_ir::backend_environment::BackendEnv::MOLT_CORPUS_REQUEST_PATH),
         resources,
         ..Default::default()
     };
@@ -328,10 +352,8 @@ mod tests {
         let source = "import os\nX = 1\n";
         let mut syntax = syntax_facts::inline_test_request(source);
         syntax.sources.extend(
-            syntax_facts::inline_test_request(
-                "async def task(): pass\ndef read(x): return x.__dict__\n",
-            )
-            .sources,
+            syntax_facts::inline_test_request("async def task(): pass\ndef stream(): yield 1\n")
+                .sources,
         );
         let response = request(json!({"syntax_facts": syntax}));
         assert_eq!(response["ok"], true, "{response}");
@@ -342,14 +364,280 @@ mod tests {
         let bindings = &result["facts"]["names"]["initializer_bindings"];
         assert_eq!(bindings, &serde_json::json!(["X", "os"]));
 
-        // Source keys use CPython names. Only a refused node uses the wire enum.
-        let rows = &response["syntax_facts"]["results"][1]["facts"]["body_refusals"];
-        assert_eq!(rows[0]["owner"]["kind"], "AsyncFunctionDef");
+        let second = &response["syntax_facts"]["results"][1]["facts"];
+        assert_eq!(second["key"], syntax.sources[1].key.as_str());
+        assert_eq!(second["names"]["needs_body_publication"], true);
+
+        // Only the settled callable response owns body refusals. Source
+        // keys use CPython names and refused nodes use the wire enum.
+        let store = tempfile::tempdir().unwrap();
+        let publication = request(json!({
+            "program_revision": {
+                "operation": 1, "revision": 1, "target_minor": 15,
+                "callables": {
+                    "store": store.path(),
+                    "fixed_imports": [],
+                    "modules": [{
+                        "source": syntax.sources[1],
+                        "context": {
+                            "module": "sample", "symbol": "pyinit.sample",
+                            "function_prefix": "py.sample.", "filename": "sample.py",
+                            "mode": "imported", "global_layout": [],
+                            "import_hook": "canonical", "frame_locals": "stable"
+                        }
+                    }]
+                }
+            }
+        }));
+        assert_eq!(publication["ok"], true, "{publication}");
+        let rows = &publication["program_revision"]["callables"][0]["refusals"];
+        assert_eq!(
+            rows[0]["owner"]["kind"], "AsyncFunctionDef",
+            "{publication}"
+        );
         assert_eq!(rows[0]["cause"], "execution_kind");
         assert_eq!(rows[0].get("node"), Some(&serde_json::Value::Null));
         assert_eq!(rows[1]["owner"]["kind"], "FunctionDef");
-        assert_eq!(rows[1]["cause"], "expression");
-        assert_eq!(rows[1]["node"], "attribute");
+        assert_eq!(rows[1]["cause"], "expression", "{publication}");
+        assert_eq!(rows[1]["node"], "yield");
+    }
+
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    #[test]
+    fn filesystem_request_resolves_and_schedules_one_held_program() {
+        use crate::backend_process::protocol::schema_generated as wire;
+        use molt_ir::content_digest::bytes_to_lower_hex;
+
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let external = cwd.join("external");
+        std::fs::create_dir(&external).unwrap();
+        std::fs::write(external.join("vendor.py"), "flag = True\n").unwrap();
+        std::fs::write(cwd.join("app.py"), "import helper\n").unwrap();
+        let body = "value = 42\n";
+        std::fs::write(cwd.join("helper.py"), body).unwrap();
+        std::fs::write(cwd.join("only_for_lowering.py"), "raise RuntimeError()\n").unwrap();
+        let mut session = StdioSession::default();
+        let mut revision = json!({
+            "operation": 1,
+            "revision": 1,
+            "target_minor": 15,
+            "filesystem": {
+                "cwd": cwd,
+                "selectors": [{"kind": "file", "value": "app.py"}],
+                "roots": [
+                    {"kind": "program", "path": cwd},
+                    {"kind": "external", "path": external},
+                ],
+                "search": [0, 1],
+                "aliases": [],
+                "external_packages": [],
+                "explicit_roots": [],
+                "core_roots": [],
+                "providers": [],
+                "machinery_roots": [],
+                "machinery_implementation": [],
+                "native_source_packages": [],
+                "native_support": [],
+                "assessments": [],
+                "canonical_imports": true,
+                "diagnostic_authority": vec![0_u8; 32],
+                "normal_none_intrinsics": [0, 0, 0, 0]
+            }
+        });
+        let mut exchange = |revision: &serde_json::Value| {
+            let wire =
+                json!({"version": BACKEND_DAEMON_PROTOCOL_VERSION, "program_revision": revision});
+            handle_answer(&serde_json::to_vec(&wire).unwrap(), &mut session).0
+        };
+        let has = |graph: &wire::ProgramFilesystemResult, name: &str| {
+            graph.module_names.iter().any(|row| row == name)
+        };
+        let entry_names = |graph: &wire::ProgramFilesystemResult| {
+            graph
+                .entries
+                .iter()
+                .map(|entry| graph.module_names[entry.module.unwrap() as usize].clone())
+                .collect::<Vec<_>>()
+        };
+        std::fs::write(cwd.join("helper.py"), "import vendor\n").unwrap();
+        let denied = exchange(&revision);
+        assert!(
+            denied.error.is_some_and(|message| {
+                message.contains("module \"helper\" imports \"vendor\"")
+                    && message.contains("external static package")
+            }),
+            "a transitive request cannot silently make an external source eligible"
+        );
+        revision["operation"] = json!(2);
+        revision["filesystem"]["external_packages"] = json!(["vendor"]);
+        let admitted = exchange(&revision);
+        assert!(admitted.ok, "{:?}", admitted.error);
+        assert!(has(
+            &admitted.program_revision.unwrap().filesystem.unwrap(),
+            "vendor"
+        ));
+
+        #[cfg(molt_backend_daemon)]
+        {
+            // A different connection must not inherit authority from the
+            // admitted program, or overlook a new higher-priority source.
+            let workspace = std::sync::Mutex::default();
+            let run = |request: &serde_json::Value| {
+                let mut owners = OwnerSession::default();
+                owners.observe_graph(&workspace);
+                let answer =
+                    owners.settle_program(&serde_json::from_value(request.clone()).unwrap())?;
+                owners.accept_graph(&workspace);
+                Ok::<_, String>(answer.filesystem.unwrap())
+            };
+            assert!(has(&run(&revision).unwrap(), "vendor"));
+            let mut restricted = revision.clone();
+            restricted["filesystem"]["external_packages"] = json!([]);
+            assert!(
+                run(&restricted)
+                    .unwrap_err()
+                    .contains("external static package")
+            );
+            let shadow = cwd.join("vendor.py");
+            std::fs::write(&shadow, "flag = False\n").unwrap();
+            let next = run(&revision).unwrap();
+            let slot = next
+                .module_names
+                .iter()
+                .position(|s| s == "vendor")
+                .unwrap();
+            assert_eq!(next.modules[slot].location.as_ref().unwrap().root, 0);
+            std::fs::remove_file(shadow).unwrap();
+        }
+
+        let package = external.join("physical-entry");
+        std::fs::create_dir(&package).unwrap();
+        std::fs::write(package.join("__init__.py"), "").unwrap();
+        std::fs::write(package.join("__main__.py"), "import plugin.first\n").unwrap();
+        std::fs::write(package.join("first.py"), "import plugin.second\n").unwrap();
+        std::fs::write(package.join("second.py"), "value = 42\n").unwrap();
+        let mut package_entry = revision.clone();
+        package_entry["operation"] = json!(3);
+        package_entry["filesystem"]["external_packages"] = json!([]);
+        package_entry["filesystem"]["selectors"] = json!([{"kind": "module", "value": "plugin"}]);
+        package_entry["filesystem"]["roots"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind": "alias", "path": package}));
+        package_entry["filesystem"]["aliases"] = json!([{"package": "plugin", "root": 2}]);
+        let admitted = exchange(&package_entry);
+        assert!(admitted.ok, "{:?}", admitted.error);
+        let entry = admitted.program_revision.unwrap().filesystem.unwrap();
+        assert_eq!(entry_names(&entry), ["plugin.__main__"]);
+        assert!(has(&entry, "plugin.second"));
+
+        std::fs::write(cwd.join("helper.py"), body).unwrap();
+        std::fs::write(external.join("unused.py"), "flag = False\n").unwrap();
+        std::fs::write(
+            cwd.join("app.py"),
+            "import helper\nimport extension\n\ndef dormant():\n    import cold_extension\n    import only_for_lowering\n",
+        )
+        .unwrap();
+        revision["operation"] = json!(4);
+        revision["filesystem"]["external_packages"] = json!([]);
+        revision["filesystem"]["native_source_packages"] = json!(["extension"]);
+        revision["filesystem"]["providers"] = json!([
+            {
+                "name": "extension",
+                "kind": "refused_native_artifact",
+                "runtime_imports": [],
+                "python_exports": [],
+            },
+            {
+                "name": "implementation",
+                "kind": "native_artifact",
+                "python_exports": ["extension", "helper"],
+                "sha256": vec![1; 32],
+                "runtime_imports": ["vendor"],
+            },
+            {
+                "name": "cold_extension",
+                "kind": "native_artifact",
+                "sha256": vec![2; 32],
+                "runtime_imports": ["unused"],
+                "python_exports": [],
+            },
+        ]);
+        let answer = exchange(&revision);
+        assert!(answer.ok, "{:?}", answer.error);
+        let result = answer.program_revision.unwrap();
+        let graph = result.filesystem.unwrap();
+        assert_eq!(entry_names(&graph), ["app"]);
+        // The working directory is the program root CPython puts first.
+        assert_eq!(graph.entries[0].path_root, Some(0));
+        let helper_key = syntax_facts::text_key(body);
+        let helper = graph
+            .module_names
+            .iter()
+            .position(|name| name == "helper")
+            .map(|slot| &graph.modules[slot])
+            .unwrap();
+        assert_eq!(
+            helper.syntax_sha256.as_deref().map(bytes_to_lower_hex),
+            Some(helper_key.clone())
+        );
+        assert_eq!(
+            helper
+                .location
+                .as_ref()
+                .map(|at| (at.root, at.relative_path.as_str())),
+            Some((0, "helper.py"))
+        );
+        let plan = result.lowering.unwrap().plan.unwrap();
+        let application = plan.modules.iter().find(|row| row.name == "app").unwrap();
+        assert!(application.dependencies.iter().any(|name| name == "helper"));
+        assert!(has(&graph, "vendor"));
+        assert!(!has(&graph, "unused"));
+        assert!(!has(&graph, "only_for_lowering"));
+        assert!(
+            application
+                .dependencies
+                .iter()
+                .any(|name| name == "only_for_lowering")
+        );
+
+        // A modified source path cannot change this operation's held input.
+        // The initializer request carries a source identity, with no bytes or path.
+        std::fs::remove_file(cwd.join("helper.py")).unwrap();
+        revision["filesystem"] = serde_json::Value::Null;
+        revision["previous"] = json!(1);
+        revision["initializers"] = json!({
+            "store": cwd,
+            "hold_for_link": false,
+            "fixed_imports": [],
+            "modules": [{
+                "source": {"key": helper_key, "support_roots": []},
+                "context": {
+                    "module": "helper",
+                    "symbol": "pyinit.helper",
+                    "function_prefix": "py.helper.",
+                    "filename": "helper.py",
+                    "mode": "imported",
+                    "global_layout": [],
+                    "import_hook": "observe_frame",
+                    "frame_locals": "may_write"
+                }
+            }]
+        });
+        let answer = exchange(&revision);
+        assert!(answer.ok, "{:?}", answer.error);
+        let result = answer.program_revision.unwrap();
+        assert_eq!(result.initializers.len(), 1);
+        assert!(!result.initializers[0].source_parsed);
+        revision["initializers"]["modules"][0]["source"]["key"] = json!("0".repeat(64));
+        let unexpected = exchange(&revision);
+        assert!(
+            unexpected
+                .error
+                .is_some_and(|error| error.contains("does not match held source")),
+            "a new source digest cannot replace the held program"
+        );
     }
 
     #[test]

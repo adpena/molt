@@ -58,7 +58,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v44\0";
+pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v46\0";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +104,8 @@ struct TirFunctionArtifact {
     loop_pairs: Vec<(BlockId, BlockId)>,
     loop_break_kinds: Vec<(BlockId, LoopBreakKind)>,
     loop_cond_blocks: Vec<(BlockId, BlockId)>,
+    #[serde(default)]
+    declines: super::decline::Declines,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -195,6 +197,8 @@ struct TirFunctionArtifactRef<'a> {
     loop_pairs: Vec<(&'a BlockId, &'a BlockId)>,
     loop_break_kinds: Vec<(&'a BlockId, &'a LoopBreakKind)>,
     loop_cond_blocks: Vec<(&'a BlockId, &'a BlockId)>,
+    #[serde(skip_serializing_if = "super::decline::Declines::is_empty")]
+    declines: &'a super::decline::Declines,
 }
 
 #[derive(Serialize)]
@@ -411,6 +415,7 @@ impl<'a> TirFunctionArtifactRef<'a> {
             loop_pairs: sorted_entry_refs(&function.loop_pairs),
             loop_break_kinds: sorted_entry_refs(&function.loop_break_kinds),
             loop_cond_blocks: sorted_entry_refs(&function.loop_cond_blocks),
+            declines: &function.declines,
         }
     }
 }
@@ -529,6 +534,7 @@ impl TirFunctionArtifact {
             loop_pairs: function.loop_pairs.into_iter().collect(),
             loop_break_kinds: function.loop_break_kinds.into_iter().collect(),
             loop_cond_blocks: function.loop_cond_blocks.into_iter().collect(),
+            declines: function.declines,
         })
     }
 }

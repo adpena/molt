@@ -1044,9 +1044,6 @@ def classify_stdlib_module_statuses(
         scan = _complete_import_scan(
             requests[name],
             source_path=module_graph[name],
-            roots=None,
-            stdlib_root=None,
-            stdlib_allowlist=None,
             resolution_cache=resolution,
             target_python=target_python,
             module_graph=module_graph,

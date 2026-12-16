@@ -736,13 +736,7 @@ class LoadedContextExit:
     pair: MoltValue
     self_or_null: str
     receiver_builder: MoltValue | None = None
-
-
-@dataclass(frozen=True)
-class AsyncContextExit:
-    """Captured special method retained across entry, body and exit suspension."""
-
-    callback: ScratchCell
+    is_async: bool = False
 
 
 @dataclass
@@ -786,7 +780,7 @@ class TryScope:
     finalbody: list[ast.stmt] | None
     done_label: int | None = None
     handler_label: int | None = None
-    context_exit: LoadedContextExit | AsyncContextExit | None = None
+    context_exit: LoadedContextExit | None = None
     finalbody_running: bool = False
     lexical_loops: tuple[LoopScope, ...] = ()
     level: HandlerLevel = HandlerLevel.PUSHED
@@ -837,15 +831,8 @@ def layout_definition_symbol(class_id: ClassId, view: ClassView) -> str | None:
 
 class SourceCallableDecision(StrEnum):
     ACCEPTED = "accepted"
-    SOURCE_UNSUPPORTED = "source_unsupported"
+    CLOSURE = "closure"
     GENERATED = "generated"
-    FRAME_LAYOUT = "frame_layout"
-    FRAME_WRITER = "frame_writer"
-    BINDING = "binding"
-    CAPTURE = "capture"
-    DISPATCH = "dispatch"
-    CALL_FORM = "call_form"
-    TEMPORARY_NAMES = "temporary_names"
 
 
 class FuncInfo(TypedDict):

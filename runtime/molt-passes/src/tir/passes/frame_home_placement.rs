@@ -220,7 +220,7 @@ pub fn run(
             .chain(carried)
             .all(|value| repr_of(&after, value).carrier_refcount_is_noop());
     if moved {
-        *func = snapshot;
+        func.restore(snapshot);
         return PassStats::default();
     }
     match bindings {

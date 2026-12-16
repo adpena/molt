@@ -1,0 +1,737 @@
+//! One compiler invocation, one independent program per selector. The same
+//! source session admits files for normal builds and for a corpus. Only
+//! immutable module answers with identical lowering inputs can cross programs.
+use super::{OwnerSession, initializers, source_bodies::refusal_kind, wire};
+use crate::backend_process::{
+    read_bounded_request_bytes, stdin_request_limit_bytes, syntax_facts::source_key,
+};
+use molt_backend::source_bodies::{ImportHook, ModuleImportPolicy, lower_module_initializer};
+use molt_discovery::TargetMinor;
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
+use molt_ir::function_table::{OutsideSymbols, resolve_function_references_in};
+use molt_ir::tir::{
+    decline::Declines,
+    footprint::OpFootprint,
+    function::{TirFunction, TirModule},
+    ops::TirOp,
+    target_info::TargetInfo,
+};
+use molt_passes::tir::pass_delta::{CompilerEvent, CompilerStage, Unit, WorkResult};
+use molt_passes::tir::{
+    lower_from_simple::lower_to_tir_for_target, module_phase::run_module_pipeline,
+    passes::run_pipeline, type_refine::refine_types,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+use std::time::Instant;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    target_minor: u8,
+    target_sys_platform: Option<String>,
+    filesystem: wire::ProgramFilesystemInputs,
+    through: Stage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Stage {
+    Frontend,
+    Optimization,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "detail")]
+enum Diagnostic {
+    Admission(String),
+    CompilerPanic(String),
+    Rejected(Box<wire::ProgramRefusedSource>),
+    NeedsAssessment(Vec<wire::ProgramUndiagnosedSource>),
+    Resolution {
+        module: Option<String>,
+        reason: wire::ProgramResolutionRefusalKind,
+        message: String,
+    },
+    Provider {
+        module: String,
+        diagnostic: Option<Box<wire::ProgramSyntaxDiagnostic>>,
+        refusal: Option<Box<wire::SyntaxRefusal>>,
+    },
+    Lowering {
+        module: String,
+        site: Option<wire::SourceKey>,
+        reason: wire::BodyRefusalKind,
+    },
+    InvalidBody {
+        module: String,
+        message: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Failed,
+    Complete,
+    Partial,
+    Refused,
+}
+
+#[derive(Default, Serialize)]
+struct Timings {
+    discovery_us: u64,
+    discovery_work: super::program::DiscoveryWork,
+    initializer_solves: u64,
+    contextual_solves: u64,
+    lowering_calls: usize,
+    lowering_us: u64,
+    verified_functions: usize,
+    verify_us: u64,
+    tir_us: u64,
+    optimization_us: u64,
+    total_us: u64,
+}
+
+fn micros(start: Instant) -> u64 {
+    start.elapsed().as_micros().try_into().unwrap_or(u64::MAX)
+}
+
+#[derive(Default)]
+struct Program {
+    modules: Vec<Rc<Module>>,
+    diagnostics: Vec<Diagnostic>,
+    timings: Timings,
+    reached: usize,
+    reused: usize,
+}
+
+struct Module {
+    name: String,
+    functions: Vec<TirFunction>,
+}
+
+struct Shared {
+    source: wire::SyntaxFactsSource,
+    context: wire::ProgramInitializerContext,
+    module: Rc<Module>,
+}
+
+struct Compiler<'a> {
+    environment: &'a BackendEnvironment,
+    through: Stage,
+    target: TargetMinor,
+    session: OwnerSession,
+    shared: BTreeMap<String, Shared>,
+}
+
+#[derive(Serialize)]
+struct FunctionDeclines<'a> {
+    module: &'a str,
+    function: &'a str,
+    declines: &'a Declines,
+}
+
+#[derive(Serialize)]
+struct Row<'a> {
+    index: usize,
+    selector: &'a wire::ProgramEntrySelector,
+    through: Stage,
+    outcome: Outcome,
+    reached: usize,
+    lowered: usize,
+    reused: usize,
+    functions: usize,
+    tir_op_bytes: usize,
+    footprint: OpFootprint,
+    declines: Vec<FunctionDeclines<'a>>,
+    diagnostics: &'a [Diagnostic],
+    timings: &'a Timings,
+}
+
+impl Program {
+    fn row<'a>(
+        &'a self,
+        index: usize,
+        selector: &'a wire::ProgramEntrySelector,
+        through: Stage,
+    ) -> Row<'a> {
+        let mut footprint = OpFootprint::default();
+        let mut declines = Vec::new();
+        let mut functions = 0;
+        for module in &self.modules {
+            for function in &module.functions {
+                functions += 1;
+                for op in function.blocks().flat_map(|block| &block.ops) {
+                    footprint.observe(op);
+                }
+                if !function.declines.is_empty() {
+                    declines.push(FunctionDeclines {
+                        module: &module.name,
+                        function: &function.name,
+                        declines: &function.declines,
+                    });
+                }
+            }
+        }
+        Row {
+            index,
+            selector,
+            through,
+            outcome: if self.diagnostics.iter().any(|d| {
+                matches!(
+                    d,
+                    Diagnostic::CompilerPanic(_) | Diagnostic::InvalidBody { .. }
+                )
+            }) {
+                Outcome::Failed
+            } else if self.modules.is_empty() {
+                Outcome::Refused
+            } else if self.diagnostics.is_empty() {
+                Outcome::Complete
+            } else {
+                Outcome::Partial
+            },
+            reached: self.reached,
+            lowered: self.modules.len(),
+            reused: self.reused,
+            functions,
+            tir_op_bytes: size_of::<TirOp>(),
+            footprint,
+            declines,
+            diagnostics: &self.diagnostics,
+            timings: &self.timings,
+        }
+    }
+}
+
+impl Compiler<'_> {
+    fn compile(&mut self, request: &wire::ProgramRevisionRequest) -> Result<Program, String> {
+        let mut program = Program::default();
+        let started = Instant::now();
+        self.session.revisions.profile = self.environment.profile().cloned();
+        let answer = self.session.settle_program(request);
+        if let Some(stream) = self.environment.profile() {
+            let entry = &request
+                .filesystem
+                .as_ref()
+                .expect("filesystem input")
+                .selectors[0]
+                .value;
+            let result = if answer.is_ok() {
+                WorkResult::Computed
+            } else {
+                WorkResult::Refused
+            };
+            CompilerEvent::new(
+                CompilerStage::Settle,
+                Unit::Program { entry },
+                started.elapsed(),
+                result,
+            )
+            .emit(stream);
+        }
+        let answer = answer?;
+        program.timings.discovery_us = micros(started);
+        program.timings.discovery_work = self.session.program.work;
+        program.timings.initializer_solves = self.session.evaluation.initializer_solves();
+        program.timings.contextual_solves = self.session.evaluation.contextual_solves();
+        let selection = answer.filesystem.ok_or("missing filesystem answer")?;
+        if let Some(rejected) = selection.rejected_entry {
+            program
+                .diagnostics
+                .push(Diagnostic::Rejected(Box::new(rejected)));
+            return Ok(program);
+        }
+        if !selection.undiagnosed.is_empty() {
+            program
+                .diagnostics
+                .push(Diagnostic::NeedsAssessment(selection.undiagnosed));
+            return Ok(program);
+        }
+        program
+            .diagnostics
+            .extend(selection.refusals.into_iter().map(|refusal| {
+                Diagnostic::Resolution {
+                    module: refusal
+                        .module
+                        .and_then(|id| selection.module_names.get(id as usize).cloned()),
+                    reason: refusal.kind,
+                    message: refusal.message,
+                }
+            }));
+        let Some(plan) = answer.lowering.and_then(|answer| answer.plan) else {
+            if program.diagnostics.is_empty() {
+                return Err("no lowering plan or diagnostic".into());
+            }
+            return Ok(program);
+        };
+        let policy = request
+            .filesystem
+            .as_ref()
+            .ok_or("missing filesystem inputs")?;
+        let entry = selection
+            .entries
+            .first()
+            .and_then(|row| row.module)
+            .and_then(|index| selection.module_names.get(index as usize))
+            .ok_or("missing entry")?;
+        let providers: BTreeMap<&str, _> = selection
+            .module_names
+            .iter()
+            .map(String::as_str)
+            .zip(&selection.modules)
+            .collect();
+        for (name, provider) in &providers {
+            if provider.diagnostic.is_some() || provider.codegen_refusal.is_some() {
+                program.diagnostics.push(Diagnostic::Provider {
+                    module: name.to_string(),
+                    diagnostic: provider.diagnostic.clone().map(Box::new),
+                    refusal: provider.codegen_refusal.clone().map(Box::new),
+                });
+            }
+        }
+        // The physical path's display root can be an alias of the SDK.
+        // Ownership follows the actual admitted source and the complete
+        // lowering input. Bound retention by the current closure, never by
+        // the number of programs. Never retain an entry as an import.
+        self.shared
+            .retain(|name, _| providers.contains_key(name.as_str()));
+        program.reached = plan.modules.len();
+        for row in plan.modules {
+            let provider = providers.get(row.name.as_str()).ok_or("missing provider")?;
+            let mode = if &row.name != entry {
+                wire::ProgramInitializerMode::Imported
+            } else if policy.selectors[0].kind == wire::ProgramEntrySelectorKind::File {
+                wire::ProgramInitializerMode::Script
+            } else {
+                wire::ProgramInitializerMode::Main
+            };
+            let context = context(&row, provider, mode)?;
+            let profile = self.environment.profile().map(|stream| {
+                let mut key = molt_ir::content_digest::CompilationCacheKey::new(b"module-profile");
+                key.field(b"source", &serde_json::to_vec(&row.source).expect("source"));
+                key.field(
+                    b"context",
+                    &serde_json::to_vec(&context).expect("initializer"),
+                );
+                (stream, key.finish_hex())
+            });
+            let imported = mode == wire::ProgramInitializerMode::Imported;
+            if imported
+                && let Some(prior) = self.shared.get(&row.name)
+                && prior.source == row.source
+                && prior.context == context
+            {
+                if let Some((stream, context)) = &profile {
+                    CompilerEvent::new(
+                        CompilerStage::Lower,
+                        Unit::Module {
+                            module: &row.name,
+                            context,
+                        },
+                        Duration::ZERO,
+                        WorkResult::Reused,
+                    )
+                    .emit(stream);
+                }
+                program.reused += 1;
+                program.modules.push(Rc::clone(&prior.module));
+                continue;
+            }
+            match self.lower(
+                &row,
+                &context,
+                &mut program.timings,
+                profile
+                    .as_ref()
+                    .map(|(stream, key)| (*stream, key.as_str())),
+            ) {
+                Ok(module) => {
+                    let module = Rc::new(module);
+                    if imported {
+                        self.shared.insert(
+                            row.name,
+                            Shared {
+                                source: row.source,
+                                context,
+                                module: Rc::clone(&module),
+                            },
+                        );
+                    }
+                    program.modules.push(module);
+                }
+                Err(diagnostic) => program.diagnostics.push(diagnostic),
+            }
+        }
+        Ok(program)
+    }
+
+    fn lower(
+        &self,
+        row: &wire::ProgramLoweringModule,
+        context: &wire::ProgramInitializerContext,
+        timing: &mut Timings,
+        profile: Option<(&molt_ir::backend_environment::ProfileStream, &str)>,
+    ) -> Result<Module, Diagnostic> {
+        let start = Instant::now();
+        let invalid = |message| Diagnostic::InvalidBody {
+            module: row.name.clone(),
+            message,
+        };
+        let lowering = || {
+            let selected = self
+                .session
+                .held_filesystem_source(&row.name, &row.source, self.target)
+                .map_err(invalid)?
+                .ok_or_else(|| invalid("missing held source".into()))?;
+            let source = &selected.source;
+            let symbols =
+                initializers::reserve(source, &context.function_prefix).ok_or_else(|| {
+                    Diagnostic::Lowering {
+                        module: row.name.clone(),
+                        site: None,
+                        reason: wire::BodyRefusalKind::DeclarationLayout,
+                    }
+                })?;
+            let code_symbols = symbols
+                .iter()
+                .map(|(site, symbol)| (*site, symbol.as_str()))
+                .collect();
+            // Registry publication has not run. Keep the real import transaction
+            // and hook lookup rather than inventing a closed dispatch slot.
+            let imports = ModuleImportPolicy {
+                fixed_rows: &BTreeMap::new(),
+                hook: ImportHook::ObserveFrame,
+            };
+            let input = initializers::lowering_input(context, &code_symbols, imports);
+            let frame_writer = input.frame_locals_may_be_written;
+            let initializer = lower_module_initializer(source, input).map_err(|refusal| {
+                Diagnostic::Lowering {
+                    module: row.name.clone(),
+                    site: Some(source_key(refusal.source)),
+                    reason: refusal_kind(refusal.reason),
+                }
+            })?;
+            initializer
+                .into_document(imports, &context.global_layout, frame_writer)
+                .map(|(document, _)| document.ir.functions)
+                .map_err(|error| invalid(format!("initializer dependencies: {error:?}")))
+        };
+        timing.lowering_calls += 1;
+        let bodies = lowering();
+        timing.lowering_us += micros(start);
+        if let Some((stream, context)) = profile {
+            CompilerEvent::new(
+                CompilerStage::Lower,
+                Unit::Module {
+                    module: &row.name,
+                    context,
+                },
+                start.elapsed(),
+                if bodies.is_ok() {
+                    WorkResult::Computed
+                } else {
+                    WorkResult::Refused
+                },
+            )
+            .emit(stream);
+        }
+        let mut bodies = bodies?;
+        let start = Instant::now();
+        // The source issuer returns symbolic references. Bind them in the
+        // fragment's own row order before lifting. Only the full image may
+        // publish global cell reads, since another module may still write.
+        resolve_function_references_in(&mut bodies, OutsideSymbols::Reject)
+            .map_err(|err| invalid(err.to_string()))?;
+        timing.tir_us += micros(start);
+        let target = TargetInfo::native_release_fast();
+        let mut functions = Vec::with_capacity(bodies.len());
+        for body in bodies {
+            let start = Instant::now();
+            molt_ir::ir_schema::validate_function_op_shapes(&body)
+                .map_err(|err| invalid(format!("{err:?}")))?;
+            let mut function = lower_to_tir_for_target(self.environment, &body, &target);
+            timing.tir_us += micros(start);
+            if let Some((stream, context)) = profile {
+                CompilerEvent::new(
+                    CompilerStage::Lift,
+                    Unit::Function {
+                        function: &function.name,
+                        context,
+                    },
+                    start.elapsed(),
+                    WorkResult::Computed,
+                )
+                .emit(stream);
+            }
+            if self.through == Stage::Optimization {
+                let start = Instant::now();
+                refine_types(&mut function);
+                run_pipeline(self.environment, &mut function, &target);
+                refine_types(&mut function);
+                timing.optimization_us += micros(start);
+            }
+            functions.push(function);
+        }
+        if self.through == Stage::Optimization {
+            let start = Instant::now();
+            let mut fragment = TirModule::with_own_table(&row.name, functions);
+            run_module_pipeline(
+                self.environment,
+                &mut fragment,
+                &target,
+                &Default::default(),
+                None,
+                None,
+                None,
+            );
+            functions = fragment.functions;
+            timing.optimization_us += micros(start);
+        }
+        let start = Instant::now();
+        for function in &functions {
+            timing.verified_functions += 1;
+            let began = profile.map(|_| Instant::now());
+            let verified = molt_ir::tir::verify::verify_function(function);
+            if let (Some((stream, context)), Some(began)) = (profile, began) {
+                CompilerEvent::new(
+                    CompilerStage::Verify,
+                    Unit::Function {
+                        function: &function.name,
+                        context,
+                    },
+                    began.elapsed(),
+                    if verified.is_ok() {
+                        WorkResult::Computed
+                    } else {
+                        WorkResult::Refused
+                    },
+                )
+                .with_function(function)
+                .emit(stream);
+            }
+            if let Err(errors) = verified {
+                timing.verify_us += micros(start);
+                return Err(invalid(format!("{}: {errors:?}", function.name)));
+            }
+        }
+        timing.verify_us += micros(start);
+        Ok(Module {
+            name: row.name.clone(),
+            functions,
+        })
+    }
+}
+
+fn context(
+    row: &wire::ProgramLoweringModule,
+    provider: &wire::ProgramFilesystemModule,
+    mode: wire::ProgramInitializerMode,
+) -> Result<wire::ProgramInitializerContext, String> {
+    let filename = row.source.path.as_ref().ok_or("held source has no path")?;
+    let premise = provider
+        .premise
+        .as_ref()
+        .ok_or("missing namespace premise")?;
+    let package_directory = if provider.kind == wire::ProgramModuleKind::Package {
+        Some(
+            Path::new(filename)
+                .parent()
+                .and_then(Path::to_str)
+                .ok_or("invalid package directory")?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    let spelling: String = row
+        .name
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, '_' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let globals: BTreeSet<_> = row
+        .declarations
+        .initializer_bindings
+        .iter()
+        .chain(row.own_names.iter().flatten())
+        .filter(|name| !(name.len() > 4 && name.starts_with("__") && name.ends_with("__")))
+        .cloned()
+        .collect();
+    Ok(wire::ProgramInitializerContext {
+        module: row.name.clone(),
+        filename: filename.clone(),
+        mode,
+        package_directory,
+        symbol: format!("pyinit.{spelling}"),
+        function_prefix: format!("py.{spelling}."),
+        global_layout: globals.into_iter().collect(),
+        import_hook: wire::ProgramImportHook::ObserveFrame,
+        frame_locals: if premise.frame_locals_writer.is_some() {
+            wire::ProgramFrameLocals::MayWrite
+        } else {
+            wire::ProgramFrameLocals::Stable
+        },
+    })
+}
+
+/// The sink sees verified, fenced programs while their TIR is still live.
+/// Reporting, judging and execution can consume the same program boundary.
+fn visit(
+    request: Request,
+    environment: &BackendEnvironment,
+    mut consume: impl FnMut(usize, &wire::ProgramEntrySelector, &Program) -> io::Result<()>,
+) -> io::Result<()> {
+    let target = TargetMinor::from_minor(request.target_minor)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unsupported corpus target"))?;
+    let mut compiler = Compiler {
+        environment,
+        target,
+        through: request.through,
+        session: OwnerSession::default(),
+        shared: BTreeMap::new(),
+    };
+    let mut input = request.filesystem;
+    let selectors = std::mem::take(&mut input.selectors);
+    if selectors.is_empty()
+        || selectors
+            .iter()
+            .any(|entry| entry.kind == wire::ProgramEntrySelectorKind::Provider)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a corpus needs file or module entries",
+        ));
+    }
+    let mut revision = wire::ProgramRevisionRequest {
+        operation: 0,
+        revision: 1,
+        previous: None,
+        target_minor: request.target_minor,
+        target_sys_platform: request.target_sys_platform,
+        filesystem: Some(input),
+        initializers: None,
+        callables: None,
+        application_entries: None,
+    };
+    for (index, selector) in selectors.iter().enumerate() {
+        let started = Instant::now();
+        revision.operation += 1;
+        let entries = &mut revision
+            .filesystem
+            .as_mut()
+            .expect("filesystem request")
+            .selectors;
+        entries.clear();
+        entries.push(selector.clone());
+        // As in the hosted compiler, a failed job cannot publish. Drop the
+        // entire owner on unwind before touching another program.
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            compiler
+                .compile(&revision)
+                .and_then(|program| compiler.session.publish_program_output(|| Ok(program)))
+                .map_err(Diagnostic::Admission)
+        }))
+        .unwrap_or_else(|panic| {
+            compiler.session = OwnerSession::default();
+            let detail = panic
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("non-string panic payload");
+            Err(Diagnostic::CompilerPanic(detail.into()))
+        });
+        let mut program = match answer {
+            Ok(program) => program,
+            Err(diagnostic) => {
+                compiler.shared.clear();
+                Program {
+                    diagnostics: vec![diagnostic],
+                    ..Program::default()
+                }
+            }
+        };
+        program.timings.total_us = micros(started);
+        consume(index, selector, &program)?;
+    }
+    Ok(())
+}
+
+/// Record the actual admission inputs of a local compiler session. The replay
+/// reads the sources again, so consumers compare their own input witnesses.
+pub(in crate::backend_process) fn capture_request(
+    destination: &mut Option<std::ffi::OsString>,
+    revision: &wire::ProgramRevisionRequest,
+) -> io::Result<()> {
+    let Some(filesystem) = &revision.filesystem else {
+        return Ok(());
+    };
+    let Some(path) = destination.take() else {
+        return Ok(());
+    };
+    let request = Request {
+        target_minor: revision.target_minor,
+        target_sys_platform: revision.target_sys_platform.clone(),
+        filesystem: filesystem.clone(),
+        through: Stage::Frontend,
+    };
+    let mut writer = io::BufWriter::new(std::fs::File::create_new(path)?);
+    serde_json::to_writer(&mut writer, &request)?;
+    writer.flush()
+}
+
+pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
+    let raw =
+        read_bounded_request_bytes(io::stdin().lock(), stdin_request_limit_bytes(), "corpus")?;
+    let request: Request = serde_json::from_slice(&raw)?;
+    if environment.enabled(BackendEnv::MOLT_EMIT_PASS_DELTA)
+        && let Some(path) = environment.var_os(BackendEnv::MOLT_PASS_DELTA_PATH)
+    {
+        environment.begin_profile(Path::new(&path))?;
+    }
+    let through = request.through;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut failed = 0;
+    let mut serialization = std::time::Duration::ZERO;
+    visit(request, environment, |index, selector, program| {
+        let row = program.row(index, selector, through);
+        failed += usize::from(matches!(row.outcome, Outcome::Failed));
+        let start = Instant::now();
+        serde_json::to_writer(&mut out, &row)?;
+        let elapsed = start.elapsed();
+        serialization += elapsed;
+        if let Some(stream) = environment.profile() {
+            CompilerEvent::new(
+                CompilerStage::Serialize,
+                Unit::Program {
+                    entry: &selector.value,
+                },
+                elapsed,
+                WorkResult::Computed,
+            )
+            .emit(stream);
+        }
+        writeln!(out)?;
+        out.flush()
+    })?;
+    if let Some(stream) = environment.profile() {
+        stream.finish()?;
+    }
+    eprintln!("corpus serialization_us={}", serialization.as_micros());
+    if failed > 0 {
+        return Err(io::Error::other(format!(
+            "{failed} programs failed internal compiler checks"
+        )));
+    }
+    Ok(())
+}

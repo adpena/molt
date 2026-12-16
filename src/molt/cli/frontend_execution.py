@@ -552,7 +552,7 @@ def _run_frontend_parallel_layer_batches(
                 # here mirrors the serial worker (which already persists in-proc)
                 # so a retry pays only failed-step-forward. Content-addressed and
                 # idempotent; the shared tier survives a target/ wipe.
-                if result.get("ok") and not result.get("source_body_error", False):
+                if result.get("ok"):
                     result["function_digest_seeds"] = (
                         _write_parallel_persisted_module_lowering(
                             project_root=project_root,
@@ -654,6 +654,7 @@ def _consume_frontend_module_result(
     *,
     source_lease: _ModuleSourceLease,
     result_timings: _FrontendModuleResultTimings | None = None,
+    worker_diagnostics: dict[str, Any] | None = None,
     record_frontend_timing: Callable[..., None] | None,
     integrate_module_frontend_result: Callable[..., str | None],
     fail: Callable[..., _CliFailure],
@@ -664,6 +665,12 @@ def _consume_frontend_module_result(
     except PythonSourceChangedError as exc:
         return fail(str(exc), json_output, command="build")
     timings = result_timings or _frontend_parallel._frontend_result_timings(result)
+    if (
+        not timings.cache_hit
+        and worker_diagnostics is not None
+        and "source_body_owners" in result
+    ):
+        worker_diagnostics["source_body_owners"] = result["source_body_owners"]
     if record_frontend_timing is not None:
         record_frontend_timing(
             module_name=module_name,
@@ -734,6 +741,7 @@ def _consume_frontend_parallel_layer_result(
         worker_timing=layer_state.worker_timings_by_module.get(module_name),
     )
     return _consume_frontend_module_result(
+        worker_diagnostics=layer_state.recorded_worker_timings[-1],
         module_name=module_name,
         module_path=module_path,
         result=result,
@@ -776,6 +784,7 @@ def _consume_frontend_serial_layer_result(
         reused_s=result_timings.reused_s,
     )
     return _consume_frontend_module_result(
+        worker_diagnostics=layer_state.recorded_worker_timings[-1],
         module_name=module_name,
         module_path=module_path,
         result=result,

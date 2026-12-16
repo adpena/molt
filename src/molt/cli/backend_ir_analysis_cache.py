@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+from molt.cli.backend_ir_transport import BackendIrProgram
+from molt.cli.syntax_facts import SyntaxFactsTable, default_syntax_facts_table
 from molt.cli.json_cache import _read_cached_json_object, _write_cached_json_object
 from molt.cli.cache_keys import FunctionDigests, _cache_payload_digest
 from molt.cli.runtime_paths import _build_state_root
@@ -23,6 +25,8 @@ class _BackendIrAnalysisCacheResult:
     cache_hit: bool
     cache_key: str
     cache_path: Path
+    observed_bodies: int
+    reused_bodies: int
 
 
 def _backend_ir_analysis_cache_path(project_root: Path, cache_key: str) -> Path:
@@ -39,6 +43,7 @@ def _cached_backend_ir_binary_image_analysis_payload(
     project_root: Path,
     ir: Mapping[str, Any],
     function_digests: FunctionDigests,
+    table: SyntaxFactsTable | None = None,
 ) -> _BackendIrAnalysisCacheResult:
     # Analysis observes function order. Share body hashes with artifact setup,
     # but retain the original order rather than its sorted cache projection.
@@ -62,8 +67,17 @@ def _cached_backend_ir_binary_image_analysis_payload(
             cache_hit=True,
             cache_key=cache_key,
             cache_path=cache_path,
+            observed_bodies=0,
+            reused_bodies=0,
         )
-    payload = backend_ir_binary_image_analysis_payload(ir)
+    if table is None:
+        table = default_syntax_facts_table()
+    observation = table.observe_image(
+        project_root, BackendIrProgram(ir, function_digests)
+    )
+    payload = backend_ir_binary_image_analysis_payload(
+        observation, profile="profile" in ir, runtime_feedback="runtime_feedback" in ir
+    )
     try:
         _write_cached_json_object(
             cache_path,
@@ -78,6 +92,8 @@ def _cached_backend_ir_binary_image_analysis_payload(
     return _BackendIrAnalysisCacheResult(
         payload=payload,
         cache_hit=False,
+        observed_bodies=observation.observed_bodies,
+        reused_bodies=observation.reused_bodies,
         cache_key=cache_key,
         cache_path=cache_path,
     )

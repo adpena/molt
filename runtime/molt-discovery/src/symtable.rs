@@ -15,11 +15,11 @@
 //! Proof: the CPython differential compares both facts with each minor's
 //! own `symtable` over its standard library, SQLGlot and Ruff's corpus.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::TargetMinor;
-use crate::closed_world::scan::{FunctionKind, NamedDeclaration};
+use crate::closed_world::scan::{CallableDeclaration, FunctionKind};
 use crate::tree::{Constant, Ctx, Node, NodeId, Position, Tree};
 
 pub(crate) const DEF_GLOBAL: u32 = 1;
@@ -101,9 +101,11 @@ pub struct Entry {
     comprehension: bool,
     generator: bool,
     coroutine: bool,
+    last_suspension: Option<NodeId>,
     can_see_class_scope: bool,
     mangled_names: Option<usize>,
     annotation_block: Option<usize>,
+    type_expression: Option<NodeId>,
     has_conditional_annotations: bool,
     class_cells: ClassCells,
     in_conditional_block: bool,
@@ -126,9 +128,11 @@ impl Entry {
             comprehension: false,
             generator: false,
             coroutine: false,
+            last_suspension: None,
             can_see_class_scope: false,
             mangled_names: None,
             annotation_block: None,
+            type_expression: None,
             has_conditional_annotations: false,
             class_cells: ClassCells::default(),
             in_conditional_block: false,
@@ -198,28 +202,73 @@ impl Entry {
     }
 }
 
-/// A module's analyzed symbol table.
+pub(crate) const GENERATOR_NAME: &str = "<genexpr>";
+pub(crate) const OUTER_ITERATOR: &str = ".0";
+pub(crate) const LAMBDA_NAME: &str = "<lambda>";
+
 struct FunctionScope {
     definition: NodeId,
     entry: usize,
     module_level: bool,
 }
 
+/// Resolved code scope for an alias value, type bound or default.
+/// Expression identity distinguishes both thunks of a single parameter.
+pub struct TypeEvaluator {
+    pub name: Box<str>,
+    pub freevars: Vec<Box<str>>,
+    pub globals: Vec<Box<str>>,
+    pub variables: Vec<Box<str>>,
+    pub cellvars: Vec<Box<str>>,
+}
+pub const TYPE_TUPLE: &str = ".type_params";
+pub const TYPE_FORMAT: &str = ".format";
+pub const CLASS_ANNOTATE: &str = "__annotate_func__";
+pub const CLASS_MAPPING_CELL: &str = "__classdict__";
+
+/// A module symbol can be written by a nested explicit global import.
+/// Only module-level imports count for CPython stack-call selection, but
+/// every possible imported member contributes to acquisition requirements.
+#[derive(Default)]
+struct ImportBinding {
+    module_level: bool,
+    members: Vec<NodeId>,
+}
+
+#[derive(Default)]
+pub struct ModuleImports(BTreeMap<Box<str>, ImportBinding>);
+
+impl ModuleImports {
+    pub(crate) fn defined_at_module_level(&self, name: &str) -> bool {
+        self.0.get(name).is_some_and(|binding| binding.module_level)
+    }
+
+    pub fn members(&self, name: &str) -> &[NodeId] {
+        self.0
+            .get(name)
+            .map_or(&[], |binding| binding.members.as_slice())
+    }
+}
+
 /// Scope data consumed by code-object and class publication.
 #[derive(Default)]
 pub(crate) struct CodeMetadata {
+    pub suspended_methods: BTreeSet<NodeId>,
     pub classes: HashMap<NodeId, ClassCells>,
+    pub evaluators: Vec<(NodeId, TypeEvaluator)>,
     pub freevars: HashMap<NodeId, Vec<Box<str>>>,
     pub cellvars: HashMap<NodeId, Vec<Box<str>>>,
-    pub functions: Arc<HashMap<NodeId, NamedDeclaration>>,
-    pub module_imports: BTreeSet<Box<str>>,
+    pub functions: Arc<HashMap<NodeId, CallableDeclaration>>,
+    pub module_imports: ModuleImports,
     pub static_attributes: HashMap<NodeId, Vec<Box<str>>>,
 }
 
 pub struct SymbolTable {
+    imports: ModuleImports,
     entries: Vec<Entry>,
     classes: HashMap<NodeId, usize>,
     functions: Vec<FunctionScope>,
+    suspended_methods: BTreeSet<NodeId>,
     static_attributes: HashMap<usize, BTreeSet<Box<str>>>,
 }
 
@@ -248,13 +297,11 @@ impl SymbolTable {
     }
 
     pub(crate) fn into_code_metadata(mut self) -> CodeMetadata {
-        let mut metadata = CodeMetadata::default();
-        let module = self.entry(Self::TOP);
-        metadata.module_imports = module
-            .names()
-            .filter(|name| module.flags(name) & DEF_IMPORT != 0)
-            .map(Box::from)
-            .collect();
+        let mut metadata = CodeMetadata {
+            module_imports: self.imports,
+            suspended_methods: self.suspended_methods,
+            ..CodeMetadata::default()
+        };
         let mut functions = HashMap::new();
         let owners = self
             .classes
@@ -266,6 +313,9 @@ impl SymbolTable {
                     .map(|function| (function.definition, function.entry, false)),
             );
         for (node, index, class) in owners {
+            if class && let Some(scope) = self.entries[index].annotation_block {
+                self.entries[scope].type_expression = Some(node);
+            }
             let entry = &self.entries[index];
             let mut free = Vec::new();
             let mut cells = Vec::new();
@@ -291,24 +341,22 @@ impl SymbolTable {
                         .insert(node, attrs.into_iter().collect());
                 }
             }
-            let mut has_import_statement = false;
             for (name, flags) in &entry.symbols {
-                has_import_statement |= flags & DEF_IMPORT != 0;
                 let scope = entry.scope(name);
                 if scope == Some(Scope::Free) || (class && flags & DEF_FREE_CLASS != 0) {
                     free.push(name.clone());
                 }
-                if scope == Some(Scope::Cell) {
+                if scope == Some(Scope::Cell) || flags & DEF_COMP_CELL != 0 {
                     cells.push(name.clone());
                 }
             }
             if !class {
                 functions.insert(
                     node,
-                    NamedDeclaration::new(
-                        FunctionKind::from_flags(entry.coroutine, entry.generator),
-                        has_import_statement,
-                    ),
+                    CallableDeclaration::new(FunctionKind::from_flags(
+                        entry.coroutine,
+                        entry.generator,
+                    )),
                 );
             }
             if !free.is_empty() {
@@ -319,6 +367,44 @@ impl SymbolTable {
                 metadata.cellvars.insert(node, cells);
             }
         }
+        for entry in self.entries {
+            let Some(expression) = entry.type_expression else {
+                continue;
+            };
+            let mut freevars = Vec::new();
+            let mut globals = Vec::new();
+            let mut variables = Vec::new();
+            let mut cellvars = Vec::new();
+            for (name, flags) in &entry.symbols {
+                if flags & (DEF_COMP_ITER | DEF_COMP_CELL) != 0 {
+                    variables.push(name.clone());
+                }
+                if flags & DEF_COMP_CELL != 0 || entry.scope(name) == Some(Scope::Cell) {
+                    cellvars.push(name.clone());
+                }
+                match entry.scope(name) {
+                    Some(Scope::Free) => freevars.push(name.clone()),
+                    Some(Scope::GlobalExplicit | Scope::GlobalImplicit) => {
+                        globals.push(name.clone())
+                    }
+                    _ => {}
+                }
+            }
+            freevars.sort_unstable();
+            metadata.evaluators.push((
+                expression,
+                TypeEvaluator {
+                    name: entry.name,
+                    freevars,
+                    globals,
+                    variables,
+                    cellvars,
+                },
+            ));
+        }
+        metadata
+            .evaluators
+            .sort_unstable_by_key(|(key, _)| key.index());
         metadata.functions = Arc::new(functions);
         metadata
     }
@@ -332,11 +418,13 @@ impl SymbolTable {
 /// `Lib/symtable.py`'s `symtable(source)` for an admitted module tree.
 pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
     let mut builder = Builder {
+        imports: ModuleImports::default(),
         tree,
         minor: target.minor(),
         entries: Vec::new(),
         classes: HashMap::new(),
         functions: Vec::new(),
+        suspended_methods: BTreeSet::new(),
         stack: Vec::new(),
         mangled: Vec::new(),
         static_attributes: HashMap::new(),
@@ -381,19 +469,23 @@ pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         error
     })?;
     Ok(SymbolTable {
+        imports: builder.imports,
         entries,
         classes: builder.classes,
         functions: builder.functions,
+        suspended_methods: builder.suspended_methods,
         static_attributes: builder.static_attributes,
     })
 }
 
 struct Builder<'a> {
+    imports: ModuleImports,
     tree: &'a Tree,
     minor: u8,
     entries: Vec<Entry>,
     classes: HashMap<NodeId, usize>,
     functions: Vec<FunctionScope>,
+    suspended_methods: BTreeSet<NodeId>,
     stack: Vec<usize>,
     mangled: Vec<HashSet<Box<str>>>,
     static_attributes: HashMap<usize, BTreeSet<Box<str>>>,
@@ -587,8 +679,8 @@ impl<'a> Builder<'a> {
                 Block::Annotation | Block::TypeVariable | Block::TypeAlias
             )
         {
-            self.add_def(".format", DEF_PARAM, line)?;
-            self.add_def(".format", USE, line)?;
+            self.add_def(TYPE_FORMAT, DEF_PARAM, line)?;
+            self.add_def(TYPE_FORMAT, USE, line)?;
         }
         Ok(ste)
     }
@@ -721,7 +813,7 @@ impl<'a> Builder<'a> {
         self.enter_block(Block::TypeParameters, name, line)?;
         if current == Block::Class {
             self.ste().can_see_class_scope = true;
-            self.add_def("__classdict__", USE, line)?;
+            self.add_def(CLASS_MAPPING_CELL, USE, line)?;
         }
         match owner {
             TypeParameterOwner::Function { keyword_defaults } => {
@@ -733,8 +825,8 @@ impl<'a> Builder<'a> {
                 }
             }
             TypeParameterOwner::Class => {
-                self.add_def(".type_params", DEF_LOCAL, line)?;
-                self.add_def(".type_params", USE, line)?;
+                self.add_def(TYPE_TUPLE, DEF_LOCAL, line)?;
+                self.add_def(TYPE_TUPLE, USE, line)?;
                 self.add_def(".generic_base", DEF_LOCAL, line)?;
                 self.add_def(".generic_base", USE, line)?;
             }
@@ -830,7 +922,7 @@ impl<'a> Builder<'a> {
                 self.private = Some(name.clone());
                 if generic {
                     self.add_def("__type_params__", DEF_LOCAL, line)?;
-                    self.add_def(".type_params", USE, line)?;
+                    self.add_def(TYPE_TUPLE, USE, line)?;
                 }
                 self.stmts(body)?;
                 self.exit_block();
@@ -857,10 +949,11 @@ impl<'a> Builder<'a> {
                     }
                 }
                 self.enter_block(Block::TypeAlias, alias, line)?;
+                self.ste().type_expression = Some(*value);
                 self.ste().can_see_class_scope = in_class;
                 if in_class {
                     let value_line = self.line(*value);
-                    self.add_def("__classdict__", USE, value_line)?;
+                    self.add_def(CLASS_MAPPING_CELL, USE, value_line)?;
                 }
                 self.expr(*value)?;
                 self.exit_block();
@@ -1026,7 +1119,7 @@ impl<'a> Builder<'a> {
                 if *is_lazy {
                     self.lazy_import_context("import", line)?;
                 }
-                self.aliases(names)?;
+                self.aliases(names, false)?;
             }
             Node::ImportFrom {
                 module,
@@ -1042,7 +1135,7 @@ impl<'a> Builder<'a> {
                         }
                     }
                 }
-                self.aliases(names)?;
+                self.aliases(names, true)?;
                 if self.minor >= 14 && *level == 0 && module.as_deref() == Some("__future__") {
                     let position = self.tree.position(id).expect("statements have positions");
                     let (fut_line, fut_end_line, fut_end_col) =
@@ -1131,7 +1224,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn aliases(&mut self, names: &[NodeId]) -> Result<()> {
+    fn aliases(&mut self, names: &[NodeId], from: bool) -> Result<()> {
         for &alias in names {
             let Node::Alias { name, asname } = self.node(alias) else {
                 unreachable!("aliases")
@@ -1146,6 +1239,15 @@ impl<'a> Builder<'a> {
             }
             let store = bound.split('.').next().unwrap_or(bound);
             self.add_def(store, DEF_IMPORT, line)?;
+            let module_level = self.cur() == SymbolTable::TOP;
+            if module_level || (from && self.lookup(store) & DEF_GLOBAL != 0) {
+                let bound = self.maybe_mangle(store);
+                let binding = self.imports.0.entry(bound).or_default();
+                binding.module_level |= module_level;
+                if from && asname.is_some() {
+                    binding.members.push(alias);
+                }
+            }
         }
         Ok(())
     }
@@ -1233,14 +1335,16 @@ impl<'a> Builder<'a> {
         for &arg in kwonlyargs {
             ordered.extend(annotation(self, arg));
         }
-        let _ = def;
         if self.minor >= 14 {
             let in_class = self.entries[self.cur()].can_see_class_scope;
             let current = self.entries[self.cur()].block;
             self.enter_block(Block::Annotation, "__annotate__", line)?;
+            if !ordered.is_empty() || returns.is_some() {
+                self.ste().type_expression = Some(def);
+            }
             if in_class || current == Block::Class {
                 self.ste().can_see_class_scope = true;
-                self.add_def("__classdict__", USE, line)?;
+                self.add_def(CLASS_MAPPING_CELL, USE, line)?;
             }
             self.exprs(&ordered)?;
             if let Some(returns) = returns {
@@ -1291,7 +1395,7 @@ impl<'a> Builder<'a> {
                 self.entries[cur].annotation_block = Some(block);
                 if parent_block == Block::Class && !self.future_annotations {
                     self.ste().can_see_class_scope = true;
-                    self.add_def("__classdict__", USE, line)?;
+                    self.add_def(CLASS_MAPPING_CELL, USE, line)?;
                 }
             }
             Some(block) => self.enter_existing_block(block, false),
@@ -1336,9 +1440,10 @@ impl<'a> Builder<'a> {
             let in_class = self.entries[self.cur()].can_see_class_scope;
             let expr_line = self.line(expr);
             self.enter_block(Block::TypeVariable, name, expr_line)?;
+            self.ste().type_expression = Some(expr);
             self.ste().can_see_class_scope = in_class;
             if in_class {
-                self.add_def("__classdict__", USE, expr_line)?;
+                self.add_def(CLASS_MAPPING_CELL, USE, expr_line)?;
             }
             self.expr(expr)?;
             self.exit_block();
@@ -1452,11 +1557,17 @@ impl<'a> Builder<'a> {
                 self.exprs(defaults)?;
                 self.opt_exprs(kw_defaults)?;
                 let lambda = if self.minor >= 15 {
-                    "<lambda>"
+                    LAMBDA_NAME
                 } else {
                     "lambda"
                 };
-                self.enter_block(Block::Function, lambda, line)?;
+                let entry = self.enter_block(Block::Function, lambda, line)?;
+                self.functions.push(FunctionScope {
+                    definition: id,
+                    entry,
+                    // A lambda never publishes a named module declaration.
+                    module_level: false,
+                });
                 self.arguments(*args)?;
                 self.expr(*body)?;
                 self.exit_block();
@@ -1488,6 +1599,7 @@ impl<'a> Builder<'a> {
                     self.expr(*value)?;
                 }
                 self.ste().generator = true;
+                self.ste().last_suspension = Some(id);
                 if self.entries[self.cur()].comprehension {
                     return error("'yield' inside comprehension", line);
                 }
@@ -1496,6 +1608,7 @@ impl<'a> Builder<'a> {
                 self.raise_if_annotation_block("yield expression", line)?;
                 self.expr(*value)?;
                 self.ste().generator = true;
+                self.ste().last_suspension = Some(id);
                 if self.entries[self.cur()].comprehension {
                     return error("'yield' inside comprehension", line);
                 }
@@ -1514,6 +1627,7 @@ impl<'a> Builder<'a> {
                 }
                 self.expr(*value)?;
                 self.ste().coroutine = true;
+                self.ste().last_suspension = Some(id);
             }
             Node::Compare {
                 left, comparators, ..
@@ -1527,8 +1641,17 @@ impl<'a> Builder<'a> {
                 keywords,
             } => {
                 self.expr(*func)?;
+                // A method pair lives only across the operands. The lexical
+                // entry sees lambda defaults and a genexpr's first iterable,
+                // but never a suspension in the nested code they create.
+                let before = self.ste().last_suspension;
                 self.exprs(args)?;
                 self.keywords(keywords)?;
+                if before != self.ste().last_suspension
+                    && matches!(self.node(*func), Node::Attribute { .. })
+                {
+                    self.suspended_methods.insert(*func);
+                }
             }
             Node::FormattedValue {
                 value, format_spec, ..
@@ -1660,18 +1783,25 @@ impl<'a> Builder<'a> {
             (Node::ListComp { .. }, false) => "listcomp",
             (Node::SetComp { .. }, false) => "setcomp",
             (Node::DictComp { .. }, false) => "dictcomp",
-            (Node::GeneratorExp { .. }, true) => "<genexpr>",
+            (Node::GeneratorExp { .. }, true) => GENERATOR_NAME,
             (Node::ListComp { .. }, true) => "<listcomp>",
             (Node::SetComp { .. }, true) => "<setcomp>",
             _ => "<dictcomp>",
         };
-        self.enter_block(Block::Function, name, line)?;
+        let entry = self.enter_block(Block::Function, name, line)?;
+        if is_generator {
+            self.functions.push(FunctionScope {
+                definition: id,
+                entry,
+                module_level: false,
+            });
+        }
         self.ste().comprehension = true;
         self.ste().generator = is_generator;
         if *is_async {
             self.ste().coroutine = true;
         }
-        self.add_def(".0", DEF_PARAM, line)?;
+        self.add_def(OUTER_ITERATOR, DEF_PARAM, line)?;
         self.ste().comp_iter_target = true;
         let visited = self.expr(*target);
         self.ste().comp_iter_target = false;
@@ -1718,6 +1848,7 @@ impl<'a> Builder<'a> {
                 }
             }
             self.ste().coroutine = true;
+            self.ste().last_suspension = Some(id);
         }
         Ok(())
     }

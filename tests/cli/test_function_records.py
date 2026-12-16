@@ -14,6 +14,7 @@ import pytest
 
 from molt.cli import function_records as records
 from molt.cli.cache_keys import FunctionDigests
+from molt.frontend._types import SimpleIROp
 
 
 def _function() -> dict[str, Any]:
@@ -466,18 +467,21 @@ def test_published_source_bindings_survive_cold_and_cached_program_assembly() ->
     from molt.cli.function_references import FunctionReferenceIndex
     from molt.cli.frontend_integration import _plan_module_code_slots
     from molt.cli.static_module_cells import _symbol_references
-    from molt.source_callable_bodies import PublishedSourceFunction, SourceAssemblyFacts
+    from molt.source_callable_bodies import (
+        PublishedSourceFunction,
+        SourceModuleBodyFacts,
+    )
 
     name = "py.fixture.call"
     # Even a string literal can name a function of interest to the cell planner.
-    ops = [
+    ops: list[SimpleIROp] = [
         {"kind": "trace_enter_slot", "s_value": name, "value": 1},
         {"kind": "const_str", "out": "v0", "s_value": "other", "source_line": 9},
         {"kind": "trace_exit"},
         {"kind": "ret", "args": ["v0"]},
     ]
     editable = {"name": name, "module": "fixture", "params": [], "ops": ops}
-    facts = SourceAssemblyFacts(
+    facts = SourceModuleBodyFacts(
         1,
         4,
         tuple(sorted({op["kind"] for op in ops})),
@@ -517,20 +521,25 @@ def test_published_source_bindings_survive_cold_and_cached_program_assembly() ->
         replacement = {**function, "return_abi": "exception"}
         assert isinstance(replacement["ops"], list)
         replacement["ops"] = [*replacement["ops"][:-1], {"kind": "ret_void"}]
-        assert encoded_owner.encoded_body(replacement) != seed.encoded
+        assert encoded_owner.encoded_body(replacement) != records.encode_function_body(
+            editable
+        )
         assert encoded_owner.digest(replacement) == _digest(
             records.encode_function_body(replacement)
         )
 
 
 def test_published_source_record_rejects_reassigned_assembly_observations() -> None:
-    from molt.source_callable_bodies import PublishedSourceFunction, SourceAssemblyFacts
+    from molt.source_callable_bodies import (
+        PublishedSourceFunction,
+        SourceModuleBodyFacts,
+    )
 
     ops = [
         {"kind": "trace_enter_slot", "s_value": "f", "value": 0},
         {"kind": "ret_void"},
     ]
-    facts = SourceAssemblyFacts(
+    facts = SourceModuleBodyFacts(
         0, 2, ("ret_void", "trace_enter_slot"), ((0, "trace_enter_slot", None, "f"),)
     )
     row = PublishedSourceFunction(
@@ -596,7 +605,6 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         frame_locals="may_write",
     )
     request = ProgramInitializer(
-        callable_supply=None,
         source=SyntaxFactsSource(
             key=old_source_key,
             path=str(path),
@@ -606,8 +614,8 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         ),
         context=context,
     )
-    producer = {"kind": "const", "value": 7, "out": "v2"}
-    operations = [
+    producer: SimpleIROp = {"kind": "const", "value": 7, "out": "v2"}
+    operations: list[SimpleIROp] = [
         {"kind": "const_str", "s_value": "fixture", "out": "v0"},
         {"kind": "module_new", "args": ["v0"], "out": "v1"},
         producer,
@@ -649,7 +657,6 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
     body_path = directory / f"{body_digest}.msgpack"
     body_path.write_bytes(body)
     result = ProgramInitializerResult(
-        pending_callables=None,
         publication=receipt,
         bodies=(
             ProgramInitializerBody(
@@ -670,7 +677,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
     (assignment,) = initializer.stores["value"]
     assert initializer.unconditional(assignment)
     assert initializer.producers["pyinit.fixture", "v2"] == producer
-    functions = [published]
+    functions = list(admitted["functions"])
     assert not prove_resolved_calls(
         functions,
         {"fixture": functions.copy()},
@@ -751,7 +758,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         "var_positional": False,
         "var_keyword": False,
     }
-    declared_operations = [
+    declared_operations: list[SimpleIROp] = [
         {"kind": "const_str", "s_value": "value", "out": "key"},
         {"kind": "module_get_global", "args": ["self_module", "key"], "out": "global"},
         {"kind": "ret", "args": ["global"]},
@@ -769,7 +776,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         initializer=msgspec.structs.replace(
             facts.initializer,
             declarations={
-                declared_symbol: SourceInitializerDeclaration(signature, False)
+                declared_symbol: SourceInitializerDeclaration(signature, (), ())
             },
         ),
     )
@@ -842,9 +849,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
             combined_facts.initializer,
             declarations={
                 **combined_facts.initializer.declarations,
-                nested_symbol: SourceInitializerDeclaration(
-                    signature, False, python_body=True
-                ),
+                nested_symbol: SourceInitializerDeclaration(signature, (), ()),
             },
         ),
     )
@@ -871,10 +876,14 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
     }
     counts = admitted_nested["source_lowering_counts"]
     assert counts["rust_module_initializers"] == 1
-    assert counts["rust_bodies"] == 2
-    assert counts["rust_ops"] == all_declarations.op_count + parent_facts.op_count
-    assert counts["python_bodies"] == 1
-    assert counts["python_ops"] == declaration_facts.op_count
+    assert counts["rust_bodies"] == 3
+    assert (
+        counts["rust_ops"]
+        == all_declarations.op_count
+        + parent_facts.op_count
+        + declaration_facts.op_count
+    )
+    assert "python_bodies" not in counts
     assert len(reads) == before
     with pytest.raises(SourceBodyPublicationError, match="exact code ownership"):
         read_module_initializer(
@@ -888,7 +897,8 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         )
     variadic = SourceInitializerDeclaration(
         {**signature, "var_positional": True, "var_keyword": True},
-        True,
+        (),
+        ("captured",),
         vararg="items",
         varkw="options",
     )
@@ -954,7 +964,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         "callable_declaration"
     ]
     assert closure_declaration["positional_only"] == ["arg"]
-    assert closure_declaration["freevars"] == ["__class__"]
+    assert closure_declaration["freevars"] == ["captured"]
     assert (closure_declaration["vararg"], closure_declaration["varkw"]) == (
         "items",
         "options",
@@ -1027,7 +1037,7 @@ def test_opaque_body_stays_closed_without_binding_or_cell_candidates() -> None:
         SourceModuleBodyFacts,
     )
 
-    operations = [
+    operations: list[SimpleIROp] = [
         {"kind": "const_str", "s_value": "external", "out": "key"},
         {"kind": "module_get_global", "args": ["module", "key"], "out": "receiver"},
         {

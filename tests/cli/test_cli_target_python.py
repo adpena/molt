@@ -16,6 +16,8 @@ from molt import target_python as molt_target_python
 from molt.cli import config_resolution
 from molt import target_python_policy
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 DEFAULT = target_python_policy.DEFAULT_TARGET_PYTHON_SHORT_VERSION
 
 

@@ -4,7 +4,7 @@ Status: implemented for HF-557 (2026-10-29). Owners: the frontend import
 lowering (`src/molt/frontend/lowering/import_lowering.py`,
 `src/molt/frontend/visitors/statement_scope.py`), the named-call dispatch
 (`src/molt/frontend/visitors/call_dispatch_named.py`) and the source-demand
-authority (`src/molt/compiler_analysis/python_source_demands.py`).
+authority (`runtime/molt-discovery/src/closed_world/program/demand.rs`).
 
 ## The rule
 

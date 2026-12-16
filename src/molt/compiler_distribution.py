@@ -22,7 +22,7 @@ from pathlib import Path
 import re
 import stat
 from types import MappingProxyType
-from typing import Any, TypedDict
+from typing import Any
 
 from molt.exact_json import canonical_json_sha256, loads_exact
 from molt.file_publication import (
@@ -40,19 +40,14 @@ from molt.source_root import MANIFEST_NAME, installed_distribution_root
 from molt.toolchain_identity import (
     StableRegularFileIdentity,
     capture_stable_regular_file,
-    open_stable_regular_file,
     stable_regular_file_content_identity,
-    stable_regular_file_handle_identity,
     stable_regular_file_identity,
     StableRegularFileObservation,
     verify_stable_regular_file_identity,
 )
 from molt.verified_subset import current_host_coordinate
 
-MANIFEST_SCHEMA = "molt.release-compiler-source.v8"
-STDLIB_SOURCE_SUMMARIES_PATH = "share/molt/stdlib-source-summaries.zip"
-MAX_STDLIB_SOURCE_SUMMARIES_BYTES = 64 * 1024 * 1024
-_STDLIB_SUMMARIES_LABEL = "installed stdlib source summaries"
+MANIFEST_SCHEMA = "molt.release-compiler-source.v9"
 PRODUCTION_COMPILER_PROFILE = "release"
 PRODUCTION_COMPILER_FEATURES = (
     "llvm",
@@ -60,12 +55,6 @@ PRODUCTION_COMPILER_FEATURES = (
 )
 MAX_SOURCE_FILES = 25_000
 MAX_SOURCE_BYTES = 2 * 1024 * 1024 * 1024
-
-
-class StdlibSourceSummariesRecord(TypedDict):
-    path: str
-    size: int
-    sha256: str
 
 
 def _source_mode_matches_git(actual: int, recorded: int) -> bool:
@@ -577,7 +566,6 @@ class InstalledCompiler:
     wasm_facts: dict[str, Any]
     files: tuple[Mapping[str, Any], ...]
     runtime: dict[str, Any]
-    stdlib_source_summaries: StdlibSourceSummariesRecord
 
     def source_inventory_sha256(self) -> str:
         """Canonical SHA-256 of the released source record array."""
@@ -599,7 +587,6 @@ class InstalledCompiler:
                 "launcher": self.launcher,
                 "runtime": self.runtime,
                 "wasm_facts": self.wasm_facts,
-                "stdlib_source_summaries": self.stdlib_source_summaries,
             },
             default=dict,
         )
@@ -693,93 +680,6 @@ class InstalledCompiler:
         verify_source_inventory(
             self.source_root, self.files, manifest_name=MANIFEST_NAME
         )
-        if self._stdlib_summary_owner() is None:
-            self._read_stdlib_source_summaries(retain=False)
-        else:
-            self.capture_stdlib_source_summaries()
-
-    def _stdlib_source_summaries_path(self) -> Path:
-        return resolve_owned_path(
-            self.source_root.parent / STDLIB_SOURCE_SUMMARIES_PATH
-        )
-
-    def _stdlib_summary_owner(self) -> _InstalledManifest | None:
-        manifests = _INSTALLED_MANIFESTS.get()
-        owner = None if manifests is None else manifests.get(self.source_root)
-        if (
-            owner is not None
-            and owner.compiler.stdlib_source_summaries == self.stdlib_source_summaries
-        ):
-            return owner
-        return None
-
-    def _read_stdlib_source_summaries(
-        self, *, retain: bool
-    ) -> _StdlibSummarySnapshot | None:
-        from molt import input_report
-
-        path = self._stdlib_source_summaries_path()
-        input_report.report_probe(path)
-        with input_report.capture_read(path) as receipt:
-            if retain:
-                identity, contents = capture_stable_regular_file(
-                    path,
-                    max_bytes=MAX_STDLIB_SOURCE_SUMMARIES_BYTES,
-                    label=_STDLIB_SUMMARIES_LABEL,
-                )
-            else:
-                with open_stable_regular_file(
-                    path, label=_STDLIB_SUMMARIES_LABEL
-                ) as opened:
-                    identity = stable_regular_file_handle_identity(
-                        opened,
-                        max_bytes=MAX_STDLIB_SOURCE_SUMMARIES_BYTES,
-                        label=_STDLIB_SUMMARIES_LABEL,
-                    )
-                contents = None
-            self._verify_stdlib_source_summaries_identity(identity)
-            receipt.opened()
-            receipt.complete(identity.stat_token(), identity.sha256)
-        if contents is None:
-            return None
-        return _StdlibSummarySnapshot(identity, contents, receipt.session)
-
-    def capture_stdlib_source_summaries(self) -> bytes:
-        from molt import input_report
-
-        owner = self._stdlib_summary_owner()
-        snapshot = None if owner is None else owner.stdlib_summary
-        if snapshot is None:
-            snapshot = self._read_stdlib_source_summaries(retain=True)
-            assert snapshot is not None
-            if owner is not None:
-                owner.stdlib_summary = snapshot
-        else:
-            # The immutable bytes belong to this operation. A changed live
-            # generation cannot silently become a second archive in it.
-            path = self._stdlib_source_summaries_path()
-            if (
-                path != snapshot.identity.path
-                or input_report.stat_token(path) != snapshot.identity.stat_token()
-            ):
-                raise ValueError(
-                    "Installed stdlib source summaries changed during admission"
-                )
-            input_report.report_consumed_buffer(
-                path, snapshot.contents, previous_session=snapshot.recording_session
-            )
-        return snapshot.contents
-
-    def _verify_stdlib_source_summaries_identity(
-        self, identity: StableRegularFileIdentity
-    ) -> None:
-        if (
-            identity.sha256 != self.stdlib_source_summaries["sha256"]
-            or identity.size != self.stdlib_source_summaries["size"]
-        ):
-            raise ValueError(
-                "Installed stdlib source summaries differ from their manifest"
-            )
 
     @property
     def runtime_root(self) -> Path:
@@ -820,20 +720,12 @@ class InstalledSourceAdmission(Enum):
     FRESH = "fresh"
 
 
-@dataclass(frozen=True, slots=True)
-class _StdlibSummarySnapshot:
-    identity: StableRegularFileIdentity
-    contents: bytes
-    recording_session: object | None
-
-
 @dataclass(slots=True)
 class _InstalledManifest:
     raw: bytes
     compiler: InstalledCompiler
     fingerprint: str | None = None
     sources_verified: bool = False
-    stdlib_summary: _StdlibSummarySnapshot | None = None
 
 
 _INSTALLED_MANIFESTS: ContextVar[dict[Path, _InstalledManifest] | None] = ContextVar(
@@ -882,18 +774,12 @@ def installed_compiler(
         )
     if manifests is not None:
         manifests[source_root] = manifest
-    if sources is InstalledSourceAdmission.FRESH:
-        manifest.stdlib_summary = None
     if sources is InstalledSourceAdmission.FRESH or (
         sources is InstalledSourceAdmission.REUSE and not manifest.sources_verified
     ):
         manifest.sources_verified = False
-        try:
-            manifest.compiler.verify_sources()
-            manifest.compiler.verify_executing_package()
-        except BaseException:
-            manifest.stdlib_summary = None
-            raise
+        manifest.compiler.verify_sources()
+        manifest.compiler.verify_executing_package()
         manifest.sources_verified = True
     if manifests is None:
         return manifest.compiler
@@ -906,7 +792,6 @@ def installed_compiler(
         launcher=deepcopy(compiler.launcher),
         wasm_facts=deepcopy(compiler.wasm_facts),
         runtime=deepcopy(compiler.runtime),
-        stdlib_source_summaries=deepcopy(compiler.stdlib_source_summaries),
     )
 
 
@@ -923,7 +808,6 @@ def _validate_installed_manifest(source_root: Path, raw: bytes) -> InstalledComp
             "launcher",
             "wasm_facts",
             "runtime",
-            "stdlib_source_summaries",
         }
         or payload["schema"] != MANIFEST_SCHEMA
     ):
@@ -989,16 +873,6 @@ def _validate_installed_manifest(source_root: Path, raw: bytes) -> InstalledComp
     )
     if runtime["source"] != git:
         raise ValueError("Installed runtime cells come from different source")
-    summaries = payload["stdlib_source_summaries"]
-    if (
-        not isinstance(summaries, dict)
-        or set(summaries) != {"path", "size", "sha256"}
-        or summaries["path"] != STDLIB_SOURCE_SUMMARIES_PATH
-        or type(summaries["size"]) is not int
-        or not 0 < summaries["size"] <= MAX_STDLIB_SOURCE_SUMMARIES_BYTES
-        or not _digest(summaries["sha256"])
-    ):
-        raise ValueError("Invalid installed stdlib source summaries manifest record")
     return InstalledCompiler(
         source_root,
         git["commit"],
@@ -1007,7 +881,4 @@ def _validate_installed_manifest(source_root: Path, raw: bytes) -> InstalledComp
         wasm_facts,
         tuple(MappingProxyType(entry) for entry in files),
         runtime,
-        StdlibSourceSummariesRecord(
-            path=summaries["path"], size=summaries["size"], sha256=summaries["sha256"]
-        ),
     )

@@ -50,7 +50,7 @@ mod tests {
             verify_function(&tir).is_ok(),
             "TIR verification failed after optimization"
         );
-        lower_to_simple_ir(&Default::default(), &tir)
+        lower_to_simple_ir(&tir)
     }
 
     fn op(kind: molt_ir::OpKind) -> OpIR {
@@ -343,7 +343,7 @@ mod tests {
         refine_types(&mut tir);
         let _stats = run_pipeline(&Default::default(), &mut tir, &target);
         assert!(verify_function(&tir).is_ok(), "TIR verification failed");
-        let result = lower_to_simple_ir(&Default::default(), &tir);
+        let result = lower_to_simple_ir(&tir);
 
         for expected in ["ret_true", "ret_false"] {
             assert!(
@@ -490,7 +490,7 @@ mod tests {
         refine_types(&mut tir);
         let _stats = run_pipeline(&Default::default(), &mut tir, &target);
         assert!(verify_function(&tir).is_ok());
-        let result = lower_to_simple_ir(&Default::default(), &tir);
+        let result = lower_to_simple_ir(&tir);
         assert!(!result.is_empty());
     }
 
@@ -526,7 +526,7 @@ mod tests {
         refine_types(&mut tir);
         let _stats = run_pipeline(&Default::default(), &mut tir, &target);
         assert!(verify_function(&tir).is_ok());
-        let result = lower_to_simple_ir(&Default::default(), &tir);
+        let result = lower_to_simple_ir(&tir);
         assert!(!result.is_empty());
     }
 
@@ -766,7 +766,7 @@ mod tests {
     fn roundtrip_no_opt(ops: Vec<OpIR>) -> Vec<OpIR> {
         let ir = make_function(ops);
         let tir = lower_to_tir(&Default::default(), &ir);
-        lower_to_simple_ir(&Default::default(), &tir)
+        lower_to_simple_ir(&tir)
     }
 
     // ---------------------------------------------------------------------------
@@ -1406,7 +1406,7 @@ mod tests {
         source.params = vec!["target".into()];
         let tir = lower_to_tir(&Default::default(), &source);
         verify_function(&tir).expect("a dynamic call must survive TIR admission");
-        let result = lower_to_simple_ir(&Default::default(), &tir);
+        let result = lower_to_simple_ir(&tir);
         let cf = result.iter().find(|o| o.kind == molt_ir::OpKind::CallFunc);
         assert!(
             cf.is_some(),

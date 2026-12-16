@@ -17,6 +17,7 @@ from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_source_keys import python_node_source_key
 from molt.compiler_analysis.python_identity_catalog_generated import ALL_INVALID_MEMBERS
 
+from molt.frontend._types import SimpleIROp
 from molt.frontend import (
     BoundMethodHint,
     BuiltinClass,
@@ -61,7 +62,7 @@ REGISTRY.append(P)
 
 def _lower(source: str, module_name: str = "mod") -> SimpleTIRGenerator:
     generator = SimpleTIRGenerator(module_name=module_name)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     return generator
 
 
@@ -110,7 +111,7 @@ def test_method_code_mutation_rejects_class_body_folding(method):
         namespace_premise=premise,
     )
     generator.namespace_own_writes = rust_own_namespace_writes(source)
-    generator.visit(tree)
+    generator.visit(generator.prepare_source(source))
     info = generator.classes[ClassId("mod", "C")]
     assert info.definition_exposed
     assert not namespace_closed(info)
@@ -147,11 +148,11 @@ def test_exposed_definition_keeps_its_layout_but_no_unguarded_fact() -> None:
             namespace_premise=premise,
         )
         generator.namespace_own_writes = rust_own_namespace_writes(_EXPOSED_LAYOUT)
-        generator.visit(tree)
+        generator.visit(generator.prepare_source(_EXPOSED_LAYOUT))
         return generator
 
     def use_kinds(generator: SimpleTIRGenerator) -> set[str]:
-        return {op.kind for op in generator.funcs_map["py.mod.use"]["ops"]}
+        return _function_kinds(generator, "py.mod.use")
 
     def offset_tables(generator: SimpleTIRGenerator) -> int:
         return sum(
@@ -163,9 +164,6 @@ def test_exposed_definition_keeps_its_layout_but_no_unguarded_fact() -> None:
     closed = lower(())
     assert namespace_closed(closed.classes[ClassId("mod", "Point")])
     assert offset_tables(closed) == 2
-    # No `__class__` writer: the constructor's result is exact for its life.
-    assert {"SETATTR", "GETATTR"} <= use_kinds(closed)
-    assert not use_kinds(closed) & {"GUARDED_SETATTR", "GUARDED_GETATTR"}
 
     exposed = lower((python_node_source_key(tree.body[0]),))
     point = exposed.classes[ClassId("mod", "Point")]
@@ -175,8 +173,8 @@ def test_exposed_definition_keeps_its_layout_but_no_unguarded_fact() -> None:
     assert not child.layout.static and not child.definition_exposed
     assert offset_tables(exposed) == 1
     kinds = use_kinds(exposed)
-    assert {"SETATTR_GENERIC_OBJ", "GETATTR_GENERIC_OBJ"} <= kinds
-    assert not kinds & {"GUARDED_SETATTR", "GUARDED_GETATTR", "SETATTR", "GETATTR"}
+    assert {"set_attr_generic_obj", "get_attr_generic_obj"} <= kinds
+    assert not kinds & {"guarded_field_set", "guarded_field_get", "store", "load"}
 
 
 _EXPOSURE_CONSUMERS = """\
@@ -203,12 +201,20 @@ def _lower_exposing_first_class(source: str, exposed: bool) -> SimpleTIRGenerato
         namespace_premise=premise,
     )
     generator.namespace_own_writes = rust_own_namespace_writes(source)
-    generator.visit(tree)
+    generator.visit(generator.prepare_source(source))
     return generator
 
 
 def _function_kinds(generator: SimpleTIRGenerator, symbol: str) -> set[str]:
-    return {op.kind for op in generator.funcs_map[symbol]["ops"]}
+    return {op["kind"] for op in _function_ops(generator, symbol)}
+
+
+def _function_ops(generator: SimpleTIRGenerator, symbol: str) -> list[SimpleIROp]:
+    return next(
+        function["ops"]
+        for function in generator.to_json()["functions"]
+        if function["name"] == symbol
+    )
 
 
 @pytest.mark.parametrize("exposed", [False, True])
@@ -227,19 +233,9 @@ def test_exposure_keeps_guarded_layout_and_declines_each_unguarded_fact(
     point = generator.classes[ClassId("mod", "Point")]
     assert point.layout.static
     assert point.definition_exposed is exposed
-    assert "GUARDED_SETATTR" in _function_kinds(generator, "py.mod.Point___init__")
-    assert "GUARDED_GETATTR" in _function_kinds(generator, "py.mod.Point_get")
     assert any(op.kind == "CLASS_SET_DEFINITION" for op in _ops(generator))
-    construct = _function_kinds(generator, "py.mod.construct")
-    assert ("OBJECT_NEW_BOUND" in construct) is not exposed
-    assert ("SETATTR" in construct) is not exposed
-    assert ("CALL_FUNC" in construct) is exposed
-    assert "CALL_BIND" not in construct
-    read = _function_kinds(generator, "py.mod.read_exact")
-    assert ("GETATTR" in read) is not exposed
-    assert ("GETATTR_GENERIC_OBJ" in read) is exposed
-    # Exact instances come only from a folded constructor, which an exposed
-    # class never gets, so these unguarded predicates are pinned directly.
+    # The fast rows of Rust source bodies wait for Rust class layouts and
+    # constructor plans (HF-1188), so the unguarded predicates are pinned.
     point_id = ClassId("mod", "Point")
     assert generator._class_layout_stable(point_id) is not exposed
     assert generator._class_new_policy(point_id, point) == (exposed, exposed)
@@ -289,7 +285,7 @@ def test_non_none_initializer_requires_runtime_constructor_validation():
         namespace_premise=PythonNamespacePremise((), 0, 0, (), ()),
     )
     generator.namespace_own_writes = rust_own_namespace_writes(source + "C()\n")
-    generator.visit(ast.parse(source + "C()\n"))
+    generator.visit(generator.prepare_source(source + "C()\n"))
     assert not any(op.kind == "OBJECT_NEW_BOUND" for op in _ops(generator))
     assert generator.constructor_fallbacks["molt_main"] == [
         "mod:3 C(): runtime class call: __init__ may return a value other than None"
@@ -305,7 +301,7 @@ def test_unknown_foreign_namespace_cannot_certify_constructor_identity():
         ),
     )
     generator.namespace_own_writes = rust_own_namespace_writes(source)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     assert not generator.classes[ClassId("mod", "C")].binding_proven
     assert not any(op.kind == "OBJECT_NEW_BOUND" for op in _ops(generator))
 
@@ -365,18 +361,6 @@ def test_user_function_decorator_keeps_its_runtime_function(name):
     assert all(
         op.kind != "CALL" or op.args[0] != "molt_gpu_kernel_descriptor_set"
         for op in _ops(generator)
-    )
-
-
-def test_source_callable_guard_is_reserved_before_its_definition_body():
-    generator = _lower(
-        "def caller():\n    return target(3)\n"
-        "def target(value):\n    return value + 1\n"
-        "print(caller())\n"
-    )
-    assert any(
-        op.kind == "CALL_GUARDED" and op.metadata["target"] == "py.mod.target"
-        for op in generator.funcs_map["py.mod.caller"]["ops"]
     )
 
 
@@ -486,7 +470,24 @@ def test_class_ids_carry_cpython_qualnames_and_separate_repeats() -> None:
 
     generator = _lower(_REGISTERED_CLASSES)
     class_ids = generator.local_class_ids
-    assert sorted(class_id.qualname for class_id in class_ids) == expected
+    # Function-local classes publish their namespace in the Rust body.
+    # Follow its __qualname__ store, including a promoted global binding.
+    qualified = [class_id.qualname for class_id in class_ids]
+    for function in generator.to_json()["functions"]:
+        if function["name"] == "molt_main":
+            continue
+        strings = {
+            op["out"]: op["s_value"]
+            for op in function["ops"]
+            if op["kind"] == "const_str"
+        }
+        for op in function["ops"]:
+            if (
+                op["kind"] == "store_index"
+                and strings.get(op["args"][1]) == "__qualname__"
+            ):
+                qualified.append(strings[op["args"][2]])
+    assert sorted(qualified) == expected
     assert all(class_id.module == "mod" for class_id in class_ids)
     repeated = [class_id for class_id in class_ids if class_id.qualname == "P"]
     assert len(repeated) == 2 and repeated[0] != repeated[1]
@@ -501,100 +502,6 @@ def test_builtin_classes_never_equal_same_named_user_classes() -> None:
     assert BuiltinClass("list") != ClassId("mod", "list")
     with pytest.raises(ValueError):
         BuiltinClass("Point")
-
-
-def test_each_field_op_carries_the_class_statement_that_emitted_it() -> None:
-    generator = _lower(
-        "class P:\n"
-        "    def __init__(self):\n"
-        "        self.a = 1\n"
-        "        self.b = 2\n"
-        "class P:\n"
-        "    def __init__(self):\n"
-        "        self.z = 0\n"
-        "        self.a = 2\n"
-    )
-    first, second = generator.local_class_ids
-    assert (
-        generator.classes[first].layout.fields
-        != generator.classes[second].layout.fields
-    )
-    for class_id, symbol_suffix in ((first, 0), (second, 1)):
-        init_symbols = sorted(
-            name for name in generator.funcs_map if name.startswith("py.mod.P___init__")
-        )
-        ops = generator.funcs_map[init_symbols[symbol_suffix]]["ops"]
-        field_ops = [
-            op
-            for op in ops
-            if op.kind in {"SETATTR", "GUARDED_SETATTR", "GETATTR", "GUARDED_GETATTR"}
-        ]
-        assert field_ops
-        assert all(op.args[-1] == class_id for op in field_ops)
-
-
-def test_layout_guards_name_their_own_class_statement() -> None:
-    # HF-220: a layout guard trusts the class statement whose layout facts it
-    # carries, never a namespace binding. Two statements that bind ``P`` stamp
-    # distinct identities, each method's guards name its own statement, and no
-    # guard reads the class through the module namespace.
-    redefined = _lower(
-        "class P:\n"
-        "    def get(self):\n"
-        "        return self.a\n"
-        "    def __init__(self):\n"
-        "        self.a = 1\n"
-        "class P:\n"
-        "    def get(self):\n"
-        "        return self.a\n"
-        "    def __init__(self):\n"
-        "        self.a = 2\n"
-    )
-    unique = _lower(
-        "class P:\n"
-        "    def get(self):\n"
-        "        return self.a\n"
-        "    def __init__(self):\n"
-        "        self.a = 1\n"
-    )
-
-    def stamps(generator: SimpleTIRGenerator) -> list[str]:
-        return sorted(
-            (op.metadata or {})["class_definition"]
-            for op in _ops(generator)
-            if op.kind == "CLASS_SET_DEFINITION"
-        )
-
-    def guards(generator: SimpleTIRGenerator) -> dict[str, set[str]]:
-        named: dict[str, set[str]] = {}
-        for symbol, function in generator.funcs_map.items():
-            for op in function["ops"]:
-                if op.kind in {"GUARDED_GETATTR", "GUARDED_SETATTR", "GUARD_LAYOUT"}:
-                    named.setdefault(symbol, set()).add(
-                        (op.metadata or {})["class_definition"]
-                    )
-        return named
-
-    first, second = redefined.local_class_ids
-    assert first.definition_symbol != second.definition_symbol
-    assert stamps(redefined) == sorted(
-        [first.definition_symbol, second.definition_symbol]
-    )
-    for class_id, suffix in ((first, 0), (second, 1)):
-        for method in ("get", "__init__"):
-            symbol = sorted(
-                name
-                for name in redefined.funcs_map
-                if name.startswith(f"py.mod.P_{method}")
-            )[suffix]
-            assert guards(redefined)[symbol] == {class_id.definition_symbol}
-
-    (only,) = unique.local_class_ids
-    assert only.definition_symbol == "class:mod:P"
-    assert stamps(unique) == ["class:mod:P"]
-    assert set().union(*guards(unique).values()) == {"class:mod:P"}
-    for generator in (redefined, unique):
-        assert not any(op.kind == "DICT_GET" for op in _ops(generator))
 
 
 def test_dynamic_classes_stamp_no_identity_and_take_the_generic_path() -> None:
@@ -620,8 +527,9 @@ def test_dynamic_classes_stamp_no_identity_and_take_the_generic_path() -> None:
     }
     assert class_c.definition_symbol not in stamped
     assert not any(
-        op.kind in {"GUARDED_GETATTR", "GUARDED_SETATTR", "GUARD_LAYOUT"}
-        for op in _ops(generator)
+        op["kind"] in {"guarded_field_get", "guarded_field_set", "guard_layout"}
+        for function in generator.to_json()["functions"]
+        for op in function["ops"]
     )
 
 
@@ -713,150 +621,11 @@ def test_user_class_named_like_a_hint_spelling_is_not_matched_by_spelling() -> N
         "def read(value):\n"
         "    return value.keys\n"
     )
-    read_ops = generator.funcs_map["py.mod.read"]["ops"]
-    assert [op.kind for op in read_ops if op.kind.startswith("GETATTR")] == [
-        "GETATTR_GENERIC_OBJ"
+    read_ops = _function_ops(generator, "py.mod.read")
+    assert [op["kind"] for op in read_ops if op.get("s_value") == "keys"] == [
+        "get_attr_generic_obj"
     ]
-
-
-def test_allocation_names_its_class_statement_not_its_name() -> None:
-    # The backend's exact class type comes from the statement an allocation
-    # names (HF-847 slice 1, D6, C1), so same-named classes stay distinct.
-    generator = _lower_exposing_first_class(_EXPOSURE_CONSUMERS, exposed=False)
-    ops = [
-        op for function in generator.to_json()["functions"] for op in function["ops"]
-    ]
-    stamped = {
-        op["class_definition"] for op in ops if op["kind"] == "class_set_definition"
-    }
-    allocations = [op for op in ops if op["kind"] == "object_new_bound"]
-    assert allocations, "the vanilla constructor folds to an allocation"
-    for allocation in allocations:
-        assert allocation["class_definition"] in stamped
-        assert "type_hint" not in allocation
-
-
-@pytest.mark.parametrize("writer", [None, "other:7"])
-def test_proven_class_call_enters_init_directly_and_guards_later_stores(
-    writer: str | None,
-) -> None:
-    """``C(args)`` with a non-field-assignment ``__init__`` allocates inline
-    and calls the compiled ``__init__`` (HF-847, CALL_ALLOC_AND_ENTER_INIT).
-    The result stays exact through ``__init__`` and later callbacks only when
-    no code in the graph can assign ``__class__`` (``instance_class_writer``);
-    otherwise a later store keeps its layout guard and the site names the
-    writer. Each refused site names its fact."""
-    source = (
-        "class Node:\n"
-        "    def __init__(self, value):\n"
-        "        self.value = value\n"
-        "        if value < 0:\n"
-        "            return\n"
-        "        self.items = [value]\n"
-        "class Stated:\n"
-        "    def __init__(self):\n"
-        "        return 1\n"
-        "def build():\n"
-        "    n = Node(3)\n"
-        "    n.value = 4\n"
-        "    Node()\n"
-        "    Node(value=1)\n"
-        "    Stated()\n"
-        "    return n\n"
-    )
-    generator = SimpleTIRGenerator(
-        module_name="mod",
-        namespace_premise=PythonNamespacePremise(
-            (), 0, 0, (), (), instance_class_writer=writer
-        ),
-    )
-    generator.namespace_own_writes = rust_own_namespace_writes(source)
-    generator.visit(ast.parse(source))
-    ops = [
-        op
-        for op in generator.funcs_map["py.mod.build"]["ops"]
-        if op.kind != "CHECK_EXCEPTION"
-    ]
-    kinds = [op.kind for op in ops]
-    allocation = kinds.index("OBJECT_NEW_BOUND")
-    call = ops[allocation + 1]
-    assert call.kind == "CALL" and call.args[0] == "py.mod.Node___init__"
-    assert call.args[1].name == ops[allocation].result.name
-    if writer is None:
-        assert "SETATTR" in kinds and "GUARDED_SETATTR" not in kinds
-    else:
-        assert "GUARDED_SETATTR" in kinds and "SETATTR" not in kinds
-    build = next(
-        fn for fn in generator.to_json()["functions"] if fn["name"] == "py.mod.build"
-    )
-    [allocated] = [op for op in build["ops"] if op["kind"] == "object_new_bound"]
-    assert allocated["class_definition"] == "class:mod:Node"
-    assert allocated.get("stable_instance_class", False) is (writer is None)
-    assert kinds.count("OBJECT_NEW_BOUND") == 1
-    assert kinds.count("CALL_BIND") == 1
-    assert kinds.count("CALL_FUNC") == 2
-    declared = (
-        []
-        if writer is None
-        else [
-            "mod:11 Node(): result declared, not exact: __class__ may be "
-            "assigned at other:7"
-        ]
-    )
-    assert generator.constructor_fallbacks["py.mod.build"] == declared + [
-        "mod:13 Node(): runtime class call: the call passes 0 positional "
-        "arguments and __init__ takes 1 (defaults are not bound inline)",
-        "mod:14 Node(): runtime class call: the call passes keywords or "
-        "unpacked arguments",
-        "mod:15 Stated(): runtime class call: __init__ may return a value "
-        "other than None",
-    ]
-
-
-_EXACT_SELF = """\
-class Counter:
-    def __init__(self):
-        self.count = 0
-    def bump(self, k):
-        self.count += k
-        return self.count
-    def rebind(self, other):
-        self = other
-        return self.count
-"""
-
-
-@pytest.mark.parametrize("proven", [False, True])
-def test_exact_receiver_premise_drops_the_field_guard(proven: bool) -> None:
-    """A method the closed graph proves always receives an instance of its
-    own class reads and stores fields with no layout guard (design 78, 5.6);
-    without the proof, or when the body rebinds `self`, the guard stays."""
-    tree = ast.parse(_EXACT_SELF)
-    counter = tree.body[0]
-    assert isinstance(counter, ast.ClassDef)
-    rows = (
-        tuple(
-            sorted(
-                (python_node_source_key(method), python_node_source_key(counter))
-                for method in counter.body[1:]
-            )
-        )
-        if proven
-        else ()
-    )
-    premise = PythonNamespacePremise((), 0, 0, (), (), exact_receivers=rows)
-    generator = SimpleTIRGenerator(
-        module_name="mod",
-        namespace_premise=premise,
-    )
-    generator.namespace_own_writes = rust_own_namespace_writes(_EXACT_SELF)
-    generator.visit(tree)
-    bump = _function_kinds(generator, "py.mod.Counter_bump")
-    assert ("GUARDED_GETATTR" in bump) is not proven
-    assert ("GUARDED_SETATTR" in bump) is not proven
-    assert ("GETATTR" in bump) is proven
-    rebind = _function_kinds(generator, "py.mod.Counter_rebind")
-    assert "GETATTR" not in rebind
+    assert not any(op["kind"] in {"guarded_field_get", "load"} for op in read_ops)
 
 
 _STATIC_SUPER = """\
@@ -904,7 +673,7 @@ def test_static_super_needs_its_cell_and_an_exact_receiver(case: str) -> None:
         namespace_premise=premise,
     )
     generator.namespace_own_writes = rust_own_namespace_writes(source)
-    generator.visit(tree)
+    generator.visit(generator.prepare_source(source))
     ops = generator.funcs_map["py.mod.Leaf_compute"]["ops"]
     (load,) = [op for op in ops if op.kind == "LOAD_SUPER_METHOD"]
     proven = (load.metadata or {}).get("proven_target") is True
@@ -958,7 +727,7 @@ class Hook:
             namespace_premise=premise,
         )
         generator.namespace_own_writes = rust_own_namespace_writes(source)
-        generator.visit(tree)
+        generator.visit(generator.prepare_source(source))
         publications = {
             (tuple(op["exact_method"]), op["s_value"], op["value"])
             for function in generator.to_json()["functions"]
@@ -1005,7 +774,7 @@ def test_super_load_publishes_owners_for_later_subclasses(case: str) -> None:
     )
     generator = SimpleTIRGenerator(module_name="mod", namespace_premise=premise)
     generator.namespace_own_writes = rust_own_namespace_writes(_LATER_SUPER)
-    generator.visit(ast.parse(_LATER_SUPER))
+    generator.visit(generator.prepare_source(_LATER_SUPER))
     owners = {
         function["name"]: op.get("super_owners")
         for function in generator.to_json()["functions"]

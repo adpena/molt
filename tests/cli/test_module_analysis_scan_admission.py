@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-from molt.compiler_analysis.python_function_kind import FunctionKind
-
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
-from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 
 import ast
 from pathlib import Path
@@ -12,17 +9,12 @@ from typing import Any
 
 import pytest
 
-from tests.source_record_test_support import source_records
 
 from molt.cli import (
-    frontend_pipeline,
     module_cache,
-    module_graph,
     module_graph_cache,
-    module_graph_discovery,
     module_resolution,
 )
-from molt.cli.models import _ModuleGraphScanAuthority, _ModuleSourceScanAuthority
 from molt.cli.module_resolution import _ModuleResolutionCache
 from molt.target_python import TargetPythonVersion
 
@@ -42,37 +34,6 @@ def isolated_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _inventory(
-    path: Path,
-    *,
-    module_name: str = "app",
-    resolution_cache: _ModuleResolutionCache | None = None,
-    source: str | None = None,
-    source_filename: str | None = None,
-    include_project_root: bool = True,
-    retain_source: bool = True,
-    retain_tree: bool = True,
-    native_support_function_roots: tuple[str, ...] = (),
-) -> module_graph_discovery._LoadedModuleImportScan:
-    return module_graph_discovery._load_module_import_scan(
-        path,
-        module_name=module_name,
-        is_package=False,
-        import_scan_mode="full",
-        source=source,
-        source_filename=str(path) if source_filename is None else source_filename,
-        purpose=SourceImportPurpose.INVENTORY,
-        resolution_cache=resolution_cache or _ModuleResolutionCache(),
-        project_root=path.parent if include_project_root else None,
-        roots=(path.parent,),
-        stdlib_root=path.parent / "stdlib",
-        stdlib_allowlist=set(),
-        retain_source=retain_source,
-        retain_tree=retain_tree,
-        native_support_function_roots=native_support_function_roots,
-    )
-
-
 @pytest.fixture
 def native_support_source(tmp_path: Path) -> Path:
     path = tmp_path / "app.py"
@@ -84,36 +45,6 @@ def native_support_source(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return path
-
-
-@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
-def test_native_selection_keeps_import_inventory_in_one_cache_scope(
-    native_support_source: Path,
-    newline: str,
-) -> None:
-    path = native_support_source
-    # Python's text reader is the independent universal-newline oracle. Keep
-    # byte custody separate: analysis must not rewrite the input file.
-    source = path.read_text(encoding="utf-8")
-    path.write_bytes(source.replace("\n", newline).encode("utf-8"))
-    original = path.read_bytes()
-    cases = (
-        (("later",), ("beta",)),
-        (("first",), ("alpha",)),
-        (("first", "later"), ("alpha", "beta")),
-        ((), ("alpha", "beta", "excluded")),
-    )
-    for index, (roots, imports) in enumerate((*cases, *cases)):
-        result = _inventory(path, native_support_function_roots=roots)
-        assert set(result.scan.imports) == set(imports)
-        assert result.source == source
-        assert path.read_bytes() == original
-        assert result.cache_hit is (index >= len(cases))
-    selections = [
-        record["body_selection"] for record in source_records("import-scan").values()
-    ]
-    assert {"kind": "complete_source", "roots": []} in selections
-    assert {"kind": "native_support", "roots": ["first", "later"]} in selections
 
 
 @pytest.mark.parametrize(
@@ -132,147 +63,6 @@ def test_native_selection_keeps_import_inventory_in_one_cache_scope(
 def test_producer_selection_requires_explicit_canonical_wire_authority(payload) -> None:
     with pytest.raises(ValueError):
         ModuleBodySelection.from_payload(payload)
-
-
-def test_native_selection_reuses_cached_scan_for_missing_syntax_facts(
-    native_support_source: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    path = native_support_source
-    cache = _ModuleResolutionCache()
-    _inventory(
-        path,
-        resolution_cache=cache,
-        native_support_function_roots=("later",),
-        retain_tree=False,
-    )
-    original_trees = {
-        key: ast.dump(record.tree, include_attributes=True)
-        for key, record in cache.ast_cache.items()
-    }
-
-    def forbidden(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("a warm support inventory must not open its Python AST")
-
-    monkeypatch.setattr(cache, "parse_module_ast", forbidden)
-    result = _inventory(
-        path,
-        resolution_cache=cache,
-        native_support_function_roots=("later",),
-        retain_tree=False,
-    )
-    assert result.cache_hit and result.tree is None
-    assert result.scan.imports == ("beta",)
-    assert original_trees == {
-        key: ast.dump(record.tree, include_attributes=True)
-        for key, record in cache.ast_cache.items()
-    }
-
-
-def test_frontend_analysis_uses_admitted_native_selection(
-    native_support_source: Path,
-) -> None:
-    path = native_support_source
-    graph = {"app": path}
-    authority = _ModuleGraphScanAuthority(
-        (
-            _ModuleSourceScanAuthority(
-                "app",
-                path,
-                "full",
-                body_selection=ModuleBodySelection.from_requested_roots(("later",)),
-            ),
-        )
-    )
-    analysis, error = frontend_pipeline._prepare_frontend_analysis(
-        module_graph=graph,
-        scan_authority=authority,
-        module_graph_metadata=module_graph._build_module_graph_metadata(
-            graph,
-            entry_module="app",
-            entry_execution_kind="script",
-            namespace_portions_by_module={},
-            stdlib_root=path.parent / "stdlib",
-            scan_authority=None,
-        ),
-        module_resolution_cache=_ModuleResolutionCache(),
-        entry_module="app",
-        json_output=False,
-        target_python=TargetPythonVersion(3, 12, 0),
-    )
-    assert error is None and analysis is not None
-    from tests.source_declaration_support import module_function
-
-    assert analysis.module_functions == {
-        "app": {
-            "later": module_function(
-                "later", kind=FunctionKind.ASYNC, parameter_count=1
-            )
-        }
-    }
-
-
-def test_discovery_tree_is_reused_readonly_by_unretained_inventory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entry = tmp_path / "app.py"
-    helper = tmp_path / "helper.py"
-    leaf = tmp_path / "leaf.py"
-    entry.write_text("from helper import f\n", encoding="utf-8")
-    helper.write_text(
-        "def f(value=1):\n    import leaf\n    return value\n"
-        "class Private:\n    __value = 2\n",
-        encoding="utf-8",
-    )
-    leaf.write_text("VALUE = 1\n", encoding="utf-8")
-    cache = _ModuleResolutionCache()
-    parsed: list[str] = []
-    parse = module_resolution._parse_source_for_target
-
-    def record(source: str, **kwargs: Any) -> ast.Module:
-        parsed.append(kwargs["filename"])
-        return parse(source, **kwargs)
-
-    monkeypatch.setattr(module_resolution, "_parse_source_for_target", record)
-    discovered = module_graph_discovery._discover_module_graph_from_paths(
-        (entry,),
-        [tmp_path],
-        [tmp_path],
-        tmp_path / "stdlib",
-        None,
-        set(),
-        full_scan_roots=True,
-        resolver_cache=cache,
-    )
-    assert discovered.graph == {"app": entry, "helper": helper}
-    assert sorted(parsed) == sorted((str(entry), str(helper)))
-    retained = {
-        key: (record, ast.dump(record.tree, include_attributes=True))
-        for key, record in cache.ast_cache.items()
-    }
-    retained_sources = cache.source_cache.copy()
-    result = _inventory(
-        helper,
-        module_name="helper",
-        source_filename="/__molt__/stdlib/helper.py",
-        include_project_root=False,
-        resolution_cache=cache,
-        retain_source=False,
-        retain_tree=False,
-    )
-    assert sorted(parsed) == sorted((str(entry), str(helper)))
-    # Full inventory still admits deferred imports. Discovery's module-init
-    # projection cannot satisfy this query.
-    assert any(result.tree is record.tree for record, _ in retained.values())
-    assert result.source == helper.read_text(encoding="utf-8")
-    assert result.scan.imports == ("leaf",)
-    assert cache.source_cache.keys() == retained_sources.keys()
-    for key, previous in retained_sources.items():
-        assert cache.source_cache[key] is previous
-    assert cache.ast_cache.keys() == retained.keys()
-    for key, (record, before) in retained.items():
-        assert cache.ast_cache[key] is record
-        assert ast.dump(record.tree, include_attributes=True) == before
 
 
 @pytest.mark.parametrize("changed", ["source", "target", "path"])
@@ -369,79 +159,3 @@ def test_unretained_cold_parse_and_error_do_not_populate_caches(tmp_path: Path) 
             )
         assert caught.value.filename == filename
     assert cache.ast_cache == {} and cache.ast_error_cache == {}
-
-
-def test_warm_inventory_still_completes_live_scan_without_parsing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = tmp_path / "app.py"
-    path.write_text("import helper\ndef f(value=1): return value\n", encoding="utf-8")
-    first = _inventory(path)
-
-    def forbidden(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("warm inventory must not parse")
-
-    cache = _ModuleResolutionCache()
-    monkeypatch.setattr(cache, "parse_module_ast", forbidden)
-    second = _inventory(path, resolution_cache=cache)
-    assert second.scan == first.scan
-    assert second.cache_hit
-
-
-def test_warm_analysis_resolves_changed_package_all_live(tmp_path: Path) -> None:
-    package = tmp_path / "pkg"
-    package.mkdir()
-    initializer = package / "__init__.py"
-    initializer.write_text("__all__ = ['a']\n", encoding="utf-8")
-    for name in ("a", "b"):
-        (package / f"{name}.py").write_text("VALUE = 1\n", encoding="utf-8")
-    path = tmp_path / "app.py"
-    path.write_text(
-        "from pkg import *\ndef f(value=1): return value\n", encoding="utf-8"
-    )
-    first = _inventory(path)
-    assert "pkg.a" in first.scan.imports and "pkg.b" not in first.scan.imports
-    initializer.write_text("__all__ = ['b']\n", encoding="utf-8")
-    second = _inventory(path)
-    assert "pkg.b" in second.scan.imports and "pkg.a" not in second.scan.imports
-    assert second.cache_hit
-
-
-def test_warm_analysis_recompletes_loader_target_presence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = tmp_path / "app.py"
-    path.write_text(
-        "import importlib.util\n"
-        "importlib.util.spec_from_file_location('loaded', 'loaded.py')\n"
-        "def f(value=1): return value\n",
-        encoding="utf-8",
-    )
-    target = tmp_path / "loaded.py"
-    executions: list[tuple[tuple[str | None, Path], ...]] = []
-    load_scan = module_graph_discovery._load_module_import_scan
-
-    def record(path: Path, **kwargs: Any) -> Any:
-        loaded = load_scan(path, **kwargs)
-        executions.append(loaded.scan.source_executions)
-        return loaded
-
-    monkeypatch.setattr(module_graph_discovery, "_load_module_import_scan", record)
-    _inventory(path)
-    target.write_text("VALUE = 1\n", encoding="utf-8")
-    second = _inventory(path)
-    target.unlink()
-    third = _inventory(path)
-    assert executions == [(), (("loaded", target.resolve()),), ()]
-    assert second.cache_hit and third.cache_hit
-
-
-def test_explicit_source_never_reuses_the_disk_inventory(tmp_path: Path) -> None:
-    path = tmp_path / "app.py"
-    path.write_text("import disk\n", encoding="utf-8")
-    _inventory(path)
-    supplied = "import supplied\n"
-    result = _inventory(path, source=supplied)
-    assert result.scan.imports == ("supplied",)
-    assert result.source == supplied
-    assert not result.cache_hit

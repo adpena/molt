@@ -1150,12 +1150,12 @@ pub(crate) fn molt_string_count_slice_attached_body(
             let needle_ptr = match needle.as_ptr() {
                 Some(ptr) => ptr,
                 None => {
-                    let msg = format!("must be str, not {}", type_name(_py, needle));
+                    let msg = str_count_arg_type_msg(_py, needle);
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                 }
             };
             if object_type_id(needle_ptr) != TYPE_ID_STRING {
-                let msg = format!("must be str, not {}", type_name(_py, needle));
+                let msg = str_count_arg_type_msg(_py, needle);
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             }
             let hay_bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));

@@ -12,10 +12,9 @@ from tests.namespace_summary_test_support import seeded_admission
 import molt.cli as cli
 from molt.cli import module_graph
 from molt.cli import module_import_scanner
-from molt.compiler_analysis.python_imports import _StaticSourceExecutionRequest
 from molt.compiler_analysis import python_binding_flow, python_source_keys
 from molt.compiler_analysis.python_imports import UnresolvedStaticImportError
-from molt.target_python import TargetPythonVersion
+
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
@@ -24,14 +23,12 @@ _MODULE_IMPORT_SCANNER_NAMES = (
     "_RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES",
     "_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES",
     "_DynamicRelativeImportDiscovery",
-    "_collect_import_star_modules",
     "_collect_imports",
     "_collect_imports_for_graph",
     "_collect_import_scan_requests",
     "_collect_static_source_execution_requests",
     "_expand_static_package_all_star_children",
     "_complete_import_scan",
-    "_module_graph_needs_runtime_import_support",
     "_module_init_scan_nodes",
     "_StaticImportCallPayload",
     "_static_module_all_exports",
@@ -44,14 +41,12 @@ _MODULE_IMPORT_SCANNER_DEFINITIONS = (
     "_RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES =",
     "_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES =",
     "class _DynamicRelativeImportDiscovery:",
-    "def _collect_import_star_modules(",
     "def _collect_imports(",
     "def _collect_imports_for_graph(",
     "def _collect_import_scan_requests(",
     "def _collect_static_source_execution_requests(",
     "def _expand_static_package_all_star_children(",
     "def _complete_import_scan(",
-    "def _module_graph_needs_runtime_import_support(",
     "def _module_init_scan_nodes(",
     "class _StaticImportCallPayload:",
     "def _static_module_all_exports(",
@@ -59,18 +54,14 @@ _MODULE_IMPORT_SCANNER_DEFINITIONS = (
     "def _validate_import_scan_mode(",
 )
 
-
 _SOURCE_IMPORT_NAMES = (
     "_DynamicRelativeImportDiscovery",
     "_IMPORT_SCAN_MODES",
     "_StaticImportCallPayload",
     "_collect_import_scan_requests",
-    "_collect_import_star_modules",
     "_collect_imports",
     "_collect_imports_for_graph",
     "_collect_static_source_execution_requests",
-    "_full_static_scan_nodes",
-    "_module_import_scan_mode",
     "_module_init_scan_nodes",
     "_scan_nodes_for_import_mode",
     "_sealed_import_modules",
@@ -113,53 +104,6 @@ def test_default_argument_dunder_import_helper_is_in_static_closure() -> None:
     )
 
     assert "pkg.leaf" in _source_import_scan._collect_imports(tree)
-
-
-def test_direct_synthetic_scans_retain_digest_fallback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tree = ast.parse(
-        "from pkg import *\n"
-        "from importlib.util import spec_from_file_location\n"
-        "spec_from_file_location('loaded', 'loaded.py')\n"
-    )
-    digest = python_source_keys.python_ast_digest
-    calls = 0
-
-    def record_digest(candidate: ast.AST) -> str:
-        nonlocal calls
-        calls += 1
-        return digest(candidate)
-
-    monkeypatch.setattr(python_source_keys, "python_ast_digest", record_digest)
-    assert "pkg" in _source_import_scan._collect_imports(tree)
-    assert _source_import_scan._collect_import_star_modules(tree) == ("pkg",)
-    assert _source_import_scan._collect_static_source_execution_requests(
-        tree, is_package=False
-    ) == (_StaticSourceExecutionRequest("loaded", "loaded.py"),)
-    assert calls == 3
-
-
-def test_static_scan_uses_selected_target_annotation_policy() -> None:
-    tree = ast.parse(
-        "{}[(__package__ := 'target')]: "
-        "globals().__setitem__('__package__', 'annotation')\n"
-        "from . import *\n"
-    )
-
-    eager = _source_import_scan._collect_import_star_modules(
-        tree,
-        module_name="pkg.entry",
-        target_python=TargetPythonVersion(3, 13, 0),
-    )
-    deferred = _source_import_scan._collect_import_star_modules(
-        tree,
-        module_name="pkg.entry",
-        target_python=TargetPythonVersion(3, 14, 0),
-    )
-
-    assert eager == ("annotation",)
-    assert deferred == ("target",)
 
 
 @pytest.mark.parametrize(

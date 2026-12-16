@@ -311,6 +311,7 @@ def _runtime_signature_generation(
     so a missing or damaged pair fails by name; another checkout's entry has
     another family digest and can never satisfy it.
     """
+    from molt.checkout_state import checkout_state_control_claims
     from molt.cli.cargo_profiles import _resolve_cargo_profile_name
     from molt.cli.product_store import LAYOUT_VERSION, ProductStore, ProductStoreError
     from molt.cli.runtime_wasm_generation import stored_runtime_wasm_generation
@@ -325,21 +326,28 @@ def _runtime_signature_generation(
     )
     if error is not None:
         pytest.fail(error)
-    shared_spec, reloc_spec = resolve_runtime_wasm_pair_specs(
-        project_root,
-        build_profile="dev",
-        cargo_profile=cargo_profile,
-        simd_enabled=True,
-        freestanding=False,
-        stdlib_profile="full",
-        resolved_modules=None,
-        required_link_features=frozenset(),
-        required_exports=None,
-        environ=producer_environment,
-    )
-    if shared_spec is None or shared_spec.cargo_plan is None:
-        pytest.fail("the dev/full runtime WASM spec resolved no Cargo plan")
-    identity = resolve_runtime_wasm_pair_identity(project_root, shared_spec, reloc_spec)
+    # The compiler probe uses the producer's managed tools. Their use
+    # locks belong to that environment, outside the pytest scratch root.
+    with grant_storage_writes(
+        *checkout_state_control_claims(project_root, producer_environment)
+    ):
+        shared_spec, reloc_spec = resolve_runtime_wasm_pair_specs(
+            project_root,
+            build_profile="dev",
+            cargo_profile=cargo_profile,
+            simd_enabled=True,
+            freestanding=False,
+            stdlib_profile="full",
+            resolved_modules=None,
+            required_link_features=frozenset(),
+            required_exports=None,
+            environ=producer_environment,
+        )
+        if shared_spec is None or shared_spec.cargo_plan is None:
+            pytest.fail("the dev/full runtime WASM spec resolved no Cargo plan")
+        identity = resolve_runtime_wasm_pair_identity(
+            project_root, shared_spec, reloc_spec
+        )
     assert identity.shared is not None
     # The suite redirects ProductStore.of for builds performed within pytest.
     # This pair was published by the gate that ran before the pytest session.

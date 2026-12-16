@@ -16,11 +16,22 @@ from molt.compiler_analysis.python_source_keys import (
     decode_python_source_key,
     python_source_contains,
 )
-from molt.frontend.module_publication import operation_string_operands
+from molt.frontend.module_publication import (
+    FunctionAssemblyMetadata,
+    operation_string_operands,
+)
 
 from molt.msgpack_framing import container_header
 
 _OPS_DECODER = msgspec.msgpack.Decoder(list[dict[str, Any]])
+
+
+class ClassFactDecline(msgspec.Struct, frozen=True, array_like=True):
+    """A site kept generic because Rust holds no class fact for it yet."""
+
+    line: int | None
+    missing: Literal["field_layout", "call_target"]
+    name: str
 
 
 class SourceCapture(msgspec.Struct, frozen=True, array_like=True):
@@ -114,11 +125,54 @@ class SourceInitializerDeclaration(
     msgspec.Struct, frozen=True, forbid_unknown_fields=True
 ):
     signature: SignatureWire
-    class_cell: bool
-    python_body: bool = False
+    cellvars: tuple[str, ...]
+    freevars: tuple[str, ...]
+    owner: PythonSourceKey | None = None
     execution_kind: Literal["sync", "gen", "async", "asyncgen"] = "sync"
     vararg: str | None = None
     varkw: str | None = None
+
+    def metadata(self, function: Mapping[str, Any]) -> FunctionAssemblyMetadata:
+        from molt.frontend._types import _MOLT_CLOSURE_PARAM
+
+        signature = self.signature
+        positional = signature["positional"]
+        keyword_only = signature["keyword_only"]
+        posonly = signature["positional_only"]
+        transport = function.get("params")
+        if self.execution_kind == "sync":
+            transport_params = [_MOLT_CLOSURE_PARAM] if self.freevars else []
+            transport_params.extend(positional)
+            if self.vararg is not None:
+                transport_params.append(self.vararg)
+            transport_params.extend(keyword_only)
+            if self.varkw is not None:
+                transport_params.append(self.varkw)
+            valid_transport = transport == transport_params
+        else:
+            valid_transport = transport == ["self"]
+        if (
+            not valid_transport
+            or bool(self.vararg) != signature["var_positional"]
+            or bool(self.varkw) != signature["var_keyword"]
+            or not 0 <= posonly <= len(positional)
+        ):
+            raise ValueError("module declaration lost its supported call shape")
+        return {
+            "source_callable_body": True,
+            "callable_declaration": {
+                "execution_kind": self.execution_kind,
+                "positional_only": positional[:posonly],
+                "positional_or_keyword": positional[posonly:],
+                "keyword_only": keyword_only,
+                "vararg": self.vararg,
+                "varkw": self.varkw,
+                "positional_default_count": signature["positional_defaults"],
+                "keyword_defaults": signature["keyword_only_defaults"],
+                "freevars": list(self.freevars),
+                "cellvars": list(self.cellvars),
+            },
+        }
 
 
 class SourceInitializerAssembly(
@@ -221,17 +275,28 @@ def string_operands(
     yield from operation_string_operands(function)
 
 
+class NestedBody(msgspec.Struct, frozen=True, array_like=True):
+    frame: SourceFrameTemplate
+    functions: tuple[dict[str, object], ...]
+    declarations: dict[str, SourceInitializerDeclaration]
+    slots: tuple[str, ...]
+
+
+_NESTED_DECODER = msgspec.msgpack.Decoder(NestedBody)
+
+
 @dataclass(frozen=True, slots=True)
 class SourceCallableBody:
     parameters: tuple[str, ...]
     reads: tuple[PythonSourceKey, ...]
-    dynamic_receivers: tuple[int, ...]
-    max_call_stack: int
     _ops: msgspec.Raw | None = field(repr=False)
     locals: tuple[str, ...] = ()
     captures: tuple[SourceCapture, ...] = ()
     frame_without_optional_captures: SourceFrameTemplate | None = None
 
+    nested: NestedBody | None = field(default=None, repr=False)
+    live_frame: bool = False
+    declines: tuple[ClassFactDecline, ...] = ()
     _elided: tuple[SourceCapture, ...] = field(default=(), repr=False)
 
     def bind_captures(self, required: set[PythonSourceKey]) -> SourceCallableBody:
@@ -243,8 +308,10 @@ class SourceCallableBody:
             return self.frame_without_optional_captures
         return None
 
-    def materialize_ops(self, symbol: str) -> list[dict[str, Any]]:
-        """Bind the declaration's code-owner symbol at the operation boundary."""
+    def source_ops(self) -> list[dict[str, Any]]:
+        """Resolve lexical uses without changing Rust's relocation indices."""
+        if self.nested is not None:
+            raise ValueError("nested code requires its published frame locations")
         if self._ops is not None:
             ops = _OPS_DECODER.decode(self._ops)
         elif self.frame_without_optional_captures is not None:
@@ -254,14 +321,12 @@ class SourceCallableBody:
         else:
             raise ValueError("source callable body has no operation record")
         if (
-            not symbol
-            or not ops
+            not ops
             or ops[0].get("kind") != "trace_enter_slot"
             or type(ops[0].get("value")) is not int
             or set(ops[0]) != {"kind", "value"}
         ):
             raise ValueError("source callable body lost its trace entry relocation")
-        ops[0]["s_value"] = symbol
         if not self._elided:
             return ops
         for site in self._elided:
@@ -273,6 +338,16 @@ class SourceCallableBody:
                 if args[operand] != alias["out"]:
                     raise ValueError("invalid lexical capture operand")
                 args[operand] = alias["args"][0]
+        return ops
+
+    def materialize_ops(self, symbol: str) -> list[dict[str, Any]]:
+        """Bind the declaration's code-owner symbol at the operation boundary."""
+        if not symbol:
+            raise ValueError("source callable body requires a code owner")
+        ops = self.source_ops()
+        ops[0]["s_value"] = symbol
+        if not self._elided:
+            return ops
         elided = {site.alias for site in self._elided}
         return [op for index, op in enumerate(ops) if index not in elided]
 
@@ -280,9 +355,11 @@ class SourceCallableBody:
 @dataclass(frozen=True, slots=True)
 class SourceCallableBodies(Mapping[PythonSourceKey, SourceCallableBody]):
     _bodies: Mapping[PythonSourceKey, SourceCallableBody]
+    tuples: Mapping[PythonSourceKey, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_bodies", MappingProxyType(dict(self._bodies)))
+        object.__setattr__(self, "tuples", MappingProxyType(dict(self.tuples)))
 
     def __getitem__(self, key: PythonSourceKey) -> SourceCallableBody:
         return self._bodies[key]
@@ -298,18 +375,20 @@ class _CallableRecord(msgspec.Struct, frozen=True, array_like=True):
     owner: PythonSourceKey
     parameters: tuple[str, ...]
     reads: tuple[PythonSourceKey, ...]
-    dynamic_receivers: tuple[int, ...]
-    max_call_stack: int
     ops: msgspec.Raw
     locals: tuple[str, ...] = ()
     captures: tuple[SourceCapture, ...] = ()
     frame_without_optional_captures: SourceFrameTemplate | None = None
+    nested: bytes | None = None
+    declines: tuple[ClassFactDecline, ...] = ()
 
 
 class _ModuleRecord(msgspec.Struct, frozen=True, array_like=True):
     source_key: str
     target_minor: int
+    live_frame: bool
     bodies: tuple[_CallableRecord, ...]
+    tuples: tuple[tuple[PythonSourceKey, int], ...]
 
 
 _RECORD_DECODER = msgspec.msgpack.Decoder(_ModuleRecord)
@@ -333,8 +412,19 @@ def decode_source_callable_record(
         # Raw retains the published array or its nil marker without decoding
         # either. A Raw | None field cannot admit the raw array in msgspec.
         editable_ops = None if memoryview(row.ops) == _ENCODED_NONE else row.ops
+        nested = _NESTED_DECODER.decode(row.nested) if row.nested is not None else None
         if (
-            (editable_ops is None) == (row.frame_without_optional_captures is None)
+            sum(
+                part is not None
+                for part in (editable_ops, row.frame_without_optional_captures, nested)
+            )
+            != 1
+            or nested is not None
+            and (row.captures or row.declines or not nested.slots)
+            or any(
+                not site.name or site.line is not None and site.line <= 0
+                for site in row.declines
+            )
             or owner[-1] not in {"FunctionDef", "Lambda"}
             or owner[0] == 0
             or (previous is not None and previous >= owner)
@@ -346,11 +436,6 @@ def decode_source_callable_record(
                 or any(use <= site.alias or arg < 0 for use, arg in site.uses)
                 for site in row.captures
             )
-            or row.max_call_stack < 0
-            or tuple(sorted(set(row.dynamic_receivers))) != row.dynamic_receivers
-            or any(
-                not 0 <= slot < len(row.parameters) for slot in row.dynamic_receivers
-            )
             or any(
                 not python_source_contains(owner, decode_python_source_key(read))
                 or read[-1] != "Name"
@@ -361,12 +446,25 @@ def decode_source_callable_record(
         bodies[owner] = SourceCallableBody(
             row.parameters,
             row.reads,
-            row.dynamic_receivers,
-            row.max_call_stack,
             editable_ops,
             row.locals,
             row.captures,
-            row.frame_without_optional_captures,
+            nested.frame if nested is not None else row.frame_without_optional_captures,
+            nested,
+            live_frame=record.live_frame,
+            declines=row.declines,
         )
         previous = owner
-    return SourceCallableBodies(bodies)
+    tuples: dict[PythonSourceKey, int] = {}
+    for key, slot in record.tuples:
+        owner = decode_python_source_key(key)
+        if (
+            owner[0] == 0
+            or owner in tuples
+            or not 0 <= slot < len(record.tuples)
+            or owner[-1]
+            not in {"Tuple", "ImportFrom", "FunctionDef", "AsyncFunctionDef", "Lambda"}
+        ):
+            raise ValueError("invalid shared tuple identity")
+        tuples[owner] = slot
+    return SourceCallableBodies(bodies, tuples)

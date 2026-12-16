@@ -1,10 +1,11 @@
 //! Deferred source scans keyed by the source revision's own CPython positions.
 
+use crate::SourceKind;
 use std::collections::HashMap;
 
 use std::sync::{Arc, OnceLock, Weak};
 
-use super::{ProgramModule, ProgramSource};
+use super::{ModuleId, ProgramModule, ProgramSource};
 use crate::TargetMinor;
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{ScanUnit, UnitScan, scan_unit};
@@ -53,7 +54,12 @@ impl ProgramSource {
             .owner_index()
             .0
             .iter()
-            .filter(|(key, _)| matches!(key.kind, "FunctionDef" | "AsyncFunctionDef" | "Lambda"))
+            .filter(|(key, _)| {
+                matches!(
+                    key.kind,
+                    SourceKind::FunctionDef | SourceKind::AsyncFunctionDef | SourceKind::Lambda
+                )
+            })
             .map(|(&key, entry)| (key, entry.as_ref().map(|entry| entry.node)))
             .collect();
         entries.sort_unstable_by_key(|&(key, _)| key);
@@ -163,23 +169,143 @@ pub enum OwnerQueryError {
     },
 }
 
-/// Most recent context-free local evaluation. Bounded to one active source,
-/// and detached from the temporary views used by each request.
+/// The observer cannot provide an answer or extend the lifetime of any tree.
+pub enum SolveEvent<'a> {
+    Initializer { module: &'a str, context: usize },
+    Demand { catalog: u64 },
+}
+
+type Observer = dyn Fn(SolveEvent<'_>, std::time::Duration) + Send + Sync;
+
+struct Inputs {
+    generation: Weak<ProgramSource>,
+    policy: UnitPolicyInputs,
+    callback: crate::closed_world::premise::CallbackWritable,
+    opaque: Option<Vec<SourceKey>>,
+    import: Option<Box<str>>,
+    package: bool,
+}
+
+pub(super) struct SolveProfile {
+    contexts: HashMap<Box<str>, Vec<Inputs>>,
+    pub(super) observe: Box<Observer>,
+}
+
+impl SolveProfile {
+    // IDs are session-local and only used for measurement. Distinguish even
+    // unobserved policy differences rather than claiming a spurious repeat.
+    pub(super) fn context(
+        &mut self,
+        module: &ProgramModule<'_, '_>,
+        policy: &UnitPolicy<'_>,
+    ) -> usize {
+        let rows = self.contexts.entry(module.name.into()).or_default();
+        let inputs = UnitPolicyInputs::from(policy);
+        let generation = Arc::downgrade(module.source);
+        if let Some(id) = rows.iter().position(|prior| {
+            prior.generation.ptr_eq(&generation)
+                && prior.policy == inputs
+                && &prior.callback == policy.callback
+                && prior.opaque.as_deref() == module.opaque_activation_sources
+                && prior.import.as_deref() == module.context.module_name
+                && prior.package == module.context.is_package
+        }) {
+            return id;
+        }
+        rows.push(Inputs {
+            generation,
+            policy: inputs,
+            callback: policy.callback.clone(),
+            opaque: module.opaque_activation_sources.map(<[_]>::to_vec),
+            import: module.context.module_name.map(Into::into),
+            package: module.context.is_package,
+        });
+        rows.len() - 1
+    }
+}
+
+/// One context-free fixpoint per reached module in this operation. A module
+/// id selects a candidate only. Source generation and observed policy reads
+/// establish equivalence. Standalone owner requests share one anonymous slot.
+/// No borrowed module views or contextual argument valuations survive.
 #[derive(Default)]
 pub struct OwnerEvaluationCache {
-    retained: Option<ResidentEvaluation>,
+    pub(super) profile: Option<Box<SolveProfile>>,
+    /// Nested demand intervals for this operation. A distinct unit is one
+    /// (source, transfer) observed in a single demand fixpoint.
+    pub demand_us: u64,
+    pub propagation_us: u64,
+    pub initializer_us: u64,
+    pub demand_rounds: usize,
+    pub unit_visits: usize,
+    pub distinct_units: usize,
+    retained: HashMap<Option<ModuleId>, ResidentEvaluation>,
+    contextual_solves: u64,
+    contextual: HashMap<Option<ModuleId>, ResidentEvaluation>,
     initializer_solves: u64,
     foreign_slots: Vec<Box<str>>,
     normal_result_reads: molt_python_identity::IdentityMask,
 }
 
 impl OwnerEvaluationCache {
+    pub fn observe_solves(
+        &mut self,
+        observe: impl Fn(SolveEvent<'_>, std::time::Duration) + Send + Sync + 'static,
+    ) {
+        self.profile.get_or_insert_with(|| {
+            Box::new(SolveProfile {
+                contexts: HashMap::new(),
+                observe: Box::new(observe),
+            })
+        });
+    }
+
+    fn record_initializer(
+        &mut self,
+        module: &ProgramModule<'_, '_>,
+        policy: &UnitPolicy<'_>,
+        elapsed: std::time::Duration,
+    ) {
+        self.initializer_us += elapsed.as_micros() as u64;
+        if let Some(profile) = &mut self.profile {
+            let context = profile.context(module, policy);
+            (profile.observe)(
+                SolveEvent::Initializer {
+                    module: module.name,
+                    context,
+                },
+                elapsed,
+            );
+        }
+    }
+
+    /// Transfer only source-backed initializer solutions. A new operation
+    /// owns fresh read logs, statistics and anonymous queries. Even a live
+    /// generation must pass ResidentEvaluation::valid_for before resuming.
+    pub fn take_resident(&mut self) -> Self {
+        let mut retained = std::mem::take(&mut self.retained);
+        let mut contextual = std::mem::take(&mut self.contextual);
+        for slots in [&mut retained, &mut contextual] {
+            slots.retain(|slot, row| slot.is_some() && row.source.strong_count() != 0);
+        }
+        Self {
+            profile: self.profile.take(),
+            retained,
+            contextual,
+            ..Self::default()
+        }
+    }
+
     pub fn normal_result_reads(&self) -> molt_python_identity::IdentityMask {
         self.normal_result_reads
     }
 
     pub fn foreign_slots(&self) -> &[Box<str>] {
         &self.foreign_slots
+    }
+
+    pub fn contextual_solves(&self) -> u64 {
+        self.contextual_solves
     }
 
     pub fn initializer_solves(&self) -> u64 {
@@ -192,6 +318,14 @@ struct ResidentEvaluation {
     inputs: UnitPolicyInputs,
     reads: PolicyReads,
     solved: SolvedModule,
+}
+
+impl ResidentEvaluation {
+    fn valid_for(&self, module: &ProgramModule<'_, '_>) -> bool {
+        std::ptr::eq(self.source.as_ptr(), Arc::as_ptr(module.source))
+            && self.inputs.holds_under(module.policy, &self.reads)
+            && self.reads.holds_under(module.policy.callback)
+    }
 }
 
 impl ProgramModule<'_, '_> {
@@ -212,6 +346,34 @@ impl ProgramModule<'_, '_> {
         queries: &[OwnerQuery<'_>],
         cache: &mut OwnerEvaluationCache,
     ) -> Result<Vec<UnitScan>, OwnerQueryError> {
+        let (result, reads) = self.scan_owners_observed(None, queries, cache)?;
+        if queries.is_empty() {
+            cache.foreign_slots.clear();
+            cache.normal_result_reads = Default::default();
+            return Ok(result);
+        }
+        cache.normal_result_reads = reads.normal_results();
+        cache.foreign_slots = reads
+            .named_slots()
+            .map(|id| self.source.table().names.get(id).clone())
+            .collect();
+        // UnitPolicy reads this spelling before constructing the evaluator.
+        cache
+            .foreign_slots
+            .push(crate::module_names::MODULE_BUILTINS.into());
+        cache.foreign_slots.sort_unstable();
+        cache.foreign_slots.dedup();
+        Ok(result)
+    }
+
+    /// Native demand keeps the binding observations in source coordinates.
+    /// Only an external scan request needs the spelling projection above.
+    pub(super) fn scan_owners_observed(
+        &self,
+        slot: Option<ModuleId>,
+        queries: &[OwnerQuery<'_>],
+        cache: &mut OwnerEvaluationCache,
+    ) -> Result<(Vec<UnitScan>, PolicyReads), OwnerQueryError> {
         let source = self.source;
         if source.target.minor() != self.policy.target_minor {
             return Err(OwnerQueryError::TargetMismatch {
@@ -223,16 +385,18 @@ impl ProgramModule<'_, '_> {
             return Err(OwnerQueryError::ContextualBasePolicy);
         }
         if queries.is_empty() {
-            cache.foreign_slots.clear();
-            cache.normal_result_reads = Default::default();
-            return Ok(Vec::new());
+            return Ok((Vec::new(), PolicyReads::default()));
         }
         let log = PolicyReadLog::default();
-        let mut shared = cache.retained.take().and_then(|prior| {
-            (std::ptr::eq(prior.source.as_ptr(), Arc::as_ptr(source))
-                && prior.inputs.holds_under(self.policy, &prior.reads)
-                && prior.reads.holds_under(self.policy.callback))
-            .then(|| {
+        // A contextual solve does not consume the previous ordinary
+        // evaluator. Its dependencies must not include that unrelated work.
+        let prior = if queries.iter().any(|query| query.arguments.is_empty()) {
+            cache.retained.remove(&slot)
+        } else {
+            None
+        };
+        let mut shared = prior.and_then(|prior| {
+            prior.valid_for(self).then(|| {
                 log.extend(prior.reads);
                 ModuleEvaluation::resume(
                     &source.tree,
@@ -247,7 +411,10 @@ impl ProgramModule<'_, '_> {
         for query in queries {
             if !matches!(
                 query.owner.kind,
-                "FunctionDef" | "AsyncFunctionDef" | "Lambda" | "GeneratorExp"
+                SourceKind::FunctionDef
+                    | SourceKind::AsyncFunctionDef
+                    | SourceKind::Lambda
+                    | SourceKind::GeneratorExp
             ) {
                 return Err(OwnerQueryError::UnsupportedOwner(query.owner));
             }
@@ -270,12 +437,15 @@ impl ProgramModule<'_, '_> {
             let unit = if query.arguments.is_empty() {
                 scan(shared.get_or_insert_with(|| {
                     cache.initializer_solves += 1;
-                    ModuleEvaluation::observing(
+                    let start = std::time::Instant::now();
+                    let evaluation = ModuleEvaluation::observing(
                         &source.tree,
                         source.table(),
                         self.policy,
                         Some(&log),
-                    )
+                    );
+                    cache.record_initializer(self, self.policy, start.elapsed());
+                    evaluation
                 }))
             } else {
                 let args = match *source.tree.node(owner) {
@@ -301,35 +471,68 @@ impl ProgramModule<'_, '_> {
                     activation_arguments: &values,
                     ..*self.policy
                 };
-                cache.initializer_solves += 1;
-                scan(&mut ModuleEvaluation::observing(
+                // Contextual string witnesses change the result domain even
+                // before a parameter is read. Keep a distinct initializer
+                // snapshot and never write activation results back to it.
+                let solved = if let Some(seed) = cache
+                    .contextual
+                    .get(&slot)
+                    .filter(|seed| seed.valid_for(self))
+                {
+                    log.extend(seed.reads.clone());
+                    seed.solved.clone()
+                } else {
+                    cache.initializer_solves += 1;
+                    cache.contextual_solves += 1;
+                    let observations = PolicyReadLog::default();
+                    let start = std::time::Instant::now();
+                    let solved = ModuleEvaluation::observing(
+                        &source.tree,
+                        source.table(),
+                        &policy,
+                        Some(&observations),
+                    )
+                    .retain();
+                    cache.record_initializer(self, &policy, start.elapsed());
+                    let independent = !observations.parameter_read();
+                    let reads = observations.finish();
+                    if independent {
+                        cache.contextual.insert(
+                            slot,
+                            ResidentEvaluation {
+                                source: Arc::downgrade(source),
+                                inputs: UnitPolicyInputs::observed(self.policy, &reads),
+                                reads: reads.clone(),
+                                solved: solved.clone(),
+                            },
+                        );
+                    }
+                    log.extend(reads);
+                    solved
+                };
+                scan(&mut ModuleEvaluation::resume(
                     &source.tree,
                     source.table(),
                     &policy,
-                    Some(&log),
+                    solved,
+                    &log,
                 ))
             };
             result.push(unit);
         }
         let retained = shared.map(ModuleEvaluation::retain);
         let reads = log.finish();
-        cache.normal_result_reads = reads.normal_results();
-        cache.foreign_slots = reads
-            .named_slots()
-            .map(|id| source.table().names.get(id).clone())
-            .collect();
-        // UnitPolicy reads this spelling before constructing the evaluator.
-        cache.foreign_slots.push("__builtins__".into());
-        cache.foreign_slots.sort_unstable();
-        cache.foreign_slots.dedup();
         if let Some(solved) = retained {
-            cache.retained = Some(ResidentEvaluation {
-                source: Arc::downgrade(source),
-                inputs: UnitPolicyInputs::observed(self.policy, &reads),
-                reads,
-                solved,
-            });
+            cache.retained.insert(
+                slot,
+                ResidentEvaluation {
+                    source: Arc::downgrade(source),
+                    inputs: UnitPolicyInputs::observed(self.policy, &reads),
+                    reads: reads.clone(),
+                    solved,
+                },
+            );
         }
-        Ok(result)
+        Ok((result, reads))
     }
 }

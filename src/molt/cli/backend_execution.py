@@ -762,28 +762,11 @@ def resident_backend_daemon(
     *,
     project_root: Path,
     cargo_profile: str,
-    target_triple: str,
-    backend_features: tuple[str, ...],
     backend_bin: Path,
-    compiler_fingerprint: str | None,
-    backend_binary_observation: StableRegularFileObservation | None,
+    config_digest: str,
+    socket_path: Path,
 ) -> _BackendDaemonIdentity | None:
-    """Admit the existing compiler daemon before sending any source to it."""
-    environment = _backend_environment_with_compiler_fingerprint(
-        os.environ, compiler_fingerprint
-    )
-    config_digest = _backend_daemon_config_digest(
-        project_root,
-        cargo_profile,
-        env=environment,
-        backend_bin=backend_bin,
-        backend_binary_observation=backend_binary_observation,
-        target_triple=target_triple,
-        backend_features=backend_features,
-    )
-    socket_path = _backend_daemon_socket_path(
-        project_root, cargo_profile, config_digest=config_digest
-    )
+    """Admit the compiler daemon before sending any source to it."""
     identity = _read_backend_daemon_identity(
         _backend_daemon_identity_path(
             project_root, cargo_profile, config_digest=config_digest

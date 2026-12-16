@@ -407,8 +407,6 @@ pub enum OpKind {
     ExceptionNewBuiltinEmpty,
     #[serde(rename = "exception_new_builtin_one")]
     ExceptionNewBuiltinOne,
-    #[serde(rename = "exception_new_from_class")]
-    ExceptionNewFromClass,
     #[serde(rename = "exception_pending")]
     ExceptionPending,
     #[serde(rename = "exception_pop")]
@@ -509,8 +507,6 @@ pub enum OpKind {
     GetAttrName,
     #[serde(rename = "get_attr_name_default")]
     GetAttrNameDefault,
-    #[serde(rename = "get_attr_special_obj")]
-    GetAttrSpecialObj,
     #[serde(rename = "get_item")]
     GetItem,
     #[serde(rename = "get_iter")]
@@ -1236,7 +1232,6 @@ impl OpKind {
         Self::ExceptionNewBuiltin,
         Self::ExceptionNewBuiltinEmpty,
         Self::ExceptionNewBuiltinOne,
-        Self::ExceptionNewFromClass,
         Self::ExceptionPending,
         Self::ExceptionPop,
         Self::ExceptionPush,
@@ -1287,7 +1282,6 @@ impl OpKind {
         Self::GetAttrGenericPtr,
         Self::GetAttrName,
         Self::GetAttrNameDefault,
-        Self::GetAttrSpecialObj,
         Self::GetItem,
         Self::GetIter,
         Self::Getframe,
@@ -1750,7 +1744,6 @@ impl OpKind {
             Self::ExceptionNewBuiltin => "exception_new_builtin",
             Self::ExceptionNewBuiltinEmpty => "exception_new_builtin_empty",
             Self::ExceptionNewBuiltinOne => "exception_new_builtin_one",
-            Self::ExceptionNewFromClass => "exception_new_from_class",
             Self::ExceptionPending => "exception_pending",
             Self::ExceptionPop => "exception_pop",
             Self::ExceptionPush => "exception_push",
@@ -1801,7 +1794,6 @@ impl OpKind {
             Self::GetAttrGenericPtr => "get_attr_generic_ptr",
             Self::GetAttrName => "get_attr_name",
             Self::GetAttrNameDefault => "get_attr_name_default",
-            Self::GetAttrSpecialObj => "get_attr_special_obj",
             Self::GetItem => "get_item",
             Self::GetIter => "get_iter",
             Self::Getframe => "getframe",
@@ -2275,7 +2267,6 @@ impl std::str::FromStr for OpKind {
             "exception_new_builtin" => Ok(Self::ExceptionNewBuiltin),
             "exception_new_builtin_empty" => Ok(Self::ExceptionNewBuiltinEmpty),
             "exception_new_builtin_one" => Ok(Self::ExceptionNewBuiltinOne),
-            "exception_new_from_class" => Ok(Self::ExceptionNewFromClass),
             "exception_pending" => Ok(Self::ExceptionPending),
             "exception_pop" => Ok(Self::ExceptionPop),
             "exception_push" => Ok(Self::ExceptionPush),
@@ -2326,7 +2317,6 @@ impl std::str::FromStr for OpKind {
             "get_attr_generic_ptr" => Ok(Self::GetAttrGenericPtr),
             "get_attr_name" => Ok(Self::GetAttrName),
             "get_attr_name_default" => Ok(Self::GetAttrNameDefault),
-            "get_attr_special_obj" => Ok(Self::GetAttrSpecialObj),
             "get_item" => Ok(Self::GetItem),
             "get_iter" => Ok(Self::GetIter),
             "getframe" => Ok(Self::Getframe),
@@ -2812,7 +2802,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -2863,7 +2852,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -3131,6 +3119,780 @@ impl OpKind {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct BinaryImageFacts {
+    pub canonical: OpKind,
+    pub heap_alloc_root: bool,
+    pub owned_value_root: bool,
+    pub stack_alloc_root: bool,
+    pub ref_retain: bool,
+    pub ref_release: bool,
+    pub local_only_operand: bool,
+}
+#[inline]
+pub const fn binary_image_facts(kind: OpKind) -> BinaryImageFacts {
+    match kind {
+        OpKind::MAnd
+        | OpKind::Add
+        | OpKind::All
+        | OpKind::AllocClass
+        | OpKind::AllocClassStatic
+        | OpKind::AllocClassTrusted
+        | OpKind::AllocInstance
+        | OpKind::Any
+        | OpKind::AsyncForEnd
+        | OpKind::AsyncForStart
+        | OpKind::Band
+        | OpKind::BinopAdd
+        | OpKind::BinopMod
+        | OpKind::BinopMul
+        | OpKind::BinopPow
+        | OpKind::BinopSub
+        | OpKind::BitAnd
+        | OpKind::BitNot
+        | OpKind::BitOr
+        | OpKind::BitXor
+        | OpKind::Bool
+        | OpKind::Bor
+        | OpKind::BrIf
+        | OpKind::BranchFalse
+        | OpKind::BranchTrue
+        | OpKind::BuildSlice
+        | OpKind::BuiltinAbs
+        | OpKind::BuiltinAll
+        | OpKind::BuiltinAny
+        | OpKind::BuiltinFloat
+        | OpKind::BuiltinInt
+        | OpKind::BuiltinLen
+        | OpKind::BuiltinRange
+        | OpKind::BuiltinReversed
+        | OpKind::BuiltinSorted
+        | OpKind::BuiltinStr
+        | OpKind::BuiltinSum
+        | OpKind::Bxor
+        | OpKind::Call
+        | OpKind::CallBuiltin
+        | OpKind::CallClassCandidate
+        | OpKind::CallLoadedMethod
+        | OpKind::CallMethod
+        | OpKind::CallargsPushMethodReceiver
+        | OpKind::Cast
+        | OpKind::CastFloat
+        | OpKind::CastInt
+        | OpKind::CastStr
+        | OpKind::CheckedAdd
+        | OpKind::CheckedMul
+        | OpKind::ClassLayoutFieldCount
+        | OpKind::ClassLayoutSlotCount
+        | OpKind::ClosureLoad
+        | OpKind::ClosureStore
+        | OpKind::CmpEq
+        | OpKind::CmpGe
+        | OpKind::CmpGt
+        | OpKind::CmpLe
+        | OpKind::CmpLt
+        | OpKind::CmpNe
+        | OpKind::Const
+        | OpKind::ConstBigint
+        | OpKind::ConstBool
+        | OpKind::ConstBytes
+        | OpKind::ConstEllipsis
+        | OpKind::ConstFloat
+        | OpKind::ConstNone
+        | OpKind::ConstNotImplemented
+        | OpKind::ConstStr
+        | OpKind::DelAttr
+        | OpKind::DelIndex
+        | OpKind::Div
+        | OpKind::DropInserted
+        | OpKind::Else
+        | OpKind::EndIf
+        | OpKind::Eq
+        | OpKind::ExceptEnd
+        | OpKind::ExceptStart
+        | OpKind::ExceptionRegionDropsInserted
+        | OpKind::FinallyEnd
+        | OpKind::FinallyStart
+        | OpKind::Float
+        | OpKind::Floordiv
+        | OpKind::ForIter
+        | OpKind::ForIterEnd
+        | OpKind::ForIterStart
+        | OpKind::ForRange
+        | OpKind::FormatString
+        | OpKind::FrameContextSet
+        | OpKind::FrameHomeCell
+        | OpKind::FrameHomeClear
+        | OpKind::FrameHomeLoad
+        | OpKind::FrameHomePrivateCell
+        | OpKind::FrameHomeStore
+        | OpKind::FrameSetLocation
+        | OpKind::FunctionClosureBits
+        | OpKind::Ge
+        | OpKind::GetAttr
+        | OpKind::GetItem
+        | OpKind::GetIter
+        | OpKind::GlobalSlotGet
+        | OpKind::Goto
+        | OpKind::GpuThreadId
+        | OpKind::Gt
+        | OpKind::GuardBool
+        | OpKind::GuardFloat
+        | OpKind::GuardInt
+        | OpKind::GuardLayout
+        | OpKind::GuardNone
+        | OpKind::GuardStr
+        | OpKind::If
+        | OpKind::IfNot
+        | OpKind::ImportFrom
+        | OpKind::In
+        | OpKind::Index
+        | OpKind::InitInstance
+        | OpKind::InplaceAdd
+        | OpKind::InplaceMul
+        | OpKind::InplaceSub
+        | OpKind::InstanceGetField
+        | OpKind::InstanceHasField
+        | OpKind::InstanceSetField
+        | OpKind::Int
+        | OpKind::IsPending
+        | OpKind::IterNext
+        | OpKind::IterNextUnboxed
+        | OpKind::IterNextUnpack2
+        | OpKind::Jump
+        | OpKind::Label
+        | OpKind::Le
+        | OpKind::Line
+        | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
+        | OpKind::LoadSuperMethod
+        | OpKind::LoopBreak
+        | OpKind::LoopBreakIfException
+        | OpKind::LoopBreakIfFalse
+        | OpKind::LoopBreakIfTrue
+        | OpKind::LoopContinue
+        | OpKind::LoopEnd
+        | OpKind::LoopIndexEnd
+        | OpKind::LoopIndexNext
+        | OpKind::LoopIndexStart
+        | OpKind::LoopStart
+        | OpKind::Lt
+        | OpKind::Missing
+        | OpKind::Mod
+        | OpKind::Mod_
+        | OpKind::ModuleCacheDel
+        | OpKind::ModuleCacheGet
+        | OpKind::ModuleCacheSet
+        | OpKind::ModuleDelGlobal
+        | OpKind::ModuleDelGlobalIfPresent
+        | OpKind::ModuleGetAttr
+        | OpKind::ModuleGetGlobal
+        | OpKind::ModuleGetName
+        | OpKind::ModuleImportClosed
+        | OpKind::ModuleImportFrom
+        | OpKind::ModuleLoadCached
+        | OpKind::ModuleSetAttr
+        | OpKind::ModuleSlot
+        | OpKind::Modulo
+        | OpKind::Mul
+        | OpKind::Ne
+        | OpKind::Neg
+        | OpKind::Nop
+        | OpKind::Not
+        | OpKind::NotIn
+        | OpKind::OrdAt
+        | OpKind::Phi
+        | OpKind::Pos
+        | OpKind::Pow
+        | OpKind::PrintNewline
+        | OpKind::Raise
+        | OpKind::RaiseFrom
+        | OpKind::Range
+        | OpKind::Reraise
+        | OpKind::Ret
+        | OpKind::RetVoid
+        | OpKind::Reversed
+        | OpKind::SetAttr
+        | OpKind::SetClear
+        | OpKind::SetItem
+        | OpKind::Shl
+        | OpKind::Shr
+        | OpKind::Sorted
+        | OpKind::SplicedFrameObserved
+        | OpKind::SplicedFrameSlot
+        | OpKind::StateLabel
+        | OpKind::StateSet
+        | OpKind::StateSwitch
+        | OpKind::StateTransition
+        | OpKind::StateYield
+        | OpKind::StaticCellBase
+        | OpKind::StaticCellLoad
+        | OpKind::StaticCellSet
+        | OpKind::StoreFast
+        | OpKind::StoreIndex
+        | OpKind::StoreSubscript
+        | OpKind::Str
+        | OpKind::StringSplitFieldEqAtBounds
+        | OpKind::StringSplitFieldOrdAtBounds
+        | OpKind::StringSplitFieldSpan
+        | OpKind::Sub
+        | OpKind::Subscript
+        | OpKind::Sum
+        | OpKind::TaskWait
+        | OpKind::TraceEnterSlot
+        | OpKind::TraceExit
+        | OpKind::TrueDiv
+        | OpKind::UnaryInvert
+        | OpKind::UnaryNot
+        | OpKind::UnpackSequence
+        | OpKind::UnpackStar
+        | OpKind::Unreachable
+        | OpKind::WarnStderr
+        | OpKind::Widen
+        | OpKind::Yield
+        | OpKind::YieldFrom
+        | OpKind::Zip => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::Abs
+        | OpKind::Aiter
+        | OpKind::Anext
+        | OpKind::AsciiFromObj
+        | OpKind::AsyncgenNew
+        | OpKind::BoundMethodNew
+        | OpKind::BuiltinFunc
+        | OpKind::BuiltinType
+        | OpKind::BytearrayCount
+        | OpKind::BytearrayCountSlice
+        | OpKind::BytearrayEndswith
+        | OpKind::BytearrayEndswithSlice
+        | OpKind::BytearrayFillRange
+        | OpKind::BytearrayFind
+        | OpKind::BytearrayFindSlice
+        | OpKind::BytearrayFromObj
+        | OpKind::BytearrayFromStr
+        | OpKind::BytearrayReplace
+        | OpKind::BytearraySplit
+        | OpKind::BytearraySplitMax
+        | OpKind::BytearrayStartswith
+        | OpKind::BytearrayStartswithSlice
+        | OpKind::BytesCount
+        | OpKind::BytesCountSlice
+        | OpKind::BytesEndswith
+        | OpKind::BytesEndswithSlice
+        | OpKind::BytesFind
+        | OpKind::BytesFindSlice
+        | OpKind::BytesFromObj
+        | OpKind::BytesFromStr
+        | OpKind::BytesReplace
+        | OpKind::BytesSplit
+        | OpKind::BytesSplitMax
+        | OpKind::BytesStartswith
+        | OpKind::BytesStartswithSlice
+        | OpKind::CallAsync
+        | OpKind::CallargsExpandKwstar
+        | OpKind::CallargsExpandStar
+        | OpKind::CallargsNew
+        | OpKind::CallargsPushKw
+        | OpKind::CallargsPushPos
+        | OpKind::Chr
+        | OpKind::ClassSetDefinition
+        | OpKind::ClassmethodNew
+        | OpKind::CodeNew
+        | OpKind::CodeSlotSet
+        | OpKind::CodeSlotsInit
+        | OpKind::ComplexFromObj
+        | OpKind::Contains
+        | OpKind::DictClear
+        | OpKind::DictCopy
+        | OpKind::DictFromObj
+        | OpKind::DictGet
+        | OpKind::DictItems
+        | OpKind::DictKeys
+        | OpKind::DictPop
+        | OpKind::DictPopitem
+        | OpKind::DictSet
+        | OpKind::DictSetdefault
+        | OpKind::DictSetdefaultEmptyList
+        | OpKind::DictStrIntInc
+        | OpKind::DictUnpack
+        | OpKind::DictUpdate
+        | OpKind::DictUpdateKwstar
+        | OpKind::DictUpdateMissing
+        | OpKind::DictValues
+        | OpKind::Enumerate
+        | OpKind::ExceptionActive
+        | OpKind::ExceptionClass
+        | OpKind::ExceptionClear
+        | OpKind::ExceptionContextSet
+        | OpKind::ExceptionCurrent
+        | OpKind::ExceptionFinallyPendingObserver
+        | OpKind::ExceptionLast
+        | OpKind::ExceptionLastPending
+        | OpKind::ExceptionMatchBuiltin
+        | OpKind::ExceptionPop
+        | OpKind::ExceptionPush
+        | OpKind::ExceptionSetLast
+        | OpKind::ExceptionStackClear
+        | OpKind::ExceptionStackDepth
+        | OpKind::ExceptionStackEnter
+        | OpKind::ExceptionStackExit
+        | OpKind::ExceptionStackSetDepth
+        | OpKind::ExceptiongroupCombine
+        | OpKind::ExceptiongroupMatch
+        | OpKind::FloatFromObj
+        | OpKind::FrameHomeTake
+        | OpKind::FrameLocals
+        | OpKind::FrameLocalsSet
+        | OpKind::FrozensetAdd
+        | OpKind::FuncNew
+        | OpKind::FuncNewClosure
+        | OpKind::FunctionInitCompiled
+        | OpKind::GenClose
+        | OpKind::GenSend
+        | OpKind::GenThrow
+        | OpKind::GetAttrNameDefault
+        | OpKind::Getframe
+        | OpKind::HasAttrName
+        | OpKind::Id
+        | OpKind::InplaceBitAnd
+        | OpKind::InplaceBitOr
+        | OpKind::InplaceBitXor
+        | OpKind::InplaceDiv
+        | OpKind::InplaceFloordiv
+        | OpKind::InplaceLshift
+        | OpKind::InplaceMatmul
+        | OpKind::InplaceMod
+        | OpKind::InplacePow
+        | OpKind::InplaceRshift
+        | OpKind::IntFromObj
+        | OpKind::IntFromStrOfObj
+        | OpKind::Invert
+        | OpKind::IsBoundMethod
+        | OpKind::IsCallable
+        | OpKind::IsGenerator
+        | OpKind::IsNativeAwaitable
+        | OpKind::Isinstance
+        | OpKind::Issubclass
+        | OpKind::Iter
+        | OpKind::Len
+        | OpKind::ListAppend
+        | OpKind::ListClear
+        | OpKind::ListCopy
+        | OpKind::ListCount
+        | OpKind::ListExtend
+        | OpKind::ListFillNew
+        | OpKind::ListFromRange
+        | OpKind::ListIndex
+        | OpKind::ListIndexRange
+        | OpKind::ListInsert
+        | OpKind::ListIntNew
+        | OpKind::ListPop
+        | OpKind::ListRemove
+        | OpKind::ListReverse
+        | OpKind::ListReverseSlice
+        | OpKind::Matmul
+        | OpKind::ModuleImportStar
+        | OpKind::ModuleNew
+        | OpKind::NamespaceCodeCompiled
+        | OpKind::ObjectNew
+        | OpKind::OperatorIndex
+        | OpKind::Ord
+        | OpKind::PowMod
+        | OpKind::PropertyNew
+        | OpKind::ReprFromObj
+        | OpKind::Round
+        | OpKind::SetAdd
+        | OpKind::SetDifferenceUpdate
+        | OpKind::SetDiscard
+        | OpKind::SetIntersectionUpdate
+        | OpKind::SetPop
+        | OpKind::SetRemove
+        | OpKind::SetSymdiffUpdate
+        | OpKind::SetUpdate
+        | OpKind::Slice
+        | OpKind::StatefulLocalsRegister
+        | OpKind::StaticmethodNew
+        | OpKind::StrFromObj
+        | OpKind::StringCapitalize
+        | OpKind::StringCount
+        | OpKind::StringCountSlice
+        | OpKind::StringEndswith
+        | OpKind::StringEndswithSlice
+        | OpKind::StringFind
+        | OpKind::StringFindSlice
+        | OpKind::StringFormat
+        | OpKind::StringJoin
+        | OpKind::StringLower
+        | OpKind::StringLstrip
+        | OpKind::StringReplace
+        | OpKind::StringRstrip
+        | OpKind::StringSplit
+        | OpKind::StringSplitField
+        | OpKind::StringSplitFieldEq
+        | OpKind::StringSplitFieldLen
+        | OpKind::StringSplitFieldToInt
+        | OpKind::StringSplitMax
+        | OpKind::StringSplitSepDictInc
+        | OpKind::StringSplitValidate
+        | OpKind::StringSplitWsDictInc
+        | OpKind::StringStartswith
+        | OpKind::StringStartswithSlice
+        | OpKind::StringStrip
+        | OpKind::StringUpper
+        | OpKind::Trunc
+        | OpKind::TupleCount
+        | OpKind::TupleFromList
+        | OpKind::TupleIndex
+        | OpKind::TypeOf
+        | OpKind::VecMax
+        | OpKind::VecMin
+        | OpKind::VecProd
+        | OpKind::VecSum => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: false,
+            owned_value_root: true,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::Alloc
+        | OpKind::AllocTask
+        | OpKind::BuildDict
+        | OpKind::BuildList
+        | OpKind::BuildSet
+        | OpKind::BuildTuple
+        | OpKind::ObjectNewBound => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: true,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::And | OpKind::BindingAlias | OpKind::Box | OpKind::Or | OpKind::Unbox => {
+            BinaryImageFacts {
+                canonical: kind,
+                heap_alloc_root: false,
+                owned_value_root: false,
+                stack_alloc_root: false,
+                ref_retain: true,
+                ref_release: false,
+                local_only_operand: false,
+            }
+        }
+        OpKind::AsyncWorkPending
+        | OpKind::CheckException
+        | OpKind::Copy
+        | OpKind::ExceptionPending
+        | OpKind::FunctionDefaultsVersion
+        | OpKind::IdentityAlias
+        | OpKind::Is
+        | OpKind::IsNot
+        | OpKind::StateBlockEnd
+        | OpKind::StateBlockStart
+        | OpKind::TryEnd
+        | OpKind::TryStart => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: true,
+        },
+        OpKind::AsyncWorkPoll => BinaryImageFacts {
+            canonical: OpKind::CheckException,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: true,
+        },
+        OpKind::BinopFloorDiv | OpKind::FloorDiv => BinaryImageFacts {
+            canonical: OpKind::Floordiv,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::Borrow => BinaryImageFacts {
+            canonical: OpKind::IncRef,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: true,
+            ref_release: false,
+            local_only_operand: true,
+        },
+        OpKind::BoxFromRawInt => BinaryImageFacts {
+            canonical: OpKind::Box,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: true,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::BuiltinBool | OpKind::CastBool => BinaryImageFacts {
+            canonical: OpKind::Bool,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::BuiltinPrint | OpKind::Print | OpKind::RangeNew => BinaryImageFacts {
+            canonical: OpKind::CallBuiltin,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::CallBind
+        | OpKind::CallFunc
+        | OpKind::CallFunction
+        | OpKind::CallGuarded
+        | OpKind::CallIndirect
+        | OpKind::CallInternal
+        | OpKind::CallKeywords
+        | OpKind::InvokeFfi => BinaryImageFacts {
+            canonical: OpKind::Call,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::ClassDef
+        | OpKind::DictNew
+        | OpKind::ExceptionNew
+        | OpKind::ExceptionNewBuiltin
+        | OpKind::ExceptionNewBuiltinEmpty
+        | OpKind::ExceptionNewBuiltinOne
+        | OpKind::FrozensetNew
+        | OpKind::ListNew
+        | OpKind::SetNew
+        | OpKind::SliceNew
+        | OpKind::TupleNew => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: true,
+            owned_value_root: true,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::ConstInt | OpKind::LoadConst => BinaryImageFacts {
+            canonical: OpKind::Const,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::CopyVar | OpKind::LoadVar | OpKind::StoreVar => BinaryImageFacts {
+            canonical: OpKind::Copy,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: true,
+        },
+        OpKind::DecRef | OpKind::DelBoundary | OpKind::DeleteVar | OpKind::Free => {
+            BinaryImageFacts {
+                canonical: kind,
+                heap_alloc_root: false,
+                owned_value_root: false,
+                stack_alloc_root: false,
+                ref_retain: false,
+                ref_release: true,
+                local_only_operand: true,
+            }
+        }
+        OpKind::DelAttrGenericObj | OpKind::DelAttrGenericPtr | OpKind::DelAttrName => {
+            BinaryImageFacts {
+                canonical: OpKind::DelAttr,
+                heap_alloc_root: false,
+                owned_value_root: false,
+                stack_alloc_root: false,
+                ref_retain: false,
+                ref_release: false,
+                local_only_operand: false,
+            }
+        }
+        OpKind::ExceptionFieldGet
+        | OpKind::GetAttrGenericObj
+        | OpKind::GetAttrGenericPtr
+        | OpKind::GetAttrName
+        | OpKind::GuardedFieldGet
+        | OpKind::GuardedLoad
+        | OpKind::Load
+        | OpKind::LoadAttr => BinaryImageFacts {
+            canonical: OpKind::GetAttr,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::GpuBarrier | OpKind::GpuBlockDim | OpKind::GpuBlockId | OpKind::GpuGridDim => {
+            BinaryImageFacts {
+                canonical: OpKind::GpuThreadId,
+                heap_alloc_root: false,
+                owned_value_root: false,
+                stack_alloc_root: false,
+                ref_retain: false,
+                ref_release: false,
+                local_only_operand: false,
+            }
+        }
+        OpKind::GuardedFieldSet
+        | OpKind::SetAttrGenericObj
+        | OpKind::SetAttrGenericPtr
+        | OpKind::SetAttrName
+        | OpKind::Store
+        | OpKind::StoreAttr => BinaryImageFacts {
+            canonical: OpKind::SetAttr,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::IncRef => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: true,
+            ref_release: false,
+            local_only_operand: true,
+        },
+        OpKind::IndexSet => BinaryImageFacts {
+            canonical: OpKind::StoreIndex,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::Lshift => BinaryImageFacts {
+            canonical: OpKind::Shl,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::Release => BinaryImageFacts {
+            canonical: OpKind::DecRef,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: true,
+            local_only_operand: true,
+        },
+        OpKind::Rshift => BinaryImageFacts {
+            canonical: OpKind::Shr,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::StackAlloc => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: true,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::StringEq => BinaryImageFacts {
+            canonical: OpKind::Eq,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::UnaryNeg => BinaryImageFacts {
+            canonical: OpKind::Neg,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::UnaryPos => BinaryImageFacts {
+            canonical: OpKind::Pos,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::UnboxToRawInt => BinaryImageFacts {
+            canonical: OpKind::Unbox,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: true,
+            ref_release: false,
+            local_only_operand: false,
+        },
+    }
+}
+
+/// Ordinary and in-place operations for a source binary operator.
+#[macro_export]
+macro_rules! binary_operator_kinds {
+    ($operator:ident, $value:expr) => {
+        match $value {
+            $operator::Add => ($crate::OpKind::Add, $crate::OpKind::InplaceAdd),
+            $operator::Sub => ($crate::OpKind::Sub, $crate::OpKind::InplaceSub),
+            $operator::Mult => ($crate::OpKind::Mul, $crate::OpKind::InplaceMul),
+            $operator::Div => ($crate::OpKind::Div, $crate::OpKind::InplaceDiv),
+            $operator::FloorDiv => ($crate::OpKind::Floordiv, $crate::OpKind::InplaceFloordiv),
+            $operator::Mod => ($crate::OpKind::Mod, $crate::OpKind::InplaceMod),
+            $operator::Pow => ($crate::OpKind::Pow, $crate::OpKind::InplacePow),
+            $operator::BitOr => ($crate::OpKind::BitOr, $crate::OpKind::InplaceBitOr),
+            $operator::BitAnd => ($crate::OpKind::BitAnd, $crate::OpKind::InplaceBitAnd),
+            $operator::BitXor => ($crate::OpKind::BitXor, $crate::OpKind::InplaceBitXor),
+            $operator::LShift => ($crate::OpKind::Lshift, $crate::OpKind::InplaceLshift),
+            $operator::RShift => ($crate::OpKind::Rshift, $crate::OpKind::InplaceRshift),
+            $operator::MatMult => ($crate::OpKind::Matmul, $crate::OpKind::InplaceMatmul),
+        }
+    };
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ExceptionEdgeKind {
     #[serde(rename = "origin")]
@@ -3525,7 +4287,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -3575,7 +4336,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -4048,7 +4808,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -4099,7 +4858,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -4567,7 +5325,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -4618,7 +5375,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -5085,7 +5841,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -5136,7 +5891,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -5602,7 +6356,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -5653,7 +6406,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -6123,7 +6875,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -6174,7 +6925,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -6641,7 +7391,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -6692,7 +7441,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -7161,7 +7909,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -7212,7 +7959,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -7679,7 +8425,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -7730,7 +8475,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -8198,7 +8942,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -8249,7 +8992,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -8713,7 +9455,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -8764,7 +9505,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -9235,7 +9975,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -9286,7 +10025,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -9754,7 +10492,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -9805,7 +10542,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -10269,7 +11005,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -10320,7 +11055,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -10790,7 +11524,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -10841,7 +11574,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -11313,7 +12045,6 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -11364,7 +12095,6 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -11835,7 +12565,6 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -11886,7 +12615,6 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -12350,7 +13078,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -12400,7 +13127,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -12868,7 +13594,6 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -12919,7 +13644,6 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -13395,7 +14119,6 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -13446,7 +14169,6 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -13909,7 +14631,6 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -13960,7 +14681,6 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -14432,7 +15152,6 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -14483,7 +15202,6 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -15125,7 +15843,6 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -15167,7 +15884,6 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -15665,7 +16381,6 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -15713,7 +16428,6 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -16363,7 +17077,6 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::GenClose
         | OpKind::GenSend
         | OpKind::GenThrow
-        | OpKind::GetAttrSpecialObj
         | OpKind::GuardBool
         | OpKind::GuardFloat
         | OpKind::GuardInt
@@ -16617,7 +17330,6 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -16793,19 +17505,28 @@ pub fn simpleir_runtime_attribute_requirements(name: &str) -> SimpleIrRuntimeReq
 
 /// Canonical runtime symbol for a statically resolved Python module callable.
 #[inline]
-pub fn simpleir_qualified_callable_runtime_symbol(qualified: &str) -> Option<&'static str> {
-    match qualified {
-        "builtins.__import__" => Some("molt_importlib_import_transaction"),
-        "importlib.import_module" => Some("molt_importlib_import_module"),
-        "importlib.reload" => Some("molt_importlib_reload"),
-        "inspect.currentframe" => Some("molt_inspect_currentframe"),
-        "runpy.run_module" => Some("molt_runpy_run_module"),
-        "runpy.run_path" => Some("molt_runpy_run_path"),
-        "sys._getframe" => Some("molt_getframe"),
-        "sys.getprofile" => Some("molt_sys_getprofile"),
-        "sys.gettrace" => Some("molt_sys_gettrace"),
-        "sys.setprofile" => Some("molt_sys_setprofile"),
-        "sys.settrace" => Some("molt_sys_settrace"),
+pub fn simpleir_qualified_callable_runtime_symbol(
+    module: &str,
+    member: &str,
+) -> Option<crate::runtime_fn_generated::RuntimeFn> {
+    match (module, member) {
+        ("builtins", "__import__") => {
+            Some(crate::runtime_fn_generated::RuntimeFn::ImportlibImportTransaction)
+        }
+        ("importlib", "import_module") => {
+            Some(crate::runtime_fn_generated::RuntimeFn::ImportlibImportModule)
+        }
+        ("importlib", "reload") => Some(crate::runtime_fn_generated::RuntimeFn::ImportlibReload),
+        ("inspect", "currentframe") => {
+            Some(crate::runtime_fn_generated::RuntimeFn::InspectCurrentframe)
+        }
+        ("runpy", "run_module") => Some(crate::runtime_fn_generated::RuntimeFn::RunpyRunModule),
+        ("runpy", "run_path") => Some(crate::runtime_fn_generated::RuntimeFn::RunpyRunPath),
+        ("sys", "_getframe") => Some(crate::runtime_fn_generated::RuntimeFn::Getframe),
+        ("sys", "getprofile") => Some(crate::runtime_fn_generated::RuntimeFn::SysGetprofile),
+        ("sys", "gettrace") => Some(crate::runtime_fn_generated::RuntimeFn::SysGettrace),
+        ("sys", "setprofile") => Some(crate::runtime_fn_generated::RuntimeFn::SysSetprofile),
+        ("sys", "settrace") => Some(crate::runtime_fn_generated::RuntimeFn::SysSettrace),
         _ => None,
     }
 }
@@ -17016,7 +17737,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -17064,7 +17784,6 @@ impl OpKind {
             | OpKind::GenThrow
             | OpKind::GetAttr
             | OpKind::GetAttrGenericPtr
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -17542,7 +18261,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -17593,7 +18311,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -18064,7 +18781,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -18115,7 +18831,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -18584,7 +19299,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -18633,7 +19347,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -19104,7 +19817,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -19153,7 +19865,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -19574,7 +20285,6 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
         | OpKind::ExceptionRegionDropsInserted
@@ -19612,7 +20322,6 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         | OpKind::GenSend
         | OpKind::GenThrow
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::Getframe
         | OpKind::Goto
@@ -20455,7 +21164,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -20503,7 +21211,6 @@ impl OpKind {
             | OpKind::GenThrow
             | OpKind::GetAttr
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -20978,7 +21685,6 @@ pub const fn numeric_immediate_for_kind_table(
         | OpKind::ExceptionLast
         | OpKind::ExceptionLastPending
         | OpKind::ExceptionNew
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -21019,7 +21725,6 @@ pub const fn numeric_immediate_for_kind_table(
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -21694,7 +22399,6 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
         | OpKind::ExceptionSetLast
@@ -21718,7 +22422,6 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::GenSend
         | OpKind::GenThrow
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::Getframe
         | OpKind::HasAttrName
         | OpKind::Id
@@ -22021,7 +22724,6 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -22072,7 +22774,6 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -22584,7 +23285,6 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -22851,8 +23551,7 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         OpKind::ExceptionNew
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
-        | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass => true,
+        | OpKind::ExceptionNewBuiltinOne => true,
     }
 }
 
@@ -23054,7 +23753,6 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -23105,7 +23803,6 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -23569,7 +24266,6 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -23614,7 +24310,6 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -24084,7 +24779,6 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -24135,7 +24829,6 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -24602,7 +25295,6 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -24649,7 +25341,6 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -25117,7 +25808,6 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -25167,7 +25857,6 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -26015,7 +26704,6 @@ pub const fn copy_kind_allocation_failure_table(kind: OpKind) -> AllocationFailu
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -26062,7 +26750,6 @@ pub const fn copy_kind_allocation_failure_table(kind: OpKind) -> AllocationFailu
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -26533,7 +27220,6 @@ pub const fn copy_kind_fresh_container_table(kind: OpKind) -> FreshContainerRule
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -26584,7 +27270,6 @@ pub const fn copy_kind_fresh_container_table(kind: OpKind) -> FreshContainerRule
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -27050,7 +27735,6 @@ pub const fn copy_kind_raises_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -27097,7 +27781,6 @@ pub const fn copy_kind_raises_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -27564,7 +28247,6 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNew
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -27615,7 +28297,6 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -28083,7 +28764,6 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -28132,7 +28812,6 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -28598,7 +29277,6 @@ pub const fn copy_kind_is_code_free_read_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -28649,7 +29327,6 @@ pub const fn copy_kind_is_code_free_read_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -29104,7 +29781,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -29155,7 +29831,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -29631,7 +30306,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -29682,7 +30356,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -30150,7 +30823,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -30201,7 +30873,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -30667,7 +31338,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -30718,7 +31388,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -31185,7 +31854,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -31236,7 +31904,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -31703,7 +32370,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -31754,7 +32420,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -33614,6 +34279,29 @@ pub fn opcode_operand_independent_result_tir_type(
 ) -> Option<TirType> {
     opcode_operand_independent_result_type_table(opcode, result_index)
         .map(OperandIndependentResultType::to_tir_type)
+}
+/// A text conversion of an operand whose exact type has the builtin
+/// __str__/__repr__ slot returns an exact str (result type only; no effect fact).
+pub fn text_conversion_result_is_exact_str(
+    origin: Option<OpKind>,
+    operand: &crate::tir::types::TirType,
+) -> bool {
+    use crate::tir::types::TirType;
+    matches!(origin, Some(OpKind::StrFromObj | OpKind::ReprFromObj))
+        && matches!(
+            operand.semantic_type(),
+            TirType::I64
+                | TirType::BigInt
+                | TirType::F64
+                | TirType::Bool
+                | TirType::None
+                | TirType::Str
+                | TirType::Bytes
+                | TirType::List(..)
+                | TirType::Dict(..)
+                | TirType::Set(..)
+                | TirType::Tuple(..)
+        )
 }
 
 /// Type-refine attr-derived result-type rule by opcode. This table owns
@@ -46766,7 +47454,6 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -46814,7 +47501,6 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -47272,7 +47958,6 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -47323,7 +48008,6 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -47790,7 +48474,6 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -47841,7 +48524,6 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -48314,7 +48996,6 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -48365,7 +49046,6 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -49034,7 +49714,6 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -49085,7 +49764,6 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -49551,7 +50229,6 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -49601,7 +50278,6 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -50072,7 +50748,6 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -50123,7 +50798,6 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -51017,9 +51691,6 @@ pub mod runtime_calls {
     impl OpKind {
         pub const fn raw_attribute_target(self) -> Option<(crate::tir::ops::OpCode, RuntimeFn)> {
             match self {
-                OpKind::GetAttrSpecialObj => {
-                    Some((crate::tir::ops::OpCode::Copy, RuntimeFn::GetAttrSpecial))
-                }
                 OpKind::GetAttrGenericObj | OpKind::GetAttrGenericPtr => Some((
                     crate::tir::ops::OpCode::LoadAttr,
                     RuntimeFn::GetAttrObjectIc,

@@ -1152,6 +1152,7 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_ipaddress_v6_str",
     "molt_ipaddress_v6_version",
     "molt_is_bound_method",
+    "molt_iterator_send",
     "molt_iterator_throw",
     "molt_itertools_accumulate_new",
     "molt_itertools_accumulate_type",

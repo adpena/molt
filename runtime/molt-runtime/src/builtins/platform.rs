@@ -1838,6 +1838,15 @@ fn importlib_import_via_spec_locked(
         {
             return Ok(Some(existing.into_bits()));
         }
+        // The provider of an alias child publishes it without a parent
+        // `__path__`; the closed lowering ensures the same row.
+        if let Some(alias) = crate::builtins::module_table::module_alias_id(resolved) {
+            let bits = crate::builtins::module_table::module_ensure(_py, alias);
+            if exception_pending(_py) {
+                return Err(MoltObject::none().bits());
+            }
+            return Ok(Some(bits));
+        }
         let parent = registry.item(_py, parent_key.bits())?;
         let key = crate::NameId::DunderPath.bits(_py);
         if key == 0 {

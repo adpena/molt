@@ -40,6 +40,14 @@ impl DaemonRequest {
                         .map_err(|err| format!("request.program_revision: {err}"))
                 })
                 .transpose()?,
+            image: obj
+                .get("image")
+                .filter(|v| !v.is_null())
+                .map(|value| {
+                    serde_json::from_value(value.clone())
+                        .map_err(|err| format!("request.image: {err}"))
+                })
+                .transpose()?,
             link_prepare: obj
                 .get("link_prepare")
                 .filter(|v| !v.is_null())

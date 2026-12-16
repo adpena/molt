@@ -20,7 +20,7 @@
 //!   `setattr` or `object.__setattr__` call, a `__dict__` or `__class__`
 //!   replacement, `copy` or `pickle` state, native code, a class or instance
 //!   reaching code the analysis cannot follow) refuses the class's
-//!   initializer row in the frontend (`PythonSourceDemands.resolved_initializers`),
+//!   initializer row in the frontend (`ReceiverFacts.resolved_initializers`),
 //!   so its `__init__` carries no `entries_resolved` and the class keeps no
 //!   fact.
 //!

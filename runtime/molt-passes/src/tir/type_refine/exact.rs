@@ -21,6 +21,7 @@ use crate::tir::dominators::executable_reverse_postorder;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
     comparison_scalar_domain, opcode_exact_scalar_result_tir_type,
+    text_conversion_result_is_exact_str,
 };
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
@@ -719,6 +720,21 @@ impl<'a> ExactScalarPlan<'a> {
                     .iter()
                     .map(|value| facts.get(value).cloned().unwrap_or(TirType::DynBox))
                     .collect();
+                if op.opcode == OpCode::Copy
+                    && let [operand] = operand_types.as_slice()
+                    && text_conversion_result_is_exact_str(op.origin, operand)
+                {
+                    // The operand's builtin __str__/__repr__ slot builds an
+                    // exact str (op_kinds.toml text_conversion_exact_str).
+                    for &result in &op.results {
+                        let next = exact_or_bottom(facts[&result].meet(&TirType::Str));
+                        if facts[&result] != next {
+                            facts.insert(result, next);
+                            changed(result);
+                        }
+                    }
+                    continue;
+                }
                 let instance =
                     crate::tir::op_semantics::op_instance_facts(op.opcode, &operand_types);
                 let effects = instance

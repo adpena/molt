@@ -123,6 +123,20 @@ def resolve_target_python_for_oracle(
     return target
 
 
+def diagnose_rejected_source(
+    source: str, *, filename: str, target_python: TargetPythonVersion
+) -> None:
+    """Recover CPython's location on a rejected parse or symbol table.
+
+    AST parsing alone accepts constructs whose placement is invalid. Run
+    the compiler's scope checks only on the diagnostic path. No code is run.
+    """
+    tree = _parse_source_for_target(
+        source, filename=filename, target_python=target_python
+    )
+    compile(tree, filename, "exec", dont_inherit=True)
+
+
 def _parse_source_for_target(
     source: str | bytes,
     *,

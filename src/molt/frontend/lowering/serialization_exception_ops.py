@@ -102,14 +102,6 @@ class SerializationExceptionOpsMixin(GeneratorMixinBase):
                     "value": int(metadata["exception_tag"]),
                 }
             )
-        elif op.kind == FrontendKinds.EXCEPTION_NEW_FROM_CLASS:
-            ctx.json_ops.append(
-                {
-                    "kind": "exception_new_from_class",
-                    "args": [op.args[0].name, op.args[1].name],
-                    "out": op.result.name,
-                }
-            )
         elif op.kind == FrontendKinds.EXCEPTIONGROUP_MATCH:
             ctx.json_ops.append(
                 {
@@ -122,7 +114,7 @@ class SerializationExceptionOpsMixin(GeneratorMixinBase):
             ctx.json_ops.append(
                 {
                     "kind": "exceptiongroup_combine",
-                    "args": [op.args[0].name],
+                    "args": [op.args[0].name, op.args[1].name],
                     "out": op.result.name,
                 }
             )

@@ -1950,19 +1950,35 @@ pub(crate) fn molt_iterator_throw_attached_body(
         } else {
             ResumeRequest::Throw(arguments)
         };
-        let (value, done) = match iterator_resume(py, iterator, request) {
-            Ok(SpecialIterationStep::Item(value)) => (value, false),
-            Ok(SpecialIterationStep::Exhausted(value)) => (value, true),
-            Ok(SpecialIterationStep::Missing) | Err(()) => return MoltObject::none().bits(),
-        };
-        let pair = crate::alloc_tuple(py, &[value, MoltObject::from_bool(done).bits()]);
-        dec_ref_bits(py, value);
-        if pair.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(pair).bits()
-        }
+        delegation_pair(py, iterator, request)
     })
+}
+
+/// PEP 380 forwards a non-None send to the subiterator's send method.
+/// Ordinary generators already have a direct step operation.
+pub(crate) fn molt_iterator_send_attached_body(
+    _py: &crate::PyToken<'_>,
+    iterator: u64,
+    value: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        delegation_pair(py, iterator, ResumeRequest::Send(value))
+    })
+}
+
+fn delegation_pair(py: &PyToken<'_>, iterator: u64, request: ResumeRequest) -> u64 {
+    let (value, done) = match iterator_resume(py, iterator, request) {
+        Ok(SpecialIterationStep::Item(value)) => (value, false),
+        Ok(SpecialIterationStep::Exhausted(value)) => (value, true),
+        Ok(SpecialIterationStep::Missing) | Err(()) => return MoltObject::none().bits(),
+    };
+    let pair = crate::alloc_tuple(py, &[value, MoltObject::from_bool(done).bits()]);
+    dec_ref_bits(py, value);
+    if pair.is_null() {
+        MoltObject::none().bits()
+    } else {
+        MoltObject::from_ptr(pair).bits()
+    }
 }
 
 include!("../attached_exports_generated/async_rt/awaitable.rs");

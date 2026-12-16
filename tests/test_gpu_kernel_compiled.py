@@ -1,21 +1,26 @@
 from __future__ import annotations
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
+from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 
 from molt.process_environment import ProcessEnvironmentBuilder
 
 import os
 import sys
 from typing import Literal
+from molt.frontend.module_publication import FunctionAssemblyMetadata
 
 import pytest
 from pathlib import Path
 
 from molt.frontend import SimpleTIRGenerator, compile_to_tir
-from molt.frontend._types import CodeSlotDeclaration
+from molt.frontend._types import CodeSlotDeclaration, FuncInfo, SimpleIROp
+from tests.namespace_summary_test_support import rust_own_namespace_writes
 from molt.dx import development_artifact_env
 
 from tests.native_process_guard import run_native_test_process
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,24 +28,29 @@ SRC_DIR = ROOT / "src"
 SESSION_ID = "pytest-gpu-kernel-compiled"
 
 
-@pytest.mark.parametrize("captured", [False, True])
-def test_gpu_descriptor_projects_real_frontend_query_calls(captured: bool) -> None:
-    import ast
-    from molt.frontend.lowering.gpu_kernel_descriptor import project_kernel_ops
-
+def _query_kernel(captured: bool) -> FuncInfo:
     query = (
         "query = gpu.thread_id\n tid = query()" if captured else "tid = gpu.thread_id()"
     )
-    generator = SimpleTIRGenerator()
-    generator.visit(
-        ast.parse(
-            "import molt.gpu as gpu\n@gpu.kernel\ndef f(a,b,c,n):\n "
-            + query
-            + "\n if tid < n:\n  c[tid] = a[tid] + b[tid]\n"
-        )
+    source = (
+        "import molt.gpu as gpu\n@gpu.kernel\ndef f(a,b,c,n):\n "
+        + query
+        + "\n if tid < n:\n  c[tid] = a[tid] + b[tid]\n"
     )
-    function = generator.funcs_map["py.__main__.f"]
-    ops = generator.map_ops_to_json(function["ops"], function_name="f")
+    generator = SimpleTIRGenerator(
+        namespace_premise=PythonNamespacePremise((), 0, 0, ())
+    )
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
+    generator.visit(generator.prepare_source(source))
+    return generator.funcs_map["py.__main__.f"]
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_gpu_descriptor_projects_real_frontend_query_calls(captured: bool) -> None:
+    from molt.frontend.lowering.gpu_kernel_descriptor import project_kernel_ops
+
+    function = _query_kernel(captured)
+    ops = function["source_callable_body"].materialize_ops("py.__main__.f")
     result = project_kernel_ops(function["params"], ops)
     assert "unsupported" not in result
     assert result["buffers"] == ["a", "b", "c"]
@@ -55,18 +65,10 @@ def test_gpu_descriptor_projects_real_frontend_query_calls(captured: bool) -> No
 def test_gpu_descriptor_refuses_broken_frontend_method_pairs(
     mutation: Literal["wrong_receiver", "missing_receiver", "extra_argument"],
 ) -> None:
-    import ast
     from molt.frontend.lowering.gpu_kernel_descriptor import project_kernel_ops
 
-    generator = SimpleTIRGenerator()
-    generator.visit(
-        ast.parse(
-            "import molt.gpu as gpu\n@gpu.kernel\ndef f(a,b,c,n):\n"
-            " tid = gpu.thread_id()\n if tid < n:\n  c[tid] = a[tid] + b[tid]\n"
-        )
-    )
-    function = generator.funcs_map["py.__main__.f"]
-    ops = generator.map_ops_to_json(function["ops"], function_name="f")
+    function = _query_kernel(False)
+    ops = function["source_callable_body"].materialize_ops("py.__main__.f")
     call = next(op for op in ops if op["kind"] == "call_loaded_method")
     if mutation == "wrong_receiver":
         call["args"][1] = "a"
@@ -82,13 +84,12 @@ def test_gpu_descriptor_refuses_broken_frontend_method_pairs(
 def test_gpu_reference_body_origins_have_real_lowering_producers(
     module_name: str,
 ) -> None:
-    import ast
     from molt.frontend.lowering.gpu_kernel_descriptor import GPU_PYTHON_BODY_REFERENCES
 
     relative, roles = GPU_PYTHON_BODY_REFERENCES[module_name]
     source = ROOT / "src/molt" / relative
     generator = SimpleTIRGenerator(module_name=module_name, source_path=str(source))
-    generator.visit(ast.parse(source.read_text(encoding="utf-8")))
+    generator.visit(generator.prepare_source(source.read_text(encoding="utf-8")))
     generator.to_json()
     origins = {
         name: function["gpu_body_origin"]
@@ -611,7 +612,7 @@ def test_gpu_numeric_certificate_tracks_alias_memory_and_signed_zero() -> None:
 
     # This is a semantic operation oracle: after writing a sum into initially
     # small storage, a subsequent alias load must carry the sum's larger bound.
-    ops = [
+    ops: list[SimpleIROp] = [
         {"kind": "const", "out": "zero", "value": 0},
         {"kind": "index", "out": "a", "args": ["left", "zero"]},
         {"kind": "index", "out": "b", "args": ["right", "zero"]},
@@ -818,7 +819,9 @@ def test_plain_module_does_not_capture_gpu_reference_bodies(monkeypatch) -> None
         cache_fingerprints, "_frontend_semantic_tooling_snapshot", forbidden
     )
     borrowed = {"name": "plain", "ops": []}
-    function_metadata = {"plain": {"gpu_body_origin": {"role": "buffer_get"}}}
+    function_metadata: dict[str, FunctionAssemblyMetadata] = {
+        "plain": {"gpu_body_origin": {"role": "buffer_get"}}
+    }
     unchanged = {"name": "unrelated", "ops": []}
     functions = [borrowed, unchanged]
     _finalize_gpu_descriptors(

@@ -189,6 +189,12 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
             )
         return pruned
 
+    def prepare_source(self, source: str, *, filename: str = "<unknown>") -> ast.Module:
+        """Bind an in-memory unit to the same source producer as a build."""
+        tree = ast.parse(source, filename=filename)
+        self._inline_source = (tree, source, self.source_path or filename)
+        return tree
+
     def _reserve_source_identifiers(self, root: ast.AST) -> None:
         # Generated SSA values and source bindings share a serialized string
         # field, so reserve every source-level identifier before emitting the
@@ -196,23 +202,48 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
         # ``v0`` and ``v123``.
         identifiers: set[str] = set()
         self._source_callable_nodes.clear()
+        self._source_tuple_slots.clear()
         receipts = self.source_callable_bodies
+        inline, self._inline_source = self._inline_source, None
         for item in ast.walk(root):
             if isinstance(item, ast.Name):
                 identifiers.add(item.id)
             elif isinstance(item, ast.arg):
                 identifiers.add(item.arg)
+            elif isinstance(item, ast.ClassDef):
+                identifiers.add(item.name)
             elif isinstance(
-                item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+                item,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.Lambda,
+                    ast.Tuple,
+                    ast.ImportFrom,
+                ),
             ):
-                if not isinstance(item, ast.Lambda):
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     identifiers.add(item.name)
-                # Only callable nodes from the selected source tree may use
-                # these receipts. Later, generated nodes have distinct identity.
-                if receipts is not None and isinstance(
-                    item, (ast.FunctionDef, ast.Lambda)
-                ):
-                    receipt = receipts.get(python_node_source_key(item))
+                if inline is not None:
+                    from molt.cli.source_body_publication import inline_callable_bodies
+
+                    _, text, filename = inline
+                    inline = None
+                    receipts = self.source_callable_bodies = inline_callable_bodies(
+                        text,
+                        self.module_name,
+                        filename,
+                        self.target_python,
+                        "main"
+                        if self.module_execution_kind == "module"
+                        else self.module_execution_kind,
+                        self.namespace_premise,
+                    )
+                if receipts is not None:
+                    key = python_node_source_key(item)
+                    if (slot := receipts.tuples.get(key)) is not None:
+                        self._source_tuple_slots[item] = slot
+                    receipt = receipts.get(key)
                     if receipt is not None:
                         self._source_callable_nodes[item] = receipt
             elif isinstance(item, ast.alias):
@@ -253,6 +284,8 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
                     syntax_error.alternative,
                 ),
             )
+        if self._inline_source is not None and self._inline_source[0] is not node:
+            raise ValueError("inline body request belongs to a different source tree")
         selected = self._prune_native_support_module_functions(node)
         if selected is not node and self._gpu_body_origin_candidates:
             from molt.frontend.lowering.gpu_kernel_descriptor import (
@@ -264,12 +297,6 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
             )
         node = selected
         self._reserve_source_identifiers(node)
-        if self._source_callable_nodes:
-            self._source_callable_temporary_names = {
-                name
-                for name in self.reserved_python_identifiers
-                if name.startswith("v") and name[1:].isdigit()
-            }
         prev_python_binding_index = self.python_binding_index
         prev_module_import_flow = self.module_import_flow
         self.python_binding_index = analyze_python_bindings(
@@ -676,10 +703,13 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
             module_val = self._emit_import_name(
                 transaction_name,
                 fromlist_names=fromlist_names,
+                from_site=node,
                 level=transaction_level,
             )
         else:
-            module_val = self._emit_bootstrap_from_import(module_name, fromlist_names)
+            module_val = self._emit_bootstrap_from_import(
+                module_name, fromlist_names, node
+            )
         for alias in node.names:
             if alias.name == "*":
                 if self.module_obj is None:

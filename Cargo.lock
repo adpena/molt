@@ -2796,7 +2796,6 @@ dependencies = [
 name = "molt-discovery"
 version = "0.1.0"
 dependencies = [
- "flate2",
  "indexmap",
  "molt-lang-obj-model",
  "molt-python-identity",
@@ -2806,13 +2805,11 @@ dependencies = [
  "petgraph",
  "ruff_db",
  "ruff_python_ast",
- "ruff_python_codegen",
  "ruff_python_parser",
  "ruff_source_file",
  "ruff_text_size",
  "ruff_unicode_names2",
  "salsa",
- "serde_json",
  "tempfile",
  "ty_module_resolver",
  "ty_vendored",
@@ -4589,30 +4586,6 @@ dependencies = [
  "salsa",
  "thin-vec",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "ruff_python_codegen"
-version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff?rev=a7ba68b4919e56b6af949a42b2da38fe4eec67a9#a7ba68b4919e56b6af949a42b2da38fe4eec67a9"
-dependencies = [
- "ruff_python_ast",
- "ruff_python_literal",
- "ruff_python_parser",
- "ruff_source_file",
- "ruff_text_size",
-]
-
-[[package]]
-name = "ruff_python_literal"
-version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff?rev=a7ba68b4919e56b6af949a42b2da38fe4eec67a9#a7ba68b4919e56b6af949a42b2da38fe4eec67a9"
-dependencies = [
- "bitflags 2.13.2",
- "icu_normalizer",
- "icu_properties",
- "itertools 0.15.0",
- "ruff_python_ast",
 ]
 
 [[package]]

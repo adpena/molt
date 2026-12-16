@@ -126,7 +126,7 @@ fn roundtrip_compile(func: FunctionIR) -> CompileOutput {
     refine_types(&mut typed);
     verify_function(&typed).expect("typed TIR must verify");
     eprintln!("TYPED_TIR_DEBUG: {typed:#?}");
-    let round_tripped = lower_to_simple_ir(&Default::default(), &typed);
+    let round_tripped = lower_to_simple_ir(&typed);
     eprintln!("ROUNDTRIPPED_SIMPLE_DEBUG: {round_tripped:#?}");
     let ir = SimpleIR {
         functions: vec![FunctionIR {
@@ -685,7 +685,7 @@ fn nested_loop_if_phi_survives_tir_pipeline_without_fallback() {
         verify_function(&tir).is_ok(),
         "TIR pipeline must verify without backend fallback"
     );
-    let roundtripped = lower_to_simple_ir(&Default::default(), &tir);
+    let roundtripped = lower_to_simple_ir(&tir);
     assert!(
         !roundtripped.is_empty(),
         "roundtrip should produce lowered ops without fallback"

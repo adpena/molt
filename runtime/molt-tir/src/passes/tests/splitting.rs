@@ -1224,7 +1224,7 @@ fn split_local_execution_frame_keeps_lifecycle_in_stub_and_threads_inherited_chu
 fn split_checked_entry_preserves_value_return_before_ownership_lowering() {
     let mut original = checked_local_split_fixture(true);
     let typed = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &original);
-    original.ops = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &typed);
+    original.ops = crate::tir::lower_to_simple::lower_to_simple_ir(&typed);
     assert_eq!(typed.return_abi, original.return_abi);
     let original_entry = original.ops[..2].to_vec();
     let entry_failure_label = original_entry[1].value.expect("checked entry target");
@@ -1339,8 +1339,7 @@ fn split_chunk_protocol_owns_abi_independently_of_owner_payload_and_roundtrip() 
             if roundtrip {
                 let typed =
                     crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &original);
-                original.ops =
-                    crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &typed);
+                original.ops = crate::tir::lower_to_simple::lower_to_simple_ir(&typed);
             }
             let (stub, chunks) = split_for_test(original, 3)
                 .expect("checked entry must survive both source and SSA roundtrip");

@@ -40,7 +40,6 @@ from molt.cli.external_link_providers import (
     wasm_external_link_provider_symbol_classes,
 )
 from molt.cli.models import (
-    _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
     _ExternalPackageNativeArtifactPlan,
     _ExternalNativeCallableExport,
     _ImportAdmissionPolicy,
@@ -1801,15 +1800,124 @@ def _package_symbol_provider_edges(
     return edges, errors
 
 
-def _resolve_external_package_native_artifact_plan(
+@dataclass(frozen=True)
+class _NativeArtifactRefusal:
+    """An artifact whose admission failed in a way that matters only when the
+    program reaches its module (a missing manifest, another target Python)."""
+
+    package: str
+    module: str
+    error: str
+
+
+@dataclass(frozen=True)
+class _NativeArtifactCatalog:
+    """Every admitted package's native artifacts, validated once per build.
+
+    The compiler's filesystem stage reads the providers and refusals as fixed
+    providers. After it settles the program, ``plan`` selects the reached
+    artifacts and checks the facts that depend on reachability.
+    """
+
+    providers: tuple[_ExternalPackageNativeArtifact, ...]
+    refusals: tuple[_NativeArtifactRefusal, ...]
+    # Per source-recompiled admitted package: the names its artifacts publish,
+    # and the wrong-target candidates a custody error names.
+    package_root_providers: Mapping[str, frozenset[str]]
+    mismatched_provider_targets: Mapping[str, frozenset[str]]
+    mismatched_capsule_providers: Mapping[str, frozenset[str]]
+    symbol_dependencies: Mapping[tuple[str, Path], frozenset[Path]]
+
+    def plan(
+        self, reached: Collection[str]
+    ) -> tuple[_ExternalPackageNativeArtifactPlan | None, list[str]]:
+        """The artifacts ``reached`` requires, closed over capsule providers."""
+        required = frozenset(reached)
+        errors = [
+            f"{refusal.package}: {refusal.error}"
+            for refusal in self.refusals
+            if _external_native_artifact_module_required(
+                package=refusal.package,
+                module_name=refusal.module,
+                required_modules=required,
+            )
+        ]
+        artifacts = [
+            artifact
+            for artifact in self.providers
+            if _external_native_artifact_module_required(
+                package=artifact.package,
+                module_name=artifact.module,
+                required_modules=required,
+            )
+            or not required.isdisjoint(_native_artifact_provider_names(artifact))
+        ]
+        for package, providers in sorted(self.package_root_providers.items()):
+            if package not in required or any(
+                _external_native_provider_reaches_required(
+                    provider_name=provider,
+                    required_name=package,
+                )
+                for provider in providers
+            ):
+                continue
+            provider_summary = ", ".join(sorted(providers)) or "<none>"
+            mismatched = ", ".join(sorted(self.mismatched_provider_targets[package]))
+            target_detail = (
+                f" Wrong-target candidates: {mismatched}." if mismatched else ""
+            )
+            errors.append(
+                f"{package}: required source-recompiled package import {package!r} "
+                "has no manifest-symbol owner in admitted native artifacts. Child "
+                "artifact modules are not package-root import custody; publish "
+                f"{package!r} in python_exports before graph/backend admission. "
+                "Candidate providers: "
+                f"{provider_summary}.{target_detail}"
+            )
+        if errors:
+            return None, errors
+        closed_artifacts, capsule_errors = _close_external_native_provider_artifacts(
+            artifacts,
+            self.providers,
+            self.mismatched_capsule_providers,
+            self.symbol_dependencies,
+        )
+        if capsule_errors:
+            return None, capsule_errors
+        assert closed_artifacts is not None
+        return (
+            _ExternalPackageNativeArtifactPlan(
+                artifacts=tuple(
+                    sorted(
+                        closed_artifacts, key=lambda item: (item.module, str(item.path))
+                    )
+                )
+            ),
+            [],
+        )
+
+
+def _native_artifact_provider_names(
+    artifact: _ExternalPackageNativeArtifact,
+) -> tuple[str, ...]:
+    """The import names an artifact satisfies: its module, its python_exports
+    and the names of its callable exports."""
+    return (
+        artifact.module,
+        *artifact.python_exports,
+        *(f"{export.module}.{export.name}" for export in artifact.callable_exports),
+    )
+
+
+def _external_package_native_artifact_catalog(
     *,
     external_module_roots: Sequence[Path],
     admitted_packages: Collection[str],
     target: Target | None,
     target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-    required_modules: Collection[str] | None = None,
-) -> tuple[_ExternalPackageNativeArtifactPlan | None, list[str]]:
-    artifacts: list[_ExternalPackageNativeArtifact] = []
+) -> tuple[_NativeArtifactCatalog | None, list[str]]:
+    """Validate every admitted package's artifacts once. An error here fails
+    the build whatever the program reaches."""
     errors: list[str] = []
     errors.extend(
         _external_package_native_artifact_candidate_errors(
@@ -1819,27 +1927,21 @@ def _resolve_external_package_native_artifact_plan(
     )
     if errors:
         return None, errors
-    required = frozenset(required_modules) if required_modules is not None else None
+    refusals: list[_NativeArtifactRefusal] = []
     provider_candidates: list[_ExternalPackageNativeArtifact] = []
     candidates: list[_ExternalNativeArtifactCandidate] = []
     symbol_dependencies: dict[tuple[str, Path], frozenset[Path]] = {}
-    required_package_roots = (
-        {
-            package
-            for package in admitted_packages
-            if required is not None
-            and _source_recompiled_external_package_root(package) is not None
-            and package in required
-        }
-        if required is not None
-        else set()
-    )
+    recompiled_packages = {
+        package
+        for package in admitted_packages
+        if _source_recompiled_external_package_root(package) is not None
+    }
     package_root_providers: dict[str, set[str]] = {
-        package: set() for package in required_package_roots
+        package: set() for package in recompiled_packages
     }
     provider_identities: dict[tuple[str, str], tuple[Path, str, str]] = {}
     mismatched_provider_targets: dict[str, set[str]] = {
-        package: set() for package in required_package_roots
+        package: set() for package in recompiled_packages
     }
     mismatched_capsule_providers: dict[str, set[str]] = {}
     requested_target_triple: str | None = None
@@ -1870,19 +1972,15 @@ def _resolve_external_package_native_artifact_plan(
                     package_dir=package_dir,
                 )
                 if manifest_errors:
-                    if (
-                        manifest_snapshot is None
-                        and required is not None
-                        and not (
-                            _external_native_artifact_module_required(
-                                package=package,
-                                module_name=module_name,
-                                required_modules=required,
-                            )
+                    if manifest_snapshot is None:
+                        refusals.extend(
+                            _NativeArtifactRefusal(package, module_name, error)
+                            for error in manifest_errors
                         )
-                    ):
-                        continue
-                    errors.extend(f"{package}: {error}" for error in manifest_errors)
+                    else:
+                        errors.extend(
+                            f"{package}: {error}" for error in manifest_errors
+                        )
                     continue
                 assert manifest_snapshot is not None
                 manifest_path = manifest_snapshot.path
@@ -1932,19 +2030,15 @@ def _resolve_external_package_native_artifact_plan(
                     )
                     if package in mismatched_provider_targets:
                         mismatched_provider_targets[package].add(candidate)
-                    if (
-                        required is not None
-                        and _external_native_artifact_module_required(
-                            package=package,
-                            module_name=module_name,
-                            required_modules=required,
-                        )
-                    ):
-                        errors.append(
-                            f"{package}: native artifact target Python "
+                    refusals.append(
+                        _NativeArtifactRefusal(
+                            package,
+                            module_name,
+                            f"native artifact target Python "
                             f"{artifact_target_python!r} for {module_name!r} does "
-                            f"not match requested target {target_python.tag!r}"
+                            f"not match requested target {target_python.tag!r}",
                         )
+                    )
                     runtime_linkage = manifest.get("runtime_linkage")
                     linkage = (
                         runtime_linkage.strip()
@@ -1985,29 +2079,25 @@ def _resolve_external_package_native_artifact_plan(
     for candidate in candidates:
         assert requested_target_triple is not None
         package = candidate.package
-        package_dir = candidate.package_dir
-        artifact_path = candidate.path
-        manifest_snapshot = candidate.manifest
-        selected_providers = symbol_edges[artifact_path]
-        package_defined_symbols = frozenset(selected_providers)
+        selected_providers = symbol_edges[candidate.path]
         package_function_signatures = {
             name: provider.function_signature
             for name, provider in selected_providers.items()
             if provider.function_signature is not None
         }
-        symbol_dependencies[(package, artifact_path)] = frozenset(
+        symbol_dependencies[(package, candidate.path)] = frozenset(
             provider.candidate.path for provider in selected_providers.values()
         )
         artifact, artifact_errors = _validate_external_package_native_artifact(
             package=package,
-            package_dir=package_dir,
-            artifact_path=artifact_path,
-            manifest_snapshot=manifest_snapshot,
+            package_dir=candidate.package_dir,
+            artifact_path=candidate.path,
+            manifest_snapshot=candidate.manifest,
             inspection=candidate.inspection,
             package_function_signatures=package_function_signatures,
             expected_target_triple=requested_target_triple,
             expected_target_python=target_python,
-            package_defined_symbols=package_defined_symbols,
+            package_defined_symbols=frozenset(selected_providers),
         )
         errors.extend(artifact_errors)
         if artifact is None:
@@ -2032,60 +2122,29 @@ def _resolve_external_package_native_artifact_plan(
             continue
         provider_identities[module_key] = identity
         provider_candidates.append(artifact)
-        provider_names = (
-            artifact.module,
-            *artifact.python_exports,
-            *(f"{export.module}.{export.name}" for export in artifact.callable_exports),
-        )
         if package in package_root_providers:
-            package_root_providers[package].update(provider_names)
-        if (
-            required is not None
-            and not _external_native_artifact_module_required(
-                package=package,
-                module_name=artifact.module,
-                required_modules=required,
+            package_root_providers[package].update(
+                _native_artifact_provider_names(artifact)
             )
-            and not required.intersection(provider_names)
-        ):
-            continue
-        artifacts.append(artifact)
-    for package, providers in sorted(package_root_providers.items()):
-        if any(
-            _external_native_provider_reaches_required(
-                provider_name=provider,
-                required_name=package,
-            )
-            for provider in providers
-        ):
-            continue
-        provider_summary = ", ".join(sorted(providers)) or "<none>"
-        mismatched = ", ".join(sorted(mismatched_provider_targets[package]))
-        target_detail = f" Wrong-target candidates: {mismatched}." if mismatched else ""
-        errors.append(
-            f"{package}: required source-recompiled package import {package!r} "
-            "has no manifest-symbol owner in admitted native artifacts. Child "
-            "artifact modules are not package-root import custody; publish "
-            f"{package!r} in python_exports before graph/backend admission. "
-            "Candidate providers: "
-            f"{provider_summary}.{target_detail}"
-        )
     if errors:
         return None, errors
-    closed_artifacts, capsule_errors = _close_external_native_provider_artifacts(
-        artifacts,
-        provider_candidates,
-        mismatched_capsule_providers,
-        symbol_dependencies,
-    )
-    if capsule_errors:
-        return None, capsule_errors
-    assert closed_artifacts is not None
     return (
-        _ExternalPackageNativeArtifactPlan(
-            artifacts=tuple(
-                sorted(closed_artifacts, key=lambda item: (item.module, str(item.path)))
-            )
+        _NativeArtifactCatalog(
+            providers=tuple(provider_candidates),
+            refusals=tuple(refusals),
+            package_root_providers={
+                package: frozenset(names)
+                for package, names in package_root_providers.items()
+            },
+            mismatched_provider_targets={
+                package: frozenset(names)
+                for package, names in mismatched_provider_targets.items()
+            },
+            mismatched_capsule_providers={
+                capsule: frozenset(names)
+                for capsule, names in mismatched_capsule_providers.items()
+            },
+            symbol_dependencies=symbol_dependencies,
         ),
         [],
     )
@@ -2292,10 +2351,10 @@ def _resolve_import_admission_policy(
     external_module_roots: Sequence[Path],
     program_module_roots: Sequence[Path],
     json_output: bool,
-    defer_native_artifacts: bool = False,
     target: Target | None = None,
-    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
 ) -> tuple[_ImportAdmissionPolicy | None, _CliFailure | None]:
+    """The admitted packages and their source custody. Native artifacts are
+    validated by ``_external_package_native_artifact_catalog``."""
     packages, error = _parse_external_static_packages(
         os.environ.get("MOLT_EXTERNAL_STATIC_PACKAGES", "")
     )
@@ -2335,25 +2394,6 @@ def _resolve_import_admission_policy(
                 json_output,
                 command="build",
             )
-    if defer_native_artifacts:
-        native_plan = _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
-    else:
-        native_plan, native_plan_errors = (
-            _resolve_external_package_native_artifact_plan(
-                external_module_roots=external_module_roots,
-                admitted_packages=packages,
-                target=target,
-                target_python=target_python,
-            )
-        )
-        if native_plan_errors:
-            return None, _fail(
-                "External static package native-artifact custody errors: "
-                + _external_native_artifact_error_summary(native_plan_errors),
-                json_output,
-                command="build",
-            )
-        assert native_plan is not None
     return _ImportAdmissionPolicy(
         external_roots=tuple(external_module_roots),
         program_roots=tuple(program_module_roots),
@@ -2361,7 +2401,6 @@ def _resolve_import_admission_policy(
         native_artifact_source_packages=(
             _native_artifact_source_packages_for_admission(packages)
         ),
-        native_artifact_plan=native_plan,
     ), None
 
 

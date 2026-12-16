@@ -14,11 +14,10 @@ before retiring those bodies and consumes each TIR function after LLVM lowering.
 `molt-passes::tir::module_phase::run_module_pipeline` builds the initial call
 graph and summaries consumed by inlining and generator fusion, then performs
 slot promotion, changed-body optimization, and terminal ownership finalization.
-It returns a deterministic `BTreeSet<String>` of changed function names. The
-SimpleIR wrapper consumes this set directly for selective back-conversion and
-returns its count; the owned-TIR wrapper returns the transformed bodies. Changes
-from multiple passes name a function once. Body order and original SimpleIR
-indices remain independent of set order.
+Its outcome identifies changed rows by `FunctionId` and records specialized
+clones in append order. Both native backends partition source before lifting
+and consume the optimized bodies directly. The reverse projection exists only
+for wire tests.
 
 Cranelift and LLVM apply the shared typed copy-alias, split-field and direct-raise
 transformations before final type refinement and ownership planning. Each
@@ -31,10 +30,8 @@ Once those consumers have finished, Cranelift releases the source operation
 arrays before machine emission. LLVM also lowers its wasm32 target from TIR.
 
 `MOLT_DUMP_REWRITTEN_FUNC` writes the selected native or LLVM function after
-module and ownership finalization. Functions whose operations all have wire
-identities use the numbered SimpleIR projection. A function with a terminal
-operation lacking a wire identity uses the TIR printer, which preserves the
-operation, its operands and its block edges. `MOLT_DISABLE_SPLIT_FIELD_DEFOREST`
+module and ownership finalization. The TIR printer preserves the optimized
+operations, SSA operands and block edges for every body. `MOLT_DISABLE_SPLIT_FIELD_DEFOREST`
 continues to disable the shared typed transformation by presence.
 
 Final analyses are requested where their inputs and consumers are known.

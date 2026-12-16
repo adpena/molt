@@ -7,7 +7,6 @@ use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
 use molt_ir::{FunctionId, OpKind};
 pub(super) use molt_tir::tir::pipeline_cache::preprocess_native_tir_input as preprocess_backend_tir_input;
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 struct NativeSourceInputs<'a> {
@@ -55,10 +54,9 @@ impl SimpleBackend {
     ) -> (NativeFinalFunctions, molt_tir::tir::PassSet, String) {
         use crate::tir::pipeline_cache::{
             TirOwnedModulePipelineMode, TirOwnedModulePipelineOptions, TirPipelineCacheFlavor,
-            TirPipelineRunOptions, partition_cached_functions_before_drops,
-            run_cached_addressed_native_archive_tir_pipeline, run_cached_tir_pipeline,
-            run_owned_module_pipeline_from_cached_tir, tir_optimization_resource_plan,
-            tir_pipeline_target_fingerprint,
+            TirPipelineRunOptions, run_cached_addressed_native_archive_tir_pipeline,
+            run_cached_tir_pipeline, run_owned_module_pipeline_from_cached_tir,
+            tir_optimization_resource_plan, tir_pipeline_target_fingerprint,
         };
         use crate::tir::target_info::TargetInfo;
 
@@ -129,30 +127,19 @@ impl SimpleBackend {
         });
         mark("cached TIR pipeline", ir.functions.len());
 
-        // Cranelift caps the size of bodies after mid-end expansion and thus
-        // needs to build new transport chunks before terminal ownership runs.
-        // LLVM's extern declarations have already lost their source bodies.
-        let non_inlinable = if backend.uses_llvm() {
-            for source in ir.functions.iter_mut().filter(|source| !source.is_extern) {
-                source.ops = Vec::new();
-            }
+        // Source partitioning is complete before the lift. Both native
+        // backends now own the optimized SSA and need only row metadata.
+        for source in ir.functions.iter_mut().filter(|source| !source.is_extern) {
+            source.ops = Vec::new();
+        }
+        let non_inlinable = if backend.uses_llvm() || self.skip_shared_stdlib_partition {
             HashSet::default()
         } else {
-            partition_cached_functions_before_drops(
-                ir,
-                &mut cached,
-                molt_tir::passes::max_function_ops(&self.environment),
-                sources.entries,
-            );
-            if self.skip_shared_stdlib_partition {
-                HashSet::default()
-            } else {
-                shared_stdlib_external_symbols(&self.environment, ir)
-                    .into_iter()
-                    .collect()
-            }
+            shared_stdlib_external_symbols(&self.environment, ir)
+                .into_iter()
+                .collect()
         };
-        mark("partition before drops", ir.functions.len());
+        mark("retire source operations", ir.functions.len());
         let signatures = molt_ir::linkage_abi::document_signatures(&ir.functions);
         let typed = run_owned_module_pipeline_from_cached_tir(
             &ir.functions,
@@ -515,37 +502,23 @@ fn dump_raw_ir_if_requested(environment: &BackendEnvironment, functions: &[Funct
 
 pub(super) fn dump_rewritten_tir_if_requested<'a>(
     environment: &BackendEnvironment,
-    mut bodies: impl Iterator<Item = &'a crate::tir::TirFunction>,
+    bodies: impl Iterator<Item = &'a crate::tir::TirFunction>,
 ) {
     let Ok(requested) = environment.var(BackendEnv::MOLT_DUMP_REWRITTEN_FUNC) else {
         return;
     };
-    if let Some(function) = bodies.find(|function| function.name == requested) {
-        let _ = std::fs::write(
-            "tmp/rewritten_func_ir.txt",
-            rewritten_ir_text(environment, function),
-        );
+    if let Some(text) = rewritten_ir_text(bodies, &requested) {
+        let _ = std::fs::write("tmp/rewritten_func_ir.txt", text);
     }
 }
 
-pub(super) fn rewritten_ir_text(
-    environment: &BackendEnvironment,
-    function: &crate::tir::TirFunction,
-) -> String {
-    use molt_ir::tir::op_kinds_generated::opcode_canonical_kind_table;
-    if function
-        .blocks()
-        .flat_map(|block| &block.ops)
-        .any(|op| opcode_canonical_kind_table(op.opcode).is_none())
-    {
-        return crate::tir::printer::print_function(function);
-    }
-    let ops = crate::tir::lower_to_simple::lower_to_simple_ir(environment, function);
-    let mut dump = String::new();
-    for (idx, op) in ops.iter().enumerate() {
-        let _ = writeln!(dump, "{idx:04}: {:?}", op);
-    }
-    dump
+pub(super) fn rewritten_ir_text<'a>(
+    mut bodies: impl Iterator<Item = &'a crate::tir::TirFunction>,
+    requested: &str,
+) -> Option<String> {
+    bodies
+        .find(|function| function.name == requested)
+        .map(crate::tir::printer::print_function)
 }
 
 #[cfg(test)]

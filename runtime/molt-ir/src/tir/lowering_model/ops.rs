@@ -25,23 +25,13 @@ pub enum Emit {
     /// No TIR primitive carries this meaning yet. The emitter reports a
     /// readiness failure; S4 cutover is blocked until one exists.
     Missing(MissingPrimitive),
+    /// Typed boxed call over the shared native and Wasm ABI.
+    Runtime(crate::runtime_fn_generated::RuntimeFn),
 }
 
 /// Meanings that have no TIR primitive on main.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MissingPrimitive {
-    /// Pattern `MATCH_SEQUENCE`: the `Py_TPFLAGS_SEQUENCE` test.
-    MatchSequenceTest,
-    /// Pattern `MATCH_MAPPING`: the `Py_TPFLAGS_MAPPING` test.
-    MatchMappingTest,
-    /// Pattern `MATCH_KEYS`: look up all keys with one `get` protocol, `None`
-    /// result on the first miss.
-    MatchKeys,
-    /// Pattern `MATCH_CLASS`: `isinstance`, `__match_args__` positional
-    /// mapping and ordered attribute extraction.
-    MatchClass,
-    /// PEP 750 `Template` / `Interpolation` construction.
-    TemplateBuild,
     /// PEP 695 `TypeAliasType` construction with a lazy value (CPython
     /// `INTRINSIC_TYPEALIAS`).
     TypeAliasNew,
@@ -218,7 +208,6 @@ pub enum LoweringOp {
     FormatAscii,
     FormatSpec,
     StringJoin,
-    TemplateBuild,
     // Type parameters and aliases.
     TypeAliasNew,
     TypeParamNew,
@@ -400,16 +389,19 @@ impl LoweringOp {
             L::FormatAscii => runtime(OpKind::AsciiFromObj),
             L::FormatSpec => runtime(OpKind::StringFormat),
             L::StringJoin => runtime(OpKind::StringJoin),
-            L::TemplateBuild => Emit::Missing(MissingPrimitive::TemplateBuild),
             L::TypeAliasNew => Emit::Missing(MissingPrimitive::TypeAliasNew),
             L::TypeParamNew => Emit::Missing(MissingPrimitive::TypeParamNew),
             L::IsInstance => runtime(OpKind::Isinstance),
             L::Len => runtime(OpKind::Len),
             L::TypeOf => runtime(OpKind::TypeOf),
-            L::MatchSequenceTest => Emit::Missing(MissingPrimitive::MatchSequenceTest),
-            L::MatchMappingTest => Emit::Missing(MissingPrimitive::MatchMappingTest),
-            L::MatchKeys => Emit::Missing(MissingPrimitive::MatchKeys),
-            L::MatchClass => Emit::Missing(MissingPrimitive::MatchClass),
+            L::MatchSequenceTest => {
+                Emit::Runtime(crate::runtime_fn_generated::RuntimeFn::MatchSequence)
+            }
+            L::MatchMappingTest => {
+                Emit::Runtime(crate::runtime_fn_generated::RuntimeFn::MatchMapping)
+            }
+            L::MatchKeys => Emit::Runtime(crate::runtime_fn_generated::RuntimeFn::MatchKeys),
+            L::MatchClass => Emit::Runtime(crate::runtime_fn_generated::RuntimeFn::MatchClass),
             L::DelBoundary => op(OpCode::DelBoundary),
             L::WarnCompile => op(OpCode::WarnStderr),
         }
@@ -562,7 +554,6 @@ impl LoweringOp {
         Self::FormatAscii,
         Self::FormatSpec,
         Self::StringJoin,
-        Self::TemplateBuild,
         Self::TypeAliasNew,
         Self::TypeParamNew,
         Self::IsInstance,

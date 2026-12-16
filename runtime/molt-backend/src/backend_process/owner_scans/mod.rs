@@ -1,10 +1,15 @@
 //! Synchronous, revision-owned deferred source queries on the frontend carrier.
 
 mod application_entries;
+mod corpus;
+pub(super) use corpus::capture_request;
+pub(crate) use corpus::run_corpus;
 mod builtin_bindings;
 mod initializers;
 mod program;
-pub(super) mod source_bodies;
+#[cfg(all(feature = "filesystem-discovery", molt_backend_daemon))]
+pub(super) use program::FilesystemState;
+mod source_bodies;
 mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,25 +18,25 @@ use std::sync::Arc;
 use molt_discovery::closed_world::premise::CallbackWritable;
 use molt_discovery::closed_world::program::{
     OwnerEvaluationCache, OwnerQuery, OwnerTransferKind, ProgramModule, ProgramSource,
-    ProgramSourceRefusal,
+    ProgramSourceRefusal, ProgramSyntax,
 };
 use molt_discovery::closed_world::scan::ModuleContext;
 use molt_discovery::closed_world::transfer::{CodeRebinding, UnitPolicy};
-use molt_discovery::namespace_summary::{NamespaceSummary, namespace_summary};
+use molt_discovery::namespace_summary::{
+    InitializerBuiltinWrites, NamespaceSummary, namespace_summary,
+};
 use molt_discovery::{SourceKey, TargetMinor};
 use molt_ir::addressed_program::FunctionDigest;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_python_identity::Bits;
 
 use super::protocol::schema_generated as wire;
-use super::syntax_facts::{is_sha256, source_text, text_key};
+use super::syntax_facts::{bind_declared_source, is_sha256, source_text, text_key};
 use transfer::SourceKeys;
 
-fn normal_none_intrinsics(premise: &wire::OwnerScanPremise) -> Result<Bits<4>, String> {
+fn normal_none_intrinsics(words: &[u64]) -> Result<Bits<4>, String> {
     let mask = Bits(
-        premise
-            .normal_none_intrinsics
-            .as_slice()
+        words
             .try_into()
             .map_err(|_| "normal intrinsic results need four identity words")?,
     );
@@ -44,18 +49,19 @@ fn normal_none_intrinsics(premise: &wire::OwnerScanPremise) -> Result<Bits<4>, S
 /// Activations include class and type-alias bodies as well as functions.
 /// An absent coordinate is still a negative premise answer for this source.
 fn activation_key(key: &wire::SourceKey) -> Option<SourceKey> {
-    use wire::SyntaxNodeKind as Kind;
-    let kind = [
-        Kind::FunctionDef,
-        Kind::AsyncFunctionDef,
-        Kind::ClassDef,
-        Kind::TypeAlias,
-        Kind::Lambda,
-        Kind::GeneratorExp,
-    ]
-    .into_iter()
-    .map(Kind::python_name)
-    .find(|&name| name == key.kind)?;
+    use molt_discovery::SourceKind;
+    let kind = SourceKind::from_name(&key.kind)?;
+    if !matches!(
+        kind,
+        SourceKind::FunctionDef
+            | SourceKind::AsyncFunctionDef
+            | SourceKind::ClassDef
+            | SourceKind::TypeAlias
+            | SourceKind::Lambda
+            | SourceKind::GeneratorExp
+    ) {
+        return None;
+    }
     Some(SourceKey {
         line: key.line,
         col: key.col,
@@ -68,11 +74,16 @@ fn activation_key(key: &wire::SourceKey) -> Option<SourceKey> {
 struct OwnerNamespace {
     own_writes: Option<Vec<Box<str>>>,
     refinements: HashSet<SourceKey>,
-    builtin_writes: Arc<[builtin_bindings::NamedWrite]>,
+    initializer_builtin_writes: InitializerBuiltinWrites,
+    builtin_writes: Box<[builtin_bindings::NamedWrite]>,
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    foreign_writes: Vec<molt_discovery::namespace_summary::WriteRow>,
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    own_namespace_line: u32,
 }
 
-impl From<&NamespaceSummary> for OwnerNamespace {
-    fn from(summary: &NamespaceSummary) -> Self {
+impl OwnerNamespace {
+    fn collect(summary: std::borrow::Cow<'_, NamespaceSummary>) -> Self {
         Self {
             own_writes: summary
                 .own_names
@@ -84,7 +95,12 @@ impl From<&NamespaceSummary> for OwnerNamespace {
                 .filter(|row| row.key_source.is_some() || !row.borrowed_if.is_empty())
                 .filter_map(|row| row.source_owner)
                 .collect(),
-            builtin_writes: builtin_bindings::builtin_writes(summary),
+            initializer_builtin_writes: summary.initializer_builtin_writes,
+            builtin_writes: builtin_bindings::builtin_writes(&summary),
+            #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+            own_namespace_line: summary.own_namespace_line,
+            #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+            foreign_writes: summary.into_owned().foreign_writes,
         }
     }
 }
@@ -92,21 +108,21 @@ impl From<&NamespaceSummary> for OwnerNamespace {
 /// A Q1 computation can hand its exact admitted syntax and namespace inputs
 /// to the same connection without building an SSA until an owner is requested.
 pub(super) struct PreparedSource {
+    declarations: wire::ModuleNamesFacts,
     program: ProgramSource,
-    namespace: OwnerNamespace,
-    pub(super) may_publish_callables: bool,
+    namespace: Arc<OwnerNamespace>,
 }
 
 impl PreparedSource {
     pub(super) fn new(
         program: ProgramSource,
         summary: &NamespaceSummary,
-        may_publish_callables: bool,
+        declarations: wire::ModuleNamesFacts,
     ) -> Self {
         Self {
+            declarations,
             program,
-            namespace: summary.into(),
-            may_publish_callables,
+            namespace: Arc::new(OwnerNamespace::collect(std::borrow::Cow::Borrowed(summary))),
         }
     }
 }
@@ -147,17 +163,55 @@ impl SourceView {
     }
 }
 
+/// The latest publication of each kind belongs to its parsed generation.
+/// The locks only exchange immutable publications. Readers retain their
+/// own references during I/O and while binding an output.
+struct SourceProducts {
+    declarations: wire::ModuleNamesFacts,
+    initializer: std::sync::Mutex<Option<initializers::InitializerOutcome>>,
+    callables: std::sync::Mutex<Option<Arc<source_bodies::PublishedCallables>>>,
+}
+
+impl SourceProducts {
+    fn new(declarations: wire::ModuleNamesFacts) -> Arc<Self> {
+        Arc::new(Self {
+            declarations,
+            initializer: Default::default(),
+            callables: Default::default(),
+        })
+    }
+}
+
 struct SourceRevision {
+    products: Arc<SourceProducts>,
     digest: String,
     source: Arc<ProgramSource>,
-    namespaces: HashMap<Option<String>, OwnerNamespace>,
+    namespaces: HashMap<Option<String>, Arc<OwnerNamespace>>,
     file_execution: Option<(Vec<String>, bool)>,
+}
+
+impl SourceRevision {
+    fn namespace(&mut self, package: Option<&str>, target: TargetMinor) -> Arc<OwnerNamespace> {
+        Arc::clone(
+            self.namespaces
+                .entry(package.map(str::to_owned))
+                .or_insert_with(|| {
+                    Arc::new(OwnerNamespace::collect(std::borrow::Cow::Owned(
+                        namespace_summary(self.source.tree(), package, target),
+                    )))
+                }),
+        )
+    }
 }
 
 /// Each parsed generation stays with its source slot and target. Discovery
 /// and owner queries share the tree that the initializer can lower.
 #[derive(Default)]
 struct SourceRevisions {
+    profile: Option<molt_ir::backend_environment::ProfileStream>,
+    parses: usize,
+    parse_us: u64,
+    bind_us: u64,
     slots: HashMap<SourceView, SourceRevision>,
 }
 
@@ -166,26 +220,25 @@ impl SourceRevisions {
         &mut self,
         target: TargetMinor,
         source: &wire::SyntaxFactsSource,
-        program: ProgramSource,
-        namespace: Option<OwnerNamespace>,
+        fresh: PreparedSource,
     ) {
         let slot = SourceView::of(source, target);
         if let Some(prior) = self.slots.get_mut(&slot)
             && prior.digest == source.key
         {
-            if let Some(namespace) = namespace {
-                prior.namespaces.insert(source.package.clone(), namespace);
-            }
+            prior
+                .namespaces
+                .insert(source.package.clone(), fresh.namespace);
             return;
         }
         self.slots.insert(
             slot,
             SourceRevision {
+                products: SourceProducts::new(fresh.declarations),
                 digest: source.key.clone(),
-                source: Arc::new(program),
+                source: Arc::new(fresh.program),
                 file_execution: None,
-                namespaces: namespace
-                    .map(|namespace| (source.package.clone(), namespace))
+                namespaces: [(source.package.clone(), fresh.namespace)]
                     .into_iter()
                     .collect(),
             },
@@ -223,17 +276,40 @@ impl SourceRevisions {
         let Some(text) = read() else {
             return Ok(None);
         };
-        let source = if view.support_roots.is_empty() {
-            ProgramSource::parse(&text, view.target)?
-        } else {
-            let roots = view
-                .support_roots
-                .iter()
-                .map(|root| root.as_str().into())
-                .collect::<Vec<_>>();
-            ProgramSource::parse_selected(&text, view.target, &roots)?
+        let start = std::time::Instant::now();
+        let syntax = ProgramSyntax::admit(&text, view.target);
+        self.parses += 1;
+        let elapsed = start.elapsed();
+        self.parse_us += elapsed.as_micros() as u64;
+        use molt_passes::tir::pass_delta::{CompilerEvent, CompilerStage, Unit, WorkResult};
+        let record = |stage, elapsed, ok| {
+            if let Some(stream) = &self.profile {
+                CompilerEvent::new(
+                    stage,
+                    Unit::Source {
+                        digest,
+                        roots: &view.support_roots,
+                    },
+                    elapsed,
+                    if ok {
+                        WorkResult::Computed
+                    } else {
+                        WorkResult::Refused
+                    },
+                )
+                .emit(stream);
+            }
         };
+        record(CompilerStage::Parse, elapsed, syntax.is_ok());
+        let syntax = syntax?;
+        let start = std::time::Instant::now();
+        let bound = bind_declared_source(syntax, &view.support_roots);
+        let elapsed = start.elapsed();
+        self.bind_us += elapsed.as_micros() as u64;
+        record(CompilerStage::Bind, elapsed, bound.is_ok());
+        let (source, declarations) = bound?;
         let revision = self.slots.entry(view).insert_entry(SourceRevision {
+            products: SourceProducts::new(declarations),
             digest: digest.into(),
             source: Arc::new(source),
             file_execution: None,
@@ -247,6 +323,7 @@ impl SourceRevisions {
 /// the source generations it uses, and replaces a changed path atomically.
 #[derive(Default)]
 pub(super) struct OwnerSession {
+    pub(super) image_request: Option<super::image::Pending>,
     syntax_parallelism: Option<usize>,
     operation: Option<u64>,
     program: program::ProgramState,
@@ -258,11 +335,42 @@ pub(super) struct OwnerSession {
     revisions: SourceRevisions,
     held_initializers: BTreeMap<String, initializers::HeldInitializer>,
     held_application: Option<molt_ir::addressed_program::AddressedProgram>,
-    pending_initializers: BTreeMap<String, initializers::PendingInitializer>,
     initializer_owners: HashMap<FunctionDigest, String>,
 }
 
+/// Keep the source and its namespace analysis on the same admitted revision.
+struct LoweringSource {
+    products: Arc<SourceProducts>,
+    source: Arc<ProgramSource>,
+    namespace: Arc<OwnerNamespace>,
+    parsed: bool,
+}
+
 impl OwnerSession {
+    fn lowering_source(
+        &mut self,
+        module: &str,
+        input: &wire::SyntaxFactsSource,
+        target: TargetMinor,
+    ) -> Result<LoweringSource, String> {
+        if let Some(held) = self.held_filesystem_source(module, input, target)? {
+            return Ok(held);
+        }
+        let Some((revision, parsed)) = self
+            .revisions
+            .acquire(target, input)
+            .map_err(|error| format!("lowering source for {module}: {error:?}"))?
+        else {
+            return Err(format!("lowering source changed: {module}"));
+        };
+        Ok(LoweringSource {
+            products: Arc::clone(&revision.products),
+            namespace: revision.namespace(input.package.as_deref(), target),
+            source: revision.source.clone(),
+            parsed,
+        })
+    }
+
     pub(super) fn syntax_parallelism(&mut self) -> usize {
         *self
             .syntax_parallelism
@@ -276,7 +384,7 @@ impl OwnerSession {
     ) -> Result<(), String> {
         let mut new_owners = HashMap::default();
         for candidate in &candidates {
-            let module = &candidate.authority.context.module;
+            let module = &candidate.publication.authority.context.module;
             for digest in candidate.program.digests() {
                 if self
                     .held_application
@@ -296,11 +404,13 @@ impl OwnerSession {
             self.forget_initializer(module);
         }
         self.initializer_owners.extend(new_owners);
-        self.held_initializers.extend(
-            candidates
-                .into_iter()
-                .map(|candidate| (candidate.authority.context.module.clone(), candidate)),
-        );
+        self.held_initializers
+            .extend(candidates.into_iter().map(|candidate| {
+                (
+                    candidate.publication.authority.context.module.clone(),
+                    candidate,
+                )
+            }));
         Ok(())
     }
 
@@ -378,12 +488,24 @@ impl OwnerSession {
         Ok(fragments)
     }
 
+    pub(super) fn symbolic_body(&self, digest: &FunctionDigest) -> Option<&molt_ir::FunctionIR> {
+        self.held_application
+            .as_ref()
+            .and_then(|program| program.symbolic_body(digest))
+            .or_else(|| {
+                let module = self.initializer_owners.get(digest)?;
+                self.held_initializers
+                    .get(module)?
+                    .program
+                    .symbolic_body(digest)
+            })
+    }
+
     pub(super) fn begin(&mut self, operation: u64) {
         if self.operation != Some(operation) {
             self.revisions.slots.clear();
             self.held_initializers.clear();
             self.held_application = None;
-            self.pending_initializers.clear();
             self.initializer_owners.clear();
             self.program = program::ProgramState::default();
             self.evaluation = OwnerEvaluationCache::default();
@@ -397,8 +519,7 @@ impl OwnerSession {
         source: &wire::SyntaxFactsSource,
         fresh: PreparedSource,
     ) {
-        self.revisions
-            .install(target, source, fresh.program, Some(fresh.namespace));
+        self.revisions.install(target, source, fresh);
     }
 
     pub(super) fn answer(
@@ -452,17 +573,8 @@ impl OwnerSession {
         if premise.foreign_writes.is_none() || premise.code_rebinding {
             return Ok(answer);
         }
+        let namespace = revision.namespace(input.package.as_deref(), target);
         let source = &revision.source;
-        let namespace = revision
-            .namespaces
-            .entry(input.package.clone())
-            .or_insert_with(|| {
-                OwnerNamespace::from(&namespace_summary(
-                    source.tree(),
-                    input.package.as_deref(),
-                    target,
-                ))
-            });
         let owner =
             |key: &wire::SourceKey| activation_key(key).filter(|key| source.has_owner(*key));
         let words = |items: &[String]| {
@@ -498,11 +610,12 @@ impl OwnerSession {
             noncanonical_imports: &premise.noncanonical_imports,
             callback_member_writes: members(&premise.member_writes)?,
             entry_invalid_members: members(&premise.entry_member_writes)?,
-            normal_none_intrinsics: normal_none_intrinsics(premise)?,
-            foreign_writes_builtins: premise
-                .foreign_writes
-                .as_deref()
-                .is_some_and(|words| words.iter().any(|word| word == "__builtins__")),
+            normal_none_intrinsics: normal_none_intrinsics(&premise.normal_none_intrinsics)?,
+            foreign_writes_builtins: premise.foreign_writes.as_deref().is_some_and(|words| {
+                words
+                    .iter()
+                    .any(|word| word == molt_discovery::module_names::MODULE_BUILTINS)
+            }),
             target_minor: target.minor(),
             target_sys_platform: request.target_sys_platform.as_deref(),
             native_class_preparation: true,

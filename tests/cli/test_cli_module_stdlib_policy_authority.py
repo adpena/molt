@@ -13,7 +13,6 @@ _MODULE_STDLIB_POLICY_NAMES = (
     "_CORE_STDLIB_MODULES_MICRO",
     "_build_stdlib_like_module_flags",
     "_core_stdlib_module_names_for_profile",
-    "_ensure_core_stdlib_modules",
     "_looks_like_stdlib_module_name",
     "_stdlib_allowlist",
 )
@@ -23,7 +22,6 @@ _MODULE_STDLIB_POLICY_DEFINITIONS = (
     "_CORE_STDLIB_MODULES_MICRO = (",
     "def _build_stdlib_like_module_flags(",
     "def _core_stdlib_module_names_for_profile(",
-    "def _ensure_core_stdlib_modules(",
     "def _looks_like_stdlib_module_name(",
     "def _stdlib_allowlist(",
 )

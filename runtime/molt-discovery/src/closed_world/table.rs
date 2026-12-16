@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::TargetMinor;
 use crate::closed_world::cfg::{self, Cfg, Names};
-use crate::closed_world::scan::{self, Declaration, NamedDeclaration};
+use crate::closed_world::scan::{self, CallableDeclaration, Declaration};
 use crate::closed_world::scope::{ScopeId, ScopeTree};
 use crate::closed_world::ssa::{self, Ssa};
 use crate::lexical;
@@ -43,7 +43,7 @@ pub struct ModuleTable {
     /// One entry per scope, indexed by `ScopeId`.
     pub graphs: Vec<ScopeTable>,
     pub names: Names,
-    functions: Option<Arc<HashMap<NodeId, NamedDeclaration>>>,
+    functions: Option<Arc<HashMap<NodeId, CallableDeclaration>>>,
     /// Per node, indexed by `NodeId`: the scope whose code evaluates it.
     owners: Vec<ScopeId>,
     /// The `*` alias of every `from m import *` in the module, in key order
@@ -134,7 +134,7 @@ pub(super) fn source_scopes(tree: &Tree, target: TargetMinor) -> ScopeTree {
 pub(super) fn module_table_with_scopes(
     tree: &Tree,
     scopes: Arc<ScopeTree>,
-    functions: Option<Arc<HashMap<NodeId, NamedDeclaration>>>,
+    functions: Option<Arc<HashMap<NodeId, CallableDeclaration>>>,
 ) -> ModuleTable {
     let mut names = Names::default();
     // The loader, export and namespace queries read implicit module slots even

@@ -9,13 +9,12 @@ from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 
 def _probe() -> str:
-    from molt.cli.module_resolution import _ModuleResolutionCache
+    from tools.check_stdlib_intrinsics import provider_paths
 
-    resolver = _ModuleResolutionCache()
+    sources = provider_paths()
     return f"""
 import importlib.util
 import sys
@@ -33,16 +32,16 @@ def _load_module(name, path_text):
 
 install_registry()
 
-cp273_mod = _load_module("molt_test_cp273", {str(resolver._stdlib_source("encodings.cp273", STDLIB_ROOT))!r})
-cp856_mod = _load_module("molt_test_cp856", {str(resolver._stdlib_source("encodings.cp856", STDLIB_ROOT))!r})
-cp875_mod = _load_module("molt_test_cp875", {str(resolver._stdlib_source("encodings.cp875", STDLIB_ROOT))!r})
-latin_1_mod = _load_module("molt_test_latin_1", {str(resolver._stdlib_source("encodings.latin_1", STDLIB_ROOT))!r})
-mac_arabic_mod = _load_module("molt_test_mac_arabic", {str(resolver._stdlib_source("encodings.mac_arabic", STDLIB_ROOT))!r})
-mac_farsi_mod = _load_module("molt_test_mac_farsi", {str(resolver._stdlib_source("encodings.mac_farsi", STDLIB_ROOT))!r})
-mac_greek_mod = _load_module("molt_test_mac_greek", {str(resolver._stdlib_source("encodings.mac_greek", STDLIB_ROOT))!r})
-mac_iceland_mod = _load_module("molt_test_mac_iceland", {str(resolver._stdlib_source("encodings.mac_iceland", STDLIB_ROOT))!r})
-mac_latin2_mod = _load_module("molt_test_mac_latin2", {str(resolver._stdlib_source("encodings.mac_latin2", STDLIB_ROOT))!r})
-mac_romanian_mod = _load_module("molt_test_mac_romanian", {str(resolver._stdlib_source("encodings.mac_romanian", STDLIB_ROOT))!r})
+cp273_mod = _load_module("molt_test_cp273", {str(sources["encodings.cp273"])!r})
+cp856_mod = _load_module("molt_test_cp856", {str(sources["encodings.cp856"])!r})
+cp875_mod = _load_module("molt_test_cp875", {str(sources["encodings.cp875"])!r})
+latin_1_mod = _load_module("molt_test_latin_1", {str(sources["encodings.latin_1"])!r})
+mac_arabic_mod = _load_module("molt_test_mac_arabic", {str(sources["encodings.mac_arabic"])!r})
+mac_farsi_mod = _load_module("molt_test_mac_farsi", {str(sources["encodings.mac_farsi"])!r})
+mac_greek_mod = _load_module("molt_test_mac_greek", {str(sources["encodings.mac_greek"])!r})
+mac_iceland_mod = _load_module("molt_test_mac_iceland", {str(sources["encodings.mac_iceland"])!r})
+mac_latin2_mod = _load_module("molt_test_mac_latin2", {str(sources["encodings.mac_latin2"])!r})
+mac_romanian_mod = _load_module("molt_test_mac_romanian", {str(sources["encodings.mac_romanian"])!r})
 
 checks = {{
     "cp273": cp273_mod.getregentry().name == "cp273" and "molt_capabilities_has" not in cp273_mod.__dict__,

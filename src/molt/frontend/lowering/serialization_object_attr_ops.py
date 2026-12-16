@@ -280,15 +280,6 @@ class SerializationObjectAttrOpsMixin(GeneratorMixinBase):
                         "owners": owners,
                     }
             ctx.json_ops.append(method_entry)
-        elif op.kind == FrontendKinds.GETATTR_SPECIAL_OBJ:
-            ctx.json_ops.append(
-                {
-                    "kind": "get_attr_special_obj",
-                    "args": [op.args[0].name],
-                    "s_value": op.args[1],
-                    "out": op.result.name,
-                }
-            )
         elif op.kind in (
             FrontendKinds.GETATTR_NAME,
             FrontendKinds.GETATTR_NAME_DEFAULT,

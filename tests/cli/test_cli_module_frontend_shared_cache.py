@@ -10,7 +10,6 @@ from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 
 import os
-import ast
 import sqlite3
 import json
 from pathlib import Path
@@ -26,6 +25,8 @@ from molt.cli.source_record_store import (
 )
 from tests.source_record_test_support import source_records, replace_source_record
 from molt.cli.module_source import _ModuleSourceLease
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
 # --------------------------------------------------------------------------
@@ -479,7 +480,7 @@ def test_lowering_product_restores_metadata(tmp_path: Path, stdlib: bool) -> Non
         module_source_role="stdlib" if stdlib else "user",
         source_path=logical_source_path,
     )
-    gen.visit(ast.parse(path.read_text(encoding="utf-8")))
+    gen.visit(gen.prepare_source(path.read_text(encoding="utf-8")))
     ir = gen.to_json(scope="module")
     product = _module_frontend_payload(
         gen,
@@ -1119,7 +1120,7 @@ def test_actual_frontend_sidecar_survives_cache_and_refuses_invalid_ownership(
 
     path = _write_module(tmp_path, "m", "def answer(value):\n    return value\n")
     gen = SimpleTIRGenerator(module_name="m", module_source_role="user")
-    gen.visit(ast.parse(path.read_text(encoding="utf-8")))
+    gen.visit(gen.prepare_source(path.read_text(encoding="utf-8")))
     document = gen.to_json(scope="module")
     result = {
         "body_selection": {"kind": "complete_source", "roots": []},
@@ -1307,7 +1308,7 @@ def test_lowering_record_persists_and_restores_a_dataclass_projection(
     )
     path = _write_module(tmp_path, "records", source)
     generator = SimpleTIRGenerator(module_name="records", module_source_role="user")
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     local_classes = {
         class_id: generator.classes[class_id] for class_id in generator.local_class_ids
     }

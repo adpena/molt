@@ -120,7 +120,7 @@ def _raw_attribute_targets(data: dict, abi: dict) -> str:
     from tools.wasm_abi_gen.manifest import wasm_val_type
 
     imports = {entry["name"]: entry for entry in abi["import"]}
-    tails = {"Copy": 0, "LoadAttr": 1, "StoreAttr": 2}
+    tails = {"LoadAttr": 1, "StoreAttr": 2}
     arms = []
     seen: set[str] = set()
     domain = registered_simpleir_kinds(data)

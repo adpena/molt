@@ -10,7 +10,6 @@ from molt.cli import module_source as cli_module_source
 _MODULE_SOURCE_NAMES = {
     "_ModuleSourceCatalog",
     "_ModuleSourceLease",
-    "_build_module_source_catalog",
     "_payload_source_matches",
     "_read_module_source",
     "_source_content_sha256",

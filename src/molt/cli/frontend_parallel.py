@@ -360,7 +360,9 @@ def _frontend_parallel_layer_detail(
 
 
 def _frontend_result_timings(result: Mapping[str, Any]) -> _FrontendModuleResultTimings:
-    timings = cast(Mapping[str, Any], result.get("timings", {}))
+    timings = result.get("timings", {})
+    if isinstance(timings, _FrontendModuleResultTimings):
+        return timings
     return _FrontendModuleResultTimings(
         visit_s=float(timings.get("visit_s", 0.0)),
         lower_s=float(timings.get("lower_s", 0.0)),
@@ -393,16 +395,23 @@ def _record_parallel_cached_module_result(
     module_name: str,
     cached_result: Mapping[str, Any],
 ) -> None:
-    timings = cast(Mapping[str, Any], cached_result.get("timings", {}))
-    total_ms = float(timings.get("total_s", 0.0)) * 1000.0
-    layer_state.results[module_name] = {"ok": True, **cached_result}
+    # The stored timing describes the original producer. Report it only
+    # as reused work and carry this invocation's hit into integration.
+    timings = _FrontendModuleResultTimings(
+        0.0,
+        0.0,
+        0.0,
+        cache_hit=True,
+        reused_s=_frontend_result_timings(cached_result).total_s,
+    )
+    layer_state.results[module_name] = {"ok": True, **cached_result, "timings": timings}
     layer_state.worker_timings_by_module[module_name] = {
         "mode": "parallel_cache_hit",
         "queue_ms": 0.0,
         "wait_ms": 0.0,
         "exec_ms": 0.0,
         "roundtrip_ms": 0.0,
-        "reused_ms": round(max(0.0, total_ms), 6),
+        "reused_ms": round(max(0.0, timings.reused_s * 1000.0), 6),
         "worker_pid": None,
     }
 

@@ -23,7 +23,13 @@ class Values:
 original_source = Values()
 globals()["source"] = original_source
 __molt_genexpr_outer_iter_1 = "user binding"
-gen = (x for x in source)
+
+
+def make_generator():
+    return (x for x in source)
+
+
+gen = make_generator()
 outer_parameter = gen.gi_frame.f_locals[".0"]
 print(
     "outer-parameter",

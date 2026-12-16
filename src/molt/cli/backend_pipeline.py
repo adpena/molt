@@ -153,6 +153,11 @@ def _run_backend_pipeline(
             "closed_world_binding_fallbacks"
         ] = list(prepared_backend_ir.binding_diagnostics)
         prepared_frontend_run_ticket.frontend_parallel_details[
+            "class_fact_declines"
+        ] = dict(
+            prepared_frontend_pipeline_bundle.integration_state.class_fact_declines
+        )
+        prepared_frontend_run_ticket.frontend_parallel_details[
             "static_module_cells"
         ] = prepared_backend_ir.static_cell_diagnostics
         prepared_frontend_run_ticket.frontend_parallel_details[
@@ -178,16 +183,23 @@ def _run_backend_pipeline(
     ir = prepared_backend_ir.ir
     function_digests = prepared_backend_ir.take_function_digests()
     if prepared_build_preamble.diagnostics_enabled:
-        # Link preparation takes ownership of held initializer bodies. Inspect
-        # the original IR while its sources can still materialize them.
+        # Observation borrows symbolic bodies before the link consumes them.
         backend_ir_analysis_start = time.perf_counter()
-        backend_ir_analysis = (
-            _backend_ir_analysis_cache._cached_backend_ir_binary_image_analysis_payload(
+        try:
+            backend_ir_analysis = _backend_ir_analysis_cache._cached_backend_ir_binary_image_analysis_payload(
                 project_root=prepared_build_roots.project_root,
                 ir=ir,
                 function_digests=function_digests,
+                table=prepared_frontend_pipeline_bundle.syntax_facts,
             )
-        )
+        except (OSError, ValueError, SyntaxFactsError) as exc:
+            return return_after_build_diagnostics(
+                _fail(
+                    f"Backend IR observation failed: {exc}",
+                    json_output,
+                    command="build",
+                )
+            )
         record_binary_image_analysis(
             "backend_ir",
             backend_ir_analysis.payload,
@@ -196,6 +208,8 @@ def _run_backend_pipeline(
             "backend_ir_binary_image_analysis_cache"
         ] = {
             "hit": backend_ir_analysis.cache_hit,
+            "observed_bodies": backend_ir_analysis.observed_bodies,
+            "reused_bodies": backend_ir_analysis.reused_bodies,
             "key": backend_ir_analysis.cache_key[:16],
             "path": str(backend_ir_analysis.cache_path),
         }

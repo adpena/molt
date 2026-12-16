@@ -2,6 +2,8 @@
 """Optimization explorer: what Molt emitted for a program, and where its time goes.
 
 Commands:
+  passes   Follow one function through a Rust compiler profile. Select the
+           function at compile time with MOLT_TIR_TRACE_FUNC for full TIR.
   anatomy  Machine-code anatomy of each compiled function in a symbolized native
            build: instructions, branches and calls by callee, for the whole
            function and for each loop (a backward branch marks a loop body).
@@ -1158,6 +1160,10 @@ def render_profile(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
+    passes = sub.add_parser("passes")
+    passes.add_argument("target", type=Path, help="compiler profile JSONL")
+    passes.add_argument("--function", required=True, help="exact TIR function name")
+    passes.add_argument("--tir", action="store_true")
     facts = sub.add_parser("facts")
     facts.add_argument("target", type=Path, help="a .py file")
     facts.add_argument("--function", required=True, help="substring of function names")
@@ -1192,6 +1198,25 @@ def main(argv: list[str] | None = None) -> int:
     profile.add_argument("--callers", action="append", default=[])
     profile.add_argument("args", nargs="*", help="program arguments")
     args = parser.parse_args(argv)
+    if args.command == "passes":
+        from tools.pass_delta_dashboard import PASS_DELTA_KIND, events
+
+        count = 0
+        for record in events(args.target):
+            if record["kind"] != PASS_DELTA_KIND or record["function"] != args.function:
+                continue
+            count += 1
+            after = record["after"]
+            print(
+                f"{count:3}  {record['pass']}  {record['elapsed_ns'] / 1e6:.3f} ms  ops={after['ops']} boxes={after['box_ops']} rc={after['rc_events']} declines={len(record['declines'])}"
+            )
+            if args.tir:
+                if "tir_after" not in record:
+                    parser.error("capture this function with MOLT_TIR_TRACE_FUNC")
+                print(record["tir_after"])
+        if not count:
+            parser.error(f"no pass events for {args.function}")
+        return 0
     if args.command == "facts":
         root = args.out_dir or Path(tempfile.mkdtemp(prefix="molt-opt-facts-"))
         found = parse_facts(

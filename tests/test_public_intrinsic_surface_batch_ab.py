@@ -9,13 +9,12 @@ from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 
 def _probe() -> str:
-    from molt.cli.module_resolution import _ModuleResolutionCache
+    from tools.check_stdlib_intrinsics import provider_paths
 
-    resolver = _ModuleResolutionCache()
+    sources = provider_paths()
     return f"""
 import importlib.util
 import sys
@@ -33,16 +32,16 @@ def _load_module(name, path_text):
 
 install_registry()
 
-cp850_mod = _load_module("molt_test_cp850", {str(resolver._stdlib_source("encodings.cp850", STDLIB_ROOT))!r})
-cp855_mod = _load_module("molt_test_cp855", {str(resolver._stdlib_source("encodings.cp855", STDLIB_ROOT))!r})
-cp858_mod = _load_module("molt_test_cp858", {str(resolver._stdlib_source("encodings.cp858", STDLIB_ROOT))!r})
-cp861_mod = _load_module("molt_test_cp861", {str(resolver._stdlib_source("encodings.cp861", STDLIB_ROOT))!r})
-cp857_mod = _load_module("molt_test_cp857", {str(resolver._stdlib_source("encodings.cp857", STDLIB_ROOT))!r})
-cp860_mod = _load_module("molt_test_cp860", {str(resolver._stdlib_source("encodings.cp860", STDLIB_ROOT))!r})
-cp863_mod = _load_module("molt_test_cp863", {str(resolver._stdlib_source("encodings.cp863", STDLIB_ROOT))!r})
-cp852_mod = _load_module("molt_test_cp852", {str(resolver._stdlib_source("encodings.cp852", STDLIB_ROOT))!r})
-cp737_mod = _load_module("molt_test_cp737", {str(resolver._stdlib_source("encodings.cp737", STDLIB_ROOT))!r})
-cp865_mod = _load_module("molt_test_cp865", {str(resolver._stdlib_source("encodings.cp865", STDLIB_ROOT))!r})
+cp850_mod = _load_module("molt_test_cp850", {str(sources["encodings.cp850"])!r})
+cp855_mod = _load_module("molt_test_cp855", {str(sources["encodings.cp855"])!r})
+cp858_mod = _load_module("molt_test_cp858", {str(sources["encodings.cp858"])!r})
+cp861_mod = _load_module("molt_test_cp861", {str(sources["encodings.cp861"])!r})
+cp857_mod = _load_module("molt_test_cp857", {str(sources["encodings.cp857"])!r})
+cp860_mod = _load_module("molt_test_cp860", {str(sources["encodings.cp860"])!r})
+cp863_mod = _load_module("molt_test_cp863", {str(sources["encodings.cp863"])!r})
+cp852_mod = _load_module("molt_test_cp852", {str(sources["encodings.cp852"])!r})
+cp737_mod = _load_module("molt_test_cp737", {str(sources["encodings.cp737"])!r})
+cp865_mod = _load_module("molt_test_cp865", {str(sources["encodings.cp865"])!r})
 
 checks = {{
     "cp850": cp850_mod.getregentry().name == "cp850" and "molt_capabilities_has" not in cp850_mod.__dict__,

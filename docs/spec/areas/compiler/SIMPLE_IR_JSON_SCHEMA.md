@@ -832,7 +832,6 @@ name cannot redirect it. Only the generated
 | `get_attr_generic_obj`   | `args` [obj], `s_value` (attr), `out`          | Generic attr get (obj-based)       |
 | `get_attr_name`          | `args`, `out`                                  | Get attr by runtime name value     |
 | `get_attr_name_default`  | `args`, `out`                                  | Get attr with default              |
-| `get_attr_special_obj`   | `args` [obj], `s_value` (attr), `out`          | Get special/dunder attr            |
 | `set_attr_generic_ptr`   | `args` [obj, val], `s_value` (attr), `out`     | Generic attr set (ptr-based)       |
 | `set_attr_generic_obj`   | `args` [obj, val], `s_value` (attr), `out`     | Generic attr set (obj-based)       |
 | `set_attr_name`          | `args`, `out`                                  | Set attr by runtime name value     |
@@ -1148,9 +1147,8 @@ operations. The TIR `kind_to_opcode` function maps only `shl` and `shr` to
 mapping, they fall through to `Copy` in the TIR pipeline. This does not affect
 correctness for backends that dispatch on the original `op.kind` string (WASM,
 native), but means TIR optimization passes treat shifts as no-ops.
-Similarly, `del_attr_name`, `has_attr_name`, `get_attr_name_default`,
-`get_attr_special_obj`, `set_attr_name`, and `del_attr_name` are not mapped
-and fall through to `Copy` in TIR. The same applies to many collection method
+Similarly, `del_attr_name`, `has_attr_name`, `get_attr_name_default` and `set_attr_name`
+fall through to `Copy` in TIR. The same applies to many collection method
 ops, string ops, and type/conversion ops -- they are handled directly by the
 backends and not by the TIR pipeline.
 

@@ -97,6 +97,17 @@ and X86 on every host (HF-988), so LLVM cross-builds `x86_64-apple-darwin` as
 Cranelift does (the `loop` cell: 10.0 instructions per iteration on LLVM, 20.0
 on Cranelift). wasm32 is not measured.
 
+**Compiler instructions.** The hourly edit of orders ETL also supplies
+the actual filesystem request to the local Rust compiler. Count
+`molt-backend --corpus` directly on that input. On macOS the shell's
+retired instruction count misses its waited children. A control that
+increased a child's count from 103 million to 1,176 million left the
+shell near 25 million in both runs. The `compiler/frontend` axis covers
+source admission through fragment verification. Its scope records the
+local target and counter separately from the generated program's host.
+It starts a new series when the edit, coverage, operation count or
+diagnostics change. A partial fragment does not establish conformance.
+
 **Compile latency (HF-222 F2).** A full hourly run also builds
 `tests/benchmarks/bench_etl_orders.py` through `tools/dx_build_timer.py`
 (native, dev profile, `MOLT_BACKEND_DAEMON=0` so the backend's work is inside

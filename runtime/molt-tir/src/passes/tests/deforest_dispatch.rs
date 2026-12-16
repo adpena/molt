@@ -77,7 +77,7 @@ fn split_field_deforestation_preserves_source_site() {
         &mut typed,
         &crate::tir::target_info::TargetInfo::native_release_fast(),
     );
-    func.ops = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &typed);
+    func.ops = crate::tir::lower_to_simple::lower_to_simple_ir(&typed);
 
     let start = func
         .ops

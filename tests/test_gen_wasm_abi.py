@@ -27,6 +27,8 @@ from tools.wasm_abi_gen.paths import (
 )
 from tests.process_guard_common import run_guarded_test_process
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 ROOT = Path(__file__).resolve().parents[1]
 _MANIFEST_CACHE: dict | None = None
 _MANIFEST_CACHE_BASELINE: dict | None = None

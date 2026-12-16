@@ -2410,6 +2410,10 @@ cache with literal pops and a `global` declaration. `bench_math_numeric`'s 27-mo
 closure went from 8 to 17 cell-eligible modules (`math`, `abc`, `copyreg`, `typing`, `os`,
 `_collections_abc`, `importlib`, `zipimport` among them; 18 with `_abc`). `__future__` still
 writes its own namespace by a computed key.
+Retired 2026-12-13: the admission was one syntactic shape, and the Rust emitter did not lower
+it, so a cell module's real `dict.pop` missed the cell. Both spellings are deleted. 174 stdlib
+glue modules with the statement reach their own mapping again and lose static cells until the
+namespace effect table (HF-1189) proves the delete.
 
 **Third consumer: init-dominated cell reads (lane initonce, HF-846, 2026-11-14).** A read of an
 `InitOnce` cell `M.n` in `M`'s own code that runs only after `n`'s one store is one load:

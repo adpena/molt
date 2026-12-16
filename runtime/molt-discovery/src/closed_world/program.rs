@@ -1,4 +1,4 @@
-//! Source candidate closure for a catalog of admitted program modules.
+//! Souce candidate closure for a catalog of admitted program modules.
 //!
 //! Each reached module contributes one initializer scan under its supplied
 //! premise. The scan retains the requests and binding facts that later rules
@@ -10,8 +10,8 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{
-    Declaration, FunctionKind, LoweringImportInventory, ModuleContext, ScanUnit, UnitScan,
-    lowering_import_inventory, scan_unit,
+    Declaration, FunctionKind, LoweringImportInventory, ModuleContext, ScanUnit, SourceAllExports,
+    UnitScan, lowering_import_inventory, scan_unit,
 };
 use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeKind, ScopeTree, Storage};
 use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
@@ -20,28 +20,30 @@ use crate::module_names::{InitializerShape, ModuleFunction, initializer_shape};
 use crate::tree::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use crate::{ParseRefusal, PythonString, TargetMinor, canonical, lower, parse_module, symtable};
 
+mod constants;
+pub use constants::{TupleConstant, TupleConstants, TupleId};
 mod call_sites;
 mod demand;
 mod demand_flow;
-mod revision;
 mod schedule;
 mod settled;
-pub use demand::{DemandDiscovery, DemandError, DemandOwner, OpenDemand};
-pub use revision::{
-    FunctionBodyCorrespondence, SourceCorrespondence, match_function_body_edit,
-    match_module_statements,
+use demand::DemandTransfers;
+pub use demand::{
+    DemandDiscovery, DemandError, DemandOwner, MappingOwner, MappingWrite, OpenDemand,
+    ReceiverFacts,
 };
 pub use schedule::{LoweringPlan, LoweringSchedule, LoweringStage};
-pub use settled::{PendingProvider, SettledProgram, SettledSource};
+pub use settled::{
+    CatalogAction, PendingProvider, ProviderSequence, SettledProgram, SettledSource,
+};
 
 mod owners;
 pub(crate) use owners::owner_transfer_kind;
-pub use owners::{OwnerEvaluationCache, OwnerQuery, OwnerQueryError, OwnerTransferKind};
+pub use owners::{
+    OwnerEvaluationCache, OwnerQuery, OwnerQueryError, OwnerTransferKind, SolveEvent,
+};
 
 mod publication;
-pub use publication::{
-    ImportedCallContext, ImportedFunctionPublication, PublicationObligation, PublishedFunction,
-};
 
 /// The typed slot of an admitted module in its owning catalog.
 /// A resident operation keeps this slot across source generations.
@@ -59,6 +61,7 @@ pub struct ProgramSource {
     table: OnceLock<ModuleTable>,
     owners: OnceLock<owners::OwnerIndex>,
     call_sites: OnceLock<call_sites::CallSites>,
+    tuples: OnceLock<TupleConstants>,
 }
 
 /// One class statement's source and the lexical activation that executes it.
@@ -84,16 +87,17 @@ pub struct ClassStatementPlan<'a> {
 
 /// One function definition's publication inputs. The executable body may
 /// come from a different lowering tier but must belong to this exact owner.
-pub struct CallableStatementPlan<'a> {
+pub struct CallableDefinitionPlan<'a> {
     pub owner: NodeId,
     pub definition: &'a Declaration,
     pub scope: ScopeId,
     pub enclosing: ScopeId,
-    pub binding: &'a str,
-    pub binding_storage: Storage,
+    /// Only a named definition stores its value in the enclosing scope.
+    pub binding: Option<(&'a str, Storage)>,
     pub name: &'a str,
     pub qualname: Cow<'a, str>,
-    pub arguments: NodeId,
+    /// A generator expression instead takes its outer iterator implicitly.
+    pub arguments: Option<NodeId>,
     pub decorators: &'a [NodeId],
     pub parameters: &'a [NodeId],
     pub statements: &'a [NodeId],
@@ -101,8 +105,6 @@ pub struct CallableStatementPlan<'a> {
     pub position: crate::Position,
     pub first_line: u32,
     pub code: CodeNameLayout<'a>,
-    /// This callable's own scope contains a statement import.
-    pub has_import_statement: bool,
 }
 
 /// Source admission distinguishes the parser and symbol table failures
@@ -111,8 +113,65 @@ pub struct CallableStatementPlan<'a> {
 pub enum ProgramSourceRefusal {
     Parse(ParseRefusal),
     SymbolTable(symtable::SymtableError),
-    DocstringEncoding(Position, PythonString),
+    Codegen(CodegenRefusal),
     UnknownSupportRoots(Vec<Box<str>>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CodegenRefusal {
+    DocstringEncoding(DocstringEncodingError),
+    Syntax {
+        position: Position,
+        message: Box<str>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct DocstringEncodingError {
+    pub position: Position,
+    pub encoding: &'static str,
+    pub object: Vec<u32>,
+    pub start: u64,
+    pub end: u64,
+    pub reason: &'static str,
+}
+
+impl DocstringEncodingError {
+    fn new(position: Position, text: &PythonString) -> Self {
+        // CPython expands tabs before it asks the strict encoder for UTF-8.
+        let mut object = Vec::new();
+        let mut column = 0;
+        for point in text.code_points() {
+            match char::from_u32(point) {
+                Some('\t') => {
+                    let spaces = 8 - column % 8;
+                    object.extend(std::iter::repeat_n(u32::from(b' '), spaces));
+                    column += spaces;
+                }
+                character => {
+                    object.push(point);
+                    column = match character {
+                        Some('\n' | '\r') => 0,
+                        _ => column + 1,
+                    };
+                }
+            }
+        }
+        let surrogate = |point: &u32| (0xd800..=0xdfff).contains(point);
+        let start = object
+            .iter()
+            .position(surrogate)
+            .expect("surrogate docstring");
+        let end = start + object[start..].iter().take_while(|p| surrogate(p)).count();
+        Self {
+            position,
+            encoding: "utf-8",
+            object,
+            start: start as u64,
+            end: end as u64,
+            reason: "surrogates not allowed",
+        }
+    }
 }
 
 /// One lowered source, together with its target's symbol table. Declarations
@@ -128,6 +187,15 @@ pub struct ProgramSyntax {
 pub struct CanonicalProgramSyntax(ProgramSyntax);
 
 impl ProgramSyntax {
+    /// The shared entry to executable source, before canonical rewriting.
+    pub fn admit(text: &str, target: TargetMinor) -> Result<Self, ProgramSourceRefusal> {
+        let syntax = Self::parse(text, target).map_err(ProgramSourceRefusal::Parse)?;
+        if let Some(error) = syntax.codegen_refusal() {
+            return Err(ProgramSourceRefusal::Codegen(error));
+        }
+        Ok(syntax)
+    }
+
     pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ParseRefusal> {
         let parsed = parse_module(text, target)?;
         let tree = lower::lower_module(parsed.parsed.syntax(), text, parsed.target);
@@ -140,28 +208,159 @@ impl ProgramSyntax {
         })
     }
 
-    /// CPython code generation cleans docstrings through strict UTF-8.
-    pub fn docstring_encoding_error(&self) -> Option<(Position, &PythonString)> {
-        if self.symbols.is_err() || !self.target.docstrings_require_utf8() {
+    /// The first code-generation error CPython's compiler raises, in its
+    /// statement order. Every source takes the walk: a body that the Rust
+    /// front half lowers reaches no other compiler that raises these errors.
+    pub fn codegen_refusal(&self) -> Option<CodegenRefusal> {
+        if self.symbols.is_err() {
             return None;
         }
-        self.tree.nodes.iter().find_map(|node| {
-            let body = match node {
-                Node::Module { body }
-                | Node::FunctionDef { body, .. }
-                | Node::ClassDef { body, .. } => body,
-                _ => return None,
-            };
-            let &statement = body.first()?;
-            let Constant::Str(doc) = self.tree.statement_docstring(statement)? else {
-                return None;
-            };
-            doc.as_utf8().is_none().then(|| {
-                (
-                    self.tree.position(statement).expect("docstring position"),
-                    doc,
-                )
+        self.codegen_statement(Tree::ROOT, CodegenScope::default())
+    }
+
+    fn non_scalar_docstring(&self, body: &[NodeId]) -> Option<(NodeId, &PythonString)> {
+        let &first = body.first()?;
+        let Constant::Str(doc) = self.tree.statement_docstring(first)? else {
+            return None;
+        };
+        doc.as_utf8().is_none().then_some((first, doc))
+    }
+
+    fn codegen_statement(&self, id: NodeId, scope: CodegenScope) -> Option<CodegenRefusal> {
+        let walk = |body: &[NodeId], scope| {
+            body.iter()
+                .find_map(|&child| self.codegen_statement(child, scope))
+        };
+        let position = |id| self.tree.position(id).expect("codegen statement position");
+        let syntax = |message: &str| {
+            Some(CodegenRefusal::Syntax {
+                position: position(id),
+                message: message.into(),
             })
+        };
+        let node = self.tree.node(id);
+        match node {
+            Node::Module { body }
+            | Node::ClassDef { body, .. }
+            | Node::FunctionDef { body, .. } => {
+                if let Some((statement, doc)) = self
+                    .target
+                    .docstrings_require_utf8()
+                    .then(|| self.non_scalar_docstring(body))
+                    .flatten()
+                {
+                    return Some(CodegenRefusal::DocstringEncoding(
+                        DocstringEncodingError::new(position(statement), doc),
+                    ));
+                }
+                walk(
+                    body,
+                    CodegenScope {
+                        inside_function: matches!(node, Node::FunctionDef { .. }),
+                        ..CodegenScope::default()
+                    },
+                )
+            }
+            Node::For { body, orelse, .. } | Node::While { body, orelse, .. } => walk(
+                body,
+                CodegenScope {
+                    loop_exit: LoopExit::Available,
+                    ..scope
+                },
+            )
+            .or_else(|| walk(orelse, scope)),
+            Node::Try {
+                is_star,
+                body,
+                handlers,
+                orelse,
+                finalbody,
+            } => {
+                let handler_scope = if *is_star {
+                    CodegenScope {
+                        loop_exit: LoopExit::ExceptStar,
+                        inside_except_star: true,
+                        ..scope
+                    }
+                } else {
+                    scope
+                };
+                let handlers = || walk(handlers, handler_scope);
+                walk(body, scope)
+                    .or_else(|| {
+                        if *is_star {
+                            handlers().or_else(|| walk(orelse, scope))
+                        } else {
+                            walk(orelse, scope).or_else(handlers)
+                        }
+                    })
+                    .or_else(|| walk(finalbody, scope))
+            }
+            Node::Return { .. } if !scope.inside_function => syntax("'return' outside function"),
+            Node::Return { .. } if scope.inside_except_star => syntax(EXCEPT_STAR_EXIT),
+            Node::Break | Node::Continue if scope.loop_exit == LoopExit::ExceptStar => {
+                syntax(EXCEPT_STAR_EXIT)
+            }
+            Node::Break if scope.loop_exit == LoopExit::Unavailable => {
+                syntax("'break' outside loop")
+            }
+            Node::Continue if scope.loop_exit == LoopExit::Unavailable => {
+                syntax("'continue' not properly in loop")
+            }
+            Node::If { body, orelse, .. } => walk(body, scope).or_else(|| walk(orelse, scope)),
+            Node::With { body, .. }
+            | Node::MatchCase { body, .. }
+            | Node::ExceptHandler { body, .. } => walk(body, scope),
+            Node::Match { cases, .. } => {
+                // compiler_match: a case may be irrefutable only when it is
+                // the last one or carries a guard.
+                let last = cases.len().saturating_sub(1);
+                cases.iter().enumerate().find_map(|(index, &case)| {
+                    let Node::MatchCase { pattern, guard, .. } = self.tree.node(case) else {
+                        unreachable!("match cases are match_case nodes")
+                    };
+                    // CPython compiles each pattern before its body.
+                    self.irrefutable_pattern(*pattern, guard.is_some() || index == last)
+                        .or_else(|| self.codegen_statement(case, scope))
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// CPython's `allow_irrefutable` check (`codegen_pattern_as`,
+    /// `codegen_pattern_or`): a bare capture or wildcard where the pattern
+    /// may not be irrefutable. Sub-patterns of sequence, mapping and class
+    /// patterns allow it, so the walk stops there.
+    fn irrefutable_pattern(&self, pattern: NodeId, allow: bool) -> Option<CodegenRefusal> {
+        let message = match self.tree.node(pattern) {
+            Node::MatchAs {
+                pattern: Some(inner),
+                ..
+            } => return self.irrefutable_pattern(*inner, allow),
+            Node::MatchOr { patterns } => {
+                let last = patterns.len().saturating_sub(1);
+                return patterns
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, &alternative)| {
+                        self.irrefutable_pattern(alternative, allow && index == last)
+                    });
+            }
+            Node::MatchAs { pattern: None, .. } if allow => return None,
+            Node::MatchAs {
+                pattern: None,
+                name: Some(name),
+            } => format!("name capture '{name}' makes remaining patterns unreachable"),
+            Node::MatchAs {
+                pattern: None,
+                name: None,
+            } => "wildcard makes remaining patterns unreachable".to_owned(),
+            _ => return None,
+        };
+        Some(CodegenRefusal::Syntax {
+            position: self.tree.position(pattern).expect("pattern position"),
+            message: message.into(),
         })
     }
 
@@ -183,6 +382,23 @@ impl ProgramSyntax {
         canonical::canonicalize(&mut self.tree);
         CanonicalProgramSyntax(self)
     }
+}
+
+const EXCEPT_STAR_EXIT: &str = "'break', 'continue' and 'return' cannot appear in an except* block";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum LoopExit {
+    #[default]
+    Unavailable,
+    Available,
+    ExceptStar,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CodegenScope {
+    inside_function: bool,
+    inside_except_star: bool,
+    loop_exit: LoopExit,
 }
 
 impl CanonicalProgramSyntax {
@@ -231,6 +447,7 @@ impl CanonicalProgramSyntax {
                 table: OnceLock::new(),
                 owners: OnceLock::new(),
                 call_sites: OnceLock::new(),
+                tuples: OnceLock::new(),
             }),
             Err(error) => Err(Box::new((tree, error))),
         }
@@ -238,29 +455,14 @@ impl CanonicalProgramSyntax {
 }
 
 impl ProgramSource {
-    pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ProgramSourceRefusal> {
-        Self::parse_selected(text, target, &[])
+    /// All code objects compiled from a source share its constant identities.
+    pub fn tuple_constants(&self) -> &TupleConstants {
+        self.tuples.get_or_init(|| TupleConstants::of(self.tree()))
     }
 
-    pub fn parse_selected(
-        text: &str,
-        target: TargetMinor,
-        roots: &[Box<str>],
-    ) -> Result<Self, ProgramSourceRefusal> {
-        let syntax = ProgramSyntax::parse(text, target).map_err(ProgramSourceRefusal::Parse)?;
-        if let Some((position, text)) = syntax.docstring_encoding_error() {
-            return Err(ProgramSourceRefusal::DocstringEncoding(
-                position,
-                text.clone(),
-            ));
-        }
-        let mut syntax = syntax.into_canonical();
-        if !roots.is_empty() {
-            syntax
-                .prune_support(roots)
-                .map_err(ProgramSourceRefusal::UnknownSupportRoots)?;
-        }
-        syntax
+    pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ProgramSourceRefusal> {
+        ProgramSyntax::admit(text, target)?
+            .into_canonical()
             .into_program()
             .map_err(|refusal| ProgramSourceRefusal::SymbolTable(refusal.1))
     }
@@ -273,6 +475,11 @@ impl ProgramSource {
         self.target
     }
 
+    /// The callee's optional receiver cannot cross a resume edge as a word.
+    pub fn method_arguments_suspend(&self, callee: NodeId) -> bool {
+        self.code_metadata.suspended_methods.contains(&callee)
+    }
+
     pub fn future_annotations(&self) -> bool {
         self.tree.future_annotations()
     }
@@ -282,6 +489,18 @@ impl ProgramSource {
         *self
             .initializer_shape
             .get_or_init(|| initializer_shape(&self.tree))
+    }
+
+    fn type_evaluators(&self) -> &[(NodeId, symtable::TypeEvaluator)] {
+        &self.code_metadata.evaluators
+    }
+
+    pub fn type_evaluator(&self, expression: NodeId) -> Option<&symtable::TypeEvaluator> {
+        let rows = self.type_evaluators();
+        let index = rows
+            .binary_search_by_key(&expression.index(), |(owner, _)| owner.index())
+            .ok()?;
+        Some(&rows[index].1)
     }
 
     /// Ordered names and implicit class cells of the source code object.
@@ -320,16 +539,33 @@ impl ProgramSource {
         let mut parts = Vec::new();
         loop {
             let scope = scopes.scope(current);
-            let (Node::ClassDef { name: binding, .. } | Node::FunctionDef { name: binding, .. }) =
-                self.tree.node(scope.node)
-            else {
-                return None;
+            let binding = match self.tree.node(scope.node) {
+                Node::ClassDef { name, .. } | Node::FunctionDef { name, .. } => {
+                    parts.push(self.tree.definition_name(scope.node)?);
+                    Some(name)
+                }
+                Node::Lambda { .. } => {
+                    parts.push(symtable::LAMBDA_NAME);
+                    None
+                }
+                Node::GeneratorExp { .. } => {
+                    parts.push(symtable::GENERATOR_NAME);
+                    None
+                }
+                _ => return None,
             };
-            parts.push(self.tree.definition_name(scope.node)?);
-            let parent = self.enclosing_definition_scope(current)?;
+            let mut parent = self.enclosing_definition_scope(current)?;
+            // PEP 709 targets have lexical scopes but no code object or
+            // qualname segment. An enclosing generator remains a code owner.
+            if let Some(&host) = scopes.inline_chain(&self.tree, parent).last() {
+                parent = host;
+                if scopes.scope(parent).kind == ScopeKind::Annotation {
+                    parent = self.enclosing_definition_scope(parent)?;
+                }
+            }
             let parent_scope = scopes.scope(parent);
             if parent_scope.kind == ScopeKind::Module
-                || parent_scope.declarations.globals.contains(binding)
+                || binding.is_some_and(|name| parent_scope.declarations.globals.contains(name))
             {
                 break;
             }
@@ -405,42 +641,67 @@ impl ProgramSource {
     }
 
     /// Read the binding, signature and code layout for this definition occurrence.
-    pub fn callable_statement(&self, owner: NodeId) -> Option<CallableStatementPlan<'_>> {
-        let Node::FunctionDef {
-            name: binding,
-            args,
-            body,
-            decorator_list,
-            type_params,
-            returns,
-            ..
-        } = self.tree.node(owner)
-        else {
-            return None;
-        };
+    pub fn callable_definition(&self, owner: NodeId) -> Option<CallableDefinitionPlan<'_>> {
+        let (binding, name, arguments, decorators, parameters, statements, returns) =
+            match self.tree.node(owner) {
+                Node::FunctionDef {
+                    name,
+                    args,
+                    body,
+                    decorator_list,
+                    type_params,
+                    returns,
+                    ..
+                } => (
+                    Some(name.as_ref()),
+                    self.tree.definition_name(owner)?,
+                    Some(*args),
+                    decorator_list.as_ref(),
+                    type_params.as_ref(),
+                    body.as_ref(),
+                    *returns,
+                ),
+                Node::Lambda { args, .. } => (
+                    None,
+                    symtable::LAMBDA_NAME,
+                    Some(*args),
+                    &[][..],
+                    &[][..],
+                    &[][..],
+                    None,
+                ),
+                Node::GeneratorExp { .. } => (
+                    None,
+                    symtable::GENERATOR_NAME,
+                    None,
+                    &[][..],
+                    &[][..],
+                    &[][..],
+                    None,
+                ),
+                _ => return None,
+            };
         let scopes = self.scopes();
         let scope = scopes.scope_of(owner)?;
         let enclosing = self.enclosing_definition_scope(scope)?;
         let position = self.tree.position(owner)?;
         let named = self.code_metadata.functions.get(&owner)?;
-        Some(CallableStatementPlan {
+        Some(CallableDefinitionPlan {
             owner,
             definition: named.get(&self.tree, owner)?,
             scope,
             enclosing,
-            binding,
-            binding_storage: scopes.storage(enclosing, binding),
-            name: self.tree.definition_name(owner)?,
+            binding: binding.map(|name| (name, scopes.storage(enclosing, name))),
+            name,
             qualname: self.definition_qualname(owner)?,
-            arguments: *args,
-            decorators: decorator_list,
-            parameters: type_params,
-            statements: body,
-            returns: *returns,
+            arguments,
+            decorators,
+            parameters,
+            statements,
+            returns,
             position,
-            first_line: self.definition_first_line(position.line, decorator_list),
+            first_line: self.definition_first_line(position.line, decorators),
             code: self.code_name_layout(owner)?,
-            has_import_statement: named.has_import_statement,
         })
     }
 
@@ -469,7 +730,7 @@ impl ProgramSource {
         self.table().callable_declaration(&self.tree, owner)
     }
 
-    pub fn named_callable_kind(&self, owner: NodeId) -> Option<FunctionKind> {
+    pub fn callable_kind(&self, owner: NodeId) -> Option<FunctionKind> {
         self.code_metadata.functions.get(&owner).map(|row| row.kind)
     }
 
@@ -477,8 +738,7 @@ impl ProgramSource {
         self.scopes()
     }
 
-    /// Module DEF_IMPORT names used by CPython's stack-call selection.
-    pub fn module_import_names(&self) -> &BTreeSet<Box<str>> {
+    pub fn module_imports(&self) -> &symtable::ModuleImports {
         &self.code_metadata.module_imports
     }
 
@@ -539,7 +799,7 @@ pub enum ProgramInputError {
 
 /// Source admission of a projected import candidate. An unlisted candidate
 /// still needs source resolution, including when it names a possible member.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SourceAdmission {
     Admitted(ModuleId),
     Leaf(ModuleId, ProgramLeafKind),
@@ -549,7 +809,7 @@ pub enum SourceAdmission {
     PolicyExcluded,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProgramLeafKind {
     NativeArtifact,
     Namespace,
@@ -577,6 +837,7 @@ impl SourceAdmission {
 pub struct UnitDiscovery {
     scan: Arc<UnitScan>,
     admissions: Vec<SourceAdmission>,
+    star_children: Vec<(String, SourceAdmission)>,
 }
 
 impl UnitDiscovery {
@@ -597,6 +858,11 @@ impl UnitDiscovery {
             .iter()
             .map(String::as_str)
             .zip(self.admissions.iter().copied())
+            .chain(
+                self.star_children
+                    .iter()
+                    .map(|(name, admission)| (name.as_str(), *admission)),
+            )
     }
 }
 
@@ -615,10 +881,11 @@ pub struct ModuleDiscovery {
     pub owners: BTreeMap<NodeId, UnitDiscovery>,
     /// Captured activations keyed by call node in this module's tree.
     pub contextual_calls: BTreeMap<NodeId, ContextualCallDiscovery>,
-    /// From-import bindings used as possible callees during initialization.
-    pub imported_functions: Vec<ImportedFunctionPublication>,
     /// Bodies reached by a program demand outside their initializer.
     pub demanded: BTreeMap<DemandOwner, UnitDiscovery>,
+    /// An indirect importer can require runtime machinery even if no
+    /// module name was statically bound at the call.
+    indirect: Option<BTreeMap<String, SourceAdmission>>,
 }
 
 impl ModuleDiscovery {
@@ -628,6 +895,32 @@ impl ModuleDiscovery {
             .chain(self.owners.values())
             .chain(self.contextual_calls.values().map(|call| &call.unit))
             .chain(self.demanded.values())
+    }
+
+    pub fn uses_runtime_import_protocol(&self) -> bool {
+        self.indirect.is_some()
+            || self
+                .reached_units()
+                .any(|unit| unit.scan.uses_runtime_import_protocol)
+    }
+
+    pub fn candidates(&self) -> impl Iterator<Item = (&str, SourceAdmission)> + '_ {
+        self.reached_units()
+            .flat_map(UnitDiscovery::candidates)
+            .chain(
+                self.indirect
+                    .iter()
+                    .flatten()
+                    .map(|(name, admission)| (name.as_str(), *admission)),
+            )
+    }
+
+    /// The admitted providers the reached units import, including those a
+    /// contextual call's proven arguments select.
+    pub fn providers(&self) -> BTreeSet<ModuleId> {
+        self.candidates()
+            .filter_map(|(_, admission)| admission.dependency())
+            .collect()
     }
 }
 
@@ -741,17 +1034,30 @@ struct CachedLocalScans {
     scans: LocalScans,
 }
 
-/// Reuse local evaluations between solves over immutable source tables.
-/// Each module keeps only its latest evaluation. Catalog admission and
-/// cross-module publication run for every solve under the supplied policies.
+impl CachedLocalScans {
+    fn holds(&self, module: &ProgramModule<'_, '_>) -> bool {
+        self.observation.holds(module)
+            && (self.opaque_activation_sources.as_deref() == module.opaque_activation_sources
+                || (!self.scans.initializer.read_opaque
+                    && self
+                        .scans
+                        .activations
+                        .iter()
+                        .all(|(_, scan)| !scan.read_opaque)))
+    }
+}
+
+/// A source may be reached under more than one policy while the writer
+/// set grows. Keep its local transfers together. No roots, admissions or
+/// publications from another graph establish reachability here.
 #[derive(Default)]
 pub struct ProgramScanCache {
-    modules: HashMap<Box<str>, CachedLocalScans>,
+    modules: HashMap<Box<str>, Vec<CachedLocalScans>>,
     lowering: schedule::InventoryCache,
-    demands: demand::DemandScanCache,
+    demands: DemandTransfers,
     settled: settled::SettledOutputs,
-    #[cfg(test)]
     evaluations: usize,
+    local_us: u64,
 }
 
 impl ProgramScanCache {
@@ -782,31 +1088,45 @@ impl ProgramScanCache {
         Ok(discovered)
     }
 
-    fn evaluate(&mut self, module: &ProgramModule<'_, '_>) -> LocalScans {
-        if let Some(prior) = self.modules.get(module.name)
-            && prior.observation.holds(module)
-            && prior.opaque_activation_sources.as_deref() == module.opaque_activation_sources
-        {
-            return prior.scans.clone();
-        }
+    pub fn local_solves(&self) -> usize {
+        self.evaluations
+    }
 
-        #[cfg(test)]
-        {
-            self.evaluations += 1;
+    pub fn local_us(&self) -> u64 {
+        self.local_us
+    }
+
+    fn local(&self, module: &ProgramModule<'_, '_>) -> Option<LocalScans> {
+        self.modules
+            .get(module.name)?
+            .iter()
+            .rev()
+            .find(|row| row.holds(module))
+            .map(|row| row.scans.clone())
+    }
+
+    fn evaluate(&mut self, module: &ProgramModule<'_, '_>) -> LocalScans {
+        if let Some(prior) = self.local(module) {
+            return prior;
         }
+        self.evaluations += 1;
+        let start = std::time::Instant::now();
         let log = PolicyReadLog::default();
         let scans = LocalScans::evaluate(module, Some(&log));
+        self.local_us += start.elapsed().as_micros() as u64;
         let reads = log.finish();
-        self.modules.insert(
-            module.name.into(),
-            CachedLocalScans {
-                observation: SourceObservation::new(module, reads),
-                opaque_activation_sources: module
-                    .opaque_activation_sources
-                    .map(<[SourceKey]>::to_vec),
-                scans: scans.clone(),
-            },
-        );
+        let views = self.modules.entry(module.name.into()).or_default();
+        views.retain(|prior| {
+            std::ptr::eq(
+                prior.observation.source.as_ptr(),
+                Arc::as_ptr(module.source),
+            )
+        });
+        views.push(CachedLocalScans {
+            observation: SourceObservation::new(module, reads),
+            opaque_activation_sources: module.opaque_activation_sources.map(<[SourceKey]>::to_vec),
+            scans: scans.clone(),
+        });
         scans
     }
 }
@@ -834,7 +1154,6 @@ fn discover_with<'source>(
     let catalog = ProgramCatalog::new(modules)?;
     let mut program = ReachedProgram::new(&catalog, roots, None)?;
     program.initialize(&catalog.modules, &mut evaluate);
-    program.project(&catalog.modules);
     Ok(program.discovered)
 }
 
@@ -1133,32 +1452,104 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
         answer
     }
 
-    fn admit(&mut self, importer: ModuleId, scan: Arc<UnitScan>) -> UnitDiscovery {
+    fn admit_import(&mut self, importer: ModuleId, name: &str) -> SourceAdmission {
+        // Resident discovery must observe each package before requesting a child.
+        if self.catalog.require_provider_read {
+            for ancestor in import_ancestors(name) {
+                let parent = self.schedule_import(importer, ancestor);
+                if parent.dependency().is_none()
+                    || matches!(
+                        parent,
+                        SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource)
+                    )
+                {
+                    return parent;
+                }
+            }
+        }
+        self.schedule_import(importer, name)
+    }
+
+    /// Only a matching callable origin turns a conditional request into a
+    /// provider dependency. Keep those reads out of the reusable local scan.
+    fn admit_indirect(&mut self, importer: ModuleId, names: &[String]) {
+        let mut admitted = self
+            .discovered
+            .get_mut(&importer)
+            .expect("reached importer")
+            .indirect
+            .take()
+            .unwrap_or_default();
+        for name in names {
+            if !admitted.contains_key(name) {
+                admitted.insert(name.clone(), self.admit_import(importer, name));
+            }
+        }
+        self.discovered
+            .get_mut(&importer)
+            .expect("reached importer")
+            .indirect = Some(admitted);
+    }
+
+    fn admit(
+        &mut self,
+        importer: ModuleId,
+        scan: Arc<UnitScan>,
+        modules: &CatalogModules<'_, 'source, '_>,
+        evaluate: &mut impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
+    ) -> UnitDiscovery {
         let admissions = scan
             .imports
             .iter()
-            .map(|name| {
-                // Resident source discovery also owns package initialization.
-                // An unresolved prefix must be observed before its child can
-                // be selected. The supplied-catalog route already admits
-                // ancestors through its provider.
-                if self.catalog.require_provider_read {
-                    for ancestor in import_ancestors(name) {
-                        let parent = self.schedule_import(importer, ancestor);
-                        if parent.dependency().is_none()
-                            || matches!(
-                                parent,
-                                SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource)
-                            )
-                        {
-                            return parent;
-                        }
+            .map(|name| self.admit_import(importer, name))
+            .collect::<Vec<_>>();
+        let mut star_children = Vec::new();
+        for site in &scan.sites {
+            if !site.requests_star() {
+                continue;
+            }
+            for owner in &site.owner_plan.modules {
+                let Some(provider) = scan
+                    .imports
+                    .iter()
+                    .zip(&admissions)
+                    .find(|(name, _)| *name == owner)
+                    .and_then(|(_, admission)| admission.source())
+                    .map(|id| modules[&id])
+                    .filter(|module| module.context.is_package)
+                else {
+                    continue;
+                };
+                let exports = evaluate(provider).initializer;
+                let SourceAllExports::Known(names) = &exports.all_exports else {
+                    continue;
+                };
+                let Some(unicode) = molt_obj_model::unicode::UnicodeData::for_version((
+                    3,
+                    i64::from(provider.source.target().minor()),
+                )) else {
+                    continue;
+                };
+                for member in names.iter().filter(|name| {
+                    name.split('.')
+                        .all(|part| unicode.is_identifier(part.as_bytes()))
+                }) {
+                    let child = format!("{owner}.{member}");
+                    if scan.imports.contains(&child) {
+                        continue;
+                    }
+                    let admission = self.admit_import(importer, &child);
+                    if admission.dependency().is_some() {
+                        star_children.push((child, admission));
                     }
                 }
-                self.schedule_import(importer, name)
-            })
-            .collect();
-        UnitDiscovery { scan, admissions }
+            }
+        }
+        UnitDiscovery {
+            scan,
+            admissions,
+            star_children,
+        }
     }
 
     fn initialize(
@@ -1173,12 +1564,12 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                 publication,
                 activations,
             } = evaluate(module);
-            let initializer = self.admit(id, initializer);
+            let initializer = self.admit(id, initializer, modules, evaluate);
             self.publications.insert(id, publication);
             let mut owners = BTreeMap::new();
             let mut contextual_calls = BTreeMap::new();
             for (activation, scan) in activations {
-                let unit = self.admit(id, scan);
+                let unit = self.admit(id, scan, modules, evaluate);
                 match activation {
                     ActivationScan::Owner(definition) => {
                         owners.insert(definition, unit);
@@ -1194,19 +1585,11 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                     initializer,
                     owners,
                     contextual_calls,
-                    imported_functions: Vec::new(),
                     demanded: BTreeMap::new(),
+                    indirect: None,
                 },
             );
         }
-    }
-    fn project(&mut self, modules: &CatalogModules<'_, '_, '_>) {
-        publication::project_calls(
-            modules,
-            &mut self.catalog,
-            &self.publications,
-            &mut self.discovered,
-        );
     }
 }
 
@@ -1238,7 +1621,7 @@ mod tests {
         };
         let owner = body[0];
         assert_eq!(
-            source.named_callable_kind(owner),
+            source.callable_kind(owner),
             Some(FunctionKind::AsyncGenerator)
         );
         let declaration = source.callable_declaration(owner).unwrap();
@@ -1264,14 +1647,10 @@ mod tests {
             TargetMinor::Py315,
         )
         .unwrap();
-        assert_eq!(
-            source
-                .module_import_names()
-                .iter()
-                .map(Box::as_ref)
-                .collect::<Vec<_>>(),
-            ["global_alias"],
-        );
+        let imports = source.module_imports();
+        assert!(imports.defined_at_module_level("global_alias"));
+        assert!(!imports.defined_at_module_level("local_alias"));
+        assert!(!imports.defined_at_module_level("class_alias"));
         assert!(source.table.get().is_none());
     }
 
@@ -1331,6 +1710,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(init.imports, ["eager"]);
+
+        let tree = source.tree();
+        let owner = tree
+            .walk(Tree::ROOT)
+            .into_iter()
+            .find(|&node| matches!(tree.node(node), Node::FunctionDef { .. }))
+            .unwrap();
+        let activated = scan_unit(
+            tree,
+            table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Owner(owner),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            activated.imports,
+            ["deferred", "literal", "typing", "string.templatelib"]
+        );
     }
 
     #[test]
@@ -1395,7 +1794,7 @@ mod tests {
             ProgramCatalog::with_slots(slots[..count].iter().copied().zip(&modules[..count]))
                 .unwrap()
         };
-        let selected = BTreeSet::from([app, package]);
+        let selected = BTreeMap::from([(app, BTreeSet::new()), (package, BTreeSet::new())]);
         let mut cache = ProgramScanCache::default();
         let before = cache.plan_lowering(&catalog(2), &selected).unwrap();
         assert_eq!(cache.lowering.evaluations, 2);
@@ -1508,7 +1907,7 @@ mod tests {
                 catalog.require_provider_reads()
             }
         };
-        let selected = BTreeSet::from([app]);
+        let selected = BTreeMap::from([(app, BTreeSet::new())]);
         let mut cache = ProgramScanCache::default();
         let original = cache.plan_lowering(&entered(0, false), &selected).unwrap();
         assert!(original.dependencies[&app].is_empty());
@@ -1555,7 +1954,7 @@ mod tests {
         let owners = source.callable_owners();
         assert_eq!(
             owners.iter().map(|(key, _)| key.kind).collect::<Vec<_>>(),
-            ["FunctionDef", "Lambda"],
+            [crate::SourceKind::FunctionDef, crate::SourceKind::Lambda],
         );
         assert!(source.table.get().is_none());
         assert!(owners.iter().all(|(key, _)| source.has_owner(*key)));
@@ -1623,16 +2022,16 @@ mod tests {
         let Node::Module { body } = source.tree.node(Tree::ROOT) else {
             unreachable!()
         };
-        let maker = source.callable_statement(body[0]).unwrap();
+        let maker = source.callable_definition(body[0]).unwrap();
         let class = source.class_statement(maker.statements[0]).unwrap();
         let [first, second] = class.statements else {
             unreachable!()
         };
-        let generator = source.callable_statement(*first).unwrap();
-        let asynchronous = source.callable_statement(*second).unwrap();
+        let generator = source.callable_definition(*first).unwrap();
+        let asynchronous = source.callable_definition(*second).unwrap();
         assert_eq!(class.enclosing, maker.scope);
         assert_eq!(class.binding_storage, Storage::Fast);
-        assert_eq!(generator.binding_storage, Storage::ClassNamespace);
+        assert_eq!(generator.binding, Some(("same", Storage::ClassNamespace)));
         assert_eq!(generator.enclosing, asynchronous.enclosing);
         assert_ne!(generator.scope, asynchronous.scope);
         assert_ne!(generator.definition.owner, asynchronous.definition.owner);
@@ -1659,7 +2058,7 @@ mod tests {
             let Node::Module { body } = source.tree.node(Tree::ROOT) else {
                 unreachable!()
             };
-            let build = source.callable_statement(body[0]).unwrap();
+            let build = source.callable_definition(body[0]).unwrap();
             assert_eq!(
                 build.code.cellvars,
                 ["z", "shared", "key", "tail", "options", "alpha", "zebra"],
@@ -1687,7 +2086,7 @@ mod tests {
         let Node::Module { body } = source.tree.node(Tree::ROOT) else {
             unreachable!()
         };
-        let build = source.callable_statement(body[0]).unwrap();
+        let build = source.callable_definition(body[0]).unwrap();
         let class = source.class_statement(build.statements[0]).unwrap();
         assert_eq!(class.code.freevars, ["captured", "changed", "shared"]);
         assert!(class.code.names.contains(&"shared"));
@@ -1813,7 +2212,7 @@ mod tests {
                 unreachable!();
             };
             let class = source.class_statement(body[0]).unwrap();
-            let method = source.callable_statement(class.statements[1]).unwrap();
+            let method = source.callable_definition(class.statements[1]).unwrap();
             if target.minor() >= 14 {
                 assert_eq!(
                     class.code.cellvars,
@@ -1951,13 +2350,6 @@ mod tests {
             }
             if let Some(leaf) = expected {
                 assert!(
-                    result.modules[&roots[0]]
-                        .imported_functions
-                        .iter()
-                        .any(|r| !r.unresolved.is_empty()
-                            && r.functions.iter().any(|f| f.module == ModuleId(3)))
-                );
-                assert!(
                     result.modules[&ModuleId(3)]
                         .demanded
                         .keys()
@@ -1972,6 +2364,99 @@ mod tests {
                             )])
                 );
             }
+        }
+    }
+
+    #[test]
+    fn edit_reuses_reached_transfers_across_partial_catalogs_and_writer_changes() {
+        let parse = |text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap());
+        let provider = parse(
+            "def load(name):\n    return __import__(name)\ndef inactive():\n    return unrelated_slot\n",
+        );
+        let effect = parse("");
+        let callback = closed_callback();
+        let narrow = premise_policy(&callback);
+        // Only the dormant body reads this slot. An unrestricted writer
+        // can also change the reached owner's import lookup.
+        let slot = provider.table().names.find("unrelated_slot").unwrap();
+        let unrelated = CallbackWritable::from_premise(Some(&[slot]), None, Some(&[]));
+        let bounded = premise_policy(&unrelated);
+        let wide = premise_policy(&CallbackWritable::ALL);
+        let mut prior = ProviderSequence::default();
+        for (text, reuse, reached) in [
+            (
+                "from provider import load\nload('first')\nprint(1)\n",
+                false,
+                true,
+            ),
+            (
+                "from provider import load\nload('first')\nprint(1)\nprint(2)\n",
+                true,
+                true,
+            ),
+            ("from provider import load\nload('second')\n", false, false),
+        ] {
+            let entry = parse(text);
+            let mut cache = ProgramScanCache::default();
+            let mut evaluation = OwnerEvaluationCache::default();
+            let mut sequence = ProviderSequence::start(&mut cache);
+            for (count, policy, effect_reached) in [
+                (1, &narrow, None),
+                (3, &narrow, Some(reached)),
+                (3, &bounded, Some(reached)),
+                (3, &wide, None),
+            ] {
+                let modules = [
+                    ("entry", &entry, &narrow),
+                    ("provider", &provider, policy),
+                    ("first", &effect, &narrow),
+                ]
+                .map(|(name, source, policy)| ProgramModule {
+                    name,
+                    source,
+                    context: ModuleContext {
+                        module_name: Some(name),
+                        is_package: false,
+                    },
+                    policy,
+                    opaque_activation_sources: Some(&[]),
+                });
+                let before = cache.demands.evaluations;
+                let catalog = ProgramCatalog::new(&modules[..count]).unwrap();
+                let action = sequence
+                    .advance(&mut cache, &catalog, &[ENTRY], &mut evaluation, &prior)
+                    .unwrap();
+                let fresh = ProgramScanCache::default()
+                    .settle(&catalog, &[ENTRY])
+                    .unwrap();
+                match action {
+                    CatalogAction::Settled(answer) => {
+                        assert!(fresh.pending_providers().next().is_none());
+                        assert_eq!(answer.demand(), fresh.demand());
+                    }
+                    CatalogAction::Resolve(queries) => {
+                        let row = |q: PendingProvider<'_>| {
+                            (q.importer, q.name.to_owned(), q.reached_by_import)
+                        };
+                        assert!(
+                            queries
+                                .pending()
+                                .map(row)
+                                .eq(fresh.pending_providers().map(row))
+                        );
+                    }
+                }
+                let fresh = fresh.demand();
+                if std::ptr::eq(policy, &bounded) {
+                    assert_eq!(cache.demands.evaluations, before);
+                }
+                if let Some(reached) = effect_reached {
+                    assert_eq!(fresh.modules.contains_key(&ModuleId(2)), reached);
+                }
+            }
+            assert_eq!(cache.demands.evaluations == 0, reuse);
+            assert_eq!(cache.settled.solves == 0, reuse);
+            prior = sequence.finish(&mut cache);
         }
     }
 
@@ -2284,50 +2769,6 @@ mod tests {
     }
 
     #[test]
-    fn resident_publications_withdraw_unreached_owner_calls() {
-        let sources = [
-            "def run():\n    from bridge import dispatch\n    dispatch()\nrun()\n",
-            "def run():\n    from bridge import dispatch\n    dispatch()\nif False:\n    run()\n",
-            "from implementation import dispatch\n",
-            "def dispatch():\n    pass\n",
-        ];
-        let target = TargetMinor::from_minor(12).unwrap();
-        let revisions = sources.map(|text| Arc::new(ProgramSource::parse(text, target).unwrap()));
-        let callback = closed_callback();
-        let policy = premise_policy(&callback);
-        let mut cache = ProgramScanCache::default();
-        for (entry_version, active) in [(0, true), (0, true), (1, false), (0, true)] {
-            let modules = [
-                ("entry", entry_version),
-                ("bridge", 2),
-                ("implementation", 3),
-            ]
-            .map(|(name, version)| ProgramModule {
-                name,
-                source: &revisions[version],
-                context: ModuleContext {
-                    module_name: Some(name),
-                    is_package: false,
-                },
-                policy: &policy,
-                opaque_activation_sources: None,
-            });
-            let actual = cache.discover(&modules, &[ENTRY]).unwrap();
-            assert_eq!(actual, discover_program(&modules, &[ENTRY]).unwrap());
-            if active {
-                let [row] = actual[&ENTRY].imported_functions.as_slice() else {
-                    panic!("expected one reached lexical owner call");
-                };
-                assert_eq!(row.functions.len(), 1);
-                assert_eq!(row.functions[0].module, ModuleId(2));
-            } else {
-                assert_eq!(actual.keys().copied().collect::<Vec<_>>(), [ENTRY]);
-                assert!(actual[&ENTRY].imported_functions.is_empty());
-            }
-        }
-    }
-
-    #[test]
     fn deferred_batch_uses_each_owners_arguments_and_checks_shape_and_revision() {
         let text = concat!(
             "def pick(*, dialect):\n",
@@ -2503,7 +2944,7 @@ mod tests {
 
         let replacement = Arc::new(ProgramSource::parse(source[1].1, target).unwrap());
         let mut cache = ProgramScanCache::default();
-        for (callback, may_write) in [(&whole, false), (&view, true), (&whole, false)] {
+        for callback in [&whole, &view, &whole] {
             let policies = [premise_policy(&whole), premise_policy(callback)];
             let modules = [0, 1].map(|index| ProgramModule {
                 name: source[index].0,
@@ -2518,18 +2959,6 @@ mod tests {
             let cached = cache.discover(&modules, &[ENTRY]).unwrap();
             assert_eq!(cached, discover_program(&modules, &[ENTRY]).unwrap());
             assert_eq!(cache.evaluations, 2);
-            let [row] = cached[&ENTRY].imported_functions.as_slice() else {
-                panic!("expected one published binding");
-            };
-            assert!(
-                row.unresolved
-                    .contains(&PublicationObligation::MemberMayBeAbsentAtExit)
-            );
-            assert_eq!(
-                row.unresolved
-                    .contains(&PublicationObligation::NamespaceWrites),
-                may_write
-            );
         }
         // Same admitted sources, new catalog indices: never cache an
         // admission or a ModuleId with the unit's source-owned facts.
@@ -2550,10 +2979,6 @@ mod tests {
             let cached = cache.discover(&modules, &[entry]).unwrap();
             assert_eq!(cached, discover_program(&modules, &[entry]).unwrap());
             assert_eq!(cache.evaluations, evaluations);
-            assert_eq!(
-                cached[&entry].imported_functions[0].provider,
-                SourceAdmission::Admitted(ModuleId(0))
-            );
         }
     }
 
@@ -2582,7 +3007,7 @@ mod tests {
                 false,
                 3,
             ),
-            (IdentityMask::EMPTY, true, 4),
+            (IdentityMask::EMPTY, true, 3),
         ] {
             let mut policy = premise_policy(&callback);
             policy.normal_none_intrinsics = mask;
@@ -2686,7 +3111,7 @@ mod tests {
             (&own, &known, 1),
             (&foreign, &unknown, 2),
             (&foreign, &unknown, 2),
-            (&own, &known, 3),
+            (&own, &known, 2),
         ] {
             let policy = premise_policy(callback);
             let modules = [ProgramModule {
@@ -2781,6 +3206,119 @@ mod tests {
     }
 
     #[test]
+    fn mapping_store_keeps_the_namespace_owner_through_two_calls() {
+        let target = TargetMinor::from_minor(15).unwrap();
+        let sources = [
+            concat!(
+                "from helper import relay\n",
+                "def owner(): return 0\n",
+                "def update(key):\n",
+                "    relay(getattr(owner, key))\n",
+                "relay(globals())\n",
+                "update(input())\n",
+            ),
+            "def put(d): d['len'] = None\ndef relay(d): put(d)\n",
+        ]
+        .map(|text| Arc::new(ProgramSource::parse(text, target).unwrap()));
+        let callback = closed_callback();
+        let policy = UnitPolicy {
+            target_minor: target.minor(),
+            ..premise_policy(&callback)
+        };
+        let modules = [("app", 0), ("helper", 1)].map(|(name, index)| ProgramModule {
+            name,
+            source: &sources[index],
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: false,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let result = ProgramScanCache::default()
+            .discover_demands(&modules, &[ModuleId(0)])
+            .unwrap();
+        let targets = result
+            .mapping_writes
+            .iter()
+            .filter(|w| {
+                w.writer == ModuleId(1) && w.site.line == 1 && w.key.as_deref() == Some("len")
+            })
+            .map(|w| (w.target, w.acquisition.0, w.acquisition.1.line, w.exposure))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            targets,
+            BTreeSet::from([
+                (MappingOwner::Globals(ModuleId(0)), ModuleId(0), 5, None),
+                (MappingOwner::Builtins, ModuleId(0), 4, None)
+            ])
+        );
+    }
+
+    /// SQLGlot's dialect loading: a literal reaches `import_module` only
+    /// through calls dispatched by member name, a `classmethod` read through
+    /// a class, and `classmethod`s of a metaclass whose namespace facts
+    /// cannot name their members.
+    #[test]
+    fn member_dispatch_carries_a_literal_to_a_metaclass_import() {
+        let target = TargetMinor::from_minor(12).unwrap();
+        let dialect = concat!(
+            "import importlib\n",
+            "NAMES = ['spark', 'duckdb']\n",
+            "class _Dialect(type):\n",
+            "    @classmethod\n",
+            "    def _try_load(cls, key):\n",
+            "        if key in NAMES:\n",
+            "            importlib.import_module(f'plugins.{key}')\n",
+            "    @classmethod\n",
+            "    def get(cls, key):\n",
+            "        cls._try_load(key)\n",
+            "class Dialect(metaclass=_Dialect):\n",
+            "    @classmethod\n",
+            "    def get_or_raise(cls, dialect):\n",
+            "        name, *settings = dialect.split(',')\n",
+            "        return cls.get(name.strip())\n",
+            "class Expression:\n",
+            "    def sql(self, dialect=None):\n",
+            "        return Dialect.get_or_raise(dialect)\n",
+            "def build():\n",
+            "    return Expression()\n",
+        );
+        let texts = [
+            "from dialect import build\nbuild().sql(dialect=' spark ,opts')\n",
+            dialect,
+            "",
+            "",
+            "",
+        ];
+        let sources = texts.map(|text| Arc::new(ProgramSource::parse(text, target).unwrap()));
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let modules = [
+            ("app", 0),
+            ("dialect", 1),
+            ("plugins", 2),
+            ("plugins.spark", 3),
+            ("plugins.duckdb", 4),
+        ]
+        .map(|(name, index)| ProgramModule {
+            name,
+            source: &sources[index],
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: name == "plugins",
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let result = ProgramScanCache::default()
+            .discover_demands(&modules, &[ModuleId(0)])
+            .unwrap();
+        assert!(result.modules.contains_key(&ModuleId(3)));
+        assert!(!result.modules.contains_key(&ModuleId(4)));
+    }
+
+    #[test]
     fn relative_import_retains_runtime_package_resolution() {
         let source = "target = 'captured'\ndef activate():\n    from . import sibling\n    return target\nactivate()\n";
         let reached = run_program_fixture_with_callback(
@@ -2790,7 +3328,12 @@ mod tests {
             &closed_callback(),
         )
         .unwrap();
-        assert_eq!(reached.keys().copied().collect::<Vec<_>>(), [ENTRY]);
+        // The lexical package's sibling enters as a witness of the run-time
+        // resolution.
+        assert_eq!(
+            reached.keys().copied().collect::<Vec<_>>(),
+            [ENTRY, ModuleId(1)]
+        );
         let activation = reached[&ENTRY].contextual_calls.values().next().unwrap();
         let [site] = activation.unit.scan().sites.as_slice() else {
             panic!("expected the relative statement site");

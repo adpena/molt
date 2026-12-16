@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import hashlib
 import json
 import time
@@ -81,9 +80,8 @@ def _compile_snapshot(
     source_path: Path | None,
 ) -> list[dict[str, Any]]:
     filename = str(source_path) if source_path is not None else "<stdin>"
-    tree = ast.parse(source, filename=filename)
     generator = SimpleTIRGenerator(source_path=_reported_source_path(source_path))
-    generator.visit(tree)
+    generator.visit(generator.prepare_source(source, filename=filename))
     return list(generator.to_json().get("functions", []))
 
 
