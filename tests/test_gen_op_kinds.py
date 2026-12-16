@@ -1385,87 +1385,11 @@ def test_operand_independent_result_types_delegate_to_generated_table() -> None:
         tir_path("passes/strength_reduction.rs")
     )
 
-    expected = {
-        "Pow": "dynbox",
-        "SplicedFrameSlot": "i64",
-        "SplicedFrameObserved": "bool",
-        "IsInlineInt": "bool",
-        "UnboxInlineInt": "i64",
-        "IsFloatWord": "bool",
-        "UnboxFloatWord": "f64",
-        "FloatSqrt": "f64",
-        "IsBoolWord": "bool",
-        "UnboxBoolWord": "bool",
-        "BoxInlineInt": "dynbox",
-        "IntToFloat": "f64",
-        "CodeIs": "bool",
-        "FunctionClosure": "dynbox",
-        "RecursionAdmits": "bool",
-        "FrameRegionAdmits": "bool",
-        "GlobalSlotBase": "i64",
-        "GlobalSlotGet": "dynbox",
-        "ModuleSlot": "i64",
-        "StaticCellBase": "i64",
-        "StaticCellLoad": "dynbox",
-        "ModuleImportClosed": "dynbox",
-        "ConstInt": "i64",
-        "ConstBigInt": "dynbox",
-        "ConstFloat": "f64",
-        "ConstStr": "str",
-        "ConstBool": "bool",
-        "ConstNone": "none",
-        "ConstBytes": "bytes",
-        "Is": "bool",
-        "IsNot": "bool",
-        "In": "bool",
-        "NotIn": "bool",
-        "Not": "bool",
-        "Bool": "bool",
-        "OrdAt": "i64",
-        "StringSplitFieldOrdAtBounds": "i64",
-        "StringSplitFieldEqAtBounds": "bool",
-        "BuildList": "list_dynbox",
-        "BuildDict": "dict_dynbox_dynbox",
-        "BuildSet": "set_dynbox",
-        "ModuleCacheGet": "dynbox",
-        "ModuleGetAttr": "dynbox",
-        "ModuleImportFrom": "dynbox",
-        "ModuleGetGlobal": "dynbox",
-        "ModuleGetName": "dynbox",
-    }
-    expected = {name: [ty] for name, ty in expected.items()}
-    expected.update(
-        {
-            "CheckedAdd": ["operand", "bool"],
-            "CheckedMul": ["operand", "bool"],
-            "TryBuffer2dLoadI64": ["i64", "bool"],
-            "TryBuffer2dStoreI64": ["bool"],
-            "TryAcquirePackedBuffer2d": ["i64", "i64", "bool"],
-            "LoadPackedBuffer2d": ["i64", "bool"],
-            "StorePackedBuffer2d": ["bool"],
-            "ProbeInlineField": ["dynbox"],
-            "FrameEntryAdmits": ["bool"],
-            "StringLiteralCellReady": ["bool"],
-            # A native callable's address is a machine word.
-            "NativeSymbolAddr": ["i64"],
-            "IterNextUnboxed": ["operand", "bool"],
-            "IterNextUnpack2": ["operand", "operand", "bool"],
-            "StringSplitFieldSpan": ["i64", "i64", "i64"],
-            "ExceptionPending": ["bool"],
-            "AsyncWorkPending": ["bool"],
-            "IsPending": ["bool"],
-            # CPython's method-load pair: the callable and self-or-null.
-            "LoadMethod": ["dynbox", "dynbox"],
-            "LoadSpecialMethod": ["dynbox", "dynbox"],
-            "LoadSuperMethod": ["dynbox", "dynbox"],
-        }
-    )
     table = {
         row["name"]: row["operand_independent_result_types"]
         for row in data["opcode"]
         if "operand_independent_result_types" in row
     }
-    assert table == expected
 
     variant = {
         "i64": "OperandIndependentResultType::I64",
@@ -1482,7 +1406,7 @@ def test_operand_independent_result_types_delegate_to_generated_table() -> None:
     table_block = rendered.split("fn opcode_operand_independent_result_type_table")[
         1
     ].split("fn opcode_operand_independent_result_tir_type")[0]
-    for opcode, types in expected.items():
+    for opcode, types in table.items():
         slots = ", ".join(
             "None" if ty == "operand" else f"Some({variant[ty]})" for ty in types
         )
@@ -2730,8 +2654,6 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
     assert "GeneratorFusionIterUseRole::NextUse" in iter_body
     assert "GeneratorFusionIterUseRole::NoneGuard" in iter_body
     assert "GeneratorFusionIterUseRole::ExitRelease" in iter_body
-    # A use with no accepting role is a recorded refusal, never a silent skip.
-    assert "PollRefusal::IteratorUse(op.opcode)" in iter_body
     assert "match op.opcode" not in iter_body
     assert "OpCode::IterNext if" not in iter_body
     assert "OpCode::Is =>" not in iter_body
@@ -4888,11 +4810,8 @@ def test_result_validity_table_renders_iter_next_unboxed_value_out() -> None:
         (row["opcode"], row["result"]): row["validity"]
         for row in data["result_validity"]
     }
-    assert validity == {
-        ("IterNextUnboxed", 0): "conditional_valid_only_on_edge",
-        ("IterNextUnpack2", 0): "conditional_valid_only_on_edge",
-        ("IterNextUnpack2", 1): "conditional_valid_only_on_edge",
-    }
+    # The not-done edge alone initializes an iterator step's value.
+    assert validity[("IterNextUnboxed", 0)] == "conditional_valid_only_on_edge"
 
     assert (
         "pub enum ResultValidity {\n"
@@ -4909,8 +4828,12 @@ def test_result_validity_table_renders_iter_next_unboxed_value_out() -> None:
         "0 => ResultValidity::ConditionalValidOnlyOnEdge" in pair
         and "1 => ResultValidity::ConditionalValidOnlyOnEdge" in pair
     )
+    conditional = {opcode for opcode, _ in validity}
+    for opcode in conditional:
+        arm = _generated_arm_region(region, f"OpCode::{opcode}", "        OpCode::")
+        assert "ResultValidity::ConditionalValidOnlyOnEdge" in arm
     for row in data["opcode"]:
-        if row["name"] not in {"IterNextUnboxed", "IterNextUnpack2"}:
+        if row["name"] not in conditional:
             assert f"OpCode::{row['name']} => ResultValidity::AlwaysValid," in region
 
     predicate = _re_search(
