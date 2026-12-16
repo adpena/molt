@@ -13,7 +13,10 @@ pub enum TirType {
     List(Box<TirType>),
     Dict(Box<TirType>, Box<TirType>),
     Set(Box<TirType>),
-    Tuple(Vec<TirType>),
+    /// A tuple. `Some(items)` holds exactly `items.len()` items, typed by
+    /// position; `Some(vec![])` is the empty tuple. `None` holds an unknown
+    /// number of items of unknown types.
+    Tuple(Option<Vec<TirType>>),
     /// Iterator with a known yielded element type. This is a semantic iterator
     /// fact only; it does not prove any physical container storage layout.
     Iterator(Box<TirType>),
@@ -65,7 +68,7 @@ impl TirType {
         let unknown = || Box::new(TirType::DynBox);
         match self {
             TirType::List(_) => Some(TirType::List(unknown())),
-            TirType::Tuple(_) => Some(TirType::Tuple(Vec::new())),
+            TirType::Tuple(_) => Some(TirType::Tuple(None)),
             TirType::Dict(_, _) => Some(TirType::Dict(unknown(), unknown())),
             TirType::Set(_) => Some(TirType::Set(unknown())),
             _ => None,
@@ -115,12 +118,15 @@ impl TirType {
             return TirType::Set(Box::new(a.meet(b)));
         }
 
-        // Tuple meet: same arity → element-wise meet; different arity → Union/DynBox
-        if let (TirType::Tuple(a), TirType::Tuple(b)) = (self, other)
-            && a.len() == b.len()
-        {
-            let merged: Vec<TirType> = a.iter().zip(b.iter()).map(|(x, y)| x.meet(y)).collect();
-            return TirType::Tuple(merged);
+        // Tuple meet: same known arity → element-wise meet; otherwise a
+        // tuple of unknown arity.
+        if let (TirType::Tuple(a), TirType::Tuple(b)) = (self, other) {
+            return TirType::Tuple(match (a, b) {
+                (Some(a), Some(b)) if a.len() == b.len() => {
+                    Some(a.iter().zip(b).map(|(x, y)| x.meet(y)).collect())
+                }
+                _ => None,
+            });
         }
 
         // Iterator(T) meet Iterator(U) = Iterator(meet(T, U)).
@@ -226,7 +232,7 @@ impl TirType {
                 return TirType::Dict(Box::new(TirType::DynBox), Box::new(TirType::DynBox));
             }
             "set" => return TirType::Set(Box::new(TirType::DynBox)),
-            "tuple" => return TirType::Tuple(Vec::new()),
+            "tuple" => return TirType::Tuple(None),
             "None" | "NoneType" | "none" => return TirType::None,
             "BigInt" | "bigint" => return TirType::BigInt,
             "Any" | "Unknown" | "" | "type" => return TirType::DynBox,
@@ -271,7 +277,7 @@ fn parse_compound_type_hint(hint: &str) -> Option<TirType> {
             for part in parts {
                 items.push(parse_type_arg(part)?);
             }
-            Some(TirType::Tuple(items))
+            Some(TirType::Tuple(Some(items)))
         }
         _ => None,
     }
@@ -534,7 +540,7 @@ mod tests {
             TirType::from_type_hint("set"),
             TirType::Set(Box::new(TirType::DynBox))
         );
-        assert_eq!(TirType::from_type_hint("tuple"), TirType::Tuple(Vec::new()));
+        assert_eq!(TirType::from_type_hint("tuple"), TirType::Tuple(None));
         assert_eq!(TirType::from_type_hint("None"), TirType::None);
         assert_eq!(TirType::from_type_hint("NoneType"), TirType::None);
         assert_eq!(TirType::from_type_hint("none"), TirType::None);
@@ -599,7 +605,7 @@ mod tests {
         );
         assert_eq!(
             TirType::from_type_hint("tuple[int, str, bool]"),
-            TirType::Tuple(vec![TirType::I64, TirType::Str, TirType::Bool])
+            TirType::Tuple(Some(vec![TirType::I64, TirType::Str, TirType::Bool]))
         );
         assert_eq!(
             TirType::from_type_hint("List[dict[str, list[float]]]"),

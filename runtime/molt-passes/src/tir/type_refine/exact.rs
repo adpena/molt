@@ -69,7 +69,7 @@ fn exact_container_builder(op: &TirOp) -> Option<TirType> {
     if opcode_type_refine_operand_type_rule_table(op.opcode)
         == TypeRefineOperandTypeRule::BuildTuple
     {
-        return Some(TirType::Tuple(Vec::new()));
+        return Some(TirType::Tuple(None));
     }
     opcode_operand_independent_result_tir_type(op.opcode, 0)?.exact_container_outer()
 }

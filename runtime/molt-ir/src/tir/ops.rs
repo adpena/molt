@@ -2148,7 +2148,7 @@ impl TirOp {
             ExactResultProof::None => TirType::None,
             ExactResultProof::Class(class) => TirType::Class(class),
             ExactResultProof::List => TirType::List(Box::new(TirType::DynBox)),
-            ExactResultProof::Tuple => TirType::Tuple(Vec::new()),
+            ExactResultProof::Tuple => TirType::Tuple(None),
             ExactResultProof::Dict => {
                 TirType::Dict(Box::new(TirType::DynBox), Box::new(TirType::DynBox))
             }

@@ -107,6 +107,40 @@ class Replaced:
         return [value for value in self.items], len(self.items)
 
 
+class Arity:
+    """Every writer is a builder, but of tuples of different lengths: the
+    field is exactly a tuple of unknown arity, never the empty tuple."""
+
+    def __init__(self, n):
+        if n == 0:
+            self.t = ()
+        elif n == 1:
+            self.t = (10,)
+        elif n == 2:
+            self.t = (10, 20)
+        else:
+            self.t = (10, 20, 30)
+
+    def probe(self):
+        out = [len(self.t), bool(self.t), list(self.t)]
+        try:
+            out.append(self.t[0])
+        except IndexError as error:
+            out.append(("IndexError", str(error)))
+        try:
+            out.append(self.t[-1])
+        except IndexError as error:
+            out.append(("IndexError", str(error)))
+        try:
+            a, b = self.t
+            out.append(("pair", a, b))
+        except ValueError as error:
+            out.append(("ValueError", str(error)))
+        first, *rest = self.t or (None,)
+        out.append((first, rest))
+        return out
+
+
 def make(kind, flag):
     if kind == "list":
         return [1, 2, 3] if flag else RevList([1, 2, 3])
@@ -135,6 +169,9 @@ replaced.replace(RevList([7, 8]))
 print(replaced.walk())
 replaced.replace(PairTuple((9,)))
 print(replaced.walk())
+
+for n in (0, 1, 2, 3):
+    print("arity", n, Arity(n).probe())
 
 for kind in ("list", "tuple", "dict"):
     for flag in (True, False):

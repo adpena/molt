@@ -1568,7 +1568,7 @@ impl Invocation<'_, '_> {
             } else if type_id == crate::TYPE_ID_TUPLE
                 && object_class_is_builtin(py, ptr, |builtins| builtins.tuple)
             {
-                TirType::Tuple(Vec::new())
+                TirType::Tuple(None)
             } else if type_id == crate::object::heap_kinds_generated::TYPE_ID_SET
                 && object_class_is_builtin(py, ptr, |builtins| builtins.set)
             {

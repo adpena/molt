@@ -90,7 +90,7 @@ fn activation_dispatch_transport_preserves_alias_states_and_rejects_bad_targets(
 fn activation_yield_transfers_pair_and_releases_element_owner_before_suspending() {
     let (mut func, first, resume, frame) = activation();
     let element = fresh(&mut func, TirType::DynBox);
-    let pair = fresh(&mut func, TirType::Tuple(vec![TirType::DynBox]));
+    let pair = fresh(&mut func, TirType::Tuple(Some(vec![TirType::DynBox])));
     let reloaded = fresh(&mut func, TirType::DynBox);
     func.block_mut(first).ops = vec![
         external_call(vec![], vec![element]),

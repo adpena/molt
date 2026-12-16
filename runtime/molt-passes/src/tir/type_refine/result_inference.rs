@@ -116,7 +116,9 @@ pub(super) fn infer_result_types_with_attrs(
                     // The two targets of a proven pair item.
                     match operand_types {
                         [TirType::Iterator(elem_ty)] => match elem_ty.as_ref() {
-                            TirType::Tuple(elems) if elems.len() == 2 => Some(elems[index].clone()),
+                            TirType::Tuple(Some(elems)) if elems.len() == 2 => {
+                                Some(elems[index].clone())
+                            }
                             _ => None,
                         },
                         _ => None,
@@ -161,12 +163,12 @@ fn infer_single_result_type_with_attrs(
         | TypeRefineOperandTypeRule::IntegerInvert => None,
 
         // Containers with operand-dependent element shape stay here.
-        TypeRefineOperandTypeRule::BuildTuple => Some(TirType::Tuple(operand_types.to_vec())),
+        TypeRefineOperandTypeRule::BuildTuple => Some(TirType::Tuple(Some(operand_types.to_vec()))),
         TypeRefineOperandTypeRule::GetIter => match operand_types {
             [TirType::List(elem_ty) | TirType::Set(elem_ty)] => {
                 Some(TirType::Iterator(Box::new(elem_ty.as_ref().clone())))
             }
-            [TirType::Tuple(items)] if !items.is_empty() => {
+            [TirType::Tuple(Some(items))] if !items.is_empty() => {
                 Some(TirType::Iterator(Box::new(tuple_index_result_type(items))))
             }
             [TirType::Dict(key_ty, _)] => {
@@ -186,7 +188,7 @@ fn infer_single_result_type_with_attrs(
             [TirType::List(elem_ty), TirType::I64 | TirType::Bool] => {
                 Some(elem_ty.as_ref().clone())
             }
-            [TirType::Tuple(items), TirType::I64 | TirType::Bool] if !items.is_empty() => {
+            [TirType::Tuple(Some(items)), TirType::I64 | TirType::Bool] if !items.is_empty() => {
                 Some(tuple_index_result_type(items))
             }
             [TirType::Dict(key_ty, value_ty), index_ty]
