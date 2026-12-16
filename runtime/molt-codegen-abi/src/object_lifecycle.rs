@@ -201,6 +201,31 @@ pub(crate) fn load_inline_aux_word<B: FrameBuilder>(
     b.load_word(base, crate::inline_aux_payload_offset(false))
 }
 
+/// Inside an `attempt`: continue only when the object at `payload`, whose
+/// header flags are `flags`, carries an inline class edge, the ClassInline
+/// aux kind with a class word set; answer the class bits. Every other object
+/// is an exact builtin or keeps its class in a sidecar, which no compiled
+/// site reads.
+pub(crate) fn require_inline_class_edge<B: FrameBuilder>(
+    b: &mut B,
+    payload: B::Word,
+    flags: B::Word,
+) -> B::Word {
+    let aux_kind = b.and(flags, HEADER_FLAGS_AUX_KIND_MASK);
+    let class_inline = compare_immediate(
+        b,
+        WordComparison::Equal,
+        aux_kind,
+        u64::from(HeaderAuxKind::ClassInline.code()) << HEADER_FLAGS_AUX_KIND_SHIFT,
+    );
+    b.require(class_inline);
+    let class_word = load_inline_aux_word(b, payload, flags);
+    let class_bits = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
+    let has_class = compare_immediate(b, WordComparison::NotEqual, class_bits, 0);
+    b.require(has_class);
+    class_bits
+}
+
 fn compare_immediate<B: FrameBuilder>(
     b: &mut B,
     comparison: WordComparison,

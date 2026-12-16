@@ -465,8 +465,8 @@ pub fn generate_special_site_call<B: MethodSiteBuilder>(
 /// ```text
 ///   exact list or tuple, inline int    -> the shared list item read
 ///   miss: not an object                -> generic(sequence, index)
-///   miss: no class edge (a builtin)    -> generic       ; no record word read
-///   miss: a class edge                 -> stub(record, sequence, index)
+///   miss: no inline class edge         -> generic       ; no record word read
+///   miss: an inline class edge         -> stub(record, sequence, index)
 /// ```
 ///
 /// `generic` is the operation's generic read (`molt_getitem_method(sequence,
@@ -474,7 +474,11 @@ pub fn generate_special_site_call<B: MethodSiteBuilder>(
 /// operator item miss (`generate_operator_item_miss`), which reads the
 /// record. A loop that reads items sees the same cold path as a site-free
 /// read: one call whose inputs are the sequence and the index, plus the
-/// record's address made in the block that calls. Both words are borrowed.
+/// record's address made in the block that calls. The edge test is the
+/// record hit's own (`require_record_class` reads only an inline class
+/// word), so a receiver the record can never hold, an exact builtin or a
+/// sidecar object, takes `generic` and leaves the record as it was. Both
+/// words are borrowed.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::TargetUsizeBuilder>(
     b: &mut B,
@@ -486,16 +490,15 @@ pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::Targe
     generic: impl FnOnce(&mut B) -> B::Word,
     stub: impl FnOnce(&mut B, B::Word) -> B::Word,
 ) -> B::Word {
-    use crate::list_item::{generate_list_item_get, generate_may_carry_class, load_header_flags};
+    use crate::list_item::{generate_list_item_get, load_header_flags};
     generate_list_item_get(b, sequence, index, containers, locking, |b| {
         let read = b.local();
         b.attempt(
             |b| {
                 let is_object = generate_has_tag(b, sequence, BoxTag::Ptr);
                 b.require(is_object);
-                let (_, flags) = load_header_flags(b, sequence);
-                let may_carry_class = generate_may_carry_class(b, flags);
-                b.require(may_carry_class);
+                let (pointer, flags) = load_header_flags(b, sequence);
+                crate::object_lifecycle::require_inline_class_edge(b, pointer, flags);
                 let record = b.record_address(record);
                 let returned = stub(b, record);
                 b.set(read, returned);
