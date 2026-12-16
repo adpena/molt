@@ -2751,7 +2751,9 @@ _molt_diff_execute_script()
     if timeout == 0:
         return budget.exhausted_result()
     result = _run_subprocess(
-        [*python_command, "-c", bootstrap, file_path],
+        # E3: declared roots are import inputs. Site startup must not run
+        # their hooks and preload modules before the guest chooses its path.
+        [*python_command, "-S", "-c", bootstrap, file_path],
         env=env,
         timeout=timeout,
     )
