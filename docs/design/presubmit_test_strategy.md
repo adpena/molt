@@ -484,6 +484,16 @@ source nodes, and it caches its facts by blob id. This page proposes no second g
 
 ### 1. Build once per selection
 
+For runtime libtests, separate construction from execution as in
+[nextest archives](https://nexte.st/docs/ci-features/archiving/). Apply the
+input distinction in [Build Systems à la Carte](https://www.microsoft.com/en-us/research/publication/build-systems-la-carte/).
+The host store keys a build by exact Git tree, Cargo invocation, configuration,
+selectors and compiler fingerprints. Cargo's observed environment selects the
+variant. The consumer can reuse its staged tree if all files match.
+Unverified worktrees build privately. Every reader verifies file digests,
+Cargo target and feature evidence and the ABI before discovery. A hit provides
+no test verdict. Allocation observers and semantic tests retain separate builds.
+
 The consumer and landing selectors use the same test dependency graph. On an exact
 checkout, importer selection reuses the graph of the proposed Git tree. A checkout
 with additional changes needs a live graph. A fixture name stored as module data

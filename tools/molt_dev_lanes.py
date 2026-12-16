@@ -1312,6 +1312,13 @@ def retire_landed_lane(
     return None if rc == EXIT_OK else f"lane retire exited {rc}; inspect its evidence"
 
 
+def retirement_successor(branch: str) -> str | None:
+    """A local custody witness, independent of the remote controller branch."""
+    if branch.startswith(LANE_BRANCH_PREFIX):
+        return lane_slug(branch.removeprefix(LANE_BRANCH_PREFIX))
+    return None
+
+
 def cmd_lane_retire(
     args: argparse.Namespace,
     *,
@@ -1322,9 +1329,8 @@ def cmd_lane_retire(
     # A pinned claim must name the controller this process runs from.
     molt_dev_controller.integration_controller(args)
     slugs = {lane_slug(args.slug)}
-    successor = None
-    if args.branch.startswith(LANE_BRANCH_PREFIX):
-        successor = lane_slug(args.branch.removeprefix(LANE_BRANCH_PREFIX))
+    successor = retirement_successor(args.branch)
+    if successor is not None:
         if successor in slugs:
             raise DriverError("a lane cannot supersede itself")
         slugs.add(successor)

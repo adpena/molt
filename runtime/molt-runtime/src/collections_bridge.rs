@@ -240,6 +240,30 @@ pub extern "C" fn __molt_collections_index_i64_with_overflow(
     }
 }
 
+/// CPython's "n" argument conversion (`PyNumber_Index`, then `Py_ssize_t`):
+/// TypeError with the given text, OverflowError when the value does not fit.
+#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_collections_index_ssize"))]
+pub extern "C" fn __molt_collections_index_ssize(
+    __molt_context: u64,
+    bits: u64,
+    type_err_ptr: *const u8,
+    type_err_len: usize,
+    out: *mut i64,
+) -> i32 {
+    let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
+    let type_err = unsafe {
+        std::str::from_utf8_unchecked(std::slice::from_raw_parts(type_err_ptr, type_err_len))
+    };
+    let value = crate::builtins::numbers::index_i64_from_obj(_py, bits, type_err);
+    if exception_pending(_py) {
+        return 0;
+    }
+    unsafe {
+        *out = value;
+    }
+    1
+}
+
 // ---------------------------------------------------------------------------
 // Container helpers
 // ---------------------------------------------------------------------------

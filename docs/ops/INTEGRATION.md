@@ -790,10 +790,10 @@ code lane that may still cite the row. A request that Git cannot classify (for
 example a head with no history in common with main) records `failed` with
 Git's error, and the other requests still run. A host-wide Git failure during
 classification therefore records every ready request `failed`: fix the host,
-then land them again. Each batch takes the bisection plan's next group, else
-the first request in that order and the requests of the same class behind it,
-up to two when at least 17 of the latest 20 results recorded in the last
-24 hours were recorded as `landed`. Otherwise the batch takes one request.
+then land them again. A fresh batch takes all pending requests in that order.
+Only bisection of a failed candidate selects a smaller group. Both publication
+paths hold the repository integration lease through proof and push. Queue status
+and session start report 30 minutes without a landing while work waits.
 
 1. Materialize the candidate in the queue's repository-keyed external worktree
    (`<external-custody-root>/worktrees/landing-sandbox-<repository-key>`),

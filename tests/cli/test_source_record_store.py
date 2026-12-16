@@ -2171,6 +2171,27 @@ def test_every_connection_bounds_the_wal_it_leaves(
     store.close()
     assert store.path.stat().st_size <= cap.bytes
 
+    # The configured ceiling can fall below a previous writer's file.
+    # Keep an old snapshot pinned while the next publisher makes room.
+    smaller = ByteSize(2 << 20)
+    monkeypatch.setattr(
+        records,
+        "HOST_STORAGE",
+        replace(records.HOST_STORAGE, source_record_pages=smaller),
+    )
+    with closing(sqlite3.connect(store.path)) as reader:
+        reader.execute("BEGIN")
+        before = reader.execute("SELECT count(*) FROM records").fetchone()
+        assert not store.put("module-lowering", "new", data, generation="g")
+        assert reader.execute("SELECT count(*) FROM records").fetchone() == before
+    for _ in range(32):
+        if store.put("module-lowering", "new", data, generation="g"):
+            break
+    else:
+        pytest.fail("oversized store never admitted another publication")
+    store.close()
+    assert store.path.stat().st_size <= smaller.bytes
+
 
 @pytest.mark.parametrize("moved", ["import-scan", "activation-classes"])
 def test_the_table_refuses_a_kind_that_moved_to_record_files(

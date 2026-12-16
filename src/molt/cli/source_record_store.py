@@ -236,7 +236,9 @@ def _page_limit(connection: sqlite3.Connection) -> tuple[int, int]:
     return page_bytes, HOST_STORAGE.source_record_pages.bytes // page_bytes
 
 
-def _begin_publication(connection: sqlite3.Connection, wal: Path) -> None:
+def _begin_publication(
+    connection: sqlite3.Connection, wal: Path, payload_bytes: int | None = None
+) -> None:
     """Stop appending behind a long-lived snapshot. Never wait for a reader."""
 
     def full() -> bool:
@@ -259,17 +261,44 @@ def _begin_publication(connection: sqlite3.Connection, wal: Path) -> None:
     try:
         if full():
             raise sqlite3.OperationalError("source record WAL pinned by a reader")
+        _reserve_pages(connection, payload_bytes)
     except BaseException:
-        connection.execute("ROLLBACK").close()
+        if connection.in_transaction:
+            connection.execute("ROLLBACK").close()
         raise
 
 
-def _reserve_pages(connection: sqlite3.Connection, payload_bytes: int) -> None:
+def _reserve_pages(connection: sqlite3.Connection, payload_bytes: int | None) -> None:
     """Reuse freed pages before extending the database. SQLite enforces the
     physical ceiling, including page splits and index updates. A failed insert
     rolls back its evictions with the rest of the write transaction.
     """
+    # A page ceiling belongs to a connection. SQLite raises a requested
+    # ceiling to the current file size. Tighten it again under the writer
+    # lock after reclamation, preserving any stricter connection limit.
     page_bytes, limit = _page_limit(connection)
+    (ceiling,) = connection.execute("PRAGMA max_page_count").fetchone()
+    if ceiling > limit:
+        (ceiling,) = connection.execute(f"PRAGMA max_page_count = {limit}").fetchone()
+    if ceiling > limit:
+        if connection.execute("PRAGMA auto_vacuum").fetchone() != (2,):
+            raise sqlite3.OperationalError(
+                "source record store needs incremental vacuum"
+            )
+        batch = max(1, SOURCE_RECORD_BATCH_MAX_BYTES // page_bytes)
+        steps = min(ceiling - limit, batch)
+        _free_pages(connection, 1)
+        # Fetch every row: SQLite moves one page per step. Commit only
+        # this reclamation. No put or renewal was admitted.
+        moved = connection.execute(f"PRAGMA incremental_vacuum({steps})").fetchall()
+        if not moved:
+            raise sqlite3.OperationalError("source record store could not shrink")
+        connection.execute("COMMIT").close()
+        raise sqlite3.OperationalError(
+            "source record publication yielded to reclamation"
+        )
+    if payload_bytes is None:
+        return
     (pages,) = connection.execute("PRAGMA page_count").fetchone()
     # Keep one batch available for indexes and partially occupied pages.
     needed = (
@@ -277,17 +306,15 @@ def _reserve_pages(connection: sqlite3.Connection, payload_bytes: int) -> None:
     ) // page_bytes
     if pages + needed <= limit:
         return
-    # SQLite cannot lower max_page_count below an existing file's page
-    # count. Never turn a put into an unbounded migration transaction.
-    if pages > limit:
-        raise sqlite3.OperationalError(
-            "source record database exceeds the store budget"
-        )
     if needed >= limit:
         raise sqlite3.OperationalError("source record exceeds the store budget")
+    _free_pages(connection, pages + needed - limit)
+
+
+def _free_pages(connection: sqlite3.Connection, required: int) -> None:
     for retired in range(SOURCE_RECORD_BATCH_MAX_RECORDS + 1):
         (free,) = connection.execute("PRAGMA freelist_count").fetchone()
-        if pages - free + needed <= limit:
+        if free >= required:
             return
         if retired == SOURCE_RECORD_BATCH_MAX_RECORDS:
             break
@@ -311,9 +338,8 @@ def _save_pending_chunk(
     Each row gets a fresh revision and its recency stamp at save time, as an
     immediate put does; a queued time would look old to the eviction fence.
     """
-    _begin_publication(connection, wal)
+    _begin_publication(connection, wal, sum(len(record.payload) for _, record in chunk))
     try:
-        _reserve_pages(connection, sum(len(record.payload) for _, record in chunk))
         connection.executemany(
             "INSERT OR REPLACE INTO records"
             " (kind, key, generation, payload, revision)"
@@ -1041,8 +1067,6 @@ class SourceRecordStore:
 
     def _initialize(self, connection: sqlite3.Connection, *, wait: bool = True) -> None:
         connection.execute("PRAGMA synchronous = NORMAL").close()
-        _, limit = _page_limit(connection)
-        connection.execute(f"PRAGMA max_page_count = {limit}").close()
         # Per connection: the size SQLite truncates the WAL to when a checkpoint
         # resets it, so one burst does not leave a gigabyte file behind.
         connection.execute(

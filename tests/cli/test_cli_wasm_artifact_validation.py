@@ -690,7 +690,9 @@ def test_runtime_build_scripts_share_wasi_sysroot_authority() -> None:
     assert "mod wasi_sysroot" in runtime_text and "mod wasi_sysroot" in abi_text
     assert "WasiCAbiPlan::from_environment()" in runtime_text
     assert "WasiCAbiPlan::from_environment()" in abi_text
-    assert "build.compiler(&provider.driver)" in abi_text
+    # The provider owns both choices. Builder calls may be chained in either order.
+    assert ".target(provider.c_target())" in abi_text
+    assert ".compiler(&provider.driver)" in abi_text
     for retired in (
         "/usr/share/wasi-sysroot",
         "WASI_SDK_PREFIX",

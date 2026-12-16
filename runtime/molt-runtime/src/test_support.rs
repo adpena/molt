@@ -346,30 +346,6 @@ pub(crate) fn require_custody_to_start_runtime() {
     );
 }
 
-struct MaximumCapabilityTierTestEnvironment(Option<std::ffi::OsString>);
-
-impl MaximumCapabilityTierTestEnvironment {
-    fn enter() -> Self {
-        let prior = std::env::var_os("MOLT_CAPABILITY_TIER");
-        unsafe {
-            std::env::set_var(
-                "MOLT_CAPABILITY_TIER",
-                MAXIMUM_BUILTIN_CAPABILITY_TIER.as_str(),
-            )
-        };
-        Self(prior)
-    }
-}
-
-impl Drop for MaximumCapabilityTierTestEnvironment {
-    fn drop(&mut self) {
-        match self.0.take() {
-            Some(value) => unsafe { std::env::set_var("MOLT_CAPABILITY_TIER", value) },
-            None => unsafe { std::env::remove_var("MOLT_CAPABILITY_TIER") },
-        }
-    }
-}
-
 struct PendingExceptionSnapshot {
     c_error: Option<molt_cpython_abi::api::errors::OwnedCError>,
     runtime_error: Option<crate::builtins::exceptions::RaisedSnapshot>,
@@ -473,9 +449,53 @@ impl Drop for RuntimeTargetPython<'_, '_, '_> {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum RuntimeTestLifecycleMode {
+enum RuntimeTestLifecycleMode<'a> {
     TrustedFresh,
     Cold,
+    Explicit(ExplicitInputs<'a>),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct ExplicitInputs<'a> {
+    grants: &'a str,
+    environment: Option<&'a std::collections::BTreeMap<String, String>>,
+}
+
+/// Apply only this document's declared inputs while the transaction owns
+/// process state. Restore absent variables as absent, even on unwinding.
+#[derive(Default)]
+struct TransactionEnvironment(Vec<(String, Option<std::ffi::OsString>)>);
+
+impl TransactionEnvironment {
+    fn set(&mut self, name: &str, value: &str) {
+        let old = std::env::var_os(name);
+        self.0.push((name.to_owned(), old));
+        crate::builtins::platform::process_env_set(name.as_ref(), Some(value.as_ref()))
+            .expect("validated program environment");
+    }
+
+    #[cfg(unix)]
+    fn refresh_zone(&self) {
+        if self.0.iter().any(|(name, _)| name == "TZ") {
+            unsafe extern "C" {
+                fn tzset();
+            }
+            // SAFETY: process custody spans the interval between runtimes.
+            // localtime_r need not reload the process zone itself.
+            unsafe { tzset() };
+        }
+    }
+}
+
+impl Drop for TransactionEnvironment {
+    fn drop(&mut self) {
+        for (name, previous) in self.0.iter().rev() {
+            crate::builtins::platform::process_env_set(name.as_ref(), previous.as_deref())
+                .expect("restore process environment");
+        }
+        #[cfg(unix)]
+        self.refresh_zone();
+    }
 }
 
 impl RuntimeTestTransaction {
@@ -578,6 +598,7 @@ impl RuntimeTestTransaction {
     pub(crate) fn with_explicit_capabilities(grants: &str, body: impl FnOnce(&crate::PyToken<'_>)) {
         Self::with_explicit_capabilities_using_init(
             grants,
+            None,
             || crate::state::runtime_state::molt_runtime_init(),
             body,
         );
@@ -590,6 +611,7 @@ impl RuntimeTestTransaction {
         use crate::state::runtime_state::{InitFixture, runtime_init_with_fixture};
         Self::with_explicit_capabilities_using_init(
             &inputs.grants,
+            Some(&inputs.environment),
             || runtime_init_with_fixture(InitFixture::Program(inputs)),
             body,
         );
@@ -603,6 +625,7 @@ impl RuntimeTestTransaction {
     ) {
         Self::with_explicit_capabilities_using_init(
             grants,
+            None,
             || {
                 use crate::state::runtime_state::{InitFixture, runtime_init_with_fixture};
                 runtime_init_with_fixture(InitFixture::Vfs(vfs.map(std::sync::Arc::new)))
@@ -613,38 +636,25 @@ impl RuntimeTestTransaction {
 
     fn with_explicit_capabilities_using_init(
         grants: &str,
+        environment: Option<&std::collections::BTreeMap<String, String>>,
         initialize: impl FnOnce() -> u64,
         body: impl FnOnce(&crate::PyToken<'_>),
     ) {
-        Self::with_cold_runtime_lifecycle(|| {
-            struct RestoreEnvironment([(&'static str, Option<std::ffi::OsString>); 2]);
-            impl Drop for RestoreEnvironment {
-                fn drop(&mut self) {
-                    for (name, value) in &self.0 {
-                        unsafe {
-                            match value {
-                                Some(value) => std::env::set_var(name, value),
-                                None => std::env::remove_var(name),
-                            }
-                        }
-                    }
-                }
-            }
-            let _restore = RestoreEnvironment(
-                ["MOLT_CAPABILITY_TIER", "MOLT_CAPABILITIES"]
-                    .map(|name| (name, std::env::var_os(name))),
-            );
-            unsafe {
-                std::env::set_var("MOLT_CAPABILITY_TIER", "none");
-                std::env::set_var("MOLT_CAPABILITIES", grants);
-            }
-            assert_eq!(initialize(), 1);
-            crate::with_gil_entry_nopanic!(py, { body(py) });
-        });
+        Self::with_runtime_lifecycle(
+            RuntimeTestLifecycleMode::Explicit(ExplicitInputs {
+                grants,
+                environment,
+            }),
+            || {
+                assert_eq!(initialize(), 1);
+                crate::with_gil_entry_nopanic!(py, { body(py) });
+            },
+            |()| (),
+        );
     }
 
     fn with_runtime_lifecycle<R, T>(
-        mode: RuntimeTestLifecycleMode,
+        mode: RuntimeTestLifecycleMode<'_>,
         f: impl FnOnce() -> R,
         epilogue: impl FnOnce(R) -> T,
     ) -> T {
@@ -656,8 +666,6 @@ impl RuntimeTestTransaction {
         );
         let mut restart =
             (mode == RuntimeTestLifecycleMode::TrustedFresh).then(RuntimeTestRestartCustody::enter);
-        let _capability_environment = (mode == RuntimeTestLifecycleMode::TrustedFresh)
-            .then(MaximumCapabilityTierTestEnvironment::enter);
         let mut pending_calls = PendingCallTestCustody::enter();
 
         if crate::state::runtime_state::runtime_is_initialized() {
@@ -669,7 +677,22 @@ impl RuntimeTestTransaction {
         }
         pending_calls.prior_runtime_retired();
         crate::state::runtime_state::molt_runtime_reset_for_testing();
-        if mode == RuntimeTestLifecycleMode::Cold {
+        let mut restore = TransactionEnvironment::default();
+        if mode == RuntimeTestLifecycleMode::TrustedFresh {
+            restore.set(
+                "MOLT_CAPABILITY_TIER",
+                MAXIMUM_BUILTIN_CAPABILITY_TIER.as_str(),
+            );
+        } else if let RuntimeTestLifecycleMode::Explicit(inputs) = mode {
+            for (name, value) in inputs.environment.into_iter().flatten() {
+                restore.set(name, value);
+            }
+            restore.set("MOLT_CAPABILITY_TIER", "none");
+            restore.set("MOLT_CAPABILITIES", inputs.grants);
+            #[cfg(unix)]
+            restore.refresh_zone();
+        }
+        if mode != RuntimeTestLifecycleMode::TrustedFresh {
             // The prior runtime's pending-call owner was retired with it. Do
             // not bind the cold body's initializer to this harness thread: the
             // production initialization winner must select the new owner.
@@ -698,7 +721,7 @@ impl RuntimeTestTransaction {
                 );
             }
             crate::state::runtime_state::molt_runtime_reset_for_testing();
-            if mode == RuntimeTestLifecycleMode::Cold {
+            if mode != RuntimeTestLifecycleMode::TrustedFresh {
                 // Production initialization selected the body's real main-thread
                 // owner after the entry snapshot was reset. Borrow that completed
                 // lifecycle once, prove its ring is empty, and clear the retired

@@ -5124,26 +5124,41 @@ def _assert_reducer_loop_over_generator(ops: list[MoltOp]) -> None:
     assert not any(op.kind in _REDUCER_CALLS for op in ops)
 
 
-def _admitted_sum_reduction(
+def _reduction_frame(
     expression: str, *parameters: str
-) -> tuple[SimpleTIRGenerator, MoltValue]:
-    """Exercise reducer lowering only after exact builtin-call admission."""
+) -> tuple[SimpleTIRGenerator, ast.Call]:
+    """Use the source's own iteration proof for generator exception exits."""
     gen = SimpleTIRGenerator()
     gen.start_function(
-        "admitted_sum",
+        "admitted_reduction",
         params=list(parameters),
         param_types=["Any"] * len(parameters),
         code_slots=_parameter_slots(*parameters),
     )
     for parameter in parameters:
         gen.locals[parameter] = MoltValue(parameter, type_hint="Any")
-    node = ast.parse(expression, mode="eval").body
+    source = (
+        f"def admitted_reduction({', '.join(parameters)}):\n    return {expression}\n"
+    )
+    gen.python_binding_index = analyze_source_bindings(source)
+    function = ast.parse(source).body[0]
+    assert isinstance(function, ast.FunctionDef)
+    ret = function.body[0]
+    assert isinstance(ret, ast.Return)
+    node = ret.value
     assert isinstance(node, ast.Call)
+    return gen, node
+
+
+def _admitted_sum_reduction(
+    expression: str, *parameters: str
+) -> tuple[SimpleTIRGenerator, MoltValue]:
+    gen, node = _reduction_frame(expression, *parameters)
     return gen, gen._emit_sum_call("sum", node, needs_bind=False)
 
 
 def test_admitted_sum_generator_expr_lowers_as_full_consumption_reducer() -> None:
-    gen, result = _admitted_sum_reduction("sum(1 for v in data if v % 2 == 0)", "data")
+    gen, result = _admitted_sum_reduction("sum(1 for v in (1, 2, 3) if v % 2 == 0)")
     ops = gen.current_ops
 
     assert result.type_hint == "int"
@@ -5168,7 +5183,7 @@ def test_admitted_sum_listcomp_lowers_as_full_consumption_reducer() -> None:
 
 def test_admitted_sum_generator_expr_tuple_target_steps_the_generator() -> None:
     gen, _ = _admitted_sum_reduction(
-        "sum((a in b) * 3 for a, b in pairs if a > 2)", "pairs"
+        "sum((a in b) * 3 for a, b in ((1, (1,)), (3, (2, 3))) if a > 2)"
     )
     ops = gen.current_ops
 
@@ -5278,19 +5293,8 @@ def test_sum_generator_expr_with_start_calls_live_binding_with_generator_frame()
 
 
 def test_admitted_sum_generator_expr_target_shadow_does_not_leak() -> None:
-    gen = SimpleTIRGenerator()
-    gen.start_function(
-        "admitted_sum_shadow",
-        params=["data"],
-        param_types=["Any"],
-        code_slots=_parameter_slots("data"),
-    )
-    gen.locals["data"] = MoltValue("data", type_hint="Any")
-    outer = MoltValue("outer_v", type_hint="int")
-    gen.locals["v"] = outer
-    node = ast.parse("sum(v is None for v in data)", mode="eval").body
-    assert isinstance(node, ast.Call)
-
+    gen, node = _reduction_frame("sum(v is None for v in (None, 1))", "v")
+    outer = gen.locals["v"]
     gen._emit_sum_call("sum", node, needs_bind=False)
 
     assert gen.locals["v"] is outer
@@ -5301,16 +5305,7 @@ def test_admitted_sum_generator_expr_target_shadow_does_not_leak() -> None:
 def test_admitted_any_all_generator_expr_use_scalar_result_slots(name: str) -> None:
     # Exercise the reducer after callable admission, not by assuming that an
     # unbound source spelling in a deferred function proves builtin identity.
-    gen = SimpleTIRGenerator()
-    gen.start_function(
-        "admitted_reduction",
-        params=["data"],
-        param_types=["Any"],
-        code_slots=_parameter_slots("data"),
-    )
-    gen.locals["data"] = MoltValue("data", type_hint="Any")
-    node = ast.parse(f"{name}(v for v in data)", mode="eval").body
-    assert isinstance(node, ast.Call)
+    gen, node = _reduction_frame(f"{name}(v for v in (0, 1))")
     result = gen._emit_any_all_call(name, node, needs_bind=False)
     ops = gen.current_ops
     stores = [

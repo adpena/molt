@@ -1,6 +1,6 @@
 use molt_obj_model::MoltObject;
 
-use crate::builtins::numbers::{exact_integer_from_owned, index_from_object};
+use crate::builtins::numbers::number_index;
 use crate::{
     molt_abs_builtin_attached_body, molt_add_attached_body, molt_bit_and_attached_body,
     molt_bit_or_attached_body, molt_bit_xor_attached_body, molt_div_attached_body,
@@ -17,16 +17,7 @@ pub(crate) fn molt_operator_index_attached_body(_py: &crate::PyToken<'_>, obj_bi
         if crate::exception_pending(_py) {
             return MoltObject::none().bits();
         }
-        let value = index_from_object(_py, obj_bits);
-        if crate::exception_pending(_py) {
-            if MoltObject::from_bits(value).is_ptr() {
-                drop(crate::builtins::exceptions::ExceptionValue::adopt(
-                    _py, value,
-                ));
-            }
-            return MoltObject::none().bits();
-        }
-        exact_integer_from_owned(_py, value)
+        number_index(_py, obj_bits).unwrap_or_else(|| MoltObject::none().bits())
     })
 }
 

@@ -1019,6 +1019,11 @@ The `CallMethod` row owns the seven exact bound builtin method hints.
 Ingestion and wire emission read the generated mapping. Verification
 and replay use the same typed target and arity. The first word is the
 bound method object. Only the runtime helper extracts its receiver.
+Without a selected helper the same generated bound method role names
+a positional call. The binder receives the callable followed by the
+arguments. The shared classification also identifies temporary call
+results before final drop placement. A selected helper without an
+executable ABI remains a refusal.
 The ABI manifest owns each helper's borrowed object operands and
 owned result. The judge uses the generated attached entry, so agreement
 cannot rule out a defect in the helper. A different target, arity or
@@ -1221,13 +1226,27 @@ phases execute when the op either has a body or a runtime entry. An op
 with neither (state-machine control, `ScfFor`, `ScfIf`, `ScfWhile` before
 lowering, frame splicing) refuses at that phase. A refusal is a typed
 value: phase, op, opcode and reason. It is never a pass. Two refusals
-never establish equivalence. Determinism: one isolate per execution,
-fixed hash seed, fixed fuel, no clock and no environment reads. The
-`fs,env,time,random` capabilities are absent, so a capability call
-refuses. Free threading: one thread per execution in the first slices.
-A program that starts a thread refuses. The oracle claims nothing about
-interleavings. The Quint models own that until the oracle can drive a
-schedule.
+never establish equivalence. Pure scalar execution needs no process inputs. Program
+replay starts a cold runtime per observation and admits the same explicit
+capability grants as the native guest. The differential entry supplies the
+hash seed, executable, arguments, module roots and declared environment
+changes. Only declared changes travel in the request. The runtime owns
+them through shutdown and restores prior values, including absence, before
+the next observation. Changing the time zone requires refreshing the
+platform's local time conversion state on both transitions. Wall time,
+entropy and external state can still affect a guest. A mismatch on an
+uncontrolled input requires investigation before attribution.
+
+A shared runtime worker borrows its observation only while executing
+and releasing its call. The runtime origin already owns admission and
+cleanup. Each thread installs its own callback stack, entry count and
+diagnostic site. Function admission, literal and namespace cells, method
+sites, task identities, allocation obligations and the fuel budget belong
+to the whole observation. The owner revokes access and drains readers
+before it consumes the read set or returns the module to the next pass.
+An unattached callback remains a counted refusal. The comparison applies
+only to the observed schedule. It establishes nothing about other
+interleavings.
 
 **Client 1, pass-level text tests.** A fixture is a canonical function
 text (HF-1069), inputs and expected observations. The test runs one
@@ -1657,7 +1676,8 @@ sample separately from the full run. On molt-linux select the
 `tir.reference.corpus` for background measurement. Both use
 `--files-from tests/differential/tir_suites.txt` and the suite-owned
 discovery rules. The original 3,472 programs and the HF-829 witness
-give 3,473 at `231eedf46e`. Report the selected count on each revision.
+give 3,473 at `231eedf46e`. The same discovery selected 3,474 at
+`475212f792`. Report the selected count on each revision.
 
 In debug builds the pass manager checks structural validity and async
 work coverage against the last checked body under the same target and
@@ -1696,6 +1716,14 @@ differential pool schedules the selected paths across up to N workers
 under the suite memory guard. The parent builds the reference executable
 once. Each worker owns a judge and a batch compiler for its lifetime.
 The parent checks worker closure and merges results by repository path.
+If a stream closes before a reply, stop admission, drain other workers
+and report the affected request as a refusal with its row and child exit
+status. Unstarted paths remain `not_run`. Never reuse a broken channel.
+A failed custody check remains an infrastructure failure. At `475212f792`
+the Linux full run lost the stream during
+`stdlib/signal_dispatch_safepoints.py`. The prior exception path bypassed
+publication after 408 visible observations. The closed channel alone
+does not identify a signal or attribute a defect to the program.
 
 The scheduled native cell reserves 8 GiB per shard through the existing
 differential scheduler. On 2026-12-15 ten shards at `3e17535107` crossed
@@ -1866,7 +1894,9 @@ stopped at reservation, including `basic/tuple_loop_unroll.py`. On
 9dc900f2e6 one of those ten agreed with CPython on final replay, one
 reached the step limit and eight reached a release of the place itself.
 The same run cleared all ten prior static cell binding refusals on final
-replay. This does not establish agreement at intermediate boundaries.
+replay. At 9fb09e04ec the eight invalid releases and the original
+`basic/call_result_ownership.py` all agreed across final TIR, native
+and CPython 3.15. Intermediate boundaries require separate checks.
 
 On refusal unwind open class bodies before the activation that opened
 them. During exception cleanup, publication of the requested literal
