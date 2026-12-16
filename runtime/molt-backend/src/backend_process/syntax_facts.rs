@@ -455,11 +455,12 @@ fn compute(
     };
     let may_publish_callables = names
         .as_ref()
-        .is_some_and(|names| !names.transfer_owners.is_empty());
-    let retain = may_publish_callables
-        || names
-            .as_ref()
-            .is_some_and(|names| names.initializer != InitializerShape::Unsupported);
+        .is_some_and(|names| names.has_callable_bodies);
+    let retain = names.as_ref().is_some_and(|names| {
+        names.has_callable_bodies
+            || !names.transfer_owners.is_empty()
+            || names.initializer != InitializerShape::Unsupported
+    });
     let mut syntax = syntax.into_canonical();
     let names = names.map(|names| {
         let publications = ModulePublications::collect(syntax.tree(), names.has_star_import);
@@ -659,6 +660,18 @@ pub(super) fn write_record_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callable_body_publication_does_not_require_a_discovery_transfer() {
+        let request =
+            inline_test_request("def choose(x):\n    if x: return transform(x)\n    return x\n");
+        let store = tempfile::tempdir().unwrap();
+        let described = describe(&request.sources[0], TargetMinor::Py315, Some(store.path()));
+        let facts = described.result.facts.unwrap();
+        assert!(facts.names.unwrap().transfer_owners.is_empty());
+        assert!(facts.body_refusals.is_empty());
+        assert!(described.body.is_some());
+    }
 
     #[test]
     fn path_syntax_request_reads_declared_codec_and_requires_the_exact_text() {

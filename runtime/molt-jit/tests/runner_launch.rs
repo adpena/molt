@@ -387,6 +387,7 @@ fn program(extra_import: Option<&str>, filler: usize) -> Vec<u8> {
             extension: false,
             init_symbol: Some(symbol),
             static_cells: None,
+            builtins: [0; 4],
         });
     }
     let mut ir = SimpleIR {

@@ -7,6 +7,127 @@ use crate::backend_process::{NativeArtifactKind, NativeTargetOptions};
 use molt_ir::addressed_program::{AddressedProgram, encode_complete_lease, encode_lease};
 use molt_ir::{BackendIrDocument, FunctionReturnAbi, OpIR, OpKind};
 
+#[test]
+fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
+    use molt_backend::module_registry::ApplicationRegistryPacker;
+    use molt_backend::tir::lower_from_simple::lower_to_tir_for_target;
+    use molt_backend::tir::target_info::TargetInfo;
+    use molt_codegen_abi::module_registry::{MODULE_KIND_SOURCE, MODULE_REGISTRY_SCHEMA_VERSION};
+    use molt_ir::ir::registry_catalog::{
+        ModuleRegistryCatalog, ModuleRegistryCatalogRow, RegistryCatalogPacker,
+    };
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+    use molt_ir::tir::ops::OpCode;
+    use molt_python_identity::{IdentityMask, PythonIdentity};
+
+    let source = SimpleIR::from_json_str(
+        r#"{"functions":[{"name":"mixed","module":"app","return_abi":"value",
+            "params":["m","xs","x"],"ops":[
+            {"kind":"const_str","s_value":"len","out":"len_name"},
+            {"kind":"module_get_global","args":["m","len_name"],"out":"length"},
+            {"kind":"const_str","s_value":"map","out":"map_name"},
+            {"kind":"module_get_global","args":["m","map_name"],"out":"mapper"},
+            {"kind":"call_func","args":["mapper","length","xs"],"out":"mapped"},
+            {"kind":"binding_alias","args":["length"],"out":"view"},
+            {"kind":"store_var","var":"f","args":["view"]},
+            {"kind":"load_var","var":"f","out":"local"},
+            {"kind":"call_func","args":["local","x"],"argument_custody":["transferred","transferred"],"out":"size"},
+            {"kind":"ret","args":["size"]}]}]}"#,
+    )
+    .unwrap();
+    let resolved = |source: SimpleIR, mask: IdentityMask| {
+        let registry = ApplicationRegistryPacker::pack(ModuleRegistryCatalog {
+            schema: MODULE_REGISTRY_SCHEMA_VERSION,
+            registry_digest: "0".repeat(64),
+            roots_fingerprint: 0,
+            manifest_fingerprint: 0,
+            catalog_rows: vec![ModuleRegistryCatalogRow {
+                name: "app".into(),
+                init_symbol: None,
+                parent: None,
+                alias_target: None,
+                kind: MODULE_KIND_SOURCE,
+                flags: 0,
+                runtime_root: None,
+                origin: String::new(),
+                portions: Vec::new(),
+                globals: Vec::new(),
+                static_cells: None,
+                builtins: mask.0,
+            }],
+        })
+        .unwrap();
+        AddressedProgram::from_compiler_document(BackendIrDocument {
+            ir: source,
+            module_registry: Some(registry),
+            code_slots: Default::default(),
+        })
+        .unwrap()
+        .resolve(|_, _| unreachable!())
+        .unwrap()
+    };
+    let id = FunctionId::from_index(0);
+    let mut proven = resolved(source.clone(), PythonIdentity::BUILTIN_LEN.mask());
+    let mut revoked = resolved(source.clone(), IdentityMask::EMPTY);
+    let mut direct = source;
+    // Keep the same call without the publication or the escaping use.
+    let body = &mut direct.functions[0];
+    body.ops.drain(2..8);
+    body.ops[2].args.as_mut().unwrap()[0] = body.ops[1].out.clone().unwrap();
+    let mut direct = resolved(direct, PythonIdentity::BUILTIN_LEN.mask());
+    assert_eq!(proven.digest(id), revoked.digest(id));
+    assert_ne!(
+        application_source_key(&proven, id),
+        application_source_key(&revoked, id)
+    );
+
+    let lower = |program: &mut ResolvedProgram| {
+        let (body, _) = program.take_body(id).unwrap().materialize().unwrap();
+        lower_to_tir_for_target(
+            &Default::default(),
+            &body,
+            &TargetInfo::native_release_fast(),
+        )
+    };
+    let direct = lower(&mut direct);
+    molt_ir::tir::verify::verify_function(&direct).unwrap();
+    let direct_ops: Vec<_> = direct.blocks().flat_map(|block| &block.ops).collect();
+    assert!(
+        direct_ops
+            .iter()
+            .any(|op| op.runtime == Some(RuntimeFn::Len))
+    );
+    assert!(
+        direct_ops
+            .iter()
+            .all(|op| op.opcode != OpCode::ModuleGetGlobal)
+    );
+
+    let function = lower(&mut proven);
+    molt_ir::tir::verify::verify_function(&function).unwrap();
+    let ops: Vec<_> = function.blocks().flat_map(|block| &block.ops).collect();
+    let mut loads = ops.iter().filter(|op| op.opcode == OpCode::ModuleGetGlobal);
+    let length = loads.next().unwrap().results[0];
+    let mapper = loads.next().unwrap().results[0];
+    let mapped = ops.iter().find(|op| op.opcode == OpCode::Call).unwrap();
+    assert_eq!(&mapped.operands[..2], &[mapper, length]);
+    let size = ops
+        .iter()
+        .find(|op| op.opcode == OpCode::CallRuntime)
+        .unwrap();
+    assert_eq!(size.runtime, Some(RuntimeFn::Len));
+    assert_eq!(
+        size.operands,
+        [function.block(function.entry_block).args[2].id]
+    );
+    assert!(
+        lower(&mut revoked)
+            .blocks()
+            .flat_map(|block| &block.ops)
+            .all(|op| op.opcode != OpCode::CallRuntime)
+    );
+}
+
 fn function(name: &str, module: &str, operations: Vec<OpIR>) -> FunctionIR {
     FunctionIR {
         name: name.to_owned(),

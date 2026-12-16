@@ -18750,8 +18750,8 @@ def test_parallel_build_reuses_dependent_cache_after_stable_interface_change(
         "import alpha\nimport beta\nprint(alpha.VALUE + beta.VALUE)\n", encoding="utf-8"
     )
     alpha = project / "alpha.py"
-    # A conditional keeps the original Python worker scheduling control.
-    prefix = "" if rust_initializers else "if True:\n    "
+    # Pattern matching keeps a Python worker control now that Rust lowers if.
+    prefix = "" if rust_initializers else "match 0:\n    case _:\n        "
     alpha.write_text(f"{prefix}VALUE = 1\n", encoding="utf-8")
     (project / "beta.py").write_text(f"{prefix}VALUE = 2\n", encoding="utf-8")
 

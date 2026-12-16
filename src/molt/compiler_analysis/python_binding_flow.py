@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from _collections_abc import dict_items, dict_keys, dict_values
 
 from molt.compiler_analysis.python_identity_catalog_generated import (
+    MappingWriteScope,
     CODE_EXECUTION_CALL_IDENTITIES,
     DYNAMIC_IMPORT_CALL_IDENTITIES,
     DYNAMIC_IMPORT_MODULE_IDENTITIES,
@@ -157,7 +158,6 @@ from molt.compiler_analysis.builtin_binding_guards_generated import (
     BUILTIN_BINDING_GUARD_BITS,
 )
 from molt.compiler_analysis.python_builtin_shapes import (
-    MappingWriteScope,
     builtin_call_shape,
     builtin_mapping_write_scope,
     builtin_method_call_shape,
@@ -3692,8 +3692,8 @@ class _Analyzer:
 
         Without a graph premise every global stays callback-exposed. With one,
         a callback rebinds only names declared ``global`` in deferred code,
-        own-namespace item writes and the names other code writes. A module
-        that reflects its own namespace dynamically keeps the whole namespace.
+        own-namespace item writes and the names other code writes. An unknown
+        write target leaves every global exposed to callbacks.
         """
         foreign = self.policy.foreign_namespace_writes
         if foreign is None:
@@ -4120,10 +4120,17 @@ class _Analyzer:
             and self.states.get(state_id).taint_epoch != 0
             and not resolution.clean
         )
-        if self._callback_module_names is None and (
-            invalidated
-            or activation_lookup
-            or self._namespace_can_call(state_id, scope, name)
+        if (
+            self._callback_module_names is None
+            and (
+                self.policy.foreign_namespace_writes is None
+                or self.policy.code_rebinding
+            )
+            and (
+                invalidated
+                or activation_lookup
+                or self._namespace_can_call(state_id, scope, name)
+            )
         ):
             # Source availability is distinct from exact activation identity.
             # An unverified callback may install any module-owned callable.

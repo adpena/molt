@@ -2390,10 +2390,9 @@ _COMPUTED_LAZY_CACHE = "    globals()[name] = 1\n    return 1\n"
         # A PEP 562 cache that names its global leaves the reflecting helper
         # dormant: no code runs it, so no namespace mapping is reached.
         (_NAMED_LAZY_CACHE, "lazy.helper()", False),
-        # A computed own-namespace key leaves the module's written names
-        # unknown: any global read may return any module-owned callable, so
-        # the module escapes and the helper's reflection joins (HF-900).
-        (_COMPUTED_LAZY_CACHE, "lazy.helper()", True),
+        # An unknown key opens this module's globals. The stored integer
+        # cannot publish the dormant reflecting helper.
+        (_COMPUTED_LAZY_CACHE, "lazy.helper()", False),
         # A call reaches a computed ``sys.modules`` entry's mapping.
         (_NAMED_LAZY_CACHE, "lazy.reflect(lazy.Owner)", True),
     ],

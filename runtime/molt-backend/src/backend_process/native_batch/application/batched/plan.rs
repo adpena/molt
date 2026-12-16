@@ -308,6 +308,7 @@ mod tests {
                 extension: false,
                 init_symbol: Some("initialize".into()),
                 static_cells: Some(1),
+                builtins: [0; 4],
             }],
             ..Default::default()
         };

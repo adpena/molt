@@ -5,6 +5,8 @@ homes across callbacks (HF-901)."""
 
 import sys
 
+locals_name = "f_locals"
+
 
 class Rebinder:
     def __init__(self, name, value):
@@ -12,7 +14,7 @@ class Rebinder:
         self.value = value
 
     def _rebind(self):
-        sys._getframe(2).f_locals[self.name] = self.value
+        getattr(sys._getframe(2), locals_name)[self.name] = self.value
 
     def __lt__(self, other):
         self._rebind()

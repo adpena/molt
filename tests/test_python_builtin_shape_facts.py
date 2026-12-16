@@ -2337,14 +2337,16 @@ def test_iteration_unknown_projection_is_canonical_without_owner_identity() -> N
 @pytest.mark.parametrize("native", [list, dict])
 def test_native_hook_method_catalog_matches_cpython_descriptors(native) -> None:
     from molt.compiler_analysis.python_builtin_shapes import (
-        _METHODS_BY_KIND,
         builtin_method_descriptor_known,
+    )
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        BUILTIN_METHODS_BY_KIND,
     )
 
     observed = {
         name for name, descriptor in native.__dict__.items() if callable(descriptor)
     }
-    assert set(_METHODS_BY_KIND[native.__name__]) == observed
+    assert set(BUILTIN_METHODS_BY_KIND[native.__name__]) == observed
     assert all(
         builtin_method_descriptor_known(native.__name__, name) for name in observed
     )

@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 30
+version = 32
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -634,7 +634,6 @@ fields = [
   { name = "resolver_context", type = "str?", doc = "The admitted ordered roots and resolver policy digest for this importer." },
   { name = "is_package", type = "bool" },
   { name = "canonical_imports", type = "bool" },
-  { name = "namespace_reflected", type = "bool" },
   { name = "native_class_preparation", type = "bool" },
   { name = "premise", type = "OwnerScanPremise" },
 ]
@@ -984,6 +983,16 @@ fields = [
   { name = "closure", type = "u32?", doc = "The shared premise closure of the module's component." },
   { name = "open_imports", type = "[ProgramLoweringImport]" },
   { name = "provider_queries", type = "[str]", doc = "Unanswered names in this row's source and resolver context." },
+  { name = "builtins", type = "[u64]", doc = "IdentityMask words: the builtins this module reads that no writer reaches." },
+  { name = "builtin_refusals", type = "[ProgramBuiltinRefusal]", doc = "The builtin names this module reads that a writer reaches, each with its writer." },
+]
+
+[[struct]]
+name = "ProgramBuiltinRefusal"
+doc = "A builtin name read in a module whose load stays generic, and the writer that reaches it."
+fields = [
+  { name = "name", type = "str" },
+  { name = "writer", type = "str" },
 ]
 
 [[struct]]

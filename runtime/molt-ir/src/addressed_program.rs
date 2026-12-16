@@ -38,6 +38,8 @@ use crate::ir::{
 use crate::runtime_callable_abi_generated::CompiledExecutionEntry;
 
 mod app_callable;
+mod builtin_loads;
+pub use builtin_loads::BuiltinLoadProof;
 mod facts;
 mod link;
 pub use app_callable::{
@@ -407,9 +409,6 @@ pub struct ResolvedProgram {
     pub profile: Option<PgoProfileIR>,
     pub module_registry: Option<ModuleRegistryIR>,
     pub code_slots: CodeSlotBindings,
-    /// Supplied by the owner session that holds the program; a compile
-    /// without one keeps `NoOwnerSession`.
-    pub builtin_bindings: crate::builtin_bindings::BuiltinBindings,
 }
 
 /// Metadata for an addressed row. Body admission is explicit even if the
@@ -465,6 +464,7 @@ struct ResolvedRow {
     source: Option<ProgramBodySource>,
     facts: Arc<FunctionAdmissionFacts>,
     bindings: Vec<FunctionBinding>,
+    builtin_loads: Vec<builtin_loads::BuiltinLoad>,
 }
 
 #[derive(Clone)]
@@ -486,6 +486,7 @@ pub enum BodyOrigin {
 pub struct ResolvedBody {
     source: ProgramBodySource,
     bindings: Vec<FunctionBinding>,
+    builtin_loads: Vec<builtin_loads::BuiltinLoad>,
 }
 
 impl ResolvedBody {
@@ -507,6 +508,9 @@ impl ResolvedBody {
             ProgramBodySource::Admitted(function, origin) => (function, origin),
             ProgramBodySource::Resident(body) => (body.decode()?, BodyOrigin::ResidentWire),
         };
+        for load in &self.builtin_loads {
+            load.stamp(&mut function.ops[load.index]);
+        }
         for binding in self.bindings {
             let op = &mut function.ops[binding.index];
             op.callee = Some(binding.target);
@@ -538,6 +542,10 @@ impl ResolvedProgram {
 
     pub fn digest(&self, id: FunctionId) -> FunctionDigest {
         self.rows[id.index()].digest
+    }
+
+    pub fn builtin_load_proof(&self, id: FunctionId) -> BuiltinLoadProof {
+        BuiltinLoadProof::resolved(&self.rows[id.index()].builtin_loads)
     }
 
     pub fn operation_count(&self, id: FunctionId) -> usize {
@@ -598,6 +606,7 @@ impl ResolvedProgram {
         Ok(ResolvedBody {
             source,
             bindings: std::mem::take(&mut row.bindings),
+            builtin_loads: std::mem::take(&mut row.builtin_loads),
         })
     }
 
@@ -920,6 +929,7 @@ impl AddressedProgram {
                 source: Some(source),
                 facts,
                 bindings: Vec::new(),
+                builtin_loads: Vec::new(),
             });
         }
         if !missing.is_empty() {
@@ -940,6 +950,11 @@ impl AddressedProgram {
         })?;
         for (row, bindings) in rows.iter_mut().zip(bindings) {
             row.bindings = bindings;
+            row.builtin_loads = builtin_loads::BuiltinLoad::bind(
+                &row.facts.builtin_loads,
+                row.facts.declaration.module.as_deref(),
+                module_registry.as_ref(),
+            );
         }
         Ok(ResolvedProgram {
             declarations: declarations.into_iter().map(FunctionDeclaration).collect(),
@@ -947,7 +962,6 @@ impl AddressedProgram {
             profile,
             module_registry,
             code_slots,
-            builtin_bindings: Default::default(),
         })
     }
 

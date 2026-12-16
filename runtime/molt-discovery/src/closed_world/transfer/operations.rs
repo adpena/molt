@@ -297,7 +297,7 @@ impl<'a> Evaluator<'a> {
         member: &str,
         identities: IdentityMask,
     ) -> PythonEffectMask {
-        use crate::catalog_generated::{BuiltinContainer, builtin_method_descriptor_known};
+        use crate::catalog_generated::{BuiltinContainer, builtin_method_effect};
         use crate::effects_generated::{
             PYTHON_EFFECT_EXECUTES_ARBITRARY_PYTHON, PYTHON_EFFECT_INVOKES_DESCRIPTOR,
         };
@@ -313,7 +313,7 @@ impl<'a> Evaluator<'a> {
             _ => None,
         };
         if !identities.intersects(OTHER_IDENTITY)
-            || container.is_some_and(|kind| builtin_method_descriptor_known(kind, member))
+            || container.is_some_and(|kind| builtin_method_effect(kind, member).is_some())
         {
             return NO_EFFECTS;
         }
@@ -399,6 +399,32 @@ impl<'a> Evaluator<'a> {
         };
         let owner = self.expression(results, owner);
         if self.exact_globals(results, owner) {
+            // A literal key binds the global; the binding flow owns it. A
+            // computed key may bind any global, so the stored value escapes,
+            // as a published global assignment's does: a later read of any
+            // global joins it without escaping the whole module.
+            let literal = matches!(
+                self.tree.node(slice),
+                Node::Constant {
+                    value: crate::tree::Constant::Str(_)
+                }
+            );
+            if !literal
+                && !matches!(
+                    self.tree.node(target),
+                    Node::Subscript { ctx: Ctx::Del, .. }
+                )
+            {
+                let stored = self.stored_value(results, target, loaded);
+                let refs = crate::closed_world::deferred::operand_dispatch(
+                    results,
+                    NO_EFFECTS,
+                    &[stored],
+                    true,
+                    DemandPhase::Escape,
+                );
+                self.record_operation(target, refs);
+            }
             return;
         }
         let mut operands = vec![owner.result];
@@ -468,6 +494,17 @@ impl<'a> Evaluator<'a> {
                 | crate::effects_generated::PYTHON_EFFECT_WRITES_MODULE_METADATA;
         }
         let mut refs = Vec::new();
+        if op == ruff_python_ast::Operator::BitOr && self.exact_globals(results, target_fact) {
+            // `globals() |= mapping` stores the mapping's values under its
+            // keys: they escape as a computed-key store's value does.
+            refs.extend(crate::closed_world::deferred::operand_dispatch(
+                results,
+                NO_EFFECTS,
+                &[value.result],
+                true,
+                DemandPhase::Escape,
+            ));
+        }
         if op == ruff_python_ast::Operator::BitOr
             && results.get(target_fact.result).source_origins != results.empty_keys
         {
@@ -1070,7 +1107,8 @@ impl<'a> Evaluator<'a> {
     /// spelling, `python_string_spelling`, may rule both out).
     pub(super) fn can_select_builtin_environment(&self, operand: NodeId) -> bool {
         use crate::namespace_summary::{NameArg, Spelling, string_spelling};
-        const FIELDS: [&str; 2] = ["__builtins__", "f_builtins"];
+        const BUILTIN_ENVIRONMENT_NAMES: [&str; 2] =
+            [crate::module_names::MODULE_BUILTINS, "f_builtins"];
         if !matches!(
             self.tree.node(operand),
             Node::JoinedStr { .. } | Node::BinOp { .. } | Node::Constant { .. }
@@ -1078,8 +1116,10 @@ impl<'a> Evaluator<'a> {
             return true;
         }
         match string_spelling(self.tree, NameArg::Expr(operand)) {
-            Spelling::Exact(name) => FIELDS.contains(&&*name),
-            Spelling::Bound(bound) => FIELDS.iter().any(|field| bound.admits(field)),
+            Spelling::Exact(name) => BUILTIN_ENVIRONMENT_NAMES.contains(&&*name),
+            Spelling::Bound(bound) => BUILTIN_ENVIRONMENT_NAMES
+                .iter()
+                .any(|field| bound.admits(field)),
             Spelling::Unknown => true,
         }
     }

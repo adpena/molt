@@ -1864,6 +1864,7 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
                 extension: false,
                 init_symbol: Some("init".into()),
                 static_cells: Some(9),
+                builtins: [0; 4],
             }],
             ..Default::default()
         };

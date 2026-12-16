@@ -16,6 +16,9 @@ use crate::tree::{Constant, Node, NodeId, SourceKey, Tree};
 mod publications;
 pub use publications::ModulePublications;
 
+/// The loader entry that selects a frame's builtin namespace.
+pub const MODULE_BUILTINS: &str = "__builtins__";
+
 /// Module names the binding analysis and export check consult without a
 /// spelling in the source: loader metadata, builtins and export controls.
 pub const IMPLICIT_MODULE_NAMES: [&str; 18] = [
@@ -27,7 +30,7 @@ pub const IMPLICIT_MODULE_NAMES: [&str; 18] = [
     "__cached__",
     "__loader__",
     "__doc__",
-    "__builtins__",
+    MODULE_BUILTINS,
     "__all__",
     "__annotations__",
     "__annotate__",
@@ -60,6 +63,8 @@ pub struct ModuleNames {
     pub functions: Vec<ModuleFunction>,
     /// Undecorated top-level `def`s whose bodies only bind plainly.
     pub callable_candidates: Vec<(SourceKey, Box<str>)>,
+    /// Function and lambda bodies exist independently of discovery transfers.
+    pub has_callable_bodies: bool,
     /// Deferred bodies whose spelling may admit a complete binding transfer.
     pub transfer_owners: Vec<SourceKey>,
 }
@@ -184,12 +189,16 @@ pub(crate) fn from_symbols(
     universe.extend(IMPLICIT_MODULE_NAMES.iter().map(|name| Box::from(*name)));
     let mut isolate_spawn_line: Option<u32> = None;
     let mut has_star_import = false;
+    let mut has_callable_bodies = false;
     let mut transfer_owners = Vec::new();
     for node in tree.walk(Tree::ROOT) {
-        if matches!(
+        let callable = matches!(
             tree.node(node),
-            Node::FunctionDef { .. } | Node::Lambda { .. } | Node::GeneratorExp { .. }
-        ) && crate::closed_world::program::owner_transfer_kind(tree, node).is_some()
+            Node::FunctionDef { .. } | Node::Lambda { .. }
+        );
+        has_callable_bodies |= callable;
+        if (callable || matches!(tree.node(node), Node::GeneratorExp { .. }))
+            && crate::closed_world::program::owner_transfer_kind(tree, node).is_some()
         {
             transfer_owners.push(tree.source_key(node));
         }
@@ -231,6 +240,7 @@ pub(crate) fn from_symbols(
         .map(Box::from)
         .collect();
     ModuleNames {
+        has_callable_bodies,
         transfer_owners,
         universe,
         initializer_bindings,

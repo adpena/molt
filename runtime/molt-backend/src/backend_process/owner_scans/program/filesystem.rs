@@ -107,6 +107,7 @@ impl DiscoveredSources {
             plan,
             |id| names[&id],
             |name| &self.sources[name].input,
+            self.sources.values().map(|source| source.input.as_ref()),
             true,
         ))
     }
@@ -320,7 +321,6 @@ pub(super) struct SourceBinding {
     logical_filename: Option<PathBuf>,
     support_roots: Vec<String>,
     canonical_imports: bool,
-    namespace_reflected: bool,
     native_class_preparation: bool,
     premise: wire::OwnerScanPremise,
 }
@@ -486,7 +486,6 @@ impl DiscoveryStage<'_> {
             package,
             is_package,
             canonical: binding.canonical_imports,
-            namespace_reflected: binding.namespace_reflected,
             native_class: binding.native_class_preparation,
             premise: &binding.premise,
         };
@@ -1657,7 +1656,6 @@ mod tests {
             logical_filename: None,
             support_roots: input.source.support_roots,
             canonical_imports: input.canonical_imports,
-            namespace_reflected: input.namespace_reflected,
             native_class_preparation: input.native_class_preparation,
             premise: input.premise,
         }

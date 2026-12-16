@@ -2,7 +2,7 @@
 
 use super::{
     BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
-    ModuleInitializerInput, NO_FRAME_FAILURE, Operand, RequestedCallableBody, SourceOp,
+    ModuleInitializerInput, Operand, RequestedCallableBody, SourceOp,
 };
 use crate::source_bodies::ClassNamespace;
 use molt_discovery::closed_world::program::{ClassStatementPlan, ProgramSource};
@@ -149,8 +149,8 @@ impl<'t> Emitter<'t> {
 
         // One landing per inline class. It exits only this class if the entry
         // actually linked a frame, then continues in the outer initializer.
-        let cleanup = NO_FRAME_FAILURE + 1 + 2 * i64::from(id.0);
-        let done = cleanup + 1;
+        let cleanup = self.label();
+        let done = self.label();
         let outer_failure = std::mem::replace(&mut self.exception_label, cleanup);
         self.runtime_call(
             RuntimeFn::ClassFrameEnter,
@@ -169,6 +169,10 @@ impl<'t> Emitter<'t> {
             .module
             .clone()
             .unwrap_or_else(|| self.value(OpIR::new(OpKind::ConstNone), None).name);
+        // A class suite executes in its prepared mapping. In particular the
+        // enclosing function's fast homes, annotations, handler targets and
+        // loop exits are not available inside this frame.
+        let enclosing_callable = self.callable_scope.take();
         let enclosing_module = self.module.replace(module.clone());
         let class_cell = layout.class_cells.class.then(|| {
             let missing = self.value(OpIR::new(OpKind::Missing), None).name;
@@ -197,7 +201,7 @@ impl<'t> Emitter<'t> {
             && let Some(doc) = tree.statement_docstring(first)
         {
             let doc_position = self.statement_line(first)?;
-            let doc = self.literal(doc, Some(doc_position))?;
+            let doc = self.literal(doc, Some(doc_position));
             self.store_source_name(&module, "__doc__", doc.name, Some(doc_position));
             statements = rest;
         }
@@ -232,6 +236,7 @@ impl<'t> Emitter<'t> {
         }
         self.class_namespace = enclosing_class;
         self.module = enclosing_module;
+        self.callable_scope = enclosing_callable;
         let end = self.ops.len();
         self.current_line = Some(position.line);
         self.exception_label = outer_failure;

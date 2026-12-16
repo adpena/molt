@@ -1022,7 +1022,26 @@ def render_runtime_callable_abi_rs(data: dict) -> str:
     return "".join(lines) + render_rust_context_abi(data)
 
 
+def _builtin_default_enum(visibility: str) -> list[str]:
+    return [
+        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
+        f"{visibility} enum GeneratedBuiltinDefaultValue {{\n",
+        "    Missing,\n",
+        "    EmptyTuple,\n",
+        "    None,\n",
+        "    Bool(bool),\n",
+        "    Int(i64),\n",
+        "    Str(&'static str),\n",
+        "}\n\n",
+    ]
+
+
 def render_python_builtin_callables_rs(data: dict) -> str:
+    from molt.compiler_analysis.python_identity_catalog_generated import (  # noqa: PLC0415
+        BUILTIN_IDENTITIES,
+        PythonIdentity,
+    )
+
     lines = [_runtime_callables_header("//")]
     # The runtime metadata and the compiler's late-bound lookup roots must be
     # projections of the same Python-name/ABI authority. These are possible
@@ -1044,15 +1063,41 @@ def render_python_builtin_callables_rs(data: dict) -> str:
         )
         for spec in runtime_fn_specs(data)
     }
+    identities: dict[PythonIdentity, tuple[str, str]] = {}
     for entry in sorted(
         _python_builtin_global_callables(data), key=lambda entry: entry["python_name"]
     ):
+        runtime = variants[entry["runtime_name"]]
+        # Only names admitted by the closed-world identity catalog can be
+        # stamped. The public callable table also serves ordinary lookup.
+        binding = BUILTIN_IDENTITIES.get(entry["python_name"])
+        if entry["python_module"] == "builtins" and binding is not None:
+            identity, _ = binding
+            if identity in identities:
+                raise ValueError(
+                    f"multiple builtin callables share identity {identity.name}"
+                )
+            # A positional call can supply the fixed prefix, a packed tuple
+            # and all keyword-only defaults. A required keyword or **kwargs
+            # still needs the complete Python binder.
+            if entry["varkw"] or len(entry["kwonly_params"]) != len(
+                entry["kw_defaults"]
+            ):
+                layout = "None"
+            else:
+                fixed = len(entry["posonly_params"]) + len(entry["pos_or_kw_params"])
+                packed = _rust_bool_lit(entry["vararg"] is not None)
+                defaults = _rust_builtin_default_slice(
+                    [expr for _, expr in entry["kw_defaults"]]
+                )
+                layout = f"Some(PositionalLayout {{ fixed: {fixed}, packed: {packed}, defaults: {defaults} }})"
+            identities[identity] = (runtime, layout)
         lines.extend(
             [
                 "    PythonBuiltinCallableSpec {\n",
                 f'        python_name: "{entry["python_name"]}",\n',
                 f"        python_module: {_rust_str_lit(entry['python_module'])},\n",
-                f"        runtime: crate::runtime_fn_generated::RuntimeFn::{variants[entry['runtime_name']]},\n",
+                f"        runtime: crate::runtime_fn_generated::RuntimeFn::{runtime},\n",
                 "    },\n",
             ]
         )
@@ -1062,6 +1107,38 @@ def render_python_builtin_callables_rs(data: dict) -> str:
             "pub fn python_builtin_callable(name: &str) -> Option<&'static PythonBuiltinCallableSpec> {\n",
             "    PYTHON_BUILTIN_CALLABLES.binary_search_by_key(&name, |spec| spec.python_name)\n",
             "        .ok().map(|index| &PYTHON_BUILTIN_CALLABLES[index])\n",
+            "}\n\n",
+            "use crate::runtime_fn_generated::RuntimeFn;\n",
+            "use molt_python_identity::PythonIdentity;\n\n",
+            *_builtin_default_enum("pub"),
+            "#[derive(Clone, Copy)]\n",
+            "pub struct PositionalLayout {\n",
+            "    pub fixed: usize,\n",
+            "    pub packed: bool,\n",
+            "    pub defaults: &'static [GeneratedBuiltinDefaultValue],\n",
+            "}\n\n",
+            "pub(crate) const fn builtin_callable_entry(identity: PythonIdentity) -> Option<(RuntimeFn, Option<PositionalLayout>)> {\n",
+            "    Some(match identity {\n",
+        ]
+    )
+    lines.extend(
+        f"        PythonIdentity::{identity.name} => "
+        f"(RuntimeFn::{runtime}, {positional}),\n"
+        for identity, (runtime, positional) in identities.items()
+    )
+    lines.extend(
+        [
+            "        _ => return None,\n",
+            "    })\n",
+            "}\n\n",
+            "/// The boxed physical entry for a supplied positional argument vector.\n",
+            "pub fn positional_builtin_entry(identity: PythonIdentity, arity: usize) -> Option<(RuntimeFn, PositionalLayout)> {\n",
+            "    let (runtime, layout) = builtin_callable_entry(identity)?;\n",
+            "    let layout = layout?;\n",
+            "    if arity < layout.fixed || (!layout.packed && arity != layout.fixed) { return None; }\n",
+            "    let slots = layout.fixed + usize::from(layout.packed) + layout.defaults.len();\n",
+            "    crate::tir::call_targets::positional_runtime_candidate(runtime, slots + 1)?;\n",
+            "    Some((runtime, layout))\n",
             "}\n",
         ]
     )
@@ -1553,15 +1630,7 @@ def render_runtime_callables_rs(data: dict) -> str:
             "        _ => None,\n",
             "    }\n",
             "}\n\n",
-            "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
-            "pub(crate) enum GeneratedBuiltinDefaultValue {\n",
-            "    Missing,\n",
-            "    EmptyTuple,\n",
-            "    None,\n",
-            "    Bool(bool),\n",
-            "    Int(i64),\n",
-            "    Str(&'static str),\n",
-            "}\n\n",
+            *_builtin_default_enum("pub(crate)"),
             "#[derive(Clone, Copy)]\n",
             "pub(crate) struct PythonBuiltinFunctionInfo {\n",
             "    pub(crate) public: crate::intrinsics::public_objects_generated::PublicObjectId,\n",

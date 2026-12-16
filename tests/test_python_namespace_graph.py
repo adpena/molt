@@ -182,9 +182,9 @@ def test_aggregation_and_empty_premise_are_immutable() -> None:
         {"entry": source}.get,
     )
     with pytest.raises(TypeError):
-        graph.by_source[source] = frozenset()  # type: ignore[index]
+        graph.by_source[source] = frozenset()  # ty: ignore[invalid-assignment]
     with pytest.raises(FrozenInstanceError):
-        graph.premise(source, frozenset()).foreign_writes = ()  # type: ignore[misc]
+        graph.premise(source, frozenset()).foreign_writes = ()  # ty: ignore[invalid-assignment]
 
 
 def test_incremental_index_matches_whole_graph_in_any_admission_order() -> None:
@@ -436,7 +436,8 @@ def test_escaped_module_values_meet_named_member_stores(tmp_path: Path) -> None:
         graph_python_namespace_writes([later], sources.get, writer=("other", other))
     )
     assert changed is not None and warnings in changed
-    assert "late" in index.premise(warnings, frozenset()).foreign_writes
+    foreign = index.premise(warnings, frozenset()).foreign_writes
+    assert foreign is not None and "late" in foreign
 
     # A flattened walk names the writer of an own escape itself.
     bound = bind_namespace_writer(own, "warnings")
@@ -683,6 +684,51 @@ def test_frame_locals_writer_joins_and_binds_the_policy() -> None:
     [
         # Uses that may write through the proxy, or hand it to code that may.
         ("import sys\ndef f():\n    sys._getframe(1).f_locals['x'] = 1\n", 1),
+        ("def f(frame, key):\n    getattr(frame, key)['x'] = 1\n", 1),
+        (
+            "import builtins\ndef f(frame, key):\n    builtins.getattr(frame, key)['x'] = 1\n",
+            1,
+        ),
+        (
+            "from builtins import getattr as read\ndef f(frame, key):\n    read(frame, key)['x'] = 1\n",
+            1,
+        ),
+        ("def f(obj, key):\n    return getattr(obj, key)\n", 0),
+        ("def f(obj, key):\n    getattr(obj, f'other_{key}')['x'] = 1\n", 0),
+        ("def f(obj, key):\n    proxy = getattr(obj, key)\n    proxy['x'] = 1\n", 1),
+        ("def f(obj, key):\n    getattr(obj, key).update(x=1)\n", 1),
+        ("def f(g):\n    return g.gi_frame\n", 0),
+        ("def f(g):\n    send(g.gi_frame)\n", 1),
+        ("def f(g):\n    return g.gi_frame.f_locals\n", 1),
+        (
+            "import sys\ndef f():\n    read = sys._getframe\n    frame = read(1)\n    return frame.f_code\n",
+            0,
+        ),
+        (
+            "import sys\ndef f():\n    get = sys._getframe\n    caller = get(1)\n    return send(caller)\n",
+            1,
+        ),
+        (
+            "import sys\ndef f():\n    caller = sys._getframe(1)\n    return lambda: caller\n",
+            1,
+        ),
+        (
+            "import sys\ndef f():\n    frame = getattr(sys, '_getframe', None)\n    if frame is None: return\n    caller = frame(2)\n    while caller is not None:\n        caller = getattr(caller, 'f_back', None)\n    return getattr(caller, 'f_lineno', 0)\n",
+            0,
+        ),
+        ("import sys\ndef f(attr):\n    return sink(getattr(sys, attr)(1))\n", 1),
+        (
+            "import sys\ndef f():\n    provider = sys\n    return sink(provider._getframe(1))\n",
+            1,
+        ),
+        ("import sys\ndef f():\n    return sys._getframe(1).f_globals\n", 0),
+        ("import sys\ndef f():\n    return read(sys._getframe(1), key)\n", 1),
+        ("from inspect import currentframe as here\nsink(here())\n", 1),
+        ("def f(tb):\n    sink(tb.tb_frame)\n", 1),
+        ("def f(provider, callback):\n    provider.settrace(callback)\n", 1),
+        ("import sys\ndef f(callback):\n    sys.settrace(callback)\n", 1),
+        ("read = getattr\n", 1),
+        ("def f(frame, key):\n    return getattr(frame, key)['x']\n", 0),
         ("def f(frame):\n    return getattr(frame, 'f_locals')\n", 1),
         (
             "import operator\nread = operator.attrgetter('f_locals')\n",
@@ -997,7 +1043,7 @@ def test_premise_read_log_cuts_off_only_unchanged_scans(
         + [replace(base, foreign_writes=None)]
     )
 
-    def scan(premise: PythonNamespacePremise, owner: object) -> object:
+    def scan(premise: PythonNamespacePremise, owner: PythonSourceKey | None) -> object:
         tree = ast.parse(text, filename=str(path))
         is_package = relative.endswith("__init__.py")
         return _collect_imports_for_graph(

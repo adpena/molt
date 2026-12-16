@@ -10,6 +10,7 @@
 const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_DISCOVERY");
 
 pub mod admission;
+pub mod call_arguments;
 pub mod canonical;
 pub mod catalog_generated;
 pub mod closed_world;
@@ -33,6 +34,6 @@ pub mod value;
 pub use module_names::{ModuleNames, module_names};
 pub use molt_obj_model::python_version::TargetPythonFeature;
 pub use molt_python_text::python_string::PythonString;
-pub use ruff_python_ast::{CmpOp, Operator, UnaryOp};
+pub use ruff_python_ast::{BoolOp, CmpOp, ConversionFlag, Operator, UnaryOp};
 pub use source::{ParseRefusal, ParsedModule, TargetMinor, parse_module};
 pub use tree::{Constant, Ctx, Node, NodeId, Position, SourceKey, Tree};

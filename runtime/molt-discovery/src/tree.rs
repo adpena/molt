@@ -12,7 +12,7 @@
 //! Nodes are addressed by dense [`NodeId`]s in creation (pre-order) order.
 //! Parent links and positions are parallel arrays.
 
-use ruff_python_ast::{BoolOp, CmpOp, Operator, UnaryOp};
+use ruff_python_ast::{BoolOp, CmpOp, ConversionFlag, Operator, UnaryOp};
 
 use crate::PythonString;
 use crate::value::{PyInt, Scalar};
@@ -285,13 +285,13 @@ pub enum Node {
     },
     FormattedValue {
         value: NodeId,
-        conversion: i32,
+        conversion: ConversionFlag,
         format_spec: Option<NodeId>,
     },
     Interpolation {
         value: NodeId,
         text: Box<str>,
-        conversion: i32,
+        conversion: ConversionFlag,
         format_spec: Option<NodeId>,
     },
     JoinedStr {

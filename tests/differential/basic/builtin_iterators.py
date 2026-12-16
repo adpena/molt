@@ -34,3 +34,15 @@ expect_error(lambda: map(lambda x: x))
 expect_error(lambda: list(filter(1, [1])))
 expect_error(lambda: zip(1))
 expect_error(lambda: reversed(1))
+
+
+def longest(words):
+    # A tuple passed to map is one iterable. The omitted max default
+    # must remain distinct from an explicit None on the empty input.
+    try:
+        return max(map(len, words))
+    except ValueError:
+        return "empty"
+
+
+print(longest(("ab", "xyz")), longest(()))
