@@ -357,21 +357,27 @@ fn numeric_fault(code: OpCode, args: &[Value]) -> Option<NumericFault> {
 /// bodies. Verify only the functions actually entered in this frozen module.
 pub struct Program<'a> {
     entry: FunctionId,
-    bodies: Vec<Option<&'a TirFunction>>,
-    // A constructor reads the signature even when nobody enters the body.
-    // Track both states so an edit to either dependency invalidates replay.
-    reads: std::cell::RefCell<HashMap<FunctionId, Admission>>,
+    bodies: Vec<Option<ProgramRow<'a>>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Admission {
-    Signature,
-    Body,
+// A function constructor reads the signature without entering the body.
+// The read set must include it, even if a worker is the only reader.
+struct ProgramRow<'a> {
+    body: &'a TirFunction,
+    read: std::sync::atomic::AtomicBool,
+    verified: std::sync::OnceLock<Result<(), String>>,
 }
 
 impl<'a> Program<'a> {
-    pub fn into_reads(self) -> impl Iterator<Item = FunctionId> + use<> {
-        self.reads.into_inner().into_keys()
+    pub fn into_reads(self) -> impl Iterator<Item = FunctionId> + use<'a> {
+        self.bodies
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                row?.read
+                    .into_inner()
+                    .then(|| FunctionId::from_index(index))
+            })
     }
 
     pub fn new(view: ProgramView<'a>) -> Result<Self, String> {
@@ -404,32 +410,40 @@ impl<'a> Program<'a> {
         }
         Ok(Self {
             entry: view.entry,
-            bodies,
-            reads: Default::default(),
+            bodies: bodies
+                .into_iter()
+                .map(|body| {
+                    body.map(|body| ProgramRow {
+                        body,
+                        read: Default::default(),
+                        verified: Default::default(),
+                    })
+                })
+                .collect(),
         })
     }
 
-    pub fn body(&self, id: FunctionId) -> Result<&'a TirFunction, String> {
-        let body = self
+    fn row(&self, id: FunctionId) -> Result<&ProgramRow<'a>, String> {
+        let row = self
             .bodies
             .get(id.index())
-            .copied()
-            .flatten()
+            .and_then(Option::as_ref)
             .ok_or_else(|| format!("missing compiled body {id:?}"))?;
-        self.reads
-            .borrow_mut()
-            .entry(id)
-            .or_insert(Admission::Signature);
-        Ok(body)
+        row.read.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(row)
+    }
+
+    pub fn body(&self, id: FunctionId) -> Result<&'a TirFunction, String> {
+        Ok(self.row(id)?.body)
     }
 
     fn enter(&self, id: FunctionId) -> Result<&'a TirFunction, String> {
-        let body = self.body(id)?;
-        if self.reads.borrow().get(&id) != Some(&Admission::Body) {
-            verify(body).map_err(|e| format!("function {id:?}: {e}"))?;
-            self.reads.borrow_mut().insert(id, Admission::Body);
-        }
-        Ok(body)
+        let row = self.row(id)?;
+        row.verified
+            .get_or_init(|| verify(row.body).map_err(|e| format!("function {id:?}: {e}")))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        Ok(row.body)
     }
 
     pub fn entry(&self) -> FunctionId {
@@ -443,7 +457,7 @@ impl<'a> Program<'a> {
         entry: FunctionId,
         host: &mut H,
         inputs: &[H::Word],
-        fuel: &std::cell::Cell<usize>,
+        fuel: &std::sync::atomic::AtomicUsize,
         observe: impl FnMut(OpCode),
     ) -> Result<Completion<H::Word, H::Exception>, String> {
         let body = self.enter(entry)?;
@@ -549,7 +563,7 @@ impl<'a, W: Clone> Verified<'a, W> {
         &mut self,
         host: &mut H,
         inputs: &[W],
-        fuel: &std::cell::Cell<usize>,
+        fuel: &std::sync::atomic::AtomicUsize,
         mut observe: impl FnMut(OpCode),
     ) -> Result<Completion<W, H::Exception>, String> {
         // Keep capacity across invocations of the same graph. Never use
@@ -566,10 +580,16 @@ impl<'a, W: Clone> Verified<'a, W> {
             let (next, start) = match transfer {
                 Transfer::Edge(next, incoming) => {
                     let block = body.block(next);
-                    fuel.set(fuel.get().checked_sub(1 + block.ops.len()).ok_or_else(|| {
+                    // Every thread charges the same observation. The counter does
+                    // not publish any other data to the next block.
+                    use std::sync::atomic::Ordering::Relaxed;
+                    fuel.try_update(Relaxed, Relaxed, |left| {
+                        left.checked_sub(1 + block.ops.len())
+                    })
+                    .map_err(|_| {
                         host.fuel_exhausted();
                         format!("fuel exhausted in {} at {next:?}", body.name)
-                    })?);
+                    })?;
                     if incoming.len() != block.args.len() {
                         return Err(format!("argument count at {next:?}"));
                     }
@@ -893,7 +913,7 @@ impl Verified<'_, Value> {
         self.interpret(
             &mut Immutable(super::immutable::immutable_word, Default::default()),
             inputs,
-            &std::cell::Cell::new(fuel),
+            &std::sync::atomic::AtomicUsize::new(fuel),
             observe,
         )
     }
@@ -946,7 +966,7 @@ impl ProgramView<'_> {
             self.entry,
             host,
             inputs,
-            &std::cell::Cell::new(fuel),
+            &std::sync::atomic::AtomicUsize::new(fuel),
             observe,
         )
     }
@@ -1449,8 +1469,12 @@ pub fn check_translation(
     let contradicted = std::cell::Cell::new(false);
     let run = |body: &TirFunction, inputs: &[Value]| {
         let mut host = Immutable(evaluator, Default::default());
-        let execution =
-            Verified::new(body)?.interpret(&mut host, inputs, &std::cell::Cell::new(4096), |_| {});
+        let execution = Verified::new(body)?.interpret(
+            &mut host,
+            inputs,
+            &std::sync::atomic::AtomicUsize::new(4096),
+            |_| {},
+        );
         contradicted.set(host.1.get());
         execution
     };

@@ -1237,6 +1237,17 @@ platform's local time conversion state on both transitions. Wall time,
 entropy and external state can still affect a guest. A mismatch on an
 uncontrolled input requires investigation before attribution.
 
+A shared runtime worker borrows its observation only while executing
+and releasing its call. The runtime origin already owns admission and
+cleanup. Each thread installs its own callback stack, entry count and
+diagnostic site. Function admission, literal and namespace cells, method
+sites, task identities, allocation obligations and the fuel budget belong
+to the whole observation. The owner revokes access and drains readers
+before it consumes the read set or returns the module to the next pass.
+An unattached callback remains a counted refusal. The comparison applies
+only to the observed schedule. It establishes nothing about other
+interleavings.
+
 **Client 1, pass-level text tests.** A fixture is a canonical function
 text (HF-1069), inputs and expected observations. The test runs one
 pass, then checks two things. The pass changed the body (it fired), and
