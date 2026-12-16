@@ -12197,7 +12197,9 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         *,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
+        expected_seconds: int,
     ) -> trunk_landing.RemoteRun:
+        assert expected_seconds == 13
         (gate,) = gates
         assert isinstance(gate.command, tuple)
         sent.append((gate.command, gate.toolchains, commit, purpose))
@@ -12217,6 +12219,8 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         [
             "--repo",
             str(REPO_ROOT),
+            "--expected-seconds",
+            "13",
             "--toolchain",
             "python",
             "--",

@@ -639,7 +639,7 @@ No filesystem quota or CPU isolation follows from a lease.
 
 | State | Transition and independent evidence |
 |---|---|
-| Queued | Rank and arrival order the held ticket. An unlocked ticket has no claimant. |
+| Queued | Projected finish orders the held slot ticket. An unlocked ticket has no claimant. |
 | Writer admitted | A numbered lock grants a build workspace through service stop. A target-free service holds the run lock only. |
 | Resource wait | A direct cell requests development capacity. A landing delegates the request to its batch executor. Neither charges the other path. |
 | Running | The OS holds the grant lock. Its adjacent record names the holder and share. The child receives the grant. |

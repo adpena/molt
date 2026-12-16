@@ -149,13 +149,14 @@ only the targets a BUILD-file edit changes for the same reason.
 The inventory declares eligible execution purposes. The planner supplies
 effects before [placement](host_capacity.md#farm-placement-and-admission).
 Landing and precheck have rank zero, postsubmit one, worker proofs two
-and measurements three. For both a numbered build slot and a CPU and
-memory grant, each ticket sorts by arrival plus one minute per rank, then
-actual arrival. Thus a newer landing can pass a
-postsubmit for one minute. After that, later arrivals cannot pass it. This
-bounds overtaking given finite holders and a polling worker. It gives no
-wall-clock completion bound. The minute is a policy choice comparable to
-the measured 85 s shared-target wait. The numbered lock budgets concurrent
+and measurements three. Tickets sort by arrival plus one minute per
+rank, then actual arrival. Numbered worker slots also charge estimated
+work seconds before breaking ties. Use the sum of the latest passing
+durations on that host, from the same keys that order the gates. For
+unmeasured work, `trunk_landing.py exec` and `trunk_loop.py run` accept
+`--expected-seconds`. Without evidence or a declaration the cost is zero.
+No new arrival can pass an older job after its priority window. A running
+job keeps its grant. The numbered lock budgets concurrent
 builds. The [host capacity transition table](host_capacity.md#farm-placement-and-admission)
 separates workspace admission, resource grants and publication. A separate
 integration lock preserves publication order. A command-free collector

@@ -1482,7 +1482,7 @@ def host_status(
     lines = [f"{host.name} (max_workers {host.max_workers})"]
     for lock, held in sorted(holders.items()):
         lines.append(f"  {lock}: {held}")
-    # Ticket names sort by rank, then arrival: the order waiters admit in.
+    # Ticket names sort by projected finish, then arrival.
     for ticket in sorted(tickets, key=lambda item: Path(item).name):
         lines.append(f"  queued {ticket}")
     lines += [f"  last finished {stream}" for stream in streams]
@@ -1608,6 +1608,20 @@ class FarmDemand:
         return host.proof_build_gb * 1024**3
 
 
+def add_cost_argument(parser: argparse.ArgumentParser) -> None:
+    def positive_seconds(value: str) -> int:
+        seconds = int(value)
+        if seconds < 1:
+            raise argparse.ArgumentTypeError("expected seconds must be positive")
+        return seconds
+
+    parser.add_argument(
+        "--expected-seconds",
+        type=positive_seconds,
+        help="estimate the work of an unseen command for worker slot ordering",
+    )
+
+
 def start(
     args: argparse.Namespace,
     *,
@@ -1691,6 +1705,7 @@ def start(
             "cells": args.cell,
             "run_id": run_id,
             "created_at": datetime.now(UTC).isoformat(),
+            "cost_seconds": getattr(args, "expected_seconds", None) or 0,
             "state": RunState.PREPARING.value,
         }
         record_path = run_root / "run.json"
@@ -3985,6 +4000,7 @@ def _acquire_worker_slot(
     purpose: cross_run.FarmPurpose,
     arrival_ns: int,
     numbered: bool,
+    cost_seconds: int = 0,
     retire_idle: Callable[[int], None] = lambda _index: None,
 ) -> WorkerSlot:
     """Take one of the host's worker locks, waiting for a free one.
@@ -3993,7 +4009,7 @@ def _acquire_worker_slot(
     count bounds the host's concurrent memory (``max_workers`` in
     tools/cross_hosts.toml). A busy host queues the run, as a remote
     execution scheduler queues actions, instead of refusing it. Waiters take
-    slots by creation time adjusted for the purpose's finite head start.
+    slots by projected finish with a finite head start for each purpose.
     When the first poller won, a run waited
     4,807 s while younger runs took slots (2026-12-07). A dead waiter's ticket unlocks and leaves the queue.
 
@@ -4026,7 +4042,15 @@ def _acquire_worker_slot(
             time.sleep(1)
         return WorkerSlot(handle, None)
     queue = stage_root / "trunk-worker.queue"
-    ticket, held = _take_ticket(queue, purpose.slot_rank, arrival_ns=arrival_ns)
+    if type(cost_seconds) is not int or cost_seconds < 0:
+        raise ValueError("invalid farm work estimate")
+    # No job can consume more than the worker service lifetime.
+    ticket, held = _take_ticket(
+        queue,
+        purpose.slot_rank,
+        arrival_ns=arrival_ns,
+        cost_seconds=min(cost_seconds, int(ORPHANED_RUN_AGE.total_seconds())),
+    )
     try:
         while True:
             if _first_in_line(queue, ticket):
@@ -4275,6 +4299,7 @@ def worker(record_path: Path) -> int:
             stage.parent,
             worker_slot_locks(host),
             numbered=demand.shared or not inherited_slot,
+            cost_seconds=record["cost_seconds"],
             purpose=purpose,
             arrival_ns=int(
                 datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
@@ -4285,7 +4310,7 @@ def worker(record_path: Path) -> int:
         slot_acquired_at = datetime.now(UTC)
         print(
             f"farm admission: purpose={purpose} rank={purpose.slot_rank} target={demand.access.value} "
-            f"slot={slot.index} admitted={slot_acquired_at.isoformat()}",
+            f"cost_seconds={record['cost_seconds']} slot={slot.index} admitted={slot_acquired_at.isoformat()}",
             flush=True,
         )
         from molt.file_locks import _release_file_lock
@@ -4654,6 +4679,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--host", required=True)
     run.add_argument("--commit", required=True)
     run.add_argument("--cell", action="append", required=True)
+    add_cost_argument(run)
     run.add_argument("--no-wait", action="store_true")
     run.add_argument(
         "--if-idle",

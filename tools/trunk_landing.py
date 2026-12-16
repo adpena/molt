@@ -14,6 +14,7 @@ import shlex
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -782,12 +783,19 @@ def run_remote(
     *,
     config: GateConfig,
     purpose: FarmPurpose,
+    expected_seconds: int | None = None,
 ) -> "RemoteRun":
     """Run ``gates`` on ``host``, stopping at the first failure; the result
     holds each gate's seconds, the collected ``gate-NNN`` logs in request
     order, and the gates the host deferred to the caller."""
     return _remote_run(
-        repo, commit, gates, config=config, keep_going=False, purpose=purpose
+        repo,
+        commit,
+        gates,
+        config=config,
+        keep_going=False,
+        purpose=purpose,
+        expected_seconds=expected_seconds,
     )
 
 
@@ -871,6 +879,7 @@ def _remote_run(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
+    expected_seconds: int | None = None,
     superseded: Callable[[], bool] | None = None,
 ) -> RemoteRun:
     from molt.disk_capacity import DiskCapacityError
@@ -886,6 +895,7 @@ def _remote_run(
             config=config,
             keep_going=keep_going,
             purpose=purpose,
+            expected_seconds=expected_seconds,
             superseded=superseded,
         )
     except DiskCapacityError as exc:
@@ -981,6 +991,7 @@ def _run_remote(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
+    expected_seconds: int | None = None,
     superseded: Callable[[], bool] | None = None,
     reclaim_bytes: int | None = None,
     placement: dict | None = None,
@@ -1007,14 +1018,15 @@ def _run_remote(
         if gates
         else ()
     )
+    costs = {
+        gate: history.seconds.get(
+            gate_cost_key(_local_command(0, gate, "", repo=repo).argv), 0.0
+        )
+        for gate in gates
+    }
     order = [
         ordinal
-        for ordinal, _gate in cost_order(
-            list(enumerate(gates)),
-            lambda gate: history.seconds.get(
-                gate_cost_key(_local_command(0, gate, "", repo=repo).argv), 0.0
-            ),
-        )
+        for ordinal, _gate in cost_order(list(enumerate(gates)), costs.__getitem__)
     ]
     gates = [gates[ordinal] for ordinal in order]
     gate_resources = tuple(
@@ -1055,6 +1067,8 @@ def _run_remote(
             host=host,
             commit=commit,
             cell=["landing"],
+            expected_seconds=math.ceil(sum(costs[g] for g in gates))
+            or expected_seconds,
         )
         record_path = trunk_loop.start(args, landing=request, repo=repo)
         try:
@@ -1381,6 +1395,7 @@ def exec_remote(argv: Sequence[str]) -> int:
         choices=[value.value for value in CargoTargetAccess],
         help="the command's declared target effect, including none for a toolchain probe",
     )
+    trunk_loop.add_cost_argument(parser)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -1413,6 +1428,7 @@ def exec_remote(argv: Sequence[str]) -> int:
             [gate],
             config=config,
             purpose=purpose,
+            expected_seconds=args.expected_seconds,
         )
         seconds, logs = run.seconds, run.logs
         if run.deferred:
