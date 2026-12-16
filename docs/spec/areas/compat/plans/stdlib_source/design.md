@@ -643,6 +643,25 @@ explicit open defects, never fallback providers for migrated names. At the final
 outcome there are no not-yet-migrated Python rows and `src/molt/stdlib` contains
 only C glue or compiler-private support with a documented producer.
 
+**Namespace evidence (HF-1166, 2026-12-16).** Comparing module-level
+imports with the 3.15.2 AST across the 321 failing Python-owned providers
+found 113 local sources importing `annotations` from `__future__` where
+the pin does not, 18 with the opposite difference, two with that import in
+both and 188 with neither. A string search misclassifies the documentation
+in `pydoc_data.topics`. These counts measure source differences. Only an
+executed module can establish the resulting namespace. Preserve upstream
+imports and their actual bindings, including future-feature objects.
+
+**Callable custody (HF-1035).** Module ownership determines the admitted
+source. A callable takes its execution kind from its defining provider and
+keeps it through aliases and re-exports. Assigning every binding in a glue
+module the native kind would hide real Python frames. Today `_struct` and
+`_pickle` import ten Python functions from their public consumers. Restore
+the dependency direction by generating those native exports from the
+provider declarations and compiling the public modules from the pin. A
+release differential must check type, callability and identity across the
+re-export, together with observable frame and callback behavior.
+
 Generate a compact source catalog alongside the consumed sources. Dense
 `StdlibModuleId` and `StdlibReleaseId` index flat tuples of source records.
 Generate their closed Python enum types from the captured catalog through the
