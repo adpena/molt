@@ -3420,10 +3420,10 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             String,
             molt_passes::tir::ReplayInputs,
             ObservationHeader,
-            molt_passes::tir::ReplayScope,
+            (molt_passes::tir::ReplayScope, std::num::NonZeroU32),
             Option<ObservationHeader>,
         );
-        let (path, pipeline, inputs, (exit, stdout_len, stderr_len), scope, compiled): Request =
+        let (path, pipeline, inputs, (exit, stdout_len, stderr_len), (scope, steps), compiled): Request =
             serde_json::from_str(&header).map_err(|e| e.to_string())?;
         let mut expected = vec![
             0;
@@ -3511,7 +3511,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                     methods: Mutex::default(),
                     functions: Mutex::default(),
                     reached: Mutex::default(),
-                    fuel: AtomicUsize::new(1_000_000),
+                    fuel: AtomicUsize::new(steps.get() as usize),
                     exhausted: AtomicBool::default(),
                     cache_sites: Default::default(),
                     checks: AtomicUsize::default(),
