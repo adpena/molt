@@ -27,7 +27,8 @@ pub(crate) fn type_name(ty: &TirType) -> String {
         TirType::List(inner) => format!("list[{}]", type_name(inner)),
         TirType::Dict(key, value) => format!("dict[{},{}]", type_name(key), type_name(value)),
         TirType::Set(inner) => format!("set[{}]", type_name(inner)),
-        TirType::Tuple(items) => {
+        TirType::Tuple(None) => "tuple[...]".to_string(),
+        TirType::Tuple(Some(items)) => {
             let inner = items.iter().map(type_name).collect::<Vec<_>>().join(",");
             format!("tuple[{inner}]")
         }

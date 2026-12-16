@@ -574,7 +574,7 @@ fn late_dynamic_fact_widens_the_entire_argument_chain() {
 fn recursive_constructor_facts_stabilize_without_growing_nested_bottom() {
     for constructor in [OpCode::BuildTuple, OpCode::BoxVal, OpCode::GetIter] {
         let wrap = |inner| match constructor {
-            OpCode::BuildTuple => TirType::Tuple(vec![inner]),
+            OpCode::BuildTuple => TirType::Tuple(Some(vec![inner])),
             OpCode::BoxVal => TirType::Box(Box::new(inner)),
             OpCode::GetIter => TirType::Iterator(Box::new(inner)),
             _ => unreachable!(),
