@@ -293,6 +293,14 @@ def provision_script(host, *, repository: str, commit: str) -> str:
 
     uv = host_uv(host)
     uv_version = tool_release("uv", _REPO_ROOT).version
+    # Resolve after checkout and sync. The controller may pin a different
+    # release, and a tier-1-only selection misses worker-requested oracles.
+    oracle_pins = (
+        "from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS as versions; "
+        "from molt.python_interpreter import parse_target_python_version, target_release_request; "
+        "pins = [target_release_request(parse_target_python_version(v)).selector for v in versions]; "
+        "print(*pins, sep=chr(10))"
+    )
     checkout = host.checkout
     if host.is_windows and not (host.target or "").startswith("x86_64-"):
         # The vswhere query below names the x64 MSVC component; an ARM64 host
@@ -351,6 +359,10 @@ Set-Location -LiteralPath {ps(checkout)}
 & rustup show active-toolchain
 if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
 & $uv sync --locked --group dev
+if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
+$pins = @(& $uv run --locked python -B -c {ps(oracle_pins)})
+if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
+& $uv python install --no-bin @pins
 if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
 & $uv run --locked molt doctor --json --strict
 if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
@@ -423,6 +435,8 @@ git -C {shlex.quote(checkout)} checkout --quiet --detach {commit}
 cd {shlex.quote(checkout)}
 rustup show active-toolchain
 "$uv" sync --locked --group dev
+pins=$("$uv" run --locked python -B -c {shlex.quote(oracle_pins)})
+"$uv" python install --no-bin $pins
 "$uv" run --locked molt doctor --json --strict
 """
 
@@ -1403,25 +1417,13 @@ def prepare_checkouts(
         ["git", "-C", host.checkout, "worktree", "add", "--detach", path, commit]
         for path, commit in ((checkout, subject), (control, controller))
     ]
-    if host.is_windows:
-        # PowerShell's argv wrapper already exits on the first command failure.
-        script = "\n".join(
-            [*(remote_argv(host, argv) for argv in (*imports, *adds)), then]
-        )
-    else:
-        # The two worktrees are independent checkouts: add them together.
-        script = "\n".join(
-            [
-                "set -e",
-                *(remote_argv(host, argv) for argv in imports),
-                *(
-                    f"({remote_argv(host, argv)}) >&2 & a{i}=$!"
-                    for i, argv in enumerate(adds)
-                ),
-                "r=0; wait $a0 || r=$?; wait $a1 || r=$?; test $r -eq 0",
-                then,
-            ]
-        )
+    # Both adds mutate one worktree registry. A sibling Git process
+    # can read commondir between creation and its first write.
+    commands = [remote_argv(host, argv) for argv in (*imports, *adds)]
+    if not host.is_windows:
+        # Reserve stdout for the description even when an import prints ids.
+        commands = ["set -e", *[f"({command}) >&2" for command in commands]]
+    script = "\n".join([*commands, then])
     raw = transport.shell_command(script, timeout=180 * (len(imports) + 3))
     lines = raw.splitlines()
     if not lines:

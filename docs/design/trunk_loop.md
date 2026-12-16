@@ -55,8 +55,10 @@ doctor judged pre-fix code and reported an error that main had already removed.
 The farm checkout is tool-owned. Provision refuses a checkout with tracked edits
 (exit 2 on POSIX), because doctor would judge them instead of `COMMIT`, and it
 never discards them.
-uv owns bootstrap Python and dependencies; the inventory cannot select a
-hand-made interpreter. Host-side Python entry points use
+After sync, the selected commit projects every supported target to its
+exact CPython release. The pinned uv installs those oracles before doctor
+with `--no-bin`, leaving user commands unchanged. Tier selection limits
+scheduled proofs. Workers can request any supported target. Host-side Python entry points use
 `uv run --locked python -B` in the selected checkout. The existing immutable
 development-image publisher still owns proof environments and their admission.
 Provisioning requires only what the farm cells need. The commands farm hosts run
