@@ -1452,6 +1452,39 @@ mod tests {
     }
 
     #[test]
+    fn leaving_a_module_handler_clears_the_exception_on_its_own_module() {
+        let initializer = script(concat!(
+            "for item in items:\n",
+            "    try:\n        check(item)\n",
+            "    except ValueError as problem:\n        break\n",
+        ))
+        .unwrap();
+        let ops = &initializer.function.ops;
+        let mut clears = 0;
+        for (index, op) in ops.iter().enumerate() {
+            if op.kind != OpKind::ModuleDelGlobal {
+                continue;
+            }
+            let module = &op.args.as_ref().unwrap()[0];
+            let store = ops[..index]
+                .iter()
+                .rev()
+                .find(|op| op.kind == OpKind::ModuleSetAttr)
+                .unwrap();
+            let args = store.args.as_ref().unwrap();
+            assert_eq!(&args[0], module);
+            assert!(
+                ops[..index].iter().any(|op| {
+                    op.kind == OpKind::ConstNone && op.out.as_ref() == Some(&args[2])
+                })
+            );
+            clears += 1;
+        }
+        assert!(clears > 0);
+        assert!(!ops.iter().any(|op| op.kind == OpKind::FrameHomeStore));
+    }
+
+    #[test]
     fn chained_module_stores_take_one_rhs_value_in_source_order() {
         let initializer = script(concat!(
             "left = obj.field = mapping[key] = right = compute()\n",

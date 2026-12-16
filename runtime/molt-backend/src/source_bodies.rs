@@ -961,8 +961,7 @@ impl<'t> Emitter<'t> {
 
     fn statement_node(&mut self, id: NodeId) -> Lowered<StatementExit> {
         let pos = self.statement_line(id)?;
-        let suite = self.callable_scope.is_some() || self.class_namespace.is_some();
-        let framed = suite || self.module.is_some();
+        let framed = self.callable_scope.is_some() || self.module.is_some();
         match self.tree.node(id) {
             Node::Expr { value } => {
                 if let Some((receiver, pairs)) = self.dictionary_update(*value) {
@@ -1033,11 +1032,11 @@ impl<'t> Emitter<'t> {
                 iter,
                 body,
                 orelse,
-            } if suite => self.for_loop(*is_async, *target, *iter, body, orelse, pos),
-            Node::While { test, body, orelse } if suite => {
+            } if framed => self.for_loop(*is_async, *target, *iter, body, orelse, pos),
+            Node::While { test, body, orelse } if framed => {
                 self.while_loop(*test, body, orelse, pos)
             }
-            Node::Break | Node::Continue if suite => {
+            Node::Break | Node::Continue if framed => {
                 if !self
                     .regions
                     .iter()
@@ -1057,14 +1056,14 @@ impl<'t> Emitter<'t> {
                 is_async,
                 items,
                 body,
-            } if suite => self.with_items(items, body, *is_async, pos),
+            } if framed => self.with_items(items, body, *is_async, pos),
             Node::Try {
                 is_star,
                 body,
                 handlers,
                 orelse,
                 finalbody,
-            } if suite => self.try_statement(body, handlers, orelse, finalbody, *is_star, pos),
+            } if framed => self.try_statement(body, handlers, orelse, finalbody, *is_star, pos),
             Node::Return { value } => {
                 if self.module.is_some() {
                     return Err(BodyRefusal::Statement);

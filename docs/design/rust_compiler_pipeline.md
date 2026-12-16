@@ -3259,6 +3259,20 @@ once. In the HF-1033 probe the outer module-name check in `test.support`
 obscured the refused raise. The initializer now publishes the first inner
 refusal recorded by the shared emitter, as callable lowering does.
 
+A live execution frame owns loops and protected regions. A lexical scope
+owns the place where an exception target is stored. These are independent
+facts. A module has a frame and the binding lives in the module dictionary.
+Bind through ordinary assignment, then publish None and delete from that
+same module on every handler exit, including a break through the handler.
+An initializer still cannot return from a function. The module handler
+witness checks both the destination of cleanup and absence of a local home.
+
+Linux 011370ad at 26ac582fda lowered 164/195 modules in the staged source
+control, up from 126 with no losses. It produced 867,312 ops across 4,885
+functions in 12.498 s cold. This remains a partial front-end result. Of 31
+first refusals, 11 try statements, seven for loops and one while loop reached
+the callable-only restriction on regions.
+
 Precompiled standard-library code follows the same rule. Code and checked import
 summaries can be shared by content. A mutable Python object created by an initializer
 belongs to that interpreter's initialized namespace. The pinned upstream
