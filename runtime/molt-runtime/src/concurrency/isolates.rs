@@ -2559,12 +2559,11 @@ fn run_shared_thread(
             payload_failed
         };
         #[cfg(test)]
-        let run = || match crate::runtime_state(execution.token())
-            .reference_document
-            .get()
-        {
-            Some(document) => document.with_thread(run),
-            None => run(),
+        let run = || {
+            crate::tir_reference::WorkerDocument::with_thread(
+                crate::runtime_state(execution.token()),
+                run,
+            )
         };
         let payload_failed = run();
         drop(execution);

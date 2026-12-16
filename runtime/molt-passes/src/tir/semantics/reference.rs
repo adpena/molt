@@ -530,6 +530,17 @@ struct Caller<'a, W, P> {
     values: HashMap<ValueId, W>,
 }
 
+/// At a resumed call the proof belongs to the suspended caller, even
+/// though the callee is still the active body when its result is checked.
+#[cold]
+fn step_error(body: &TirFunction, block: BlockId, index: usize, error: String) -> String {
+    let op = &body.block(block).ops[index];
+    format!(
+        "{} at {block:?}/{index} {:?} {:?} {:?} {:?} callee {:?}: {error}",
+        body.name, op.opcode, op.origin, op.runtime, op.source_span, op.callee
+    )
+}
+
 enum Transfer<W> {
     Edge(BlockId, Vec<W>),
     Resume(BlockId, usize),
@@ -602,6 +613,7 @@ impl<'a, W: Clone> Verified<'a, W> {
             };
             let block = body.block(next);
             for (index, op) in block.ops.iter().enumerate().skip(start) {
+                let at_site = |error| step_error(body, next, index, error);
                 // Expansion already loaded the closure as an explicit
                 // parameter. The leading callable publishes the frame only.
                 let expanded = op.opcode == OpCode::DirectCall;
@@ -648,9 +660,11 @@ impl<'a, W: Clone> Verified<'a, W> {
                         incoming.push(lookup(values, id)?);
                     }
                     observe(op.opcode);
-                    let witness = host.begin_step(op, &incoming)?;
-                    host.prepare_call(body, callee, &mut incoming)?;
-                    host.enter_activation(callable.as_ref(), &incoming)?;
+                    let witness = host.begin_step(op, &incoming).map_err(at_site)?;
+                    host.prepare_call(body, callee, &mut incoming)
+                        .map_err(at_site)?;
+                    host.enter_activation(callable.as_ref(), &incoming)
+                        .map_err(at_site)?;
                     callers.push(Caller {
                         temporaries: std::mem::replace(
                             &mut temporaries,
@@ -670,7 +684,7 @@ impl<'a, W: Clone> Verified<'a, W> {
                 for id in &op.operands {
                     args.push(lookup(values, id)?);
                 }
-                let witness = host.begin_step(op, args)?;
+                let witness = host.begin_step(op, args).map_err(at_site)?;
                 let seed = opcode_sccp_constant_seed_rule_table(op.opcode);
                 let effect = if seed != SccpConstantSeedRule::None
                     || crate::tir::op_kinds_generated::opcode_owned_literal_payload_kind_table(
@@ -694,19 +708,15 @@ impl<'a, W: Clone> Verified<'a, W> {
                 } else {
                     host.apply(body, op, args)
                 }
-                .map_err(|error| {
-                    format!(
-                        "{} at {next:?}/{index} {:?} {:?} {:?} {:?}: {error}",
-                        body.name, op.opcode, op.origin, op.runtime, op.source_span
-                    )
-                })?;
+                .map_err(at_site)?;
                 observe(op.opcode);
                 let result = match &effect {
                     Effect::One(word) | Effect::Pair(word, _) => Some(word),
                     Effect::Many(words) => words.first(),
                     Effect::Done | Effect::Raised(_) | Effect::Taken(_) => None,
                 };
-                host.finish_step(op, witness, result, matches!(effect, Effect::Raised(_)))?;
+                host.finish_step(op, witness, result, matches!(effect, Effect::Raised(_)))
+                    .map_err(at_site)?;
                 if let [input] = op.operands.as_slice()
                     && temporaries.published.contains(input)
                 {
@@ -825,7 +835,8 @@ impl<'a, W: Clone> Verified<'a, W> {
                         caller.witness,
                         returned.first(),
                         matches!(exit, Terminator::Unwind),
-                    )?;
+                    )
+                    .map_err(|error| step_error(caller.body, caller.block, caller.call, error))?;
                     temporaries = caller.temporaries;
                     if (call.results.is_empty()
                         || call
