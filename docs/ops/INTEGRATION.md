@@ -723,7 +723,9 @@ next-key` cannot hand out a key twice. `land` refuses a ledger lane with
   request (`queue withdraw`) and land one lane with both edits. Enrollment of a managed `lane/<slug>` is a cooperative handoff:
 stop editing it until the request closes. Its canonical lane record, exact
 worktree and tip must match. The runner automatically retires the managed lane
-through `lane retire` after publication. `land --fast` ends the managed lane
+through `lane retire` after publication. A publishing `land --fast` requires
+a nonempty `--subject` and checks the command arguments before waiting for
+the main writer lease. `land --fast` ends the managed lane
 it publishes the same way (`molt_dev_lanes.retire_landed_lane`, bound to the
 landed tip and enrolled worktree, so a commit after the landing keeps the lane
 and the warning names `lane retire`). Ordinary branches and detached
@@ -840,8 +842,11 @@ flag. Deployment drains the old runner and pending requests before publishing th
 controller update. Any late v1 request is refused and preserved for explicit
 reconciliation under the existing runner lock, never silently reinterpreted.
 
-Each result records one status from a closed set (`LandingStatus` in
-`tools/molt_dev_queue.py`): `landed`, `landed_retirement_failed`, `failed`, `conflict` or `withdrawn`.
+Each result records a `LandingStatus` from `tools/molt_dev_queue.py`.
+A confirmed infrastructure stop records `stopped` with its stage and reason.
+For example, a changed-crate disk or toolchain admission stop releases the
+requests for resubmission without bisecting the batch. Only a candidate
+failure can attribute a failed check to a change.
 `queue withdraw <request-id>... --reason TEXT` closes pending requests without
 testing them and records the reason as the result's detail. It takes the
 runner lock, which a runner holds for each batch, so it never edits a batch

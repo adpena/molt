@@ -9421,6 +9421,21 @@ def _land_fast(drv, lane: Path, *extra: str) -> int:
     return args.func(args)
 
 
+def test_land_fast_requires_subject_before_waiting_for_main(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+
+    def unexpected_lease(repo: Path, *, wait: bool) -> None:
+        pytest.fail("invalid fast landing requested the main writer lease")
+
+    monkeypatch.setattr(drv, "integration_lease", unexpected_lease)
+    _, work = origin_and_clone
+    with pytest.raises(DriverError, match="needs --subject"):
+        _land_fast(drv, work, "--subject", "  ")
+
+
 def _remote_main(work: Path) -> str:
     return _git(work, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
 

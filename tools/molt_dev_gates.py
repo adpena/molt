@@ -172,6 +172,7 @@ def _classify_gate(
     *,
     cancel_requested: bool,
     cargo_target_access: CargoTargetAccess,
+    selected: SelectedGate | None = None,
 ) -> dict[str, Any]:
     """Project the actual guard result through the shared failure authority.
 
@@ -241,6 +242,25 @@ def _classify_gate(
     )
     if reason == "command failed":
         reason = f"exit {guard.returncode}"
+        if selected is not None and guard.returncode == 2:
+            import shlex
+            from tools.check_changed_crate_tests import COMMAND, terminal_result
+
+            # A usage error, another tool's exit 2 or a test printing JSON
+            # cannot declare a stopped gate. Guard closure takes priority.
+            command = selected.command
+            argv = tuple(shlex.split(command)) if isinstance(command, str) else command
+            if argv[: len(COMMAND)] == COMMAND:
+                result = terminal_result(outcome.stdout)
+                if (
+                    result
+                    and result.get("status") == "stopped"
+                    and result.get("admission") in ("disk", "toolchain")
+                ):
+                    scope, reason = (
+                        "global",
+                        f"changed-crate {result['admission']} admission stopped",
+                    )
     cancelled = reason == "executor cancellation"
     return {
         "status": (
@@ -1967,25 +1987,16 @@ def _isolate_tests(
 def _failed_cargo_tests(ordinal: int, log_dir: Path) -> Path | None:
     """The stdout log of a failed changed-crate-tests run whose last line
     names its failed tests (``failed_tests``), or None."""
-    from tools.check_changed_crate_tests import SCHEMA
+    from tools.check_changed_crate_tests import terminal_result
 
     log = (
         last_gate_attempt_directory(log_dir, ordinal) / f"gate-{ordinal:03d}.stdout.log"
     )
     try:
-        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        record = terminal_result(log.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return None
-    last = next((line for line in reversed(lines) if line.startswith("{")), None)
-    try:
-        record = json.loads(last) if last is not None else None
-    except ValueError:
-        return None
-    if (
-        isinstance(record, dict)
-        and record.get("schema") == SCHEMA
-        and record.get("failed_tests")
-    ):
+    if record and record.get("failed_tests"):
         return log
     return None
 
@@ -2003,24 +2014,20 @@ def _isolate_cargo_tests(
     and the flake is recorded."""
     import shlex
 
-    from tools.check_changed_crate_tests import RERUN_OPTION
+    from tools.check_changed_crate_tests import COMMAND, RERUN_OPTION, terminal_result
 
     shown = display(gate.command)
     # The log names the failed tests, so the crate-test tool reruns them
     # itself. Appending the option to the gate's own command put it after a
     # consumer gate's `--` as a path, and `git ls-files` refused it (exit 128,
     # molt-linux 2026-12-11).
-    rerun = ("python", "tools/check_changed_crate_tests.py", RERUN_OPTION, str(log))
+    rerun = (*COMMAND, RERUN_OPTION, str(log))
     command: str | tuple[str, ...] = (
         shlex.join(rerun) if isinstance(gate.command, str) else rerun
     )
-    record = json.loads(
-        next(
-            line
-            for line in reversed(log.read_text(encoding="utf-8").splitlines())
-            if line.startswith("{")
-        )
-    )
+    record = terminal_result(log.read_text(encoding="utf-8"))
+    if not record or not record.get("failed_tests"):
+        raise DriverError(f"lost the failed cargo test selection from {log}")
     tests = [name for rerun in record["failed_tests"] for name in rerun["tests"]]
     runtime.say(
         f"    retry alone: {len(tests)} failed Rust test(s) of {shown}: "
@@ -2196,6 +2203,7 @@ def _run_serial_gate(
             runtime.toolchain_policies,
             cancel_requested=runtime.cancelled(),
             cargo_target_access=gate.cargo_target_access,
+            selected=gate,
         )
         if outcome.guard_result.timed_out:
             runtime.timed_out.add(gate)
@@ -2757,6 +2765,7 @@ def _run_executor_block(
                 runtime.toolchain_policies,
                 cancel_requested=cancel.is_set() or runtime.cancelled(),
                 cargo_target_access=command.gate.cargo_target_access,
+                selected=command.gate,
             )
             record["executed_argv"] = list(outcome.guard_result.args)
             record["child_cpu_seconds"] = outcome.guard_result.child_cpu_seconds
