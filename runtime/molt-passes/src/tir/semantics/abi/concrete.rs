@@ -11,7 +11,7 @@ pub fn evaluate_word(
     match action {
         Op::ReadInt if !abi::is_int_bits(input) => return None,
         Op::ReadBool if !abi::is_bool_bits(input) => return None,
-        Op::ReadFloat if !abi::is_float_bits(input) => return None,
+        Op::ReadFloat | Op::FloatSqrt if !abi::is_float_bits(input) => return None,
         Op::BoxInt if !abi::fits_inline_int(input as i64) => return None,
         Op::None => return None,
         _ => {}
@@ -22,6 +22,7 @@ pub fn evaluate_word(
             WordResult::Integer(raw) => abi::box_int_bits(raw as i64) as u64,
             WordResult::Boxed(bits) | WordResult::FloatBits(bits) => bits,
             WordResult::IntToFloat(raw) => abi::box_float_bits((raw as i64) as f64) as u64,
+            WordResult::FloatSqrt(bits) => abi::box_float_bits(f64::from_bits(bits).sqrt()) as u64,
         },
     )
 }

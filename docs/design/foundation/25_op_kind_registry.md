@@ -1724,6 +1724,9 @@ Use the same differential entry for three questions on a file list.
   change. Reclaim each anonymous file range after its comparison,
   including on disagreement. Reporting stdout before stderr
   does not establish temporal order between the streams.
+  On an exit mismatch, include the pending exception type seen before
+  main reports it. Read stored metadata without invoking guest formatting.
+  Only the observed streams and status contribute to the fingerprint.
 * Check the same corpus after a change with
   `--tir-reference --tir-baseline before.json --json-output after.json`.
   Compare the SHA-256 of each length-prefixed byte stream followed by the
@@ -1921,6 +1924,20 @@ ShortAsciiSnapshot directly as CallRuntime. Its compiler-only import
 declares a boxed argument and a borrowed result in `runtime_abi.toml`.
 The generated invocation accepts both the inline integer and None
 without exposing a new Python callable.
+
+The word table also selects raw `FloatSqrt` for both judge hosts and
+the backend walker. A raw f64 carries its own word. The concrete
+primitive checks that representation before computing the IEEE root.
+The late-TIR domain branch owns Python's negative-input exception.
+Previously the immutable judge repeated that branch and the runtime
+judge sought a boxed call for this instruction in
+`basic/closed_world_math_direct.py`.
+
+The wire table assigns `ExceptionFieldIndex` to a proven exception
+member load. Both the walker and the runtime judge decode that payload
+in the shared ABI bindings. The judge calls the site's existing
+`exception_field_get` body for the owned result or pending exception.
+A proven member has no name lookup or positional Python call.
 
 A builtin with a dedicated wire kind selects that entry before generic
 builtin lookup. Method cache sites belong to the immutable execution

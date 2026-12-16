@@ -318,6 +318,7 @@ _WORD_OPERATIONS = {
     "read_float": "ReadFloat",
     "box_int": "BoxInt",
     "int_to_float": "IntToFloat",
+    "float_sqrt": "FloatSqrt",
 }
 _RUNTIME_ARGUMENT_RULES = {
     "read_item": "ReadItem",
