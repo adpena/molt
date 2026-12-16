@@ -1000,6 +1000,16 @@ cut to retire its callers, adapters or duplicate data before landing it.
 Use ordinary build and run witnesses that fail if the retired producer is
 called. The process census records which entry points still start CPython.
 
+### Discovery progress on 2026-12-15
+
+HF-1164. An import write points to its alias. The parent statement supplies
+the projection and timing. Reachability joins possible identities by union.
+A deferred declaration retains its candidate and the unknown alternative,
+so a provider constant cannot remove an edge before resolution. The scanner
+still visits the import. Initializer emission and publication remain open.
+The pinned CPython 3.15.2 resolver reads the target at use
+(`Objects/lazyimportobject.c` lines 418–519, PSF license).
+
 ### Progress on 2026-12-14
 
 | Authored Python lines from Git | Main `717d32d242` | Held front half `f97bfe6f2f` and cutover `c9c90aa3f9` |

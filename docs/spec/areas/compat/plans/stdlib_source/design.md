@@ -462,7 +462,12 @@ observable effect. Let a sealed summary discharge a read at image construction
 when no reachable writer can change it. Reopen the dependency on a conflicting
 writer. A deferred import retains its target in the image and does not publish
 an initialized-module fact. Bootstrap and PEP 810 share the typed initialization
-obligation. The 27 syntax refusals are a compiler capability gap. The migration
+obligation. The 27 syntax refusals are a compiler capability gap.
+The 2026-12-15 join of 321 failing Python providers to the pinned census
+reaches lazy syntax in 262 required-import closures and the missing C
+provider for `_sre` in 219. The counts overlap. Of those 262, 239 reach
+`collections`. HF-1164 separates possible import identities from initialized
+values in discovery. It does not yet enable a provider change. The migration
 admits zero patches for them. A separately approved subset patch requires an
 upstream digest, a rule and an expiry witness, and retires when that rule closes.
 Share immutable body inputs across programs. Keep each program's roots, writers

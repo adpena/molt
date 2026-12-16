@@ -96,10 +96,8 @@ pub enum WriteSource {
     Parameter(NodeId),
     /// The function or class object a definition statement creates.
     Definition(NodeId),
-    /// An `import` alias.
+    /// An alias. Its parent owns both the projection and the initialization policy.
     Import(NodeId),
-    /// A `from ... import` alias.
-    ImportFrom(NodeId),
     /// The exception an `except ... as` handler binds.
     Exception(NodeId),
     /// An augmented assignment's result (`x += v`, the target node).
@@ -772,7 +770,7 @@ impl Builder<'_> {
                         continue;
                     }
                     let bound = asname.clone().unwrap_or_else(|| name.clone());
-                    self.write(&bound, alias, WriteSource::ImportFrom(alias));
+                    self.write(&bound, alias, WriteSource::Import(alias));
                 }
             }
             Node::Global { .. } | Node::Nonlocal { .. } | Node::Pass => {}
