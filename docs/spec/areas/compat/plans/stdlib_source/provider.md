@@ -3,11 +3,13 @@
 - **Author** Alejandro Peña
 - **Date** 2026-11-21
 - **Status** Approved with the integrator's November 21 decisions
-- **Status 2026-12-13** HF-1166 first cohort covers 52 encoding modules that
-  build compact maps, plus UTF-8. Other families remain open. The general
-  catalog, resource and patch requirements below describe the intended scope.
+- **Status 2026-12-15** HF-1166. The release inventory in
+  `config/cpython_stdlib_members.json` admits 69 encoding sources each for
+  3.12.16 and 3.13.18, and 70 each for 3.14.10 and 3.15.2. All four also
+  admit `selectors.py` (d586105c56). These are source counts. They do not
+  certify the runtime behavior of the full import closure.
 
-## First cohort
+## Current source custody
 
 The member receipts in `config/cpython_stdlib_members.json` bind each file to
 its exact release, revision, Git blob and SHA-256. On a pin update, verify the
