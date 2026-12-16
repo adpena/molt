@@ -1388,6 +1388,31 @@ def gate_environment(
     return env
 
 
+@contextmanager
+def integration_lease(repo: Path, *, wait: bool) -> Iterator[float]:
+    """Hold the same main writer lease from base selection through publication."""
+    lock_path = _integration_lock_path(repo)
+    acquisition_started = time.monotonic()
+    if wait:
+        # The landing queue's runner waits out another integrator's
+        # landing; an interactive integrate still refuses at once.
+        _say("    waiting for the repository integration lock")
+        handle = _acquire_file_lock(
+            lock_path, timeout_s=None, timeout_message="", poll_s=2.0
+        )
+    else:
+        handle = _try_acquire_file_lock(lock_path)
+    if handle is None:
+        raise DriverError(
+            "another integration owns this Git repository; no fetch or gates ran. "
+            "Retry after it finishes; do not remove the integration lock file."
+        )
+    try:
+        yield time.monotonic() - acquisition_started
+    finally:
+        _release_file_lock(handle)
+
+
 def cmd_integrate(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     progress = _IntegrationProgress()
@@ -1398,31 +1423,13 @@ def cmd_integrate(args: argparse.Namespace) -> int:
         if args.dry_run:
             returncode = _integrate_exclusive(args, progress=progress)
             return returncode
-        lock_path = _integration_lock_path(repo)
-        acquisition_started = time.monotonic()
-        if args.wait_for_lock:
-            # The landing queue's runner waits out another integrator's
-            # landing; an interactive integrate still refuses at once.
-            _say("    waiting for the repository integration lock")
-            handle = _acquire_file_lock(
-                lock_path, timeout_s=None, timeout_message="", poll_s=2.0
-            )
-        else:
-            handle = _try_acquire_file_lock(lock_path)
-        if handle is None:
-            raise DriverError(
-                "another integration owns this Git repository; no fetch or gates ran. "
-                "Retry after it finishes; do not remove the integration lock file."
-            )
-        try:
+        with integration_lease(repo, wait=args.wait_for_lock) as elapsed:
             progress.emit(
                 "integration_lock_acquired",
-                acquisition_seconds=time.monotonic() - acquisition_started,
+                acquisition_seconds=elapsed,
             )
             returncode = _integrate_exclusive(args, progress=progress)
             return returncode
-        finally:
-            _release_file_lock(handle)
     except BaseException as exc:
         error = exc
         _restore_unpublished_citations(repo, progress)
@@ -1691,7 +1698,9 @@ def _integrate_exclusive(
                 f"    data readers left to postsubmit ({len(left)}): "
                 "presubmit runs importers"
             )
-    remote_ran: list[SelectedGate] = []
+    # One completion list spans both executors. A main advance during local
+    # admission interrupts publication, but leaves completed farm gates proven.
+    passed: list[SelectedGate] = []
     remote_seconds: list[tuple[float, str]] = []
     failures: list[str] = []
     if farm_host and not dry:
@@ -1723,7 +1732,7 @@ def _integrate_exclusive(
                 purpose=FarmPurpose.LANDING,
             )
             remote_seconds = list(farm_run.seconds)
-            remote_ran = [
+            passed = [
                 gate
                 for ordinal, gate in enumerate(remote_gates)
                 if (
@@ -1781,7 +1790,6 @@ def _integrate_exclusive(
         _assert_integration_source(git, selected_commit)
     gate_seconds: list[tuple[float, str]] = list(remote_seconds)
     gate_logs: Mapping[str, Path] = {}
-    local_passed: Sequence[SelectedGate] = ()
     if dry:
         for gate in gate_cmds:
             _assert_integration_source(git, selected_commit)
@@ -1813,7 +1821,7 @@ def _integrate_exclusive(
                 deferred=prepared.deferred,
                 gate_timeout=FAST_LANDING_BUDGET.seconds if keep_going else None,
             )
-            runtime = replace(runtime, retry_failures=not keep_going)
+            runtime = replace(runtime, retry_failures=not keep_going, passed=passed)
             gate_logs = runtime.passed_logs
             try:
                 run_selected_gates(
@@ -1840,7 +1848,7 @@ def _integrate_exclusive(
                     git,
                     base=upstream_before,
                     commit=selected_commit,
-                    gates=runtime.passed,
+                    gates=passed,
                     seconds=gate_seconds,
                     logs=gate_logs,
                     controller=progress.controller,
@@ -1851,7 +1859,6 @@ def _integrate_exclusive(
                     f"{upstream_ref} advanced during gates for {git.short(selected_commit)}",
                     tested_tree=tested_tree,
                 ) from exc
-            local_passed = runtime.passed
             if keep_going:
                 unproved.extend(
                     f"red landing gate reached its {FAST_LANDING_BUDGET.seconds:g} s deadline: "
@@ -1865,7 +1872,6 @@ def _integrate_exclusive(
     verdict = None
     if not dry:
         _assert_integration_source(git, selected_commit)
-        passed = [*remote_ran, *local_passed]
         stop_reason = StopReason.INCOMPLETE
         if keep_going:
             verdict = main_red_verdict(paths)

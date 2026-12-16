@@ -138,6 +138,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/runtime/molt-runtime-http/src/attached_exports_generated/functions_logging.rs" merge=binary
 "/runtime/molt-runtime-ipaddress/src/attached_exports_generated/ipaddress.rs" merge=binary
 "/runtime/molt-runtime-itertools/src/attached_exports_generated/itertools.rs" merge=binary
+"/runtime/molt-runtime-itertools/src/attached_exports_generated/itertools/combinatorics.rs" merge=binary
 "/runtime/molt-runtime-itertools/src/attached_exports_generated/public_types_generated.rs" merge=binary
 "/runtime/molt-runtime-itertools/src/public_types_generated.rs" merge=binary
 "/runtime/molt-runtime-logging/src/attached_exports_generated/logging_ext.rs" merge=binary

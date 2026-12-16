@@ -6,11 +6,13 @@ generated code's imports in it. The image is linked from the exact AOT runtime
 archive of the program's runtime generation, so JIT and AOT runs use the same
 runtime bytes. One link per runtime generation is the whole cost: the image is
 content-addressed and every later run reuses it. Images are products of the
-host's product store (``product_store.py``, kind ``jit-runtime-image``), one
+product store (``product_store.py``, kind ``jit-runtime-image``), one
 entry per image key, with that store's retention: every build and every cached
 launch that uses an image renews its entry, and a publication evicts the
 entries no build used for the idle window. An image is never written into the
 runtime entry it is linked from, because published entries are immutable.
+Only the runtime spans farm runs. A linked closure and its program data
+must outlive the linker for launch, so they stay in the run workspace.
 """
 
 from __future__ import annotations
@@ -144,7 +146,7 @@ def ensure_shared_stdlib_image(
         program_data = tuple(sorted(imports))
         store = ProductStore(runtime_image.parent.parent)
         path = _ensure_image(
-            store,
+            store.for_program(),
             stem="libmolt_stdlib",
             suffix=runtime_image_suffix(target),
             identity={
@@ -188,7 +190,7 @@ def ensure_jit_program_data_image(
     ):
         raise ValueError(f"Invalid JIT application storage object: {program_storage}")
     return _ensure_image(
-        store,
+        store.for_program(),
         stem="libmolt_program",
         suffix=runtime_image_suffix(target),
         identity={

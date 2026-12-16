@@ -411,7 +411,15 @@ indexes under the compile-cache budget. Every SQLite publisher shares one
 transaction for immediate and queued puts. It reuses pages in least-recently
 used order and rolls back eviction on a failed publication. SQLite enforces
 [the page limit](https://sqlite.org/pragma.html#pragma_max_page_count).
-Older oversized databases cannot grow or admit puts until reclamation.
+Lima run 467e779c found an older file with 2,639,860 pages of 4,096
+bytes and zero free pages. An 8 GiB limit alone refused every put there.
+At each write, reapply the ceiling under the writer lock. While oversized,
+use the same eviction order to release space, return at most one batch
+of pages with [incremental vacuum](https://sqlite.org/pragma.html#pragma_incremental_vacuum),
+and decline this cache write. A reader can finish on its old snapshot.
+Once the file fits, the next write proceeds under the configured limit.
+In a 16,859,136-byte probe 33 writes yielded to reclamation. The next
+put succeeded and the file closed at 8,388,608 bytes.
 
 [Checkpoint starvation](https://sqlite.org/wal.html#avoiding_excessively_large_wal_files)
 also affects renewals. At 64 MiB plus at most one bounded publication,
@@ -1384,6 +1392,15 @@ measurement on the next publication. Retirement removes the charge.
 The 16 GiB per-kind target still protects the last hour of readers. It
 does not guarantee a hard limit when every candidate is protected.
 
+**Linked closures (2026-12-15, S3).** On Lima 726 linked stdlib
+images occupied 15,038,765,520 bytes even after the linker released the
+archives. The host owns the runtime image. The run owns its linked stdlib
+closures and application storage images through the last launch. Native
+and JIT use the same placement. Launch checks membership against the host
+and the current run only. Run teardown removes these entries and their
+locks together. Existing host entries retire through normal retention.
+Outside a run the developer's launch products retain their host lifetime.
+
 **Selector admission (2026-12-15, requirement 4).** On molt-linux at
 `85a6e30fb3`, run `dda3ad4eac62d5b075896129cf9fb653`, all 6 Cargo cells
 replayed 5,337 passes and 1 ignored test with identical counts. The cold
@@ -1406,6 +1423,12 @@ developer tools cohort owns the landing result readers. The supervisor
 models keep the same three portability cells with Python and uv.
 Replaying the selection gives a 4,294,967,296-byte scratch reservation
 on both hosts. A reachable package still pays the build reservation.
+
+**Runtime libtests (S3, 2026-12-15).** The host-tool store owns the immutable
+executables, ABI library and Cargo evidence under its existing byte and idle
+limits. A single publisher commits the descriptor last. Workspace owners keep
+their own execution evidence. The runtime selector admits a Cargo writer only
+on a miss. The outer farm reservation still accounts for a possible miss.
 
 **Interim floor.** Both images per guest are still sparse. The lease
 no longer reads or records whole-device growth. At 340b4c415b a single

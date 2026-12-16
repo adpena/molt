@@ -5,6 +5,7 @@
 
 use molt_runtime_core::ffi;
 use molt_runtime_core::prelude::*;
+use molt_runtime_core::result_cache::ResultCacheKind;
 
 /// No-op init for API compatibility with the vtable pattern.
 /// All symbols are resolved at link time so no initialization is needed.
@@ -171,6 +172,17 @@ unsafe extern "C" {
     ) -> i64;
     #[link_name = molt_runtime_core::attached_symbol!("molt_intern_static_name") ]
     fn molt_intern_static_name(__molt_context: u64, key_ptr: *const u8, key_len: usize) -> u64;
+    #[link_name = molt_runtime_core::attached_symbol!("molt_result_cache_initial") ]
+    fn molt_result_cache_initial(__molt_context: u64, kind: u32, len: usize) -> u64;
+    #[link_name = molt_runtime_core::attached_symbol!("molt_result_cache_step") ]
+    fn molt_result_cache_step(__molt_context: u64, kind: u32, slot: *mut u64, len: usize) -> u64;
+    #[link_name = molt_runtime_core::attached_symbol!("molt_result_cache_store") ]
+    fn molt_result_cache_store(
+        __molt_context: u64,
+        result_bits: u64,
+        index: usize,
+        value: u64,
+    ) -> u64;
 }
 
 // ---------------------------------------------------------------------------
@@ -335,6 +347,40 @@ pub fn raise_not_iterable<T: ExceptionSentinel>(_py: &PyToken, bits: u64) -> T {
 
 pub fn index_i64_from_obj(_py: &PyToken, obj_bits: u64, err: &str) -> i64 {
     unsafe { molt_index_i64_from_obj(_py.attached_context(), obj_bits, err.as_ptr(), err.len()) }
+}
+
+// ---------------------------------------------------------------------------
+// Result-tuple reuse (HF-1210): the runtime owns both rules.
+// ---------------------------------------------------------------------------
+
+/// The cache a kind's constructor stores, owned; None bits with an exception
+/// pending when allocation fails.
+pub fn result_cache_initial(_py: &PyToken, kind: ResultCacheKind, len: usize) -> u64 {
+    unsafe { molt_result_cache_initial(_py.attached_context(), kind as u32, len) }
+}
+
+/// The tuple one step fills, owned; None bits with an exception pending.
+///
+/// # Safety
+/// `slot` addresses the iterator's cache of `kind`, created by
+/// `result_cache_initial`. Fill the tuple only with `result_cache_store`
+/// before any other reader sees it.
+pub unsafe fn result_cache_step(
+    _py: &PyToken,
+    kind: ResultCacheKind,
+    slot: *mut u64,
+    len: usize,
+) -> u64 {
+    unsafe { molt_result_cache_step(_py.attached_context(), kind as u32, slot, len) }
+}
+
+/// Store owned `value` at `index` of a step's tuple; return the displaced
+/// item, owned, for the caller to release in CPython's order.
+///
+/// # Safety
+/// `result_bits` is the tuple `result_cache_step` returned in this step.
+pub unsafe fn result_cache_store(_py: &PyToken, result_bits: u64, index: usize, value: u64) -> u64 {
+    unsafe { molt_result_cache_store(_py.attached_context(), result_bits, index, value) }
 }
 
 pub fn intern_static_name(_py: &PyToken, key: &[u8]) -> u64 {

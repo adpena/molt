@@ -10,6 +10,7 @@
 use crate::BuiltinExc;
 use crate::object::{HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_ABI_VIEW};
 use crate::*;
+use molt_runtime_core::result_cache::{ResultCacheKind, ResultCachePolicy};
 
 pub(crate) struct PinnedSequenceSnapshot<'a, 'py> {
     py: &'a PyToken<'py>,
@@ -739,6 +740,182 @@ impl<'a, 'py> TupleCacheMutation<'a, 'py> {
     pub(crate) fn into_bits(self) -> u64 {
         self.owner.into_bits()
     }
+}
+
+/// The cache a result-cache kind's constructor stores, owned by the caller:
+/// `(None,) * len` under rule F, absent (None) under rule S, whose first step
+/// creates it. Err with an exception pending when allocation fails.
+pub(crate) fn initial_result_cache(
+    py: &PyToken<'_>,
+    kind: ResultCacheKind,
+    len: usize,
+) -> Result<u64, ()> {
+    match kind.policy() {
+        ResultCachePolicy::FreshOnShared => {
+            let tuple = alloc_tuple(py, &vec![MoltObject::none().bits(); len]);
+            if tuple.is_null() {
+                Err(())
+            } else {
+                Ok(MoltObject::from_ptr(tuple).bits())
+            }
+        }
+        ResultCachePolicy::StateTuple => Ok(MoltObject::none().bits()),
+    }
+}
+
+/// `initial_result_cache` for a satellite iterator: the cache's bits, or
+/// None bits with an exception pending.
+pub(crate) fn satellite_result_initial(py: &PyToken<'_>, kind: ResultCacheKind, len: usize) -> u64 {
+    initial_result_cache(py, kind, len).unwrap_or_else(|()| MoltObject::none().bits())
+}
+
+/// A fresh traceable tuple for a step to fill, as an exclusive mutation.
+fn fresh_step_tuple<'a, 'py>(
+    py: &'a PyToken<'py>,
+    len: usize,
+) -> Option<TupleCacheMutation<'a, 'py>> {
+    let fresh = super::builders::alloc_tuple_uninitialized(py, len);
+    if fresh.is_null() {
+        return None;
+    }
+    // Complete traceable storage precedes every Python callback. The scoped
+    // owner protects it when an item or finalizer reenters the iterator.
+    // SAFETY: `fresh` is a new tuple whose `len` slots all hold the missing
+    // sentinel, so its payload is complete; nothing else references it, and
+    // its one reference passes to `owner`.
+    let owner = unsafe {
+        super::gc::gc_publish_initialized(py, fresh);
+        molt_runtime_core::OwnedRuntimeValue::from_owned_bits(
+            py.core_token(),
+            MoltObject::from_ptr(fresh).bits(),
+        )
+    };
+    Some(unsafe { TupleCacheMutation::from_owned(py, owner, len) }.expect("fresh tuple mutation"))
+}
+
+/// The tuple that one rule F step fills, as an exclusive mutation: the cache
+/// while the iterator is its sole owner, otherwise a fresh tuple that the
+/// iterator does not keep. None with an exception pending when the fresh
+/// tuple cannot be allocated.
+///
+/// # Safety
+/// `cached` is the iterator's live cache of `kind`, created by
+/// `initial_result_cache`.
+pub(crate) unsafe fn result_step_target<'a, 'py>(
+    py: &'a PyToken<'py>,
+    kind: ResultCacheKind,
+    cached: *mut u8,
+    len: usize,
+) -> Option<TupleCacheMutation<'a, 'py>> {
+    debug_assert_eq!(kind.policy(), ResultCachePolicy::FreshOnShared);
+    if let Some(result) = unsafe { TupleCacheMutation::claim(py, cached, len) } {
+        return Some(result);
+    }
+    fresh_step_tuple(py, len)
+}
+
+/// The tuple that one step of a satellite kind fills, owned by the caller,
+/// as its policy decides. Under rule S the step stores a created or copied
+/// cache in `slot`; under rule F it only reads `slot`. None bits with an
+/// exception pending when allocation fails.
+///
+/// # Safety
+/// `slot` addresses the iterator's cache of `kind`, initialized by
+/// `initial_result_cache`. The caller fills the tuple only through
+/// `store_step_item` and publishes it before any other reader sees it.
+pub(crate) unsafe fn satellite_result_step(
+    py: &PyToken<'_>,
+    kind: ResultCacheKind,
+    slot: *mut u64,
+    len: usize,
+) -> u64 {
+    let cached_bits = unsafe { *slot };
+    // A zero-width result has no writable slots. The canonical empty
+    // tuple can be shared by every owner, so it never takes a mutation claim.
+    if len == 0 {
+        if !obj_from_bits(cached_bits).is_none() {
+            inc_ref_bits(py, cached_bits);
+            return cached_bits;
+        }
+        let tuple = alloc_tuple(py, &[]);
+        if tuple.is_null() {
+            return MoltObject::none().bits();
+        }
+        let result = MoltObject::from_ptr(tuple).bits();
+        inc_ref_bits(py, result);
+        unsafe { *slot = result };
+        return result;
+    }
+    let cached = obj_from_bits(cached_bits)
+        .as_ptr()
+        .unwrap_or(std::ptr::null_mut());
+    let step = match kind.policy() {
+        ResultCachePolicy::FreshOnShared => unsafe { result_step_target(py, kind, cached, len) },
+        ResultCachePolicy::StateTuple => {
+            if let Some(result) = unsafe { TupleCacheMutation::claim(py, cached, len) } {
+                Some(result)
+            } else {
+                // The first step, or a cache another owner holds: a copy of
+                // the cache replaces it, as product_next does.
+                fresh_step_tuple(py, len).map(|mut copy| {
+                    if !cached.is_null() {
+                        for (index, &item) in unsafe { tuple_slice(cached) }.iter().enumerate() {
+                            let old = copy.replace_borrowed(index, item);
+                            dec_ref_bits(py, old);
+                        }
+                    }
+                    inc_ref_bits(py, copy.owner.bits());
+                    unsafe { *slot = copy.owner.bits() };
+                    dec_ref_bits(py, cached_bits);
+                    copy
+                })
+            }
+        }
+    };
+    step.map_or(MoltObject::none().bits(), TupleCacheMutation::into_bits)
+}
+
+/// Store owned `value` at `index` of a tuple that `satellite_result_step`
+/// handed out and return the displaced item, owned, for the caller to
+/// release in CPython's order.
+///
+/// # Safety
+/// `ptr` is the step's tuple, of at least `index + 1` items, and no reader
+/// other than the iterator's cache has seen it in this step.
+pub(crate) unsafe fn store_step_item(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    index: usize,
+    value: u64,
+) -> u64 {
+    unsafe {
+        let old = std::mem::replace(&mut tuple_slice_mut(ptr)[index], value);
+        super::ops_hash::invalidate_tuple_hash(ptr);
+        adjust_tuple_contains_refs(ptr, &[old], &[value]);
+        // A collection may have demoted the cache while it held atomic items.
+        if !super::gc::gc_is_tracked(ptr) && super::heap_lifecycle::value_requires_tracking(value) {
+            super::gc::gc_track_if_cyclic(py, ptr, TYPE_ID_TUPLE);
+        }
+        old
+    }
+}
+
+/// `store_step_item` for a satellite iterator, which holds the step's tuple
+/// as bits.
+///
+/// # Safety
+/// As `store_step_item`; `result_bits` is the tuple `satellite_result_step`
+/// returned.
+pub(crate) unsafe fn satellite_result_store(
+    py: &PyToken<'_>,
+    result_bits: u64,
+    index: usize,
+    value: u64,
+) -> u64 {
+    let ptr = obj_from_bits(result_bits)
+        .as_ptr()
+        .expect("result cache step tuple");
+    unsafe { store_step_item(py, ptr, index, value) }
 }
 
 /// Always inlined: the terminal free releases a tuple's items through it, and

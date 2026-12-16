@@ -993,8 +993,6 @@ const _: () = {
 
 pub const ITER_TARGET_OFFSET: i32 = 0;
 pub const ITER_INDEX_OFFSET: i32 = SEQUENCE_STORAGE_WORD_BYTES as i32;
-pub const REVERSED_PAYLOAD_BYTES: usize =
-    SEQUENCE_STORAGE_WORD_BYTES + ::core::mem::size_of::<usize>();
 pub const ITER_CACHED_TUPLE_OFFSET: usize =
     SEQUENCE_STORAGE_WORD_BYTES + ::core::mem::size_of::<usize>();
 pub const ITER_PAYLOAD_BYTES: usize =
@@ -1281,23 +1279,15 @@ impl HashIteratorState {
         false
     }
 
-    const fn tail_offset(reverse: bool) -> usize {
-        if reverse {
-            REVERSED_PAYLOAD_BYTES
-        } else {
-            ITER_PAYLOAD_BYTES
-        }
-    }
-
-    pub const fn payload_size(reverse: bool) -> usize {
-        Self::tail_offset(reverse) + ::core::mem::size_of::<Self>()
+    pub const fn payload_size() -> usize {
+        ITER_PAYLOAD_BYTES + ::core::mem::size_of::<Self>()
     }
 
     /// # Safety
     /// The allocation must hold the corresponding hash iterator payload.
     #[inline]
-    pub unsafe fn at_payload(ptr: *mut u8, reverse: bool) -> *mut Self {
-        unsafe { ptr.add(Self::tail_offset(reverse)).cast() }
+    pub unsafe fn at_payload(ptr: *mut u8) -> *mut Self {
+        unsafe { ptr.add(ITER_PAYLOAD_BYTES).cast() }
     }
 }
 

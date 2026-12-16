@@ -376,7 +376,13 @@ def place_run(
         scratch_budget_bytes,
     )
     from tools.molt_dev_gates import _gate_work_demand
-    from tools.trunk_loop import FarmDemand, WslShortfall, require_wsl_headroom
+    from molt.dx import artifact_root
+    from tools.trunk_loop import (
+        FarmDemand,
+        WslShortfall,
+        lima_slot_pool,
+        require_wsl_headroom,
+    )
 
     demand = FarmDemand.from_gates(gates)
     scratch = scratch_budget_bytes({})
@@ -426,7 +432,15 @@ def place_run(
                 try:
                     volume = BuildVolume.at(host.lima_dir)
                     probe = volume.lima_room(
-                        host.lima_dir, growth, kind=demand.storage_kind
+                        host.lima_dir,
+                        growth,
+                        kind=demand.storage_kind,
+                        pool=lima_slot_pool(
+                            volume,
+                            artifact_root(repo) / "evidence" / "trunk-loop",
+                            host,
+                            demand,
+                        ),
                     ).probes[0]
                 except DiskCapacityError as exc:
                     if not exc.rejected:

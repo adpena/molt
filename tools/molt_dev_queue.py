@@ -24,7 +24,7 @@ import shlex
 import shutil
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from contextlib import ExitStack
@@ -102,11 +102,6 @@ REQUEST_SCHEMA = "molt.landing-request.v2"
 RESULT_SCHEMA = "molt.landing-result.v2"
 PLAN_SCHEMA = "molt.landing-plan.v1"
 TESTED_SCHEMA = "molt.landing-tested.v1"
-# At a pass rate near 0.2, 24 failed batches cost 7.6 h of bisection
-# on 2026-11-02. A small pair limits that cost when queue health changes.
-_BATCH_HEALTH_WINDOW = 20
-_BATCH_HEALTH_MIN_LANDED = 17
-_BATCH_HEALTH_MAX_AGE = timedelta(days=1)
 # Retention: finished runner logs beyond the newest RUNNER_LOGS_KEPT, and
 # results older than RESULT_DAYS, retire when a runner starts.
 RUNNER_LOGS_KEPT = 20
@@ -1788,21 +1783,33 @@ def read_result(paths: QueuePaths, request_id: str) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def recorded_results(paths: QueuePaths, *, limit: int | None = None) -> list[dict]:
-    """Closed requests in the order their results were recorded (oldest
-    first), the newest ``limit``. A request's id orders it by enqueue time,
-    which is not when it closed: a bisected batch closes out of queue order.
-    The id breaks a tie between two results recorded in one clock tick."""
+class QueueActivity(NamedTuple):
+    recent: list[dict]
+    stall: str | None
 
+
+def queue_activity(
+    paths: QueuePaths,
+    requests: Sequence[LandingRequest] = (),
+    *,
+    limit: int | None = None,
+) -> QueueActivity:
+    """Read completion order and last publication together, retaining only K results."""
     if limit is not None and limit < 0:
         raise DriverError("--recent must be non-negative", code=EXIT_USAGE)
-    if limit == 0 or not paths.results.is_dir():
-        return []
-    records = (
-        json.loads(path.read_text(encoding="utf-8"))
-        for path in paths.results.glob("*.json")
-        if not path.name.startswith(".")
-    )
+    now = datetime.now(UTC)
+    since = min((datetime.fromisoformat(r.enqueued_at) for r in requests), default=now)
+    threshold = timedelta(minutes=30)
+
+    def records() -> Iterator[dict]:
+        nonlocal since
+        for path in paths.results.glob("*.json"):
+            if path.name.startswith("."):
+                continue
+            item = json.loads(path.read_text(encoding="utf-8"))
+            if item.get("status") == LandingStatus.LANDED:
+                since = max(since, datetime.fromisoformat(item["recorded_at"]))
+            yield item
 
     def completion_key(result):
         return (
@@ -1810,12 +1817,19 @@ def recorded_results(paths: QueuePaths, *, limit: int | None = None) -> list[dic
             result["request"]["id"],
         )
 
-    # Completion order is stored in each receipt, not in its enqueue-time name.
-    # Read every receipt once; bounded requests retain only the newest K bodies.
+    if limit == 0 and now - since >= threshold:
+        # Even without recent results a publication can disprove a stall.
+        for _ in records():
+            if now - since < threshold:
+                break
     selected = (
-        records if limit is None else nlargest(limit, records, key=completion_key)
+        records() if limit is None else nlargest(limit, records(), key=completion_key)
     )
-    return sorted(selected, key=completion_key)
+    recent = sorted(selected, key=completion_key)
+    stall = None
+    if now - since >= threshold:
+        stall = _queue_stall(paths, len(requests), now - since)
+    return QueueActivity(recent, stall)
 
 
 def withdraw(paths: QueuePaths, request_id: str, *, reason: str) -> LandingRequest:
@@ -1911,27 +1925,6 @@ def _order_rank(order: RequestOrder) -> int:
     )
 
 
-def _fresh_batch_limit(paths: QueuePaths) -> int:
-    try:
-        # A stopped run could not decide its candidate's batch health.
-        recent = [
-            result
-            for result in recorded_results(paths)
-            if result["status"] != LandingStatus.STOPPED
-        ][-_BATCH_HEALTH_WINDOW:]
-        cutoff = datetime.now(UTC) - _BATCH_HEALTH_MAX_AGE
-        if (
-            len(recent) == _BATCH_HEALTH_WINDOW
-            and datetime.fromisoformat(recent[0]["recorded_at"]) >= cutoff
-            and sum(result["status"] == LandingStatus.LANDED for result in recent)
-            >= _BATCH_HEALTH_MIN_LANDED
-        ):
-            return 2
-    except (KeyError, OSError, TypeError, ValueError) as exc:
-        _warn(f"batch health unavailable; testing one request: {exc}")
-    return 1
-
-
 def next_batch(
     paths: QueuePaths,
     ready: Sequence[LandingRequest],
@@ -1943,9 +1936,7 @@ def next_batch(
     The plan survives the runner's hand-off between processes. A planned id
     that is no longer pending (landed, failed or withdrawn) drops out of it;
     ``order`` is never consulted for a planned batch. A fresh batch takes the
-    first request in queue order (non-closing ledger requests first, then the
-    rest, each in enqueue order) and the run of requests behind it with the
-    same ``LandingClass``, bounded by recent landing health.
+    whole ready set in queue order. Only a failed candidate splits it.
     """
 
     by_id = {request.id: request for request in ready}
@@ -1963,18 +1954,7 @@ def next_batch(
         return [by_id[request_id] for request_id in groups[0]]
     paths.plan.unlink(missing_ok=True)
     # sorted() is stable, so each rank keeps enqueue order.
-    ranked = sorted(ready, key=lambda request: _order_rank(order[request.id]))
-    if not ranked:
-        return []
-    kind = order[ranked[0].id].landing_class
-    batch = [ranked[0]]
-    if len(ranked) == 1 or order[ranked[1].id].landing_class is not kind:
-        return batch
-    for request in ranked[1 : _fresh_batch_limit(paths)]:
-        if order[request.id].landing_class is not kind:
-            break
-        batch.append(request)
-    return batch
+    return sorted(ready, key=lambda request: _order_rank(order[request.id]))
 
 
 def _write_plan(paths: QueuePaths, groups: list[list[str]]) -> None:
@@ -3018,6 +2998,22 @@ def custody_counts(repo: Path) -> dict[str, object]:
     }
 
 
+def _queue_stall(paths: QueuePaths, count: int, elapsed: timedelta) -> str:
+    if _runner_lock_free(paths):
+        reason = "no runner holds the batch lease"
+    else:
+        reason = "batch lease held"
+        log = max(paths.runners.glob("runner-*/run.log"), default=None)
+        if log is not None:
+            with log.open("rb") as stream:
+                stream.seek(max(0, stream.seek(0, 2) - 8192))
+                lines = stream.read().decode(errors="replace").splitlines()
+            if lines:
+                reason += f" ({log.parent.name}) {lines[-1][:300]}"
+    minutes = elapsed // timedelta(minutes=1)
+    return f"LANDING STALLED {minutes} min, {count} pending, {reason}"
+
+
 def cmd_queue_status(args: argparse.Namespace) -> int:
 
     if args.recent < 0:
@@ -3029,14 +3025,17 @@ def cmd_queue_status(args: argparse.Namespace) -> int:
         if paths.plan.is_file()
         else []
     )
+    activity = queue_activity(paths, requests, limit=args.recent)
     report = {
         "pending": [request.id for request in requests],
         "plan": plan,
-        "recent": recorded_results(paths, limit=args.recent),
+        "recent": activity.recent,
         "postsubmit": postsubmit_results(paths, limit=args.recent),
         "instructions": _latest_instruction_verdict(Path(args.repo).resolve()),
         "custody": custody_counts(Path(args.repo).resolve()),
     }
+    if activity.stall:
+        report["stall"] = activity.stall
     if hold := PostsubmitHold.read(paths):
         report["postsubmit_hold"] = hold.record()
     print(json.dumps(report, indent=2, sort_keys=True))

@@ -284,7 +284,7 @@ pub fn itertools_reduce(py: &PyToken, shape: ObjectShapeId, instance: u64) -> u6
                     };
                     return iterator_recipe(py, class, &[empty.bits()], None);
                 }
-                let state = if data.first {
+                let state = if obj_from_bits(data.result_bits).is_none() {
                     None
                 } else {
                     index_tuple(py, &data.indices)
@@ -584,7 +584,11 @@ pub fn itertools_setstate(py: &PyToken, shape: ObjectShapeId, instance: u64, sta
                     values.push(index.max(0).min(length as i64 - 1) as usize);
                 }
                 data.indices = values;
-                data.first = false;
+                let row = data.row(py, false);
+                if obj_from_bits(row).is_none() {
+                    return none;
+                }
+                dec_ref_bits(py, row);
             }
             ObjectShapeId::ItertoolsCombinations
             | ObjectShapeId::ItertoolsCombinationsWithReplacement => {

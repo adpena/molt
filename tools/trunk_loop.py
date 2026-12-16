@@ -44,7 +44,7 @@ bind_repository_imports(__file__)
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
-    from molt.disk_capacity import BuildVolume
+    from molt.disk_capacity import BuildVolume, LimaSlotPool
     from molt.file_locks import _FileLockHandle
     from tools import cross_run
     from tools.proof_plan import CargoTargetAccess
@@ -141,15 +141,9 @@ def _release_lima_reservation(path: Path, record: Mapping[str, object]) -> None:
         BuildVolume(device).release_lima(commit, path.parent.name)
 
 
-def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None:
-    """Release each reservation whose run has ended, from its run record.
-
-    Run states have no exits from closure. The same durable publication that
-    permits normal release is enough even if a later retirement is pending.
-    A launched run whose collector is gone is polled once: a vanished worker
-    becomes terminal and releases; a live worker keeps its hold. Five holds
-    outlived their collectors as `launched`, one for 2 h (2026-12-13).
-    """
+def _backing_records(
+    backing: BuildVolume, runs: Path, host: str
+) -> Iterator[tuple[Path, dict]]:
     for commit, owner in backing.lima_runs():
         path = runs / commit / host / "runs" / owner / "run.json"
         try:
@@ -168,6 +162,51 @@ def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None
             and isinstance(record.get("state"), str)
         ):
             continue
+        yield path, record
+
+
+def lima_slot_pool(
+    backing: BuildVolume, runs: Path, host: cross_run.Host, demand: FarmDemand
+) -> LimaSlotPool:
+    from molt.disk_capacity import LimaSlotPool
+
+    numbered = set()
+    for _, record in _backing_records(backing, runs, host.name):
+        profile = record["host"]
+        if (
+            profile.get("lima_vm") != host.lima_vm
+            or profile.get("remote_dir") != host.remote_dir
+            or profile.get("max_workers") != host.max_workers
+        ):
+            continue
+        cells = record.get("cells")
+        landing = record.get("landing")
+        if not isinstance(cells, list) or not cells:
+            continue
+        if cells == ["landing"] and (
+            not isinstance(landing, dict) or not landing.get("gates")
+        ):
+            continue
+        try:
+            held = FarmDemand.selected(cells, landing)
+        except (KeyError, TypeError, ValueError, RuntimeError):
+            continue  # Keep an unrecognised reservation independent.
+        if held.shared:
+            numbered.add((record["commit"], record["run_id"]))
+    return LimaSlotPool(host.max_workers, frozenset(numbered), demand.shared)
+
+
+def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None:
+    """Release each reservation whose run has ended, from its run record.
+
+    Run states have no exits from closure. The same durable publication that
+    permits normal release is enough even if a later retirement is pending.
+    A launched run whose collector is gone is polled once: a vanished worker
+    becomes terminal and releases; a live worker keeps its hold. Five holds
+    outlived their collectors as `launched`, one for 2 h (2026-12-13).
+    """
+    for path, record in _backing_records(backing, runs, host):
+        owner = record["run_id"]
         if record["state"] == RunState.LAUNCHED and collector_alive(path) is False:
             try:
                 collect(path, wait=False)
@@ -1691,6 +1730,7 @@ def start(
                         host.lima_dir,
                         growth,
                         kind=demand.storage_kind,
+                        pool=lima_slot_pool(backing, runs, host, demand),
                     )
 
                 if deficit := lima_backing_deficit(host, transport, admit=reserve):
