@@ -13,15 +13,18 @@
 //! the guarded operator site keeps its layout-version check whatever this
 //! fact says. `ClassObject(ClassId)` on the exact proof makes it precise.
 //!
-//! The ops that open the set, each named by its op:
-//! - a store or delete whose name is computed (`setattr` / `delattr` with a
-//!   name that is not constant lowers to `SetAttrName` / `DelAttrName`);
-//! - a builtin call through a dynamic target;
-//! - a call whose callee no proof names: it may be `type.__setattr__`, a
-//!   metaclass `__setattr__` or code that writes through `setattr`;
-//! - a native call.
-//! Compiled bodies a call names are folded themselves, so their writes count
-//! where they occur.
+//! The openers are the Python callback sites of `call_sites::visit_sites`,
+//! the one authority for them, whose target is not a body of this module:
+//! - a store or delete whose name is computed (`setattr` / `delattr`, or a
+//!   name that is not constant, lowered to `SetAttrName` / `DelAttrName`);
+//! - a native call;
+//! - every other callback with no proven body: an unproven call, a dynamic
+//!   builtin, an implicit special-method dispatch or a truth test. Any of them
+//!   can reach a callable stored on a class, `setattr` included
+//!   (`__setitem__ = setattr`), or `type.__setattr__` through a metaclass.
+//!
+//! Compiled bodies a callback site names are folded themselves, so their
+//! writes count where they occur.
 
 use std::collections::BTreeSet;
 
@@ -31,8 +34,9 @@ use molt_ir::tir::blocks::BlockId;
 use molt_ir::tir::names::TirNameInterner;
 use molt_ir::tir::op_kinds_generated::OperatorSiteMethod;
 use molt_ir::tir::ops::BuiltinCallTarget;
-use molt_ir::{ClassId, OpKind};
+use molt_ir::{ClassId, FunctionSet, OpKind};
 
+use crate::tir::call_sites::{CallEvent, CallSiteTarget, visit_sites};
 use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::ops::{OpCode, TirOp};
 
@@ -43,7 +47,8 @@ use super::fields::site;
 const CLASS_ATTRIBUTE: &str = "__class__";
 
 /// One writer op: its body (an index into `TirModule::functions`), block and
-/// position. The proven tier names writers by this identity.
+/// position; position `ops.len()` is the block's terminator. The proven tier
+/// names writers by this identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct WriterSite {
     body: usize,
@@ -55,25 +60,44 @@ pub(super) struct WriterSite {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OpenReason {
     ComputedName,
-    DynamicBuiltin,
-    UnprovenCall,
     NativeCall,
+    UnprovenCallback,
 }
 
 impl OpenReason {
-    const ALL: [Self; 4] = [
-        Self::ComputedName,
-        Self::DynamicBuiltin,
-        Self::UnprovenCall,
-        Self::NativeCall,
-    ];
+    const ALL: &[Self] = &[Self::ComputedName, Self::NativeCall, Self::UnprovenCallback];
 
     fn describe(self) -> &'static str {
         match self {
             Self::ComputedName => "computed attribute name",
-            Self::DynamicBuiltin => "builtin call through a dynamic target",
-            Self::UnprovenCall => "call with no proven callee",
             Self::NativeCall => "native call",
+            Self::UnprovenCallback => "callback with no proven body",
+        }
+    }
+
+    /// Why the callback site `op` opens the set. The caller has already
+    /// found that no body of this module is its target.
+    fn of(op: &TirOp, names: &TirNameInterner) -> Self {
+        let computed = matches!(op.origin, Some(OpKind::SetAttrName | OpKind::DelAttrName))
+            || op
+                .builtin_call(names)
+                .is_some_and(|call| match call.target {
+                    BuiltinCallTarget::Named(name) => {
+                        python_builtin_callable(name).is_some_and(|spec| {
+                            matches!(
+                                spec.runtime,
+                                RuntimeFn::SetAttrName | RuntimeFn::DelAttrName
+                            )
+                        })
+                    }
+                    BuiltinCallTarget::Dynamic(_) => false,
+                });
+        if computed {
+            Self::ComputedName
+        } else if op.opcode == OpCode::CallNative {
+            Self::NativeCall
+        } else {
+            Self::UnprovenCallback
         }
     }
 }
@@ -113,7 +137,7 @@ pub(super) struct SpecialWriters {
     /// Per method, in `OperatorSiteMethod::ALL` order.
     by_method: Vec<Writers>,
     /// Openers per reason, in `OpenReason::ALL` order.
-    openers: [usize; OpenReason::ALL.len()],
+    openers: Vec<usize>,
 }
 
 impl SpecialWriters {
@@ -123,16 +147,58 @@ impl SpecialWriters {
         let mut writers = Self {
             families,
             by_method: vec![Writers::None; OperatorSiteMethod::ALL.len()],
-            openers: [0; OpenReason::ALL.len()],
+            openers: vec![0; OpenReason::ALL.len()],
         };
+        let mut bodies = FunctionSet::with_capacity(module.table.len());
+        for &id in &module.ids {
+            bodies.insert(id);
+        }
         for (body, func) in module.functions.iter().enumerate() {
-            writers.fold_body(body, func);
+            writers.fold_body(body, func, &bodies);
         }
         writers
     }
 
-    fn fold_body(&mut self, body: usize, func: &TirFunction) {
+    fn open(&mut self, at: WriterSite, reason: OpenReason) {
+        let slot = OpenReason::ALL
+            .iter()
+            .position(|&known| known == reason)
+            .expect("every reason is listed");
+        self.openers[slot] += 1;
+        for writers in &mut self.by_method {
+            writers.join_open(at, reason);
+        }
+    }
+
+    fn fold_body(&mut self, body: usize, func: &TirFunction, bodies: &FunctionSet) {
         let names = func.names();
+        visit_sites(func, |event| {
+            match event {
+                CallEvent::Operation {
+                    position: (block, op),
+                    op: tir_op,
+                    site,
+                } => {
+                    let folded = match site.target {
+                        CallSiteTarget::RuntimePrimitive => true,
+                        CallSiteTarget::Direct(callee) => bodies.contains(callee),
+                        CallSiteTarget::Opaque => false,
+                    };
+                    if !folded {
+                        self.open(
+                            WriterSite { body, block, op },
+                            OpenReason::of(tir_op, names),
+                        );
+                    }
+                }
+                CallEvent::Terminator { block, .. } => {
+                    let op = func.block(block).ops.len();
+                    self.open(WriterSite { body, block, op }, OpenReason::UnprovenCallback);
+                }
+                CallEvent::PollReference(_) => {}
+            }
+            false
+        });
         // The method names, interned once per body; a body that never
         // interned a name has no constant store of it.
         let methods: Vec<_> = OperatorSiteMethod::ALL
@@ -149,17 +215,6 @@ impl SpecialWriters {
                     block,
                     op: index,
                 };
-                if let Some(reason) = open_reason(op, names) {
-                    let slot = OpenReason::ALL
-                        .iter()
-                        .position(|&known| known == reason)
-                        .expect("every reason is listed");
-                    self.openers[slot] += 1;
-                    for writers in &mut self.by_method {
-                        writers.join_open(at, reason);
-                    }
-                    continue;
-                }
                 if !matches!(op.opcode, OpCode::StoreAttr | OpCode::DelAttr) {
                     continue;
                 }
@@ -192,12 +247,14 @@ impl SpecialWriters {
     ) {
         let name_of = |at: WriterSite| {
             let func = &module.functions[at.body];
-            let op = &func.block(at.block).ops[at.op];
-            format!("{} block {} op {}", site(func, op), at.block.0, at.op)
+            func.block(at.block).ops.get(at.op).map_or_else(
+                || format!("{} block {} terminator", func.name, at.block.0),
+                |op| format!("{} block {} op {}", site(func, op), at.block.0, at.op),
+            )
         };
         let counts = OpenReason::ALL
             .iter()
-            .zip(self.openers)
+            .zip(&self.openers)
             .map(|(reason, count)| format!("{} {count}", reason.describe()))
             .collect::<Vec<_>>()
             .join(", ");
@@ -223,35 +280,5 @@ impl SpecialWriters {
                 "[type-flow-guard] {name}: {families} family(ies) the frontend closes (first {first}) are {state}; openers: {counts}",
             ));
         }
-    }
-}
-
-/// Why `op` may write any special method of any class, if it may.
-fn open_reason(op: &TirOp, names: &TirNameInterner) -> Option<OpenReason> {
-    if matches!(op.origin, Some(OpKind::SetAttrName | OpKind::DelAttrName)) {
-        return Some(OpenReason::ComputedName);
-    }
-    match op.opcode {
-        OpCode::CallNative => Some(OpenReason::NativeCall),
-        OpCode::Call
-        | OpCode::CallMethod
-        | OpCode::CallLoadedMethod
-        | OpCode::CallClassCandidate
-            if op.callee.is_none() && !op.proven_target() =>
-        {
-            Some(OpenReason::UnprovenCall)
-        }
-        OpCode::CallBuiltin => match op.builtin_call(names)?.target {
-            BuiltinCallTarget::Dynamic(_) => Some(OpenReason::DynamicBuiltin),
-            BuiltinCallTarget::Named(name) => python_builtin_callable(name)
-                .is_some_and(|spec| {
-                    matches!(
-                        spec.runtime,
-                        RuntimeFn::SetAttrName | RuntimeFn::DelAttrName
-                    )
-                })
-                .then_some(OpenReason::ComputedName),
-        },
-        _ => None,
     }
 }

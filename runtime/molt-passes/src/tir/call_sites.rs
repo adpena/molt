@@ -98,7 +98,6 @@ pub(crate) enum CallEvent<'a> {
         site: CallSite,
     },
     Terminator {
-        #[cfg(test)]
         block: BlockId,
         #[cfg(test)]
         site: CallSite,
@@ -161,7 +160,6 @@ pub(crate) fn visit_sites(func: &TirFunction, mut stop: impl FnMut(CallEvent<'_>
         let effects = super::op_semantics::terminator_effects(&block.terminator, exact);
         if effects.may_call_python
             && stop(CallEvent::Terminator {
-                #[cfg(test)]
                 block: bid,
                 #[cfg(test)]
                 site: CallSite {

@@ -1268,18 +1268,24 @@ is proven in `F` drop the layout-version check. The record is shaped for it now:
 `ClassId`. The op_kinds schema spells each method's name once
 (`OperatorSiteMethod::special_name`). The site record's image and this fact both read
 that name, so `molt-codegen-abi` holds no second spelling. Each body looks the name up in
-its interner once, and each store is matched by `TirNameId`. These writers open the set,
-each named by its op:
+its interner once, and each store is matched by `TirNameId`.
 
-- a store or delete whose name is computed: `setattr` or `delattr` with a name that is not
-  constant lowers to `SetAttrName` or `DelAttrName`;
-- a builtin call through a dynamic target;
-- a call that no proof names a callee for. It may be `type.__setattr__`, a metaclass
-  `__setattr__` or `__delattr__`, or code that writes through `setattr`;
-- a native call.
+The openers come from one authority, the Python callback sites of
+`call_sites::visit_sites`, which the call graph also reads. A callback site whose target
+is not a body of the module opens the set. The report names one of three reasons:
 
-A call whose callee is a compiled body opens nothing. That body is folded too, so its
-writes count where they occur. The class-creation hooks fall under these rules:
+- a store or delete whose name is computed: `setattr` or `delattr`, or a name that is not
+  constant, lowered to `SetAttrName` or `DelAttrName`;
+- a native call;
+- any other callback with no proven body: an unproven call, a dynamic builtin, an implicit
+  special-method dispatch or a truth test. Each can reach a callable stored on a class.
+  That includes `setattr` itself (`__setitem__ = setattr` makes `c[k] = v` a computed
+  store), `type.__setattr__` and a metaclass `__setattr__` or `__delattr__`.
+
+The first version listed four call opcodes by hand. It missed the implicit dispatches, and
+the structural audit flagged the list. A callback site whose target is a compiled body
+opens nothing. That body is folded too, so its writes count where they occur. The
+class-creation hooks fall under these rules:
 
 - `__set_name__` runs on each descriptor with the owner class. A write it makes is an op
   in its compiled body, so it is covered; native code there is a native call.
