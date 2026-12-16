@@ -1991,11 +1991,12 @@ Consecutive try-run gates with the same declared memory demand share one
 development grant. The grant ends with that group. A Cargo gate's envelope
 therefore stops reserving memory when a later Python-only group starts.
 Each pytest command can reserve its requested workers even in a group of
-one. The host caps those workers by CPU and memory. Cargo reserves one
-process-tree envelope per build command. A pytest session that builds through
-Cargo still counts its workers at their declared memory: the backend prebuild
-runs first. Until 2026-12-10 such a session counted as one 8 GiB Cargo tree and
-ran at `-n 1` (b744c26b72: 32 sessions, 6,824 s, tree peaks 0.17-1.77 GiB).
+one. The host caps those workers by CPU and memory. Cargo shares one
+memory envelope across its jobs. For each command and profile, request the
+highest observed average CPU use rounded up (child CPU seconds divided by
+wall seconds) within the existing host receipt history. A cold command asks
+for the worker limit. Divide granted CPUs among simultaneous Cargo gates.
+A pytest session uses its declared worker memory even when it builds.
 Admission wait for each group is outside the execution budget. The passing
 attempt's log retains its original gate ordinal in that group's evidence.
 The enclosing cancellation still wins over a child deadline or retry. Diagnostic

@@ -314,8 +314,10 @@ Four mechanisms admit work, each from its own live sample (file:line at
    (`src/molt/cli/cargo_execution.py:40`) with flock slots (:571-588).
    Cargo jobs: 2 GiB per job plus 2 GiB headroom
    (`src/molt/cargo_execution_policy.py:711-716`), and `cargo_job_groups_fit`
-   (:731). Gate demand: a Cargo gate is 1 worker of 8 GiB
-   (`tools/molt_dev_gates.py:76`), other gates 1 GiB (:82). The host-work
+   (:731). Cargo gate demand uses the command’s recorded CPU use with
+   one memory floor for the tree. In farm run `7c4689b9`, gate 38 used
+   6,138.036499 child CPU seconds in 787.601 s, a request for 8 CPUs.
+   The host-work
    grant (`HostWorkBudget`, `src/molt/host_capacity.py:722`) reads live
    available memory less the reserve at the queue head.
 2. **Memory shares and the guard.** The executor gives each command

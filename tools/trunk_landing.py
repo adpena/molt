@@ -32,7 +32,7 @@ bind_repository_imports(__file__)
 
 from tools.cross_run import FarmPurpose, Host, HostOS, parse_inventory  # noqa: E402
 from tools.driver_errors import CandidateFailure, DriverError, GateStopped  # noqa: E402
-from tools.molt_dev_gates import GateMemoryObservation  # noqa: E402
+from tools.molt_dev_gates import GateObservation  # noqa: E402
 from tools.molt_dev_policy import (  # noqa: E402
     FAST_LANDING_BUDGET,
     GateConfig,
@@ -459,7 +459,7 @@ def place_run(
                     backing = host.wsl_disk_gb * 1024**3 - state.used_bytes - growth
             # Peak minimum of independent phases. Actual groups size to
             # the live worker lease, including the pytest worker limit.
-            work = [_gate_work_demand(g, repo, max(1, state.cpus // 2)) for g in gates]
+            work = [_gate_work_demand(g, repo, 1) for g in gates]
             memory = max((w.memory_for(1) for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
             try:
@@ -482,7 +482,7 @@ def place_run(
                 asdict(state),
                 backing_margin=backing,
                 minimum_memory=memory,
-                requested_cpus=cpus,
+                minimum_cpus=cpus,
                 growth_bytes=growth,
                 reclaim_first=bool(score[0]),
                 guest_margin_after_scratch=state.free_bytes - floor - transient,
@@ -547,7 +547,7 @@ def landing_request(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
-    gate_memory: Sequence[GateMemoryObservation | None] = (),
+    gate_resources: Sequence[GateObservation | None] = (),
 ) -> dict[str, object]:
     """The selected gates of one exact commit, as the landing executor reads them.
 
@@ -563,11 +563,11 @@ def landing_request(
         "keep_going": keep_going,
         "purpose": purpose.value,
     }
-    if any(gate_memory):
-        if len(gate_memory) != len(gates) or purpose is not FarmPurpose.POSTSUBMIT:
-            raise DriverError("gate memory requires the ordered postsubmit selection")
-        request["gate_memory"] = [
-            asdict(item) if item else None for item in gate_memory
+    if any(gate_resources):
+        if len(gate_resources) != len(gates):
+            raise DriverError("gate observations require the ordered selection")
+        request["gate_resources"] = [
+            asdict(item) if item else None for item in gate_resources
         ]
     return request
 
@@ -1017,18 +1017,14 @@ def _run_remote(
         )
     ]
     gates = [gates[ordinal] for ordinal in order]
-    gate_memory = (
-        tuple(
-            history.memory.get(
-                (
-                    gate_cost_key(_local_command(0, gate, "", repo=repo).argv),
-                    backend_cargo_profile(gate, LandingMode.POSTSUBMIT),
-                )
+    gate_resources = tuple(
+        history.resources.get(
+            (
+                gate_cost_key(_local_command(0, gate, "", repo=repo).argv),
+                backend_cargo_profile(gate, landing_mode(purpose)),
             )
-            for gate in gates
         )
-        if purpose is FarmPurpose.POSTSUBMIT
-        else ()
+        for gate in gates
     )
     tree = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", commit + "^{tree}"])
     request = landing_request(
@@ -1038,7 +1034,7 @@ def _run_remote(
         config=config,
         keep_going=keep_going,
         purpose=purpose,
-        gate_memory=gate_memory,
+        gate_resources=gate_resources,
     )
     if reclaim_bytes is not None:
         request["reclaim_bytes"] = reclaim_bytes
@@ -1210,13 +1206,11 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 held_slot_fd=slot_fd,
             )
 
-        measurements = request.get("gate_memory", [None] * len(gates))
+        measurements = request.get("gate_resources", [None] * len(gates))
         if not isinstance(measurements, list) or len(measurements) != len(gates):
-            raise DriverError(
-                "remote post-submit memory measurements differ from gate selection"
-            )
-        measured_memory = {
-            gate: GateMemoryObservation(**measurement)
+            raise DriverError("remote resource observations differ from gate selection")
+        observations = {
+            gate: GateObservation(**measurement)
             for gate, measurement in zip(gates, measurements, strict=True)
             if measurement is not None
         }
@@ -1300,7 +1294,7 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 receipt_path=output / "proof.json",
                 output_dir=output,
                 pytest_timing_dir=staged_pytest_timing_directory(output, env),
-                measured_memory=measured_memory,
+                observations=observations,
                 recover_farm_capacity=recover_farm_capacity
                 if slot_fd is not None
                 else None,
