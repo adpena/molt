@@ -13,6 +13,7 @@ import shutil
 import sys
 import time
 import weakref
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
@@ -905,6 +906,34 @@ def test_retired_history_preserves_every_record_beyond_previous_count_limit(tmp_
     assert {
         path.name: path.read_bytes() for path in _retired_records(tmp_path)
     } == originals
+
+
+@pytest.mark.parametrize("family_scan", [False, True])
+def test_retirement_between_listing_and_read_needs_the_exact_terminal_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, family_scan: bool
+) -> None:
+    active = _active(tmp_path)
+    done = _marker(active, pid=10, status="completed")
+    missing = _marker(active, pid=11)
+    listed = custody._iter_marker_paths
+
+    def retire_after_listing(directory: Path, *, role: str) -> Iterator[Path]:
+        paths = list(listed(directory, role=role))
+        if directory == active:
+            assert custody.retire_active_guard_marker(done, _payload(done)["token"])
+            missing.unlink()
+        yield from paths
+
+    monkeypatch.setattr(custody, "_iter_marker_paths", retire_after_listing)
+    records = (
+        custody.guard_marker_records(active, (10, 11))
+        if family_scan
+        else tuple(custody.iter_marker_records(active))
+    )
+    assert [row.path for row in records if row.error] == [missing]
+    assert [row.path for row in records if row.terminal] == (
+        [_retired_record(tmp_path, done.name)] if family_scan else []
+    )
 
 
 def test_guard_marker_lookup_reads_active_and_retired_records_of_one_pid(
