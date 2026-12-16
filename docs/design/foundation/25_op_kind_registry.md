@@ -1724,6 +1724,10 @@ the Linux full run lost the stream during
 `stdlib/signal_dispatch_safepoints.py`. The prior exception path bypassed
 publication after 408 visible observations. The closed channel alone
 does not identify a signal or attribute a defect to the program.
+A single Linux stream at `f6a41c7aba` then returned three rows.
+`signal_basic.py` agreed. Both `signal_dispatch_safepoints.py` and
+`signal_inline_backedge.py` exhausted the step budget. The stream
+survived the middle request, so this run did not exercise early closure.
 
 The scheduled native cell reserves 8 GiB per shard through the existing
 differential scheduler. On 2026-12-15 ten shards at `3e17535107` crossed
