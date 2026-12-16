@@ -41,7 +41,10 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
+from tools.command_execution import CommandExecutor  # noqa: E402
 from tools.proof_receipts import SourceTreeState  # noqa: E402
+
+_COMMANDS = CommandExecutor(prefix="MOLT_CROSS", repo_root=_REPO_ROOT)
 
 if TYPE_CHECKING:
     from molt.disk_capacity import BuildVolume, LimaSlotPool
@@ -1214,7 +1217,9 @@ def acknowledge(raw: str) -> tuple[int, ProcessProbe | None]:
 
 
 def checked(argv: list[str], *, cwd: Path = _REPO_ROOT, timeout: int = 180) -> str:
-    result = authorities()._guarded_run(argv, cwd=cwd, timeout=timeout)
+    result = _COMMANDS.run(
+        argv, cwd=cwd, timeout=timeout, capture_output=True, text=True
+    )
     if result.returncode:
         raise RuntimeError(
             f"{shlex.join(argv)}: exit {result.returncode}\n{result.stderr[-4000:]}\n{result.stdout[-4000:]}"
@@ -1487,8 +1492,12 @@ def host_status(
         lines.append(f"  queued {ticket}")
     lines += [f"  last finished {stream}" for stream in streams]
     git = ["git", "-C", str(_REPO_ROOT)]
-    green = cross._guarded_run(
-        [*git, "rev-parse", "--verify", "--quiet", LAST_GREEN_REF], cwd=_REPO_ROOT
+    green = _COMMANDS.run(
+        [*git, "rev-parse", "--verify", "--quiet", LAST_GREEN_REF],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=180,
     ).stdout.strip()
     if green:
         ahead = checked([*git, "rev-list", "--count", f"{green}..origin/main"])
@@ -3222,11 +3231,8 @@ def lima_discard_argv(custody: str) -> list[str]:
 
 
 def discard_lima_free_blocks(custody: Path) -> None:
-    from tools.command_execution import CommandExecutor
-
-    commands = CommandExecutor.for_file(__file__, stem="MOLT_CROSS")
-    process = commands.start_owned(lima_discard_argv(str(custody)))
-    status = commands.wait_owned(process, timeout=_RETIREMENT_TIMEOUT_S)
+    process = _COMMANDS.start_owned(lima_discard_argv(str(custody)))
+    status = _COMMANDS.wait_owned(process, timeout=_RETIREMENT_TIMEOUT_S)
     if status != 0:
         print(
             f"Lima guest discard failed for {custody}: exit {status}", file=sys.stderr
@@ -4052,17 +4058,14 @@ def _acquire_worker_slot(
 
 def retain_linux_slot(stage: Path, lock: _FileLockHandle) -> None:
     """Store a copy of the held flock through the service's stop operation."""
-    from tools.command_execution import CommandExecutor
-
     fd = lock.file.fileno()
-    commands = CommandExecutor.for_file(__file__, stem="MOLT_CROSS")
-    proc = commands.start_owned(
+    proc = _COMMANDS.start_owned(
         ["systemd-notify", f"--fd={fd}", "--fdname=slot", "FDSTORE=1"],
         pass_fds=(fd,),
     )
     if proc.wait() != 0:
         raise RuntimeError("the farm service refused its worker slot lock")
-    query = commands.start_owned(
+    query = _COMMANDS.start_owned(
         [
             "systemctl",
             "--user",
@@ -4082,8 +4085,6 @@ def retain_linux_slot(stage: Path, lock: _FileLockHandle) -> None:
 
 def launch_worker(record_path: Path) -> int:
     """A process launcher can hand its worker to the same Linux service."""
-    from tools.command_execution import CommandExecutor
-
     stage = record_path.parent
     record = json.loads(record_path.read_text(encoding="utf-8"))
     host, _ = transfer_for_record(record)
@@ -4099,7 +4100,6 @@ def launch_worker(record_path: Path) -> int:
         "--record",
         str(record_path),
     ]
-    commands = CommandExecutor.for_file(__file__, stem="MOLT_CROSS")
     session = [
         "/bin/sh",
         "-ec",
@@ -4107,7 +4107,7 @@ def launch_worker(record_path: Path) -> int:
         "farm-service",
     ]
     with interrupt_on_termination():
-        process = commands.start_owned(
+        process = _COMMANDS.start_owned(
             [
                 *session,
                 *linux_worker_service(
@@ -4118,7 +4118,7 @@ def launch_worker(record_path: Path) -> int:
         try:
             return process.wait()
         except KeyboardInterrupt:
-            stop = commands.start_owned(
+            stop = _COMMANDS.start_owned(
                 [
                     *session,
                     "systemctl",

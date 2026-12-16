@@ -52,7 +52,10 @@ worktree ("Shouldn't there just be one?").
    path is one `stat` (2.2 ms with the lock digest, measured 2026-11-21) and runs no uv. The
    project is not installed: each checkout puts its own `src` first on `PYTHONPATH`
    (`dx.ensure_repo_src_pythonpath`), so every worktree with the same lock shares one
-   environment. The default key is `(.python-version, [tool.molt.dx].dependency_groups)`.
+   environment. For a managed Python script in a linked worktree, the script's
+   checkout selects both the lock and the source path before site startup. The
+   launcher verifies the shared Git directory. An unrelated checkout cannot
+   select this environment. The default key is `(.python-version, [tool.molt.dx].dependency_groups)`.
    A minor selector (`3.13`) resolves once to uv's managed release.
 2. **Sync points, then no sync**: entry points (`tools/venv_exec.py`, `tools/uv_project_env.py`,
    `checkout_provisioning ensure`, `molt_diff` frontend selection, `dev.py`) call
@@ -103,7 +106,7 @@ restate it.
 
 ## Goldfish round 1 (2026-11-07): applied
 
-Zoom-out: stage 4 duplicated the strategy (removed); delete `venv_exec.py` entirely (applied);
+Stage 4 duplicated the strategy and was removed. The shared launcher remains.
 version and group environments were dropped (now keys); the deletion globs caught product and
 release code (now a consumer table); stages left half-migrated states (stage 3 is one migration);
 fix CI first (stage 1). Codebase-details: consumer count corrected to 44+; edgebox-typescript
