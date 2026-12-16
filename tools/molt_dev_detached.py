@@ -135,8 +135,14 @@ def cmd_detached_verify(args: argparse.Namespace) -> int:
         "log_size": log_probe.get("size", 0) if log_probe.get("exists") else 0,
         "state_dir": str(state),
     }
-    if rc_f.exists():
+    # The worker publishes rc atomically before exit. Read it after probing
+    # liveness so an exit during the probe cannot look like a silent death.
+    observation = probe_pid(pid)
+    try:
         rc = int(rc_f.read_text(encoding="utf-8").strip())
+    except FileNotFoundError:
+        pass
+    else:
         result["status"], result["rc"] = "done", rc
         if args.json:
             print(json.dumps(result))
@@ -145,7 +151,6 @@ def cmd_detached_verify(args: argparse.Namespace) -> int:
             return EXIT_OK
         _fail(f"detached {args.name!r}: DONE rc={rc} (log {result['log_size']}B)")
         return EXIT_FAIL
-    observation = probe_pid(pid)
     if observation["alive"] is None:
         result["status"], result["detail"] = "unknown", observation["detail"]
         if args.json:

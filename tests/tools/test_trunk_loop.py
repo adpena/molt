@@ -544,8 +544,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     """Each run takes a free worker slot; a second run takes the second slot
     while the first is held, and a run that finds every slot busy waits, then
     reports the host busy instead of refusing at once. A free slot goes to the
-    oldest waiting run of the highest rank (a landing before post-submit
-    before lane work), never to a younger poller."""
+    earliest projected finish, independently of which waiter polls first."""
     from molt import host_capacity
     from molt.file_locks import FileLockTimeout, _release_file_lock
     from tools import trunk_loop
@@ -655,6 +654,30 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             arrival_ns=30,
         )
     host_capacity._drop_ticket(landing, landing_handle)
+    # A short job arriving 15 minutes into the queue can pass an hour of work.
+    long, long_handle = host_capacity._take_ticket(
+        queue, 0, arrival_ns=10, cost_seconds=3600
+    )
+    short = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        numbered=True,
+        purpose=cross_run.FarmPurpose.EXEC,
+        arrival_ns=900_000_000_000,
+        cost_seconds=3,
+    )
+    _release_file_lock(short.lock)
+    # Once the long job ages, even a one-second command must queue behind it.
+    with pytest.raises(FileLockTimeout):
+        trunk_loop._acquire_worker_slot(
+            tmp_path,
+            locks,
+            numbered=True,
+            purpose=cross_run.FarmPurpose.EXEC,
+            arrival_ns=3600_000_000_000,
+            cost_seconds=1,
+        )
+    host_capacity._drop_ticket(long, long_handle)
     # After the finite priority window a new landing cannot pass postsubmit.
     late, late_handle = host_capacity._take_ticket(queue, 0, arrival_ns=61_000_000_000)
     third = trunk_loop._acquire_worker_slot(
@@ -714,7 +737,8 @@ def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing
             target = tmp_path / "target"
             floor = disk_capacity.minimum_headroom_bytes(env)
             receipt = disk_capacity.DiskCapacityReceipt(
-                floor, (disk_capacity.DiskCapacityProbe(target, tmp_path, free, floor),)
+                floor,
+                (disk_capacity.DiskCapacityProbe(tmp_path, tmp_path, free, floor),),
             )
             monkeypatch.setattr(
                 dx, "canonical_toolchain_root", lambda *_a, **_k: tmp_path
