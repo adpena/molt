@@ -758,6 +758,7 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
     """Chromium's auto-revert rule: a culprit that fails twice while its parent
     passes is reverted on current main; an unconfirmed one is only reported."""
     from tools import molt_dev_queue as queue
+    from tools.molt_dev import Git
 
     origin, work = origin_and_clone
     green = _git(work, "rev-parse", "HEAD").stdout.strip()
@@ -793,6 +794,22 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
 
     monkeypatch.setattr(queue, "_culprit_environment", lambda *_args: environment)
     monkeypatch.setattr(queue, "_tests_fail_at", fails)
+    original_run = drv.Git._run
+    lock = drv._integration_lock_path(work)
+
+    def observe_writer(
+        repo: Git, args: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] in {"fetch", "push"}:
+            competing = drv._try_acquire_file_lock(lock)
+            if competing is not None:
+                drv._release_file_lock(competing)
+                pytest.fail(
+                    f"automatic revert reached {args[0]} without writer custody"
+                )
+        return original_run(repo, args, **kwargs)
+
+    monkeypatch.setattr(drv.Git, "_run", observe_writer)
     git = drv.Git(work)
     outcome = queue.find_and_revert_culprit(
         git,
@@ -5751,10 +5768,6 @@ def test_global_failure_without_a_candidate_trigger_stops_the_block(
 def test_queue_bisects_a_candidate_failure_beside_a_cancelled_sibling(
     drv, origin_and_clone, tmp_path, monkeypatch, trigger
 ):
-    from tools import molt_dev_queue as _queue_mode
-
-    # Batched mode, which a high pass rate enables.
-    monkeypatch.setattr(_queue_mode, "_fresh_batch_limit", lambda _paths: 8)
     from tools import molt_dev_queue as queue
 
     _, work = origin_and_clone
@@ -5808,7 +5821,7 @@ def test_queue_records_a_closed_farm_refusal_and_serves_the_next_batch(
         _lane(work, name, {f"{name}.py": f"{name} = 1\n"}) for name in ("a", "b", "c")
     ]
     paths, requests = _enqueue(drv, work, *heads)
-    monkeypatch.setattr(queue, "_fresh_batch_limit", lambda _: 2)
+    queue._write_plan(paths, [[r.id for r in requests[:2]], [requests[2].id]])
     attempts = []
 
     def integrate(_args: argparse.Namespace) -> None:
@@ -7871,10 +7884,6 @@ def _origin_tree(work: Path) -> set[str]:
 def test_queue_lands_ready_lanes_in_one_batch_with_one_gate_run(
     drv, origin_and_clone, tmp_path, monkeypatch
 ):
-    from tools import molt_dev_queue as _queue_mode
-
-    # Batched mode, which a high pass rate enables.
-    monkeypatch.setattr(_queue_mode, "_fresh_batch_limit", lambda _paths: 8)
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
     _counting_policy(work, counter)
@@ -7959,8 +7968,6 @@ def test_queue_lands_runnable_gates_with_absent_declared_toolchain(
     from tools import landing_receipt
     from tools import molt_dev_queue as _queue_mode
 
-    # Batched mode, which a high pass rate enables.
-    monkeypatch.setattr(_queue_mode, "_fresh_batch_limit", lambda _paths: 8)
     _, work = origin_and_clone
     counter = tmp_path / "runnable.txt"
     forbidden = tmp_path / "deferred-must-not-run.txt"
@@ -8522,10 +8529,6 @@ def test_queue_preserves_source_merges_and_resolves_their_citations(
 def test_queue_bisects_a_failed_batch_and_lands_the_rest(
     drv, origin_and_clone, tmp_path, capsys, monkeypatch
 ):
-    from tools import molt_dev_queue as _queue_mode
-
-    # Batched mode, which a high pass rate enables.
-    monkeypatch.setattr(_queue_mode, "_fresh_batch_limit", lambda _paths: 8)
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
     _counting_policy(work, counter, check="test ! -e broken.txt")
@@ -8935,15 +8938,11 @@ def _ledger_deleting_lane(work: Path, name: str) -> tuple[Path, str]:
     return lane, _git(lane, "rev-parse", "HEAD").stdout.strip()
 
 
-def _landed_first(work: Path, earlier: str, later: str) -> bool:
-    """Git ancestry, not the queue's own records, orders two landings."""
-    return (
-        earlier != later
-        and _git(
-            work, "merge-base", "--is-ancestor", earlier, later, check=False
-        ).returncode
-        == 0
-    )
+def _assert_batch_order(work: Path, earlier: str, later: str) -> None:
+    """Read the published merge parents independently of the queue receipts."""
+    _git(work, "fetch", "-q", "origin")
+    assert _git(work, "rev-parse", "origin/main^2").stdout.strip() == later
+    _git(work, "merge-base", "--is-ancestor", earlier, "origin/main^1")
 
 
 def test_ledger_paths_name_the_ledger_and_its_generated_ids():
@@ -9016,8 +9015,6 @@ def test_head_closes_rows_refuses_a_revision_without_the_ledger(tmp_path, missin
 def test_queue_runs_a_non_closing_ledger_lane_before_an_earlier_code_lane(
     drv, origin_and_clone, tmp_path
 ):
-    from tools import molt_dev_queue as queue
-
     _, work = origin_and_clone
     _publish_ledger_main(work, tmp_path / "gate-runs.txt")
     code = _lane(work, "code", {"code.py": "code = 1\n"})
@@ -9027,17 +9024,12 @@ def test_queue_runs_a_non_closing_ledger_lane_before_an_earlier_code_lane(
     assert _run_queue(drv, work) == EXIT_OK
 
     assert _statuses(paths, requests) == ["landed", "landed"]
-    code_landed, ledger_landed = (
-        queue.read_result(paths, request.id)["landed"] for request in requests
-    )
-    assert _landed_first(work, ledger_landed, code_landed)
+    _assert_batch_order(work, ledger, code)
 
 
 def test_queue_keeps_the_place_of_a_ledger_lane_that_closes_a_row(
     drv, origin_and_clone, tmp_path
 ):
-    from tools import molt_dev_queue as queue
-
     _, work = origin_and_clone
     _publish_ledger_main(work, tmp_path / "gate-runs.txt")
     code = _lane(work, "code", {"code.py": "code = 1\n"})
@@ -9048,10 +9040,7 @@ def test_queue_keeps_the_place_of_a_ledger_lane_that_closes_a_row(
     assert _run_queue(drv, work) == EXIT_OK
 
     assert _statuses(paths, requests) == ["landed", "landed"]
-    code_landed, closing_landed = (
-        queue.read_result(paths, request.id)["landed"] for request in requests
-    )
-    assert _landed_first(work, code_landed, closing_landed)
+    _assert_batch_order(work, code, closing)
 
 
 def test_queue_records_an_unclassifiable_request_failed_and_lands_the_next(
@@ -9798,9 +9787,9 @@ def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
     assert _remote_main(work) == base
     assert _postsubmit_starts == []
     # The stop is one queue result: its stage and reason class.
-    from tools.molt_dev_queue import queue_paths, recorded_results
+    from tools.molt_dev_queue import queue_activity, queue_paths
 
-    [stop] = recorded_results(queue_paths(lane))
+    [stop] = queue_activity(queue_paths(lane)).recent
     assert (stop["status"], stop["stop"]) == (
         "stopped",
         {"stage": "precheck", "reason": "candidate"},
@@ -10796,71 +10785,11 @@ def _code_order(requests) -> dict:
     }
 
 
-def test_queue_batches_one_request_by_default(tmp_path):
-    from tools import molt_dev_queue as queue
-
-    paths = queue.QueuePaths(
-        tmp_path / "landing-queue", tmp_path / "sandbox", tmp_path / "data/evidence"
-    )
-    requests = [
-        queue.enqueue(paths, head=f"{index:040x}", worktree=tmp_path, branch=None)
-        for index in range(1, 4)
-    ]
-    # At a low pass rate a multi-request batch mostly bisects; the oldest
-    # request is tested alone.
-    assert (
-        queue.next_batch(paths, queue.pending(paths), order=_code_order(requests))
-        == (requests[:1])
-    )
-
-
-@pytest.mark.parametrize(
-    ("landed", "age_hours", "batch_size"),
-    [(17, 1, 2), (16, 1, 1), (20, 25, 1)],
-)
-def test_queue_batch_size_follows_recent_landing_receipts(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    landed: int,
-    age_hours: int,
-    batch_size: int,
-) -> None:
-    from datetime import UTC, datetime, timedelta
-
-    from tools import molt_dev_queue as queue
-
-    paths = queue.QueuePaths(
-        tmp_path / "landing-queue", tmp_path / "sandbox", tmp_path / "data/evidence"
-    )
-    timestamp = (datetime.now(UTC) - timedelta(hours=age_hours)).isoformat()
-    monkeypatch.setattr(queue, "_now", lambda: timestamp)
-    for index in range(1, 21):
-        request = queue.enqueue(
-            paths, head=f"{index:040x}", worktree=tmp_path, branch=None
-        )
-        status = (
-            queue.LandingStatus.LANDED
-            if index <= landed
-            else queue.LandingStatus.FAILED
-        )
-        queue.record_result(paths, request, status=status, detail="")
-    requests = [
-        queue.enqueue(paths, head=f"{index:040x}", worktree=tmp_path, branch=None)
-        for index in range(21, 24)
-    ]
-    assert (
-        queue.next_batch(paths, queue.pending(paths), order=_code_order(requests))
-        == (requests[:batch_size])
-    )
-
-
 def test_queue_plan_survives_between_runners_and_drops_closed_requests(
     tmp_path, monkeypatch
 ):
     from tools import molt_dev_queue as queue
 
-    # The bisection plan serves batched mode, which a high pass rate enables.
-    monkeypatch.setattr(queue, "_fresh_batch_limit", lambda _paths: 8)
     paths = queue.QueuePaths(
         tmp_path / "landing-queue", tmp_path / "sandbox", tmp_path / "data/evidence"
     )
@@ -10896,13 +10825,10 @@ def test_queue_plan_survives_between_runners_and_drops_closed_requests(
     assert not paths.plan.exists()
 
 
-def test_queue_takes_non_closing_ledger_requests_first_in_runs_of_one_class(
-    tmp_path, monkeypatch
-):
+def test_queue_takes_all_requests_in_ledger_order(tmp_path: Path) -> None:
     from tools import molt_dev_queue as queue
     from tools.molt_dev_policy import LandingClass
 
-    monkeypatch.setattr(queue, "_fresh_batch_limit", lambda _paths: 8)
     paths = queue.QueuePaths(
         tmp_path / "landing-queue", tmp_path / "sandbox", tmp_path / "data/evidence"
     )
@@ -10917,14 +10843,13 @@ def test_queue_takes_non_closing_ledger_requests_first_in_runs_of_one_class(
         later.id: queue.RequestOrder(LandingClass.CODE, False),
         last.id: queue.RequestOrder(LandingClass.CODE, False),
     }
-    # Each batch is one class: the order's head and the run behind it.
-    for expected in ([ledger], [code], [closing], [later, last]):
-        batch = queue.next_batch(paths, queue.pending(paths), order=order)
-        assert batch == expected
-        for request in batch:
-            queue.record_result(
-                paths, request, status=queue.LandingStatus.LANDED, detail=""
-            )
+    assert queue.next_batch(paths, queue.pending(paths), order=order) == [
+        ledger,
+        code,
+        closing,
+        later,
+        last,
+    ]
 
 
 @pytest.mark.parametrize("recent", [0, 1, 3, 100])
@@ -11988,7 +11913,14 @@ def test_detached_run_refuses_live_duplicate_and_never_kills(drv, tmp_path, caps
     assert "second" in (state / "run.log").read_text(encoding="utf-8")
 
 
-def test_detached_verify_detects_died_silent(drv, tmp_path, capsys):
+def test_detached_verify_detects_died_silent(
+    drv: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import molt_dev_detached
+
     # Fabricate the hazard-11 signature: a pid that is GONE and no rc file.
     dead_pid = 999_999_999
     state = tmp_path / "detached" / "ghost"
@@ -12000,6 +11932,15 @@ def test_detached_verify_detects_died_silent(drv, tmp_path, capsys):
     )
     assert vrc == EXIT_FAIL
     assert verdict["status"] == "died-silent"
+
+    def finish_during_probe(pid: int) -> dict[str, int | bool]:
+        (state / "rc").write_text("7", encoding="utf-8")
+        return {"pid": pid, "alive": False}
+
+    monkeypatch.setattr(molt_dev_detached, "probe_pid", finish_during_probe)
+    vrc, verdict = _verify_json(drv, capsys, _dv_ns(drv, "ghost", state.parent))
+    assert vrc == EXIT_FAIL
+    assert verdict["status"] == "done" and verdict["rc"] == 7
 
 
 def test_detached_verify_too_young_is_not_trusted(drv, tmp_path, capsys):
@@ -15558,7 +15499,7 @@ def test_queue_withdraw_closes_pending_requests_only_between_batches(
     assert queue.next_batch(
         paths, queue.pending(paths), order=_code_order([first, third])
     ) == [first]
-    assert [row["request"]["id"] for row in queue.recorded_results(paths)] == [
+    assert [row["request"]["id"] for row in queue.queue_activity(paths).recent] == [
         second.id
     ]
     # All or nothing: one unknown id withdraws nothing.
@@ -15667,11 +15608,11 @@ def test_queue_results_read_in_the_order_they_closed(tmp_path, monkeypatch):
     # A bisected batch closes the later request first.
     queue.record_result(paths, late, status=queue.LandingStatus.LANDED, detail="")
     queue.record_result(paths, early, status=queue.LandingStatus.FAILED, detail="")
-    closed = [row["request"]["id"] for row in queue.recorded_results(paths)]
+    closed = [row["request"]["id"] for row in queue.queue_activity(paths).recent]
     assert closed == [late.id, early.id]
-    assert [row["request"]["id"] for row in queue.recorded_results(paths, limit=1)] == [
-        early.id
-    ]
+    assert [
+        row["request"]["id"] for row in queue.queue_activity(paths, limit=1).recent
+    ] == [early.id]
 
 
 def test_queue_refuses_old_requests_without_removing_them(tmp_path):

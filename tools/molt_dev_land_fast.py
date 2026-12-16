@@ -98,7 +98,12 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
     progress = _Progress()
     landing = not (args.no_push or args.dry_run or args.keep_going)
     try:
-        code = _land_fast(args, progress)
+        with (
+            _driver().integration_lease(Path(args.repo).resolve(), wait=True)
+            if landing
+            else nullcontext()
+        ):
+            code = _land_fast(args, progress)
     except DriverError as exc:
         if landing:
             reason = (
@@ -459,8 +464,8 @@ def _publish(
 ) -> str | None:
     """Publish this exact candidate against the tested base using Git's lease.
 
-    The local checkout belongs to this landing. Other checkouts can test or
-    submit concurrently because the lease and the hook bind the remote base.
+    The repository lease serializes local writers. Git checks the remote
+    base again because another repository can still advance it.
     Return the published commit, or None if the lease moved.
     """
     _driver()._assert_integration_source(git, head)
