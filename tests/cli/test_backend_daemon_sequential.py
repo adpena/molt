@@ -17,15 +17,15 @@ import socket
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from molt.backend_protocol import BACKEND_DAEMON_PROTOCOL_VERSION
-from molt.cli.rust_cpu_policy import RustCpuPolicy
-from molt.cli import backend_binary as cli_backend_binary
+from molt.backend_daemon_paths import _short_backend_daemon_socket_dir
+from molt.cli.syntax_facts import SyntaxFactsProducer
 
 from tests.cli.process_guard import cli_test_popen_kwargs, close_cli_test_process_group
-from molt.cli import backend_execution as cli_backend_execution
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,31 +35,6 @@ _REQUEST_TIMEOUT_S = 15.0
 
 # How long to wait for the daemon to become ready after spawn.
 _STARTUP_TIMEOUT_S = 10.0
-
-
-def _candidate_daemon_binaries() -> list[Path]:
-    """Return the canonical native daemon binary in priority order."""
-    profile = "dev-fast"
-    path = cli_backend_execution._backend_bin_path(ROOT, profile, ("native-backend",))
-    try:
-        result = cli_backend_binary._ensure_backend_binary(
-            path,
-            cargo_timeout=180.0,
-            json_output=True,
-            cargo_profile=profile,
-            project_root=ROOT,
-            backend_features=("native-backend",),
-            rust_cpu=RustCpuPolicy.BASELINE,
-        )
-    except Exception:
-        return []
-    # The admitted generation is the executable; the coordinate names it.
-    return [result.binary] if result and result.binary is not None else []
-
-
-def _daemon_binary() -> Path | None:
-    bins = _candidate_daemon_binaries()
-    return bins[0] if bins else None
 
 
 def _send_request(
@@ -100,72 +75,43 @@ def _ping_daemon(socket_path: Path, *, timeout: float) -> bool:
         return False
 
 
-def _wait_until_ready(socket_path: Path, deadline: float) -> bool:
-    while time.monotonic() < deadline:
-        if _ping_daemon(socket_path, timeout=1.0):
-            return True
-        time.sleep(0.05)
-    return False
-
-
 @pytest.fixture()
-def daemon_socket(tmp_path: Path):
-    """Start a daemon subprocess and yield the path to its socket.
-
-    The daemon is killed when the fixture tears down.
-
-    Note: Unix domain socket paths on macOS/Linux are limited to ~104 chars
-    (SUN_LEN).  We use a short path under /tmp rather than the pytest tmp_path
-    which can be much longer.
-    """
-    binary = _daemon_binary()
-    if binary is None:
-        pytest.skip("molt-backend binary not found; run 'cargo build -p molt-backend'")
-
-    import hashlib
-
-    # Keep the socket path short: /tmp/mbd-<8hex>.sock stays well under SUN_LEN.
-    path_hash = hashlib.sha1(str(tmp_path).encode()).hexdigest()[:8]
-    socket_path = Path(tempfile.gettempdir()) / f"mbd-{path_hash}.sock"
+def daemon_socket(
+    tmp_path: Path, host_syntax_facts: SyntaxFactsProducer
+) -> Iterator[Path]:
+    """Start a fresh daemon from the native compiler admitted for this session."""
+    root = _short_backend_daemon_socket_dir(tmp_path)
+    root.mkdir(parents=True, exist_ok=True)
     log_path = tmp_path / "daemon.log"
-
-    # Remove any stale socket from a previous interrupted run.
-    try:
-        socket_path.unlink()
-    except FileNotFoundError:
-        pass
-
-    with log_path.open("wb") as log_file:
-        proc = subprocess.Popen(
-            [str(binary), "--daemon", "--socket", str(socket_path)],
-            cwd=ROOT,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            **cli_test_popen_kwargs(),
-        )
-
-    deadline = time.monotonic() + _STARTUP_TIMEOUT_S
-    ready = _wait_until_ready(socket_path, deadline)
-    if not ready:
-        close_cli_test_process_group(proc)
-        log_text = (
-            log_path.read_text(errors="replace", encoding="utf-8")
-            if log_path.exists()
-            else "(no log)"
-        )
-        pytest.skip(
-            f"Daemon did not become ready within {_STARTUP_TIMEOUT_S}s. "
-            f"Log tail:\n{log_text[-1000:]}"
-        )
-
-    yield socket_path
-
-    close_cli_test_process_group(proc)
-    # Clean up the short-lived socket file.
-    try:
-        socket_path.unlink()
-    except FileNotFoundError:
-        pass
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        socket_path = Path(directory) / "daemon.sock"
+        with log_path.open("wb") as log_file:
+            proc = subprocess.Popen(
+                [
+                    str(host_syntax_facts.binary),
+                    "--daemon",
+                    "--socket",
+                    str(socket_path),
+                ],
+                cwd=ROOT,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                text=True,
+                **cli_test_popen_kwargs(),
+            )
+        try:
+            deadline = time.monotonic() + _STARTUP_TIMEOUT_S
+            while proc.poll() is None and time.monotonic() < deadline:
+                if _ping_daemon(socket_path, timeout=1.0):
+                    yield socket_path
+                    return
+                time.sleep(0.05)
+            log = log_path.read_text(errors="replace", encoding="utf-8")
+            pytest.fail(
+                f"Daemon failed to start (exit={proc.poll()}). Log tail:\n{log[-1000:]}"
+            )
+        finally:
+            close_cli_test_process_group(proc)
 
 
 class TestDaemonSequentialRequests:
