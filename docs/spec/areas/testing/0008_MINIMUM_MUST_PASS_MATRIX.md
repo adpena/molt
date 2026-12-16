@@ -144,6 +144,7 @@ part of a guest binary and introduces no browser execution framework. Missing
 adapter/isolation capability is not a passing result.
 
 Required hardening gate details for IR dedicated probes (part of G3):
+- The required IR probes exercise indirect calls and guards. The retired getcwd fixtures never exercised the FFI bridge. The runtime provides getcwd through `molt_os_getcwd`. The filesystem and environment capability differentials check actual denials.
 - `uv run python -m molt.cli debug verify --require-probe-execution --probe-rss-metrics <MOLT_DIFF_ROOT>/rss_metrics.jsonl --failure-queue <failure-queue-path> --format json`
 - Pass criteria: all required probes executed with `status=ok` and none present in the failure queue.
 
