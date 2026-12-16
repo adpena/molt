@@ -738,6 +738,9 @@ impl<N> SimpleIrVar<N> {
 
 /// Proof of one exact result type. Only a fixed-width integer can carry an
 /// exact result interval. The cold box is absent on unproven operations.
+/// A container variant proves the value's class is exactly that builtin,
+/// never a subclass, and claims nothing about its contents or storage
+/// (`TirType::exact_container_outer`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub(crate) enum ExactResultProof {
     I64(Option<super::numeric_facts::IntRange>),
@@ -747,6 +750,10 @@ pub(crate) enum ExactResultProof {
     Str,
     None,
     Class(crate::ClassId),
+    List,
+    Tuple,
+    Dict,
+    Set,
 }
 
 /// A single operation in the TIR.
@@ -2140,6 +2147,12 @@ impl TirOp {
             ExactResultProof::Str => TirType::Str,
             ExactResultProof::None => TirType::None,
             ExactResultProof::Class(class) => TirType::Class(class),
+            ExactResultProof::List => TirType::List(Box::new(TirType::DynBox)),
+            ExactResultProof::Tuple => TirType::Tuple(Vec::new()),
+            ExactResultProof::Dict => {
+                TirType::Dict(Box::new(TirType::DynBox), Box::new(TirType::DynBox))
+            }
+            ExactResultProof::Set => TirType::Set(Box::new(TirType::DynBox)),
         })
     }
 
@@ -2154,6 +2167,10 @@ impl TirOp {
             TirType::Str => ExactResultProof::Str,
             TirType::None => ExactResultProof::None,
             TirType::Class(class) => ExactResultProof::Class(*class),
+            TirType::List(_) => ExactResultProof::List,
+            TirType::Tuple(_) => ExactResultProof::Tuple,
+            TirType::Dict(_, _) => ExactResultProof::Dict,
+            TirType::Set(_) => ExactResultProof::Set,
             _ => return false,
         };
         match &mut self.exact_result {

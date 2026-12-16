@@ -98,7 +98,9 @@ impl std::fmt::Display for FieldRefusal {
     }
 }
 
-/// Whether `ty` names one exact Python type a field read may carry.
+/// Whether `ty` names one exact Python type a field read may carry: an
+/// exact scalar, a class statement's instance, or the outer kind of an exact
+/// builtin list, tuple, dict or set (never a subclass).
 fn exact_field_type(ty: &TirType) -> bool {
     matches!(
         ty,
@@ -109,7 +111,7 @@ fn exact_field_type(ty: &TirType) -> bool {
             | TirType::Str
             | TirType::None
             | TirType::Class(_)
-    )
+    ) || ty.exact_container_outer().as_ref() == Some(ty)
 }
 
 fn exact_facts(func: &TirFunction) -> HashMap<ValueId, TirType> {
