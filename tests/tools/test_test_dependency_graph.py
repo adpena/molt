@@ -886,7 +886,7 @@ def landing_graph(tmp_path_factory):
         {
             "src/pkg/__init__.py": "",
             "src/pkg/hub.py": "def value():\n    return 1\n",
-            "src/pkg/middle.py": "from pkg.hub import value\n",
+            "src/pkg/middle.py": "from pkg.hub import value as read\ndef value(): return read()\n",
             "tests/test_direct.py": "from pkg.hub import value\n",
             "tests/test_transitive.py": "from pkg.middle import value\n",
             "tests/test_changed.py": "def test_changed():\n    pass\n",
@@ -1011,6 +1011,34 @@ def test_presubmit_binds_shared_files_to_the_executing_hosts_cell(
         foreign_cells=cells,
     )
     assert set(postsubmit.foreign[0].targets) == {shared, hosted}
+
+
+def test_presubmit_tracks_reexported_class_bases(tmp_path: Path) -> None:
+    # 7ceb947971 passed while five tests of an inherited method failed.
+    from tools.test_dependency_graph import git_blob_reader
+
+    path = "src/pkg/base.py"
+    root = _repository(
+        tmp_path / "repo",
+        {
+            "src/pkg/__init__.py": """
+            from typing import TYPE_CHECKING
+            if TYPE_CHECKING:
+                from .impl import Child as Public
+            def __getattr__(name):
+                from .impl import Child
+                return Child
+        """,
+            "src/pkg/impl.py": "from .base import Parent as Base\nclass Child(Base): pass",
+            path: "class Parent:\n    def run(self): return 1",
+            "tests/test_public.py": "from pkg import Public\nassert Public().run() == 1",
+            "tests/test_other.py": "from pkg.base import distinct",
+        },
+    )
+    (root / path).write_text("class Parent:\n    def run(self): return 2")
+    graph = build_graph(RepositoryTree.from_worktree(root), cache=None)
+    readers = graph.direct_readers([path], before=git_blob_reader(root, "HEAD"))
+    assert readers.importers == ("tests/test_public.py",)
 
 
 def test_presubmit_selects_direct_readers_while_postsubmit_closes_imports(

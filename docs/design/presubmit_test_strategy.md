@@ -494,7 +494,12 @@ Unverified worktrees build privately. Every reader verifies file digests,
 Cargo target and feature evidence and the ABI before discovery. A hit provides
 no test verdict. Allocation observers and semantic tests retain separate builds.
 
-The consumer and landing selectors use the same test dependency graph. On an exact
+Consumer and landing share the test dependency graph. A direct import names
+the defining object through re-exports and inherited methods. A lazy package's
+type declaration can name that object without making every type-only import
+a runtime dependency. Ordinary calls across modules remain transitive.
+Gate 28 on 7ceb947971 missed five failures by stopping at the package.
+On an exact
 checkout, importer selection reuses the graph of the proposed Git tree. A checkout
 with additional changes needs a live graph. A fixture name stored as module data
 does not request the fixture. Explicit requests, fixture dependencies and dynamic

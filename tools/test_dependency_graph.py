@@ -10,6 +10,8 @@ tracked sources, never restated by hand:
   ``importlib.import_module``/``__import__`` names and dotted string literals
   that name a local module (monkeypatch targets, import helpers). Importing a
   module executes its parent packages, so their ``__init__`` files count too.
+  Re-exported objects retain their defining module and inherited methods.
+  Type-only declarations can identify a lazy export without running the import.
 * Repository paths. String literals and constant path joins (``ROOT / "a" /
   "b"``, ``os.path.join``, ``joinpath``, ``Path(...)``, f-string prefixes) that
   name a tracked file or a tracked directory below the top level, read from the
@@ -73,7 +75,7 @@ _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_DEV")
 
 # Bump when the extracted facts change shape or meaning; cached facts of an
 # older scanner are never reused.
-SCANNER_VERSION = 9
+SCANNER_VERSION = 10
 CACHE_SCHEMA = f"molt.test-dependency-facts.v{SCANNER_VERSION}"
 _DYNAMIC_FIXTURE = "<dynamic-fixture>"
 GENERATOR_MANIFEST = "tools/generator_manifest.toml"
@@ -1072,9 +1074,34 @@ def scan_source(content: bytes) -> dict:
     for scope in scopes.values():
         scope["imports"] = [list(item) for item in scope["imports"]]
     bindings, dynamic = _module_bindings(tree)
+    # A lazy package can declare the owner of a public name under
+    # TYPE_CHECKING. These edges are followed only for the requested name.
+    owners: dict[str, list[tuple[int, str, str]]] = {}
+    bases: dict[str, list[str]] = {}
+    for statement in tree.body:
+        if isinstance(statement, ast.ClassDef):
+            bases[statement.name] = [
+                ast.unparse(base.value if isinstance(base, ast.Subscript) else base)
+                for base in statement.bases
+            ]
+        declarations = (
+            statement.body
+            if dynamic
+            and isinstance(statement, ast.If)
+            and _is_type_checking(statement.test)
+            else [statement]
+        )
+        for declaration in declarations:
+            if isinstance(declaration, ast.ImportFrom):
+                for alias in declaration.names:
+                    owners.setdefault(alias.asname or alias.name, []).append(
+                        (declaration.level, declaration.module or "", alias.name)
+                    )
     return {
         "scopes": scopes,
         "fixtures": collector.fixtures,
+        "owners": owners,
+        "bases": bases,
         "bindings": sorted(bindings),
         "dynamic": dynamic,
     }
@@ -1479,17 +1506,47 @@ class _Resolver:
                 aliases[bound[0]] = module
         return aliases
 
+    def definition_targets(self, source: str, names: Iterable[str]) -> set[str]:
+        """Follow the identity of the imported object through re-exports and
+        inheritance. Calls made by its implementation stay in postsubmit."""
+        pending = [(source, name) for name in names]
+        seen: set[tuple[str, str]] = set()
+        targets: set[str] = set()
+        while pending:
+            path, name = pending.pop()
+            if (path, name) in seen:
+                continue
+            seen.add((path, name))
+            record = self.facts.get(path, {})
+            bases = record.get("bases", {})
+            if name in bases or name in self.functions.get(path, ()):
+                targets.add(function_node(path, name))
+            for base in bases.get(name, ()):
+                alias, dot, member = base.rpartition(".")
+                if not dot:
+                    pending.append((path, base))
+                else:
+                    module = self.module_aliases(path).get(alias, alias)
+                    if module in self.modules:
+                        pending.append((self.modules[module], member))
+            for level, module, member in record.get("owners", {}).get(name, ()):
+                owner = self.modules.get(self.absolute(path, level, module))
+                if owner:
+                    targets.add(init_node(owner))
+                    pending.append((owner, member))
+        return targets
+
     def attribute_targets(self, module: str, attrs: Iterable[str]) -> set[str] | None:
         """The nodes reading only ``attrs`` of ``module`` executes, or None
         when any of them may reach more than its own node."""
+        attrs = tuple(attrs)
         source = self.modules.get(module)
         if source is None:
             return None
         record = self.facts.get(source)
-        if record is None or record.get("dynamic", True):
+        if record is None:
             return None
         bindings = set(record.get("bindings", ()))
-        functions = self.functions.get(source, frozenset())
         aliases = self.module_aliases(source)
         targets = {
             init_node(target) if target == source else target
@@ -1498,11 +1555,12 @@ class _Resolver:
         for attr in attrs:
             if attr not in bindings:
                 return None
-            if attr in functions:
-                targets.add(function_node(source, attr))
-            elif attr in aliases:
+            if attr in aliases:
                 # A module the module re-exports: its reader may use any of it.
                 targets.update(self.module_targets(aliases[attr]))
+        if record.get("dynamic", True):
+            targets.add(source)
+        targets.update(self.definition_targets(source, attrs))
         return targets
 
     def imports(
@@ -1528,17 +1586,12 @@ class _Resolver:
                 # ``from module import name`` runs the module's module-level
                 # code (which defines its classes and constants) and only the
                 # named top-level functions the importer may call.
-                functions = self.functions.get(source, frozenset())
                 aliases = self.module_aliases(source)
                 resolved.update(
                     init_node(target) if target == source else target
                     for target in self.module_targets(module)
                 )
-                resolved.update(
-                    function_node(source, member)
-                    for member in names
-                    if member in functions
-                )
+                resolved.update(self.definition_targets(source, names))
                 for member in names:
                     # A module the source re-exports runs whole for its reader.
                     if member in aliases and f"{module}.{member}" not in self.modules:
