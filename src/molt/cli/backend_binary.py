@@ -1335,6 +1335,7 @@ def _admit_backend_binary(
                 identity=admission.observation.identity,
             )
             if _probe_result:
+                store.retain(identity)
                 return _admitted(admission)
             if _probe_result.phase in _PROBE_TERMINAL_PHASES:
                 return _probe_result

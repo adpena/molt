@@ -106,6 +106,7 @@ def _ledger(store: products.ProductStore) -> dict:
 
 def test_retention_evicts_only_entries_no_build_used_for_the_window(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = products.ProductStore(tmp_path / "store")
     idle, used, recent = _digest("a"), _digest("b"), _digest("c")
@@ -128,6 +129,25 @@ def test_retention_evicts_only_entries_no_build_used_for_the_window(
         [used, recent, ".product-store.json", ".product-store.lock"]
     )
     assert set(_ledger(store)["last_used"]) == {used, recent}
+
+    # Publishing a variant must not reopen other entries to measure them.
+    assert _ledger(store)["allocated"] == {used: 0, recent: 0}
+    payload = store.entry(used) / "image"
+    payload.write_bytes(os.urandom(8192))
+    size = products._entry_bytes(store.entry(used))
+    measured: list[Path] = []
+    measure = products._entry_bytes
+
+    def observe(path: Path) -> int:
+        measured.append(path)
+        return measure(path)
+
+    monkeypatch.setattr(products, "_entry_bytes", observe)
+    store.retain(used)
+    assert store.entry(recent) not in measured
+    assert _ledger(store)["allocated"] == {used: size, recent: 0}
+    assert store.evict(used)
+    assert _ledger(store)["allocated"] == {recent: 0}
 
 
 def test_an_entry_a_builder_holds_is_renewed_while_it_holds_its_lock(

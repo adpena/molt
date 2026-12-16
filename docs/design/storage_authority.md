@@ -1374,6 +1374,16 @@ resident products and reserve both images as the farm user with
 private bytes only after the worker routes all writes there. Cross-device
 immutable inputs need read-only references or charged copies.
 
+**Product sizes (2026-12-15, S3).** Lima had 702 JIT, 64 WASM, 123 native
+and 242 host-tool entries. Reading all 2,577 file sizes at each publication
+cost 0.019, 0.260, 0.739 and 1.691 seconds per kind in a live inventory.
+The existing generation ledger records each entry's allocated bytes. The
+publisher measures the affected entry, including variants, probe evidence,
+symbol projections and native-link extractions. A missing size requires
+measurement on the next publication. Retirement removes the charge.
+The 16 GiB per-kind target still protects the last hour of readers. It
+does not guarantee a hard limit when every candidate is protected.
+
 **Selector admission (2026-12-15, requirement 4).** On molt-linux at
 `85a6e30fb3`, run `dda3ad4eac62d5b075896129cf9fb653`, all 6 Cargo cells
 replayed 5,337 passes and 1 ignored test with identical counts. The cold
