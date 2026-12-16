@@ -6777,6 +6777,7 @@ pytest_select = [
 # ran on any path to main. Warm dev-fast: 188 s on a loaded host (cold 380 s).
 [[rule]]
 name = "runtime-lib"
+cargo_target_access = "shared-child"
 toolchains = ["python", "rustc", "cargo"]
 precheck = true
 commit = true

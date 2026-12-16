@@ -1363,6 +1363,11 @@ tree even though it selects over a different range. It checks every cell
 independently and runs missing cells. See “Gate keys” in
 `presubmit_test_strategy.md` for the inputs and measurements.
 
+**Runtime libtests (2026-12-15).** Landing 9546ea3085 spent 393.684 of
+497.487 seconds compiling three test images on molt-gate. Share the build
+across verified checkouts of the same tree. Each gate still discovers and runs
+the tests. See “Build once per selection” in `presubmit_test_strategy.md`.
+
 **Reach (2026-12-15).** Both changed-crate rules use `paths_from` for
 the same manifest inputs that key a cell. A file may feed several crates.
 Follow each input to its member consumers, through excluded dependencies,

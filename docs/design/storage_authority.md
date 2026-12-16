@@ -1378,6 +1378,12 @@ models keep the same three portability cells with Python and uv.
 Replaying the selection gives a 4,294,967,296-byte scratch reservation
 on both hosts. A reachable package still pays the build reservation.
 
+**Runtime libtests (S3, 2026-12-15).** The host-tool store owns the immutable
+executables, ABI library and Cargo evidence under its existing byte and idle
+limits. A single publisher commits the descriptor last. Workspace owners keep
+their own execution evidence. The runtime selector admits a Cargo writer only
+on a miss. The outer farm reservation still accounts for a possible miss.
+
 **Interim floor.** Both images per guest are still sparse. The lease
 no longer reads or records whole-device growth. At 340b4c415b a single
 42,270,760,960 B delta cost two slots 84,541,521,920 B before headroom.
