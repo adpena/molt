@@ -484,6 +484,13 @@ source nodes, and it caches its facts by blob id. This page proposes no second g
 
 ### 1. Build once per selection
 
+A corpus worker keeps its compiler, shared inputs and live caches. After
+each build response it closes the capture buffers and collects unreachable
+compiler cycles before reading the next request. The one-shot compiler
+relies on exit for that work. On Lima, CPython 3.15.2 retained 5,606,144
+unreachable objects over four builds (a54bc040). The first collection took
+6.566 s. The next two took 0.427 and 0.254 s.
+
 For runtime libtests, separate construction from execution as in
 [nextest archives](https://nexte.st/docs/ci-features/archiving/). Apply the
 input distinction in [Build Systems à la Carte](https://www.microsoft.com/en-us/research/publication/build-systems-la-carte/).
