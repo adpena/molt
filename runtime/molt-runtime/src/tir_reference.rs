@@ -165,6 +165,31 @@ impl Source {
     }
 }
 
+/// A generation starts at its first acquisition. Reuse that slot to
+/// explain its end without retaining a pointer or allocating a trace.
+enum Acquisition {
+    Held { bits: u64, generation: usize },
+    Ended(CreditEnd),
+}
+
+enum CreditEnd {
+    Operation(CallbackSite),
+    Return,
+    Discard,
+    Cleanup,
+}
+
+impl std::fmt::Display for CreditEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Operation(site) => write!(f, "{site}"),
+            Self::Return => f.write_str("return"),
+            Self::Discard => f.write_str("unused result"),
+            Self::Cleanup => f.write_str("invocation cleanup"),
+        }
+    }
+}
+
 struct Credits {
     generation: usize,
     count: usize,
@@ -289,7 +314,19 @@ impl Image<'_> {
                     bits != NAMESPACE_SLOT_UNBOUND && bits != MoltObject::none().bits()
                 })
             {
-                return Err(format!("module {id} cell {index} survived retirement"));
+                let registry = crate::builtins::module_table::module_registry()
+                    .ok_or("missing registry at cell retirement")?;
+                let module = u32::try_from(id).map_err(|_| "invalid module registry index")?;
+                let owner = registry.name_of(module);
+                let cell = match registry.globals_of(module).iter().nth(index) {
+                    Some(bytes) => {
+                        std::str::from_utf8(bytes).map_err(|_| "invalid module cell name")?
+                    }
+                    None => "function cell",
+                };
+                return Err(format!(
+                    "module {id} ({owner}) cell {index} ({cell}) survived retirement"
+                ));
             }
         }
         Ok(())
@@ -447,7 +484,7 @@ impl Image<'_> {
             Completion::Return(words) => match words.as_slice() {
                 [] => Ok(MoltObject::none().bits()),
                 [word] => {
-                    host.withdraw(*word)?;
+                    host.withdraw(*word, CreditEnd::Return)?;
                     Ok(word.0)
                 }
                 _ => Err("a Python invocation returned more than one object".into()),
@@ -513,6 +550,16 @@ struct CallbackSite {
     opcode: OpCode,
     origin: Option<molt_ir::OpKind>,
     runtime: Option<RuntimeFn>,
+}
+
+impl From<&TirOp> for CallbackSite {
+    fn from(op: &TirOp) -> Self {
+        Self {
+            opcode: op.opcode,
+            origin: op.origin,
+            runtime: op.runtime,
+        }
+    }
 }
 
 impl std::fmt::Display for CallbackSite {
@@ -855,7 +902,7 @@ struct Invocation<'py, 'scope> {
     slots: &'py molt_ir::code_slots::CodeSlotBindings,
     poll: Option<u64>,
     next_publication: usize,
-    owned: Vec<Object>,
+    owned: Vec<Acquisition>,
     credits: HashMap<u64, Credits>,
     frames: Vec<Activation<'py, 'scope>>,
     cells: &'py Literals,
@@ -881,9 +928,13 @@ impl Drop for Invocation<'_, '_> {
         }
         // Before terminal drops are placed, or on a refusal, retire credits
         // still held by the invocation in reverse acquisition order.
-        while let Some(word) = self.owned.pop() {
-            if self.withdraw(word).is_ok() {
-                dec_ref_bits(self.py, word.0);
+        while let Some(entry) = self.owned.pop() {
+            if let Acquisition::Held { bits, generation } = entry
+                && self
+                    .withdraw(Object(bits, Source::Credit(generation)), CreditEnd::Cleanup)
+                    .is_ok()
+            {
+                dec_ref_bits(self.py, bits);
             }
         }
     }
@@ -1088,13 +1139,13 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         }) {
             return Err("owned call needs custody of every input".into());
         }
-        self.transfer(body, args)
+        self.transfer(body, op, args)
     }
 
     /// Before drop placement the invocation retains its SSA credits and
     /// lends a fresh reference to each owner. Afterwards every transfer
     /// must be paid for by the explicit refcount operations in the body.
-    fn transfer(&mut self, body: &TirFunction, args: &[Object]) -> Result<(), String> {
+    fn transfer(&mut self, body: &TirFunction, op: &TirOp, args: &[Object]) -> Result<(), String> {
         if body.drop_placement.complete {
             // Reject a repeated transfer before consuming any credit.
             let mut needed = HashMap::default();
@@ -1112,7 +1163,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 }
             }
             for &word in args {
-                self.withdraw(word)?;
+                self.withdraw(word, CreditEnd::Operation(op.into()))?;
             }
         } else {
             for &word in args {
@@ -1200,7 +1251,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         let replacement = match (tag, args) {
             (FrameHomeKind::Unbound, []) => FrameBindingHome::UNBOUND,
             (_, [input]) if tag.holds_reference() => {
-                self.transfer(body, std::slice::from_ref(input))
+                self.transfer(body, op, std::slice::from_ref(input))
                     .map_err(|error| {
                         let source = input.1.kind();
                         let parameter = body
@@ -1276,9 +1327,9 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
             count: 0,
         });
         credit.count += 1;
-        let word = Object(bits, Source::Credit(credit.generation));
-        self.owned.push(word);
-        word
+        let generation = credit.generation;
+        self.owned.push(Acquisition::Held { bits, generation });
+        Object(bits, Source::Credit(generation))
     }
 
     // Never read the heap to check a retired register. A new allocation
@@ -1329,8 +1380,11 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
             Ok(())
         } else {
             Err(match word.1 {
-                Source::Credit(_) | Source::SavedHome { .. } => {
-                    "use after final release of a runtime object"
+                Source::Credit(generation) | Source::SavedHome { generation, .. } => {
+                    if let Some(Acquisition::Ended(end)) = self.owned.get(generation - 1) {
+                        return Err(format!("ownership generation ended at {end}"));
+                    }
+                    "missing runtime ownership generation"
                 }
                 Source::Home { .. } => "expired frame binding view",
                 Source::StaticCell { .. } => "replaced static cell value",
@@ -1355,7 +1409,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         })
     }
 
-    fn withdraw(&mut self, word: Object) -> Result<(), String> {
+    fn withdraw(&mut self, word: Object, end: CreditEnd) -> Result<(), String> {
         self.validate(word)?;
         if word.1 != Source::Stable {
             let credit = self
@@ -1364,6 +1418,10 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 .ok_or("transfer of a borrowed binding without a retain")?;
             credit.count -= 1;
             if credit.count == 0 {
+                // Cleanup pops the first acquisition itself on the last release.
+                if !matches!(end, CreditEnd::Cleanup) {
+                    self.owned[credit.generation - 1] = Acquisition::Ended(end);
+                }
                 self.credits.remove(&word.0);
             }
         }
@@ -1532,11 +1590,7 @@ impl ExecutionHost for Invocation<'_, '_> {
             return Ok(None);
         }
         Image::current(|image| {
-            image.last_step.set(Some(CallbackSite {
-                opcode: op.opcode,
-                origin: op.origin,
-                runtime: op.runtime,
-            }));
+            image.last_step.set(Some(op.into()));
             if op.flags().is_empty()
                 && op.exact_result_proof().is_none()
                 && !op.definition_facts().stable_instance_class
@@ -1811,7 +1865,7 @@ impl ExecutionHost for Invocation<'_, '_> {
     }
 
     fn discard_result(&mut self, word: Object) -> Result<(), String> {
-        self.withdraw(word)?;
+        self.withdraw(word, CreditEnd::Discard)?;
         dec_ref_bits(self.py, word.0);
         Ok(())
     }
@@ -2415,7 +2469,7 @@ impl ExecutionHost for Invocation<'_, '_> {
             let result = if change == RefcountBalanceRole::Increment {
                 self.retain(*word)
             } else {
-                self.withdraw(*word)?;
+                self.withdraw(*word, CreditEnd::Operation(op.into()))?;
                 dec_ref_bits(self.py, word.0);
                 Object(MoltObject::none().bits(), Source::Stable)
             };
@@ -2650,7 +2704,7 @@ impl ExecutionHost for Invocation<'_, '_> {
             let status = unsafe {
                 bind::molt_callargs_push_pos_attached_body(self.py, builder.0, receiver.0)
             };
-            self.withdraw(*receiver)?;
+            self.withdraw(*receiver, CreditEnd::Operation(op.into()))?;
             dec_ref_bits(self.py, receiver.0);
             return self.finish_call(op, status);
         }
@@ -2696,13 +2750,13 @@ impl ExecutionHost for Invocation<'_, '_> {
                     return Err("the argument builder cannot be its own callable".into());
                 }
                 if body.drop_placement.complete {
-                    self.transfer(body, args)?;
+                    self.transfer(body, op, args)?;
                 } else {
-                    self.withdraw(*builder)?;
-                    self.transfer(body, std::slice::from_ref(callable))?;
+                    self.withdraw(*builder, CreditEnd::Operation(op.into()))?;
+                    self.transfer(body, op, std::slice::from_ref(callable))?;
                 }
             } else {
-                self.withdraw(*builder)?;
+                self.withdraw(*builder, CreditEnd::Operation(op.into()))?;
             }
             let bits = invoke(self.py, site, callable.0, builder.0);
             return self.finish_call(op, bits);
@@ -3126,7 +3180,7 @@ impl ExecutionHost for Invocation<'_, '_> {
         };
         if positive == OpCode::In && negated {
             let truth = self.predicate(&result).ok_or("indeterminate containment")?;
-            self.withdraw(result)?;
+            self.withdraw(result, CreditEnd::Operation(op.into()))?;
             dec_ref_bits(self.py, result.0);
             return self.finish_call(op, MoltObject::from_bool(!truth).bits());
         }
