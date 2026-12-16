@@ -53,6 +53,8 @@ pub(crate) struct DetachedExceptionEdges {
 }
 
 mod attributes;
+#[cfg(test)]
+pub(crate) use attributes::molt_exception_field_get_attached_body;
 pub(crate) use attributes::publish_exception_fields;
 pub use {
     attributes::molt_exception_member_delete, attributes::molt_exception_member_get,

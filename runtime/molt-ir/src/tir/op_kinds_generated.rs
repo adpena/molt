@@ -40725,6 +40725,7 @@ pub fn opcode_checked_demotion_rule_table(opcode: OpCode) -> CheckedDemotionRule
 pub enum WordOperation {
     None,
     BoxInt,
+    FloatSqrt,
     IntToFloat,
     ReadBool,
     ReadFloat,
@@ -40819,7 +40820,7 @@ pub fn opcode_word_operation_table(opcode: OpCode) -> WordOperation {
         OpCode::UnboxBoolWord => WordOperation::ReadBool,
         OpCode::IsFloatWord => WordOperation::TestFloat,
         OpCode::UnboxFloatWord => WordOperation::ReadFloat,
-        OpCode::FloatSqrt => WordOperation::None,
+        OpCode::FloatSqrt => WordOperation::FloatSqrt,
         OpCode::IntToFloat => WordOperation::IntToFloat,
         OpCode::BoxInlineInt => WordOperation::BoxInt,
         OpCode::CodeIs => WordOperation::None,

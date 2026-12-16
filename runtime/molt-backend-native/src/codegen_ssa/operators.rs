@@ -362,6 +362,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             WordResult::Boxed(bits) => (b.word_value(bits), HeldCarrier::Boxed),
             WordResult::FloatBits(bits) => (b.bits_to_float(bits), HeldCarrier::RawF64),
             WordResult::IntToFloat(raw) => (b.int_to_float(raw), HeldCarrier::RawF64),
+            WordResult::FloatSqrt(bits) => {
+                let input = b.bits_to_float(bits);
+                (b.float_sqrt(input), HeldCarrier::RawF64)
+            }
         };
         self.bind(op.results[0], value, carrier);
     }
@@ -402,14 +406,11 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             OpCode::Shr => self.bitwise_op(b, op, OpKind::Rshift),
             OpCode::And | OpCode::Or => self.boolean_selection_op(b, op),
             OpCode::Bool => self.bool_op(b, op),
-            OpCode::IsInlineInt
-            | OpCode::UnboxInlineInt
-            | OpCode::IsFloatWord
-            | OpCode::UnboxFloatWord
-            | OpCode::IntToFloat
-            | OpCode::IsBoolWord
-            | OpCode::UnboxBoolWord
-            | OpCode::BoxInlineInt => self.word_primitive_op(b, op),
+            code if code.word_operation()
+                != crate::tir::op_kinds_generated::WordOperation::None =>
+            {
+                self.word_primitive_op(b, op)
+            }
             other => unreachable!("{other:?} is not an operator"),
         }
     }
@@ -781,6 +782,7 @@ mod tests {
             (OpCode::IsBoolWord, TRUE_WORD, Value::Bit(true)),
             (OpCode::UnboxBoolWord, TRUE_WORD, Value::Bit(true)),
             (OpCode::IntToFloat, 7, Value::Float(7.0)),
+            (OpCode::FloatSqrt, 2.25f64.to_bits(), Value::Float(1.5)),
             (OpCode::BoxInlineInt, -3i64 as u64, Value::Word(inline(-3))),
         ] {
             let run = operator(opcode, &[BOXED], &[Value::Word(input)], 1, &[], false);

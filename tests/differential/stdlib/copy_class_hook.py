@@ -117,6 +117,12 @@ class MetaInstance(metaclass=MetaHook):
 print("metaclass lookup", copy.copy(MetaInstance()) is marker)
 print("class atomic", copy.copy(MetaInstance) is MetaInstance)
 
+# A custom metaclass misses the exact-type atomic dispatch. Its classes
+# preserve identity after a memo miss, including during container descent.
+print("class deep", copy.deepcopy(MetaInstance) is MetaInstance)
+print("nested class deep", copy.deepcopy([MetaInstance])[0] is MetaInstance)
+print("class memo", copy.deepcopy(MetaInstance, {id(MetaInstance): marker}) is marker)
+
 
 class BadHook:
     __copy__ = False
