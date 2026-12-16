@@ -3304,7 +3304,7 @@ pub(super) fn discover(
         let scope = (stage.native_artifacts.len(), stage.sources.len());
         if scope.0 != 0 && native_premise != Some(scope) {
             let start = Instant::now();
-            namespace::close(&mut stage, &mut reached_writes, None)?;
+            namespace::close(&mut stage, &support_roots, &mut reached_writes, None)?;
             work.namespace_passes += 1;
             work.namespace_us += start.elapsed().as_micros() as u64;
             native_premise = Some(scope);
@@ -3431,7 +3431,12 @@ pub(super) fn discover(
         // Closure can expose new writers. Widen the held inputs and
         // let the resident solver re-evaluate just the affected reads.
         let start = Instant::now();
-        let redirects = namespace::close(&mut stage, &mut reached_writes, Some(&answer))?;
+        let redirects = namespace::close(
+            &mut stage,
+            &support_roots,
+            &mut reached_writes,
+            Some(&answer),
+        )?;
         work.namespace_passes += 1;
         work.namespace_us += start.elapsed().as_micros() as u64;
         let Some(redirects) = redirects else {

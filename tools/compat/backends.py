@@ -613,6 +613,7 @@ class BackendExecutionContext:
     budget: ItemBudget
     # Only declared guest changes travel across the local replay channel.
     declared_environment: tuple[str, ...] = field(default=(), kw_only=True)
+    include_modules: tuple[str, ...] = field(default=(), kw_only=True)
     compiler_environment_root: Path | None = None
     reference: tuple[TirCorpus, Outputs] | None = None
     replay: TirReplay | None = None
@@ -624,6 +625,13 @@ class BackendExecutionContext:
         | None
     ) = None
     stdlib_profile: Literal["micro", "full"] | None = field(init=False)
+
+    def extend_build_args(self, cmd: list[str]) -> None:
+        """Apply the declared module closure to every command-line backend."""
+        if self.stdlib_profile is not None:
+            cmd.extend(["--stdlib-profile", self.stdlib_profile])
+        for module in self.include_modules:
+            cmd.extend(["--include-module", module])
 
     def observe_guest(self, result: BackendResult, argv0: str) -> BackendResult:
         if (
@@ -1000,8 +1008,7 @@ def _build_cmd(
     ]
     if context.capabilities:
         cmd.extend(["--capabilities", context.capabilities])
-    if context.stdlib_profile is not None:
-        cmd.extend(["--stdlib-profile", context.stdlib_profile])
+    context.extend_build_args(cmd)
     if extra_build_args:
         cmd.extend(extra_build_args)
     return cmd

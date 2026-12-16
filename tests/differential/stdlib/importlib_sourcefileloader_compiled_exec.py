@@ -1,12 +1,9 @@
+# MOLT_META: include_modules=runpy_compiled_fixture
 """Purpose: SourceFileLoader executes the compiler-admitted module body."""
 
 import importlib.util
 import os
 import sys
-
-
-def _admit_compiled_loader_module() -> None:
-    import runpy_compiled_fixture  # noqa: F401 - static admission root
 
 
 module_name = "runpy_compiled_fixture"
@@ -50,7 +47,8 @@ try:
     print(module.loader_seen is module.__loader__)
     print(module.loader_seen is spec.loader)
     print(module.package_seen == module.__package__)
-    print(module.cached_seen == module.__cached__)
+    print(module.cached_present, "__cached__" in module.__dict__)
+    print(module.cached_seen == module.__dict__.get("__cached__"))
     print(not module.sys_modules_seen)
     print(module.globals_seen is module.__dict__)
     print(_execute("target").sys_modules_seen)

@@ -1,3 +1,4 @@
+# MOLT_META: include_modules=runpy_compiled_fixture
 """Purpose: validate Rust-owned importlib loader exec_module transactions."""
 
 import _frozen_importlib
@@ -10,10 +11,6 @@ import sys
 import tempfile
 import types
 import zipfile
-
-
-def _admit_compiled_loader_module() -> None:
-    import runpy_compiled_fixture  # noqa: F401 - static admission root
 
 
 module_name = "runpy_compiled_fixture"

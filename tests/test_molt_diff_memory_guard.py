@@ -633,17 +633,19 @@ def test_metadata_stdlib_profile_is_validated(tmp_path: Path) -> None:
     source = tmp_path / "case.py"
 
     source.write_text("# MOLT_META: stdlib_profile=full\n", encoding="utf-8")
-    assert module._metadata_stdlib_profile(str(source)) == ("full", None)
+    assert module.test_policy.parse_metadata(source).stdlib_profile == "full"
 
     source.write_text("# MOLT_META: stdlib_profile=wide\n", encoding="utf-8")
-    profile, error = module._metadata_stdlib_profile(str(source))
-    assert profile is None
-    assert error == "MOLT_META stdlib_profile contains unknown values: wide"
+    with pytest.raises(
+        ValueError, match="MOLT_META stdlib_profile contains unknown values: wide"
+    ):
+        module.test_policy.parse_metadata(source)
 
     source.write_text("# MOLT_META: stdlib_profile=full,micro\n", encoding="utf-8")
-    profile, error = module._metadata_stdlib_profile(str(source))
-    assert profile is None
-    assert error == "MOLT_META stdlib_profile must select exactly one value"
+    with pytest.raises(
+        ValueError, match="MOLT_META stdlib_profile must select exactly one value"
+    ):
+        module.test_policy.parse_metadata(source)
 
 
 def test_diff_rlimit_defaults_to_adaptive_process_budget(monkeypatch) -> None:

@@ -349,6 +349,7 @@ with tempfile.TemporaryDirectory(prefix="molt_zip_spec_") as root:
         "zip-cache-metadata",
         zip_spec.has_location,
         zip_spec.cached.endswith(".pyc"),
-        zip_module.__cached__ == zip_spec.cached,
+        "__cached__" in zip_module.__dict__,
+        zip_module.__dict__.get("__cached__") == zip_spec.cached,
         zip_module.__file__ == zip_spec.origin,
     )

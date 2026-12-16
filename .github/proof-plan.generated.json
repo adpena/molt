@@ -248,6 +248,7 @@
     "src/molt/file_publication.py",
     "src/molt/artifact_publication.py",
     "src/molt/portable_paths.py",
+    "src/molt/python_module_names.py",
     "src/molt/dx.py",
     "src/molt/checkout_state.py",
     "src/molt/artifact_index.py",

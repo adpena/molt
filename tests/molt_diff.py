@@ -384,25 +384,13 @@ def _diff_capabilities(env: dict[str, str]) -> str:
     return "fs,env,time,random"
 
 
-def _metadata_stdlib_profile(file_path: str) -> tuple[str | None, str | None]:
-    try:
-        return test_policy.parse_metadata(file_path).stdlib_profile, None
-    except ValueError as exc:
-        return None, str(exc)
-
-
 def _apply_metadata_env_overrides(
     file_path: str,
     env: dict[str, str],
     *,
-    metadata: test_policy.TestMetadata | None = None,
+    metadata: test_policy.TestMetadata,
 ) -> str | None:
-    if metadata is None:
-        profile, error = _metadata_stdlib_profile(file_path)
-        if error is not None:
-            return error
-    else:
-        profile = metadata.stdlib_profile
+    profile = metadata.stdlib_profile
     if profile is None:
         return None
     explicit = env.get("MOLT_DIFF_STDLIB_PROFILE", "").strip().lower()
@@ -1123,6 +1111,8 @@ def _backend_execution_context(
     env["PYTHONPATH"] = "src"
     overrides = _collect_env_overrides(file_path)
     env.update(overrides)
+    if metadata is None:
+        metadata = test_policy.parse_metadata(file_path)
     metadata_error = _apply_metadata_env_overrides(
         file_path,
         env,
@@ -1151,6 +1141,7 @@ def _backend_execution_context(
         molt_cli_python=compiler_frontend.python,
         build_profile=build_profile,
         declared_environment=tuple(sorted(overrides)),
+        include_modules=metadata.include_modules,
         capabilities=_diff_capabilities(env),
         environment=env,
         budget=budget,
@@ -2540,6 +2531,7 @@ def _run_batch_compile_build(
             respect_pythonpath=True,
             python_version=target_python.short,
             stdlib_profile=stdlib_profile,
+            include_modules=execution_context.include_modules,
             capabilities=diff_caps or None,
             # The native lane is Cranelift by name; `auto` would follow the
             # profile (LLVM for release) and test LLVM twice.
@@ -3048,8 +3040,7 @@ def _run_molt_owned(
             build_cmd.append("--no-cache")
         if rebuild:
             build_cmd.append("--rebuild")
-        if stdlib_profile is not None:
-            build_cmd.extend(["--stdlib-profile", stdlib_profile])
+        execution_context.extend_build_args(build_cmd)
         build_timeout = budget.limit(build_timeout)
         if build_timeout == 0:
             return budget.exhausted_result(build_failed=True)

@@ -9,7 +9,9 @@ name_seen = __name__
 package_seen = __package__
 file_seen = __file__
 spec_seen = __spec__
-cached_seen = __cached__
+# Python 3.15 can omit the key even when the spec has a cache location.
+cached_present = "__cached__" in globals()
+cached_seen = globals().get("__cached__")
 loader_seen = __loader__
 argv0_seen = sys.argv[0]
 sys_modules_seen = __name__ in sys.modules
