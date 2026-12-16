@@ -851,48 +851,52 @@ def find_and_revert_culprit(
         outcome["culprit"] = None
         outcome["reason"] = f"culprit probe inconclusive: {exc}"
         return outcome
-    git.fetch(remote, branch)
-    upstream = git.rev_parse(f"{remote}/{branch}")
-    if upstream != head:
-        outcome["reason"] = f"main moved to {upstream}; await its own verdict"
-        return outcome
-    sandbox._run(["switch", "--detach", "--quiet", upstream])
-    parents = sandbox._run(["rev-list", "--parents", "-n", "1", culprit]).stdout.split()
-    revert = [
-        "revert",
-        "--no-edit",
-        *(["-m", "1"] if len(parents) > 2 else []),
-        culprit,
-    ]
-    try:
-        sandbox._run(revert)
-    except DriverError as exc:
-        sandbox._run(["revert", "--abort"], check=False)
-        outcome["reason"] = f"revert does not apply on main: {exc}"
-        return outcome
-    sandbox._run(
-        [
-            "commit",
-            "--amend",
-            "--no-verify",
-            "-m",
-            f"Revert {culprit[:12]}: postsubmit culprit for {len(failing)} failure(s)\n\n"
-            f"Automatic revert: {', '.join(failure.name for failure in failing)} "
-            f"fail at {culprit} and pass at "
-            f"its parent {parent} (twice confirmed). Reland with the fix.",
+    # Probes run without the writer lease. Recheck the exact red head after
+    # acquiring it so a newer landing cannot be reverted on stale evidence.
+    with _driver().integration_lease(git.repo, wait=True):
+        git.fetch(remote, branch)
+        upstream = git.rev_parse(f"{remote}/{branch}")
+        if upstream != head:
+            outcome["reason"] = f"main moved to {upstream}; await its own verdict"
+            return outcome
+        sandbox._run(["switch", "--detach", "--quiet", upstream])
+        parents = sandbox._run(
+            ["rev-list", "--parents", "-n", "1", culprit]
+        ).stdout.split()
+        revert = [
+            "revert",
+            "--no-commit",
+            *(["-m", "1"] if len(parents) > 2 else []),
+            culprit,
         ]
-    )
-    sandbox._run(
-        [
-            "push",
-            "--no-verify",
-            f"--force-with-lease={branch}:{upstream}",
-            remote,
-            f"HEAD:{branch}",
-        ]
-    )
-    outcome["reverted"] = sandbox.head_sha()
-    return outcome
+        try:
+            sandbox._run(revert)
+        except DriverError as exc:
+            sandbox._run(["revert", "--abort"], check=False)
+            outcome["reason"] = f"revert does not apply on main: {exc}"
+            return outcome
+        sandbox._run(
+            [
+                "commit",
+                "--no-verify",
+                "-m",
+                f"Revert {culprit[:12]}: postsubmit culprit for {len(failing)} failure(s)\n\n"
+                f"Automatic revert: {', '.join(failure.name for failure in failing)} "
+                f"fail at {culprit} and pass at "
+                f"its parent {parent} (twice confirmed). Reland with the fix.",
+            ]
+        )
+        sandbox._run(
+            [
+                "push",
+                "--no-verify",
+                f"--force-with-lease={branch}:{upstream}",
+                remote,
+                f"HEAD:{branch}",
+            ]
+        )
+        outcome["reverted"] = sandbox.head_sha()
+        return outcome
 
 
 def _run_postsubmit_gates(
@@ -2268,14 +2272,6 @@ def _warn_donors(git: Git, head: str, upstream: str) -> None:
 
 
 def cmd_land(args: argparse.Namespace) -> int:
-    if args.direct:
-        from tools.molt_dev_land_fast import cmd_land_direct
-
-        if args.subject is not None or args.no_push or args.keep_going:
-            raise DriverError(
-                "--subject, --no-push and --keep-going belong to land --fast"
-            )
-        return cmd_land_direct(args)
     if args.fast:
         from tools.molt_dev_land_fast import cmd_land_fast
 
@@ -2639,7 +2635,14 @@ def _land_one_batch(args: argparse.Namespace, git, paths) -> bool:
         # The same plan owner drops closed requests after a retirement repin.
         next_batch(paths, ready, order={})
         return False
-    batch = next_batch(paths, ready, order=order)
+    # A later request can repair a head left in a persisted split. Qualify
+    # the maximal tips, keeping their ancestors pending if the tips fail.
+    heads = {request.head for request in ready}
+    if len(heads) > 1:
+        heads = set(
+            git._run(["merge-base", "--independent", *sorted(heads)]).stdout.split()
+        )
+    batch = next_batch(paths, [r for r in ready if r.head in heads], order=order)
     sandbox = _sandbox_git(paths.sandbox, git, upstream)
 
     def run_git(arguments):
@@ -2720,7 +2723,14 @@ def _land_one_batch(args: argparse.Namespace, git, paths) -> bool:
         retire_batch_plan(paths, batch)
         return False
     landed = drv.require_git_object_id(sandbox.head_sha(), label="landed batch")
-    if not _after_landing(sandbox.repo, candidate.included, args, paths, landed):
+    # A conflict can remove the containing tip. Close only requests
+    # actually represented by the published history.
+    covered = [
+        r for r in ready if r.head not in heads and git.is_ancestor(r.head, landed)
+    ]
+    if not _after_landing(
+        sandbox.repo, [*candidate.included, *covered], args, paths, landed
+    ):
         return True
     retire_batch_plan(paths, batch)
     return False
@@ -3131,13 +3141,6 @@ def add_queue_arguments(
         "and complete try run on the merged tree, write a landing receipt, and push "
         "one landing commit with a lease (docs/design/landing_queue.md, section 9)",
     )
-    precheck.add_argument(
-        "--direct",
-        action="store_true",
-        help="the integrator's direct push: fast-forward main to this committed "
-        "stack after the consumer gate passes on it against main, then follow "
-        "main, start postsubmit and retire the landed branch",
-    )
     p_land.add_argument(
         "--subject",
         help="land --fast: the landing commit's first line; the receipt writes the rest",
@@ -3158,7 +3161,7 @@ def add_queue_arguments(
         "--dry-run",
         action="store_true",
         help="land --fast: print the merge and the static, try-run and deferred "
-        "gates; land --direct: everything before the push",
+        "gates without publishing",
     )
     add_pinned_controller_arguments(p_land)
     p_land.set_defaults(func=cmd_land)

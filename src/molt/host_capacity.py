@@ -893,18 +893,19 @@ def _holder(lock: Path) -> str:
 
 
 def _take_ticket(
-    queue: Path, rank: int, *, arrival_ns: int | None = None
+    queue: Path, rank: int, *, arrival_ns: int | None = None, cost_seconds: int = 0
 ) -> tuple[Path, BinaryIO]:
     """Join the slot's queue: a ticket file this process holds locked.
 
-    Each priority step can overtake at most one minute of arrivals.
+    Each rank costs one minute. Expected work extends the finite window
+    for shorter jobs to pass before the ticket ages ahead of all new work.
     The ticket appears under its final
     name only once locked (POSIX rename), so no waiter reads a newborn ticket
     as abandoned.
     """
     queue.mkdir(parents=True, exist_ok=True)
     arrival = time.time_ns() if arrival_ns is None else arrival_ns
-    priority = arrival + rank * 60_000_000_000
+    priority = arrival + (rank * 60 + cost_seconds) * 1_000_000_000
     name = f"{priority:020d}-{arrival:020d}-{os.getpid()}-{secrets.token_hex(4)}"
     ticket = queue / f"{name}.ticket"
     if os.name == "nt":

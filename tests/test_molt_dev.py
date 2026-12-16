@@ -758,6 +758,7 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
     """Chromium's auto-revert rule: a culprit that fails twice while its parent
     passes is reverted on current main; an unconfirmed one is only reported."""
     from tools import molt_dev_queue as queue
+    from tools.molt_dev import Git
 
     origin, work = origin_and_clone
     green = _git(work, "rev-parse", "HEAD").stdout.strip()
@@ -793,6 +794,22 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
 
     monkeypatch.setattr(queue, "_culprit_environment", lambda *_args: environment)
     monkeypatch.setattr(queue, "_tests_fail_at", fails)
+    original_run = drv.Git._run
+    lock = drv._integration_lock_path(work)
+
+    def observe_writer(
+        repo: Git, args: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] in {"fetch", "push"}:
+            competing = drv._try_acquire_file_lock(lock)
+            if competing is not None:
+                drv._release_file_lock(competing)
+                pytest.fail(
+                    f"automatic revert reached {args[0]} without writer custody"
+                )
+        return original_run(repo, args, **kwargs)
+
+    monkeypatch.setattr(drv.Git, "_run", observe_writer)
     git = drv.Git(work)
     outcome = queue.find_and_revert_culprit(
         git,
@@ -6366,15 +6383,17 @@ def test_landing_gate_memory_uses_its_own_envelope(tmp_path: Path) -> None:
     testing = molt_dev_gates._gate_work_demand(tests, tmp_path, 6)
     building = molt_dev_gates._gate_work_demand(cargo, tmp_path, 6)
     assert (testing.cpus, testing.bytes_per_cpu) == (6, int(6.25 * 1024**3))
-    assert (building.cpus, building.bytes_per_cpu) == (1, 8 << 30)
+    assert (building.cpus, building.memory_floor_bytes) == (6, 8 << 30)
+    observed = molt_dev_gates.GateObservation(1 << 30, 3)
+    measured = molt_dev_gates._gate_work_demand(cargo, tmp_path, 6, observed)
+    assert measured.cpus == 3
+    assert measured.memory_for(1) == 8 << 30
 
 
 def test_landing_gate_executor_projects_the_live_host_grant(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The grant sizes pytest workers and memory slices; Cargo's job count is
-    the host's CPUs over the Cargo gates running at once (the grant counts a
-    Cargo gate as one worker for its whole build tree)."""
+    """A single granted CPU bounds both pytest and Cargo on an 18-CPU host."""
     from dataclasses import replace
 
     from molt import host_capacity
@@ -6425,8 +6444,7 @@ def test_landing_gate_executor_projects_the_live_host_grant(
     assert all(0 < memory <= 1 << 30 for _argv, memory, _jobs in calls)
     pytest_run = next(argv for argv, _, _ in calls if "pytest" in argv)
     assert pytest_run[pytest_run.index("-n", pytest_run.index("auto") + 1) + 1] == "1"
-    # A one-worker grant runs one gate at a time: the Cargo gate gets every CPU.
-    assert next(jobs for argv, _, jobs in calls if argv[0] == "cargo") == "18"
+    assert next(jobs for argv, _, jobs in calls if argv[0] == "cargo") == "1"
     assert molt_dev_gates.cargo_jobs_per_gate(18, 2) == 9
     assert molt_dev_gates.cargo_jobs_per_gate(1, 3) == 1
 
@@ -7876,20 +7894,25 @@ def _origin_tree(work: Path) -> set[str]:
 
 
 def test_queue_lands_ready_lanes_in_one_batch_with_one_gate_run(
-    drv, origin_and_clone, tmp_path, monkeypatch
-):
+    drv: ModuleType, origin_and_clone: tuple[Path, Path], tmp_path: Path
+) -> None:
+    from tools import molt_dev_queue as queue
+
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
-    _counting_policy(work, counter)
+    _counting_policy(work, counter, check="test -f repair.txt")
     heads = [_lane(work, name, {f"{name}.py": f"{name} = 1\n"}) for name in "abc"]
     paths, requests = _enqueue(drv, work, *heads)
 
+    # A failed batch left a singleton. A repair arrived before its turn.
+    queue._write_plan(paths, [[requests[0].id]])
+    repair = _commit_file(work.parent / "lane-a", "repair.txt", "ok\n", "repair")
+    requests.append(queue.enqueue(paths, head=repair, worktree=work, branch=None))
     assert _run_queue(drv, work) == EXIT_OK
 
-    assert _statuses(paths, requests) == ["landed"] * 3
+    assert _statuses(paths, requests) == ["landed"] * len(requests)
     assert counter.read_text(encoding="utf-8").splitlines() == ["run"]
     assert {"a.py", "b.py", "c.py"} <= _origin_tree(work)
-    from tools import molt_dev_queue as queue
 
     landed = {queue.read_result(paths, r.id)["landed"] for r in requests}
     assert landed == {_git(work, "rev-parse", "origin/main").stdout.strip()}
@@ -11909,7 +11932,14 @@ def test_detached_run_refuses_live_duplicate_and_never_kills(drv, tmp_path, caps
     assert "second" in (state / "run.log").read_text(encoding="utf-8")
 
 
-def test_detached_verify_detects_died_silent(drv, tmp_path, capsys):
+def test_detached_verify_detects_died_silent(
+    drv: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import molt_dev_detached
+
     # Fabricate the hazard-11 signature: a pid that is GONE and no rc file.
     dead_pid = 999_999_999
     state = tmp_path / "detached" / "ghost"
@@ -11921,6 +11951,15 @@ def test_detached_verify_detects_died_silent(drv, tmp_path, capsys):
     )
     assert vrc == EXIT_FAIL
     assert verdict["status"] == "died-silent"
+
+    def finish_during_probe(pid: int) -> dict[str, int | bool]:
+        (state / "rc").write_text("7", encoding="utf-8")
+        return {"pid": pid, "alive": False}
+
+    monkeypatch.setattr(molt_dev_detached, "probe_pid", finish_during_probe)
+    vrc, verdict = _verify_json(drv, capsys, _dv_ns(drv, "ghost", state.parent))
+    assert vrc == EXIT_FAIL
+    assert verdict["status"] == "done" and verdict["rc"] == 7
 
 
 def test_detached_verify_too_young_is_not_trusted(drv, tmp_path, capsys):
@@ -12117,7 +12156,9 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         *,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
+        expected_seconds: int,
     ) -> trunk_landing.RemoteRun:
+        assert expected_seconds == 13
         (gate,) = gates
         assert isinstance(gate.command, tuple)
         sent.append((gate.command, gate.toolchains, commit, purpose))
@@ -12137,6 +12178,8 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         [
             "--repo",
             str(REPO_ROOT),
+            "--expected-seconds",
+            "13",
             "--toolchain",
             "python",
             "--",

@@ -39,6 +39,7 @@ import datetime as dt
 import hashlib
 from itertools import groupby
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -62,7 +63,7 @@ if TYPE_CHECKING:
     )
     from molt.host_capacity import Demand, HostBudget, HostWorkClass, Lease
     from tools.disk_guard import ReclaimResult
-    from tools.proof_plan import ToolchainPolicy
+    from tools.proof_plan import ProofCommand, ToolchainPolicy
 
 # Local always gates share the repository-policy resource class with their CI
 # commands; a policy without that class admits up to the executor ceiling.
@@ -483,9 +484,7 @@ class GateRuntime:
     deferred: tuple[Deferred, ...] = ()
     host_lease: Lease | None = None
     work_class: HostWorkClass | None = None
-    measured_memory: Mapping[SelectedGate, GateMemoryObservation] = field(
-        default_factory=dict
-    )
+    observations: Mapping[SelectedGate, GateObservation] = field(default_factory=dict)
     try_run: TryRunClock | None = None
     admission_timeout: float | None = None
     # A presubmit run with no try-run clock holds the host's integration
@@ -707,15 +706,31 @@ def gate_failure(
     return failure
 
 
+def cell_work_demand(command: ProofCommand, repo: Path, worker_limit: int) -> Demand:
+    """Project the subject's selected cell onto the same lease as a landing."""
+    from tools.molt_dev_policy import SelectedGate
+
+    gate = SelectedGate(command.argv, command.toolchains)
+    unit = command.data.get("env", {}).get("MOLT_DIFF_MEM_PER_JOB_GB")
+    return _gate_work_demand(
+        gate,
+        repo,
+        worker_limit,
+        shard_bytes=None if unit is None else int(float(unit) * (1 << 30)),
+    )
+
+
 def _gate_work_demand(
     gate: SelectedGate,
     repo: Path,
     worker_limit: int,
-    observation: GateMemoryObservation | None = None,
+    observation: GateObservation | None = None,
+    *,
+    shard_bytes: int | None = None,
 ) -> Demand:
     """Use the command's own worker request inside its memory envelope.
 
-    A Cargo gate counts one worker for its whole build tree. A pytest session
+    A Cargo tree shares one memory envelope across its jobs. A pytest session
     counts its xdist workers at their declared memory, Cargo access or not:
     the backend prebuild runs first, so its tests reuse that build. Counting
     such a session as one 8 GiB Cargo tree ran it at `-n 1` (b744c26b72,
@@ -731,11 +746,20 @@ def _gate_work_demand(
     if observation is not None:
         floor = max(floor, observation.budget_bytes)
     if gate.native_corpus:
+        shard_bytes = NATIVE_SHARD_BYTES
+    if shard_bytes is not None:
         return Demand(
-            worker_limit, NATIVE_SHARD_BYTES, minimum_cpus=1, memory_floor_bytes=floor
+            worker_limit, shard_bytes, minimum_cpus=1, memory_floor_bytes=floor
         )
     if not gate_runs_pytest(gate, repo=repo):
-        return Demand(1, max(CONCURRENT_GATE_BYTES, floor))
+        if not uses_cargo:
+            return Demand(1, max(CONCURRENT_GATE_BYTES, floor))
+        cpus = (
+            min(worker_limit, observation.cpus)
+            if observation and observation.cpus
+            else worker_limit
+        )
+        return Demand(cpus, floor // cpus, minimum_cpus=1, memory_floor_bytes=floor)
     argv = shlex.split(gate.command) if isinstance(gate.command, str) else gate.command
     _arguments, worker_memory, requested = pytest_allocation_request(argv, root=repo)
     workers = (
@@ -747,10 +771,7 @@ def _gate_work_demand(
 
 
 def cargo_jobs_per_gate(cpus: int, cargo_gates: int) -> int:
-    """``CARGO_BUILD_JOBS`` for each Cargo gate of a block: the host's CPUs
-    over the Cargo gates that run at once. A Cargo gate's grant counts one
-    worker for its whole build tree, so the grant's workers do not size it;
-    its memory envelope (``LOCAL_CARGO_GATE_BYTES``) and the guard bound it."""
+    """Divide the CPU grant among concurrent Cargo writers."""
     return max(1, cpus // max(1, cargo_gates))
 
 
@@ -995,7 +1016,7 @@ def _heavy_gate_batches(
             ordinal,
             gate,
             _gate_work_demand(
-                gate, runtime.repo, worker_limit, runtime.measured_memory.get(gate)
+                gate, runtime.repo, worker_limit, runtime.observations.get(gate)
             ),
         )
         for ordinal, gate in heavy
@@ -1033,17 +1054,15 @@ def gate_cost_key(argv: Sequence[str]) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class GateMemoryObservation:
+class GateObservation:
     peak_bytes: int
-    pytest_workers: int | None
+    cpus: int | None
 
     def __post_init__(self) -> None:
         if type(self.peak_bytes) is not int or self.peak_bytes < 1:
             raise ValueError("gate RSS observation must be a positive byte count")
-        if self.pytest_workers is not None and (
-            type(self.pytest_workers) is not int or self.pytest_workers < 0
-        ):
-            raise ValueError("gate worker observation must be a nonnegative count")
+        if self.cpus is not None and (type(self.cpus) is not int or self.cpus < 1):
+            raise ValueError("gate CPU demand must be positive")
 
     @property
     def budget_bytes(self) -> int:
@@ -1055,21 +1074,19 @@ class GateMemoryObservation:
 @dataclass(frozen=True, slots=True)
 class GateHistory:
     seconds: dict[str, float]
-    memory: dict[tuple[str, LandingBackendCargoProfile | None], GateMemoryObservation]
+    resources: dict[tuple[str, LandingBackendCargoProfile | None], GateObservation]
 
 
 def recorded_gate_history(candidates: Iterable[Path]) -> GateHistory:
-    """Collect the newest duration and largest peak for passing gate commands."""
+    """Collect the newest duration and highest CPU and RSS from passing commands."""
     seconds: dict[str, float] = {}
-    memory: dict[
-        tuple[str, LandingBackendCargoProfile | None], GateMemoryObservation
-    ] = {}
+    resources: dict[tuple[str, LandingBackendCargoProfile | None], GateObservation] = {}
     try:
         receipts = sorted(
             candidates, key=lambda path: path.stat().st_mtime, reverse=True
         )[:GATE_COST_RECEIPTS]
     except OSError:
-        return GateHistory(seconds, memory)
+        return GateHistory(seconds, resources)
     for path in receipts:
         try:
             commands = json.loads(path.read_text(encoding="utf-8")).get("commands", ())
@@ -1090,23 +1107,24 @@ def recorded_gate_history(candidates: Iterable[Path]) -> GateHistory:
                 )
             except ValueError:
                 continue
-            workers = record.get("pytest_workers")
-            if workers is not None and (type(workers) is not int or workers < 0):
-                continue
-            memory_key = key, profile
-            previous = memory.get(memory_key)
-            if previous is None:
-                memory[memory_key] = GateMemoryObservation(peak, workers)
-            elif workers is not None and previous.pytest_workers is not None:
-                memory[memory_key] = GateMemoryObservation(
-                    max(peak, previous.peak_bytes),
-                    max(workers, previous.pytest_workers),
-                )
-            elif previous.pytest_workers is None and workers is None:
-                memory[memory_key] = GateMemoryObservation(
-                    max(peak, previous.peak_bytes), None
-                )
-    return GateHistory(seconds, memory)
+            # A child CPU second is one core for one second. Keep the highest
+            # observed utilization across the same bounded history as peak RSS.
+            previous = resources.get((key, profile))
+            cpu = record.get("child_cpu_seconds")
+            wall = record.get("duration_seconds")
+            cpus = previous.cpus if previous else None
+            if (
+                type(cpu) in (float, int)
+                and type(wall) in (float, int)
+                and cpu > 0
+                and wall > 0
+                and math.isfinite(cpu / wall)
+            ):
+                cpus = max(cpus or 1, math.ceil(cpu / wall))
+            resources[key, profile] = GateObservation(
+                max(peak, previous.peak_bytes) if previous else peak, cpus
+            )
+    return GateHistory(seconds, resources)
 
 
 def cost_order(
@@ -1455,11 +1473,9 @@ def _run_heavy_batches(
 
     def replay(ordinal: int, gate: SelectedGate, peak: int) -> None:
         declared = _gate_work_demand(
-            gate, runtime.repo, 1, runtime.measured_memory.get(gate)
+            gate, runtime.repo, 1, runtime.observations.get(gate)
         )
-        required = max(
-            declared.memory_bytes, GateMemoryObservation(peak, None).budget_bytes
-        )
+        required = max(declared.memory_bytes, GateObservation(peak, None).budget_bytes)
         pending.appendleft(([(ordinal, gate)], host_capacity.Demand(1, required), True))
 
     for ordinal, gate, peak in reversed(initial_replays):
@@ -2590,7 +2606,7 @@ def _run_executor_block(
         )
         pytest_cpu_budget = max(1, lease.cpus - occupied * worker_share)
         cargo_jobs = cargo_jobs_per_gate(
-            host_capacity.cpu_count(),
+            lease.cpus,
             min(
                 plan.executor_max_workers,
                 sum(
@@ -2833,7 +2849,7 @@ def _run_executor_block(
         _cache_disposition=lambda _command: "none",
         _pytest_memory_floor=lambda command: (
             _gate_work_demand(
-                command.gate, runtime.repo, 1, runtime.measured_memory.get(command.gate)
+                command.gate, runtime.repo, 1, runtime.observations.get(command.gate)
             ).memory_floor_bytes
         ),
         _pytest_worker_bytes=lambda command: pytest_allocation_request(
@@ -2844,7 +2860,7 @@ def _run_executor_block(
         )[2],
         _command_memory_bytes=lambda command: (
             _gate_work_demand(
-                command.gate, runtime.repo, 1, runtime.measured_memory.get(command.gate)
+                command.gate, runtime.repo, 1, runtime.observations.get(command.gate)
             ).memory_bytes
         ),
     )

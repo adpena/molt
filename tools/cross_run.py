@@ -421,6 +421,7 @@ class Host:
     wsl_engine_version: str | None = None
     # Owner approval for provision to apt-install the declared guest packages.
     install_system_packages: bool = False
+    slot_image_bytes: int | None = None
     proof_build_gb: int = HOST_STORAGE.farm_proof_build.bytes // GIB
     # Eligible work. Placement uses the current resources of all candidates.
     gate_purposes: tuple[FarmPurpose, ...] = ()
@@ -536,6 +537,7 @@ def parse_inventory(path: Path) -> list[Host]:
             wsl_swap_gb=entry.get("wsl_swap_gb"),
             wsl_engine_version=entry.get("wsl_engine_version"),
             install_system_packages=entry.get("install_system_packages", False),
+            slot_image_bytes=entry.get("slot_image_bytes"),
             proof_build_gb=entry.get(
                 "proof_build_gb", HOST_STORAGE.farm_proof_build.bytes // GIB
             ),
@@ -564,6 +566,13 @@ def parse_inventory(path: Path) -> list[Host]:
             raise ValueError(
                 f"host {name!r}: Python is owned by uv; remove inventory python"
             )
+        if host.slot_image_bytes is not None and (
+            host.os is not HostOS.LINUX
+            or not host.custody_root
+            or type(host.slot_image_bytes) is not int
+            or host.slot_image_bytes <= HOST_STORAGE.farm_proof_build.bytes
+        ):
+            raise ValueError(f"host {name!r}: invalid Linux slot image budget")
         least = HOST_STORAGE.farm_proof_build.bytes // GIB
         if type(host.proof_build_gb) is not int or host.proof_build_gb < least:
             raise ValueError(
