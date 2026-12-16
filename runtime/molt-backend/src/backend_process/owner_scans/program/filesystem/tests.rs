@@ -1563,3 +1563,25 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
         Some(DiscoveryError::Input(expected_error))
     );
 }
+
+#[test]
+fn upstream_release_is_checked_even_before_any_member_is_requested() {
+    let target = TargetMinor::Py315;
+    let (release, members) = inventory(target.minor()).unwrap();
+    let roots = RootTable::new(&[wire::ProgramRoot {
+        kind: wire::ProgramRootKind::Upstream,
+        path: std::env::current_dir().unwrap().display().to_string(),
+    }])
+    .unwrap();
+    let mut search = SearchPlan::new(Vec::new());
+    let mut declaration = wire::UpstreamStdlib {
+        root: 0,
+        release: format!("{release}.other"),
+    };
+    assert!(UpstreamStdlib::from_input(&roots, &declaration, target, &mut search).is_err());
+    declaration.release = release.into();
+    let lib = UpstreamStdlib::from_input(&roots, &declaration, target, &mut search).unwrap();
+    for member in members {
+        assert_eq!(lib.member(member.name).unwrap().relative, member.relative);
+    }
+}

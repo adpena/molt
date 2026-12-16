@@ -3608,6 +3608,13 @@ patched stdlib, not exceptions.
 
 ## Phase 1 progress
 
+- HF-1166 (2026-12-16). Protocol 51 removes the caller-selected upstream
+  module list. The CLI supplies a release root and the Rust filesystem host
+  binds the target inventory once before discovery. Each reached member has
+  one generated record for path, digest and runtime edges. The CLI derives
+  emitted paths relative to that root, preserving package initializers.
+  This leaves custody unchanged for 282 release-specific source records.
+
 - R1, source admission (2026-11-29): `runtime/molt-discovery` parses a module for a target minor
   with the Ruff parser crates pinned at release 0.17.6 (`a7ba68b491`) and applies the CPython
   parse-time rules Ruff does not enforce (`src/admission.rs`: `try`/`else` without `except`, type

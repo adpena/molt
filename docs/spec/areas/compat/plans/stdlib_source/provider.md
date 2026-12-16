@@ -18,11 +18,14 @@ new files against the pinned Lib tree and update the receipts. Run
 Rust admission table. The generator rejects an overlay for an admitted file.
 `tools/gen_codecs.py` uses the same receipts for the default release.
 
-The resolver asks uv for the managed Lib only on the first upstream demand.
-After alias resolution the Rust syntax host selects the member by exact release
-and module, opens it relative to Lib without following links and verifies its
-digest before any syntax-store lookup. Discovery uses the matching source
-snapshot. Scan authority and frontend source leases check subsequent reads.
+The command resolves the managed Lib directory for the pinned release.
+Protocol 51 carries that release and root. Only Rust selects members. A root
+requires exactly one declaration for the target release and cannot appear in
+unrestricted search. After alias resolution the filesystem host uses the same
+generated row for the module's search scope, relative path, digest and runtime
+imports. It checks the release before provider queries and verifies the bytes
+of each reached member before syntax reuse. Scan authority and frontend
+source leases check subsequent reads. The Python projection serves audits.
 The graph retains the physical path for custody and uses the virtual stdlib
 origin for emitted code. No sources in this cohort require patches.
 - **Architecture** [Closed-world stdlib](../stdlib_lowering_plan.md#closed-world-stdlib-architecture)

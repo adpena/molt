@@ -225,14 +225,12 @@ class SyntaxFactsSource(
 class UpstreamStdlib(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """The pinned CPython Lib that supplies the listed modules. Discovery resolves each listed module only there, and admits a file only if its bytes match the backend's pinned SHA-256 for that release and module."""
+    """The managed Lib root. The compiler owns the exact target release, source inventory, digests and runtime edges."""
 
-    # The exact CPython release, for example 3.15.2; it must belong to the target minor.
+    # Must equal the compiler's exact release for the target minor.
     release: str
-    # The index of the upstream root that holds that release's Lib directory.
+    # The index of that release's upstream Lib root.
     root: int
-    # The modules the pinned inventory supplies from Lib; each must have a pinned digest.
-    modules: tuple[str, ...]
 
 
 class SyntaxFactsRequest(

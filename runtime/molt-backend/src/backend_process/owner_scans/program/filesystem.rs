@@ -25,6 +25,7 @@ use molt_ir::deterministic_hash::HashSet;
 use molt_passes::tir::pass_delta::{CompilerEvent, CompilerStage, Unit, WorkResult};
 use molt_source_capture::SourceCapture;
 
+use crate::backend_process::stdlib_members_generated::{Member, inventory};
 use crate::backend_process::syntax_facts::CapturedSource;
 
 use super::{
@@ -919,15 +920,13 @@ struct SourceAdmissionPolicy {
     upstream: Option<UpstreamStdlib>,
 }
 
-/// The pinned CPython Lib and the modules discovery resolves only there.
-/// The backend's member table, not the request, owns each admitted digest.
-/// `lib` is the upstream root's physical path, as the resolver reports files.
+/// Search, capture and runtime demands share the same release rows. The
+/// request locates Lib but cannot remove or add a member.
 struct UpstreamStdlib {
     lib: PathBuf,
-    release: String,
-    modules: BTreeSet<ModuleName>,
-    /// The listed modules whose receipts name runtime imports.
-    import_members: Vec<ModuleName>,
+    release: &'static str,
+    members: &'static [Member],
+    import_members: Vec<&'static str>,
 }
 
 impl UpstreamStdlib {
@@ -935,62 +934,55 @@ impl UpstreamStdlib {
         roots: &RootTable,
         input: &wire::UpstreamStdlib,
         target: TargetMinor,
+        search: &mut SearchPlan,
     ) -> Result<Self, String> {
-        let lib = roots
-            .kind_physical(input.root, wire::ProgramRootKind::Upstream)?
-            .to_path_buf();
-        if !input
-            .release
-            .strip_prefix(&format!("3.{}.", target.minor()))
-            .is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
-        {
+        let (release, members) = inventory(target.minor())
+            .ok_or_else(|| format!("no pinned Lib for Python 3.{}", target.minor()))?;
+        if input.release != release {
             return Err(format!(
-                "CPython {} does not serve target 3.{}",
-                input.release,
-                target.minor()
-            ));
-        }
-        let modules = module_names(&input.modules)?
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        if let Some(unpinned) = modules.iter().find(|module| {
-            crate::backend_process::stdlib_members_generated::member(
-                &input.release,
-                module.as_str(),
-            )
-            .is_none()
-        }) {
-            return Err(format!(
-                "no pinned source for {} on CPython {}",
-                unpinned.as_str(),
+                "CPython {} does not match pinned release {release}",
                 input.release
             ));
         }
-        let import_members = modules
+        let names = members
             .iter()
-            .filter(|module| {
-                !crate::backend_process::stdlib_members_generated::member_runtime_imports(
-                    &input.release,
-                    module.as_str(),
-                )
-                .is_empty()
-            })
-            .cloned()
-            .collect();
+            .map(|member| module_name(member.name))
+            .collect::<Result<Vec<_>, _>>()?;
+        search
+            .restrict_packages(
+                names.into_iter().map(|name| (name, SearchExtent::Module)),
+                vec![
+                    roots
+                        .kind_path(input.root, wire::ProgramRootKind::Upstream)?
+                        .to_path_buf(),
+                ],
+            )
+            .map_err(|error| error.to_string())?;
         Ok(Self {
-            lib,
-            release: input.release.clone(),
-            modules,
-            import_members,
+            lib: roots
+                .kind_physical(input.root, wire::ProgramRootKind::Upstream)?
+                .to_path_buf(),
+            release,
+            members,
+            import_members: members
+                .iter()
+                .filter(|m| !m.runtime_imports.is_empty())
+                .map(|m| m.name)
+                .collect(),
         })
     }
 
-    /// The modules the runtime imports for a listed module.
+    /// The generator orders rows by import identity, including packages.
+    fn member(&self, name: &str) -> Option<&'static Member> {
+        self.members
+            .binary_search_by(|m| m.name.cmp(name))
+            .ok()
+            .map(|index| &self.members[index])
+    }
+
     fn runtime_imports(&self, name: &str) -> &'static [&'static str] {
-        crate::backend_process::stdlib_members_generated::member_runtime_imports(
-            &self.release,
-            name,
-        )
+        self.member(name)
+            .map_or(&[], |member| member.runtime_imports)
     }
 
     /// The pinned digest of a listed module's file under Lib, with Lib as the
@@ -999,11 +991,8 @@ impl UpstreamStdlib {
         if !path.starts_with(&self.lib) {
             return Ok(None);
         }
-        let pinned = ModuleName::new(name)
-            .filter(|module| self.modules.contains(module))
-            .and_then(|_| {
-                crate::backend_process::stdlib_members_generated::member(&self.release, name)
-            })
+        let pinned = self
+            .member(name)
             .filter(|member| self.lib.join(member.relative) == path)
             .ok_or_else(|| {
                 format!(
@@ -1021,7 +1010,23 @@ impl SourceAdmissionPolicy {
         roots: &RootTable,
         input: &wire::ProgramFilesystemInputs,
         target: TargetMinor,
+        search: &mut SearchPlan,
     ) -> Result<Self, String> {
+        let upstream_count = roots
+            .roots
+            .iter()
+            .filter(|(kind, _)| *kind == wire::ProgramRootKind::Upstream)
+            .count();
+        if upstream_count != usize::from(input.upstream_stdlib.is_some()) {
+            return Err("an upstream Lib root requires exactly one release declaration".into());
+        }
+        if input
+            .upstream_stdlib
+            .as_ref()
+            .is_some_and(|lib| input.search.contains(&lib.root))
+        {
+            return Err("upstream Lib cannot be an unrestricted search root".into());
+        }
         Ok(Self {
             program_roots: roots.physical_of(wire::ProgramRootKind::Program),
             external_roots: roots.physical_of(wire::ProgramRootKind::External),
@@ -1029,7 +1034,7 @@ impl SourceAdmissionPolicy {
             upstream: input
                 .upstream_stdlib
                 .as_ref()
-                .map(|upstream| UpstreamStdlib::from_input(roots, upstream, target))
+                .map(|upstream| UpstreamStdlib::from_input(roots, upstream, target, search))
                 .transpose()?,
         })
     }
@@ -1680,10 +1685,10 @@ impl DiscoveryStage<'_> {
         };
         let natives_closed = self.closed_native_imports.len() == self.native_artifacts.len();
         let upstream_closed = self.admission.upstream.as_ref().is_none_or(|upstream| {
-            upstream.import_members.iter().all(|name| {
+            upstream.import_members.iter().all(|&name| {
                 self.sources
-                    .get(name.as_str())
-                    .is_none_or(|source| !open_upstream(name.as_str(), source.input.id))
+                    .get(name)
+                    .is_none_or(|source| self.closed_upstream_imports.contains(&source.input.id))
             })
         });
         if natives_closed && upstream_closed {
@@ -1733,14 +1738,18 @@ impl DiscoveryStage<'_> {
                     runtime_imports.iter().map(ModuleName::as_str).collect(),
                     support,
                 ),
-                _ => match &self.admission.upstream {
-                    Some(upstream) if !upstream.runtime_imports(name).is_empty() => {
-                        (upstream.runtime_imports(name).to_vec(), &[])
-                    }
-                    _ => {
-                        return Err(format!("provider {name} lost its admitted runtime imports"));
-                    }
-                },
+                _ => {
+                    let imports = self
+                        .admission
+                        .upstream
+                        .as_ref()
+                        .map(|upstream| upstream.runtime_imports(name))
+                        .filter(|imports| !imports.is_empty())
+                        .ok_or_else(|| {
+                            format!("provider {name} lost its admitted runtime imports")
+                        })?;
+                    (imports.to_vec(), &[])
+                }
             };
             // A support source runs under its artifact's package, which
             // native code may provide: its source parents are optional.
@@ -2109,21 +2118,7 @@ impl OwnerSession {
                 .alias_package(&alias.package, directory.to_path_buf())
                 .map_err(|error| error.to_string())?;
         }
-        // A pinned CPython member resolves only from its release's Lib.
-        if let Some(upstream) = &input.upstream_stdlib {
-            search
-                .restrict_packages(
-                    module_names(&upstream.modules)?
-                        .into_iter()
-                        .map(|name| (name, SearchExtent::Module)),
-                    vec![
-                        roots
-                            .kind_path(upstream.root, wire::ProgramRootKind::Upstream)?
-                            .to_path_buf(),
-                    ],
-                )
-                .map_err(|error| error.to_string())?;
-        }
+        let admission = SourceAdmissionPolicy::from_input(&roots, input, target, &mut search)?;
         let explicit = module_names(&input.explicit_roots)?;
         let core = module_names(&input.core_roots)?;
         let spawn = input.spawn_root.as_deref().map(module_name).transpose()?;
@@ -2218,7 +2213,6 @@ impl OwnerSession {
         }
         let machinery = module_names(&input.machinery_roots)?;
         let machinery_implementation = module_names(&input.machinery_implementation)?;
-        let admission = SourceAdmissionPolicy::from_input(&roots, input, target)?;
         let normal_none_intrinsics = super::normal_none_intrinsics(&input.normal_none_intrinsics)?;
         // The driver's diagnostic authority answers each rejected generation
         // it was shown. An unanswered rejection is returned, not guessed.

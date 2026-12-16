@@ -18,8 +18,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
-from molt._python_release_generated import CPYTHON_C_MODULES
-from molt._stdlib_members_generated import STDLIB_INDEX
+from molt._python_release_generated import CPYTHON_C_MODULES, CPYTHON_RELEASES
 from molt.backend_protocol_generated import (
     ProgramEntrySelector,
     ProgramFilesystemInputs,
@@ -157,7 +156,7 @@ def _build_module_graph_metadata(
     module_graph: Mapping[str, Path],
     *,
     stdlib_root: Path,
-    upstream_sources: Mapping[Path, str] | None = None,
+    upstream_root: Path | None = None,
     entry_module: str,
     entry_execution_kind: ModuleExecutionKind,
     namespace_portions_by_module: Mapping[str, tuple[str, ...]],
@@ -197,21 +196,21 @@ def _build_module_graph_metadata(
     # This is source-provider provenance, not a module-name classification or
     # a target-runtime filesystem root. Reuse the resolved compile source role
     # everywhere downstream, including cache identities and registry flags.
-    provider_root = stdlib_root.resolve()
-    source_roles: dict[str, ModuleSourceRole] = {
-        name: ("stdlib" if path.resolve().is_relative_to(provider_root) else "user")
-        for name, path in module_graph.items()
-    }
-    if upstream_sources:
-        from molt.logical_source_paths import toolchain_logical_path
+    from molt.logical_source_paths import toolchain_logical_path
 
-        for name, path in module_graph.items():
-            if (member := upstream_sources.get(path)) is not None:
-                source_roles[name] = "stdlib"
-                relative = Path(*member.split(".")).with_suffix(".py")
-                logical_source_path_by_module[name] = toolchain_logical_path(
-                    ("stdlib", *relative.parts)
-                )
+    provider_root = stdlib_root.resolve()
+    source_roles: dict[str, ModuleSourceRole] = {}
+    for name, path in module_graph.items():
+        physical = path.resolve()
+        if upstream_root is not None and physical.is_relative_to(upstream_root):
+            source_roles[name] = "stdlib"
+            logical_source_path_by_module[name] = toolchain_logical_path(
+                ("stdlib", *physical.relative_to(upstream_root).parts)
+            )
+        else:
+            source_roles[name] = (
+                "stdlib" if physical.is_relative_to(provider_root) else "user"
+            )
     return _ModuleGraphMetadata(
         namespace_premise_by_module=MappingProxyType(
             dict(namespace_premise_by_module or {})
@@ -261,42 +260,24 @@ def _sdk_members(stdlib_root: Path) -> tuple[ProgramSdkMember, ...] | None:
 
 
 class _UpstreamLib(NamedTuple):
-    """The pinned CPython release's Lib and the modules it supplies. The
-    compiler resolves each listed module only there and admits it only against
-    its pinned digest; the Lib root grants nothing else."""
+    """The location of the compiler's pinned CPython release."""
 
     release: str
     lib: Path
-    modules: tuple[str, ...]
 
     def declaration(self, root: int) -> UpstreamStdlib:
-        return UpstreamStdlib(release=self.release, root=root, modules=self.modules)
+        return UpstreamStdlib(release=self.release, root=root)
 
 
 @typed_cache(maxsize=None)
 def _upstream_lib(target_python: TargetPythonVersion) -> _UpstreamLib:
     from molt.uv_environment import managed_stdlib_root
 
-    index = STDLIB_INDEX[target_python.short]
-    release = index.release
+    release = ".".join(map(str, CPYTHON_RELEASES[target_python.short][:3]))
     return _UpstreamLib(
         release=release,
         lib=managed_stdlib_root(compiler_source_root(), release).resolve(),
-        modules=tuple(sorted(index.upstream)),
     )
-
-
-def _upstream_sources(
-    module_graph: Mapping[str, Path], upstream: _UpstreamLib
-) -> dict[Path, str]:
-    """Admitted modules whose source is a pinned CPython Lib file."""
-    lib = upstream.lib
-    listed = frozenset(upstream.modules)
-    return {
-        path: name
-        for name, path in module_graph.items()
-        if name in listed and path.resolve().is_relative_to(lib)
-    }
 
 
 # The pure WASM profile's runtime serves only its registry; the Python import
@@ -930,7 +911,7 @@ def _prepare_import_plan(
     metadata = _build_module_graph_metadata(
         module_graph,
         stdlib_root=stdlib_root,
-        upstream_sources=_upstream_sources(module_graph, _upstream_lib(target_python)),
+        upstream_root=_upstream_lib(target_python).lib,
         entry_module=entry_module,
         entry_execution_kind=image_scope.entry_execution_kind,
         namespace_portions_by_module=namespace_portions,
