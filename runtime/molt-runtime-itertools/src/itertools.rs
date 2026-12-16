@@ -5,13 +5,13 @@ use crate::bridge::{
     bridge_call_bind, bridge_callargs_expand_star, bridge_callargs_new, bridge_molt_add,
     bridge_molt_eq, call_callable1, call_callable2, dec_ref_bits, exception_pending, inc_ref_bits,
     index_i64_from_obj, is_truthy, missing_bits, molt_iter_bridge as molt_iter, object_type_id,
-    raise_exception, raise_not_iterable, seq_read_item_gil_borrowed, seq_read_item_owned,
-    seq_read_len, seq_snapshot, tuple_from_iter_bits,
+    raise_exception, raise_not_iterable, seq_read_item_owned, seq_read_len, seq_snapshot,
 };
 use molt_codegen_abi::{TEE_BLOCK_CAPACITY, TeeBlock, TeeCursor, TeePullState};
 use molt_runtime_core::ObjectShapeId;
 use molt_runtime_core::RuntimeCallableRef;
 use molt_runtime_core::prelude::*;
+use molt_runtime_core::result_cache::ResultCacheKind;
 include!("public_types_generated.rs");
 
 // The itertools class/sentinel slots must live in the runtime's
@@ -458,51 +458,6 @@ unsafe fn batched_set_done(ptr: *mut u8, val: i64) {
     }
 }
 
-unsafe fn combinations_data_ptr(ptr: *mut u8) -> *mut CombinationsData {
-    unsafe { *(ptr as *const *mut CombinationsData) }
-}
-
-unsafe fn combinations_set_data_ptr(ptr: *mut u8, data: *mut CombinationsData) {
-    unsafe {
-        *(ptr as *mut *mut CombinationsData) = data;
-    }
-}
-
-unsafe fn combinations_with_replacement_data_ptr(
-    ptr: *mut u8,
-) -> *mut CombinationsWithReplacementData {
-    unsafe { *(ptr as *const *mut CombinationsWithReplacementData) }
-}
-
-unsafe fn combinations_with_replacement_set_data_ptr(
-    ptr: *mut u8,
-    data: *mut CombinationsWithReplacementData,
-) {
-    unsafe {
-        *(ptr as *mut *mut CombinationsWithReplacementData) = data;
-    }
-}
-
-unsafe fn product_data_ptr(ptr: *mut u8) -> *mut ProductData {
-    unsafe { *(ptr as *const *mut ProductData) }
-}
-
-unsafe fn product_set_data_ptr(ptr: *mut u8, data: *mut ProductData) {
-    unsafe {
-        *(ptr as *mut *mut ProductData) = data;
-    }
-}
-
-unsafe fn permutations_data_ptr(ptr: *mut u8) -> *mut PermutationsData {
-    unsafe { *(ptr as *const *mut PermutationsData) }
-}
-
-unsafe fn permutations_set_data_ptr(ptr: *mut u8, data: *mut PermutationsData) {
-    unsafe {
-        *(ptr as *mut *mut PermutationsData) = data;
-    }
-}
-
 unsafe fn compress_data_iter_bits(ptr: *mut u8) -> u64 {
     unsafe { *(ptr as *const u64) }
 }
@@ -601,6 +556,11 @@ unsafe fn pairwise_set_started(ptr: *mut u8, val: i64) {
     unsafe {
         *(ptr.add(2 * std::mem::size_of::<u64>()) as *mut i64) = val;
     }
+}
+
+/// The result tuple slot (rule F, HF-1210).
+unsafe fn pairwise_result_slot(ptr: *mut u8) -> *mut u64 {
+    unsafe { ptr.add(3 * std::mem::size_of::<u64>()) as *mut u64 }
 }
 
 unsafe fn groupby_iter_bits(ptr: *mut u8) -> u64 {
@@ -758,49 +718,18 @@ unsafe fn zip_longest_set_data_ptr(ptr: *mut u8, data: *mut ZipLongestData) {
     }
 }
 
-struct CombinationsData {
-    pool_bits: u64,
-    indices: Vec<usize>,
-    n: usize,
-    r: usize,
-    row_buf: Vec<u64>,
-    first: bool,
-    done: bool,
-}
-
-struct CombinationsWithReplacementData {
-    pool_bits: u64,
-    indices: Vec<usize>,
-    n: usize,
-    r: usize,
-    row_buf: Vec<u64>,
-    first: bool,
-    done: bool,
-}
-
-struct ProductData {
-    pools_bits: Vec<u64>,
-    indices: Vec<usize>,
-    row_buf: Vec<u64>,
-    first: bool,
-    done: bool,
-}
-
-struct PermutationsData {
-    pool_bits: u64,
-    indices: Vec<usize>,
-    cycles: Vec<usize>,
-    n: usize,
-    r: usize,
-    row_buf: Vec<u64>,
-    first: bool,
-    done: bool,
+/// A flattened Python tuple still owns its elements in tuple_dealloc order
+/// (Objects/tupleobject.c). Empty the owner before a release can reenter.
+fn detach_tuple_edges(edges: &mut Vec<u64>, detach: impl FnMut(u64)) {
+    std::mem::take(edges).into_iter().rev().for_each(detach);
 }
 
 struct ZipLongestData {
     iter_bits: Vec<u64>,
     active: usize,
     fillvalue_bits: u64,
+    /// The result tuple (rule F, HF-1210).
+    result_bits: u64,
 }
 
 fn chain_class(_py: &PyToken) -> u64 {
@@ -894,32 +823,6 @@ fn batched_class(_py: &PyToken) -> u64 {
     )
 }
 
-fn combinations_class(_py: &PyToken) -> u64 {
-    let state = itertools_state(_py);
-    itertools_class(
-        _py,
-        &state.combinations_class,
-        "",
-        16,
-        molt_runtime_core::runtime_callable_ref!(molt_itertools_combinations_next),
-        ObjectShapeId::ItertoolsCombinations,
-        None,
-    )
-}
-
-fn combinations_with_replacement_class(_py: &PyToken) -> u64 {
-    let state = itertools_state(_py);
-    itertools_class(
-        _py,
-        &state.combinations_with_replacement_class,
-        "",
-        16,
-        molt_runtime_core::runtime_callable_ref!(molt_itertools_combinations_with_replacement_next),
-        ObjectShapeId::ItertoolsCombinationsWithReplacement,
-        None,
-    )
-}
-
 fn compress_class(_py: &PyToken) -> u64 {
     let state = itertools_state(_py);
     itertools_class(
@@ -965,7 +868,7 @@ fn pairwise_class(_py: &PyToken) -> u64 {
         _py,
         &state.pairwise_class,
         "",
-        32,
+        40,
         molt_runtime_core::runtime_callable_ref!(molt_itertools_pairwise_next),
         ObjectShapeId::ItertoolsPairwise,
         None,
@@ -994,32 +897,6 @@ fn groupby_iter_class(_py: &PyToken) -> u64 {
         24,
         molt_runtime_core::runtime_callable_ref!(molt_itertools_groupby_iter_next),
         ObjectShapeId::ItertoolsGroupbyIter,
-        None,
-    )
-}
-
-fn product_class(_py: &PyToken) -> u64 {
-    let state = itertools_state(_py);
-    itertools_class(
-        _py,
-        &state.product_class,
-        "",
-        16,
-        molt_runtime_core::runtime_callable_ref!(molt_itertools_product_next),
-        ObjectShapeId::ItertoolsProduct,
-        None,
-    )
-}
-
-fn permutations_class(_py: &PyToken) -> u64 {
-    let state = itertools_state(_py);
-    itertools_class(
-        _py,
-        &state.permutations_class,
-        "",
-        16,
-        molt_runtime_core::runtime_callable_ref!(molt_itertools_permutations_next),
-        ObjectShapeId::ItertoolsPermutations,
         None,
     )
 }
@@ -2147,8 +2024,15 @@ pub fn molt_itertools_pairwise_new_attached_body(
             dec_ref_bits(_py, iter_bits);
             return MoltObject::none().bits();
         };
+        // pairwise_new_impl: the result tuple exists from construction.
+        let result = bridge::result_cache_initial(_py, ResultCacheKind::Pairwise, 2);
+        if obj_from_bits(result).is_none() {
+            dec_ref_bits(_py, iter_bits);
+            return MoltObject::none().bits();
+        }
         let inst_bits = alloc_instance_for_class(_py, class_bits);
         if obj_from_bits(inst_bits).is_none() {
+            dec_ref_bits(_py, result);
             dec_ref_bits(_py, iter_bits);
             return MoltObject::none().bits();
         }
@@ -2157,11 +2041,31 @@ pub fn molt_itertools_pairwise_new_attached_body(
             pairwise_set_iter_bits(inst_ptr, iter_bits);
             pairwise_set_prev_bits(inst_ptr, 0);
             pairwise_set_started(inst_ptr, 0);
+            *pairwise_result_slot(inst_ptr) = result;
         }
         inst_bits
     })
 }
 
+/// Release pairwise's iterator, and its previous item when `clear_old`, in
+/// pairwise_next's order: `it` first, then `old`.
+unsafe fn pairwise_clear(_py: &molt_runtime_core::PyToken, self_ptr: *mut u8, clear_old: bool) {
+    unsafe {
+        let iterator = pairwise_iter_bits(self_ptr);
+        pairwise_set_iter_bits(self_ptr, MoltObject::none().bits());
+        drop(OwnedRuntimeValue::from_owned_bits(_py, iterator));
+        if clear_old && pairwise_started(self_ptr) != 0 {
+            let old = pairwise_prev_bits(self_ptr);
+            pairwise_set_prev_bits(self_ptr, 0);
+            pairwise_set_started(self_ptr, 0);
+            drop(OwnedRuntimeValue::from_owned_bits(_py, old));
+        }
+    }
+}
+
+/// pairwise_next, Modules/itertoolsmodule.c:347. An absent iterator (None)
+/// is CPython's NULL `it`: exhaustion and errors release it, and every later
+/// step stops at once.
 pub fn molt_itertools_pairwise_next_attached_body(
     _py: &molt_runtime_core::PyToken,
     self_bits: u64,
@@ -2169,580 +2073,92 @@ pub fn molt_itertools_pairwise_next_attached_body(
     with_attached_entry!(_py, _py, {
         let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
         let iter_bits = unsafe { pairwise_iter_bits(self_ptr) };
-        let iterator = OwnedRuntimeValue::retain(_py, iter_bits);
+        if obj_from_bits(iter_bits).is_none() {
+            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
+        }
         if unsafe { pairwise_started(self_ptr) } == 0 {
-            let first = match iter_next_owned(_py, &iterator) {
-                Ok(Some(value)) => value,
-                Ok(None) => return raise_exception::<u64>(_py, BuiltinExc::StopIteration, ""),
-                Err(molt_runtime_core::ErrorIndicatorSet) => return MoltObject::none().bits(),
-            };
-            let displaced = unsafe { pairwise_prev_bits(self_ptr) };
-            unsafe {
-                pairwise_set_prev_bits(self_ptr, first.into_bits());
-                pairwise_set_started(self_ptr, 1);
-            }
-            drop(unsafe { OwnedRuntimeValue::from_owned_bits(_py, displaced) });
-        }
-        let prev = OwnedRuntimeValue::retain(_py, unsafe { pairwise_prev_bits(self_ptr) });
-        let value = match iter_next_owned(_py, &iterator) {
-            Ok(Some(value)) => value,
-            Ok(None) => return raise_exception::<u64>(_py, BuiltinExc::StopIteration, ""),
-            Err(molt_runtime_core::ErrorIndicatorSet) => return MoltObject::none().bits(),
-        };
-        let tuple_ptr = alloc_tuple(_py, &[prev.bits(), value.bits()]);
-        if tuple_ptr.is_null() {
-            return MoltObject::none().bits();
-        }
-        let displaced = unsafe { pairwise_prev_bits(self_ptr) };
-        unsafe { pairwise_set_prev_bits(self_ptr, value.into_bits()) };
-        drop(unsafe { OwnedRuntimeValue::from_owned_bits(_py, displaced) });
-        MoltObject::from_ptr(tuple_ptr).bits()
-    })
-}
-
-pub fn molt_itertools_product_new_attached_body(
-    _py: &molt_runtime_core::PyToken,
-    class_bits: u64,
-    iterables_bits: u64,
-    repeat_bits: u64,
-) -> u64 {
-    with_attached_entry!(_py, _py, {
-        if !bridge::validate_constructor_class(_py, class_bits, product_class(_py)) {
-            return MoltObject::none().bits();
-        }
-        let repeat = index_i64_from_obj(_py, repeat_bits, "repeat argument must be an integer");
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        if repeat < 0 {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "repeat argument cannot be negative",
-            );
-        }
-        let mut pools_bits: Vec<u64> = Vec::new();
-        let mut done = false;
-        if repeat > 0 {
-            let Some(iterables_ptr) = obj_from_bits(iterables_bits).as_ptr() else {
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, "product expects a tuple");
-            };
-            if unsafe { object_type_id(iterables_ptr) } != TYPE_ID_TUPLE {
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, "product expects a tuple");
-            }
-            let iterables = unsafe { seq_snapshot(_py, iterables_ptr) };
-            let mut base_pools: Vec<u64> = Vec::with_capacity(iterables.len());
-            for &iterable_bits in iterables.iter() {
-                let Some(tuple_bits) = tuple_from_iter_bits(_py, iterable_bits) else {
-                    for bits in base_pools.iter().copied() {
-                        dec_ref_bits(_py, bits);
+            let iterator = OwnedRuntimeValue::retain(_py, iter_bits);
+            let first = iter_next_owned(_py, &iterator);
+            drop(iterator);
+            match first {
+                Ok(Some(first)) => unsafe {
+                    // A reentrant step may have started pairwise meanwhile.
+                    let displaced =
+                        (pairwise_started(self_ptr) != 0).then(|| pairwise_prev_bits(self_ptr));
+                    pairwise_set_prev_bits(self_ptr, first.into_bits());
+                    pairwise_set_started(self_ptr, 1);
+                    if let Some(displaced) = displaced {
+                        drop(OwnedRuntimeValue::from_owned_bits(_py, displaced));
                     }
+                },
+                Ok(None) => {
+                    unsafe { pairwise_clear(_py, self_ptr, false) };
+                    return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
+                }
+                Err(molt_runtime_core::ErrorIndicatorSet) => {
+                    unsafe { pairwise_clear(_py, self_ptr, false) };
                     return MoltObject::none().bits();
-                };
-                if !done {
-                    let tuple_ptr = obj_from_bits(tuple_bits).as_ptr().unwrap();
-                    if unsafe { seq_read_len(tuple_ptr) } == 0 {
-                        done = true;
-                    }
-                }
-                base_pools.push(tuple_bits);
-            }
-            pools_bits.reserve(base_pools.len() * repeat as usize);
-            for _ in 0..repeat {
-                for &bits in base_pools.iter() {
-                    inc_ref_bits(_py, bits);
-                    pools_bits.push(bits);
                 }
             }
-            for bits in base_pools.into_iter() {
-                dec_ref_bits(_py, bits);
-            }
-        }
-        let indices = vec![0usize; pools_bits.len()];
-        let row_buf = Vec::with_capacity(pools_bits.len());
-        let data = Box::new(ProductData {
-            pools_bits,
-            indices,
-            row_buf,
-            first: true,
-            done,
-        });
-        let data_ptr = Box::into_raw(data);
-        let Some(_class_ptr) = obj_from_bits(class_bits).as_ptr() else {
-            unsafe {
-                for bits in (*data_ptr).pools_bits.iter().copied() {
-                    dec_ref_bits(_py, bits);
-                }
-                drop(Box::from_raw(data_ptr));
-            }
-            return MoltObject::none().bits();
-        };
-        let inst_bits = alloc_instance_for_class(_py, class_bits);
-        if obj_from_bits(inst_bits).is_none() {
-            unsafe {
-                for bits in (*data_ptr).pools_bits.iter().copied() {
-                    dec_ref_bits(_py, bits);
-                }
-                drop(Box::from_raw(data_ptr));
-            }
-            return MoltObject::none().bits();
-        }
-        let inst_ptr = obj_from_bits(inst_bits).as_ptr().unwrap();
-        unsafe { product_set_data_ptr(inst_ptr, data_ptr) };
-        inst_bits
-    })
-}
-
-pub fn molt_itertools_product_next_attached_body(
-    _py: &molt_runtime_core::PyToken,
-    self_bits: u64,
-) -> u64 {
-    with_attached_entry!(_py, _py, {
-        let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let data_ptr = unsafe { product_data_ptr(self_ptr) };
-        if data_ptr.is_null() {
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        }
-        let data = unsafe { &mut *data_ptr };
-        if data.done {
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        }
-        if data.first {
-            data.first = false;
-        } else if data.pools_bits.is_empty() {
-            data.done = true;
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        } else {
-            let mut advanced = false;
-            for idx in (0..data.indices.len()).rev() {
-                let pool_bits = data.pools_bits[idx];
-                let pool_ptr = obj_from_bits(pool_bits).as_ptr().unwrap();
-                let pool_len = unsafe { seq_read_len(pool_ptr) };
-                if data.indices[idx] + 1 < pool_len {
-                    data.indices[idx] += 1;
-                    for j in idx + 1..data.indices.len() {
-                        data.indices[j] = 0;
-                    }
-                    advanced = true;
-                    break;
-                }
-            }
-            if !advanced {
-                data.done = true;
+            // The first item's iteration may have reentered and stopped us.
+            if obj_from_bits(unsafe { pairwise_iter_bits(self_ptr) }).is_none() {
+                unsafe { pairwise_clear(_py, self_ptr, true) };
                 return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
             }
         }
-        if data.pools_bits.is_empty() {
-            data.done = true;
-            let tuple_ptr = alloc_tuple(_py, &[]);
-            if tuple_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            return MoltObject::from_ptr(tuple_ptr).bits();
-        }
-        data.row_buf.clear();
-        for (idx, &pool_bits) in data.pools_bits.iter().enumerate() {
-            let pool_ptr = obj_from_bits(pool_bits).as_ptr().unwrap();
-            let Some(item_bits) =
-                (unsafe { seq_read_item_gil_borrowed(pool_ptr, data.indices[idx]) })
-            else {
-                return raise_exception::<u64>(
-                    _py,
-                    BuiltinExc::RuntimeError,
-                    "product pool changed",
-                );
-            };
-            data.row_buf.push(item_bits);
-        }
-        let tuple_ptr = alloc_tuple(_py, data.row_buf.as_slice());
-        if tuple_ptr.is_null() {
-            return MoltObject::none().bits();
-        }
-        MoltObject::from_ptr(tuple_ptr).bits()
-    })
-}
-
-pub fn molt_itertools_permutations_new_attached_body(
-    _py: &molt_runtime_core::PyToken,
-    class_bits: u64,
-    iterable_bits: u64,
-    r_bits: u64,
-) -> u64 {
-    with_attached_entry!(_py, _py, {
-        if !bridge::validate_constructor_class(_py, class_bits, permutations_class(_py)) {
-            return MoltObject::none().bits();
-        }
-        let Some(pool_bits) = tuple_from_iter_bits(_py, iterable_bits) else {
-            return MoltObject::none().bits();
-        };
-        let pool_ptr = obj_from_bits(pool_bits).as_ptr().unwrap();
-        let n = unsafe { seq_read_len(pool_ptr) };
-        let r = if obj_from_bits(r_bits).is_none() {
-            n as i64
-        } else {
-            let val = index_i64_from_obj(_py, r_bits, "r must be an integer");
-            if exception_pending(_py) {
-                dec_ref_bits(_py, pool_bits);
-                return MoltObject::none().bits();
-            }
-            val
-        };
-        if r < 0 {
-            dec_ref_bits(_py, pool_bits);
-            return raise_exception::<_>(_py, BuiltinExc::ValueError, "r must be non-negative");
-        }
-        let r_usize = r as usize;
-        let done = r_usize > n;
-        let indices = if done || r_usize == 0 {
-            Vec::new()
-        } else {
-            (0..n).collect()
-        };
-        let cycles = if done || r_usize == 0 {
-            Vec::new()
-        } else {
-            (0..r_usize).map(|i| n - i).collect()
-        };
-        let data = Box::new(PermutationsData {
-            pool_bits,
-            indices,
-            cycles,
-            n,
-            r: r_usize,
-            row_buf: Vec::with_capacity(r_usize),
-            first: true,
-            done,
-        });
-        let data_ptr = Box::into_raw(data);
-        let Some(_class_ptr) = obj_from_bits(class_bits).as_ptr() else {
-            unsafe {
-                dec_ref_bits(_py, (*data_ptr).pool_bits);
-                drop(Box::from_raw(data_ptr));
-            }
-            return MoltObject::none().bits();
-        };
-        let inst_bits = alloc_instance_for_class(_py, class_bits);
-        if obj_from_bits(inst_bits).is_none() {
-            unsafe {
-                dec_ref_bits(_py, (*data_ptr).pool_bits);
-                drop(Box::from_raw(data_ptr));
-            }
-            return MoltObject::none().bits();
-        }
-        let inst_ptr = obj_from_bits(inst_bits).as_ptr().unwrap();
-        unsafe { permutations_set_data_ptr(inst_ptr, data_ptr) };
-        inst_bits
-    })
-}
-
-pub fn molt_itertools_permutations_next_attached_body(
-    _py: &molt_runtime_core::PyToken,
-    self_bits: u64,
-) -> u64 {
-    with_attached_entry!(_py, _py, {
-        let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let data_ptr = unsafe { permutations_data_ptr(self_ptr) };
-        if data_ptr.is_null() {
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        }
-        let data = unsafe { &mut *data_ptr };
-        if data.done {
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        }
-        if data.first {
-            data.first = false;
-        } else if data.r == 0 {
-            data.done = true;
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        } else {
-            let mut advanced = false;
-            for idx in (0..data.r).rev() {
-                if data.cycles[idx] > 1 {
-                    data.cycles[idx] -= 1;
-                    let swap_idx = data.n - data.cycles[idx];
-                    data.indices.swap(idx, swap_idx);
-                    advanced = true;
-                    break;
-                }
-                data.cycles[idx] = data.n - idx;
-                data.indices[idx..].rotate_left(1);
-            }
-            if !advanced {
-                data.done = true;
+        let old = OwnedRuntimeValue::retain(_py, unsafe { pairwise_prev_bits(self_ptr) });
+        let iterator = OwnedRuntimeValue::retain(_py, unsafe { pairwise_iter_bits(self_ptr) });
+        let next = iter_next_owned(_py, &iterator);
+        drop(iterator);
+        let new = match next {
+            Ok(Some(value)) => value,
+            Ok(None) => {
+                unsafe { pairwise_clear(_py, self_ptr, true) };
+                drop(old);
                 return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
             }
-        }
-        if data.r == 0 {
-            data.done = true;
-            let tuple_ptr = alloc_tuple(_py, &[]);
-            if tuple_ptr.is_null() {
+            Err(molt_runtime_core::ErrorIndicatorSet) => {
+                unsafe { pairwise_clear(_py, self_ptr, true) };
+                drop(old);
                 return MoltObject::none().bits();
             }
-            return MoltObject::from_ptr(tuple_ptr).bits();
-        }
-        let pool_ptr = obj_from_bits(data.pool_bits).as_ptr().unwrap();
-        data.row_buf.clear();
-        for &pool_idx in data.indices.iter().take(data.r) {
-            let Some(item_bits) = (unsafe { seq_read_item_gil_borrowed(pool_ptr, pool_idx) })
-            else {
-                return raise_exception::<u64>(
-                    _py,
-                    BuiltinExc::RuntimeError,
-                    "permutations pool changed",
-                );
-            };
-            data.row_buf.push(item_bits);
-        }
-        let tuple_ptr = alloc_tuple(_py, data.row_buf.as_slice());
-        if tuple_ptr.is_null() {
-            return MoltObject::none().bits();
-        }
-        MoltObject::from_ptr(tuple_ptr).bits()
-    })
-}
-
-pub fn molt_itertools_combinations_new_attached_body(
-    _py: &molt_runtime_core::PyToken,
-    class_bits: u64,
-    iterable_bits: u64,
-    r_bits: u64,
-) -> u64 {
-    with_attached_entry!(_py, _py, {
-        if !bridge::validate_constructor_class(_py, class_bits, combinations_class(_py)) {
-            return MoltObject::none().bits();
-        }
-        let Some(pool_bits) = tuple_from_iter_bits(_py, iterable_bits) else {
-            return MoltObject::none().bits();
         };
-        let pool_ptr = obj_from_bits(pool_bits).as_ptr().unwrap();
-        let n = unsafe { seq_read_len(pool_ptr) };
-        let r = index_i64_from_obj(_py, r_bits, "r must be an integer");
-        if exception_pending(_py) {
-            dec_ref_bits(_py, pool_bits);
-            return MoltObject::none().bits();
-        }
-        if r < 0 {
-            dec_ref_bits(_py, pool_bits);
-            return raise_exception::<_>(_py, BuiltinExc::ValueError, "r must be non-negative");
-        }
-        let r_usize = r as usize;
-        let done = r_usize > n;
-        let indices = if done || r_usize == 0 {
-            Vec::new()
-        } else {
-            (0..r_usize).collect()
+        // Rule F: fill the result tuple when only pairwise holds it, else a
+        // fresh tuple; publish both items, then release the last ones.
+        let result = unsafe {
+            bridge::result_cache_step(
+                _py,
+                ResultCacheKind::Pairwise,
+                pairwise_result_slot(self_ptr),
+                2,
+            )
         };
-        let data = Box::new(CombinationsData {
-            pool_bits,
-            indices,
-            n,
-            r: r_usize,
-            row_buf: Vec::with_capacity(r_usize),
-            first: true,
-            done,
-        });
-        let data_ptr = Box::into_raw(data);
-        let Some(_class_ptr) = obj_from_bits(class_bits).as_ptr() else {
-            unsafe {
-                dec_ref_bits(_py, (*data_ptr).pool_bits);
-                drop(Box::from_raw(data_ptr));
-            }
+        if obj_from_bits(result).is_none() {
             return MoltObject::none().bits();
+        }
+        let last_old = unsafe {
+            bridge::result_cache_store(
+                _py,
+                result,
+                0,
+                OwnedRuntimeValue::retain(_py, old.bits()).into_bits(),
+            )
         };
-        let inst_bits = alloc_instance_for_class(_py, class_bits);
-        if obj_from_bits(inst_bits).is_none() {
-            unsafe {
-                dec_ref_bits(_py, (*data_ptr).pool_bits);
-                drop(Box::from_raw(data_ptr));
-            }
-            return MoltObject::none().bits();
-        }
-        let inst_ptr = obj_from_bits(inst_bits).as_ptr().unwrap();
-        unsafe { combinations_set_data_ptr(inst_ptr, data_ptr) };
-        inst_bits
-    })
-}
-
-pub fn molt_itertools_combinations_with_replacement_new_attached_body(
-    _py: &molt_runtime_core::PyToken,
-    class_bits: u64,
-    iterable_bits: u64,
-    r_bits: u64,
-) -> u64 {
-    with_attached_entry!(_py, _py, {
-        if !bridge::validate_constructor_class(
-            _py,
-            class_bits,
-            combinations_with_replacement_class(_py),
-        ) {
-            return MoltObject::none().bits();
-        }
-        let Some(pool_bits) = tuple_from_iter_bits(_py, iterable_bits) else {
-            return MoltObject::none().bits();
+        let last_new = unsafe {
+            bridge::result_cache_store(
+                _py,
+                result,
+                1,
+                OwnedRuntimeValue::retain(_py, new.bits()).into_bits(),
+            )
         };
-        let pool_ptr = obj_from_bits(pool_bits).as_ptr().unwrap();
-        let n = unsafe { seq_read_len(pool_ptr) };
-        let r = index_i64_from_obj(_py, r_bits, "r must be an integer");
-        if exception_pending(_py) {
-            dec_ref_bits(_py, pool_bits);
-            return MoltObject::none().bits();
-        }
-        if r < 0 {
-            dec_ref_bits(_py, pool_bits);
-            return raise_exception::<_>(_py, BuiltinExc::ValueError, "r must be non-negative");
-        }
-        let r_usize = r as usize;
-        let done = n == 0 && r_usize > 0;
-        let indices = if done || r_usize == 0 {
-            Vec::new()
-        } else {
-            vec![0; r_usize]
-        };
-        let data = Box::new(CombinationsWithReplacementData {
-            pool_bits,
-            indices,
-            n,
-            r: r_usize,
-            row_buf: Vec::with_capacity(r_usize),
-            first: true,
-            done,
-        });
-        let data_ptr = Box::into_raw(data);
-        let Some(_class_ptr) = obj_from_bits(class_bits).as_ptr() else {
-            unsafe {
-                dec_ref_bits(_py, (*data_ptr).pool_bits);
-                drop(Box::from_raw(data_ptr));
-            }
-            return MoltObject::none().bits();
-        };
-        let inst_bits = alloc_instance_for_class(_py, class_bits);
-        if obj_from_bits(inst_bits).is_none() {
-            unsafe {
-                dec_ref_bits(_py, (*data_ptr).pool_bits);
-                drop(Box::from_raw(data_ptr));
-            }
-            return MoltObject::none().bits();
-        }
-        let inst_ptr = obj_from_bits(inst_bits).as_ptr().unwrap();
-        unsafe { combinations_with_replacement_set_data_ptr(inst_ptr, data_ptr) };
-        inst_bits
-    })
-}
-
-pub fn molt_itertools_combinations_next_attached_body(
-    _py: &molt_runtime_core::PyToken,
-    self_bits: u64,
-) -> u64 {
-    with_attached_entry!(_py, _py, {
-        let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let data_ptr = unsafe { combinations_data_ptr(self_ptr) };
-        if data_ptr.is_null() {
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        }
-        let data = unsafe { &mut *data_ptr };
-        if data.done {
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        }
-        if data.first {
-            data.first = false;
-        } else if data.r == 0 {
-            data.done = true;
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        } else {
-            let mut pivot = None;
-            for idx in (0..data.r).rev() {
-                if data.indices[idx] != idx + data.n - data.r {
-                    pivot = Some(idx);
-                    break;
-                }
-            }
-            let Some(pivot_idx) = pivot else {
-                data.done = true;
-                return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-            };
-            data.indices[pivot_idx] += 1;
-            for idx in pivot_idx + 1..data.r {
-                data.indices[idx] = data.indices[idx - 1] + 1;
-            }
-        }
-        if data.r == 0 {
-            data.done = true;
-            let tuple_ptr = alloc_tuple(_py, &[]);
-            if tuple_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            return MoltObject::from_ptr(tuple_ptr).bits();
-        }
-        let pool_ptr = obj_from_bits(data.pool_bits).as_ptr().unwrap();
-        let pool = unsafe { seq_snapshot(_py, pool_ptr) };
-        data.row_buf.clear();
-        for &idx in data.indices.iter() {
-            data.row_buf.push(pool[idx]);
-        }
-        let tuple_ptr = alloc_tuple(_py, data.row_buf.as_slice());
-        if tuple_ptr.is_null() {
-            return MoltObject::none().bits();
-        }
-        MoltObject::from_ptr(tuple_ptr).bits()
-    })
-}
-
-pub fn molt_itertools_combinations_with_replacement_next_attached_body(
-    _py: &molt_runtime_core::PyToken,
-    self_bits: u64,
-) -> u64 {
-    with_attached_entry!(_py, _py, {
-        let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let data_ptr = unsafe { combinations_with_replacement_data_ptr(self_ptr) };
-        if data_ptr.is_null() {
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        }
-        let data = unsafe { &mut *data_ptr };
-        if data.done {
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        }
-        if data.first {
-            data.first = false;
-        } else if data.r == 0 {
-            data.done = true;
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        } else {
-            let mut pivot = None;
-            for idx in (0..data.r).rev() {
-                if data.indices[idx] != data.n - 1 {
-                    pivot = Some(idx);
-                    break;
-                }
-            }
-            let Some(pivot_idx) = pivot else {
-                data.done = true;
-                return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-            };
-            data.indices[pivot_idx] += 1;
-            let fill = data.indices[pivot_idx];
-            for idx in pivot_idx + 1..data.r {
-                data.indices[idx] = fill;
-            }
-        }
-        if data.r == 0 {
-            data.done = true;
-            let tuple_ptr = alloc_tuple(_py, &[]);
-            if tuple_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            return MoltObject::from_ptr(tuple_ptr).bits();
-        }
-        let pool_ptr = obj_from_bits(data.pool_bits).as_ptr().unwrap();
-        let pool = unsafe { seq_snapshot(_py, pool_ptr) };
-        data.row_buf.clear();
-        for &idx in data.indices.iter() {
-            data.row_buf.push(pool[idx]);
-        }
-        let tuple_ptr = alloc_tuple(_py, data.row_buf.as_slice());
-        if tuple_ptr.is_null() {
-            return MoltObject::none().bits();
-        }
-        MoltObject::from_ptr(tuple_ptr).bits()
+        drop(unsafe { OwnedRuntimeValue::from_owned_bits(_py, last_old) });
+        drop(unsafe { OwnedRuntimeValue::from_owned_bits(_py, last_new) });
+        let displaced = unsafe { pairwise_prev_bits(self_ptr) };
+        unsafe { pairwise_set_prev_bits(self_ptr, new.into_bits()) };
+        drop(unsafe { OwnedRuntimeValue::from_owned_bits(_py, displaced) });
+        drop(old);
+        result
     })
 }
 
@@ -3156,12 +2572,17 @@ pub fn molt_itertools_zip_longest_new_attached_body(
         for &iterable_bits in iterables.iter() {
             let iter_bits = molt_iter(_py, iterable_bits);
             if obj_from_bits(iter_bits).is_none() {
-                for bits in iter_bits_vec.iter().copied() {
-                    dec_ref_bits(_py, bits);
-                }
+                detach_tuple_edges(&mut iter_bits_vec, |bits| dec_ref_bits(_py, bits));
                 return raise_not_iterable(_py, iterable_bits);
             }
             iter_bits_vec.push(iter_bits);
+        }
+        // zip_longest_new: the result tuple exists from construction.
+        let result_bits =
+            bridge::result_cache_initial(_py, ResultCacheKind::ZipLongest, iter_bits_vec.len());
+        if obj_from_bits(result_bits).is_none() {
+            detach_tuple_edges(&mut iter_bits_vec, |bits| dec_ref_bits(_py, bits));
+            return MoltObject::none().bits();
         }
         if fillvalue_bits != 0 && !obj_from_bits(fillvalue_bits).is_none() {
             inc_ref_bits(_py, fillvalue_bits);
@@ -3170,39 +2591,26 @@ pub fn molt_itertools_zip_longest_new_attached_body(
             active: iter_bits_vec.len(),
             iter_bits: iter_bits_vec,
             fillvalue_bits,
+            result_bits,
         });
-        let data_ptr = Box::into_raw(data);
-        let Some(_class_ptr) = obj_from_bits(class_bits).as_ptr() else {
-            unsafe {
-                for bits in (*data_ptr).iter_bits.iter().copied() {
-                    dec_ref_bits(_py, bits);
-                }
-                if fillvalue_bits != 0 && !obj_from_bits(fillvalue_bits).is_none() {
-                    dec_ref_bits(_py, fillvalue_bits);
-                }
-                drop(Box::from_raw(data_ptr));
+        let inst_bits = alloc_instance_for_class(_py, class_bits);
+        let Some(inst_ptr) = obj_from_bits(inst_bits).as_ptr() else {
+            let mut data = data;
+            detach_tuple_edges(&mut data.iter_bits, |bits| dec_ref_bits(_py, bits));
+            dec_ref_bits(_py, data.result_bits);
+            if data.fillvalue_bits != 0 && !obj_from_bits(data.fillvalue_bits).is_none() {
+                dec_ref_bits(_py, data.fillvalue_bits);
             }
             return MoltObject::none().bits();
         };
-        let inst_bits = alloc_instance_for_class(_py, class_bits);
-        if obj_from_bits(inst_bits).is_none() {
-            unsafe {
-                for bits in (*data_ptr).iter_bits.iter().copied() {
-                    dec_ref_bits(_py, bits);
-                }
-                if fillvalue_bits != 0 && !obj_from_bits(fillvalue_bits).is_none() {
-                    dec_ref_bits(_py, fillvalue_bits);
-                }
-                drop(Box::from_raw(data_ptr));
-            }
-            return MoltObject::none().bits();
-        }
-        let inst_ptr = obj_from_bits(inst_bits).as_ptr().unwrap();
-        unsafe { zip_longest_set_data_ptr(inst_ptr, data_ptr) };
+        unsafe { zip_longest_set_data_ptr(inst_ptr, Box::into_raw(data)) };
         inst_bits
     })
 }
 
+/// zip_longest_next_lock_held, Modules/itertoolsmodule.c:3958. Each item
+/// replaces its slot before the next input advances, and an error or the
+/// last active input's exhaustion stops zip_longest for good.
 pub fn molt_itertools_zip_longest_next_attached_body(
     _py: &molt_runtime_core::PyToken,
     self_bits: u64,
@@ -3210,49 +2618,61 @@ pub fn molt_itertools_zip_longest_next_attached_body(
     with_attached_entry!(_py, _py, {
         let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
         let data_ptr = unsafe { zip_longest_data_ptr(self_ptr) };
-        if data_ptr.is_null() || unsafe { (*data_ptr).active } == 0 {
+        if data_ptr.is_null()
+            || unsafe { (*data_ptr).iter_bits.is_empty() || (*data_ptr).active == 0 }
+        {
             return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
         }
-        // Keep owned row values local: callbacks may reenter this iterator, so
-        // no shared row buffer or Rust mutable borrow can cross advancement.
-        let fill = OwnedRuntimeValue::retain(_py, unsafe { (*data_ptr).fillvalue_bits });
         let width = unsafe { (*data_ptr).iter_bits.len() };
-        let mut out = molt_runtime_core::RuntimeValueCollection::with_capacity(_py, width);
-        let mut produced = false;
-        for index in 0..width {
-            let iter_bits = unsafe { (&(*data_ptr).iter_bits)[index] };
-            if iter_bits == 0 {
-                out.push(OwnedRuntimeValue::retain(_py, fill.bits()));
-                continue;
-            }
-            let iterator = OwnedRuntimeValue::retain(_py, iter_bits);
-            match iter_next_owned(_py, &iterator) {
-                Err(molt_runtime_core::ErrorIndicatorSet) => return MoltObject::none().bits(),
-                Ok(Some(value)) => {
-                    produced = true;
-                    out.push(value);
-                }
-                Ok(None) => {
-                    let current = unsafe { (&(*data_ptr).iter_bits)[index] };
-                    if current != 0 {
-                        unsafe {
-                            (&mut (*data_ptr).iter_bits)[index] = 0;
-                            (*data_ptr).active -= 1;
-                        }
-                        drop(unsafe { OwnedRuntimeValue::from_owned_bits(_py, current) });
-                    }
-                    out.push(OwnedRuntimeValue::retain(_py, fill.bits()));
-                }
-            }
-        }
-        if !produced {
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        }
-        let tuple_ptr = alloc_tuple(_py, out.as_bits_slice());
-        if tuple_ptr.is_null() {
+        let result = unsafe {
+            bridge::result_cache_step(
+                _py,
+                ResultCacheKind::ZipLongest,
+                &raw mut (*data_ptr).result_bits,
+                width,
+            )
+        };
+        if obj_from_bits(result).is_none() {
             return MoltObject::none().bits();
         }
-        MoltObject::from_ptr(tuple_ptr).bits()
+        let result = unsafe { OwnedRuntimeValue::from_owned_bits(_py, result) };
+        let fill = OwnedRuntimeValue::retain(_py, unsafe { (*data_ptr).fillvalue_bits });
+        for index in 0..width {
+            let iter_bits = unsafe { (&(*data_ptr).iter_bits)[index] };
+            let item = if iter_bits == 0 {
+                OwnedRuntimeValue::retain(_py, fill.bits())
+            } else {
+                let iterator = OwnedRuntimeValue::retain(_py, iter_bits);
+                let next = iter_next_owned(_py, &iterator);
+                drop(iterator);
+                match next {
+                    Ok(Some(value)) => value,
+                    stopped => {
+                        let failed = stopped.is_err();
+                        unsafe { (*data_ptr).active -= 1 };
+                        if failed || unsafe { (*data_ptr).active } == 0 {
+                            unsafe { (*data_ptr).active = 0 };
+                            drop(result);
+                            return if failed {
+                                MoltObject::none().bits()
+                            } else {
+                                raise_exception::<u64>(_py, BuiltinExc::StopIteration, "")
+                            };
+                        }
+                        let current = unsafe { (&(*data_ptr).iter_bits)[index] };
+                        if current != 0 {
+                            unsafe { (&mut (*data_ptr).iter_bits)[index] = 0 };
+                            drop(unsafe { OwnedRuntimeValue::from_owned_bits(_py, current) });
+                        }
+                        OwnedRuntimeValue::retain(_py, fill.bits())
+                    }
+                }
+            };
+            let old =
+                unsafe { bridge::result_cache_store(_py, result.bits(), index, item.into_bits()) };
+            drop(unsafe { OwnedRuntimeValue::from_owned_bits(_py, old) });
+        }
+        result.into_bits()
     })
 }
 
@@ -3448,6 +2868,24 @@ pub fn molt_itertools_tee_next_attached_body(
 // constructor arguments or a replay of already-consumed user iterables.
 #[path = "itertools/reduction.rs"]
 mod reduction;
+
+// product, permutations, combinations and combinations_with_replacement:
+// pool-indexed iterators that share CPython's rule S result tuple.
+#[path = "itertools/combinatorics.rs"]
+mod combinatorics;
+// The public constructors stay reachable from the parent, as the build
+// without the stdlib_itertools crate re-exports this module's public items.
+use combinatorics::{
+    CombinationsData, CombinationsWithReplacementData, PermutationsData, ProductData,
+    combinations_class, combinations_data_ptr, combinations_set_data_ptr,
+    combinations_with_replacement_class, combinations_with_replacement_data_ptr,
+    combinations_with_replacement_set_data_ptr, permutations_class, permutations_data_ptr,
+    permutations_set_data_ptr, product_class, product_data_ptr, product_set_data_ptr,
+};
+pub use combinatorics::{
+    molt_itertools_combinations_new, molt_itertools_combinations_with_replacement_new,
+    molt_itertools_permutations_new, molt_itertools_product_new,
+};
 pub use reduction::{itertools_reduce, itertools_setstate};
 
 /// Enumerate the Python edges owned by a typed itertools payload without
@@ -3484,12 +2922,14 @@ pub unsafe fn itertools_visit_owned_edges(shape_id: u16, ptr: *mut u8, mut visit
                 let data = combinations_data_ptr(ptr);
                 if !data.is_null() {
                     visit((*data).pool_bits);
+                    visit((*data).result_bits);
                 }
             }
             ObjectShapeId::ItertoolsCombinationsWithReplacement => {
                 let data = combinations_with_replacement_data_ptr(ptr);
                 if !data.is_null() {
                     visit((*data).pool_bits);
+                    visit((*data).result_bits);
                 }
             }
             ObjectShapeId::ItertoolsCompress => {
@@ -3507,6 +2947,7 @@ pub unsafe fn itertools_visit_owned_edges(shape_id: u16, ptr: *mut u8, mut visit
             ObjectShapeId::ItertoolsPairwise => {
                 visit(pairwise_iter_bits(ptr));
                 visit(pairwise_prev_bits(ptr));
+                visit(*pairwise_result_slot(ptr));
             }
             ObjectShapeId::ItertoolsGroupby => {
                 visit(groupby_iter_bits(ptr));
@@ -3525,12 +2966,14 @@ pub unsafe fn itertools_visit_owned_edges(shape_id: u16, ptr: *mut u8, mut visit
                     for &bits in &(*data).pools_bits {
                         visit(bits);
                     }
+                    visit((*data).result_bits);
                 }
             }
             ObjectShapeId::ItertoolsPermutations => {
                 let data = permutations_data_ptr(ptr);
                 if !data.is_null() {
                     visit((*data).pool_bits);
+                    visit((*data).result_bits);
                 }
             }
             ObjectShapeId::ItertoolsStarmap => {
@@ -3556,6 +2999,7 @@ pub unsafe fn itertools_visit_owned_edges(shape_id: u16, ptr: *mut u8, mut visit
                     for &bits in &(*data).iter_bits {
                         visit(bits);
                     }
+                    visit((*data).result_bits);
                     visit((*data).fillvalue_bits);
                 }
             }
@@ -3631,13 +3075,17 @@ pub unsafe fn itertools_detach_owned_edges(
             ObjectShapeId::ItertoolsCombinations => {
                 let data = combinations_data_ptr(ptr);
                 if !data.is_null() {
+                    // Dealloc order: pool, result.
                     detach(std::mem::replace(&mut (*data).pool_bits, none));
+                    detach(std::mem::replace(&mut (*data).result_bits, none));
                 }
             }
             ObjectShapeId::ItertoolsCombinationsWithReplacement => {
                 let data = combinations_with_replacement_data_ptr(ptr);
                 if !data.is_null() {
+                    // Dealloc order: pool, result.
                     detach(std::mem::replace(&mut (*data).pool_bits, none));
+                    detach(std::mem::replace(&mut (*data).result_bits, none));
                 }
             }
             ObjectShapeId::ItertoolsCompress => {
@@ -3662,9 +3110,15 @@ pub unsafe fn itertools_detach_owned_edges(
                 detached.into_iter().for_each(&mut detach);
             }
             ObjectShapeId::ItertoolsPairwise => {
-                let detached = [pairwise_iter_bits(ptr), pairwise_prev_bits(ptr)];
+                // pairwise_dealloc order: it, old, result.
+                let detached = [
+                    pairwise_iter_bits(ptr),
+                    pairwise_prev_bits(ptr),
+                    *pairwise_result_slot(ptr),
+                ];
                 pairwise_set_iter_bits(ptr, none);
                 pairwise_set_prev_bits(ptr, none);
+                *pairwise_result_slot(ptr) = none;
                 detached.into_iter().for_each(&mut detach);
             }
             ObjectShapeId::ItertoolsGroupby => {
@@ -3693,14 +3147,17 @@ pub unsafe fn itertools_detach_owned_edges(
             ObjectShapeId::ItertoolsProduct => {
                 let data = product_data_ptr(ptr);
                 if !data.is_null() {
-                    let detached = std::mem::take(&mut (*data).pools_bits);
-                    detached.into_iter().for_each(&mut detach);
+                    // product_dealloc order: pools, result.
+                    detach_tuple_edges(&mut (*data).pools_bits, &mut detach);
+                    detach(std::mem::replace(&mut (*data).result_bits, none));
                 }
             }
             ObjectShapeId::ItertoolsPermutations => {
                 let data = permutations_data_ptr(ptr);
                 if !data.is_null() {
+                    // Dealloc order: pool, result.
                     detach(std::mem::replace(&mut (*data).pool_bits, none));
+                    detach(std::mem::replace(&mut (*data).result_bits, none));
                 }
             }
             ObjectShapeId::ItertoolsStarmap => {
@@ -3736,9 +3193,11 @@ pub unsafe fn itertools_detach_owned_edges(
             ObjectShapeId::ItertoolsZipLongest => {
                 let data = zip_longest_data_ptr(ptr);
                 if !data.is_null() {
-                    let iters = std::mem::take(&mut (*data).iter_bits);
+                    // zip_longest_dealloc order: iterators, result, fillvalue.
+                    let result = std::mem::replace(&mut (*data).result_bits, none);
                     let fill = std::mem::replace(&mut (*data).fillvalue_bits, none);
-                    iters.into_iter().for_each(&mut detach);
+                    detach_tuple_edges(&mut (*data).iter_bits, &mut detach);
+                    detach(result);
                     detach(fill);
                 }
             }

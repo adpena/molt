@@ -798,6 +798,7 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
             }
             HeapLifecycleHandler::Reversed => {
                 visit_bits(super::layout::iter_target_bits(ptr), visit);
+                visit_ptr(super::layout::iter_cached_tuple(ptr), visit);
             }
             HeapLifecycleHandler::Zip => {
                 let iters = super::layout::zip_iters_ptr(ptr);
@@ -2032,6 +2033,12 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
             }
             HeapLifecycleHandler::Reversed => {
                 sink.detach_if_heap(super::layout::iter_take_target_bits(ptr));
+                // A reversed dict items iterator's result tuple (rule F).
+                let cached = super::layout::iter_cached_tuple(ptr);
+                super::layout::iter_set_cached_tuple(ptr, std::ptr::null_mut());
+                if !cached.is_null() {
+                    sink.detach(MoltObject::from_ptr(cached).bits());
+                }
             }
             HeapLifecycleHandler::Union => {
                 let union = &mut *ptr.cast::<UnionPayload>();
