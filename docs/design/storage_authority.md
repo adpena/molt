@@ -103,6 +103,14 @@ every record; moving them out of the active namespace bounds active-reader
 cost without deleting history or scanning it on each retirement.
 Generic cleanup preserves evidence, unrecognized provider caches and selected
 user installations; an extra path cannot escape its declared build outputs.
+Evidence compaction admits each task and the referencing registries
+together. Lock stripes have finite cardinality. A task and a registry can
+therefore need the same exclusive lock. One retirement plan validates
+every logical owner and acquires each physical stripe once. A live reader
+still blocks publication. The daily collector holds the union for one
+bounded task inventory and publication and rechecks raw writes before
+the move (HF-702).
+
 Explicit checkout retirement holds registry/package leases, refuses live
 coordination and guarded source, verifies an archive when ignored/WIP payload
 exists, and publishes a recovery index in the surviving common Git directory.
@@ -1561,6 +1569,13 @@ The writer checks the encoded bytes against the reader's 16 MiB bound before
 launch, update or reconciliation. An oversized update leaves the prior record
 intact. A 64,555-generation closure that blocked post-submit on 38a93059f7
 produced a 17,668,352-byte marker. Replaying its update took 798,766 bytes.
+
+On December 16 the archived original still blocked a new guard after PID
+reuse (HF-479). For an oversized retired record, a family scan may spend
+up to two marker extents on one stable, exact JSON decode to identify the
+publisher by filename, token, PID and birth. Only a proven different birth
+can exclude it. The size error stays, and the body grants no closure or
+retirement authority. Live markers retain the original bound.
 
 
 ### Cargo output classes (2026-12-15, S2, HF-1047)

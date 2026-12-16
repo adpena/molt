@@ -10,5 +10,7 @@ const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_PYTHON_IDENTITY");
 mod identity_generated;
 mod mask;
 
-pub use identity_generated::{IdentityMask, MemberMask, PythonIdentity, PythonMember};
+pub use identity_generated::{
+    IdentityMask, MemberMask, PythonIdentity, PythonMember, builtin_identity,
+};
 pub use mask::Bits;

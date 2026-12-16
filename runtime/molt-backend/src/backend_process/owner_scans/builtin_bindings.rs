@@ -7,12 +7,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use molt_discovery::catalog_generated::builtin_identity;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree};
 use molt_discovery::namespace_summary::NamespaceSummary;
 use molt_discovery::{Node, Tree};
 use molt_ir::builtin_bindings::{BuiltinBindings, BuiltinWriter, ModuleBuiltins};
 use molt_python_identity::MemberMask;
+use molt_python_identity::builtin_identity;
 
 /// A namespace write that may refute a builtin binding: into `builtins`,
 /// through a computed receiver or name, or naming a builtin.

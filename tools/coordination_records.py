@@ -460,7 +460,7 @@ def harvest_agent_evidence(
                 continue
             try:
                 with (
-                    checkout_state_retirement(task)
+                    checkout_state_retirement(task, *sorted(registry_stamps))
                     if apply
                     else contextlib.nullcontext(True) as exclusive
                 ):
@@ -512,35 +512,23 @@ def harvest_agent_evidence(
                         if now - current_use < idle:
                             results.append({**item, "reason": "recent-activity"})
                             continue
-                        # Serialize final reference observation with every canonical
-                        # task registration/update, only across publication.
-                        with contextlib.ExitStack() as registry_custody:
-                            exclusive_registries = [
-                                registry_custody.enter_context(
-                                    checkout_state_retirement(registry)
-                                )
-                                for registry in sorted(registry_stamps)
-                            ]
-                            if (
-                                not all(exclusive_registries)
-                                or not references_unchanged()
-                            ):
-                                results.append(
-                                    {**item, "reason": "coordination-changed"}
-                                )
-                                continue
-                            archive_root = (
-                                task_artifacts_dir(
-                                    repo_root, record.task, environment
-                                ).parent
-                                / "archive"
-                            )
-                            archive = compact_evidence(
-                                task, archive_root, kind="lane-evidence", keep=kept
-                            )
-                            item["retired_path"] = str(archive)
-                            registry_stamps[log_root] = log_root.stat().st_mtime_ns
-                            record_stamps[record.path] = _record_signature(record.path)
+                        # One retirement plan protects every stripe. Recheck
+                        # raw writers after the final inventory as well.
+                        if not references_unchanged():
+                            results.append({**item, "reason": "coordination-changed"})
+                            continue
+                        archive_root = (
+                            task_artifacts_dir(
+                                repo_root, record.task, environment
+                            ).parent
+                            / "archive"
+                        )
+                        archive = compact_evidence(
+                            task, archive_root, kind="lane-evidence", keep=kept
+                        )
+                        item["retired_path"] = str(archive)
+                        registry_stamps[log_root] = log_root.stat().st_mtime_ns
+                        record_stamps[record.path] = _record_signature(record.path)
                     results.append(item)
             except WalkIncomplete as incomplete:
                 results.append({**item, "reason": incomplete.reason})

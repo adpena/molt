@@ -89,7 +89,8 @@ pub enum PollRefusal {
     MutableFrame,
     /// A new backedge in the merged body lacks a certified async-work observation.
     MissingObservation,
-    /// An inner iterator step still needs to publish the spliced frame on each iteration.
+    /// An inner boxed `IterNext`, which has no inline arm, publishes the
+    /// spliced frame on each iteration.
     RepeatedIteratorFrame,
     /// The body already holds a spliced frame state (an inlined observable
     /// callee); fusing it would nest frame states.
@@ -97,9 +98,47 @@ pub enum PollRefusal {
     /// The consumer uses the generator's iterator through an op whose role
     /// in `generator_fusion_iter_use_roles` does not accept it: an escape, a
     /// method dispatch, a store, a second next or a non-None identity test.
-    IteratorUse(OpCode),
+    /// `at` is the refused op's site; `first_next` is the accepted next use
+    /// already seen, if any, so a second next names both steps.
+    IteratorUse {
+        opcode: OpCode,
+        at: IterUseSite,
+        first_next: Option<IterUseSite>,
+    },
     /// A terminator passes the generator's iterator to another block.
     IteratorTerminatorUse,
+    /// The caller allocates this generator, but its poll body is not
+    /// fusable; the poll's own refusal says why, or the poll holds no yield.
+    PollNotFusable,
+    /// The generator object has a use besides the one `GetIter`.
+    FrameUses(usize),
+    /// No `GetIter` takes the generator object.
+    NoGetIter,
+    /// The iterator has no next use: no loop consumes it.
+    NoNextUse,
+    /// The next use is not one step followed by its Origin check and a
+    /// branch chain to the done test.
+    StepShape,
+    /// The done flag has another use besides the loop's test.
+    DoneUses(usize),
+    /// The step's Origin check names no handler block.
+    NoHandler,
+    /// An edge out of the step carries a value defined in a block the splice
+    /// deletes: the step's block, its chain or the old loop header.
+    EdgeCarriesDeletedValue,
+}
+
+/// One op of the consumer: its block and its index in that block.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IterUseSite {
+    pub block: BlockId,
+    pub index: usize,
+}
+
+impl std::fmt::Display for IterUseSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "bb{}[{}]", self.block.0, self.index)
+    }
 }
 
 /// An allocation whose splice the recognizer refuses, with the reason.
@@ -137,16 +176,40 @@ impl std::fmt::Display for PollRefusal {
                 f.write_str("a fused boundary lacks an async-work observation")
             }
             Self::RepeatedIteratorFrame => {
-                f.write_str("an inner iterator step still publishes its frame on every iteration")
-            }
-            Self::NestedSplice => f.write_str("the body holds a spliced frame state"),
-            Self::IteratorUse(opcode) => {
-                write!(
-                    f,
-                    "the consumer's {opcode:?} use of the iterator has no accepting role"
+                f.write_str(
+                    "an inner boxed iterator step has no inline arm and publishes its frame on every iteration",
                 )
             }
+            Self::NestedSplice => f.write_str("the body holds a spliced frame state"),
+            Self::IteratorUse {
+                opcode,
+                at,
+                first_next,
+            } => {
+                write!(
+                    f,
+                    "the consumer's {opcode:?} use of the iterator at {at} has no accepting role"
+                )?;
+                match first_next {
+                    Some(first) => write!(f, " (the accepted next use is at {first})"),
+                    None => Ok(()),
+                }
+            }
             Self::IteratorTerminatorUse => f.write_str("a terminator passes the iterator on"),
+            Self::PollNotFusable => f.write_str("the allocated generator's poll is not fusable"),
+            Self::FrameUses(count) => {
+                write!(f, "the generator object has {count} uses, not one GetIter")
+            }
+            Self::NoGetIter => f.write_str("no GetIter takes the generator object"),
+            Self::NoNextUse => f.write_str("no loop steps the iterator"),
+            Self::StepShape => f.write_str(
+                "the step is not one IterNextUnboxed, its Origin check and a chain to the done test",
+            ),
+            Self::DoneUses(count) => write!(f, "the done flag has {count} uses, not one"),
+            Self::NoHandler => f.write_str("the step's Origin check names no handler block"),
+            Self::EdgeCarriesDeletedValue => f.write_str(
+                "an edge out of the step carries a value the splice deletes with the step",
+            ),
         }
     }
 }
@@ -289,51 +352,54 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
             let Some(poll) = poll_callee(op) else {
                 continue;
             };
-            if !poll_bodies.contains_key(&poll) {
-                continue;
-            }
             let Some(&alloc_val) = op.results.first() else {
                 continue;
             };
             if declined.contains(&alloc_val) {
                 continue;
             }
+            let decline = |refusal| {
+                Some(Err(DeclinedSite {
+                    alloc_val,
+                    poll,
+                    refusal,
+                }))
+            };
+            if !poll_bodies.contains_key(&poll) {
+                return decline(PollRefusal::PollNotFusable);
+            }
             let (&function, _) = crate::tir::ops::alloc_task_operands(&op.operands);
 
             // The frame value must have exactly one use: the GetIter.
-            if use_counts.get(&alloc_val).copied().unwrap_or(0) != 1 {
-                continue;
+            let frame_uses = use_counts.get(&alloc_val).copied().unwrap_or(0);
+            if frame_uses != 1 {
+                return decline(PollRefusal::FrameUses(frame_uses));
             }
             let Some((get_iter_block, iter_val)) = find_single_get_iter_use(caller, alloc_val)
             else {
-                continue;
+                return decline(PollRefusal::NoGetIter);
             };
 
             // Every use of the iterator value needs an accepting role.
             match accepted_iter_uses(caller, iter_val, &none_values) {
                 Ok(true) => {}
-                Ok(false) => continue,
-                Err(refusal) => {
-                    return Some(Err(DeclinedSite {
-                        alloc_val,
-                        poll,
-                        refusal,
-                    }));
-                }
+                Ok(false) => return decline(PollRefusal::NoNextUse),
+                Err(refusal) => return decline(refusal),
             }
             let Some(next) = recognize_iteration(caller, iter_val) else {
-                continue;
+                return decline(PollRefusal::StepShape);
             };
             // The done flag drives the loop alone: it retires with the test.
-            if use_counts.get(&next.done).copied() != Some(1) {
-                continue;
+            let done_uses = use_counts.get(&next.done).copied().unwrap_or(0);
+            if done_uses != 1 {
+                return decline(PollRefusal::DoneUses(done_uses));
             }
             let Some(handler) = caller
                 .label_id_map
                 .iter()
                 .find_map(|(&block, &label)| (label == next.check_label).then_some(BlockId(block)))
             else {
-                continue;
+                return decline(PollRefusal::NoHandler);
             };
             let call_location = super::super::frame_location_placement::reaching_locations(caller)
                 .get(&(next.block, next.index))
@@ -345,6 +411,24 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
                     .get(h)
                     .is_some_and(|cond| *cond == next.block || next.chain.contains(cond))
             });
+            // The splice deletes the step's block, its chain and the old
+            // header. A value an edge out of the step carries must outlive
+            // them: defined before the loop, or a header argument, which the
+            // wiring threads through the fused body.
+            let deleted: HashSet<ValueId> = std::iter::once(next.block)
+                .chain(loop_header)
+                .chain(next.chain.iter().copied())
+                .flat_map(|block| &caller.block(block).ops)
+                .flat_map(|op| op.results.iter().copied())
+                .collect();
+            if next
+                .exit_args
+                .iter()
+                .chain(&next.check_args)
+                .any(|value| deleted.contains(value))
+            {
+                return decline(PollRefusal::EdgeCarriesDeletedValue);
+            }
 
             return Some(Ok(FusionCandidate {
                 alloc_block,
@@ -361,6 +445,7 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
                 handler_args: next.check_args.clone(),
                 call_location,
                 exit_block: next.exit_block,
+                exit_args: next.exit_args,
                 body_block: next.body_block,
                 loop_header,
             }));
@@ -401,9 +486,12 @@ fn accepted_iter_uses(
     iter_val: ValueId,
     none_values: &HashSet<ValueId>,
 ) -> Result<bool, PollRefusal> {
-    let mut saw_next = false;
-    for block in caller.blocks() {
-        for op in &block.ops {
+    let mut first_next: Option<IterUseSite> = None;
+    let mut block_ids: Vec<BlockId> = caller.block_ids().collect();
+    block_ids.sort_unstable();
+    for block_id in block_ids {
+        let block = caller.block(block_id);
+        for (index, op) in block.ops.iter().enumerate() {
             let uses_it = op.operands.contains(&iter_val);
             // The defining GetIter/iter op has iter_val in `results`, not a use.
             if op.results.contains(&iter_val) {
@@ -414,9 +502,12 @@ fn accepted_iter_uses(
             }
             match opcode_generator_fusion_iter_use_role_table(op.opcode) {
                 GeneratorFusionIterUseRole::NextUse
-                    if op.operands.first() == Some(&iter_val) && !saw_next =>
+                    if op.operands.first() == Some(&iter_val) && first_next.is_none() =>
                 {
-                    saw_next = true
+                    first_next = Some(IterUseSite {
+                        block: block_id,
+                        index,
+                    })
                 }
                 GeneratorFusionIterUseRole::NoneGuard
                     if matches!(op.operands.as_slice(), [a, b]
@@ -424,14 +515,23 @@ fn accepted_iter_uses(
                             || (*b == iter_val && none_values.contains(a))) => {}
                 GeneratorFusionIterUseRole::ExitRelease if op.operands.as_slice() == [iter_val] => {
                 }
-                _ => return Err(PollRefusal::IteratorUse(op.opcode)),
+                _ => {
+                    return Err(PollRefusal::IteratorUse {
+                        opcode: op.opcode,
+                        at: IterUseSite {
+                            block: block_id,
+                            index,
+                        },
+                        first_next,
+                    });
+                }
             }
         }
         if terminator_uses(&block.terminator, iter_val) {
             return Err(PollRefusal::IteratorTerminatorUse);
         }
     }
-    Ok(saw_next)
+    Ok(first_next.is_some())
 }
 
 /// True if a terminator references `v` in any of its value slots.
@@ -479,6 +579,8 @@ struct Iteration {
     /// The `done == true` (loop exit) and `done == false` (loop body) targets.
     exit_block: BlockId,
     body_block: BlockId,
+    /// The values the done test passes the loop exit.
+    exit_args: Vec<ValueId>,
 }
 
 /// Recognize the consumer's iteration over `iter_val`:
@@ -487,8 +589,11 @@ struct Iteration {
 ///   %elem, %done = iter_next_unboxed %it     ; the only ops are the step,
 ///   check_exception (Origin) -> handler       ; its check and location
 ///   br chain...                               ; publications
-///   cond_br %done, exit, body                 ; in an empty chain block
+///   cond_br %done, exit(args...), body        ; in an empty chain block
 /// ```
+///
+/// The exit edge may carry values to a join, as a loop that also leaves by
+/// `break` with another value does; the body edge carries none.
 fn recognize_iteration(caller: &TirFunction, iter_val: ValueId) -> Option<Iteration> {
     let mut block_ids: Vec<BlockId> = caller.block_ids().collect();
     block_ids.sort_by_key(|b| b.0);
@@ -541,7 +646,7 @@ fn recognize_iteration(caller: &TirFunction, iter_val: ValueId) -> Option<Iterat
                 then_args,
                 else_block,
                 else_args,
-            } if *cond == done && then_args.is_empty() && else_args.is_empty() => {
+            } if *cond == done && else_args.is_empty() => {
                 return Some(Iteration {
                     block,
                     index,
@@ -552,6 +657,7 @@ fn recognize_iteration(caller: &TirFunction, iter_val: ValueId) -> Option<Iterat
                     chain,
                     exit_block: *then_block,
                     body_block: *else_block,
+                    exit_args: then_args.clone(),
                 });
             }
             // A branch with arguments, a test of another value, and every
