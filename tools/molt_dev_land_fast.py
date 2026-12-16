@@ -471,8 +471,8 @@ def _publish(
 ) -> str | None:
     """Publish this exact candidate against the tested base using Git's lease.
 
-    The local checkout belongs to this landing. Other checkouts can test or
-    submit concurrently because the lease and the hook bind the remote base.
+    The repository lease serializes local writers. Git checks the remote
+    base again because another repository can still advance it.
     Return the published commit, or None if the lease moved.
     """
     _driver()._assert_integration_source(git, head)
@@ -930,99 +930,6 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
         StopReason.MAIN_MOVED,
         f"main moved during each of {MAX_ATTEMPTS} attempts; nothing was published",
     )
-
-
-def cmd_land_direct(args: argparse.Namespace) -> int:
-    """`land --direct`: fast-forward main to this checkout's committed stack.
-
-    The direct push as one fail-closed step instead of a hand sequence: the
-    stack descends from the fetched main and has no tracked edits; the
-    consumer gate passes on it against that main (format, own tests and
-    programs, attribution and the other static gates, commit gates and
-    importers), or a passing receipt for the same tree and base exists; one
-    lease push publishes it; main is followed, postsubmit started and the
-    landed branch retired. The gate replaces the receipt hook, so the push
-    passes ``--no-verify``. ``--dry-run`` does everything before the push.
-    """
-    from tools import consumer_gate
-
-    drv = _driver()
-    repo = Path(args.repo).resolve()
-    git = drv.Git(repo)
-    started = time.monotonic()
-    head = drv.require_git_object_id(git.head_sha(), label="landing source")
-    drv._assert_integration_source(git, head)
-    branch = git.symbolic_head()
-    if branch is None:
-        raise DriverError("land --direct publishes a branch; this checkout is detached")
-    if git._run(["status", "--porcelain", "--untracked-files=no"]).stdout.strip():
-        raise DriverError("land --direct publishes commits: commit the tracked edits")
-    git.fetch(args.remote, args.branch)
-    base = drv.require_git_object_id(
-        git.rev_parse(f"{args.remote}/{args.branch}"), label="landing base"
-    )
-    if head == base:
-        raise DriverError(f"{git.short(head)} is already {args.remote}/{args.branch}")
-    if not git.is_ancestor(base, head):
-        raise DriverError(
-            f"{git.short(head)} does not descend from {args.remote}/{args.branch} "
-            f"{git.short(base)}: rebase onto it, then land --direct again"
-        )
-    tree = git.rev_parse(f"{head}^{{tree}}")
-    receipt = consumer_gate.passing_receipt(repo, tree)
-    if receipt is not None and receipt.get("base") == base:
-        _ok(f"consumer receipt for tree {tree[:12]} on {git.short(base)}")
-    else:
-        # The stack's own gate judges the stack, in the checkout's own
-        # environment: a pinned controller holds main's tools, no tests and
-        # no dev tools, and its plan validation reads its own root
-        # (2026-12-13: 2,293 missing targets, then no ruff).
-        from molt.dx import RunContext
-        from tools.molt_dev_controller import _uv_executable
-
-        paths = consumer_gate.changed_paths(repo, tree, base=base)
-        gate = [
-            _uv_executable(),
-            *("run", "--no-project", "python", "-B", "tools/venv_exec.py"),
-            *("python", "tools/consumer_gate.py", "run", "--base", base),
-        ]
-        if drv._COMMANDS.run(
-            [*gate, "--", *paths],
-            cwd=repo,
-            env=RunContext(repo).canonical_env(os.environ),
-        ).returncode:
-            raise CandidateFailure("land --direct: the consumer gate failed")
-    _step(
-        f"push {git.short(head)} to {args.remote}/{args.branch} over {git.short(base)}"
-    )
-    if args.dry_run:
-        _ok(f"dry run: {git.short(head)} is ready; nothing pushed")
-        return EXIT_OK
-    pushed = git._run(
-        [
-            "push",
-            "--no-verify",
-            f"--force-with-lease={MAIN_REF}:{base}",
-            args.remote,
-            f"{head}:{MAIN_REF}",
-        ],
-        check=False,
-    )
-    if pushed.returncode != 0:
-        raise DriverError(
-            f"git push exited {pushed.returncode}; main is unchanged unless the "
-            f"remote says otherwise:\n{pushed.stdout.strip()}\n{pushed.stderr.strip()}"
-        )
-    git.fetch(args.remote, args.branch)
-    if git.rev_parse(f"{args.remote}/{args.branch}") != head:
-        raise DriverError(f"{args.remote}/{args.branch} is not {git.short(head)}")
-    _ok(f"landed {git.short(head)} in {time.monotonic() - started:.0f} s")
-    from tools.molt_dev_queue import follow_main
-
-    follow_main(git, remote=args.remote, branch=args.branch)
-    _start_postsubmit(git, args)
-    _retire_landed(repo, branch, args, tip=head)
-    return EXIT_OK
 
 
 def _retire_landed(
