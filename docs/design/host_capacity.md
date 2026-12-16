@@ -232,9 +232,9 @@ Heavy work therefore takes a slot of its class first
 install's shared control state (`host_work_dir`, `control_state_dir(...,
 "host-work")`). A landing batch takes the integration slot (`heavy.lock`),
 after a landing lock it holds from the moment it queues. Development work
-takes the development slot (`development.lock`): the consumer gate's importer
-run, a lane's try run (before its budget clock starts), postsubmit and a
-receipt rerun. The two classes never wait for each other: a lane's checks
+shares the development slot (`development.lock`). It covers the consumer
+gate's own tests and importers, lane try runs before their budget clocks
+start, postsubmit and receipt reruns. The two classes never wait for each other: a lane's checks
 never stop the landing queue (2026-11-13: a consumer gate held every landing
 for 19 minutes), and a batch never stops a lane's try run (2026-11-14: try
 runs waited 17 and 39 minutes for batches). A second job of a class waits and
@@ -269,7 +269,7 @@ publishes its own when it is admitted, so two admissions never read the same
 free capacity. Pytest's `-n` then follows the lease's CPUs
 (`allocated_pytest_argv`), and the lease's limit is exported as
 `MOLT_HOST_MEMORY_SLICE_BYTES`. The consumer gate asks for one worker per
-importer test file and never less than half the host (one file can hold
+test file for both sessions and never less than half the host (one file can hold
 thousands of tests): two gates of up to 9 files run together on this 18-CPU
 host, a 13-file gate holds 13 CPUs, and a 942-file gate asks for all 18 and
 waits for the class. Work that declares no
