@@ -7882,20 +7882,25 @@ def _origin_tree(work: Path) -> set[str]:
 
 
 def test_queue_lands_ready_lanes_in_one_batch_with_one_gate_run(
-    drv, origin_and_clone, tmp_path, monkeypatch
-):
+    drv: ModuleType, origin_and_clone: tuple[Path, Path], tmp_path: Path
+) -> None:
+    from tools import molt_dev_queue as queue
+
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
-    _counting_policy(work, counter)
+    _counting_policy(work, counter, check="test -f repair.txt")
     heads = [_lane(work, name, {f"{name}.py": f"{name} = 1\n"}) for name in "abc"]
     paths, requests = _enqueue(drv, work, *heads)
 
+    # A failed batch left a singleton. A repair arrived before its turn.
+    queue._write_plan(paths, [[requests[0].id]])
+    repair = _commit_file(work.parent / "lane-a", "repair.txt", "ok\n", "repair")
+    requests.append(queue.enqueue(paths, head=repair, worktree=work, branch=None))
     assert _run_queue(drv, work) == EXIT_OK
 
-    assert _statuses(paths, requests) == ["landed"] * 3
+    assert _statuses(paths, requests) == ["landed"] * len(requests)
     assert counter.read_text(encoding="utf-8").splitlines() == ["run"]
     assert {"a.py", "b.py", "c.py"} <= _origin_tree(work)
-    from tools import molt_dev_queue as queue
 
     landed = {queue.read_result(paths, r.id)["landed"] for r in requests}
     assert landed == {_git(work, "rev-parse", "origin/main").stdout.strip()}

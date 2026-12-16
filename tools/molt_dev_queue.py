@@ -2635,7 +2635,14 @@ def _land_one_batch(args: argparse.Namespace, git, paths) -> bool:
         # The same plan owner drops closed requests after a retirement repin.
         next_batch(paths, ready, order={})
         return False
-    batch = next_batch(paths, ready, order=order)
+    # A later request can repair a head left in a persisted split. Qualify
+    # the maximal tips, keeping their ancestors pending if the tips fail.
+    heads = {request.head for request in ready}
+    if len(heads) > 1:
+        heads = set(
+            git._run(["merge-base", "--independent", *sorted(heads)]).stdout.split()
+        )
+    batch = next_batch(paths, [r for r in ready if r.head in heads], order=order)
     sandbox = _sandbox_git(paths.sandbox, git, upstream)
 
     def run_git(arguments):
@@ -2716,7 +2723,14 @@ def _land_one_batch(args: argparse.Namespace, git, paths) -> bool:
         retire_batch_plan(paths, batch)
         return False
     landed = drv.require_git_object_id(sandbox.head_sha(), label="landed batch")
-    if not _after_landing(sandbox.repo, candidate.included, args, paths, landed):
+    # A conflict can remove the containing tip. Close only requests
+    # actually represented by the published history.
+    covered = [
+        r for r in ready if r.head not in heads and git.is_ancestor(r.head, landed)
+    ]
+    if not _after_landing(
+        sandbox.repo, [*candidate.included, *covered], args, paths, landed
+    ):
         return True
     retire_batch_plan(paths, batch)
     return False
