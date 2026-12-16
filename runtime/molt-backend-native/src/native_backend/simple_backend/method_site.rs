@@ -211,7 +211,8 @@ pub(crate) fn emit_method_site_call(
 }
 
 /// `sequence[index]` at an operator site whose record is `record`: the
-/// shared operator read, whose miss calls `cold`
+/// shared operator read, whose generic state calls `generic`
+/// (`molt_getitem_method(sequence, index)`) and whose miss calls `cold`
 /// (`molt_item_site_miss(record, sequence, index)`). Both words are borrowed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_operator_item_get(
@@ -222,6 +223,7 @@ pub(crate) fn emit_operator_item_get(
     sequence: Value,
     index: Value,
     containers: ItemContainers,
+    generic: FuncRef,
     cold: FuncRef,
 ) -> Value {
     let mut emitter = NativeMethodSiteBuilder {
@@ -241,6 +243,15 @@ pub(crate) fn emit_operator_item_get(
         index,
         containers,
         ListLocking::BUILD,
+        |b| {
+            let call = b
+                .frames
+                .words
+                .builder
+                .ins()
+                .call(generic, &[sequence, index]);
+            b.frames.words.builder.inst_results(call)[0]
+        },
         |b| {
             let call = b
                 .frames

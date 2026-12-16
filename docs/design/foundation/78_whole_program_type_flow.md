@@ -1193,20 +1193,46 @@ takes the generic entry.
 
 ```text
   list or tuple arms of the item read, unchanged
-  hit:  receiver is an object; shape, class word and layout version equal the record's;
-        the record holds an admitted entry
+  generic: the record's class word is the generic state
+        -> molt_getitem_method(receiver, key)        (one compare more than no site)
+  hit:  receiver is an object; type id and shape equal the record's; for a class record
+        also the class word and layout version
+        builtin type (class zero, no function): the type's own subscript entry
+        -> entry(context, receiver, key)             (borrows; no frame, no type switch)
+        compiled function: the record holds an admitted entry
         -> entry(context, receiver, args..)          (no lookup, no bound method)
-  miss: molt_item_site_miss(record, receiver, key)
-        -> a receiver that is neither foreign nor a builtin receiver, whose type holds a
-           plain __getitem__ function: fill the record, call the function (no bound method)
-        -> any other receiver: molt_index, unchanged
+  miss: molt_item_site_miss(record, receiver, key), one state step, then the read
 ```
 
+**The record's states** (`molt_codegen_abi::method_site::MethodSiteState`, read from the
+class word; `runtime_abi.toml` owns both sentinels):
+
+```text
+  Empty                                     -> Mono(receiver class, entry)
+  Mono(C), receiver of C, C's layout changed -> Mono(C, re-resolved entry)
+  Mono(C), a receiver of any other class    -> Generic
+  a receiver whose entry no record holds    -> Generic
+  Generic                                   terminal
+```
+
+The entry of a class whose type holds a plain `__getitem__` function is that function's
+compiled entry. The entry of an exact `tuple`, `list` or `dict` is the type's own subscript
+(`ExactSubscript::site_entry`): CPython's `BINARY_SUBSCR_DICT` and `BINARY_SUBSCR_LIST_INT`.
+A builtin type has no possible writer of its special methods, so its record carries no
+version. On wasm32 the entry is the runtime's own slot of the shared table, which the
+site's `call_indirect` reads (spec 0400, "Runtime callable keys and the shared table").
+Any other receiver (a foreign object, a `str`, a `staticmethod` or callable `__getitem__`,
+a header with a side-car class edge) moves the site to `Generic`.
+
+The machine has no counter and no heuristic. A site that sees one class keeps its entry.
+A site that sees a second class pays one miss and then the generic read plus one compare
+for the rest of the run. Neither a flip-flop nor a class seen once at start-up pays the
+miss per call. A bounded polymorphic state between `Mono` and `Generic` needs a census of
+sites that see exactly 2 to 4 classes; without that count it is not built.
+
 `molt_codegen_abi::method_site::generate_operator_item_get` composes the list item read
-with `generate_special_site_call`, so both native backends emit the same body. The miss is
-not `molt_method_site_load`. A builtin receiver (a `list` at `self[i]`) takes the same
-inline arms as before, and a dict or str receiver adds only the failed class guard before
-its runtime call. The measurement below checks that cost.
+with the state check and `generate_special_site_call`, so both native backends and the
+LLVM wasm32 target emit the same body. The miss is not `molt_method_site_load`.
 
 **Instance attributes, second consumer.** Inside `Ints.__getitem__`, `self` is an `Ints`
 or a subclass. The closed world names every class in that family. When each class in the

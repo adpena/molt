@@ -37,13 +37,38 @@ use crate::{
     HeaderAuxKind, METHOD_SITE_ARITY_OFFSET, METHOD_SITE_CLASS_OFFSET,
     METHOD_SITE_DEFAULT_COUNT_OFFSET, METHOD_SITE_DEFAULTS_OFFSET, METHOD_SITE_DICT_OFFSET,
     METHOD_SITE_EMPTY_CLASS, METHOD_SITE_ENTRY_OFFSET, METHOD_SITE_FUNCTION_OFFSET,
-    METHOD_SITE_LOOKUP_ENTER, METHOD_SITE_LOOKUP_EXIT, METHOD_SITE_LOOKUP_GETITEM,
-    METHOD_SITE_LOOKUP_OFFSET, METHOD_SITE_LOOKUP_ORDINARY, METHOD_SITE_MAX_DEFAULTS,
-    METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET, METHOD_SITE_NAME_OFFSET,
-    METHOD_SITE_NO_DICT, METHOD_SITE_RECORD_BYTES, METHOD_SITE_REGISTERED_OFFSET,
-    METHOD_SITE_SHAPE_OFFSET, METHOD_SITE_TYPE_ID_OFFSET, METHOD_SITE_VERSION_OFFSET,
-    THREAD_RECORD_PENDING_INVOCATION_OFFSET,
+    METHOD_SITE_GENERIC_CLASS, METHOD_SITE_LOOKUP_ENTER, METHOD_SITE_LOOKUP_EXIT,
+    METHOD_SITE_LOOKUP_GETITEM, METHOD_SITE_LOOKUP_OFFSET, METHOD_SITE_LOOKUP_ORDINARY,
+    METHOD_SITE_MAX_DEFAULTS, METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET,
+    METHOD_SITE_NAME_OFFSET, METHOD_SITE_NO_DICT, METHOD_SITE_RECORD_BYTES,
+    METHOD_SITE_REGISTERED_OFFSET, METHOD_SITE_SHAPE_OFFSET, METHOD_SITE_TYPE_ID_OFFSET,
+    METHOD_SITE_VERSION_OFFSET, THREAD_RECORD_PENDING_INVOCATION_OFFSET,
 };
+
+/// The state of a method-site record, which its class word holds (design 78
+/// section 5.13). Every site starts `Empty`. A miss fills `Mono`: one
+/// receiver class and its resolved entry (class zero with a type id for a
+/// builtin type). A method site refills `Mono` on each miss. An item site
+/// moves to `Generic` on its first receiver of another class, on a receiver
+/// whose `__getitem__` no record can hold, and on a same-class miss the
+/// class's layout version does not explain. `Generic` is terminal: the site's
+/// code takes the operation's generic read with no miss call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodSiteState {
+    Empty,
+    Mono,
+    Generic,
+}
+
+impl MethodSiteState {
+    pub const fn of_class_word(word: u64) -> Self {
+        match word {
+            METHOD_SITE_EMPTY_CLASS => Self::Empty,
+            METHOD_SITE_GENERIC_CLASS => Self::Generic,
+            _ => Self::Mono,
+        }
+    }
+}
 
 /// A special method a special site loads: a typed identity, never a spelled
 /// name at run time (the runtime maps each to its `NameId`).
@@ -168,6 +193,7 @@ const _: () = {
     assert!(METHOD_SITE_NAME_LEN_OFFSET + word == METHOD_SITE_LOOKUP_OFFSET);
     assert!(METHOD_SITE_LOOKUP_OFFSET + word == METHOD_SITE_NAME_BYTES_OFFSET);
     assert!(METHOD_SITE_EMPTY_CLASS & !HEADER_CLASS_WORD_BITS_MASK != 0);
+    assert!(METHOD_SITE_GENERIC_CLASS & !HEADER_CLASS_WORD_BITS_MASK != 0);
 };
 
 /// Backend spelling for a method site beyond the frame primitives. Every
@@ -456,9 +482,12 @@ pub fn generate_special_site_call<B: MethodSiteBuilder>(
 
 /// An item read `sequence[index]` at an operator site, owned: the shared
 /// read of the exact builtins `containers` admits first, so a builtin
-/// receiver takes exactly the instructions it took before; then the record's
-/// `__getitem__` call; then `cold`, the site's generic miss
-/// (`molt_item_site_miss(record, sequence, index)`). Both words are borrowed.
+/// receiver takes exactly the instructions it took before. Then the record's
+/// state: `Generic` takes `generic`, the operation's generic read
+/// (`molt_getitem_method(sequence, index)`), with one compare more than a
+/// site without a record; otherwise the record's `__getitem__` call, whose
+/// miss is `cold` (`molt_item_site_miss(record, sequence, index)`), which
+/// moves the record along `MethodSiteState`. Both words are borrowed.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::TargetUsizeBuilder>(
     b: &mut B,
@@ -468,10 +497,25 @@ pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::Targe
     index: B::Word,
     containers: crate::list_item::ItemContainers,
     locking: crate::list_item::ListLocking,
+    generic: impl FnOnce(&mut B) -> B::Word,
     cold: impl FnOnce(&mut B) -> B::Word,
 ) -> B::Word {
+    use WordComparison::{Equal, NotEqual};
     crate::list_item::generate_list_item_get(b, sequence, index, containers, locking, |b| {
-        generate_special_site_call(b, thread, record, sequence, &[index], cold)
+        let result = b.local();
+        let class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
+        let terminal = b.constant(METHOD_SITE_GENERIC_CLASS);
+        let is_generic = b.compare(Equal, class, terminal);
+        b.if_then(is_generic, |b| {
+            let returned = generic(b);
+            b.set(result, returned);
+        });
+        let specialized = b.compare(NotEqual, class, terminal);
+        b.if_then(specialized, |b| {
+            let returned = generate_special_site_call(b, thread, record, sequence, &[index], cold);
+            b.set(result, returned);
+        });
+        b.get(result)
     })
 }
 

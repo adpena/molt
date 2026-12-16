@@ -898,6 +898,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                 emit_method_site_call(self.words.builder, sites, thread, record, words, cold)
             }
             (SiteBody::OperatorItemGet { containers }, &[thread, record, sequence, index, _]) => {
+                let generic = self.runtime_callee(RuntimeFn::GetitemMethod);
                 let cold = self.runtime_callee(RuntimeFn::ItemSiteMiss);
                 emit_operator_item_get(
                     self.words.builder,
@@ -907,6 +908,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     sequence,
                     index,
                     containers,
+                    generic,
                     cold,
                 )
             }

@@ -3890,6 +3890,7 @@ def render_rust_method_site_storage(data: dict) -> str:
     fields = layout["fields"]
     defaults = layout["max_defaults"]
     empty = layout["empty_class"]
+    generic = layout["generic_class"]
     lookups = layout["lookups"]
     if (
         len(fields) != len(set(fields))
@@ -3899,6 +3900,9 @@ def render_rust_method_site_storage(data: dict) -> str:
         or not 0 < defaults <= 0xFF
         or type(empty) is not int
         or not 0 < empty < (1 << 64)
+        or type(generic) is not int
+        or not 0 < generic < (1 << 64)
+        or generic == empty
         or lookups.get("ordinary") != 0
         or any(
             type(value) is not int or not 0 <= value < 1 << 64
@@ -3912,6 +3916,7 @@ def render_rust_method_site_storage(data: dict) -> str:
     lines = [
         f"pub const METHOD_SITE_MAX_DEFAULTS: usize = {defaults};",
         f"pub const METHOD_SITE_EMPTY_CLASS: u64 = {empty};",
+        f"pub const METHOD_SITE_GENERIC_CLASS: u64 = {generic};",
         "pub const METHOD_SITE_NO_DICT: u64 = u64::MAX;",
         *(
             f"pub const METHOD_SITE_LOOKUP_{key.upper()}: u64 = {lookups[key]};"
@@ -3944,6 +3949,7 @@ def render_rust_method_site_storage(data: dict) -> str:
             "    METHOD_SITE_RECORD_BYTES as u64,",
             "    METHOD_SITE_MAX_DEFAULTS as u64,",
             "    METHOD_SITE_EMPTY_CLASS,",
+            "    METHOD_SITE_GENERIC_CLASS,",
             "    METHOD_SITE_NO_DICT,",
             *(f"    METHOD_SITE_LOOKUP_{key.upper()}," for key in lookup_order),
             "]);",

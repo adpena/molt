@@ -225,19 +225,16 @@ impl ExactSubscript {
 
     /// The entry an item site's record holds for this type: the compiled
     /// entry ABI, `(context, receiver, key) -> owned`, borrowing both words,
-    /// with the type's own read and no type switch. None on wasm32: there a
-    /// record's entry indexes the compiled module's table, which holds no
-    /// runtime function.
-    pub(crate) fn site_entry(self) -> Option<u64> {
-        if cfg!(target_arch = "wasm32") {
-            return None;
-        }
+    /// with the type's own read and no type switch. On wasm32 the function
+    /// pointer is the runtime's own slot of the shared table, which the
+    /// site's `call_indirect` reads (spec 0400, HF-699 K2).
+    pub(crate) fn site_entry(self) -> u64 {
         let entry: unsafe extern "C" fn(u64, u64, u64) -> u64 = match self {
             Self::Tuple => tuple_site_entry,
             Self::List => list_site_entry,
             Self::Dict => dict_site_entry,
         };
-        Some(entry as usize as u64)
+        entry as usize as u64
     }
 }
 

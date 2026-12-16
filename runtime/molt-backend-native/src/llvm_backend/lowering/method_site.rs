@@ -102,12 +102,13 @@ impl<'ctx> LlvmBackend<'ctx> {
 impl<'ctx> LlvmBackend<'ctx> {
     /// The operator item read over the `containers` a site's proof admits
     /// (`SiteBody::OperatorItemGet`): words `[thread, record, sequence,
-    /// index, admission]`, whose miss is `molt_item_site_miss(record,
-    /// sequence, index)`.
+    /// index, admission]`, whose generic state is `molt_getitem_method(sequence,
+    /// index)` and whose miss is `molt_item_site_miss(record, sequence, index)`.
     pub(super) fn operator_item_get_helper(
         &self,
         containers: ItemContainers,
     ) -> FunctionValue<'ctx> {
+        let generic = self.runtime_import(RuntimeFn::GetitemMethod);
         let cold = self.runtime_import(RuntimeFn::ItemSiteMiss);
         let kinds = match containers {
             ItemContainers::Lists => "lists",
@@ -129,6 +130,19 @@ impl<'ctx> LlvmBackend<'ctx> {
                     index,
                     containers,
                     ListLocking::BUILD,
+                    |b| {
+                        b.words
+                            .builder
+                            .build_execution_call(
+                                generic,
+                                &[sequence.into(), index.into()],
+                                "operator_item_get_generic",
+                            )
+                            .unwrap()
+                            .try_as_basic_value()
+                            .unwrap_basic()
+                            .into_int_value()
+                    },
                     |b| {
                         b.words
                             .builder

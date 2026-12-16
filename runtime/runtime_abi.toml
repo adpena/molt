@@ -1506,6 +1506,9 @@ tags = [
 # prefix before registered owns the class, function and right-aligned defaults.
 # type_id is the receiver's header type id; class zero names the builtin type
 # that id selects, with no class edge, no function and a borrowing entry.
+# The class word also holds the record's state (design 78 5.13): empty_class
+# before any fill, generic_class after an item site met a second class.
+# Neither sentinel is a class pointer, and generic_class is terminal.
 # Name length and lookup are immutable, followed by the UTF-8 name bytes.
 [method_site_storage]
 fields = [
@@ -1514,6 +1517,7 @@ fields = [
 ]
 max_defaults = 2
 empty_class = 1
+generic_class = 3
 lookups = { ordinary = 0, enter = 1, exit = 2, getitem = 3 }
 
 [allocator_layout]
@@ -1728,8 +1732,8 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-revision = 83
-fingerprint = "83fe1b1b31a2f545"
+revision = 84
+fingerprint = "1fa9357550811071"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
