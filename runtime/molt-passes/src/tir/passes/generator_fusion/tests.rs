@@ -1173,13 +1173,14 @@ fn identity_comparison_to_another_object_keeps_the_iterator() {
         &TargetInfo::native_release_fast(),
     );
     assert_eq!(stats.frames_elided, 0);
-    assert_eq!(
-        stats.refused_polls,
-        vec![(
-            "counter_poll".to_string(),
-            PollRefusal::IteratorUse(OpCode::Is)
-        )],
-        "an unaccepted iterator use is a recorded refusal, never a silent skip"
+    assert!(
+        matches!(
+            stats.refused_polls.as_slice(),
+            [(name, PollRefusal::IteratorUse { opcode: OpCode::Is, .. })]
+                if name == "counter_poll"
+        ),
+        "an unaccepted iterator use is a recorded refusal, never a silent skip: {:?}",
+        stats.refused_polls
     );
 }
 
