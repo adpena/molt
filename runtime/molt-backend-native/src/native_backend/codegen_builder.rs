@@ -626,7 +626,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
         let slow = match operation {
             RefcountOperation::Retain => self.runtime_callee(RuntimeFn::IncRefObj),
             RefcountOperation::Release if plain => self.define_helper(
-                crate::codegen_ssa::RELEASE_TERMINAL_HELPER,
+                crate::codegen_ssa::ProgramHelper::ReleaseTerminal.symbol(),
                 1,
                 &crate::codegen_ssa::ReleaseTerminalBody,
             ),
@@ -750,7 +750,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                 let free = self.runtime_callee(RuntimeFn::HeapFree);
                 let cold = self.runtime_callee(RuntimeFn::DecRefObj);
                 let release_fields = self.define_helper(
-                    crate::codegen_ssa::RELEASE_FIELDS_HELPER,
+                    crate::codegen_ssa::ProgramHelper::ReleaseFields.symbol(),
                     2,
                     &crate::codegen_ssa::ReleaseFieldsBody,
                 );
@@ -901,18 +901,35 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                 let record = site_record_global(record);
                 emit_method_site_call(self.words.builder, sites, thread, record, words, cold)
             }
-            (SiteBody::OperatorItemGet { containers, record }, &[thread, sequence, index, _]) => {
+            (SiteBody::OperatorItemGet { containers, record }, &[sequence, index, _]) => {
                 let record = site_record_global(record);
                 let generic = self.runtime_callee(RuntimeFn::GetitemMethod);
-                let cold = self.runtime_callee(RuntimeFn::ItemSiteMiss);
+                let stub = self.define_helper(
+                    crate::codegen_ssa::ProgramHelper::OperatorItemMiss.symbol(),
+                    3,
+                    &crate::codegen_ssa::OperatorItemMissBody,
+                );
                 emit_operator_item_get(
+                    self.words.builder,
+                    sites,
+                    record,
+                    sequence,
+                    index,
+                    containers,
+                    generic,
+                    stub,
+                )
+            }
+            (SiteBody::OperatorItemMiss, &[thread, record, sequence, index, _]) => {
+                let generic = self.runtime_callee(RuntimeFn::GetitemMethod);
+                let cold = self.runtime_callee(RuntimeFn::ItemSiteMiss);
+                emit_operator_item_miss(
                     self.words.builder,
                     sites,
                     thread,
                     record,
                     sequence,
                     index,
-                    containers,
                     generic,
                     cold,
                 )

@@ -512,7 +512,8 @@ pub(crate) mod tests {
                 }
                 SiteBody::MethodSiteLoad { .. }
                 | SiteBody::MethodSiteCall { .. }
-                | SiteBody::OperatorItemGet { .. } => {
+                | SiteBody::OperatorItemGet { .. }
+                | SiteBody::OperatorItemMiss => {
                     panic!("the model has no method sites")
                 }
                 SiteBody::ClosureLoad | SiteBody::ClosureStore => {

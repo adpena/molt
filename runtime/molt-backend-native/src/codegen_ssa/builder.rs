@@ -113,13 +113,20 @@ pub(crate) enum SiteBody {
     },
     /// `sequence[index]` at an operator site, owned
     /// (`molt_codegen_abi::method_site::generate_operator_item_get`): the
-    /// `containers` read, then the record's `__getitem__` call; words
-    /// `[thread, sequence, index]`; the miss is
-    /// `molt_item_site_miss(record, sequence, index)`.
+    /// `containers` read; for a receiver with a class edge, one call to the
+    /// program's operator item miss (`OperatorItemMiss`); else
+    /// `molt_getitem_method(sequence, index)`. Words `[sequence, index]`.
     OperatorItemGet {
         containers: ItemContainers,
         record: SiteRecord,
     },
+    /// The program's one operator item miss, owned
+    /// (`molt_codegen_abi::method_site::generate_operator_item_miss`): the
+    /// record's `__getitem__` call, or `molt_getitem_method` once the record
+    /// is Generic; words `[thread, record, sequence, index]`, `record` the
+    /// record's address; the miss is `molt_item_site_miss(record, sequence,
+    /// index)`.
+    OperatorItemMiss,
     /// `list[index] = value` (`generate_list_item_set`); words `[list,
     /// index, value]`; the miss is `molt_setitem_method`.
     ListItemSet,
@@ -211,6 +218,30 @@ pub(crate) enum RecursionCharge {
 /// body is generic over the builder the backend makes for it, never the
 /// caller's. Each backend's helper builder places tasks too, so a task
 /// trampoline is a helper body like any other.
+/// A private function every backend defines at most once per program, and
+/// whose body the shared lowering owns. Its one symbol is the authority both
+/// backends define and call; private program functions spell `__molt_`, so
+/// no helper reads as a runtime entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProgramHelper {
+    /// The release of an object whose count read 1 (`ReleaseTerminalBody`).
+    ReleaseTerminal,
+    /// The out-of-line field release of a dying instance (`ReleaseFieldsBody`).
+    ReleaseFields,
+    /// An operator item site's class-edge path (`OperatorItemMissBody`).
+    OperatorItemMiss,
+}
+
+impl ProgramHelper {
+    pub(crate) fn symbol(self) -> &'static str {
+        match self {
+            Self::ReleaseTerminal => "__molt_release_terminal",
+            Self::ReleaseFields => "__molt_release_fields",
+            Self::OperatorItemMiss => "__molt_operator_item_miss",
+        }
+    }
+}
+
 pub(crate) trait HelperBody {
     /// Build the body over the helper's word parameters and answer its word.
     fn build<H: super::task::TaskPlacement>(&self, h: &mut H, params: &[H::Word]) -> H::Word;

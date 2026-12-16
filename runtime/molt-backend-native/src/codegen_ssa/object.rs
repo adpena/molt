@@ -566,10 +566,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.fatal(format!("{op:?}: operator site {site} has no record"));
             return;
         };
-        let thread = b.thread_record_word();
         let admission = b.refcount_admission();
         let args = [
-            RuntimeArg::Word(b.word_value(thread)),
             RuntimeArg::Operand(op.operands[0]),
             RuntimeArg::Operand(op.operands[1]),
             RuntimeArg::Word(b.word_value(admission)),
@@ -746,9 +744,6 @@ fn call_named<B: CodegenBuilder>(
 /// frees without a runtime call; its miss is `molt_dec_ref_obj`.
 pub(crate) struct ReleaseTerminalBody;
 
-/// The helper's name; one per program.
-pub(crate) const RELEASE_TERMINAL_HELPER: &str = "molt_release_terminal";
-
 impl super::builder::HelperBody for ReleaseTerminalBody {
     fn build<H: super::task::TaskPlacement>(&self, h: &mut H, params: &[H::Word]) -> H::Word {
         let &[bits] = params else {
@@ -761,15 +756,32 @@ impl super::builder::HelperBody for ReleaseTerminalBody {
     }
 }
 
+/// The body of the program's one operator item miss
+/// (`SiteBody::OperatorItemMiss`): every operator item site calls it for a
+/// receiver whose header carries a class edge, so the site's loop holds one
+/// cold call, as a site-free item read does. Its words are the record's
+/// address, the sequence and the index.
+pub(crate) struct OperatorItemMissBody;
+
+impl super::builder::HelperBody for OperatorItemMissBody {
+    fn build<H: super::task::TaskPlacement>(&self, h: &mut H, params: &[H::Word]) -> H::Word {
+        let &[record, sequence, index] = params else {
+            unreachable!("the operator item miss takes three words")
+        };
+        let thread = h.thread_record_word();
+        let admission = h.refcount_admission();
+        let args = [thread, record, sequence, index, admission].map(|word| h.word_value(word));
+        let answer = h.site(SiteBody::OperatorItemMiss, &args);
+        h.expect_word(answer)
+    }
+}
+
 /// The body of the program's one field-release helper: the terminal release
 /// of an instance whose fields may hold references calls it out of line
 /// (`object_lifecycle::generate_release_fields`), so the release of an
 /// instance without references keeps a lean path. Its words are the dying
 /// instance's data address and its field count.
 pub(crate) struct ReleaseFieldsBody;
-
-/// The helper's name; one per program.
-pub(crate) const RELEASE_FIELDS_HELPER: &str = "molt_release_fields";
 
 impl super::builder::HelperBody for ReleaseFieldsBody {
     fn build<H: super::task::TaskPlacement>(&self, h: &mut H, params: &[H::Word]) -> H::Word {

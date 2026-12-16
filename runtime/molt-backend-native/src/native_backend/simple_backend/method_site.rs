@@ -8,7 +8,7 @@ use cranelift_codegen::ir::GlobalValue;
 use molt_codegen_abi::list_item::{ItemContainers, ListLocking, TargetUsizeBuilder};
 use molt_codegen_abi::method_site::{
     MethodSiteBuilder, generate_method_site_call, generate_method_site_load,
-    generate_operator_item_get,
+    generate_operator_item_get, generate_operator_item_miss,
 };
 
 /// The record `CodegenBuilder::site_record` declared in this function.
@@ -233,19 +233,19 @@ pub(crate) fn emit_method_site_call(
 
 /// `sequence[index]` at an operator site whose record is `record`: the
 /// shared operator read, whose generic state calls `generic`
-/// (`molt_getitem_method(sequence, index)`) and whose miss calls `cold`
-/// (`molt_item_site_miss(record, sequence, index)`). Both words are borrowed.
+/// (`molt_getitem_method(sequence, index)`) and whose class-edge path calls
+/// `stub`, the program's operator item miss, with the record's address, the
+/// sequence and the index. Both words are borrowed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_operator_item_get(
     builder: &mut FunctionBuilder<'_>,
     sites: NativeFrameSites,
-    thread: Value,
     record: GlobalValue,
     sequence: Value,
     index: Value,
     containers: ItemContainers,
     generic: FuncRef,
-    cold: FuncRef,
+    stub: FuncRef,
 ) -> Value {
     let mut emitter = NativeMethodSiteBuilder {
         frames: NativeFrameBuilder {
@@ -258,12 +258,62 @@ pub(crate) fn emit_operator_item_get(
     };
     generate_operator_item_get(
         &mut emitter,
-        thread,
         record,
         sequence,
         index,
         containers,
         ListLocking::BUILD,
+        |b| {
+            let call = b
+                .frames
+                .words
+                .builder
+                .ins()
+                .call(generic, &[sequence, index]);
+            b.frames.words.builder.inst_results(call)[0]
+        },
+        |b, record| {
+            let call = b
+                .frames
+                .words
+                .builder
+                .ins()
+                .call(stub, &[record, sequence, index]);
+            b.frames.words.builder.inst_results(call)[0]
+        },
+    )
+}
+
+/// The program's operator item miss over the record at `record`: the shared
+/// miss, whose generic state calls `generic` (`molt_getitem_method(sequence,
+/// index)`) and whose miss calls `cold` (`molt_item_site_miss(record,
+/// sequence, index)`). Both words are borrowed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_operator_item_miss(
+    builder: &mut FunctionBuilder<'_>,
+    sites: NativeFrameSites,
+    thread: Value,
+    record: Value,
+    sequence: Value,
+    index: Value,
+    generic: FuncRef,
+    cold: FuncRef,
+) -> Value {
+    let mut emitter = NativeMethodSiteBuilder {
+        frames: NativeFrameBuilder {
+            words: NativeWords { builder },
+            sites,
+            slow_blocks: Vec::new(),
+
+            tasks: None,
+        },
+    };
+    generate_operator_item_miss(
+        &mut emitter,
+        thread,
+        record,
+        sequence,
+        index,
         |b| {
             let call = b
                 .frames

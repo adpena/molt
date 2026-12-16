@@ -459,36 +459,32 @@ pub fn generate_special_site_call<B: MethodSiteBuilder>(
 }
 
 /// An item read `sequence[index]` at an operator site, owned. The list arm
-/// is the shared list item read, unchanged; the site's own words are read only
-/// where that read misses:
+/// is the shared list item read, unchanged. Where it misses, the site holds
+/// one test inline and makes one call:
 ///
 /// ```text
 ///   exact list or tuple, inline int    -> the shared list item read
 ///   miss: not an object                -> generic(sequence, index)
 ///   miss: no class edge (a builtin)    -> generic       ; no record word read
-///   miss: a class edge, record Generic -> generic       ; one compare more
-///   miss: a class edge, otherwise      -> the record's __getitem__ call,
-///                                         whose miss is cold
+///   miss: a class edge                 -> stub(record, sequence, index)
 /// ```
 ///
 /// `generic` is the operation's generic read (`molt_getitem_method(sequence,
-/// index)`). `cold`, given the record's address, is
-/// `molt_item_site_miss(record, sequence, index)`, which moves the record
-/// along `MethodSiteState`. A record never sees an exact builtin, so a
-/// builtin read leaves the state as it was. The record's address is made
-/// and `thread` is read only on the class-edge path, so neither is live
-/// across the list arm. Both words are borrowed.
+/// index)`). `stub`, given the record's address, calls the program's one
+/// operator item miss (`generate_operator_item_miss`), which reads the
+/// record. A loop that reads items sees the same cold path as a site-free
+/// read: one call whose inputs are the sequence and the index, plus the
+/// record's address made in the block that calls. Both words are borrowed.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::TargetUsizeBuilder>(
     b: &mut B,
-    thread: B::Word,
     record: B::Record,
     sequence: B::Word,
     index: B::Word,
     containers: crate::list_item::ItemContainers,
     locking: crate::list_item::ListLocking,
     generic: impl FnOnce(&mut B) -> B::Word,
-    cold: impl FnOnce(&mut B, B::Word) -> B::Word,
+    stub: impl FnOnce(&mut B, B::Word) -> B::Word,
 ) -> B::Word {
     use crate::list_item::{generate_list_item_get, generate_may_carry_class, load_header_flags};
     generate_list_item_get(b, sequence, index, containers, locking, |b| {
@@ -501,14 +497,7 @@ pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::Targe
                 let may_carry_class = generate_may_carry_class(b, flags);
                 b.require(may_carry_class);
                 let record = b.record_address(record);
-                let class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
-                let terminal = b.constant(METHOD_SITE_GENERIC_CLASS);
-                let specialized = b.compare(WordComparison::NotEqual, class, terminal);
-                b.require(specialized);
-                let returned =
-                    generate_special_site_call(b, thread, record, sequence, &[index], |b| {
-                        cold(b, record)
-                    });
+                let returned = stub(b, record);
                 b.set(read, returned);
             },
             |b| {
@@ -518,6 +507,48 @@ pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::Targe
         );
         b.get(read)
     })
+}
+
+/// The program's one operator item miss, for a receiver whose header
+/// carries a class edge, at the site whose record is at `record`. Owned.
+///
+/// ```text
+///   record Generic                     -> generic(sequence, index)
+///   otherwise                          -> the record's __getitem__ call,
+///                                         whose miss is cold
+/// ```
+///
+/// `cold`, given the record's address, is `molt_item_site_miss(record,
+/// sequence, index)`, which moves the record along `MethodSiteState`. A
+/// record never sees an exact builtin, so a builtin read leaves the state as
+/// it was. Both words are borrowed.
+pub fn generate_operator_item_miss<B: MethodSiteBuilder>(
+    b: &mut B,
+    thread: B::Word,
+    record: B::Word,
+    sequence: B::Word,
+    index: B::Word,
+    generic: impl FnOnce(&mut B) -> B::Word,
+    cold: impl FnOnce(&mut B, B::Word) -> B::Word,
+) -> B::Word {
+    let read = b.local();
+    b.attempt(
+        |b| {
+            let class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
+            let terminal = b.constant(METHOD_SITE_GENERIC_CLASS);
+            let specialized = b.compare(WordComparison::NotEqual, class, terminal);
+            b.require(specialized);
+            let returned = generate_special_site_call(b, thread, record, sequence, &[index], |b| {
+                cold(b, record)
+            });
+            b.set(read, returned);
+        },
+        |b| {
+            let returned = generic(b);
+            b.set(read, returned);
+        },
+    );
+    b.get(read)
 }
 
 #[cfg(test)]
