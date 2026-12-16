@@ -64,7 +64,9 @@ section 9.4.2):
   tests, one at a time, from that run's stdout log. The landing reruns them
   alone instead of the whole gate (tools/molt_dev_gates.py).
 
-The last line is one JSON object (`molt.changed-crate-tests.v1`).
+The last line is one JSON object (`molt.changed-crate-tests.v1`). A
+capacity or toolchain refusal returns 2 with status stopped after active
+cells drain. A failed test or an invalid selection still returns 1.
 """
 
 from __future__ import annotations
@@ -96,6 +98,7 @@ from molt.cargo_execution_policy import admit_cargo_build  # noqa: E402
 from molt.cargo_workspace import (  # noqa: E402
     workspace_member_packages,
 )
+from molt.disk_capacity import DiskCapacityError  # noqa: E402
 from tools.cargo_reach import (  # noqa: E402
     Reach,
     Workspace,
@@ -120,6 +123,8 @@ from tools.runtime_test_gate_plan import parse_arguments as runtime_gate_argumen
 
 COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_DEV")
 SCHEMA = "molt.changed-crate-tests.v1"
+COMMAND = ("python", "tools/check_changed_crate_tests.py")
+ADMISSION_ERRORS = (DiskCapacityError, ToolchainNotProvisioned)
 PLAN_PATH = Path("tools") / "proof_plan.toml"
 LOCAL_TIER = "pre-push"
 RUNTIME_GATE = "tools/run_runtime_test_gate.py"
@@ -1355,19 +1360,23 @@ def failed_tests(
     return reruns or None
 
 
+def terminal_result(stdout: str) -> dict | None:
+    """Only the final line belongs to the controller. Cell output is arbitrary."""
+    lines = stdout.rstrip().rsplit("\n", 1)
+    try:
+        record = json.loads(lines[-1])
+    except ValueError:
+        return None
+    return (
+        record if isinstance(record, dict) and record.get("schema") == SCHEMA else None
+    )
+
+
 def rerun_failed(log: Path) -> int:
     """Rerun, one at a time, the failed tests the run that wrote ``log``
     names; pass only when each reports ok."""
-    record = None
-    for line in reversed(log.read_text(encoding="utf-8").splitlines()):
-        if line.startswith("{"):
-            record = json.loads(line)
-            break
-    if (
-        not isinstance(record, dict)
-        or record.get("schema") != SCHEMA
-        or not record.get("failed_tests")
-    ):
+    record = terminal_result(log.read_text(encoding="utf-8"))
+    if not record or not record.get("failed_tests"):
         print(f"changed-crate-tests: {log} names no failed tests", file=sys.stderr)
         return 2
     proof_plan = ProofPlan.load(ROOT / PLAN_PATH)
@@ -1415,6 +1424,28 @@ def rerun_failed(log: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except ADMISSION_ERRORS as exc:
+        # Publish only after the executor has closed. A sibling finishing
+        # its output must never displace the terminal result.
+        print(f"changed-crate-tests: {exc}", file=sys.stderr)
+        print(
+            json.dumps(
+                {
+                    "schema": SCHEMA,
+                    "status": "stopped",
+                    "admission": "disk"
+                    if isinstance(exc, DiskCapacityError)
+                    else "toolchain",
+                },
+                sort_keys=True,
+            )
+        )
+        return 2
+
+
+def _main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument(
         "--base",
@@ -1444,11 +1475,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     if args.rerun_failed is not None:
-        try:
-            return rerun_failed(args.rerun_failed)
-        except ToolchainNotProvisioned as exc:
-            print(f"changed-crate-tests: {exc}", file=sys.stderr)
-            return 2
+        return rerun_failed(args.rerun_failed)
     selection = selection_for(args.base)
     for line in describe(selection):
         print(line)
@@ -1484,11 +1511,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         return 0
     proof_plan = ProofPlan.load(ROOT / PLAN_PATH)
-    try:
-        ordered_cells = build_order(selection.cells, proof_plan)
-    except ToolchainNotProvisioned as exc:
-        print(f"changed-crate-tests: {exc}", file=sys.stderr)
-        return 2
+    ordered_cells = build_order(selection.cells, proof_plan)
     failures: list[str] = []
     records: list[dict] = []
     totals: dict[str, int] = {}
@@ -1498,11 +1521,14 @@ def main(argv: list[str] | None = None) -> int:
     results: dict[CellKey, CellResult] = {}
     printing = threading.Lock()
     hard_failure = threading.Event()
+    admission_stopped = threading.Event()
     gate_started = time.monotonic()
     keys, records_dir = cell_result_keys(selection.cells, proof_plan, root=ROOT)
 
     def run(cell: Cell) -> CellResult | None:
-        if hard_failure.is_set() and not args.keep_going:
+        if admission_stopped.is_set() or (
+            hard_failure.is_set() and not args.keep_going
+        ):
             return None
         key = keys.get(cell.key)
         record = None if key is None else key.lookup(records_dir, args.mode)
@@ -1533,8 +1559,9 @@ def main(argv: list[str] | None = None) -> int:
                     result={"counts": result.counts},
                 )
             return result
-        except ToolchainNotProvisioned:
-            hard_failure.set()
+        except ADMISSION_ERRORS:
+            # Stop at the worker, before the pool can start its next cell.
+            admission_stopped.set()
             raise
         finally:
             with printing:
@@ -1556,22 +1583,31 @@ def main(argv: list[str] | None = None) -> int:
             else None
         )
         pending = {pool.submit(run, cell): cell for cell in ordered_cells}
-        try:
-            for future in as_completed(pending):
-                if (result := future.result()) is not None:
+        stopped = None
+        for future in as_completed(pending):
+            try:
+                result = future.result()
+            except ADMISSION_ERRORS as exc:
+                stopped = stopped or exc
+            else:
+                if result is not None:
                     results[pending[future].key] = result
-        except ToolchainNotProvisioned as exc:
-            for future in pending:
-                future.cancel()
-            print(f"changed-crate-tests: {exc}", file=sys.stderr)
-            return 2
         if runner is not None:
             runner_returncode = runner.result()
+    # A completed candidate failure remains evidence even when a
+    # different cell could not start. Never retry an incomplete matrix
+    # as if its named test failures were the entire verdict.
+    if stopped is not None:
+        if not runner_returncode and not any(
+            result.problems for result in results.values()
+        ):
+            raise stopped
+        print(f"changed-crate-tests: {stopped}", file=sys.stderr)
     skipped = []
     for cell in selection.cells:
         result = results.get(cell.key)
         if result is None:
-            skipped.append(f"[{cell.label}]: stopped after an earlier cell failed")
+            skipped.append(f"[{cell.label}]: cell did not complete")
             continue
         declared.update(cell.declared)
         for name, counts in sorted(result.counts.items()):

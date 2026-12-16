@@ -41,10 +41,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from tools.import_file import bind_repository_imports  # noqa: E402
 
-bind_repository_imports(__file__)
-
-ROOT = Path(__file__).resolve().parents[1]
-SRC_ROOT = ROOT / "src"
+ROOT = bind_repository_imports(__file__)
 
 
 from molt import uv_environment  # noqa: E402
@@ -190,6 +187,25 @@ def argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _command_checkout(command: Sequence[str]) -> Path:
+    """Bind site startup to the script before it imports its checkout's molt."""
+    from molt.custody_layout import checkout_family_state_root, enclosing_checkouts
+    from molt.python_interpreter import parse_python_invocation
+    from tools.proof_command_argv import is_python_command
+
+    if not is_python_command(command[0]):
+        return ROOT
+    invocation = parse_python_invocation(command)
+    if invocation.mode != "script" or not invocation.target:
+        return ROOT
+    roots = enclosing_checkouts(Path(invocation.target).resolve().parent)
+    if roots and checkout_family_state_root(roots[0]) == checkout_family_state_root(
+        ROOT
+    ):
+        return roots[0]
+    return ROOT
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argument_parser()
     args = parser.parse_args(argv)
@@ -200,8 +216,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("command is required after --")
     try:
         managed = not (args.venv or os.environ.get("MOLT_VENV"))
-        venv = resolve_venv(explicit=args.venv)
-        env = venv_env(venv=venv, managed=managed, repo_root=ROOT)
+        root = _command_checkout(command) if managed else ROOT
+        venv = resolve_venv(repo_root=root, explicit=args.venv)
+        env = venv_env(venv=venv, managed=managed, repo_root=root)
         return forward_command(
             resolve_command(command, venv=venv, managed=managed), env=env
         )
