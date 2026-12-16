@@ -1031,6 +1031,93 @@ kind; or runtime function and arity), and the pass reads those attributes.
 Then `prove_init_once_calls` goes. Harvested 2026-12-12 from branch
 `slice/known-callees`.
 
+### 5.12 Slot facts, slice 1: a module cell carries its writers' join (design 2026-12-16)
+
+**Finding (HF-1294).** A loop at module level runs 10 to 23 times slower per item than the
+same loop in a function. On the list loop the module form costs 1,606.2 instructions per
+item and the function form 71.6 (p7, LLVM release, molt-linux). The cell reads and writes
+are not the cost: they are inline (section 4.5a) and the namespace runtime calls cost under
+5 per item. The cost is the lost fact. The loop reads `xs` from a cell with no value fact,
+so it takes the generic iterator step (HF-1297): 980 for the step and its pair, 109 for the
+truth test of the pair and 205 for its references.
+
+**The rule.** Section 3.3 already states it: module globals are abstract cells, and a
+cell's type is the join of every store the program makes to it. Instance fields have this
+fact today (`type_flow/fields.rs`, `FieldFact`). Module cells do not. The same rule later
+covers class attributes and special methods (section 3.8) and instance attributes on
+receivers that are not exact. All four are one slot rule: a slot whose writers the closed
+world names carries the join of those writers' facts.
+
+**Producer.** It runs in Rust type flow over the whole program, in the module phase
+(section 3.1). It does not run in the Python front, which is deleted at the cutover.
+
+- The key is the slot's typed identity, `GlobalSlotRef` on the TIR op: module and cell
+  index. It is never the `CONST_STR` name operand. The name stays only for the cold by-name
+  path and the `NameError` message.
+- `CellFact(M, k)` is the join, over every op stamped with cell `M:k`, of the exact type of
+  the stored value. A `ModuleSetAttr` or `StaticCellSet` contributes its value's type.
+- The solve is optimistic, as for return types. `r = r + x` reads the cell it writes, so
+  the fact starts at bottom and grows to the fixpoint.
+- A cell is closed when every writer of it is an op stamped with it. A foreign `M.x = v`
+  today is a runtime call (HF-845), and `del` is too. A cell with such a writer is not
+  closed, and its fact is `DynBox`.
+- The type-flow report names the writer that refused a fact (call_anatomy 4.5a).
+
+**Consumer.** A `GlobalSlotGet` or `StaticCellLoad` of a closed cell carries the cell fact
+as its exact result proof, as a field read does (`exact_result_proof`). Every consumer
+reads it there. When the approved fact framework lands, the fact moves into its one
+per-value record. That framework has no design page yet: its only record is the owner's
+approval of 2026-12-14 (one lattice interface per fact kind, one sparse solver, one record
+per value). This slice adds no second record and no private fixpoint. It extends the
+type-flow join that `FieldFact` already uses.
+
+The first consumer is the sequence iterator step (call_anatomy 4.5a, "Sequence iterator
+steps"). `for x in xs` over a cell whose fact is `List(int)` steps inline. The second
+consumer is the integer add: `r += x` with both cells `int` takes the inline integer path.
+
+**What each front end must emit.**
+
+- Python front, today, the smallest change: `stamp_global_slots`
+  (`src/molt/cli/frontend_integration.py`) already stamps each read and store of an
+  eligible module's cells. It needs one more bit on each stamp: `closed`. The bit is false
+  when the cell's name is in the premise's `foreign_writes` or has a `del`. The rest is
+  already emitted.
+- Rust front: it emits the same `GlobalSlotRef` stamps with the `closed` bit. It names the
+  module by its typed `ModuleId`, not by a `TirNameId`. It needs the cell-eligibility facts
+  C1 to C6 (call_anatomy 4.5a), produced in Rust from its own whole-program import and
+  reflection facts. `molt.cli.static_module_cells` is their Python authority today.
+
+**What it deletes.**
+
+- Slice 1 deletes the Python front's flow-insensitive module type hint:
+  `_module_attr_type_hints` (`attribute_access.py` store and read,
+  `generator_state.py` init, `_protocol_attrs.py` field). Those lines hand the last
+  lexically seen store's type to every later read, which makes them a second fact
+  authority for the same cells.
+- Slice 2 deletes the whole-module deferral gate. Slice 1 leaves the cell write per
+  iteration. Slice 2 gives cells the frame-home rule (call_anatomy 4.7,
+  `frame_home_placement`): the body keeps the value in SSA and writes the cell only where a
+  reader can run. That replaces `_module_can_defer_attrs`, `defer_module_attrs`,
+  `_flush_deferred_module_attrs`, the loop-carried `module_global_mutations` path
+  (`loop_lowering.py`, `local_bindings.py`) and the chunking switch that turns deferral off
+  (`statement_scope.py`). The gate refuses a whole module for any def, class, lambda or
+  comprehension. That is a syntactic shape, not a fact.
+
+**Measurement.** The p7 kernel at module level, LLVM and Cranelift release, callgrind
+instructions per item ((Ir at 220,000 - Ir at 20,000) / 200,000), with output equal to
+CPython:
+
+- Slice 1 must remove the generic step, its truth test and the pair's references (about
+  1,300 of the 1,606) and leave the cell writes.
+- Slice 2 must bring the loop to the function form's 71.6, or name the observable that
+  pays for each remaining instruction.
+- A distinct case checks the guard. A module whose cell has a foreign writer keeps
+  `DynBox` and its present cost, and its report names the writer.
+
+**Order.** First the executed-frequency census (HF-1294), with the existing call census
+and PC sampler. It ranks slot facts against call-edge facts (HF-1261) by executed
+iterations. Until it reports, slot facts lead.
+
 ## 6. Expected effect, stated as removed runtime calls
 
 The measure is runtime calls executed per iteration in a sampled profile (AGENTS.md, closed
