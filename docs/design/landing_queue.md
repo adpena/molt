@@ -1522,6 +1522,14 @@ cell's build and packages, only its failed targets, `--test-threads=1
 rerun spent 808.2 s to fail the same two tests again. A build failure or a
 missing summary still reruns the whole gate once.
 
+A refused build has no test verdict. The changed-crate executor stops
+admitting cells even under `--keep-going`, drains the active cells and
+reports a disk or toolchain refusal on its terminal JSON line with exit 2.
+The gate executor requires the selected command, that exit and the typed
+stop together after checking guard closure. This goes through the existing
+infrastructure stop path. A completed cell failure still fails the matrix,
+and an incomplete matrix cannot narrow the retry to named tests.
+
 **Cost by reach class.** A leaf crate change runs its own cells. A shared
 crate (`molt-ir`: 9 members) runs about 8 cells. A root Cargo input or
 toolchain change reaches all 56 members: every cell, including the runtime

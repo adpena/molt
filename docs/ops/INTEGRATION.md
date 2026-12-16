@@ -858,8 +858,11 @@ flag. Deployment drains the old runner and pending requests before publishing th
 controller update. Any late v1 request is refused and preserved for explicit
 reconciliation under the existing runner lock, never silently reinterpreted.
 
-Each result records one status from a closed set (`LandingStatus` in
-`tools/molt_dev_queue.py`): `landed`, `landed_retirement_failed`, `failed`, `conflict` or `withdrawn`.
+Each result records a `LandingStatus` from `tools/molt_dev_queue.py`.
+A confirmed infrastructure stop records `stopped` with its stage and reason.
+For example, a changed-crate disk or toolchain admission stop releases the
+requests for resubmission without bisecting the batch. Only a candidate
+failure can attribute a failed check to a change.
 `queue withdraw <request-id>... --reason TEXT` closes pending requests without
 testing them and records the reason as the result's detail. It takes the
 runner lock, which a runner holds for each batch, so it never edits a batch
