@@ -1388,6 +1388,31 @@ def gate_environment(
     return env
 
 
+@contextmanager
+def integration_lease(repo: Path, *, wait: bool) -> Iterator[float]:
+    """Hold the same main writer lease from base selection through publication."""
+    lock_path = _integration_lock_path(repo)
+    acquisition_started = time.monotonic()
+    if wait:
+        # The landing queue's runner waits out another integrator's
+        # landing; an interactive integrate still refuses at once.
+        _say("    waiting for the repository integration lock")
+        handle = _acquire_file_lock(
+            lock_path, timeout_s=None, timeout_message="", poll_s=2.0
+        )
+    else:
+        handle = _try_acquire_file_lock(lock_path)
+    if handle is None:
+        raise DriverError(
+            "another integration owns this Git repository; no fetch or gates ran. "
+            "Retry after it finishes; do not remove the integration lock file."
+        )
+    try:
+        yield time.monotonic() - acquisition_started
+    finally:
+        _release_file_lock(handle)
+
+
 def cmd_integrate(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     progress = _IntegrationProgress()
@@ -1398,31 +1423,13 @@ def cmd_integrate(args: argparse.Namespace) -> int:
         if args.dry_run:
             returncode = _integrate_exclusive(args, progress=progress)
             return returncode
-        lock_path = _integration_lock_path(repo)
-        acquisition_started = time.monotonic()
-        if args.wait_for_lock:
-            # The landing queue's runner waits out another integrator's
-            # landing; an interactive integrate still refuses at once.
-            _say("    waiting for the repository integration lock")
-            handle = _acquire_file_lock(
-                lock_path, timeout_s=None, timeout_message="", poll_s=2.0
-            )
-        else:
-            handle = _try_acquire_file_lock(lock_path)
-        if handle is None:
-            raise DriverError(
-                "another integration owns this Git repository; no fetch or gates ran. "
-                "Retry after it finishes; do not remove the integration lock file."
-            )
-        try:
+        with integration_lease(repo, wait=args.wait_for_lock) as elapsed:
             progress.emit(
                 "integration_lock_acquired",
-                acquisition_seconds=time.monotonic() - acquisition_started,
+                acquisition_seconds=elapsed,
             )
             returncode = _integrate_exclusive(args, progress=progress)
             return returncode
-        finally:
-            _release_file_lock(handle)
     except BaseException as exc:
         error = exc
         _restore_unpublished_citations(repo, progress)
