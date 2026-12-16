@@ -49,11 +49,30 @@ if TYPE_CHECKING:
     from tools import cross_run
     from tools.proof_plan import CargoTargetAccess
     from tools.molt_dev_policy import SelectedGate
+    from tools.molt_dev_gates import TryRunClock
 
 # v4: the record's host snapshot carries gate_purposes and lima_vm, not
 # default_gate. A controller reads only its own schema's records: another
 # version's host snapshot does not construct its Host.
 SCHEMA = "molt.trunk-run.v4"
+
+
+@dataclass(frozen=True)
+class RunLimit:
+    """One stop condition across admission, launch and collection."""
+
+    superseded: Callable[[], bool] | None = None
+    budget: TryRunClock | None = None
+
+    def remaining(self, maximum: float) -> float:
+        if self.budget is None:
+            return maximum
+        return min(maximum, max(0.0, self.budget.seconds - self.budget.elapsed()))
+
+    def stopped(self) -> bool:
+        return (self.budget is not None and self.budget.expired()) or (
+            self.superseded is not None and self.superseded()
+        )
 
 
 class RunState(StrEnum):
@@ -1671,6 +1690,13 @@ def start(
         from molt.disk_capacity import require_scratch_capacity
 
         require_scratch_capacity((run_root,), artifact_root=artifact)
+    from tools.git_identity import merge_base
+
+    base = merge_base(
+        subject,
+        "origin/main",
+        run_git=lambda args: checked(["git", "-C", str(repo), *args]),
+    )
     run_root.mkdir(parents=True, exist_ok=False)
     # A synchronous caller holds the starter lease through collection.
     # Releasing it by any exit path hands the run to its detached owner.
@@ -1682,6 +1708,7 @@ def start(
         record = {
             "schema": SCHEMA,
             "commit": subject,
+            "base_commit": base,
             "controller_commit": controller,
             "host": asdict(host),
             "nonce": transport._nonce,
@@ -1721,7 +1748,9 @@ def start(
                 growth = demand.backing_bytes(host)
 
                 def reserve() -> None:
-                    wait_for_holder(try_reserve)
+                    wait_for_holder(
+                        try_reserve, limit=getattr(args, "limit", RunLimit())
+                    )
 
                 def try_reserve() -> None:
                     backing.reserve_lima(
@@ -2492,7 +2521,7 @@ def collect(
     *,
     wait: bool = True,
     inventory: tuple[cross_run.Host, ...] | None = None,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> int:
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if not RUN_TRANSITIONS[RunState(record["state"])]:
@@ -2528,7 +2557,7 @@ def collect(
                     record,
                     wait=wait,
                     inventory=inventory,
-                    superseded=superseded,
+                    limit=limit,
                 )
 
 
@@ -2538,7 +2567,7 @@ def _collect_live(
     *,
     wait: bool = False,
     inventory: tuple[cross_run.Host, ...] | None = None,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> int:
     host, transport = transfer_for_record(record)
     launched = (
@@ -2562,12 +2591,12 @@ def _collect_live(
 
     while True:
         check_cancellation()
-        if superseded is not None and superseded():
+        if limit.stopped():
             raise RunSuperseded(
                 f"controller stopped {record['run_id']} at {record['commit']}"
             )
         try:
-            wait_s = REMOTE_WAIT_S if wait else 0
+            wait_s = int(limit.remaining(REMOTE_WAIT_S)) if wait else 0
             if linux:
                 if fence_nonce is None:
                     alive, terminal = observe_farm_service(
@@ -2601,7 +2630,7 @@ def _collect_live(
                 f"({failure_text(exc)[:200]}); the run continues there",
                 flush=True,
             )
-            time.sleep(UNREACHABLE_POLL_S)
+            time.sleep(limit.remaining(UNREACHABLE_POLL_S))
             continue
         blind_since = None
         check_cancellation()
@@ -4337,6 +4366,7 @@ def worker(record_path: Path) -> int:
         )
         (stage / "trunk_timings.py").write_text(TIMINGS_PLUGIN, encoding="utf-8")
         env["PYTHONPATH"] += os.pathsep + str(stage)
+        env["MOLT_FARM_RUN_RECORD"] = str(record_path.resolve())
         status = TerminalStatus.SUCCESS
         for cell in record["cells"]:
             directory = stage / cell

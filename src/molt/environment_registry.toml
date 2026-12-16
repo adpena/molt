@@ -2287,6 +2287,14 @@ owner = "runtime/molt-worker/src/main.rs"
 summary = "Simulated database latency in milliseconds the molt-worker fake database waits per request; parsed as an unsigned integer, invalid values use 0, and bench/scripts/run_demo_bench.py records the value in its artifact."
 
 [[variable]]
+name = "MOLT_FARM_RUN_RECORD"
+audience = "internal"
+kind = "path"
+default = ""
+owner = "tools/trunk_loop.py"
+summary = "The staged run record binds the subject checkout and its submitter-selected base for nested consumer gates. It retires with the farm stage."
+
+[[variable]]
 name = "MOLT_FM_CMD"
 audience = "developer"
 kind = "string"

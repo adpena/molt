@@ -738,6 +738,7 @@ def precheck_landing(
         # gates").
         from tools.trunk_landing import (
             RemoteGateSuperseded,
+            RunLimit,
             run_remote,
             run_remote_keep_going,
         )
@@ -763,7 +764,7 @@ def precheck_landing(
                     remote,
                     config=config,
                     purpose=FarmPurpose.PRECHECK,
-                    superseded=lambda: clock.expired() or upstream_advanced(),
+                    limit=RunLimit(upstream_advanced, clock),
                 )
             except RemoteGateSuperseded as exc:
                 # The collector has proved service closure. An incomplete

@@ -41,6 +41,7 @@ from tools.molt_dev_policy import (  # noqa: E402
     backend_prebuild_command,
 )
 from tools.proof_receipts import SourceTreeState  # noqa: E402
+from tools.trunk_loop import RunLimit as RunLimit  # noqa: E402
 
 if TYPE_CHECKING:
     from molt.host_capacity import Lease
@@ -303,19 +304,16 @@ def place_when_free(
     purpose: FarmPurpose,
     gates: Sequence[SelectedGate],
     *,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[str, dict]:
     """Place the run, waiting while every eligible host is held by another
     run, up to FARM_HOLDER_WAIT_SECONDS. Any other refusal raises at once."""
 
-    def admit() -> tuple[str, dict]:
-        if superseded is not None and superseded():
-            raise RemoteGateSuperseded(f"{purpose.value} stopped before placement")
-        return place_run(repo, purpose, gates)
-
-    return wait_for_holder(admit, clock=clock, sleep=sleep)
+    return wait_for_holder(
+        lambda: place_run(repo, purpose, gates), limit=limit, clock=clock, sleep=sleep
+    )
 
 
 _Result = TypeVar("_Result")
@@ -341,6 +339,7 @@ def _volume_holders(lock: Path) -> str:
 def wait_for_holder(
     admit: Callable[[], _Result],
     *,
+    limit: RunLimit = RunLimit(),
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> _Result:
@@ -350,6 +349,8 @@ def wait_for_holder(
     notice = clock()
     deadline = notice + FARM_HOLDER_WAIT_SECONDS
     while True:
+        if limit.stopped():
+            raise RemoteGateSuperseded("controller stopped farm admission")
         try:
             return admit()
         except (FarmHeld, BuildVolumeHeld) as held:
@@ -367,7 +368,7 @@ def wait_for_holder(
             remaining = deadline - clock()
             if remaining <= 0:
                 raise
-            sleep(min(FARM_HOLDER_POLL_SECONDS, remaining))
+            sleep(limit.remaining(min(FARM_HOLDER_POLL_SECONDS, remaining)))
 
 
 def place_run(
@@ -787,7 +788,7 @@ def run_remote(
     *,
     config: GateConfig,
     purpose: FarmPurpose,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> "RemoteRun":
     """Run ``gates`` on ``host``, stopping at the first failure; the result
     holds each gate's seconds, the collected ``gate-NNN`` logs in request
@@ -799,7 +800,7 @@ def run_remote(
         config=config,
         keep_going=False,
         purpose=purpose,
-        superseded=superseded,
+        limit=limit,
     )
 
 
@@ -860,7 +861,7 @@ def run_remote_keep_going(
     *,
     config: GateConfig,
     purpose: FarmPurpose,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> RemoteRun:
     """Run independent gates on ``host`` after a failure: a red run
     returns its logs and failure so the caller attributes every failing test."""
@@ -871,7 +872,7 @@ def run_remote_keep_going(
         config=config,
         keep_going=True,
         purpose=purpose,
-        superseded=superseded,
+        limit=limit,
     )
 
 
@@ -883,11 +884,11 @@ def _remote_run(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
 ) -> RemoteRun:
     from molt.disk_capacity import DiskCapacityError
 
-    host, placement = place_when_free(repo, purpose, gates, superseded=superseded)
+    host, placement = place_when_free(repo, purpose, gates, limit=limit)
     try:
         return _run_remote(
             repo,
@@ -898,7 +899,7 @@ def _remote_run(
             config=config,
             keep_going=keep_going,
             purpose=purpose,
-            superseded=superseded,
+            limit=limit,
         )
     except DiskCapacityError as exc:
         raise GateStopped(f"remote landing capacity refused on {host}: {exc}") from exc
@@ -993,7 +994,7 @@ def _run_remote(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
-    superseded: Callable[[], bool] | None = None,
+    limit: RunLimit = RunLimit(),
     reclaim_bytes: int | None = None,
     placement: dict | None = None,
 ) -> RemoteRun:
@@ -1067,6 +1068,7 @@ def _run_remote(
             inventory=inventory,
             inventory_path=inventory_path,
             owner=owner,
+            limit=limit,
             placement=placement,
             host=host,
             commit=commit,
@@ -1074,9 +1076,7 @@ def _run_remote(
         )
         record_path = trunk_loop.start(args, landing=request, repo=repo)
         try:
-            rc = trunk_loop.collect(
-                record_path, inventory=inventory, superseded=superseded
-            )
+            rc = trunk_loop.collect(record_path, inventory=inventory, limit=limit)
         except trunk_loop.RunSuperseded as exc:
             # The collector's lease is released before it closes its own run.
             # A disconnected caller leaves the detached worker available to collect.

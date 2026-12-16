@@ -1100,7 +1100,7 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         *,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
-        superseded: Callable[[], bool] | None = None,
+        limit: trunk_landing.RunLimit,
     ) -> trunk_landing.RemoteRun:
         assert local_started.wait(3)
         sent.append((commit, [gate.command for gate in gates], purpose))
@@ -9548,9 +9548,9 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
         *,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
-        superseded: Callable[[], bool],
+        limit: trunk_landing.RunLimit,
     ) -> trunk_landing.RemoteRun:
-        assert not superseded()
+        assert not limit.stopped()
         assert commit == _git(lane, "rev-parse", "HEAD").stdout.strip()
         sent.extend(display(gate.command) for gate in gates)
         (logs / "gate-001.stdout.log").write_text("ok\n", encoding="utf-8")
@@ -12613,10 +12613,20 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
     )
     assert placed == ("molt-linux", {})
     assert slept == [trunk_landing.FARM_HOLDER_POLL_SECONDS] * 2
+    from tools.molt_dev_gates import TryRunClock
+
+    limit = trunk_landing.RunLimit(budget=TryRunClock("trial", 3, clock=lambda: now[0]))
+    outcomes[:] = [trunk_landing.FarmHeld("held")]
     with pytest.raises(trunk_landing.RemoteGateSuperseded):
         trunk_landing.place_when_free(
-            tmp_path, FarmPurpose.PRECHECK, [], superseded=lambda: True, sleep=sleep
+            tmp_path,
+            FarmPurpose.PRECHECK,
+            [],
+            limit=limit,
+            clock=lambda: now[0],
+            sleep=sleep,
         )
+    assert slept.pop() == 3
     outcomes[:] = [DriverError("no room")]
     with pytest.raises(DriverError, match="no room"):
         trunk_landing.place_when_free(tmp_path, FarmPurpose.EXEC, [], sleep=sleep)
@@ -18348,8 +18358,6 @@ def test_a_farm_stop_distinguishes_unresolved_custody_from_a_closed_worker(
             [],
             config=_gate_config(),
             purpose=trunk_landing.FarmPurpose.POSTSUBMIT,
-            # The collector above observes the move only after launch.
-            superseded=lambda: False,
         )
     assert attempts == ([record] if stop == "superseded" else [])
     assert record.read_text(encoding="utf-8") == original

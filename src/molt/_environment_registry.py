@@ -3686,6 +3686,16 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
+      "audience": "internal",
+      "default": "",
+      "kind": "path",
+      "name": "MOLT_FARM_RUN_RECORD",
+      "output_neutral": false,
+      "owner": "tools/trunk_loop.py",
+      "summary": "The staged run record binds the subject checkout and its submitter-selected base for nested consumer gates. It retires with the farm stage.",
+      "values": []
+    },
+    {
       "audience": "developer",
       "default": "",
       "kind": "string",

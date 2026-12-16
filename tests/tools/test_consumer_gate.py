@@ -568,6 +568,20 @@ def test_run_against_a_base_gates_a_committed_stack(
     )
     assert receipt["base"] == main and receipt["importers"] == ["tests/test_lib.py"]
 
+    record = repo / ".git" / "run.json"
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    record.write_text(
+        json.dumps(dict(checkout=str(repo), commit=head, base_commit=main)),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MOLT_FARM_RUN_RECORD", str(record))
+    assert consumer_gate.run(repo, ["lib.py"], pytest_args=None, base=head) == 1
+    assert (
+        consumer_gate.run(repo, ["lib.py"], pytest_args=None, base="origin/main") == 1
+    )
+    assert consumer_gate._consumer_base(repo, "HEAD") == main
+    assert consumer_gate._consumer_base(repo, main) == main
+
 
 def test_a_failing_static_gate_blocks_the_receipt_before_any_test(repo, monkeypatch):
     seen = _graph(monkeypatch, ("tests/test_lib.py",))
