@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable
-from typing import cast
 
 from molt.frontend._types import (
     MoltOp,
@@ -106,7 +105,7 @@ class CallReductionMixin(GeneratorMixinBase):
             and self._specializable_builtin_name(first.iter) == "range"
         )
         int_names = (
-            frozenset({cast(ast.Name, first.target).id})
+            frozenset({first.target.id})
             if range_target
             else frozenset()
         )
