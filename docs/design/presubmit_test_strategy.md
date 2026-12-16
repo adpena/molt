@@ -498,21 +498,6 @@ Unverified worktrees build privately. Every reader verifies file digests,
 Cargo target and feature evidence and the ABI before discovery. A hit provides
 no test verdict. Allocation observers and semantic tests retain separate builds.
 
-**Compiler request lifetime.** On Lima, CPython 3.15.2 run `57c1b067`
-traced 27,674 unreachable objects after `async_generator_finalization.py`.
-The local `AssignCollector` class in `frontend/lowering/analysis_collect_static.py`
-owns an MRO tuple containing the class. Its initializer captures `outer`,
-keeping the `SimpleTIRGenerator` and its operations and values alive. Separately,
-`compiler_analysis/python_imports.py` creates a recursive `flow_statements`
-closure whose cell points back to the function and retains import states.
-Both graphs expire when the worker finishes writing the response, including
-an error response. This is why e8a7223f31 collects at that boundary. Removing
-either edge alone would leave the other graph. Replay `779d3505` finished
-79 programs with a 5,712,101,376-byte tree peak, 78 passes and 1 oracle failure.
-The Rust front end can borrow visitor inputs and pass state to recursive
-functions explicitly. Drop the request graph on return and remove the
-collection with the Python worker.
-
 The consumer and landing selectors use the same test dependency graph. On an exact
 checkout, importer selection reuses the graph of the proposed Git tree. A checkout
 with additional changes needs a live graph. A fixture name stored as module data
@@ -533,6 +518,23 @@ prebuild only when product admission can schedule the cold producer separately a
 the build records show a single writer per identity across workers. Measure distinct
 builds from those records and elapsed time from receipts. Overlapping fixture waits
 are not additive.
+
+#### Compiler request lifetime
+
+On Lima, CPython 3.15.2 run `57c1b067`
+traced 27,674 unreachable objects after `async_generator_finalization.py`.
+The local `AssignCollector` class in `frontend/lowering/analysis_collect_static.py`
+owns an MRO tuple containing the class. Its initializer captures `outer`,
+keeping the `SimpleTIRGenerator` and its operations and values alive. Separately,
+`compiler_analysis/python_imports.py` creates a recursive `flow_statements`
+closure whose cell points back to the function and retains import states.
+Both graphs expire when the worker finishes writing the response, including
+an error response. This is why e8a7223f31 collects at that boundary. Removing
+either edge alone would leave the other graph. Replay `779d3505` finished
+79 programs with a 5,712,101,376-byte tree peak, 78 passes and 1 oracle failure.
+The Rust front end can borrow visitor inputs and pass state to recursive
+functions explicitly. Drop the request graph on return and remove the
+collection with the Python worker.
 
 ### 2. One schedule for the set
 
