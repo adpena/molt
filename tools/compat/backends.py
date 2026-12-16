@@ -611,6 +611,8 @@ class BackendExecutionContext:
     capabilities: str
     environment: Mapping[str, str]
     budget: ItemBudget
+    # Only declared guest changes travel across the local replay channel.
+    declared_environment: tuple[str, ...] = field(default=(), kw_only=True)
     compiler_environment_root: Path | None = None
     reference: tuple[TirCorpus, Outputs] | None = None
     replay: TirReplay | None = None
@@ -938,6 +940,11 @@ def _guarded_run(
     )
 
 
+def guest_environment(environment: Mapping[str, str]) -> dict[str, str]:
+    """Use the same hash seed for oracle, compiled guests and the TIR stream."""
+    return {**environment, "PYTHONHASHSEED": "0"}
+
+
 def compiler_environment(
     context: BackendExecutionContext, env: Mapping[str, str]
 ) -> dict[str, str]:
@@ -956,12 +963,11 @@ def compiler_environment(
 
 
 def _cross_build_env(context: BackendExecutionContext) -> dict[str, str]:
-    env = dict(context.environment)
+    env = guest_environment(context.environment)
     selected = diff_output_layout.enforce_child(env, repo_root=_REPO_ROOT)
     if selected is not None:
         for name in ("TMPDIR", "TEMP", "TMP"):
             env[name] = str(selected / "guest-tmp")
-    env["PYTHONHASHSEED"] = "0"
     # CLI profiles are development input; runtimes consume only atomic grants.
     # An explicit empty selection must also replace inherited permissions.
     env["MOLT_CAPABILITIES"] = context.runtime_grants()

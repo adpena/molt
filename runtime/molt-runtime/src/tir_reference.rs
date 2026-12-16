@@ -26,9 +26,10 @@ use molt_passes::tir::{
     Completion, ConstVal, Effect, ExecutionHost, OpCode, TirFunction, TirOp, TirType,
     execute_terminal,
 };
-use std::cell::{Cell, OnceCell, RefCell};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use parking_lot::Mutex;
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 enum Returned {
     Object(u64),
@@ -155,8 +156,8 @@ struct Credits {
     count: usize,
 }
 
-type LiteralCells = HashMap<Vec<u8>, std::rc::Rc<std::sync::atomic::AtomicU64>>;
-type Literals = RefCell<HashMap<u64, LiteralCells>>;
+type LiteralCells = HashMap<Vec<u8>, Arc<AtomicU64>>;
+type Literals = Mutex<HashMap<u64, LiteralCells>>;
 
 #[derive(Clone, Copy)]
 struct TaskFrame {
@@ -172,30 +173,66 @@ struct Image<'doc> {
     program: Program<'doc>,
     initializers: &'doc [Option<molt_ir::FunctionId>],
     layout: &'doc [Option<u32>],
-    blocks: Vec<OnceCell<Box<[AtomicU64]>>>,
+    blocks: Vec<OnceLock<Box<[AtomicU64]>>>,
     slots: &'doc molt_ir::code_slots::CodeSlotBindings,
     cells: Literals,
     // A frozen operation has one address throughout this observation. The
     // site owns writable, aligned storage through runtime teardown, including
     // before the compiler numbers the sites. Keys are never dereferenced.
-    methods: RefCell<HashMap<*const TirOp, crate::call::bind::TestSite>>,
-    functions: RefCell<HashMap<u64, molt_ir::FunctionId>>,
-    reached: RefCell<molt_ir::deterministic_hash::HashSet<OpCode>>,
-    fuel: Cell<usize>,
-    exhausted: Cell<bool>,
+    methods: Mutex<HashMap<usize, crate::call::bind::TestSite>>,
+    functions: Mutex<HashMap<u64, molt_ir::FunctionId>>,
+    reached: Mutex<molt_ir::deterministic_hash::HashSet<OpCode>>,
+    fuel: AtomicUsize,
+    exhausted: AtomicBool,
+    cache_sites: Mutex<HashMap<usize, usize>>,
+    checks: AtomicUsize,
+    unchecked: AtomicUsize,
+    contradicted: AtomicBool,
+    // No retaining edge. Terminal release removes the address before reuse.
+    observed_objects: Mutex<HashMap<usize, Vec<AllocationClaims>>>,
+    tasks: Mutex<HashMap<usize, (molt_ir::FunctionId, TaskFrame)>>,
+    constructors: Mutex<HashMap<molt_ir::FunctionId, TaskFrame>>,
+    class_slots: OnceLock<HashMap<molt_ir::ClassId, u64>>,
+    workers: Arc<WorkerDocument>,
+}
+
+/// One dynamic borrow per runtime, independent of the worker's TLS.
+/// Only the owner publishes. Revocation drains readers before returning
+/// the borrowed module to the pass manager, including on unwind.
+#[derive(Default)]
+pub(crate) struct WorkerDocument {
+    image: RwLock<AtomicPtr<()>>,
+    failure: OnceLock<String>,
+}
+
+impl WorkerDocument {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_thread<T>(&self, run: impl FnOnce() -> T) -> T {
+        let lease = self.image.read().expect("document publication failed");
+        let ptr = lease.load(Ordering::Relaxed);
+        assert!(!ptr.is_null(), "runtime worker outlived its document");
+        // SAFETY: with_workers pins a Sync image for the whole read lease.
+        // install creates a fresh stack on this thread. Neither the reference
+        // nor its local stack is exposed to run or available after return.
+        let image = unsafe { &*ptr.cast::<Image<'_>>() };
+        image.install(run)
+    }
+}
+
+// Every runtime thread has its own interpreter stack. An entry on
+// another thread cannot discharge a call or consume this stack's depth.
+struct InterpreterThread<'a> {
+    image: &'a Image<'a>,
     entries: Cell<u64>,
     callback_depth: Cell<usize>,
     last_step: Cell<Option<CallbackSite>>,
-    cache_sites: RefCell<HashMap<*const TirOp, usize>>,
-    checks: Cell<usize>,
-    unchecked: Cell<usize>,
-    contradicted: Cell<bool>,
-    // No retaining edge. Terminal release removes the address before reuse.
-    observed_objects: RefCell<HashMap<*mut u8, Vec<AllocationClaims>>>,
-    tasks: RefCell<HashMap<*mut u8, (molt_ir::FunctionId, TaskFrame)>>,
-    constructors: RefCell<HashMap<molt_ir::FunctionId, TaskFrame>>,
-    class_slots: OnceCell<HashMap<molt_ir::ClassId, u64>>,
-    failure: Arc<OnceLock<String>>,
+}
+
+impl<'a> std::ops::Deref for InterpreterThread<'a> {
+    type Target = Image<'a>;
+    fn deref(&self) -> &Self::Target {
+        self.image
+    }
 }
 
 thread_local! {
@@ -238,21 +275,55 @@ impl Image<'_> {
         Ok(())
     }
 
+    fn with_workers(&self, run: impl FnOnce()) {
+        struct Revoke<'a>(&'a WorkerDocument);
+        impl Drop for Revoke<'_> {
+            fn drop(&mut self) {
+                // Revocation must clear the borrow even during unwind.
+                let mut slot = self
+                    .0
+                    .image
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *slot.get_mut() = std::ptr::null_mut();
+            }
+        }
+        fn publish<'a>(slot: &WorkerDocument, value: &Image<'a>)
+        where
+            Image<'a>: Sync,
+        {
+            let mut guard = slot.image.write().expect("document publication failed");
+            assert!(guard.get_mut().is_null());
+            *guard.get_mut() = std::ptr::from_ref(value).cast_mut().cast();
+        }
+        publish(&self.workers, self);
+        let _revoke = Revoke(&self.workers);
+        self.install(run);
+    }
+
     /// The runtime ABI lends only a thread context to its trampoline.
     /// Pin the document borrow to this synchronous dynamic extent, through
     /// runtime shutdown (which may invoke Python finalizers).
-    fn install(&self, run: impl FnOnce()) {
+    fn install<T>(&self, run: impl FnOnce() -> T) -> T {
         struct Restore(*const ());
         impl Drop for Restore {
             fn drop(&mut self) {
                 CURRENT.set(self.0);
             }
         }
-        let _restore = Restore(CURRENT.replace(std::ptr::from_ref(self).cast()));
-        run();
+        let thread = InterpreterThread {
+            image: self,
+            entries: Cell::new(0),
+            callback_depth: Cell::new(0),
+            last_step: Cell::new(None),
+        };
+        let _restore = Restore(CURRENT.replace(std::ptr::from_ref(&thread).cast()));
+        run()
     }
 
-    fn current<T>(visit: impl FnOnce(&Image<'_>) -> Result<T, String>) -> Result<T, String> {
+    fn current<T>(
+        visit: impl FnOnce(&InterpreterThread<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
         let ptr = CURRENT.get();
         if ptr.is_null() {
             return Err("no document attached to this runtime thread".into());
@@ -260,7 +331,7 @@ impl Image<'_> {
         // SAFETY: only install publishes this immutable pointer on this
         // thread, restores its predecessor on unwind and keeps the borrow
         // alive throughout. The borrow cannot escape the visitor.
-        visit(unsafe { &*ptr.cast::<Image<'_>>() })
+        visit(unsafe { &*ptr.cast::<InterpreterThread<'_>>() })
     }
 
     /// The poll address is stable. The runtime task owns the activation,
@@ -314,8 +385,8 @@ impl Image<'_> {
                 }
             }
             self.tasks
-                .borrow_mut()
-                .insert(ptr, (id, TaskFrame { layout, size }));
+                .lock()
+                .insert(ptr.addr(), (id, TaskFrame { layout, size }));
             // SAFETY: the attached invocation owns the newly allocated task
             // until the shared completion rule returns or releases it.
             let wrapped = layout.completion().finish(
@@ -347,9 +418,9 @@ impl Image<'_> {
         args: &[Object],
     ) -> Result<u64, String> {
         let result = self.program.invoke(id, host, args, &self.fuel, |op| {
-            self.reached.borrow_mut().insert(op);
+            self.reached.lock().insert(op);
         });
-        if let Some(reason) = self.failure.get() {
+        if let Some(reason) = self.workers.failure.get() {
             return Err(reason.clone());
         }
         match result? {
@@ -371,7 +442,7 @@ impl Image<'_> {
         use crate::builtins::frames::compiled_slot_for_code;
         let slot = compiled_slot_for_code(code).ok_or("missing compiled code slot")?;
         self.functions
-            .borrow()
+            .lock()
             .get(&slot)
             .copied()
             .ok_or_else(|| format!("unlinked compiled code slot {slot}"))
@@ -403,7 +474,7 @@ impl Image<'_> {
             inputs.push(host.adopt(bits));
         }
         let id = self.code_identity(code)?;
-        let task = self.constructors.borrow().get(&id).copied();
+        let task = self.constructors.lock().get(&id).copied();
         if let Some(task) = task {
             return self.construct_task(
                 py,
@@ -458,7 +529,7 @@ fn callback_result(
         let depth = image.callback_depth.get();
         let caller = image.last_step.get();
         if depth >= MAX_HOST_CALLBACKS {
-            image.exhausted.set(true);
+            image.exhausted.store(true, Ordering::Relaxed);
             Err(format!("host callback depth limit ({MAX_HOST_CALLBACKS})"))
         } else {
             image.callback_depth.set(depth + 1);
@@ -479,8 +550,10 @@ fn callback_result(
         Err(reason) => {
             // A runtime worker can catch the temporary exception. Publish
             // the refusal even if that thread has no interpreter image.
-            if let Some(failure) = crate::runtime_state(py).reference_failure.get() {
-                failure.get_or_init(|| format!("{kind:?} callback: {reason}"));
+            if let Some(document) = crate::runtime_state(py).reference_document.get() {
+                document
+                    .failure
+                    .get_or_init(|| format!("{kind:?} callback: {reason}"));
             }
             crate::raise_exception::<u64>(py, crate::BuiltinExc::SystemError, &reason)
         }
@@ -524,13 +597,13 @@ pub(crate) fn is_document_poll(address: u64) -> bool {
 }
 
 pub(crate) fn task_owner(ptr: *mut u8) -> Option<molt_ir::FunctionId> {
-    Image::current(|image| Ok(image.tasks.borrow().get(&ptr).map(|&(id, _)| id)))
+    Image::current(|image| Ok(image.tasks.lock().get(&ptr.addr()).map(|&(id, _)| id)))
         .ok()
         .flatten()
 }
 
 pub(crate) fn code_owner(slot: u64) -> Option<molt_ir::FunctionId> {
-    Image::current(|image| Ok(image.functions.borrow().get(&slot).copied()))
+    Image::current(|image| Ok(image.functions.lock().get(&slot).copied()))
         .ok()
         .flatten()
 }
@@ -543,8 +616,8 @@ extern "C" fn poll_tir(context: u64, address: u64) -> i64 {
         let ptr = crate::provenance::abi::mut_ptr::<u8>(address).ok_or("invalid poll frame")?;
         let (id, _) = image
             .tasks
-            .borrow()
-            .get(&ptr)
+            .lock()
+            .get(&ptr.addr())
             .copied()
             .ok_or("unlinked task")?;
         let mut host = Invocation::new(py, image.slots, &image.cells);
@@ -594,6 +667,7 @@ pub(crate) fn admit_cell_binding(id: u32, base: u64, names: usize, functions: us
         });
         if !admitted {
             image
+                .workers
                 .failure
                 .get_or_init(|| format!("invalid static cell binding for module {id}"));
         }
@@ -840,7 +914,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 {
                     return Err("invalid task signature".into());
                 }
-                image.constructors.borrow_mut().insert(id, task);
+                image.constructors.lock().insert(id, task);
                 0
             } else {
                 molt_codegen_abi::EntryCustodyDeclaration::declare(
@@ -852,7 +926,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 .map_err(|e| format!("invalid entry custody for {id:?}: {e:?}"))?
             };
             let slot = image.slots.resolve(&function.name)?;
-            let mut functions = image.functions.borrow_mut();
+            let mut functions = image.functions.lock();
             if *functions.entry(slot).or_insert(id) != id {
                 return Err(format!("ambiguous compiled code slot {slot}"));
             }
@@ -887,7 +961,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         bytes: &[u8],
     ) -> Result<Object, String> {
         let cell = {
-            let mut pool = self.cells.borrow_mut();
+            let mut pool = self.cells.lock();
             let cells = pool.entry(kind as u64).or_default();
             if let Some(cell) = cells.get(bytes) {
                 cell.clone()
@@ -925,9 +999,9 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         kind: molt_ir::OpKind,
     ) -> Result<i64, String> {
         Image::current(|image| {
-            let mut sites = image.cache_sites.borrow_mut();
+            let mut sites = image.cache_sites.lock();
             let next = sites.len();
-            let index = *sites.entry(std::ptr::from_ref(op)).or_insert(next);
+            let index = *sites.entry(std::ptr::from_ref(op).addr()).or_insert(next);
             Ok(molt_codegen_abi::stable_ic_site_id(
                 &body.name,
                 index,
@@ -950,9 +1024,9 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
             [receiver] => {
                 let (name, lookup) = bindings::binding(body, op).ok_or("invalid method lookup")?;
                 let address = Image::current(|image| {
-                    let mut methods = image.methods.borrow_mut();
+                    let mut methods = image.methods.lock();
                     let site = methods
-                        .entry(std::ptr::from_ref(op))
+                        .entry(std::ptr::from_ref(op).addr())
                         .or_insert_with(|| bind::TestSite::with_lookup(name.as_bytes(), lookup));
                     Ok(site.address())
                 })?;
@@ -1297,13 +1371,13 @@ impl Image<'_> {
         if let Some(id) = claim.stable {
             // Called while the input is pinned, including the terminal release.
             if !unsafe { self.matches_class(ptr, id) }? {
-                self.contradicted.set(true);
+                self.contradicted.store(true, Ordering::Relaxed);
                 return Err(format!(
                     "false stable allocation class {id:?} on {:?}",
                     claim.producer
                 ));
             }
-            self.checks.set(self.checks.get() + 1);
+            self.checks.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -1317,28 +1391,27 @@ pub(crate) unsafe fn observe_release(py: &PyToken<'_>, ptr: *mut u8, flags: u32)
         return;
     }
     Image::current(|image| {
-        let objects = image.observed_objects.borrow();
-        let Some(claims) = objects.get(&ptr) else {
+        let Some(claims) = image.observed_objects.lock().get(&ptr.addr()).cloned() else {
             return Ok(());
         };
-        for &claim in claims {
+        for claim in claims {
             let mut reason = image.check_class(ptr, claim).err();
             if claim.release {
                 let registered = flags & crate::object::HEADER_FLAG_HAS_WEAKREF != 0
                     && crate::object::weakref::live_registration_count(py, ptr) != 0;
                 if registered || unsafe { crate::object::object_has_finalizer(py, ptr) } {
-                    image.contradicted.set(true);
+                    image.contradicted.store(true, Ordering::Relaxed);
                     reason = Some(format!(
                         "false {:?} on {:?} (live weak reference: {registered})",
                         ProofKind::ReleaseUnobservable,
                         claim.producer
                     ));
                 } else {
-                    image.checks.set(image.checks.get() + 1);
+                    image.checks.fetch_add(1, Ordering::Relaxed);
                 }
             }
             if let Some(reason) = reason {
-                let _ = image.failure.set(reason);
+                let _ = image.workers.failure.set(reason);
             }
         }
         Ok(())
@@ -1353,8 +1426,8 @@ pub(crate) fn retire_object(ptr: *mut u8) {
         return;
     }
     Image::current(|image| {
-        image.tasks.borrow_mut().remove(&ptr);
-        image.observed_objects.borrow_mut().remove(&ptr);
+        image.tasks.lock().remove(&ptr.addr());
+        image.observed_objects.lock().remove(&ptr.addr());
         Ok(())
     })
     .expect("active document");
@@ -1368,13 +1441,13 @@ struct BeforeStep {
 impl Image<'_> {
     fn witness(&self, op: &TirOp, proof: ProofKind, holds: bool) -> Result<(), String> {
         if !holds {
-            self.contradicted.set(true);
+            self.contradicted.store(true, Ordering::Relaxed);
             return Err(format!(
                 "false {proof:?} on {:?} at {:?}",
                 op.opcode, op.source_span
             ));
         }
-        self.checks.set(self.checks.get() + 1);
+        self.checks.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -1443,10 +1516,14 @@ impl ExecutionHost for Invocation<'_, '_> {
                         .or_else(|| self.scalar(*arg).ok()?.1)
                 });
                 match checked {
-                    Ok(true) => image.checks.set(image.checks.get() + 1),
-                    Ok(false) => image.unchecked.set(image.unchecked.get() + 1),
+                    Ok(true) => {
+                        image.checks.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(false) => {
+                        image.unchecked.fetch_add(1, Ordering::Relaxed);
+                    }
                     Err(reason) => {
-                        image.contradicted.set(true);
+                        image.contradicted.store(true, Ordering::Relaxed);
                         return Err(reason);
                     }
                 }
@@ -1483,7 +1560,7 @@ impl ExecutionHost for Invocation<'_, '_> {
                             .is_some_and(|i| i < len),
                     )?;
                 } else {
-                    image.unchecked.set(image.unchecked.get() + 1);
+                    image.unchecked.fetch_add(1, Ordering::Relaxed);
                 }
             }
             Ok(Some(BeforeStep {
@@ -1505,7 +1582,7 @@ impl ExecutionHost for Invocation<'_, '_> {
             let pending = raised || exception_pending(self.py);
             if op.has_proof(ProofKind::Nothrow) {
                 if before.pending {
-                    image.unchecked.set(image.unchecked.get() + 1);
+                    image.unchecked.fetch_add(1, Ordering::Relaxed);
                 } else {
                     image.witness(op, ProofKind::Nothrow, !pending)?;
                 }
@@ -1537,8 +1614,8 @@ impl ExecutionHost for Invocation<'_, '_> {
                 // A constructor may return a shared object. An obligation
                 // belongs to its lifetime, not to a particular result SSA
                 // value. Keep every distinct claim until committed death.
-                let mut objects = image.observed_objects.borrow_mut();
-                let claims = objects.entry(ptr).or_default();
+                let mut objects = image.observed_objects.lock();
+                let claims = objects.entry(ptr.addr()).or_default();
                 if !claims.contains(&claim) {
                     claims.push(claim);
                 }
@@ -1554,14 +1631,16 @@ impl ExecutionHost for Invocation<'_, '_> {
                     return image.witness(op, ProofKind::ExactResult, holds);
                 }
                 if op.results.len() != 1 || result.is_none() {
-                    image.unchecked.set(image.unchecked.get() + 1);
+                    image.unchecked.fetch_add(1, Ordering::Relaxed);
                     return Ok(());
                 }
                 let (ty, integer) = self.scalar(*result.expect("one result"))?;
                 match molt_passes::tir::check_scalar_result(op, &ty, integer) {
-                    Ok(count) => image.checks.set(image.checks.get() + count),
+                    Ok(count) => {
+                        image.checks.fetch_add(count, Ordering::Relaxed);
+                    }
                     Err(reason) => {
-                        image.contradicted.set(true);
+                        image.contradicted.store(true, Ordering::Relaxed);
                         return Err(reason);
                     }
                 }
@@ -1581,7 +1660,7 @@ impl ExecutionHost for Invocation<'_, '_> {
         CURRENT.with(|slot| {
             if !slot.get().is_null() {
                 Image::current(|image| {
-                    image.exhausted.set(true);
+                    image.exhausted.store(true, Ordering::Relaxed);
                     Ok(())
                 })
                 .expect("attached reference image");
@@ -2063,8 +2142,8 @@ impl ExecutionHost for Invocation<'_, '_> {
                 let (_, task) = Image::current(|image| {
                     image
                         .tasks
-                        .borrow()
-                        .get(&ptr)
+                        .lock()
+                        .get(&ptr.addr())
                         .copied()
                         .ok_or("unknown closure layout".into())
                 })?;
@@ -3375,33 +3454,30 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                     program: Program::new(program)?,
                     initializers: &initializers,
                     layout,
-                    blocks: (0..layout.len()).map(|_| OnceCell::new()).collect(),
+                    blocks: (0..layout.len()).map(|_| OnceLock::new()).collect(),
                     slots,
                     cells: Default::default(),
-                    methods: RefCell::default(),
-                    functions: RefCell::default(),
-                    reached: RefCell::default(),
-                    fuel: Cell::new(1_000_000),
-                    exhausted: Cell::new(false),
-                    entries: Cell::new(0),
-                    callback_depth: Cell::new(0),
-                    last_step: Cell::new(None),
+                    methods: Mutex::default(),
+                    functions: Mutex::default(),
+                    reached: Mutex::default(),
+                    fuel: AtomicUsize::new(1_000_000),
+                    exhausted: AtomicBool::default(),
                     cache_sites: Default::default(),
-                    checks: Cell::new(0),
-                    unchecked: Cell::new(0),
-                    contradicted: Cell::new(false),
-                    observed_objects: RefCell::default(),
+                    checks: AtomicUsize::default(),
+                    unchecked: AtomicUsize::default(),
+                    contradicted: AtomicBool::default(),
+                    observed_objects: Mutex::default(),
                     tasks: Default::default(),
                     constructors: Default::default(),
-                    class_slots: OnceCell::new(),
-                    failure: Arc::default(),
+                    class_slots: OnceLock::new(),
+                    workers: Arc::default(),
                 };
-                image.install(|| {
+                image.with_workers(|| {
                     RuntimeTestTransaction::with_program_inputs(&inputs, |py| {
                         result = (|| {
                             crate::runtime_state(py)
-                                .reference_failure
-                                .set(Arc::clone(&image.failure))
+                                .reference_document
+                                .set(Arc::clone(&image.workers))
                                 .map_err(|_| "reference transaction already bound")?;
                             let mut host = Invocation::new(py, slots, &image.cells);
                             let returned = image.invoke(&mut host, image.program.entry(), &[])?;
@@ -3412,11 +3488,11 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                         })();
                     });
                 });
-                limited = image.exhausted.get();
+                limited = image.exhausted.load(Ordering::Relaxed);
                 let retirement = crate::builtins::module_table::check_document_retired()
                     .and_then(|()| image.check_retired());
                 if let Err(retirement) = retirement {
-                    let failure = image.failure.get();
+                    let failure = image.workers.failure.get();
                     return Err(match failure.or(result.as_ref().err()) {
                         Some(reason) => format!("{reason} (retirement: {retirement})"),
                         None => retirement,
@@ -3432,21 +3508,21 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 ) {
                     reached.extend(image.reached.into_inner());
                 }
-                checks += image.checks.get();
-                unchecked += image.unchecked.get()
+                checks += image.checks.load(Ordering::Relaxed);
+                unchecked += image.unchecked.load(Ordering::Relaxed)
                     + image
                         .observed_objects
-                        .borrow()
+                        .lock()
                         .values()
                         .flatten()
                         .map(|claim| {
                             usize::from(claim.release) + usize::from(claim.stable.is_some())
                         })
                         .sum::<usize>();
-                if image.contradicted.get() && !limited {
+                if image.contradicted.load(Ordering::Relaxed) && !limited {
                     difference = Some(format!("{stage:?}"));
                 }
-                if let Some(reason) = image.failure.get() {
+                if let Some(reason) = image.workers.failure.get() {
                     return Err(reason.clone());
                 }
                 let actual_exit = result?;
