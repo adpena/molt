@@ -571,7 +571,7 @@ fn unentered_poll_predecessor_of_a_join_is_pruned() {
         &mut stats,
         true
     ));
-    assert_eq!(stats.frames_elided, 1);
+    assert_eq!(stats.fused_polls.len(), 1);
     crate::tir::verify::verify_function(&caller).expect("the fused caller must verify");
 }
 
@@ -755,7 +755,7 @@ fn opaque_call_poll_is_fused_by_module_driver() {
         &cg,
         &TargetInfo::native_release_fast(),
     );
-    assert_eq!(stats.frames_elided, 1);
+    assert_eq!(stats.fused_polls.len(), 1);
     assert_eq!(stats.changed_functions, vec![module.ids[1]]);
     crate::tir::verify::verify_function(&module.functions[1])
         .expect("module-driver fused caller must verify");
@@ -786,7 +786,7 @@ fn callback_free_poll_is_fused_by_module_driver() {
         &cg,
         &TargetInfo::native_release_fast(),
     );
-    assert_eq!(stats.frames_elided, 1);
+    assert_eq!(stats.fused_polls.len(), 1);
     assert_eq!(stats.yield_sites_spliced, 1);
     assert_eq!(stats.changed_functions, vec![module.ids[1]]);
     let caller = &module.functions[1];
@@ -939,7 +939,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(&rejected);
         let original = canonical_function_bytes(&rejected.functions[1]);
         let refusal = run_generator_fusion(&Default::default(), &mut rejected, &graph, &target);
-        assert_eq!(refusal.frames_elided, 0);
+        assert_eq!(refusal.fused_polls.len(), 0);
         assert_eq!(
             refusal.refused_polls,
             vec![("counter_poll".into(), PollRefusal::MissingObservation)]
@@ -950,7 +950,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         let mut module = TirModule::with_own_table("m", vec![poll, caller]);
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(&module);
         let stats = run_generator_fusion(&Default::default(), &mut module, &graph, &target);
-        assert_eq!(stats.frames_elided, 2, "{stats:?}");
+        assert_eq!(stats.fused_polls.len(), 2, "{stats:?}");
         let caller = &module.functions[1];
         assert!(check_fused_coverage(&Default::default(), caller).is_ok());
         assert!(
@@ -1025,7 +1025,7 @@ fn a_branch_around_the_fused_pending_test_is_uncovered() {
         let mut module = TirModule::with_own_table("m", vec![poll, caller]);
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(&module);
         let stats = run_generator_fusion(&Default::default(), &mut module, &graph, &target);
-        assert_eq!(stats.frames_elided, 2, "{stats:?}");
+        assert_eq!(stats.fused_polls.len(), 2, "{stats:?}");
         let caller = &module.functions[1];
         assert!(check_coverage(&Default::default(), caller).is_ok());
         assert!(matches!(
@@ -1075,7 +1075,7 @@ fn branch_exclusive_instances_of_one_poll_fuse_independently() {
             &cg,
             &TargetInfo::native_release_fast(),
         );
-        assert_eq!(stats.frames_elided, if first_refuses { 1 } else { 2 });
+        assert_eq!(stats.fused_polls.len(), if first_refuses { 1 } else { 2 });
         assert!(
             super::super::async_work_poll::check_coverage(
                 &Default::default(),
@@ -1172,7 +1172,7 @@ fn identity_comparison_to_another_object_keeps_the_iterator() {
         &cg,
         &TargetInfo::native_release_fast(),
     );
-    assert_eq!(stats.frames_elided, 0);
+    assert_eq!(stats.fused_polls.len(), 0);
     assert!(
         matches!(
             stats.refused_polls.as_slice(),
@@ -1210,7 +1210,8 @@ fn fusion_deletes_the_loop_exit_release_of_the_iterator() {
         &TargetInfo::native_release_fast(),
     );
     assert_eq!(
-        stats.frames_elided, 1,
+        stats.fused_polls.len(),
+        1,
         "refusals: {:?}",
         stats.refused_polls
     );
@@ -1252,7 +1253,7 @@ fn fusion_drops_the_generators_location_stores() {
         &mut stats,
         true
     ));
-    assert_eq!(stats.frames_elided, 1);
+    assert_eq!(stats.fused_polls.len(), 1);
     assert!(!stores(&caller).contains(&GENERATOR_LOCATION));
     assert_eq!(stores(&caller), before, "the consumer keeps its own stores");
     crate::tir::verify::verify_function(&caller).expect("fused consumer must verify");
@@ -1280,7 +1281,8 @@ fn single_yield_in_loop_recognized_and_spliced() {
     );
     eprintln!("stats: {:?}", stats);
     assert_eq!(
-        stats.frames_elided, 1,
+        stats.fused_polls.len(),
+        1,
         "the single-yield-in-loop generator must fuse"
     );
     // No AllocTask / StateYield / IterNextUnboxed remain.
@@ -1442,7 +1444,7 @@ fn fusion_admits_unreachable_predecessor_to_explicitly_rewired_header() {
         &mut stats,
         true
     ));
-    assert_eq!(stats.frames_elided, 1);
+    assert_eq!(stats.fused_polls.len(), 1);
     crate::tir::verify::verify_function(&caller).expect("declared header rewiring must verify");
 }
 
@@ -2182,7 +2184,7 @@ fn exposed_poll_with_a_bracket_stays_unfused() {
         &cg,
         &TargetInfo::native_release_fast(),
     );
-    assert_eq!(stats.frames_elided, 0);
+    assert_eq!(stats.fused_polls.len(), 0);
     assert!(stats.changed_functions.is_empty());
     assert!(
         stats
