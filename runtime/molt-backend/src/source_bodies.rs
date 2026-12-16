@@ -959,9 +959,13 @@ impl<'t> Emitter<'t> {
         }
     }
 
+    fn has_execution_frame(&self) -> bool {
+        self.callable_scope.is_some() || self.module.is_some()
+    }
+
     fn statement_node(&mut self, id: NodeId) -> Lowered<StatementExit> {
         let pos = self.statement_line(id)?;
-        let framed = self.callable_scope.is_some() || self.module.is_some();
+        let framed = self.has_execution_frame();
         match self.tree.node(id) {
             Node::Expr { value } => {
                 if let Some((receiver, pairs)) = self.dictionary_update(*value) {
@@ -2404,9 +2408,7 @@ impl<'t> Emitter<'t> {
                 .map(Operand::owned)
                 .ok_or(BodyRefusal::DeclarationLayout),
             Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
-                if self.callable_scope.is_some()
-                    || self.class_namespace.is_some()
-                    || self.evaluating_type =>
+                if self.has_execution_frame() || self.evaluating_type =>
             {
                 self.comprehension(id)
             }

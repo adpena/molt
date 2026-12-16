@@ -361,9 +361,6 @@ pub fn lower_module_initializer(
     let layout = source
         .code_name_layout(Tree::ROOT)
         .ok_or_else(|| refused(Tree::ROOT, BodyRefusal::DeclarationLayout))?;
-    if !layout.variables.is_empty() {
-        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
-    }
     // A module code object starts at line one. Individual source operations
     // keep their own locations, including after leading comments or blanks.
     let first_line = 1;
@@ -427,14 +424,10 @@ pub fn lower_module_initializer(
         qualname: "<module>",
         filename: input.filename,
         doc: None,
-        varnames: &[],
+        varnames: &layout.variables,
         code_names: &layout.names,
-        freevars: &[],
-        cellvars: if layout.shared_annotation_state {
-            &["__conditional_annotations__"]
-        } else {
-            &[]
-        },
+        freevars: &layout.freevars,
+        cellvars: &layout.cellvars,
     }
     .encode()
     .map_err(|_| refused(Tree::ROOT, BodyRefusal::DeclarationLayout))?;
@@ -1482,6 +1475,41 @@ mod tests {
         }
         assert!(clears > 0);
         assert!(!ops.iter().any(|op| op.kind == OpKind::FrameHomeStore));
+    }
+
+    #[test]
+    fn module_comprehension_targets_are_private_even_when_captured() {
+        let text = "x = 8\nitems = [x for x in data]\nseen = x\n";
+        let init = script(text).unwrap();
+        let ops = &init.function.ops;
+        assert!(ops.iter().any(|op| op.kind == OpKind::LoadVar));
+        assert!(!ops.iter().any(|op| op.kind == OpKind::FrameHomeTake));
+        let x = |op: &OpIR| {
+            ops.iter().any(|name| {
+                name.kind == OpKind::ConstStr
+                    && name.s_value.as_deref() == Some("x")
+                    && name.out.as_ref() == op.args.as_ref().and_then(|args| args.get(1))
+            })
+        };
+        assert_eq!(
+            ops.iter()
+                .filter(|op| op.kind == OpKind::ModuleSetAttr && x(op))
+                .count(),
+            1
+        );
+        assert!(
+            ops.iter()
+                .any(|op| op.kind == OpKind::ModuleGetGlobal && x(op))
+        );
+
+        let source = ProgramSource::parse(
+            "marker: int\nitems = [lambda: x for x in data]\n",
+            TargetMinor::from_minor(15).unwrap(),
+        )
+        .unwrap();
+        let code = source.code_name_layout(Tree::ROOT).unwrap();
+        assert_eq!(code.variables, ["x"]);
+        assert_eq!(code.cellvars, ["x", "__conditional_annotations__"]);
     }
 
     #[test]

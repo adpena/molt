@@ -63,7 +63,9 @@ impl Emitter<'_> {
         let mark = self.inline_slots.len();
         for name in bindings {
             let captured = scope.cells.contains(name);
-            if self.class_namespace.is_some() {
+            // Namespace frames keep their ordinary bindings in a mapping.
+            // The inlined target has a private slot, never a mapping entry.
+            if self.module.is_some() {
                 let target = if captured {
                     let missing = self.value(OpIR::new(OpKind::Missing), None).name;
                     InlineTarget::Cell(self.runtime_call(RuntimeFn::CellNew, [missing], Some(pos)))

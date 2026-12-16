@@ -306,13 +306,16 @@ impl SymbolTable {
         let owners = self
             .classes
             .into_iter()
-            .map(|(node, scope)| (node, scope, true))
             .chain(
                 self.functions
                     .into_iter()
-                    .map(|function| (function.definition, function.entry, false)),
-            );
-        for (node, index, class) in owners {
+                    .map(|function| (function.definition, function.entry)),
+            )
+            // An inlined comprehension can contribute captured targets to
+            // the module code object without making that object callable.
+            .chain(std::iter::once((Tree::ROOT, Self::TOP)));
+        for (node, index) in owners {
+            let class = self.entries[index].block == Block::Class;
             if class && let Some(scope) = self.entries[index].annotation_block {
                 self.entries[scope].type_expression = Some(node);
             }
@@ -350,7 +353,7 @@ impl SymbolTable {
                     cells.push(name.clone());
                 }
             }
-            if !class {
+            if entry.block == Block::Function {
                 functions.insert(
                     node,
                     CallableDeclaration::new(FunctionKind::from_flags(

@@ -3273,6 +3273,16 @@ functions in 12.498 s cold. This remains a partial front-end result. Of 31
 first refusals, 11 try statements, seven for loops and one while loop reached
 the callable-only restriction on regions.
 
+PEP 709 puts a comprehension target in the enclosing code object's
+`co_varnames` even at module scope. A captured target also contributes
+a cell. Use the symbol table's block kind for every code owner, including
+the root, and publish the variable and cell order from its code layout.
+Namespace frames give each target a private temporary or cell. The mapping
+still holds its previous binding on normal and exceptional exit. For
+`x = 8; items = [x for x in data]; seen = x`, CPython 3.15.2 lists x in
+both co_names and co_varnames. The initializer must issue one module
+store of x, no module write by the loop and a live module read after it.
+
 Precompiled standard-library code follows the same rule. Code and checked import
 summaries can be shared by content. A mutable Python object created by an initializer
 belongs to that interpreter's initialized namespace. The pinned upstream

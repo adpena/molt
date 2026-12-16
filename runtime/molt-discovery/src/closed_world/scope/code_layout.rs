@@ -109,6 +109,9 @@ impl ScopeTree {
         // CPython folds a fast local's cell into that local's slot and
         // appends the remaining cells in name order.
         let mut cells: Vec<_> = cellvars.iter().map(Box::as_ref).collect();
+        if shared_annotation_state && !cells.contains(&"__conditional_annotations__") {
+            cells.push("__conditional_annotations__");
+        }
         cells.sort_unstable_by_key(|name| {
             (
                 layout.variables.get_index_of(name).unwrap_or(usize::MAX),
