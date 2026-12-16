@@ -77,9 +77,10 @@ CARGO_GATE_RESOURCE_CLASS = "compiler-build-resource"
 # A Cargo gate's process tree peaks near 5.4 GiB (changed Clippy, changed crate
 # tests on the 2026-11-15 batches); the plan's single CI slot stays for CI.
 LOCAL_CARGO_GATE_BYTES = 8 << 30
-# e45f34e3: 21,222,116 KiB across four concurrent batch compilers.
-# Give each the gate history margin (25%) and round up to whole GiB.
-NATIVE_SHARD_BYTES = 7 << 30
+# A shard owns a whole compiler tree. 7e3be5c2 measured 11.12 GiB with
+# one worker. Apply the gate history margin (25%) and round up. Dividing
+# a shared peak by worker count missed coincident peaks in 230778ff.
+NATIVE_SHARD_BYTES = 14 << 30
 LOCAL_CARGO_GATES = 3
 PYTEST_GATE_RESOURCE_CLASS = "python-tests"
 LOCAL_GATE_FAMILY = "local_integration"

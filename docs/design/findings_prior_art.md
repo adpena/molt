@@ -1306,6 +1306,20 @@ version, which also keeps content-addressed caches stable.
 original object; a second VM per protocol; a memo handle that `__deepcopy__`
 cannot see; protocol defaults fixed across target versions.
 
+**Deep-copy memo protocol (HF-1245).** CPython Lib/copy.py at 3.12.16,
+3.13.18, 3.14.10 and 3.15.2 (PSF-2.0) differs at two transitions.
+Through 3.13, a supplied memo can substitute even an atomic child.
+3.14 checks exact atomic types first. 3.15 also removes the sentinel
+argument and uses membership followed by subscription. The two lookups
+can invoke a user key twice. The Python entry owns the public signature,
+custom mapping and object protocols. Exact list, tuple and dict traversal
+uses the target runtime's version and the same memo for nested children.
+Post-recursion tuple lookup still observes values published during descent.
+A class with a custom metaclass does not hit the exact `type` entry.
+The ordinary memo lookup can replace it. On a miss, the class is its own
+copy on all four versions. Only the older dispatch table needs the
+identity function for its atomic entries.
+
 **Experiment.** Compare `pickle.dumps(x, p).hex()` with CPython for p in 0-5
 over plain, `__slots__`, list-subclass and nested-class instances. Then run
 `copy.deepcopy` on a user class whose `__deepcopy__` shares the memo, and load
