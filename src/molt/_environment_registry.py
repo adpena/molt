@@ -3003,7 +3003,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_DIFF_MAX_JOBS",
       "output_neutral": false,
       "owner": "tests/molt_diff.py",
-      "summary": "Hard cap on the job count tests/molt_diff.py auto-selects when --jobs is not passed; only a string of digits is honoured, 0 counts as 1, and when unset the count is the CPU count bounded by the memory-guard scheduler budget.",
+      "summary": "Caps both requested and automatic differential jobs within the scheduler budget. Only digits apply. Zero selects one worker.",
       "values": []
     },
     {

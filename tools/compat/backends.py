@@ -121,6 +121,18 @@ class ReplayScope(StrEnum):
     PASSES = "passes"
 
 
+@dataclass(frozen=True, slots=True)
+class ReplayPolicy:
+    """Every stage starts with a fresh allowance shared by all its calls."""
+
+    scope: ReplayScope = ReplayScope.PASSES
+    steps: int = 1_000_000
+
+    def __post_init__(self) -> None:
+        if type(self.steps) is not int or not 1 <= self.steps < 2**32:
+            raise ValueError("TIR steps must be a positive 32-bit integer")
+
+
 class TirOutcome(StrEnum):
     AGREED = "agreed"
     DIFFERENCE = "difference"
@@ -590,7 +602,7 @@ class CompilerFrontend:
 @dataclass(frozen=True, slots=True)
 class TirCorpus:
     exchange: Callable[[bytes, float | None], dict[str, object]]
-    scope: ReplayScope = ReplayScope.PASSES
+    policy: ReplayPolicy = ReplayPolicy()
 
 
 @dataclass(frozen=True, slots=True)

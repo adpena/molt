@@ -540,6 +540,9 @@ def test_diff_default_jobs_use_guard_budget_under_memory_pressure(
     assert module._memory_guard_scheduler_per_job_gb(config) == pytest.approx(1.0)
     assert module._memory_guard_max_jobs(config) == 14
     assert module._default_jobs() == 14
+    monkeypatch.setenv("MOLT_DIFF_MAX_JOBS", "3")
+    assert module._default_jobs() == 3
+    assert module._constrain_jobs_for_memory_guard(10, config=config) == 3
 
 
 def test_diff_jobs_fit_the_tree_budget_of_the_guard_that_wraps_the_suite(

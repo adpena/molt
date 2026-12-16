@@ -739,8 +739,11 @@ def test_the_default_importer_run_is_presubmits() -> None:
     serial run with slow tests took over an hour and failed on a test the
     landing never runs."""
     root = Path(consumer_gate.__file__).resolve().parents[1]
+    from tools.molt_dev_policy import GateConfig
+
     argv = consumer_gate.presubmit_pytest_argv(
-        root, ["tests/tools/test_consumer_gate.py"]
+        ["tests/tools/test_consumer_gate.py"],
+        GateConfig.load(root / "tools/proof_plan.toml"),
     )
     assert argv[0] == consumer_gate.sys.executable
     assert argv[1:3] == ["-m", "pytest"]
@@ -1141,7 +1144,7 @@ def _private_presubmit_run(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         consumer_gate,
         "presubmit_pytest_argv",
-        lambda root, tests, config: [
+        lambda tests, config: [
             consumer_gate.sys.executable,
             "-m",
             "pytest",
@@ -1152,7 +1155,7 @@ def _private_presubmit_run(monkeypatch: pytest.MonkeyPatch) -> None:
         ],
     )
     monkeypatch.setattr(
-        consumer_gate, "_importer_demand", lambda argv, files, *, root: None
+        consumer_gate, "_pytest_demand", lambda argv, files, *, root: None
     )
 
 
@@ -1542,11 +1545,13 @@ def test_an_importer_run_asks_one_worker_per_file_at_its_declared_memory(
     from molt import host_capacity
 
     root = Path(consumer_gate.__file__).resolve().parents[1]
+    from tools.molt_dev_policy import GateConfig
+
     argv = consumer_gate.presubmit_pytest_argv(
-        root,
         ["tests/tools/test_consumer_gate.py"] * 13,
+        GateConfig.load(root / "tools/proof_plan.toml"),
     )
-    demand = consumer_gate._importer_demand(argv, 13, root=root)
+    demand = consumer_gate._pytest_demand(argv, 13, root=root)
     unit = next(
         float(word.split("=", 1)[1])
         for word in argv
@@ -1561,7 +1566,7 @@ def test_an_importer_run_asks_one_worker_per_file_at_its_declared_memory(
     assert isinstance(lease, host_capacity.Lease)
     assert (lease.cpus, lease.memory_bytes) == (2, 2 * unit_bytes)
     # One file still asks for half the host: it may hold thousands of tests.
-    assert consumer_gate._importer_demand(argv, 1, root=root).cpus == half
+    assert consumer_gate._pytest_demand(argv, 1, root=root).cpus == half
 
 
 @pytest.mark.parametrize("prebuild", [False, True])
@@ -1596,7 +1601,7 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
     monkeypatch.setattr(
         consumer_gate,
         "presubmit_pytest_argv",
-        lambda _root, tests, config: ["/mac/python", "-m", "pytest", "-q", *tests],
+        lambda tests, config: ["/mac/python", "-m", "pytest", "-q", *tests],
     )
     from tools import molt_dev_policy
 
