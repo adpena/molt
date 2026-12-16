@@ -1103,10 +1103,6 @@ def _cross_scratch_root(environment: Mapping[str, str]) -> Path:
     return root
 
 
-def _is_compile_error(err: str) -> bool:
-    return any(tag in err for tag in ("SyntaxError", "IndentationError", "TabError"))
-
-
 # ---------------------------------------------------------------------------
 # WASM adapter
 # ---------------------------------------------------------------------------

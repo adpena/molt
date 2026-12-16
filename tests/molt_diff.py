@@ -3448,10 +3448,6 @@ def _print_rss_top(
 # ---------------------------------------------------------------------------
 
 
-def _is_compile_error(err: str) -> bool:
-    return any(tag in err for tag in ("SyntaxError", "IndentationError", "TabError"))
-
-
 _COMPAT_BACKEND_REGISTRY: dict[str, compat_backends.BackendAdapter] | None = None
 
 
@@ -4282,15 +4278,9 @@ def diff_test(
                 return False, "backend timed out"
             if cpython.build_failed and not outcome.build_failed:
                 return False, "Molt accepted source CPython rejected at compilation"
-            if not cpython.build_failed and outcome.stdout is None:
-                # Build failure. Mirror the historical parity case: a CPython
-                # compile error that Molt also rejects at build time is a PASS.
-                if (
-                    cp_ret != 0
-                    and _is_compile_error(cp_err)
-                    and _is_compile_error(outcome.stderr)
-                ):
-                    return True, ""
+            if not cpython.build_failed and (
+                outcome.build_failed or outcome.stdout is None
+            ):
                 return False, "molt failed to build"
             child_stderr = outcome.child_stderr or ""
             if cpython.build_failed:
