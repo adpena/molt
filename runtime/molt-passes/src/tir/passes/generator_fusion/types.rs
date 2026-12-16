@@ -4,8 +4,9 @@ use super::super::super::values::ValueId;
 /// Statistics from one [`run_generator_fusion`] invocation over a module.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FusionStats {
-    /// Number of generator frames elided (one per successful splice).
-    pub frames_elided: usize,
+    /// Each generator frame elided, one per successful splice, as its poll
+    /// body's name and the consumer's name (reported under `MOLT_INLINE_STATS`).
+    pub fused_polls: Vec<(String, String)>,
     /// Number of yield sites spliced into consumer bodies.
     pub yield_sites_spliced: usize,
     /// Names of the consumer functions whose body was changed by fusion (a
@@ -54,6 +55,9 @@ pub(in crate::tir::passes::generator_fusion) struct FusionCandidate {
     /// `done == false` (loop body).
     pub(in crate::tir::passes::generator_fusion) exit_block: BlockId,
     pub(in crate::tir::passes::generator_fusion) body_block: BlockId,
+    /// The values the done test passes the loop exit. Each outlives the
+    /// step: defined before the loop or carried by the old header.
+    pub(in crate::tir::passes::generator_fusion) exit_args: Vec<ValueId>,
     /// The loop header (the `LoopHeader`-role block that targets `cond_block`).
     /// Present iff the consumer carries structured loop metadata.
     pub(in crate::tir::passes::generator_fusion) loop_header: Option<BlockId>,

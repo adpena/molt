@@ -864,8 +864,23 @@ def run(
     stack_base = base != "HEAD"
     base = _git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
     tree = commit_tree(root, paths)
-    exact = checkout_matches(root, tree)
     changed = changed_paths(root, tree, base=base)
+    if paths and (
+        not changed
+        or (
+            stack_base
+            and not _git(root, "diff", "--name-only", base, tree, "--", *paths)
+        )
+    ):
+        missing = [path for path in paths if not os.path.lexists(root / path)]
+        reason = (
+            f"path does not exist: {missing[0]!r} (pass each path separately)"
+            if missing
+            else "no uncommitted change at these paths (run before committing)"
+        )
+        print(f"consumer-gate: {reason}", file=sys.stderr)
+        return 1
+    exact = checkout_matches(root, tree)
     selected, config = _selected(root, tree, base)
     statics = [display(gate.command) for gate in selected if gate.static]
     commit_gates = [gate for gate in selected if gate.commit and not gate.static]

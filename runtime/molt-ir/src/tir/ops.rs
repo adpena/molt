@@ -496,6 +496,10 @@ pub enum OpCode {
     StorePackedBuffer2d,
     /// An inline field borrowed from a held, layout-proven receiver.
     ProbeInlineField,
+    /// The inline arm of an unproven sequence iterator's step. Operands:
+    /// `[iterator]`. Results: `[item, hit]`; on hit the iterator advanced and
+    /// `item` is owned, on a miss nothing changed. Late TIR only.
+    SequenceIterStep,
     /// A captured function and synchronous frame shape can use the current arena.
     FrameEntryAdmits,
     /// The active thread admits a quiescent region's frame and exception requirements.

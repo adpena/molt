@@ -1,5 +1,8 @@
 //! Real inspector tests; captured LLVM objects and adversarial writer fixtures
 //! have separate provenance in tests/tools/fixtures/native_size_facts.json.
+#[path = "support/backend_child.rs"]
+mod backend_child;
+
 use object::{
     Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
 };
@@ -41,7 +44,7 @@ fn temporary(bytes: &[u8]) -> TempFile {
     TempFile(path)
 }
 fn command(path: &TempFile) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_molt-backend"));
+    let mut cmd = backend_child::backend_command(backend_child::backend_executable());
     cmd.arg("--scan-native-artifact-facts").arg(&path.0);
     cmd
 }
@@ -465,7 +468,7 @@ fn no_writer_fifo_is_rejected_before_read_for_each_inspector() {
 #[cfg(windows)]
 #[test]
 fn windows_character_device_is_not_a_regular_artifact() {
-    let result = Command::new(env!("CARGO_BIN_EXE_molt-backend"))
+    let result = backend_child::backend_command(backend_child::backend_executable())
         .args(["--scan-native-artifact-facts", "NUL"])
         .output()
         .unwrap();

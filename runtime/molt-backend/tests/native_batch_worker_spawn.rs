@@ -1,11 +1,12 @@
 // This test reads process settings to gate and isolate its fixtures.
 #![allow(clippy::disallowed_methods)]
 
+#[path = "support/backend_child.rs"]
+mod backend_child;
 #[path = "support/calling_program.rs"]
 mod calling_program;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 mod cargo_test_artifacts {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -191,7 +192,7 @@ fn native_batch_worker_spawn_path_compiles_materialized_batches() {
 
     let runtime_symbols = tmp.path().join("runtime_callable_symbols.txt");
     let runtime_digest = calling_program::write_symbols(&runtime_symbols, &[]);
-    let output = Command::new(env!("CARGO_BIN_EXE_molt-backend"))
+    let output = backend_child::backend_command(backend_child::backend_executable())
         .args(["--native-output-kind", "archive"])
         .arg("--ir-file")
         .arg(&ir_path)
@@ -270,7 +271,7 @@ fn native_batch_worker_spawn_path_compiles_materialized_batches() {
     .enumerate()
     {
         let denied_output = tmp.path().join(format!("denied-{index}.a"));
-        let denied = Command::new(env!("CARGO_BIN_EXE_molt-backend"))
+        let denied = backend_child::backend_command(backend_child::backend_executable())
             .args(["--native-output-kind", "archive"])
             .arg("--ir-file")
             .arg(&ir_path)
@@ -454,7 +455,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
                        opt_level: &str,
                        rc_coalesce_disabled: bool,
                        provenance: &str| {
-        let mut command = Command::new(backend);
+        let mut command = backend_child::backend_command(backend);
         if rc_coalesce_disabled {
             // A presence-gated emitter control: its presence alone changes codegen.
             command.env("MOLT_DISABLE_SPLIT_FIELD_DEFOREST", "");
@@ -486,7 +487,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     // Every invocation here compares cache keys for one backend generation.
     // A hard link would bump the shared inode's ctime, which the executable
     // stamp binds, and change the identity of concurrent tests' backend.
-    let cargo_backend = Path::new(env!("CARGO_BIN_EXE_molt-backend"));
+    let cargo_backend = backend_child::backend_executable();
     let backend = tmp
         .path()
         .join(cargo_backend.file_name().expect("backend executable name"));
@@ -911,7 +912,7 @@ fn native_batch_worker_spawn_failure_preserves_replay_artifacts() {
     std::fs::write(&runtime_symbols_path, runtime_symbols)
         .expect("write runtime callable symbol set");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_molt-backend"))
+    let output = backend_child::backend_command(backend_child::backend_executable())
         .args(["--native-output-kind", "archive"])
         .arg("--ir-file")
         .arg(&ir_path)
@@ -979,7 +980,7 @@ fn native_batch_worker_spawn_failure_preserves_replay_artifacts() {
     suffixed_bytes.push(0);
     std::fs::write(&suffixed_job, suffixed_bytes).expect("write suffixed worker job");
     let rejected_object = artifact_dir.join("suffixed.o");
-    let rejected = Command::new(env!("CARGO_BIN_EXE_molt-backend"))
+    let rejected = backend_child::backend_command(backend_child::backend_executable())
         .arg("--native-batch-job-file")
         .arg(&suffixed_job)
         .arg("--output")
@@ -1039,7 +1040,7 @@ fn native_batch_worker_spawn_failure_preserves_replay_artifacts() {
         Some(&serde_json::json!(preserved_symbols.display().to_string()))
     );
     std::fs::remove_file(&runtime_symbols_path).expect("remove the build's callable input");
-    let mut replay = Command::new(env!("CARGO_BIN_EXE_molt-backend"));
+    let mut replay = backend_child::backend_command(backend_child::backend_executable());
     replay
         .args(&replay_args[1..])
         .env_remove("MOLT_RUNTIME_CALLABLE_SYMBOLS")

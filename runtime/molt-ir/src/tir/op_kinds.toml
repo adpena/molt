@@ -1599,6 +1599,7 @@ final_tir_opcodes = [
     "NativeSymbolAddr",
     "CallNative",
     "GlobalSlotBase",
+    "SequenceIterStep",
 ]
 
 # These checked accesses read the packed backing, including on a guard
@@ -2678,6 +2679,11 @@ source_operand = 0
 
 [[result_validity]]
 opcode = "IterNextUnboxed"
+result = 0
+validity = "conditional_valid_only_on_edge"
+
+[[result_validity]]
+opcode = "SequenceIterStep"
 result = 0
 validity = "conditional_valid_only_on_edge"
 
@@ -4255,6 +4261,25 @@ operand_independent_result_types = ["operand", "bool"]
 may_throw = true
 allocation_failure = "sized"
 side_effecting = false
+purity = "impure"
+result_arity = "two"
+operand_ownership = "all_borrowed"
+result_absorbs_operands = false
+
+# The inline arm of an unproven sequence iterator's step (late TIR,
+# fast_path_expansion): results [item, hit]. On hit the iterator advanced and
+# item is owned; on a miss nothing changed and item is unset. It runs no
+# Python and raises nothing: the miss arm holds the runtime step
+# (`IterNextUnboxed`), its check and any frame bracket (spliced_frames.md 4.4).
+[[opcode]]
+name = "SequenceIterStep"
+integer_operand_use = "never"
+may_call_python = false
+operand_arity = 1
+operand_independent_result_types = ["dynbox", "bool"]
+may_throw = false
+allocation_failure = "none"
+side_effecting = true
 purity = "impure"
 result_arity = "two"
 operand_ownership = "all_borrowed"
