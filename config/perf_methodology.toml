@@ -3,6 +3,8 @@
 # `content_sha256` locks the listed
 # files; when they change, run `uv run python tools/perf_methodology.py --bump` if the
 # change can move a number or a verdict, else `--relock`.
+# POSIX differential output capture restores nonseekable descriptors and
+# retains both complete streams. This can change an oracle verdict.
 schema = "molt-perf-methodology-v1"
 # Binding-flow analysis admits only reachable modules and resolves callables by
 # definition (family B), so a benchmark's admitted workload dependencies, and
@@ -129,8 +131,8 @@ schema = "molt-perf-methodology-v1"
 # v225 rejects incomplete instruction observations instead of recording zero time
 # or empty streams. A missing RSS sample alone does not stop a closed launch.
 # v226 applies the same short-child rule to the legacy benchmark harness.
-version = 239
-content_sha256 = "b30af5332e70f8fe7f7eaf4f2b8e3dc8d03db2ae3093e8c07b8cc06ef6644875"
+version = 240
+content_sha256 = "46cb0d3b8b83b90b49963657f884296b01d58053dd2ed16f73d81c94da60d22e"
 
 [[methodology]]
 path = "tools/safe_run.py"

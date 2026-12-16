@@ -24,6 +24,13 @@ boundaries, nonlocal-augassign, membership variants). -->
 ### 1.1 Oracle machinery
 
 **`tests/molt_diff.py::diff_test`** admits one CPython observation before requesting any backend. A deadline, or runtime exit 1 with no stdout or a policy that ignores stderr (even if the diagnostic stream was empty), is uncalibrated (`no_oracle`). The exception is a test explicitly comparing an exception signature that CPython supplied. Source rejection has its own compile marker. The two results must agree on the phase before comparing diagnostics. A runtime `SyntaxError` cannot satisfy a build rejection. A test of an uncaught exception must declare `stderr=exception_signature` to distinguish its observation from a broken fixture.
+On POSIX, both interpreters and compiled guests observe pipes on descriptors
+1 and 2. The guard drains them concurrently into its leased scratch files
+and compares the complete byte streams. Retaining a bounded log head and
+tail is reserved for callers that explicitly request it. Directly attaching
+the files to the guest changed seek semantics in `io_isatty_regular_file.py`,
+where both sides exited 1. Windows capture still exposes files.
+
 The guarded CPython child starts with `-S` under the [E3 resolution contract](../rust_compiler_pipeline.md). This keeps declared source roots available without running startup code from them. The old startup loaded `__future__` from `src/sitecustomize.py`, changing two zip namespace outcomes after those programs replaced `sys.path`. Guest filenames never select import hooks, preloads or resource protocols.
 
 Compare [LLVM lit](https://www.llvm.org/docs/CommandGuide/lit.html) (Apache-2.0 with LLVM exceptions). Equal failed launches provide no semantic evidence. Comparing two empty streams or enumerating server failures cannot establish an oracle.

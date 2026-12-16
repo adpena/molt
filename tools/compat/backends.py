@@ -937,6 +937,7 @@ def _guarded_run(
         cwd=cwd,
         env=env,
         capture_output=True,
+        pipe_output=os.name == "posix",
         text=False,
         timeout=timeout,
         cancellation_requested=suite_stop_requested,

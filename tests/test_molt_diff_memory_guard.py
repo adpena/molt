@@ -161,6 +161,29 @@ def _configure_guard(
     return config
 
 
+def test_differential_capture_preserves_descriptors_and_full_streams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_diff_module()
+    _configure_guard(
+        module, monkeypatch, tmp_path, process_gb=0.25, tree_gb=0.5, global_gb=1.0
+    )
+    script = """
+import os, stat, sys
+if os.name == "posix":
+    assert all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (1, 2))
+for _ in range(8):
+    sys.stdout.buffer.write(b'x' * 65537)
+    sys.stderr.buffer.write(b'y' * 65537)
+"""
+    result = module._run_subprocess(
+        [sys.executable, "-c", script], env=os.environ.copy(), timeout=10.0
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "x" * (8 * 65537)
+    assert result.stderr == "y" * (8 * 65537)
+
+
 def test_run_subprocess_guard_kills_fast_allocator(tmp_path: Path, monkeypatch) -> None:
     module = _load_diff_module()
     _configure_guard(

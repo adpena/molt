@@ -974,17 +974,16 @@ def _sampling_telemetry_payload(
     return _reporting.sampling_telemetry_payload(telemetry)
 
 
-class _BoundedCapture:
+class _PipeCapture:
     def __init__(
         self,
         pipes: tuple[IO[Any], IO[Any]],
         files: tuple[BinaryIO, BinaryIO],
-        limit: int,
+        limit: int | None,
     ) -> None:
         self.pipes = pipes
         self.files = files
-        self.head_limit = limit // 2
-        self.tail_limit = limit - self.head_limit
+        self.limit = limit
         self.seen = [0, 0]
         self.tails = [bytearray(), bytearray()]
         self.stop = threading.Event()
@@ -1026,14 +1025,19 @@ class _BoundedCapture:
                 pipe.close()
 
     def retain(self, index: int, data: bytes) -> None:
-        head = max(0, self.head_limit - self.seen[index])
+        before = self.seen[index]
         self.seen[index] += len(data)
+        if self.limit is None:
+            self.files[index].write(data)
+            return
+        head_limit = self.limit // 2
+        head = max(0, head_limit - before)
         if head:
             self.files[index].write(data[:head])
             self.files[index].flush()
         tail = self.tails[index]
         tail.extend(data[head:])
-        del tail[: max(0, len(tail) - self.tail_limit)]
+        del tail[: max(0, len(tail) - (self.limit - head_limit))]
 
     def finish(self) -> tuple[int, int]:
         self.stop.set()
@@ -1045,7 +1049,9 @@ class _BoundedCapture:
         for file, tail in zip(self.files, self.tails, strict=True):
             file.write(tail)
             file.flush()
-        limit = self.head_limit + self.tail_limit
+        if self.limit is None:
+            return 0, 0
+        limit = self.limit
         return max(0, self.seen[0] - limit), max(0, self.seen[1] - limit)
 
 
@@ -1057,6 +1063,7 @@ def run_guarded(
     poll_interval: float,
     sampler: Callable[[], Mapping[int, ProcessSample]] = sample_processes,
     capture_output: bool = True,
+    pipe_output: bool = False,
     stdout_capture_path: str | Path | None = None,
     stderr_capture_path: str | Path | None = None,
     capture_tail_bytes: int | None = None,
@@ -1119,6 +1126,9 @@ def run_guarded(
         raise ValueError("capture_tail_bytes must be positive")
     if capture_tail_bytes is not None and stdout_capture_path is None:
         raise ValueError("capture_tail_bytes requires external capture paths")
+    if pipe_output and (not capture_output or text or os.name != "posix"):
+        raise ValueError("pipe output requires POSIX binary capture")
+    use_pipes = pipe_output or capture_limit_bytes is not None
     if capture_limit_bytes is not None and (
         capture_limit_bytes < 2 or stdout_capture_path is None or os.name != "posix"
     ):
@@ -1232,7 +1242,7 @@ def run_guarded(
     caught_exception: BaseException | None = None
     stdout_capture: Any = None
     stderr_capture: Any = None
-    bounded_capture: _BoundedCapture | None = None
+    pipe_capture: _PipeCapture | None = None
     guard_interrupted = False
 
     def finish_temporary_artifacts(
@@ -1470,7 +1480,7 @@ def run_guarded(
             # locale code page (cp1252 corrupted non-ASCII generator input).
             popen_kwargs["encoding"] = encoding
             popen_kwargs["errors"] = errors
-        if capture_limit_bytes is not None:
+        if use_pipes:
             popen_kwargs["stdout"] = subprocess.PIPE
             popen_kwargs["stderr"] = subprocess.PIPE
         elif capture_output:
@@ -1540,9 +1550,9 @@ def run_guarded(
                 raise ProcessLaunchError(launch.command, exc) from exc
             raise
         _close_fds(launch.close_fds)
-        if capture_limit_bytes is not None:
+        if use_pipes:
             assert proc.stdout is not None and proc.stderr is not None
-            bounded_capture = _BoundedCapture(
+            pipe_capture = _PipeCapture(
                 (proc.stdout, proc.stderr),
                 cast(tuple[BinaryIO, BinaryIO], (stdout_capture, stderr_capture)),
                 capture_limit_bytes,
@@ -2405,8 +2415,8 @@ def run_guarded(
             if no_output_timeout is None:
                 return False
             size = (
-                sum(bounded_capture.seen)
-                if bounded_capture is not None
+                sum(pipe_capture.seen)
+                if pipe_capture is not None
                 else sum(
                     os.fstat(capture.fileno()).st_size
                     for capture in (stdout_capture, stderr_capture)
@@ -2847,13 +2857,13 @@ def run_guarded(
                 )
             if stdin_thread is not None:
                 stdin_thread.join(timeout=1.0)
-            if bounded_capture is not None:
+            if pipe_capture is not None:
                 try:
-                    dropped_bytes = bounded_capture.finish()
+                    dropped_bytes = pipe_capture.finish()
                 except OSError as error:
                     capture_failure = error
                 finally:
-                    bounded_capture = None
+                    pipe_capture = None
             stdout = captured_stream(stdout_capture, stdout_capture_path)
             stderr = captured_stream(stderr_capture, stderr_capture_path)
         finally:
@@ -3374,10 +3384,10 @@ def run_guarded(
                 ),
                 temporary_artifacts=temporary_artifacts,
             )
-        if bounded_capture is not None:
+        if pipe_capture is not None:
             with contextlib.suppress(OSError):
-                bounded_capture.finish()
-        if proc is not None and capture_limit_bytes is not None:
+                pipe_capture.finish()
+        if proc is not None and use_pipes:
             for pipe in (proc.stdout, proc.stderr):
                 if pipe is not None:
                     pipe.close()

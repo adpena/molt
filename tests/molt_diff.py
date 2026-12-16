@@ -2308,6 +2308,7 @@ def _run_subprocess(
         cwd=Path(_repo_root()),
         timeout=timeout,
         capture_output=True,
+        pipe_output=os.name == "posix",
         text=False,
         cancellation_requested=compat_backends.suite_stop_requested,
     )
