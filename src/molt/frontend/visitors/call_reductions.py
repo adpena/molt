@@ -104,11 +104,7 @@ class CallReductionMixin(GeneratorMixinBase):
             and isinstance(first.iter, ast.Call)
             and self._specializable_builtin_name(first.iter) == "range"
         )
-        int_names = (
-            frozenset({first.target.id})
-            if range_target
-            else frozenset()
-        )
+        int_names = frozenset({first.target.id}) if range_target else frozenset()
         if not self._sum_element_is_exact_int(comprehension.elt, int_names):
             return None
         acc_slot = f"__molt_sum_acc_{self.next_var()}"
