@@ -3,7 +3,6 @@ from __future__ import annotations
 from molt.compilation_target import Target, TargetKind, admit_target, is_wasm_target
 
 import os
-import re
 import tomllib
 from pathlib import Path
 from typing import (
@@ -23,6 +22,7 @@ from molt.backend_executable_names import (
     default_codegen_backend,
 )
 from molt.capability_policy import CapabilityInput
+from molt.python_module_names import included_module_name
 from molt.target_python import (
     TargetPythonVersion,
     _DEFAULT_TARGET_PYTHON_VERSION,
@@ -217,7 +217,6 @@ ENTRY_OVERRIDE_ENV = "MOLT_ENTRY_MODULE"
 # `[tool.molt.build] include-modules = [...]`, the same trade as Nuitka's
 # `--include-module` and GraalVM's reachability metadata (doc 60 slice 1).
 INCLUDE_MODULES_CONFIG_KEY = "include-modules"
-_DOTTED_MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 
 
 def resolve_include_modules(
@@ -245,12 +244,7 @@ def resolve_include_modules(
         (f"[tool.molt.build] {INCLUDE_MODULES_CONFIG_KEY}", configured),
     ):
         for value in values:
-            if not isinstance(value, str) or not _DOTTED_MODULE_NAME.fullmatch(value):
-                raise ValueError(
-                    f"{source} entries must be dotted Python module names; "
-                    f"invalid entry: {value!r}"
-                )
-            names.add(value)
+            names.add(included_module_name(value, source=source))
     return tuple(sorted(names))
 
 

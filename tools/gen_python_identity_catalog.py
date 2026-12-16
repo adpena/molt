@@ -1675,32 +1675,40 @@ def render_discovery_rust(schema: Schema) -> str:
     operations = tomllib.loads(
         (ROOT / "runtime/molt-ir/src/tir/op_kinds.toml").read_text(encoding="utf-8")
     )
-    qualified = {
-        row["symbol"]: row["qualified"].rsplit(".", 1)
-        for row in operations["simpleir_runtime_qualified_callable"]
-    }
     lines.append(
         f'pub const FRAME_LOCALS: &str = "{registry["FLocals"]}";\n'
         "#[derive(Clone, Copy, PartialEq, Eq, Hash)]\n"
-        "pub enum FrameSource { Link, Suspension, Factory, Callback }\n"
-        "pub fn frame_source(module: Option<&str>, member: &str) -> Option<FrameSource> {\n"
+        "pub enum NamespaceSource { Link, Suspension, Factory, Callback, PrivateExecution }\n"
+        "pub fn namespace_source(module: Option<&str>, member: &str) -> Option<NamespaceSource> {\n"
         "match (module, member) {\n"
     )
     for link in ("FBack", "TbFrame"):
-        lines.append(f'(_, "{registry[link]}") => Some(FrameSource::Link),\n')
+        lines.append(f'(_, "{registry[link]}") => Some(NamespaceSource::Link),\n')
     for link in ("GiFrame", "CrFrame", "AgFrame"):
-        lines.append(f'(_, "{registry[link]}") => Some(FrameSource::Suspension),\n')
-    for symbol, role in (
-        ("molt_getframe", "Factory"),
-        ("molt_inspect_currentframe", "Factory"),
-        ("molt_sys_settrace", "Callback"),
-        ("molt_sys_setprofile", "Callback"),
-    ):
-        module, member = qualified[symbol]
+        lines.append(f'(_, "{registry[link]}") => Some(NamespaceSource::Suspension),\n')
+    # Direct loader execution and qualified execution callables can run a
+    # registry body with globals distinct from its ordinary import.
+    lines.append(
+        f'(_, "{registry["ExecModule"]}") => Some(NamespaceSource::PrivateExecution),\n'
+    )
+    by_module: dict[str, list[str]] = {}
+    for row in operations["simpleir_runtime_qualified_callable"]:
+        if "namespace_source" not in row:
+            continue
+        module, member = row["qualified"].rsplit(".", 1)
+        role = row["namespace_source"]
+        by_module.setdefault(module, []).append(member)
         lines.append(
-            f'(None | Some("{module}"), "{member}") => Some(FrameSource::{role}),\n'
+            f'(None | Some("{module}"), "{member}") => Some(NamespaceSource::{role}),\n'
         )
     lines.append("_ => None,\n}\n}\n\n")
+    lines.append(
+        "pub fn namespace_members(module: &str) -> &'static [&'static str] {\n"
+        "match module {\n"
+    )
+    for module, members in sorted(by_module.items()):
+        lines.append(f'"{module}" => &{json.dumps(members)},\n')
+    lines.append("_ => &[],\n}\n}\n\n")
 
     def phase_variant(phase: str) -> str:
         return "".join(part.capitalize() for part in phase.split("_"))

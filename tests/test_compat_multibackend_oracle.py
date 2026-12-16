@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import inspect
 import builtins
+from collections.abc import Callable
 from dataclasses import fields, replace
 import hashlib
 import multiprocessing
@@ -1846,9 +1847,52 @@ def test_cpython_timeout_cannot_become_semantic_parity(
     )
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    assert _diff(fake_test_file)["resolved_status"] == "fail"
-    assert records[0]["reason_tag"] == "timeout"
+    assert _diff(fake_test_file)["resolved_status"] == "uncalibrated"
+    assert records[0]["reason_tag"] == "no_oracle"
     assert native_contexts == []
+
+
+_InstallOracle = Callable[
+    [dict[str, compat_backends.BackendResult], compat_backends.BackendResult],
+    tuple[dict[str, _FakeAdapter], list[compat_backends.BackendExecutionContext]],
+]
+
+
+@pytest.mark.parametrize(
+    "stdout, stderr",
+    [
+        ("", ""),
+        ("", "TimeoutError: timed out"),
+        ("", "RuntimeError: msgpack is required for parse_msgpack fallback"),
+        ("listening", "ConnectionRefusedError"),
+        ("listening", ""),
+    ],
+)
+def test_shared_fixture_failure_cannot_supply_an_oracle(
+    fake_test_file: Path,
+    install_fake_registry: _InstallOracle,
+    stdout: str,
+    stderr: str,
+) -> None:
+    failed = _outcome(stdout, rc=1, stderr=stderr)
+    _, contexts = install_fake_registry({"native": failed}, failed)
+    result = _diff(fake_test_file)
+    assert result["raw_status"] == result["resolved_status"] == "uncalibrated"
+    assert result["reason_tag"] == "no_oracle"
+    assert not contexts
+
+
+def test_runtime_syntax_error_is_not_a_matching_build_rejection(
+    fake_test_file: Path, install_fake_registry: _InstallOracle
+) -> None:
+    fake_test_file.write_text(
+        '# MOLT_META: stderr=exception_signature\nraise SyntaxError("runtime")\n',
+        encoding="utf-8",
+    )
+    runtime = _outcome("", rc=1, stderr="SyntaxError: runtime")
+    rejected = runtime.as_build_failure(detail="compiler rejection", fallback="")
+    install_fake_registry({"native": rejected}, runtime)
+    assert _diff(fake_test_file)["resolved_status"] == "fail"
 
 
 def test_intentional_exit_124_is_not_a_timeout(fake_test_file, install_fake_registry):

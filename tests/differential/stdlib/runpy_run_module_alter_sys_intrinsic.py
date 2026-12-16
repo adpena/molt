@@ -1,12 +1,9 @@
+# MOLT_META: include_modules=runpy_compiled_fixture
 """Purpose: run_module alter_sys is transactional on success and exception."""
 
 import runpy
 import sys
 import types
-
-
-def _admit_compiled_runpy_module() -> None:
-    import runpy_compiled_fixture
 
 
 prior_argv0 = sys.argv[0]

@@ -384,25 +384,13 @@ def _diff_capabilities(env: dict[str, str]) -> str:
     return "fs,env,time,random"
 
 
-def _metadata_stdlib_profile(file_path: str) -> tuple[str | None, str | None]:
-    try:
-        return test_policy.parse_metadata(file_path).stdlib_profile, None
-    except ValueError as exc:
-        return None, str(exc)
-
-
 def _apply_metadata_env_overrides(
     file_path: str,
     env: dict[str, str],
     *,
-    metadata: test_policy.TestMetadata | None = None,
+    metadata: test_policy.TestMetadata,
 ) -> str | None:
-    if metadata is None:
-        profile, error = _metadata_stdlib_profile(file_path)
-        if error is not None:
-            return error
-    else:
-        profile = metadata.stdlib_profile
+    profile = metadata.stdlib_profile
     if profile is None:
         return None
     explicit = env.get("MOLT_DIFF_STDLIB_PROFILE", "").strip().lower()
@@ -1123,6 +1111,8 @@ def _backend_execution_context(
     env["PYTHONPATH"] = "src"
     overrides = _collect_env_overrides(file_path)
     env.update(overrides)
+    if metadata is None:
+        metadata = test_policy.parse_metadata(file_path)
     metadata_error = _apply_metadata_env_overrides(
         file_path,
         env,
@@ -1151,6 +1141,7 @@ def _backend_execution_context(
         molt_cli_python=compiler_frontend.python,
         build_profile=build_profile,
         declared_environment=tuple(sorted(overrides)),
+        include_modules=metadata.include_modules,
         capabilities=_diff_capabilities(env),
         environment=env,
         budget=budget,
@@ -2316,6 +2307,7 @@ def _run_subprocess(
         cwd=Path(_repo_root()),
         timeout=timeout,
         capture_output=True,
+        pipe_output=os.name == "posix",
         text=False,
         cancellation_requested=compat_backends.suite_stop_requested,
     )
@@ -2539,6 +2531,7 @@ def _run_batch_compile_build(
             respect_pythonpath=True,
             python_version=target_python.short,
             stdlib_profile=stdlib_profile,
+            include_modules=execution_context.include_modules,
             capabilities=diff_caps or None,
             # The native lane is Cranelift by name; `auto` would follow the
             # profile (LLVM for release) and test LLVM twice.
@@ -2718,125 +2711,6 @@ def _molt_diff_execute_script():
         _sys.path.insert(0, _script_dir)
     _sys.argv[:] = [_script_arg, *_sys.argv[2:]]
 
-    if "importlib_resources_" in _script_path:
-        # Keep zipfile available even when tests temporarily replace sys.path
-        # with synthetic roots that omit the host stdlib path.
-        import zipfile as _molt_diff_zipfile_preload  # noqa: F401
-        try:
-            from importlib.readers import MultiplexedPath as _MoltDiffMultiplexedPath
-        except Exception:
-            _MoltDiffMultiplexedPath = None
-        if _MoltDiffMultiplexedPath is not None and not hasattr(
-            _MoltDiffMultiplexedPath, "__fspath__"
-        ):
-            def _molt_diff_multiplexed_fspath(self):
-                paths = getattr(self, "_paths", None)
-                if isinstance(paths, (list, tuple)) and paths:
-                    return str(paths[0])
-                return str(self)
-            _MoltDiffMultiplexedPath.__fspath__ = _molt_diff_multiplexed_fspath
-
-    if "importlib_extension_exec_" in _script_path:
-        _orig_create_module = _machinery.ExtensionFileLoader.create_module
-        _orig_exec_module = _machinery.ExtensionFileLoader.exec_module
-
-        def _strip_ext(path):
-            for suffix in (".so", ".pyd", ".dll", ".dylib"):
-                if path.endswith(suffix):
-                    return path[: -len(suffix)]
-            return None
-
-        def _strip_cpython_tag(stem):
-            marker = ".cpython-"
-            if marker in stem:
-                return stem.split(marker, 1)[0]
-            return stem
-
-        def _candidate_shim_paths(module_file):
-            out = []
-            if not module_file:
-                return out
-
-            def _append(candidate):
-                if candidate and candidate not in out:
-                    out.append(candidate)
-
-            _append(f"{module_file}.molt.py")
-            _append(f"{module_file}.py")
-
-            stripped = _strip_ext(module_file)
-            if stripped:
-                _append(f"{stripped}.molt.py")
-                _append(f"{stripped}.py")
-                stripped_tag = _strip_cpython_tag(stripped)
-                if stripped_tag != stripped:
-                    _append(f"{stripped_tag}.molt.py")
-                    _append(f"{stripped_tag}.py")
-
-            dirname = _os.path.dirname(module_file)
-            basename = _os.path.basename(module_file)
-            base_noext = _strip_ext(basename) or basename
-            base_tag = _strip_cpython_tag(base_noext)
-
-            if dirname:
-                if base_tag.startswith("__init__"):
-                    _append(_os.path.join(dirname, "__init__.molt.py"))
-                    _append(_os.path.join(dirname, "__init__.py"))
-
-                if _os.path.basename(dirname) == "__pycache__":
-                    parent = _os.path.dirname(dirname)
-                    _append(_os.path.join(parent, f"{base_tag}.molt.py"))
-                    _append(_os.path.join(parent, f"{base_tag}.py"))
-
-            return out
-
-        def _molt_diff_create_module(self, spec):
-            try:
-                return _orig_create_module(self, spec)
-            except (ImportError, OSError, PermissionError):
-                return None
-
-        def _molt_diff_exec_module(self, module):
-            module_file = getattr(module, "__file__", None)
-            if not module_file:
-                spec = getattr(module, "__spec__", None)
-                module_file = (
-                    getattr(spec, "origin", None) if spec is not None else None
-                )
-            shim_path = None
-            for candidate in _candidate_shim_paths(module_file):
-                if _os.path.exists(candidate):
-                    shim_path = candidate
-                    break
-            shim_exists = bool(shim_path)
-            exec_failed = False
-            try:
-                _orig_exec_module(self, module)
-            except (ImportError, OSError, PermissionError):
-                exec_failed = True
-                if not shim_exists:
-                    raise
-            if shim_exists:
-                with open(shim_path, "rb") as _shim_file:
-                    _shim_src = _shim_file.read()
-                try:
-                    _shim_code = compile(_shim_src, shim_path, "exec")
-                except SyntaxError:
-                    _shim_text = _shim_src.decode("utf-8", "surrogateescape")
-                    _shim_unescaped = bytes(_shim_text, "utf-8").decode(
-                        "unicode_escape"
-                    )
-                    _shim_code = compile(_shim_unescaped, shim_path, "exec")
-                exec(_shim_code, module.__dict__, module.__dict__)
-            elif not exec_failed:
-                # Match Molt runtime behavior where extension execution without
-                # a loadable shim is treated as unavailable.
-                raise ImportError("extension execution unavailable")
-            return None
-
-        _machinery.ExtensionFileLoader.create_module = _molt_diff_create_module
-        _machinery.ExtensionFileLoader.exec_module = _molt_diff_exec_module
-
     _script_loader = _machinery.SourceFileLoader("__main__", _script_path)
     _script_bytes = _script_loader.get_data(_script_path)
     try:
@@ -2869,7 +2743,9 @@ _molt_diff_execute_script()
     if timeout == 0:
         return budget.exhausted_result()
     result = _run_subprocess(
-        [*python_command, "-c", bootstrap, file_path],
+        # E3: declared roots are import inputs. Site startup must not run
+        # their hooks and preload modules before the guest chooses its path.
+        [*python_command, "-S", "-c", bootstrap, file_path],
         env=env,
         timeout=timeout,
     )
@@ -3164,8 +3040,7 @@ def _run_molt_owned(
             build_cmd.append("--no-cache")
         if rebuild:
             build_cmd.append("--rebuild")
-        if stdlib_profile is not None:
-            build_cmd.extend(["--stdlib-profile", stdlib_profile])
+        execution_context.extend_build_args(build_cmd)
         build_timeout = budget.limit(build_timeout)
         if build_timeout == 0:
             return budget.exhausted_result(build_failed=True)
@@ -3562,10 +3437,6 @@ def _print_rss_top(
 # ---------------------------------------------------------------------------
 # Multi-backend differential machinery (doc 66 FACT 2)
 # ---------------------------------------------------------------------------
-
-
-def _is_compile_error(err: str) -> bool:
-    return any(tag in err for tag in ("SyntaxError", "IndentationError", "TabError"))
 
 
 _COMPAT_BACKEND_REGISTRY: dict[str, compat_backends.BackendAdapter] | None = None
@@ -4356,11 +4227,10 @@ def diff_test(
             record["reason_tag"] = "infrastructure_error"
             return
         if cpython.timed_out:
-            print(f"[FAIL] {file_path} (cpython timed out)")
+            print(f"[UNCALIBRATED] {file_path} (no oracle, CPython timed out)")
             print(cpython.stderr)
-            record["raw_status"] = "fail"
-            record["resolved_status"] = "fail"
-            record["reason_tag"] = "timeout"
+            record["raw_status"] = record["resolved_status"] = "uncalibrated"
+            record["reason_tag"] = "no_oracle"
             return
         if cpython.resource_failure is not None:
             print(f"[OOM] {file_path} (cpython)")
@@ -4368,20 +4238,24 @@ def diff_test(
             record["raw_status"] = "oom"
             record["resolved_status"] = "oom"
             return
-        if cp_ret != 0 and (
-            "msgpack is required for parse_msgpack fallback" in cp_err
-            or "cbor2 is required for parse_cbor fallback" in cp_err
-        ):
-            print(f"[SKIP] {file_path} (missing msgpack/cbor2 in CPython env)")
-            record["raw_status"] = "skip"
-            record["resolved_status"] = "skip"
-            return
         record["cpython_stdout_sha256"] = hashlib.sha256(
             cp_out.encode("utf-8", errors="surrogateescape")
         ).hexdigest()
         record["cpython_stderr_sha256"] = hashlib.sha256(
             cp_err.encode("utf-8", errors="surrogateescape")
         ).hexdigest()
+        # A failed fixture can agree on both exit status and an empty stdout.
+        # A source rejection and a requested exception signature are themselves
+        # observations. Neither requires the program to produce stdout.
+        if cp_ret == 1 and not cpython.build_failed:
+            signature = compat_comparison.extract_exception_signature(cp_err)
+            observes_error = stderr_mode == "exception_signature" and signature
+            if not observes_error and (not cp_out or stderr_mode == "ignore"):
+                record["raw_status"] = record["resolved_status"] = "uncalibrated"
+                record["reason_tag"] = "no_oracle"
+                print(f"[UNCALIBRATED] {file_path} (no oracle, CPython exit {cp_ret})")
+                print(cp_err)
+                return
         record["comparison_law"] = compat_comparison.COMPARISON_LAW_VERSION
 
         # The CPython oracle, the meta gating, the comparison law, and the
@@ -4395,15 +4269,9 @@ def diff_test(
                 return False, "backend timed out"
             if cpython.build_failed and not outcome.build_failed:
                 return False, "Molt accepted source CPython rejected at compilation"
-            if not cpython.build_failed and outcome.stdout is None:
-                # Build failure. Mirror the historical parity case: a CPython
-                # compile error that Molt also rejects at build time is a PASS.
-                if (
-                    cp_ret != 0
-                    and _is_compile_error(cp_err)
-                    and _is_compile_error(outcome.stderr)
-                ):
-                    return True, ""
+            if not cpython.build_failed and (
+                outcome.build_failed or outcome.stdout is None
+            ):
                 return False, "molt failed to build"
             child_stderr = outcome.child_stderr or ""
             if cpython.build_failed:

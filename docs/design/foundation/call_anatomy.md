@@ -2341,6 +2341,14 @@ size, interleaved against the base, output identical: LLVM 119.0 G → 12.46 G i
 rose from 2.5% to 20.5% of samples; the module-global stores (54%) are the next consumer, and the
 late-TIR float `sqrt` (about 15%) waits for the shared lowering (HF-843).
 
+A dynamic entry's caller can take the whole namespace, including when it
+executes the same initializer in a fresh module. Discovery marks each explicit
+root as reflected by module ID (HF-956). Its globals stay in the dictionary.
+Ordinary imports retain their own proof until a reached capability can
+also execute them privately. The execution target can be a runtime path
+or a loader's module object. Without a bound target, every admitted body
+can run against another globals mapping and cannot own static cells.
+
 **Second consumer: module globals as static cells (lane static-module-cells, 2026-11-13).** A
 module is cell-eligible when no code reaches its namespace mapping by identity and every writer is
 named (`molt.cli.static_module_cells`, facts C1-C6): its own code calls no `globals()`,

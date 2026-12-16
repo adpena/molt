@@ -111,24 +111,37 @@ pub fn builtin_guard_mask(identity: PythonIdentity) -> Option<i64> {
 }
 pub const FRAME_LOCALS: &str = "f_locals";
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FrameSource {
+pub enum NamespaceSource {
     Link,
     Suspension,
     Factory,
     Callback,
+    PrivateExecution,
 }
-pub fn frame_source(module: Option<&str>, member: &str) -> Option<FrameSource> {
+pub fn namespace_source(module: Option<&str>, member: &str) -> Option<NamespaceSource> {
     match (module, member) {
-        (_, "f_back") => Some(FrameSource::Link),
-        (_, "tb_frame") => Some(FrameSource::Link),
-        (_, "gi_frame") => Some(FrameSource::Suspension),
-        (_, "cr_frame") => Some(FrameSource::Suspension),
-        (_, "ag_frame") => Some(FrameSource::Suspension),
-        (None | Some("sys"), "_getframe") => Some(FrameSource::Factory),
-        (None | Some("inspect"), "currentframe") => Some(FrameSource::Factory),
-        (None | Some("sys"), "settrace") => Some(FrameSource::Callback),
-        (None | Some("sys"), "setprofile") => Some(FrameSource::Callback),
+        (_, "f_back") => Some(NamespaceSource::Link),
+        (_, "tb_frame") => Some(NamespaceSource::Link),
+        (_, "gi_frame") => Some(NamespaceSource::Suspension),
+        (_, "cr_frame") => Some(NamespaceSource::Suspension),
+        (_, "ag_frame") => Some(NamespaceSource::Suspension),
+        (_, "exec_module") => Some(NamespaceSource::PrivateExecution),
+        (None | Some("runpy"), "run_module") => Some(NamespaceSource::PrivateExecution),
+        (None | Some("runpy"), "run_path") => Some(NamespaceSource::PrivateExecution),
+        (None | Some("inspect"), "currentframe") => Some(NamespaceSource::Factory),
+        (None | Some("sys"), "_getframe") => Some(NamespaceSource::Factory),
+        (None | Some("sys"), "setprofile") => Some(NamespaceSource::Callback),
+        (None | Some("sys"), "settrace") => Some(NamespaceSource::Callback),
         _ => None,
+    }
+}
+
+pub fn namespace_members(module: &str) -> &'static [&'static str] {
+    match module {
+        "inspect" => &["currentframe"],
+        "runpy" => &["run_module", "run_path"],
+        "sys" => &["_getframe", "setprofile", "settrace"],
+        _ => &[],
     }
 }
 

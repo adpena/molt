@@ -3561,6 +3561,19 @@ these overlapping schedules and the cost of a Rust incremental solver remain ope
 
 ### Discovery and entry resolution contract
 
+A build can declare a caller that source analysis cannot see. For each
+`SupportRole::Explicit` module ID, namespace settlement joins a possible
+observation of that module's globals into the same premise as a source
+reflection. A caller can request fresh execution and inspect the result
+without an attribute read in the module. A package parent or dependency
+does not inherit this property merely by being in the closure. HF-956
+measures the consequence of omitting the fact. The other source of the same fact is
+a reached private execution capability. The qualified callable catalog
+classifies namespace effects for both exact and computed member reads.
+Discovery uses its existing reflection rows. A runtime-selected body
+requires an unbounded target set until the program proves a smaller one.
+The registry still admits exactly the same modules.
+
 This contract governs the Rust port of entry resolution and module discovery
 (slice 1a, then 1b). The pinned CPython of the target minor is the oracle.
 The Python discovery that the port replaces is a subject, never an oracle.

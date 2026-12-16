@@ -271,6 +271,14 @@ fn profile_roots_and_reached_spawn_share_the_execution_graph() {
         cold.support_roots[&SupportRole::Core],
         BTreeSet::from([cold.sources["foundation"].input.id])
     );
+    assert!(
+        cold.sources["included.child"]
+            .input
+            .premise
+            .namespace_reflected
+    );
+    assert!(!cold.sources["included"].input.premise.namespace_reflected);
+    assert!(!cold.sources["foundation"].input.premise.namespace_reflected);
     assert!(!names.contains("multiprocessing"));
     assert!(!cold.support_roots.contains_key(&SupportRole::Spawn));
     assert!(cold.lowering_projection().is_some());

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 import json
 import tarfile
 import os
@@ -1935,8 +1936,12 @@ def test_daily_harvest_keeps_unique_evidence_and_batches_repository_blob_checks(
 ):
     from collections import Counter
     from tests.process_guard_common import ModuleView
+    from molt import checkout_state
     from tools import disk_guard
 
+    # Exercise both deduplication and live-reader exclusion even when
+    # every registry and task hashes to the same physical stripe.
+    monkeypatch.setattr(checkout_state, "lock_stripe", lambda _: "000")
     now, tasks = _evidence_harvest_fixture(tmp_path)
     reads, commands = Counter(), []
     open_path, popen = Path.open, coordination_records.subprocess.Popen
@@ -2094,14 +2099,14 @@ def test_reactivated_task_cannot_be_harvested_from_a_stale_snapshot(
     reactivated = False
 
     @contextmanager
-    def reactivate_before_admission(root, **kwargs):
+    def reactivate_before_admission(root: Path, *related: Path) -> Iterator[bool]:
         nonlocal reactivated
         if root == tasks["idle"] and not reactivated:
             reactivated = True
             agent_coordination.update_task(
                 tmp_path, "idle", status="running", fields={}
             )
-        with original(root, **kwargs) as admitted:
+        with original(root, *related) as admitted:
             yield admitted
 
     monkeypatch.setattr(
@@ -2120,9 +2125,13 @@ def test_reactivated_task_cannot_be_harvested_from_a_stale_snapshot(
 def test_active_reference_in_another_checkout_protects_task_evidence(
     tmp_path, monkeypatch
 ):
+    from molt import checkout_state
     from tools import disk_guard
     from tests.tools.test_disk_guard import _registered_worktree_scope
 
+    # Exercise both deduplication and live-reader exclusion even when
+    # every registry and task hashes to the same physical stripe.
+    monkeypatch.setattr(checkout_state, "lock_stripe", lambda _: "000")
     scope, main, linked = _registered_worktree_scope(tmp_path)
     now, tasks = _evidence_harvest_fixture(linked)
     payload = b"preserve cross-lane evidence" * 65536

@@ -502,14 +502,14 @@ simpleir_runtime_qualified_callable = [
     { qualified = "builtins.__import__", symbol = "molt_importlib_import_transaction" },
     { qualified = "importlib.import_module", symbol = "molt_importlib_import_module" },
     { qualified = "importlib.reload", symbol = "molt_importlib_reload" },
-    { qualified = "runpy.run_module", symbol = "molt_runpy_run_module" },
-    { qualified = "runpy.run_path", symbol = "molt_runpy_run_path" },
-    { qualified = "inspect.currentframe", symbol = "molt_inspect_currentframe" },
-    { qualified = "sys._getframe", symbol = "molt_getframe" },
+    { qualified = "runpy.run_module", symbol = "molt_runpy_run_module", namespace_source = "PrivateExecution" },
+    { qualified = "runpy.run_path", symbol = "molt_runpy_run_path", namespace_source = "PrivateExecution" },
+    { qualified = "inspect.currentframe", symbol = "molt_inspect_currentframe", namespace_source = "Factory" },
+    { qualified = "sys._getframe", symbol = "molt_getframe", namespace_source = "Factory" },
     { qualified = "sys.getprofile", symbol = "molt_sys_getprofile" },
     { qualified = "sys.gettrace", symbol = "molt_sys_gettrace" },
-    { qualified = "sys.setprofile", symbol = "molt_sys_setprofile" },
-    { qualified = "sys.settrace", symbol = "molt_sys_settrace" },
+    { qualified = "sys.setprofile", symbol = "molt_sys_setprofile", namespace_source = "Callback" },
+    { qualified = "sys.settrace", symbol = "molt_sys_settrace", namespace_source = "Callback" },
 ]
 # Python reflection gateways that can acquire any protected callable without
 # spelling its qualified name at the access site. These share the generated

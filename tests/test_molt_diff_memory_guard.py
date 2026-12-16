@@ -161,6 +161,29 @@ def _configure_guard(
     return config
 
 
+def test_differential_capture_preserves_descriptors_and_full_streams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_diff_module()
+    _configure_guard(
+        module, monkeypatch, tmp_path, process_gb=0.25, tree_gb=0.5, global_gb=1.0
+    )
+    script = """
+import os, stat, sys
+if os.name == "posix":
+    assert all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (1, 2))
+for _ in range(8):
+    sys.stdout.buffer.write(b'x' * 65537)
+    sys.stderr.buffer.write(b'y' * 65537)
+"""
+    result = module._run_subprocess(
+        [sys.executable, "-c", script], env=os.environ.copy(), timeout=10.0
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "x" * (8 * 65537)
+    assert result.stderr == "y" * (8 * 65537)
+
+
 def test_run_subprocess_guard_kills_fast_allocator(tmp_path: Path, monkeypatch) -> None:
     module = _load_diff_module()
     _configure_guard(
@@ -636,17 +659,19 @@ def test_metadata_stdlib_profile_is_validated(tmp_path: Path) -> None:
     source = tmp_path / "case.py"
 
     source.write_text("# MOLT_META: stdlib_profile=full\n", encoding="utf-8")
-    assert module._metadata_stdlib_profile(str(source)) == ("full", None)
+    assert module.test_policy.parse_metadata(source).stdlib_profile == "full"
 
     source.write_text("# MOLT_META: stdlib_profile=wide\n", encoding="utf-8")
-    profile, error = module._metadata_stdlib_profile(str(source))
-    assert profile is None
-    assert error == "MOLT_META stdlib_profile contains unknown values: wide"
+    with pytest.raises(
+        ValueError, match="MOLT_META stdlib_profile contains unknown values: wide"
+    ):
+        module.test_policy.parse_metadata(source)
 
     source.write_text("# MOLT_META: stdlib_profile=full,micro\n", encoding="utf-8")
-    profile, error = module._metadata_stdlib_profile(str(source))
-    assert profile is None
-    assert error == "MOLT_META stdlib_profile must select exactly one value"
+    with pytest.raises(
+        ValueError, match="MOLT_META stdlib_profile must select exactly one value"
+    ):
+        module.test_policy.parse_metadata(source)
 
 
 def test_diff_rlimit_defaults_to_adaptive_process_budget(monkeypatch) -> None:

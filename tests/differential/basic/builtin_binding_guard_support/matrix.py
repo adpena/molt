@@ -1,3 +1,4 @@
+# MOLT_ENV: PYTHONPATH=src:tests/differential/basic
 """Shadow len, int and isinstance through every namespace path (HF-79).
 
 The suspended probes specialize builtin calls behind a guard on the module
