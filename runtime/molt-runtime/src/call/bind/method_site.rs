@@ -20,7 +20,7 @@ use molt_codegen_abi::{
     METHOD_SITE_FUNCTION_OFFSET, METHOD_SITE_GENERIC_CLASS, METHOD_SITE_LOOKUP_OFFSET,
     METHOD_SITE_MAX_DEFAULTS, METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET,
     METHOD_SITE_NAME_OFFSET, METHOD_SITE_NO_DICT, METHOD_SITE_REGISTERED_OFFSET,
-    METHOD_SITE_SHAPE_OFFSET, METHOD_SITE_TYPE_ID_OFFSET, METHOD_SITE_VERSION_OFFSET,
+    METHOD_SITE_SHAPE_OFFSET, METHOD_SITE_VERSION_OFFSET,
 };
 use std::sync::Mutex;
 
@@ -69,23 +69,19 @@ impl Record {
         MethodSiteState::of_class_word(unsafe { self.word(METHOD_SITE_CLASS_OFFSET) })
     }
 
-    /// A `Mono` record names `recv_ptr`'s class: the same class word (zero
-    /// for a builtin type) and the same header type id.
+    /// A `Mono` record names `recv_ptr`'s class edge.
     unsafe fn names_class_of(self, recv_ptr: *mut u8) -> bool {
         unsafe {
             self.state() == MethodSiteState::Mono
                 && self.word(METHOD_SITE_CLASS_OFFSET) == object_class_bits(recv_ptr)
-                && self.word(METHOD_SITE_TYPE_ID_OFFSET) == u64::from(object_type_id(recv_ptr))
         }
     }
 
-    /// A `Mono` record's class changed its layout since the fill. A builtin
-    /// type never does: nothing writes its special methods.
+    /// A `Mono` record's class changed its layout since the fill.
     unsafe fn stale(self) -> bool {
         unsafe {
             let class_bits = self.word(METHOD_SITE_CLASS_OFFSET);
             self.state() == MethodSiteState::Mono
-                && class_bits != 0
                 && obj_from_bits(class_bits).as_ptr().is_none_or(|class| {
                     class_layout_version_bits(class) != self.word(METHOD_SITE_VERSION_OFFSET)
                 })
@@ -98,7 +94,6 @@ impl Record {
             let previous = self.replace(&Fill {
                 class_bits: METHOD_SITE_GENERIC_CLASS,
                 shape: 0,
-                type_id: 0,
                 version: 0,
                 dict_offset: METHOD_SITE_NO_DICT,
                 func_bits: 0,
@@ -133,7 +128,6 @@ impl Record {
             let previous = self.owned_edges();
             self.set(METHOD_SITE_CLASS_OFFSET, fill.class_bits);
             self.set(METHOD_SITE_SHAPE_OFFSET, fill.shape);
-            self.set(METHOD_SITE_TYPE_ID_OFFSET, fill.type_id);
             self.set(METHOD_SITE_VERSION_OFFSET, fill.version);
             self.set(METHOD_SITE_DICT_OFFSET, fill.dict_offset);
             self.set(METHOD_SITE_FUNCTION_OFFSET, fill.func_bits);
@@ -226,10 +220,8 @@ struct CallPlan {
 
 /// A record's new contents. Every edge is owned.
 struct Fill {
-    /// Zero for a builtin type, which `type_id` names.
     class_bits: u64,
     shape: u64,
-    type_id: u64,
     version: u64,
     dict_offset: u64,
     func_bits: u64,
@@ -443,8 +435,7 @@ unsafe fn fill(
         inc_ref_bits(py, info.func_bits);
         let previous = record.replace(&Fill {
             class_bits: info.class_bits,
-            shape: method_site_header_shape(header.aux_kind, header.size_class),
-            type_id: u64::from(object_type_id(recv_ptr)),
+            shape: method_site_header_shape(header.size_class),
             version: info.class_version,
             dict_offset,
             func_bits: info.func_bits,
@@ -583,45 +574,6 @@ unsafe fn operator_function(
     }
 }
 
-/// Fill an item-site record for an exact builtin receiver: its type id and
-/// shape, class zero and the type's own subscript entry. The shape's
-/// auxiliary kind must hold no class edge, so the type id alone names the
-/// class and no subclass instance shares the shape.
-///
-/// # Safety
-/// `recv_ptr` is live; the GIL is held.
-unsafe fn fill_exact_builtin(
-    py: &PyToken<'_>,
-    record: Record,
-    recv_ptr: *mut u8,
-    kind: crate::object::ops::ExactSubscript,
-) {
-    unsafe {
-        let header = &*header_from_obj_ptr(recv_ptr);
-        if !matches!(
-            header.aux_kind,
-            molt_codegen_abi::HeaderAuxKind::None | molt_codegen_abi::HeaderAuxKind::StateInline
-        ) {
-            return;
-        }
-        let previous = record.replace(&Fill {
-            class_bits: 0,
-            shape: method_site_header_shape(header.aux_kind, header.size_class),
-            type_id: u64::from(object_type_id(recv_ptr)),
-            version: 0,
-            dict_offset: METHOD_SITE_NO_DICT,
-            func_bits: 0,
-            plan: CallPlan {
-                entry: kind.site_entry(),
-                arity: 2,
-                ..CallPlan::default()
-            },
-        });
-        record.register(py);
-        release_edges(py, previous);
-    }
-}
-
 /// C-ABI entry for an item-read site's miss: CPython's `BINARY_SUBSCR` after
 /// its specialization missed (design 78 section 5.13). The miss moves the
 /// record along `MethodSiteState`:
@@ -633,10 +585,12 @@ unsafe fn fill_exact_builtin(
 ///   a receiver whose entry no record holds  -> Generic
 /// ```
 ///
-/// The entry is an exact builtin container's own subscript, or the plain
-/// `__getitem__` function the receiver's type holds, which this entry then
-/// calls with no bound method. Every other read takes `molt_index`. The
-/// site's code reads a `Generic` record and never calls this entry again.
+/// The site's code calls this entry only for a receiver whose header can
+/// carry a class edge, so an exact builtin never moves the state. The entry
+/// is the plain `__getitem__` function the receiver's class holds, which this
+/// entry then calls with no bound method. Every other read takes
+/// `molt_index`. The site's code reads a `Generic` record and never calls
+/// this entry again.
 pub(crate) fn molt_item_site_miss_attached_body(
     _py: &crate::PyToken<'_>,
     record_bits: u64,
@@ -688,15 +642,11 @@ unsafe fn item_site_transition(
             MethodSiteState::Mono => record.names_class_of(recv_ptr) && record.stale(),
         };
         let mut function = None;
-        if resolves {
-            let type_id = object_type_id(recv_ptr);
-            if crate::object::iterable::builtin_receiver(py, recv_ptr) {
-                if let Some(kind) = crate::object::ops::ExactSubscript::of_type_id(type_id) {
-                    fill_exact_builtin(py, record, recv_ptr, kind);
-                }
-            } else if type_id != crate::TYPE_ID_FOREIGN {
-                function = operator_function(py, record, recv_ptr)?;
-            }
+        if resolves
+            && object_type_id(recv_ptr) != crate::TYPE_ID_FOREIGN
+            && !crate::object::iterable::builtin_receiver(py, recv_ptr)
+        {
+            function = operator_function(py, record, recv_ptr)?;
         }
         // Every path that left no current record for this receiver's class
         // ends the specialization.

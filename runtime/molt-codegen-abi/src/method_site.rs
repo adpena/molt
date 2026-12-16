@@ -33,26 +33,26 @@ use crate::thread_record::{
 use crate::word::WordComparison;
 use crate::{
     CLASS_LAYOUT_VERSION_OFFSET, HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAGS_OFFSET,
-    HEADER_FLAGS_SIZE_CLASS_SHIFT, HEADER_SIZE_CLASS_AUX_KIND_SHIFT, HEADER_TYPE_ID_OFFSET,
-    HeaderAuxKind, METHOD_SITE_ARITY_OFFSET, METHOD_SITE_CLASS_OFFSET,
-    METHOD_SITE_DEFAULT_COUNT_OFFSET, METHOD_SITE_DEFAULTS_OFFSET, METHOD_SITE_DICT_OFFSET,
-    METHOD_SITE_EMPTY_CLASS, METHOD_SITE_ENTRY_OFFSET, METHOD_SITE_FUNCTION_OFFSET,
-    METHOD_SITE_GENERIC_CLASS, METHOD_SITE_LOOKUP_ENTER, METHOD_SITE_LOOKUP_EXIT,
-    METHOD_SITE_LOOKUP_GETITEM, METHOD_SITE_LOOKUP_OFFSET, METHOD_SITE_LOOKUP_ORDINARY,
-    METHOD_SITE_MAX_DEFAULTS, METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET,
-    METHOD_SITE_NAME_OFFSET, METHOD_SITE_NO_DICT, METHOD_SITE_RECORD_BYTES,
-    METHOD_SITE_REGISTERED_OFFSET, METHOD_SITE_SHAPE_OFFSET, METHOD_SITE_TYPE_ID_OFFSET,
-    METHOD_SITE_VERSION_OFFSET, THREAD_RECORD_PENDING_INVOCATION_OFFSET,
+    HEADER_FLAGS_SIZE_CLASS_SHIFT, HEADER_SIZE_CLASS_AUX_KIND_SHIFT, HeaderAuxKind,
+    METHOD_SITE_ARITY_OFFSET, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_DEFAULT_COUNT_OFFSET,
+    METHOD_SITE_DEFAULTS_OFFSET, METHOD_SITE_DICT_OFFSET, METHOD_SITE_EMPTY_CLASS,
+    METHOD_SITE_ENTRY_OFFSET, METHOD_SITE_FUNCTION_OFFSET, METHOD_SITE_GENERIC_CLASS,
+    METHOD_SITE_LOOKUP_ENTER, METHOD_SITE_LOOKUP_EXIT, METHOD_SITE_LOOKUP_GETITEM,
+    METHOD_SITE_LOOKUP_OFFSET, METHOD_SITE_LOOKUP_ORDINARY, METHOD_SITE_MAX_DEFAULTS,
+    METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET, METHOD_SITE_NAME_OFFSET,
+    METHOD_SITE_NO_DICT, METHOD_SITE_RECORD_BYTES, METHOD_SITE_REGISTERED_OFFSET,
+    METHOD_SITE_SHAPE_OFFSET, METHOD_SITE_VERSION_OFFSET, THREAD_RECORD_PENDING_INVOCATION_OFFSET,
 };
 
 /// The state of a method-site record, which its class word holds (design 78
 /// section 5.13). Every site starts `Empty`. A miss fills `Mono`: one
-/// receiver class and its resolved entry (class zero with a type id for a
-/// builtin type). A method site refills `Mono` on each miss. An item site
-/// moves to `Generic` on its first receiver of another class, on a receiver
-/// whose `__getitem__` no record can hold, and on a same-class miss the
-/// class's layout version does not explain. `Generic` is terminal: the site's
-/// code takes the operation's generic read with no miss call.
+/// receiver class and its resolved entry. A method site refills `Mono` on
+/// each miss. An item site's record sees only receivers whose header can
+/// carry a class edge; an exact builtin never reaches it. It moves to
+/// `Generic` on its first receiver of another class, on a receiver whose
+/// `__getitem__` no record can hold, and on a same-class miss the class's
+/// layout version does not explain. `Generic` is terminal: the site's code
+/// takes the operation's generic read with no miss call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MethodSiteState {
     Empty,
@@ -141,9 +141,10 @@ impl MethodSiteLookup {
     }
 }
 
-/// The shape word of an object with this auxiliary kind and size class.
-pub const fn method_site_header_shape(aux_kind: HeaderAuxKind, size_class: u16) -> u64 {
-    ((aux_kind.code() as u64) << HEADER_SIZE_CLASS_AUX_KIND_SHIFT) | size_class as u64
+/// The shape word of an object whose auxiliary word holds its class inline.
+pub const fn method_site_header_shape(size_class: u16) -> u64 {
+    ((HeaderAuxKind::ClassInline.code() as u64) << HEADER_SIZE_CLASS_AUX_KIND_SHIFT)
+        | size_class as u64
 }
 
 /// The size of the record of a site whose attribute name is `name_len`
@@ -258,54 +259,35 @@ pub fn generate_method_site_load<B: MethodSiteBuilder>(
     b.get(callable)
 }
 
-/// Require that `receiver` is an object of the record's class; answer the
-/// object's address. The record names the class as the header does:
-///
-/// - a class edge: the header's inline class word equals the record's class
-///   and the class is at the record's layout version. The class word covers
-///   `__class__` assignment on the instance. The version covers a write to the
-///   class's namespace or to any base's: `class_bump_layout_version` bumps
-///   every subclass (HF-812). Its writers are the special-method writers of
-///   design 78 section 5.14.
-/// - class zero: the builtin type the header's type id selects, with no class
-///   edge (the shape's auxiliary kind holds none). A builtin type is
-///   immutable, so nothing can write its special methods: the record carries
-///   no version.
-///
-/// The type id comes first: an empty record's is zero, which no object has,
-/// so no other word of an empty record is read against a receiver.
+/// Require that `receiver` is an object whose header shape and class equal
+/// the record's and whose class is at the record's layout version; answer
+/// the object's address. The class word covers `__class__` assignment on the
+/// instance. The layout version covers a write to the class's namespace or
+/// to any base's: `class_bump_layout_version` bumps every subclass (HF-812).
 fn require_record_class<B: MethodSiteBuilder>(
     b: &mut B,
     record: B::Word,
     receiver: B::Word,
 ) -> B::Word {
-    use WordComparison::{Equal, NotEqual};
+    use WordComparison::Equal;
     let is_object = generate_has_tag(b, receiver, BoxTag::Ptr);
     b.require(is_object);
     let object = crate::boxed_word::generate_ptr_payload(b, receiver);
-    let type_id = b.load_header_u32(object, HEADER_TYPE_ID_OFFSET);
-    let expected_type_id = b.load_word(record, METHOD_SITE_TYPE_ID_OFFSET);
-    let same_type_id = b.compare(Equal, type_id, expected_type_id);
-    b.require(same_type_id);
     let header = b.load_word(object, HEADER_FLAGS_OFFSET);
     let shape = b.shift_right_arithmetic(header, HEADER_FLAGS_SIZE_CLASS_SHIFT);
     let expected_shape = b.load_word(record, METHOD_SITE_SHAPE_OFFSET);
     let same_shape = b.compare(Equal, shape, expected_shape);
     b.require(same_shape);
+    let class_word = crate::object_lifecycle::load_inline_aux_word(b, object, header);
+    let class = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
     let expected_class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
-    let zero = b.constant(0);
-    let has_edge = b.compare(NotEqual, expected_class, zero);
-    b.if_then(has_edge, |b| {
-        let class_word = crate::object_lifecycle::load_inline_aux_word(b, object, header);
-        let class = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
-        let same_class = b.compare(Equal, class, expected_class);
-        b.require(same_class);
-        let class_object = crate::boxed_word::generate_ptr_payload(b, class);
-        let version = b.load_word(class_object, CLASS_LAYOUT_VERSION_OFFSET);
-        let expected_version = b.load_word(record, METHOD_SITE_VERSION_OFFSET);
-        let same_version = b.compare(Equal, version, expected_version);
-        b.require(same_version);
-    });
+    let same_class = b.compare(Equal, class, expected_class);
+    b.require(same_class);
+    let class_object = crate::boxed_word::generate_ptr_payload(b, class);
+    let version = b.load_word(class_object, CLASS_LAYOUT_VERSION_OFFSET);
+    let expected_version = b.load_word(record, METHOD_SITE_VERSION_OFFSET);
+    let same_version = b.compare(Equal, version, expected_version);
+    b.require(same_version);
     object
 }
 
@@ -426,18 +408,15 @@ pub fn generate_method_site_call<B: MethodSiteBuilder>(
 /// are borrowed.
 ///
 /// ```text
-///   hit:  receiver's class is the record's (`require_record_class`)
-///     builtin class (no function): the type's own slot primitive
-///           -> entry(context, receiver, args..)    (borrows; no type dispatch)
-///     compiled function: the record holds an admitted entry
+///   hit:  receiver's shape, class and layout version equal the record's;
+///         the record holds an admitted entry
 ///           -> entry(context, receiver, args..)    (no lookup, no bound method)
 ///   miss: cold(), the operation's generic runtime entry, which fills the record
 /// ```
 ///
 /// Ensures: on the inline path the receiver, the arguments and the record's
 /// function are retained only after every check passed, so the miss sees
-/// its inputs as the call left them. A builtin primitive borrows its words,
-/// as the generic entry does, and runs no frame.
+/// its inputs as the call left them.
 pub fn generate_special_site_call<B: MethodSiteBuilder>(
     b: &mut B,
     thread: B::Word,
@@ -446,31 +425,20 @@ pub fn generate_special_site_call<B: MethodSiteBuilder>(
     args: &[B::Word],
     cold: impl FnOnce(&mut B) -> B::Word,
 ) -> B::Word {
-    use WordComparison::{Equal, NotEqual};
     let result = b.local();
     b.attempt(
         |b| {
             require_record_class(b, record, receiver);
+            let (entry, appended) = admit_record_entry(b, thread, record, args.len() + 1);
             let function = b.load_word(record, METHOD_SITE_FUNCTION_OFFSET);
-            let zero = b.constant(0);
-            let primitive = b.compare(Equal, function, zero);
-            b.if_then(primitive, |b| {
-                let entry = b.load_word(record, METHOD_SITE_ENTRY_OFFSET);
-                let returned = b.call_entry(entry, receiver, args, &[]);
-                b.set(result, returned);
-            });
-            let compiled = b.compare(NotEqual, function, zero);
-            b.if_then(compiled, |b| {
-                let (entry, appended) = admit_record_entry(b, thread, record, args.len() + 1);
-                b.retain(function);
-                b.retain(receiver);
-                for &arg in args {
-                    b.retain(arg);
-                }
-                dispatch_record_entry(
-                    b, thread, record, entry, appended, function, receiver, args, result,
-                );
-            });
+            b.retain(function);
+            b.retain(receiver);
+            for &arg in args {
+                b.retain(arg);
+            }
+            dispatch_record_entry(
+                b, thread, record, entry, appended, function, receiver, args, result,
+            );
         },
         |b| {
             let returned = cold(b);
@@ -480,14 +448,23 @@ pub fn generate_special_site_call<B: MethodSiteBuilder>(
     b.get(result)
 }
 
-/// An item read `sequence[index]` at an operator site, owned: the shared
-/// read of the exact builtins `containers` admits first, so a builtin
-/// receiver takes exactly the instructions it took before. Then the record's
-/// state: `Generic` takes `generic`, the operation's generic read
-/// (`molt_getitem_method(sequence, index)`), with one compare more than a
-/// site without a record; otherwise the record's `__getitem__` call, whose
-/// miss is `cold` (`molt_item_site_miss(record, sequence, index)`), which
-/// moves the record along `MethodSiteState`. Both words are borrowed.
+/// An item read `sequence[index]` at an operator site, owned. The receiver's
+/// header decides the path once:
+///
+/// ```text
+///   not an object                      -> generic(sequence, index)
+///   exact list or tuple, inline int    -> the shared list item read
+///   no class edge (an exact builtin)   -> generic       ; no record word read
+///   a class edge, record Generic       -> generic       ; one compare more
+///   a class edge, otherwise            -> the record's __getitem__ call,
+///                                         whose miss is cold
+/// ```
+///
+/// `generic` is the operation's generic read (`molt_getitem_method(sequence,
+/// index)`). `cold` is `molt_item_site_miss(record, sequence, index)`, which
+/// moves the record along `MethodSiteState`. A record never sees an exact
+/// builtin, so a builtin read leaves the state as it was. `record` and
+/// `thread` are read only on the class-edge path. Both words are borrowed.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::TargetUsizeBuilder>(
     b: &mut B,
@@ -497,26 +474,47 @@ pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::Targe
     index: B::Word,
     containers: crate::list_item::ItemContainers,
     locking: crate::list_item::ListLocking,
-    generic: impl FnOnce(&mut B) -> B::Word,
+    generic: impl Fn(&mut B) -> B::Word,
     cold: impl FnOnce(&mut B) -> B::Word,
 ) -> B::Word {
-    use WordComparison::{Equal, NotEqual};
-    crate::list_item::generate_list_item_get(b, sequence, index, containers, locking, |b| {
-        let result = b.local();
-        let class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
-        let terminal = b.constant(METHOD_SITE_GENERIC_CLASS);
-        let is_generic = b.compare(Equal, class, terminal);
-        b.if_then(is_generic, |b| {
+    use crate::list_item::{
+        generate_may_carry_class, generate_object_item_get, load_object_header,
+    };
+    let result = b.local();
+    b.attempt(
+        |b| {
+            let is_object = generate_has_tag(b, sequence, BoxTag::Ptr);
+            b.require(is_object);
+            let object = load_object_header(b, sequence);
+            let read = generate_object_item_get(b, object, index, containers, locking, |b| {
+                let read = b.local();
+                b.attempt(
+                    |b| {
+                        let may_carry_class = generate_may_carry_class(b, object.flags);
+                        b.require(may_carry_class);
+                        let class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
+                        let terminal = b.constant(METHOD_SITE_GENERIC_CLASS);
+                        let specialized = b.compare(WordComparison::NotEqual, class, terminal);
+                        b.require(specialized);
+                        let returned =
+                            generate_special_site_call(b, thread, record, sequence, &[index], cold);
+                        b.set(read, returned);
+                    },
+                    |b| {
+                        let returned = generic(b);
+                        b.set(read, returned);
+                    },
+                );
+                b.get(read)
+            });
+            b.set(result, read);
+        },
+        |b| {
             let returned = generic(b);
             b.set(result, returned);
-        });
-        let specialized = b.compare(NotEqual, class, terminal);
-        b.if_then(specialized, |b| {
-            let returned = generate_special_site_call(b, thread, record, sequence, &[index], cold);
-            b.set(result, returned);
-        });
-        b.get(result)
-    })
+        },
+    );
+    b.get(result)
 }
 
 #[cfg(test)]

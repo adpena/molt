@@ -661,6 +661,7 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 83 binds the method-site record's receiver type id word, which
 /// names a builtin class with no class edge.
 /// Revision 84 binds the generic method-site state, a terminal class word.
+/// Revision 85 removes the type id word: no record names a builtin type.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",

@@ -1192,17 +1192,25 @@ takes the generic entry.
 **Consumer.** The emitted site, per op:
 
 ```text
-  list or tuple arms of the item read, unchanged
-  generic: the record's class word is the generic state
-        -> molt_getitem_method(receiver, key)        (one compare more than no site)
-  hit:  receiver is an object; type id and shape equal the record's; for a class record
-        also the class word and layout version
-        builtin type (class zero, no function): the type's own subscript entry
-        -> entry(context, receiver, key)             (borrows; no frame, no type switch)
-        compiled function: the record holds an admitted entry
-        -> entry(context, receiver, args..)          (no lookup, no bound method)
+  receiver is not an object        -> molt_getitem_method(receiver, key)
+  list or tuple arms of the item read, on the header word they load
+  header carries no class edge     -> molt_getitem_method(receiver, key)
+                                      (one test of the loaded header word more than no site;
+                                       no record word read)
+  record in the generic state      -> molt_getitem_method(receiver, key)
+  hit:  shape, class word and layout version equal the record's; the record holds an
+        admitted entry -> entry(context, receiver, args..)  (no lookup, no bound method)
   miss: molt_item_site_miss(record, receiver, key), one state step, then the read
 ```
+
+**Which receivers the record sees.** A record holds an entry only for a receiver whose
+header carries a class edge. The list arm has already loaded that header word, so one bit
+test (the auxiliary kind's class lane) decides it. An exact builtin (`dict`, `str`, `range`)
+has no class edge: it takes the generic read and never reads or moves the record. A first
+design filled the record with the builtin type's own subscript entry. Measured on the farm,
+that hit removed at most 12 instructions per read (the `molt_index` wrapper and its type
+switch) and its guard cost about 23, so the builtin entry was deleted with the record's
+type id word (ABI revision 85).
 
 **The record's states** (`molt_codegen_abi::method_site::MethodSiteState`, read from the
 class word; `runtime_abi.toml` owns both sentinels):
@@ -1215,14 +1223,10 @@ class word; `runtime_abi.toml` owns both sentinels):
   Generic                                   terminal
 ```
 
-The entry of a class whose type holds a plain `__getitem__` function is that function's
-compiled entry. The entry of an exact `tuple`, `list` or `dict` is the type's own subscript
-(`ExactSubscript::site_entry`): CPython's `BINARY_SUBSCR_DICT` and `BINARY_SUBSCR_LIST_INT`.
-A builtin type has no possible writer of its special methods, so its record carries no
-version. On wasm32 the entry is the runtime's own slot of the shared table, which the
-site's `call_indirect` reads (spec 0400, "Runtime callable keys and the shared table").
-Any other receiver (a foreign object, a `str`, a `staticmethod` or callable `__getitem__`,
-a header with a side-car class edge) moves the site to `Generic`.
+The entry is the compiled entry of the plain `__getitem__` function the receiver's class
+holds. Any other receiver with a class edge (a foreign object, an immutable builtin class,
+a `staticmethod` or callable `__getitem__`, a header with a side-car class edge) moves the
+site to `Generic`. A site that reads a `dict` and a user class keeps `Mono` for the class.
 
 The machine has no counter and no heuristic. A site that sees one class keeps its entry.
 A site that sees a second class pays one miss and then the generic read plus one compare
@@ -1234,23 +1238,29 @@ sites that see exactly 2 to 4 classes; without that count it is not built.
 and in every pinned CPython 3.15.2 Lib module imported from source was rewritten to record
 `type(a)`, and the programs ran under CPython 3.15.2. A class counts for the record only
 when it reaches the record, that is when the list and tuple arms do not serve it, and only
-when a record can hold its entry (an exact `dict` or a class outside `builtins`):
+when its header carries a class edge (a class outside `builtins`):
 
 | Corpus | Loads | Reach the record | Sites with 1 class | Sites with 2 to 4 | Loads off the dominant class |
 | --- | --- | --- | --- | --- | --- |
 | `tests/benchmarks`, 68 programs | 3,024,431 | 745,637 (24.7%) | 19 | 0 | 0 |
 | `tests/differential` stdlib, basic and pyperformance, 3,463 programs | 711,124 | 371,422 (52.2%) | 2,263 | 8 | 23 (0.003%) |
 
+The census counted an exact `dict` with the classes; the record no longer sees it, so the
+counts are an upper bound.
+
 The 2-to-4 sites are tests that feed one site several mapping classes on purpose
 (`string.Template` lookups, `copy` memos, this section's own differential). A polymorphic
 state would serve 23 loads in 711,124. The count is not material, so `Generic` stays the
-second state. The census did not run Django, SQLGlot, Jinja2 or tinygrad, which are not
-installed in a CPython 3.15.2 environment here; four Molt-only benchmarks and the two
-application benchmarks did not run under CPython.
+second state.
 
-`molt_codegen_abi::method_site::generate_operator_item_get` composes the list item read
-with the state check and `generate_special_site_call`, so both native backends and the
-LLVM wasm32 target emit the same body. The miss is not `molt_method_site_load`.
+The census did not count Django, SQLGlot, Jinja2 or tinygrad. None is installed for
+CPython 3.15.2 on this host, and installing them would add packages outside the project
+environment, which needs owner approval. Four benchmarks did not run under CPython because
+they call Molt intrinsics, and `html5lib` and `sqlglot` benchmarks need those packages.
+
+`molt_codegen_abi::method_site::generate_operator_item_get` composes the list item read,
+the class-edge test, the state check and `generate_special_site_call`, so both native
+backends and the LLVM wasm32 target emit the same body and select only instructions. The miss is not `molt_method_site_load`.
 
 **Instance attributes, second consumer.** Inside `Ints.__getitem__`, `self` is an `Ints`
 or a subclass. The closed world names every class in that family. When each class in the
