@@ -198,21 +198,13 @@ pub(crate) fn list_storage<B: TargetUsizeBuilder>(
     (len, data)
 }
 
-/// A heap object's payload address and its header's flags word.
-#[derive(Clone, Copy)]
-pub(crate) struct ObjectHeader<W> {
-    pub(crate) pointer: W,
-    pub(crate) flags: W,
-}
-
+/// The header flags word of a heap object.
+///
 /// Requires: `object` carries the pointer tag.
-pub(crate) fn load_object_header<B: FrameBuilder>(
-    b: &mut B,
-    object: B::Word,
-) -> ObjectHeader<B::Word> {
+pub(crate) fn load_header_flags<B: FrameBuilder>(b: &mut B, object: B::Word) -> (B::Word, B::Word) {
     let pointer = crate::boxed_word::generate_ptr_payload(b, object);
     let flags = b.load_word(pointer, HEADER_FLAGS_OFFSET);
-    ObjectHeader { pointer, flags }
+    (pointer, flags)
 }
 
 /// Whether the header's auxiliary kind can carry a class edge: an inline
@@ -222,23 +214,16 @@ pub(crate) fn generate_may_carry_class<B: FrameBuilder>(b: &mut B, flags: B::Wor
     compare_immediate(b, WordComparison::NotEqual, class_lane, 0)
 }
 
-/// Require that the object is an exact builtin by its header: no C view, no
-/// sidecar and no class edge.
-fn admit_exact_header<B: FrameBuilder>(b: &mut B, object: ObjectHeader<B::Word>) {
-    let ObjectHeader { pointer, flags } = object;
-    require_clear(b, flags, HEADER_ADMISSION_MASK);
-    let may_carry_class = generate_may_carry_class(b, flags);
+fn exact_sequence_header<B: FrameBuilder>(b: &mut B, sequence: B::Word) -> (B::Word, B::Word) {
+    let (pointer, header) = load_header_flags(b, sequence);
+    require_clear(b, header, HEADER_ADMISSION_MASK);
+    let may_carry_class = generate_may_carry_class(b, header);
     b.if_then(may_carry_class, |b| {
-        require_clear(b, flags, STATE_LANE);
-        let class_word = crate::object_lifecycle::load_inline_aux_word(b, pointer, flags);
+        require_clear(b, header, STATE_LANE);
+        let class_word = crate::object_lifecycle::load_inline_aux_word(b, pointer, header);
         require_clear(b, class_word, HEADER_CLASS_WORD_BITS_MASK);
     });
-}
-
-fn exact_sequence_header<B: FrameBuilder>(b: &mut B, sequence: B::Word) -> (B::Word, B::Word) {
-    let object = load_object_header(b, sequence);
-    admit_exact_header(b, object);
-    (object.pointer, object.flags)
+    (pointer, header)
 }
 
 /// Read and box the current length of an exact list without exposing its
@@ -295,33 +280,7 @@ fn generate_element<B: TargetUsizeBuilder>(
     let is_int = generate_has_tag(b, index, BoxTag::Int);
     b.require(is_int);
     let raw = generate_unbox_inline_int(b, index);
-    let object = load_object_header(b, sequence);
-    admitted_element(b, object, raw, containers)
-}
-
-/// [`generate_element`] for a heap object whose header is loaded.
-fn generate_object_element<B: TargetUsizeBuilder>(
-    b: &mut B,
-    object: ObjectHeader<B::Word>,
-    index: B::Word,
-    containers: ItemContainers,
-) -> Element<B::Word, B::Predicate> {
-    let is_int = generate_has_tag(b, index, BoxTag::Int);
-    b.require(is_int);
-    let raw = generate_unbox_inline_int(b, index);
-    admitted_element(b, object, raw, containers)
-}
-
-/// The element at the inline int `raw` of an exact list or tuple: the
-/// header's admission, the kind and the bounds.
-fn admitted_element<B: TargetUsizeBuilder>(
-    b: &mut B,
-    object: ObjectHeader<B::Word>,
-    raw: B::Word,
-    containers: ItemContainers,
-) -> Element<B::Word, B::Predicate> {
-    admit_exact_header(b, object);
-    let pointer = object.pointer;
+    let (pointer, _) = exact_sequence_header(b, sequence);
     let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
     let kind_is = |b: &mut B, type_id: u32| {
         compare_immediate(b, WordComparison::Equal, kind, u64::from(type_id))
@@ -408,7 +367,17 @@ pub fn generate_list_item_get<B: TargetUsizeBuilder>(
     b.attempt(
         |b| {
             let element = generate_element(b, sequence, index, containers);
-            read_element(b, &element, result);
+            when(b, &element.boxed, |b| {
+                let item = b.load_word(element.slot, 0);
+                b.retain(item);
+                b.set(result, item);
+            });
+            when(b, &element.int, |b| {
+                // A compact int list admits only inline ints.
+                let raw = b.load_word(element.slot, 0);
+                let item = generate_box_inline_int(b, raw);
+                b.set(result, item);
+            });
         },
         |b| {
             let item = cold(b);
@@ -416,52 +385,6 @@ pub fn generate_list_item_get<B: TargetUsizeBuilder>(
         },
     );
     b.get(result)
-}
-
-/// [`generate_list_item_get`] for a heap object whose header is loaded: the
-/// read an operator site tries before it tests the object's class.
-pub(crate) fn generate_object_item_get<B: TargetUsizeBuilder>(
-    b: &mut B,
-    object: ObjectHeader<B::Word>,
-    index: B::Word,
-    containers: ItemContainers,
-    locking: ListLocking,
-    cold: impl FnOnce(&mut B) -> B::Word,
-) -> B::Word {
-    if locking == ListLocking::FreeThreaded {
-        return cold(b);
-    }
-    let result = b.local();
-    b.attempt(
-        |b| {
-            let element = generate_object_element(b, object, index, containers);
-            read_element(b, &element, result);
-        },
-        |b| {
-            let item = cold(b);
-            b.set(result, item);
-        },
-    );
-    b.get(result)
-}
-
-/// Set `result` to the admitted element, owned.
-fn read_element<B: FrameBuilder>(
-    b: &mut B,
-    element: &Element<B::Word, B::Predicate>,
-    result: B::Local,
-) {
-    when(b, &element.boxed, |b| {
-        let item = b.load_word(element.slot, 0);
-        b.retain(item);
-        b.set(result, item);
-    });
-    when(b, &element.int, |b| {
-        // A compact int list admits only inline ints.
-        let raw = b.load_word(element.slot, 0);
-        let item = generate_box_inline_int(b, raw);
-        b.set(result, item);
-    });
 }
 
 /// `list[index] = value`, returning `success` on the fast path (the word the
