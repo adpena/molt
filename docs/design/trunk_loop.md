@@ -1,12 +1,10 @@
 # Trunk proof on the farm
 
-Stage 1, 2026-10-29. Integration owner: Claude integrator. The worker owns
-farm proofs; landing, ledger edits and lane retirement remain with the integrator.
-
-The 2026-11-03 owner correction prioritizes Linux provisioning, then opt-in
-remote execution of the existing landing gates. The queue, runner lock,
-`last-green`, results and push remain on the Mac; no GitHub self-hosted runner
-is registered. Linux execution does not establish Mac or Windows qualification.
+The submitting checkout owns the Git identities. Its command executor
+classifies bounded metadata queries before launching a guard. Commands
+that write evidence retain custody. The farm runs the selected commit.
+The queue, runner lock, `last-green`, results and push remain on the Mac.
+Linux execution qualifies only its own host class.
 
 ## Decision and boundary
 
