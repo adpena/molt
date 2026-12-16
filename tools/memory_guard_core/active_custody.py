@@ -678,7 +678,22 @@ def _read_listed_marker(path: Path, active_dir: Path) -> MarkerRecord | None:
     scan visits that history after the active scan, so it sees the row once.
     """
     record = read_marker_record(path)
-    if record.error is None or path.parent != active_dir:
+    if record.error is None:
+        return record
+    if path.parent != active_dir:
+        # Old archive writers put the entire nested census in the receipt.
+        # A family scan needs only a publisher to exclude a different birth.
+        # Spend at most one extra marker of decode space on this cold path,
+        # retaining neither the oversized body nor any authority to retire it.
+        if record.identity is None:
+            try:
+                if path.lstat().st_size > _MAX_MARKER_BYTES:
+                    payload = read_exact(
+                        path, max_bytes=2 * _MAX_MARKER_BYTES, label="retired guard"
+                    )
+                    return replace(record, guard=_parse_guard_identity(path, payload))
+            except (OSError, ValueError):
+                pass
         return record
     match = _MARKER_NAME.fullmatch(path.name)
     if match is None:

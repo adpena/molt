@@ -936,6 +936,25 @@ def test_retirement_between_listing_and_read_needs_the_exact_terminal_record(
     )
 
 
+def test_oversized_history_can_identify_a_publisher_but_never_close_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    active = _active(tmp_path)
+    done = _marker(active, status="completed")
+    custody.reconcile_active_guard_markers(active, _snapshot(), apply=True)
+    archive = _retired_record(tmp_path, done.name)
+    raw = archive.read_bytes()
+    monkeypatch.setattr(custody, "_MAX_MARKER_BYTES", len(raw) - 1)
+    (record,) = custody.guard_marker_records(active, (10,))
+    assert record.guard is not None and record.guard.started_at_ns == 100
+    assert record.error and record.payload is None and not record.terminal
+    assert custody.read_marker_record(archive).guard is None
+    for damaged in (raw + b"!", raw * 2):
+        archive.write_bytes(damaged)
+        (record,) = custody.guard_marker_records(active, (10,))
+        assert record.guard is None and record.error
+
+
 def test_guard_marker_lookup_reads_active_and_retired_records_of_one_pid(
     tmp_path, monkeypatch
 ):
