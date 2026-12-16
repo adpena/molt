@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::test_machine::{Event, Machine};
-use crate::{HEADER_AUX_KIND_OFFSET, TYPE_ID_LIST, TYPE_ID_STRING};
+use crate::{HEADER_AUX_KIND_OFFSET, HeaderAuxKind, TYPE_ID_LIST, TYPE_ID_STRING};
 
 const OBJECT: u64 = 0x1_0000;
 const VALUE: u64 = 0x2_0000;
@@ -175,7 +175,7 @@ fn every_word_the_inline_slot_does_not_own_takes_the_runtime() {
         }),
         ("classless object behind a sidecar", |m| {
             m.write_bytes(OBJECT, OFFSET, boxed(VALUE), 8);
-            m.object(VALUE, TYPE_ID_OBJECT, 0, 0x4_0000, 0);
+            m.object(VALUE, TYPE_ID_OBJECT, 0, 0, 0);
             m.write_bytes(
                 VALUE,
                 HEADER_AUX_KIND_OFFSET,

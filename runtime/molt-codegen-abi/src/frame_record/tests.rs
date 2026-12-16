@@ -611,7 +611,11 @@ const TASK: u64 = 0x5_0000;
 /// A task whose constructor initialized its persistent record.
 fn stateful_machine() -> (Machine, u64) {
     let mut machine = Machine::new();
-    let base = TASK - crate::HEADER_SIZE_BYTES as u64 - crate::GC_HEAD_BYTES as u64;
+    // The record ends at the sidecar's class edge, the word before the GC head.
+    let base = TASK
+        - crate::HEADER_SIZE_BYTES as u64
+        - crate::GC_HEAD_BYTES as u64
+        - crate::INLINE_AUX_WORD_BYTES as u64;
     machine.write(
         base,
         FrameHeaderField::Flags.offset(),

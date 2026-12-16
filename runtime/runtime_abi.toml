@@ -1600,9 +1600,11 @@ spliced_home_key_spaces = { code_slot = 0, stateful_offset = 1 }
 
 [activation_layout]
 # The optional auxiliary prefix carries state and strong frame edges; raw
-# record words follow it. The runtime allocates and retires the tail.
+# record words follow it. The runtime allocates and retires the tail. The class
+# edge is the last word, at the inline aux word's address, so one load reads
+# the class edge of every aux kind that can carry one.
 sidecar_words = [
-  "class_edge", "poll_fn", "state", "shape", "frame_globals", "frame_builtins",
+  "poll_fn", "state", "shape", "frame_globals", "frame_builtins",
   "frame_code", "frame_awaited", "frame_locals_phase", "frame_bindings",
   "frame_exceptions",
 ]
@@ -1611,6 +1613,7 @@ sidecar_tail = [
   { name = "raised_exception", storage = "target_pointer" },
   { name = "frame_function", storage = "boxed_word" },
   { name = "frame_record", storage = "frame_record" },
+  { name = "class_edge", storage = "aux_word" },
 ]
 generator_words = ["send", "throw", "state", "name", "yield_from", "qualname"]
 generator_edges = ["send", "throw", "name", "yield_from", "qualname"]
@@ -1726,8 +1729,8 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-revision = 81
-fingerprint = "e37d197b5aeed189"
+revision = 82
+fingerprint = "d18b758b8b8f4e2e"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]

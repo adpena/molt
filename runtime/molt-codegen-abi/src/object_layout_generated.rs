@@ -5233,8 +5233,9 @@ impl FrameLocalsState {
     }
 }
 
-/// A compiled poll record ends immediately before the GC head of its task.
-pub const STATEFUL_FRAME_BASE_FROM_TASK_PAYLOAD: i32 = -HEADER_SIZE_BYTES - GC_HEAD_BYTES as i32;
+/// A compiled poll record ends at the sidecar's class edge, the word
+/// immediately before the GC head of its task (the inline aux word's address).
+pub const STATEFUL_FRAME_BASE_FROM_TASK_PAYLOAD: i32 = inline_aux_payload_offset(true);
 
 /// Physical geometry of a task's auxiliary record for the compiled target.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -5244,6 +5245,7 @@ pub struct AuxSidecarLayout {
     pub raised_exception: usize,
     pub frame_function: usize,
     pub frame_record: usize,
+    pub class_edge: usize,
 }
 
 impl AuxSidecarLayout {
@@ -5260,6 +5262,7 @@ impl AuxSidecarLayout {
             self.raised_exception as u64,
             self.frame_function as u64,
             self.frame_record as u64,
+            self.class_edge as u64,
         ])
     }
 }
@@ -5268,17 +5271,19 @@ pub const fn aux_sidecar_layout(width: crate::PointerWidth) -> AuxSidecarLayout 
     match width {
         crate::PointerWidth::Bits32 => AuxSidecarLayout {
             bytes: 152,
-            extent: 88,
-            raised_exception: 92,
-            frame_function: 96,
-            frame_record: 104,
+            extent: 80,
+            raised_exception: 84,
+            frame_function: 88,
+            frame_record: 96,
+            class_edge: 144,
         },
         crate::PointerWidth::Bits64 => AuxSidecarLayout {
             bytes: 160,
-            extent: 88,
-            raised_exception: 96,
-            frame_function: 104,
-            frame_record: 112,
+            extent: 80,
+            raised_exception: 88,
+            frame_function: 96,
+            frame_record: 104,
+            class_edge: 152,
         },
         crate::PointerWidth::Unknown => panic!("auxiliary sidecar requires a target pointer width"),
     }
@@ -5290,7 +5295,6 @@ macro_rules! define_aux_sidecar {
     ($word:ty $(,)?) => {
         #[repr(C)]
         pub(crate) struct MoltAuxSidecar {
-            pub(crate) class_edge: $word,
             pub(crate) poll_fn: $word,
             pub(crate) state: $word,
             pub(crate) shape: $word,
@@ -5305,6 +5309,7 @@ macro_rules! define_aux_sidecar {
             raised_exception: ::core::sync::atomic::AtomicPtr<u8>,
             frame_function: $word,
             frame_record: [$word; $crate::FRAME_RECORD_HEADER_WORDS],
+            pub(crate) class_edge: $word,
         }
         const _: () = {
             use ::core::mem::{align_of, offset_of, size_of};
@@ -5315,12 +5320,18 @@ macro_rules! define_aux_sidecar {
             assert!(
                 offset_of!(MoltAuxSidecar, frame_record)
                     + $crate::FRAME_RECORD_HEADER_BYTES as usize
-                    == layout.bytes
+                    == offset_of!(MoltAuxSidecar, class_edge)
+            );
+            assert!(offset_of!(MoltAuxSidecar, class_edge) + size_of::<$word>() == layout.bytes);
+            assert!(
+                layout.bytes as i32 - offset_of!(MoltAuxSidecar, class_edge) as i32
+                    == $crate::INLINE_AUX_WORD_BYTES as i32
             );
             assert!(offset_of!(MoltAuxSidecar, extent) == layout.extent);
             assert!(offset_of!(MoltAuxSidecar, raised_exception) == layout.raised_exception);
             assert!(offset_of!(MoltAuxSidecar, frame_function) == layout.frame_function);
             assert!(offset_of!(MoltAuxSidecar, frame_record) == layout.frame_record);
+            assert!(offset_of!(MoltAuxSidecar, class_edge) == layout.class_edge);
         };
     };
 }
@@ -7372,13 +7383,13 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xe37d197b5aeed189;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 81;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xd18b758b8b8f4e2e;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 82;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_e37d197b5aeed189_", $mode, "_v81")
+        concat!("molt_generated_object_abi_d18b758b8b8f4e2e_", $mode, "_v82")
     };
 }

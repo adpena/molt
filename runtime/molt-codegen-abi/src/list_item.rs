@@ -75,7 +75,7 @@ use crate::{
 };
 
 /// The packed discriminator distinguishes inline class and state storage.
-const CLASS_LANE: u64 = (HeaderAuxKind::ClassInline.code() as u64) << HEADER_FLAGS_AUX_KIND_SHIFT;
+use crate::object_lifecycle::CLASS_LANE;
 const STATE_LANE: u64 = (HeaderAuxKind::StateInline.code() as u64) << HEADER_FLAGS_AUX_KIND_SHIFT;
 const HEADER_ADMISSION_MASK: u64 =
     HEADER_FLAG_HAS_ABI_VIEW as u64 | (HEADER_FLAGS_AUX_KIND_MASK & !(CLASS_LANE | STATE_LANE));
@@ -202,10 +202,12 @@ fn exact_sequence_header<B: FrameBuilder>(b: &mut B, sequence: B::Word) -> (B::W
     let pointer = crate::boxed_word::generate_ptr_payload(b, sequence);
     let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
     require_clear(b, header, HEADER_ADMISSION_MASK);
+    // The class lane is set for ClassInline and Sidecar, and both keep the
+    // class edge at the inline aux word's address: one load decides
+    // exactness whatever storage the allocator chose.
     let class_lane = b.and(header, CLASS_LANE);
     let may_carry_class = compare_immediate(b, WordComparison::NotEqual, class_lane, 0);
     b.if_then(may_carry_class, |b| {
-        require_clear(b, header, STATE_LANE);
         let class_word = crate::object_lifecycle::load_inline_aux_word(b, pointer, header);
         require_clear(b, class_word, HEADER_CLASS_WORD_BITS_MASK);
     });
