@@ -1248,7 +1248,19 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
         ),
     ];
     // A lazy declaration cannot prune a branch on the provider's current value.
-    let deferred: [(&str, CallbackWritable, &[&str]); 2] = [
+    let deferred: [(&str, CallbackWritable, &[&str]); 4] = [
+        // Reading the deferred binding may run the provider after the
+        // assignment. Its initializer can set the importing module's flag.
+        (
+            "lazy import writer\nenabled = False\nalias = writer\nif enabled:\n    import required\n",
+            CallbackWritable::ALL,
+            &["writer", "required"],
+        ),
+        (
+            "lazy from writer import member as trigger\nenabled = False\nalias = trigger\nif enabled:\n    import required\n",
+            CallbackWritable::ALL,
+            &["writer", "writer.member", "required"],
+        ),
         (
             "lazy from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
             CallbackWritable::ALL,

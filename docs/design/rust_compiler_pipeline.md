@@ -3608,6 +3608,14 @@ patched stdlib, not exceptions.
 
 ## Phase 1 progress
 
+- HF-1164 (2026-12-16). The scope walk records which global slots an
+  explicit lazy declaration can populate. A semantic lookup through globals
+  can run an initializer after reading the binding and before the next
+  operation. The existing import effect invalidates callback-writable facts
+  there. A local variable and a capture for a dormant body do not resolve a
+  module slot. This is conservative when a declaration was overwritten.
+  Admission still awaits runtime resolution, raw namespace aliases and retry.
+
 - HF-1166 (2026-12-16). Protocol 51 removes the caller-selected upstream
   module list. The CLI supplies a release root and the Rust filesystem host
   binds the target inventory once before discovery. Each reached member has

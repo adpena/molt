@@ -71,7 +71,7 @@ pub enum EffectKind {
     Operation,
     /// Conversion of a conditional operand, after its evaluation.
     TruthConversion,
-    /// An `import` or `from ... import`.
+    /// An import declaration or the resolution of a deferred binding.
     Import,
     /// `await`, `yield` or `yield from`: other code runs while suspended.
     Suspend,
@@ -478,6 +478,13 @@ impl Builder<'_> {
     fn read(&mut self, name: &str, node: NodeId) {
         let var = self.var(name);
         self.event(Event::Read { var, node });
+        // A semantic load observes the binding before it can run a deferred
+        // initializer. Capturing the environment of a nested scope does not.
+        if matches!(var.storage, Storage::Global | Storage::ClassNamespace)
+            && self.scopes.deferred_globals.contains(name)
+        {
+            self.effect(node, EffectKind::Import);
+        }
     }
 
     fn write(&mut self, name: &str, node: NodeId, source: WriteSource) {
