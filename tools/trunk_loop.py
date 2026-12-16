@@ -3801,7 +3801,7 @@ def require_worker_capacity(
         paths, env=env, artifact_root=root, measure_free_bytes=measure
     )
     if not isinstance(admission, DiskCapacityError):
-        if admission.below_reclaim_target(target, env):
+        if admission.below_reclaim_target(stage, env):
             collect_farm_targets(
                 host,
                 required_free_bytes=reclaim_target_bytes(env),
