@@ -22,6 +22,8 @@ from tools.rust_ir_verifier import (
 from tools.verify_ir_suite import _load_pool_policy
 from tests.process_guard_common import HUNG_CHILD_SOURCE
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def _function_diagnostics(
     name: str,
