@@ -78,6 +78,9 @@ impl molt_codegen_abi::frame_record::FrameBuilder for NativeMethodSiteBuilder<'_
     fn require(&mut self, condition: Value) {
         self.frames.require(condition)
     }
+    fn dispatch(&mut self, value: Value, cases: &[u64], arm: impl FnMut(&mut Self, usize)) {
+        super::frame_record::native_dispatch(self, |b| &mut b.frames, value, cases, arm);
+    }
     fn if_then(&mut self, condition: Value, then: impl FnOnce(&mut Self)) {
         let then_block = self.frames.words.builder.create_block();
         let done = self.frames.words.builder.create_block();

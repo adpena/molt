@@ -309,6 +309,14 @@ pub trait FrameBuilder: RecordWordBuilder {
     /// Inside [`Self::attempt_exits`]'s `fast`: continue only when
     /// `condition` holds.
     fn require(&mut self, condition: Self::Predicate);
+    /// Inside [`Self::attempt_exits`]'s `fast`: run `arm(b, i)` for the
+    /// first `i` with `value == cases[i]`, then continue; when no case
+    /// matches, leave by the exit in force. `cases` is in the dispatch's
+    /// stated order, most likely first: a backend tests the cases in that
+    /// order, lays the first arm out on the straight path, and marks the
+    /// miss cold. An `if_then` chain cannot state this: it merges through
+    /// flag locals whose order the optimizer may change.
+    fn dispatch(&mut self, value: Self::Word, cases: &[u64], arm: impl FnMut(&mut Self, usize));
     fn if_then(&mut self, condition: Self::Predicate, then: impl FnOnce(&mut Self));
     /// Run `body` with `index` counting 0, 1, .. `count - 1`, or down from
     /// `count - 1` when `descending`. `count` may be zero. A code generator

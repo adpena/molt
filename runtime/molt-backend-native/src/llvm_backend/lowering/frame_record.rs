@@ -9,12 +9,12 @@ use crate::codegen_ssa::frame::{self, FrameBody, FramePlacement};
 use crate::llvm_backend::execution_abi::ExecutionBuilderExt;
 #[cfg(feature = "llvm")]
 use crate::llvm_backend::execution_abi::ExecutionModuleExt;
-use inkwell::values::{BasicValue, IntValue, PhiValue, PointerValue};
+use inkwell::values::{BasicValue, InstructionValue, IntValue, PhiValue, PointerValue};
 use molt_codegen_abi::frame_record::{AttemptExit, FrameBuilder, FrameProbe, FrameReservation};
 use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_codegen_abi::list_item::TargetUsizeBuilder;
 use molt_codegen_abi::thread_record::RecordWordBuilder;
-use molt_codegen_abi::word::WordBuilder;
+use molt_codegen_abi::word::{WordBuilder, WordComparison};
 use molt_ir::frame_entry::FrameEntryKind;
 
 impl<'ctx> LlvmBackend<'ctx> {
@@ -209,6 +209,68 @@ fn exit_words<'ctx, E: AttemptExit<IntValue<'ctx>>>(exit: &E) -> (usize, Vec<Int
 }
 
 impl<'ctx> LlvmFrameBuilder<'_, 'ctx> {
+    /// Continue only when `condition` holds; else leave by the exit in force,
+    /// whose words reach it as phi inputs. `weights` (taken, missed) states
+    /// the branch's likelihood when its caller knows it.
+    fn leave_unless(&mut self, condition: IntValue<'ctx>, weights: Option<(u32, u32)>) {
+        let here = self.words.builder.get_insert_block().unwrap();
+        let next = self.block("frame_next");
+        let attempt = self
+            .attempts
+            .last_mut()
+            .expect("require outside a frame attempt");
+        let (index, words) = attempt
+            .in_force
+            .last()
+            .expect("an attempt has an entry exit");
+        let index = *index;
+        if attempt.exits[index].is_none() {
+            let block = self
+                .words
+                .context
+                .append_basic_block(self.function, "frame_slow");
+            self.words.builder.position_at_end(block);
+            let phis = words
+                .iter()
+                .map(|word| {
+                    self.words
+                        .builder
+                        .build_phi(word.get_type(), "exit_word")
+                        .unwrap()
+                })
+                .collect();
+            self.words.builder.position_at_end(here);
+            attempt.exits[index] = Some((block, phis));
+        }
+        let (block, phis) = attempt.exits[index].as_ref().unwrap();
+        for (phi, word) in phis.iter().zip(words) {
+            phi.add_incoming(&[(word, here)]);
+        }
+        let branch = self
+            .words
+            .builder
+            .build_conditional_branch(condition, next, *block)
+            .unwrap();
+        if let Some((taken, missed)) = weights {
+            self.weigh(branch, taken, missed);
+        }
+        self.words.builder.position_at_end(next);
+    }
+
+    /// Attach `!prof branch_weights` (taken, missed) to a conditional branch.
+    fn weigh(&self, branch: InstructionValue<'ctx>, taken: u32, missed: u32) {
+        let context = self.words.context;
+        let i32_type = context.i32_type();
+        let weights = context.metadata_node(&[
+            context.metadata_string("branch_weights").into(),
+            i32_type.const_int(u64::from(taken), false).into(),
+            i32_type.const_int(u64::from(missed), false).into(),
+        ]);
+        branch
+            .set_metadata(weights, context.get_kind_id("prof"))
+            .unwrap();
+    }
+
     fn block(&self, name: &str) -> BasicBlock<'ctx> {
         self.words.context.append_basic_block(self.function, name)
     }
@@ -460,44 +522,43 @@ impl<'ctx> FrameBuilder for LlvmFrameBuilder<'_, 'ctx> {
         result
     }
     fn require(&mut self, condition: Self::Predicate) {
-        let here = self.words.builder.get_insert_block().unwrap();
-        let next = self.block("frame_next");
-        let attempt = self
-            .attempts
-            .last_mut()
-            .expect("require outside a frame attempt");
-        let (index, words) = attempt
-            .in_force
-            .last()
-            .expect("an attempt has an entry exit");
-        let index = *index;
-        if attempt.exits[index].is_none() {
-            let block = self
+        self.leave_unless(condition, None);
+    }
+    fn dispatch(
+        &mut self,
+        value: Self::Word,
+        cases: &[u64],
+        mut arm: impl FnMut(&mut Self, usize),
+    ) {
+        // Case i weighs (n - i); the miss weighs 1 against the cases' unit,
+        // so LLVM keeps the stated order and treats the miss as cold.
+        const UNIT: u32 = 1 << 10;
+        let weight = |index: usize| (cases.len() - index) as u32 * UNIT;
+        let (&last, earlier) = cases.split_last().expect("a dispatch has a case");
+        let join = self.block("dispatch_join");
+        for (index, &case) in earlier.iter().enumerate() {
+            let case = self.constant(case);
+            let hit = self.compare(WordComparison::Equal, value, case);
+            let arm_block = self.block("dispatch_arm");
+            let next = self.block("dispatch_next");
+            let branch = self
                 .words
-                .context
-                .append_basic_block(self.function, "frame_slow");
-            self.words.builder.position_at_end(block);
-            let phis = words
-                .iter()
-                .map(|word| {
-                    self.words
-                        .builder
-                        .build_phi(word.get_type(), "exit_word")
-                        .unwrap()
-                })
-                .collect();
-            self.words.builder.position_at_end(here);
-            attempt.exits[index] = Some((block, phis));
+                .builder
+                .build_conditional_branch(hit, arm_block, next)
+                .unwrap();
+            let rest = (index + 1..cases.len()).map(weight).sum::<u32>() + 1;
+            self.weigh(branch, weight(index), rest);
+            self.words.builder.position_at_end(arm_block);
+            arm(self, index);
+            self.words.builder.build_unconditional_branch(join).unwrap();
+            self.words.builder.position_at_end(next);
         }
-        let (block, phis) = attempt.exits[index].as_ref().unwrap();
-        for (phi, word) in phis.iter().zip(words) {
-            phi.add_incoming(&[(word, here)]);
-        }
-        self.words
-            .builder
-            .build_conditional_branch(condition, next, *block)
-            .unwrap();
-        self.words.builder.position_at_end(next);
+        let last = self.constant(last);
+        let hit = self.compare(WordComparison::Equal, value, last);
+        self.leave_unless(hit, Some((weight(earlier.len()), 1)));
+        arm(self, earlier.len());
+        self.words.builder.build_unconditional_branch(join).unwrap();
+        self.words.builder.position_at_end(join);
     }
     fn if_then(&mut self, condition: Self::Predicate, then: impl FnOnce(&mut Self)) {
         let then_block = self.block("frame_then");

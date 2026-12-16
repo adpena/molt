@@ -170,11 +170,6 @@ struct Element<W, P> {
     int: When<P>,
 }
 
-fn set_flag<B: FrameBuilder>(b: &mut B, flag: B::Local) {
-    let one = b.constant(1);
-    b.set(flag, one);
-}
-
 fn flag_is_set<B: FrameBuilder>(b: &mut B, flag: B::Local) -> B::Predicate {
     let value = b.get(flag);
     compare_immediate(b, WordComparison::NotEqual, value, 0)
@@ -283,34 +278,33 @@ fn generate_element<B: TargetUsizeBuilder>(
             (len, data, When::Always, When::Never)
         }
         ItemContainers::Lists | ItemContainers::ListsOrTuple => {
-            let is_list_word = kind_is(b, TYPE_ID_LIST);
-            let is_list_int = kind_is(b, TYPE_ID_LIST_INT);
-            let [boxed, admitted, len, data] = [(); 4].map(|()| b.local());
-            let zero = b.constant(0);
-            b.set(boxed, zero);
-            b.set(admitted, zero);
-            b.if_then(is_list_word, |b| set_flag(b, boxed));
-            let admit = |b: &mut B, (length, items): (B::Word, B::Word)| {
+            // The stated order is the one the LLVM build executed while the
+            // order was implicit: list, then list_int, then tuple.
+            const LISTS: [u64; 2] = [TYPE_ID_LIST as u64, TYPE_ID_LIST_INT as u64];
+            const LISTS_OR_TUPLE: [u64; 3] = [
+                TYPE_ID_LIST as u64,
+                TYPE_ID_LIST_INT as u64,
+                TYPE_ID_TUPLE as u64,
+            ];
+            let cases: &[u64] = if containers == ItemContainers::ListsOrTuple {
+                &LISTS_OR_TUPLE
+            } else {
+                &LISTS
+            };
+            let [boxed, len, data] = [(); 3].map(|()| b.local());
+            b.dispatch(kind, cases, |b, case| {
+                let (length, items) = if case == 2 {
+                    tuple_storage(b, pointer)
+                } else {
+                    list_storage(b, pointer)
+                };
                 b.set(len, length);
                 b.set(data, items);
-                set_flag(b, admitted);
-            };
-            for list_kind in [is_list_word, is_list_int] {
-                b.if_then(list_kind, |b| {
-                    let storage = list_storage(b, pointer);
-                    admit(b, storage);
-                });
-            }
-            if containers == ItemContainers::ListsOrTuple {
-                let is_tuple = kind_is(b, TYPE_ID_TUPLE);
-                b.if_then(is_tuple, |b| {
-                    set_flag(b, boxed);
-                    let storage = tuple_storage(b, pointer);
-                    admit(b, storage);
-                });
-            }
-            let is_admitted = flag_is_set(b, admitted);
-            b.require(is_admitted);
+                // Only list_int stores raw inline ints.
+                let words = b.constant(u64::from(case != 1));
+                b.set(boxed, words);
+            });
+            let is_list_int = kind_is(b, TYPE_ID_LIST_INT);
             let len = b.get(len);
             let data = b.get(data);
             let boxed = flag_is_set(b, boxed);

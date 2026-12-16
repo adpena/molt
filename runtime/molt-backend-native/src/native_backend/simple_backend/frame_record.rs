@@ -8,7 +8,7 @@ use molt_codegen_abi::frame_record::{AttemptExit, FrameBuilder, FrameProbe};
 use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_codegen_abi::list_item::TargetUsizeBuilder;
 use molt_codegen_abi::thread_record::RecordWordBuilder;
-use molt_codegen_abi::word::WordBuilder;
+use molt_codegen_abi::word::{WordBuilder, WordComparison};
 use molt_ir::frame_entry::FrameEntryKind;
 
 /// What one function's frame transitions call off their inline paths.
@@ -124,6 +124,38 @@ pub(crate) fn native_attempt_exits<'a, 'b, S, E: AttemptExit<Value>>(
         frames(s).words.builder.ins().jump(done, &[]);
     }
     frames(s).enter_block(done);
+}
+
+/// The one Cranelift spelling of `FrameBuilder::dispatch`: the compare chain
+/// in the stated order, each arm laid out right after its test, the last
+/// miss leaving by the attempt's exit (a cold block).
+pub(crate) fn native_dispatch<'a, 'b, S: FrameBuilder<Word = Value, Predicate = Value>>(
+    s: &mut S,
+    frames: for<'s> fn(&'s mut S) -> &'s mut NativeFrameBuilder<'a, 'b>,
+    value: Value,
+    cases: &[u64],
+    mut arm: impl FnMut(&mut S, usize),
+) {
+    let (&last, earlier) = cases.split_last().expect("a dispatch has a case");
+    let join = frames(s).words.builder.create_block();
+    for (index, &case) in earlier.iter().enumerate() {
+        let case = s.constant(case);
+        let hit = s.compare(WordComparison::Equal, value, case);
+        let builder = &mut *frames(s).words.builder;
+        let arm_block = builder.create_block();
+        let next = builder.create_block();
+        builder.ins().brif(hit, arm_block, &[], next, &[]);
+        frames(s).enter_block(arm_block);
+        arm(s, index);
+        frames(s).words.builder.ins().jump(join, &[]);
+        frames(s).enter_block(next);
+    }
+    let last = s.constant(last);
+    let hit = s.compare(WordComparison::Equal, value, last);
+    s.require(hit);
+    arm(s, earlier.len());
+    frames(s).words.builder.ins().jump(join, &[]);
+    frames(s).enter_block(join);
 }
 
 impl NativeFrameBuilder<'_, '_> {
@@ -257,6 +289,9 @@ impl FrameBuilder for NativeFrameBuilder<'_, '_> {
             .ins()
             .brif(condition, next, &[], exit, &args);
         self.enter_block(next);
+    }
+    fn dispatch(&mut self, value: Value, cases: &[u64], arm: impl FnMut(&mut Self, usize)) {
+        native_dispatch(self, |b| b, value, cases, arm);
     }
     fn if_then(&mut self, condition: Value, then: impl FnOnce(&mut Self)) {
         let then_block = self.words.builder.create_block();

@@ -217,6 +217,15 @@ impl FrameBuilder for Machine {
             self.exits.fail();
         }
     }
+    fn dispatch(&mut self, value: u64, cases: &[u64], mut arm: impl FnMut(&mut Self, usize)) {
+        if self.exits.failed() {
+            return;
+        }
+        match cases.iter().position(|&case| case == value) {
+            Some(index) => arm(self, index),
+            None => self.exits.fail(),
+        }
+    }
     fn if_then(&mut self, condition: bool, then: impl FnOnce(&mut Self)) {
         if condition && !self.exits.failed() {
             then(self);
