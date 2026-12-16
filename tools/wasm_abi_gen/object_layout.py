@@ -1614,8 +1614,10 @@ def render_rust_iterator_storage(data: dict) -> str:
     fields_in_order = [*prefix, *forward, *weak_container]
     lines = []
     offset: list[str] = []
+    # Forward and reversed iterators share the prefix and the cached tuple:
+    # a reversed dict items iterator keeps its result tuple there (HF-1210).
     for fields, extent in (
-        (prefix, "REVERSED_PAYLOAD_BYTES"),
+        (prefix, None),
         (forward, "ITER_PAYLOAD_BYTES"),
         (weak_container, "WEAK_ITER_PAYLOAD_BYTES"),
     ):
@@ -1633,7 +1635,8 @@ def render_rust_iterator_storage(data: dict) -> str:
                 if field in pointer_fields
                 else "SEQUENCE_STORAGE_WORD_BYTES"
             )
-        lines.append(f"pub const {extent}: usize = {' + '.join(offset)};")
+        if extent is not None:
+            lines.append(f"pub const {extent}: usize = {' + '.join(offset)};")
     lines.append("pub const ITER_EXHAUSTED: usize = usize::MAX;")
     lines.extend(["", render_rust_weak_iterator_storage(layout["weak"])])
     lines.extend(
@@ -1669,19 +1672,15 @@ def render_rust_iterator_storage(data: dict) -> str:
             "        false",
             "    }",
             "",
-            "    const fn tail_offset(reverse: bool) -> usize {",
-            "        if reverse { REVERSED_PAYLOAD_BYTES } else { ITER_PAYLOAD_BYTES }",
-            "    }",
-            "",
-            "    pub const fn payload_size(reverse: bool) -> usize {",
-            "        Self::tail_offset(reverse) + ::core::mem::size_of::<Self>()",
+            "    pub const fn payload_size() -> usize {",
+            "        ITER_PAYLOAD_BYTES + ::core::mem::size_of::<Self>()",
             "    }",
             "",
             "    /// # Safety",
             "    /// The allocation must hold the corresponding hash iterator payload.",
             "    #[inline]",
-            "    pub unsafe fn at_payload(ptr: *mut u8, reverse: bool) -> *mut Self {",
-            "        unsafe { ptr.add(Self::tail_offset(reverse)).cast() }",
+            "    pub unsafe fn at_payload(ptr: *mut u8) -> *mut Self {",
+            "        unsafe { ptr.add(ITER_PAYLOAD_BYTES).cast() }",
             "    }",
             "}",
             "",

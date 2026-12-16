@@ -192,6 +192,9 @@ impl TirOp {
     pub fn is_positional_source_call(&self) -> bool {
         use crate::OpKind;
         self.opcode == OpCode::CallClassCandidate
+            || (matches!(self.opcode.word_helper(), Some(WordHelper::BoundMethod))
+                && self.runtime.is_none()
+                && !self.operands.is_empty())
             || (self.opcode == OpCode::Call
                 && matches!(self.origin, Some(OpKind::CallFunc | OpKind::CallFunction))
                 && !self.operands.is_empty())

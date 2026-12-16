@@ -9882,7 +9882,7 @@
       "local.representation-report.pytest": "shared",
       "local.runtime-cargo-input-custody.pytest-select-0": "shared",
       "local.runtime-cargo-input-custody.pytest-select-1": "shared",
-      "local.runtime-lib.0": "shared",
+      "local.runtime-lib.0": "shared-child",
       "local.runtime-name-registry.pytest": "none",
       "local.runtime-profile-schema-authority.pytest": "none",
       "local.runtime-regex.0": "shared",
@@ -13255,6 +13255,7 @@
         ]
       },
       {
+        "cargo_target_access": "shared-child",
         "command_ids": [
           "local.runtime-lib.0"
         ],

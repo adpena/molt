@@ -690,6 +690,7 @@ outputs = [
   "runtime/molt-runtime-http/src/attached_exports_generated/functions_logging.rs",
   "runtime/molt-runtime-ipaddress/src/attached_exports_generated/ipaddress.rs",
   "runtime/molt-runtime-itertools/src/attached_exports_generated/itertools.rs",
+  "runtime/molt-runtime-itertools/src/attached_exports_generated/itertools/combinatorics.rs",
   "runtime/molt-runtime-itertools/src/attached_exports_generated/public_types_generated.rs",
   "runtime/molt-runtime-logging/src/attached_exports_generated/logging_ext.rs",
   "runtime/molt-runtime-math/src/attached_exports_generated/cmath_mod.rs",

@@ -64,7 +64,7 @@ class _WrapperBuildContract:
             store = product_store_dir(compiler_source_root(), env)
             for role in roles:
                 path = self.artifacts[role]
-                if not record_stored_file_use(path, store):
+                if not record_stored_file_use(path, store, env=env):
                     raise ValueError(f"Launch product is no longer retained: {path}")
 
 

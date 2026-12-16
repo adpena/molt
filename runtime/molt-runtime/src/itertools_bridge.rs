@@ -273,6 +273,51 @@ pub(crate) fn molt_index_i64_from_obj_attached_body(
     }
 }
 
+fn result_cache_kind(
+    py: &PyToken<'_>,
+    kind: u32,
+) -> Option<molt_runtime_core::result_cache::ResultCacheKind> {
+    let resolved = molt_runtime_core::result_cache::ResultCacheKind::from_u32(kind);
+    if resolved.is_none() {
+        raise_exception::<()>(py, BuiltinExc::SystemError, "unknown result cache kind");
+    }
+    resolved
+}
+
+/// A result-cache kind's constructor cache (HF-1210), owned by the caller.
+pub(crate) fn molt_result_cache_initial_attached_body(
+    _py: &PyToken<'_>,
+    kind: u32,
+    len: usize,
+) -> u64 {
+    result_cache_kind(_py, kind).map_or(MoltObject::none().bits(), |kind| {
+        crate::object::seq_access::satellite_result_initial(_py, kind, len)
+    })
+}
+
+/// The tuple one step of a result-cache kind fills, owned by the caller.
+pub(crate) fn molt_result_cache_step_attached_body(
+    _py: &PyToken<'_>,
+    kind: u32,
+    slot: *mut u64,
+    len: usize,
+) -> u64 {
+    let Some(kind) = result_cache_kind(_py, kind) else {
+        return MoltObject::none().bits();
+    };
+    unsafe { crate::object::seq_access::satellite_result_step(_py, kind, slot, len) }
+}
+
+/// Store an owned item into a step's tuple; return the displaced item, owned.
+pub(crate) fn molt_result_cache_store_attached_body(
+    _py: &PyToken<'_>,
+    result_bits: u64,
+    index: usize,
+    value: u64,
+) -> u64 {
+    unsafe { crate::object::seq_access::satellite_result_store(_py, result_bits, index, value) }
+}
+
 /// intern_static_name — exposed for the itertools crate.
 pub(crate) fn molt_intern_static_name_attached_body(
     _py: &PyToken<'_>,

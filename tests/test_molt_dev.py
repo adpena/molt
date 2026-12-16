@@ -6385,6 +6385,7 @@ def test_landing_gate_executor_projects_the_live_host_grant(
     from tools import molt_dev_gates
 
     calls: list[tuple[tuple[str, ...], int, str | None]] = []
+    corpus_workers = []
 
     def run(
         command: tuple[str, ...],
@@ -6396,6 +6397,8 @@ def test_landing_gate_executor_projects_the_live_host_grant(
         for path in streams:
             path.open("x").close()
         env = environment.environment
+        if "tests/molt_diff.py" in command:
+            corpus_workers.append(env.get("MOLT_DIFF_MAX_JOBS"))
         calls.append(
             (
                 tuple(command),
@@ -6428,6 +6431,35 @@ def test_landing_gate_executor_projects_the_live_host_grant(
     assert next(jobs for argv, _, jobs in calls if argv[0] == "cargo") == "18"
     assert molt_dev_gates.cargo_jobs_per_gate(18, 2) == 9
     assert molt_dev_gates.cargo_jobs_per_gate(1, 3) == 1
+
+    corpus = SelectedGate(
+        (
+            "python",
+            "tests/molt_diff.py",
+            "--target",
+            "native",
+            "--json",
+            "tests/differential",
+        ),
+        ("python", "cargo"),
+        rules=("native-differential-corpus",),
+    )
+    host = host_capacity.HostBudget(24, 23_686_387_712)
+    monkeypatch.setattr(host_capacity.HostBudget, "observe", lambda: host)
+    lease = host_capacity.admit(
+        molt_dev_gates._postsubmit_budget(),
+        molt_dev_gates._gate_work_demand(corpus, tmp_path, 12),
+        [],
+    )
+    assert isinstance(lease, host_capacity.Lease)
+    assert lease.cpus == 2
+    (tmp_path / "corpus").mkdir()
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path / "corpus", [corpus], run),
+        host_lease=lease,
+    )
+    molt_dev_gates.run_selected_gates([corpus], runtime, [], host_limit=lambda: 12)
+    assert corpus_workers == ["2"]
 
 
 @pytest.fixture
@@ -13551,7 +13583,7 @@ def test_queued_integrate_closes_stale_gate_and_retains_completed_evidence(
     monkeypatch: pytest.MonkeyPatch,
     borrowed_gate_python: None,
 ) -> None:
-    from tools import landing_receipt
+    from tools import landing_receipt, trunk_landing
 
     origin, work = origin_and_clone
     base = _git(work, "rev-parse", "origin/main").stdout.strip()
@@ -13567,9 +13599,25 @@ def test_queued_integrate_closes_stale_gate_and_retains_completed_evidence(
         "_watch_landing_base",
         lambda probe, expected: watched(probe, expected, interval=0.05),
     )
+    farm_gate = "echo completed-on-farm"
+
+    def remote(
+        repo: Path,
+        commit: str,
+        gates: Sequence[SelectedGate],
+        *,
+        config: GateConfig,
+        purpose: trunk_landing.FarmPurpose,
+    ) -> trunk_landing.RemoteRun:
+        assert gates[0].command == farm_gate and len(gates) == 3
+        return trunk_landing.RemoteRun([(1.5, farm_gate)], work, None, deferred=(1, 2))
+
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
+    monkeypatch.setattr(trunk_landing, "run_remote", remote)
     selected = _commit_integration_policy(
         work,
         [
+            farm_gate,
             _integration_python("print('completed on original base')"),
             shlex.join(
                 [
@@ -13603,8 +13651,10 @@ def test_queued_integrate_closes_stale_gate_and_retains_completed_evidence(
     )
     assert partial is not None
     assert partial["status"] == "interrupted"
-    assert len(partial["gates"]) == 1
-    assert "completed on original base" in Path(partial["gates"][0]["log"]).read_text(
+    assert len(partial["gates"]) == 2
+    assert partial["gates"][0]["command"] == farm_gate
+    assert partial["gates"][0]["seconds"] == 1.5
+    assert "completed on original base" in Path(partial["gates"][1]["log"]).read_text(
         encoding="utf-8"
     )
     assert landing_receipt.push_refusals(
