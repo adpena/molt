@@ -9,13 +9,12 @@ from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 
 def _probe() -> str:
-    from molt.cli.module_resolution import _ModuleResolutionCache
+    from tools.check_stdlib_intrinsics import provider_paths
 
-    resolver = _ModuleResolutionCache()
+    sources = provider_paths()
     return f"""
 import importlib.util
 import sys
@@ -66,16 +65,16 @@ codecs_tw = types.ModuleType("_codecs_tw")
 codecs_tw.getcodec = lambda name: _Codec()
 sys.modules["_codecs_tw"] = codecs_tw
 
-iso2022_jp_ext_mod = _load_module("molt_test_iso2022_jp_ext", {str(resolver._stdlib_source("encodings.iso2022_jp_ext", STDLIB_ROOT))!r})
-iso2022_jp_1_mod = _load_module("molt_test_iso2022_jp_1", {str(resolver._stdlib_source("encodings.iso2022_jp_1", STDLIB_ROOT))!r})
-iso2022_jp_2_mod = _load_module("molt_test_iso2022_jp_2", {str(resolver._stdlib_source("encodings.iso2022_jp_2", STDLIB_ROOT))!r})
-iso2022_jp_2004_mod = _load_module("molt_test_iso2022_jp_2004", {str(resolver._stdlib_source("encodings.iso2022_jp_2004", STDLIB_ROOT))!r})
-cp949_mod = _load_module("molt_test_cp949", {str(resolver._stdlib_source("encodings.cp949", STDLIB_ROOT))!r})
-big5_mod = _load_module("molt_test_big5", {str(resolver._stdlib_source("encodings.big5", STDLIB_ROOT))!r})
-iso2022_kr_mod = _load_module("molt_test_iso2022_kr", {str(resolver._stdlib_source("encodings.iso2022_kr", STDLIB_ROOT))!r})
-euc_jisx0213_mod = _load_module("molt_test_euc_jisx0213", {str(resolver._stdlib_source("encodings.euc_jisx0213", STDLIB_ROOT))!r})
-euc_kr_mod = _load_module("molt_test_euc_kr", {str(resolver._stdlib_source("encodings.euc_kr", STDLIB_ROOT))!r})
-shift_jis_mod = _load_module("molt_test_shift_jis", {str(resolver._stdlib_source("encodings.shift_jis", STDLIB_ROOT))!r})
+iso2022_jp_ext_mod = _load_module("molt_test_iso2022_jp_ext", {str(sources["encodings.iso2022_jp_ext"])!r})
+iso2022_jp_1_mod = _load_module("molt_test_iso2022_jp_1", {str(sources["encodings.iso2022_jp_1"])!r})
+iso2022_jp_2_mod = _load_module("molt_test_iso2022_jp_2", {str(sources["encodings.iso2022_jp_2"])!r})
+iso2022_jp_2004_mod = _load_module("molt_test_iso2022_jp_2004", {str(sources["encodings.iso2022_jp_2004"])!r})
+cp949_mod = _load_module("molt_test_cp949", {str(sources["encodings.cp949"])!r})
+big5_mod = _load_module("molt_test_big5", {str(sources["encodings.big5"])!r})
+iso2022_kr_mod = _load_module("molt_test_iso2022_kr", {str(sources["encodings.iso2022_kr"])!r})
+euc_jisx0213_mod = _load_module("molt_test_euc_jisx0213", {str(sources["encodings.euc_jisx0213"])!r})
+euc_kr_mod = _load_module("molt_test_euc_kr", {str(sources["encodings.euc_kr"])!r})
+shift_jis_mod = _load_module("molt_test_shift_jis", {str(sources["encodings.shift_jis"])!r})
 
 checks = {{
     "iso2022_jp_ext": iso2022_jp_ext_mod.getregentry().name == "iso2022_jp_ext" and "molt_capabilities_has" not in iso2022_jp_ext_mod.__dict__,

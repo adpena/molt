@@ -44,6 +44,7 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
         "",
         "class Member(NamedTuple):",
         "    relative: str",
+        "    sha256: str",
         "    runtime_imports: tuple[str, ...]",
         "",
         "class ReleaseIndex(NamedTuple):",
@@ -116,7 +117,9 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
                 runtime_edges.append(
                     f'        ("{release}", "{module}") => &[{targets}],'
                 )
-            python.append(f'        "{module}": Member("{path}", {imports!r}),')
+            python.append(
+                f'        "{module}": Member("{path}", "{hashes["sha256"]}", {imports!r}),'
+            )
             rust.append(
                 f'        ("{release}", "{module}") => Some(Member {{ '
                 f'relative: "{path}", sha256: "{hashes["sha256"]}" }}),'
