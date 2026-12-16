@@ -120,8 +120,21 @@ pub(in crate::tir) fn run_observed(
                             &[],
                         );
                     }
-                    if let Some(poll) = poll_bodies.get(&site.poll) {
-                        stats.refused_polls.push((poll.name.clone(), site.refusal));
+                    let poll_name = module
+                        .ids
+                        .iter()
+                        .position(|&id| id == site.poll)
+                        .map(|index| module.functions[index].name.clone());
+                    // A poll body's own refusal is already recorded; the
+                    // allocation adds only a reason the body does not give.
+                    if let Some(poll_name) = poll_name
+                        && !(site.refusal == PollRefusal::PollNotFusable
+                            && stats
+                                .refused_polls
+                                .iter()
+                                .any(|(name, _)| *name == poll_name))
+                    {
+                        stats.refused_polls.push((poll_name, site.refusal));
                     }
                     declined.insert(site.alloc_val);
                     continue;
