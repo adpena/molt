@@ -3,6 +3,7 @@ use super::op_kinds_generated::{SimpleIrCallTargetRole, simpleir_call_target_rol
 use super::ops::{OpCode, TirOp};
 use super::types::TirType;
 use crate::ir::GuardedDispatch;
+use crate::runtime_calls::{BOUND_BUILTIN_METHODS, WordHelper};
 use crate::runtime_fn_generated::{RuntimeBoxedAbi, RuntimeFn};
 
 /// How a named attribute reaches the runtime. Physical slots and guarded
@@ -256,16 +257,6 @@ pub fn gpu_runtime_fn_for_simple_kind(kind: crate::OpKind) -> Option<RuntimeFn> 
         .find_map(|(source, function, _)| (*source == kind).then_some(*function))
 }
 
-const BOUND_BUILTIN_METHODS: &[(RuntimeFn, &str)] = &[
-    (RuntimeFn::FastListAppend, "BoundMethod:list:append"),
-    (RuntimeFn::FastStrJoin, "BoundMethod:str:join"),
-    (RuntimeFn::FastDictGet, "BoundMethod:dict:get"),
-    (RuntimeFn::FastStrStartswith, "BoundMethod:str:startswith"),
-    (RuntimeFn::FastStrUpper, "BoundMethod:str:upper"),
-    (RuntimeFn::FastStrLower, "BoundMethod:str:lower"),
-    (RuntimeFn::FastStrStrip, "BoundMethod:str:strip"),
-];
-
 /// Decode the frontend's exact builtin bound-method fact at its wire boundary.
 fn bound_builtin_method(hint: &str, operands: usize) -> Option<RuntimeFn> {
     BOUND_BUILTIN_METHODS
@@ -275,11 +266,23 @@ fn bound_builtin_method(hint: &str, operands: usize) -> Option<RuntimeFn> {
         })
 }
 
-pub(super) fn admits_bound_builtin_runtime(runtime: RuntimeFn, operands: usize) -> bool {
-    runtime.params() == operands
-        && BOUND_BUILTIN_METHODS
-            .iter()
-            .any(|&(function, _)| function == runtime)
+impl TirOp {
+    /// A bound method consumes the method object as its first borrowed
+    /// word. Like an explicit runtime call it can invoke a typed helper.
+    pub fn word_helper_target(&self) -> Option<RuntimeFn> {
+        let runtime = self.runtime?;
+        if self.callee.is_some() || runtime.params() != self.operands.len() {
+            return None;
+        }
+        match self.opcode.word_helper()? {
+            WordHelper::Direct => Some(runtime),
+            WordHelper::BoundMethod => (self.name_id().is_none()
+                && BOUND_BUILTIN_METHODS
+                    .iter()
+                    .any(|&(function, _)| function == runtime))
+            .then_some(runtime),
+        }
+    }
 }
 
 /// The runtime entry a SimpleIR operation executes, decoded once at TIR

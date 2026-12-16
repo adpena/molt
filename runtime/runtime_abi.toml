@@ -3724,36 +3724,43 @@ type = 6
 [[import]]
 name = "fast_dict_get"
 return_contract = "owned_object"
+word_params = ["object", "object", "object"]
 type = 4
 
 [[import]]
 name = "fast_list_append"
 return_contract = "owned_object"
+word_params = ["object", "object"]
 type = 3
 
 [[import]]
 name = "fast_str_join"
 return_contract = "owned_object"
+word_params = ["object", "object"]
 type = 3
 
 [[import]]
 name = "fast_str_startswith"
 return_contract = "owned_object"
+word_params = ["object", "object"]
 type = 3
 
 [[import]]
 name = "fast_str_upper"
 return_contract = "owned_object"
+word_params = ["object"]
 type = 2
 
 [[import]]
 name = "fast_str_lower"
 return_contract = "owned_object"
+word_params = ["object"]
 type = 2
 
 [[import]]
 name = "fast_str_strip"
 return_contract = "owned_object"
+word_params = ["object"]
 type = 2
 
 [[import]]

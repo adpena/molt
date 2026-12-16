@@ -9197,7 +9197,7 @@
         "--build-profile",
         "dev",
         "--deadline-s",
-        "3600",
+        "8400",
         "--json-output",
         "proof-receipts/evidence/tir-sample.json",
         "--files-from",

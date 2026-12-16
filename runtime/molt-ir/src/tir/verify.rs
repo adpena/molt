@@ -184,9 +184,18 @@ fn verify_no_duplicate_values(func: &TirFunction, errors: &mut Vec<VerifyError>)
 /// output module. No whole-function SSA or program-closure assumptions apply.
 pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError>> {
     let mut errors = Vec::new();
-    let mut identity_places = HashSet::default();
-    let mut borrows = Vec::new();
+    let identity_places: HashSet<_> = func.activation_places().collect();
     for (bid, block) in &func.blocks {
+        if !identity_places.is_empty() {
+            block.terminator.for_each_value(|value| {
+                if identity_places.contains(&value) {
+                    errors.push(VerifyError::block(
+                        *bid,
+                        "activation storage used as a terminator value",
+                    ));
+                }
+            });
+        }
         for (op_index, op) in block.ops.iter().enumerate() {
             if op.name_id().is_some() && !super::ops::operation_carries_name(op.opcode, op.origin) {
                 errors.push(VerifyError::op(
@@ -231,11 +240,32 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 ));
                 continue;
             }
-            if !super::values::ValueKind::of_definition(op).can_join() {
-                identity_places.extend(op.results.iter().copied());
+            let borrow = op.spliced_frame_identity_operand();
+            if borrow.is_some_and(|index| {
+                !op.operands
+                    .get(index)
+                    .is_some_and(|id| identity_places.contains(id))
+            }) {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    "spliced frame identity must borrow its activation's stack place",
+                ));
+                continue;
             }
-            if let Some(index) = op.spliced_frame_identity_operand() {
-                borrows.push((*bid, op_index, op.operands.get(index)));
+            if !identity_places.is_empty()
+                && op
+                    .operands
+                    .iter()
+                    .enumerate()
+                    .any(|(index, value)| Some(index) != borrow && identity_places.contains(value))
+            {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    "activation storage used as an object operand",
+                ));
+                continue;
             }
 
             let facts = op.definition_facts();
@@ -397,34 +427,6 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                     op_index,
                     "unpack_star requires a star that fits its results",
                 ));
-            }
-        }
-    }
-    // Definitions can follow their borrowers in block storage order.
-    for (bid, index, operand) in borrows {
-        if !operand.is_some_and(|id| identity_places.contains(id)) {
-            errors.push(VerifyError::op(
-                bid,
-                index,
-                "spliced frame identity must borrow its activation's stack place",
-            ));
-        }
-    }
-    if !identity_places.is_empty() {
-        for block in func.blocks() {
-            let mut check = |target: BlockId, args: &[ValueId]| {
-                if args.iter().any(|id| identity_places.contains(id)) {
-                    errors.push(VerifyError::block(
-                        target,
-                        "an activation place cannot be a block argument",
-                    ));
-                }
-            };
-            block.terminator.for_each_edge(&mut check);
-            for op in &block.ops {
-                if dominators::exception_edge_binds_handler_arguments(op.opcode) {
-                    check(block.id, op.exception_payload());
-                }
             }
         }
     }
@@ -1595,8 +1597,7 @@ fn admits_runtime_target(op: &TirOp, runtime: crate::runtime_fn_generated::Runti
         return false;
     }
     if op.opcode == OpCode::CallMethod {
-        return op.name_id().is_none()
-            && super::call_targets::admits_bound_builtin_runtime(runtime, op.operands.len());
+        return op.word_helper_target() == Some(runtime);
     }
     if op.opcode == OpCode::AllocTask {
         return runtime.poll_key().is_some();

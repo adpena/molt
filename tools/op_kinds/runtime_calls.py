@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from .errors import OpKindTableError
 from .registration import registered_simpleir_kinds
 from .render_wire import variant
@@ -156,6 +158,55 @@ def _raw_attribute_targets(data: dict, abi: dict) -> str:
     )
 
 
+def _word_helpers(data: dict, abi: dict) -> str:
+    """Join wire hints to the same borrowed word contract used by the judge."""
+    imports = {entry["name"]: entry for entry in abi["import"]}
+    entries = []
+    hints: set[str] = set()
+    functions: set[str] = set()
+    roles = {"bound_method": "BoundMethod", "direct": "Direct"}
+    arms = []
+    for op in data["opcode"]:
+        methods = op.get("bound_builtin_methods", [])
+        role = op.get("word_helper")
+        if not methods and role is None:
+            continue
+        if (
+            role not in roles
+            or (role == "bound_method") != bool(methods)
+            or op["operand_ownership"] != "all_borrowed"
+        ):
+            raise OpKindTableError(f"{op['name']}: invalid word helper role")
+        arms.append(f"OpCode::{op['name']} => Some(WordHelper::{roles[role]}),")
+        for row in methods:
+            hint, name = row["hint"], row["function"]
+            entry = imports.get(name)
+            if (
+                not isinstance(hint, str)
+                or not hint
+                or hint in hints
+                or name in functions
+                or entry is None
+                or entry.get("return_contract") != "owned_object"
+                or not entry.get("word_params")
+                or any(word != "object" for word in entry["word_params"])
+            ):
+                raise OpKindTableError(f"invalid bound builtin method {row!r}")
+            hints.add(hint)
+            functions.add(name)
+            entries.append(f"(RuntimeFn::{variant(name)}, {json.dumps(hint)}),")
+    return (
+        "use crate::tir::ops::OpCode;\n"
+        "pub(crate) enum WordHelper { Direct, BoundMethod }\n"
+        "impl OpCode { pub(crate) const fn word_helper(self) -> Option<WordHelper> { match self {"
+        + "".join(arms)
+        + "_ => None, } } }\n"
+        "pub(crate) const BOUND_BUILTIN_METHODS: &[(RuntimeFn, &str)] = &["
+        + "".join(entries)
+        + "];\n"
+    )
+
+
 def render_runtime_calls(data: dict, abi: dict) -> str:
     # Import here: the ABI loader projects these same op rows into WASM.
     from tools.wasm_abi_gen.manifest import runtime_boxed_call_specs
@@ -172,6 +223,7 @@ def render_runtime_calls(data: dict, abi: dict) -> str:
         "// Op identity: tir/op_kinds.toml; function ABI: runtime/runtime_abi.toml.\n",
         "use crate::{OpKind, runtime_fn_generated::{RuntimeBoxedAbi, RuntimeBoxedReturn, RuntimeFn}, tir::target_info::TargetKind};\n",
         _raw_attribute_targets(data, abi),
+        _word_helpers(data, abi),
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub enum RuntimeCall {\n",
         *(f"    {variant(row['kind'])},\n" for row in rows),
         "}\n",

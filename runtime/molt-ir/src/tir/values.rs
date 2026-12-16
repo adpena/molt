@@ -16,10 +16,10 @@ pub enum ValueKind {
 
 impl ValueKind {
     pub fn of_definition(op: &super::ops::TirOp) -> Self {
-        use super::op_kinds_generated::{ActivationSlot, activation_slot};
-        match activation_slot(op.opcode) {
-            Some(ActivationSlot::Reserve) => Self::ActivationPlace,
-            _ => Self::Data,
+        if op.reserves_activation_place() {
+            Self::ActivationPlace
+        } else {
+            Self::Data
         }
     }
 

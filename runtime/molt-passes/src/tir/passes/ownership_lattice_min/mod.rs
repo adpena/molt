@@ -585,6 +585,7 @@ pub(crate) struct OwnershipRootFacts {
     /// Views of objects another owner holds (`is_held_view_root`).
     held_view_roots: HashSet<ValueId>,
     immortal_literal_roots: HashSet<ValueId>,
+    activation_places: HashSet<ValueId>,
 }
 
 impl OwnershipRootFacts {
@@ -596,6 +597,10 @@ impl OwnershipRootFacts {
             non_owning_copy_result_roots: non_owning_copy_result_roots(func, aliases),
             binding_view_roots: binding_view_roots(func, aliases),
             held_view_roots: held_view_roots(func, aliases),
+            activation_places: func
+                .activation_places()
+                .map(|id| aliases.root(id))
+                .collect(),
             immortal_literal_roots: func
                 .blocks()
                 .flat_map(|block| &block.ops)
@@ -680,11 +685,12 @@ impl OwnershipRootFacts {
             && !self.is_non_owning_copy_result_root(root)
             && !self.is_binding_view_root(root)
             && !self.is_held_view_root(root)
+            && !self.activation_places.contains(&root)
             && !self.is_immortal_literal_root(root)
     }
 
     /// Whether `result`, a result of `op`, holds a reference of its own: it is
-    /// its own alias root, and `op` is not a `Copy` whose results hold none.
+    /// its own alias root, excluding borrowed results and activation storage.
     /// This is [`Self::is_drop_owned_root_candidate`] for an operation's
     /// result, read from the operation alone, so a pass about to remove `op`
     /// (`Replacements`) keeps exactly the owner DropInsertion would have
@@ -697,6 +703,7 @@ impl OwnershipRootFacts {
         aliases: &AliasUnionFind,
     ) -> bool {
         aliases.root(result) == result
+            && !op.reserves_activation_place()
             && !copy_results_hold_no_reference(op)
             && !opcode_is_ownership_held_view_table(op.opcode)
             && opcode_owned_literal_payload_kind_table(op.opcode).is_none()

@@ -51703,6 +51703,29 @@ pub mod runtime_calls {
             }
         }
     }
+    use crate::tir::ops::OpCode;
+    pub(crate) enum WordHelper {
+        Direct,
+        BoundMethod,
+    }
+    impl OpCode {
+        pub(crate) const fn word_helper(self) -> Option<WordHelper> {
+            match self {
+                OpCode::CallMethod => Some(WordHelper::BoundMethod),
+                OpCode::CallRuntime => Some(WordHelper::Direct),
+                _ => None,
+            }
+        }
+    }
+    pub(crate) const BOUND_BUILTIN_METHODS: &[(RuntimeFn, &str)] = &[
+        (RuntimeFn::FastListAppend, "BoundMethod:list:append"),
+        (RuntimeFn::FastStrJoin, "BoundMethod:str:join"),
+        (RuntimeFn::FastDictGet, "BoundMethod:dict:get"),
+        (RuntimeFn::FastStrStartswith, "BoundMethod:str:startswith"),
+        (RuntimeFn::FastStrUpper, "BoundMethod:str:upper"),
+        (RuntimeFn::FastStrLower, "BoundMethod:str:lower"),
+        (RuntimeFn::FastStrStrip, "BoundMethod:str:strip"),
+    ];
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum RuntimeCall {
         Abs,
