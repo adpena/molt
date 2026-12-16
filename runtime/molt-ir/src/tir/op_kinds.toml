@@ -7534,7 +7534,7 @@ witness = "python_entry_count_unchanged"
 [[proof]]
 name = "ExactResult"
 attr = "exact_result_proof"
-claim = "The result has this exact scalar family or class."
+claim = "The result has this exact scalar family, class, or builtin container class (never a subclass)."
 witness = "result_type_matches"
 
 [[proof]]

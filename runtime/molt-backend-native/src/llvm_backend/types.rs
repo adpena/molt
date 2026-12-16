@@ -96,7 +96,10 @@ mod tests {
     #[test]
     fn lower_tuple_is_i64() {
         let ctx = Context::create();
-        let ty = lower_type(&ctx, &TirType::Tuple(vec![TirType::I64, TirType::F64]));
+        let ty = lower_type(
+            &ctx,
+            &TirType::Tuple(Some(vec![TirType::I64, TirType::F64])),
+        );
         assert!(ty.is_int_type());
         assert_eq!(ty.into_int_type().get_bit_width(), 64);
     }
