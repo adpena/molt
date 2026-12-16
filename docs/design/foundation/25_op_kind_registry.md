@@ -1787,6 +1787,30 @@ the native result and one diverged from both native and CPython on
 `time_zone_constants_kolkata.py`. Fourteen worker callbacks lacked the
 document, four executions exhausted fuel and two hit the callback bound.
 
+At `02a2110afa` the Linux service-worker replay removed four missing
+document refusals. The thread-safe wakeup, context propagation and
+thread pool surface programs agreed with both native and CPython.
+The fourth, `stdlib/threading_timeout_protocol.py`, matched native and
+differed from CPython at stdout byte 70. The runtime made the same
+comparison in both Molt executions. The POP3 client stopped the stream
+before the timeout program ran, so only the previously unstarted program
+was selected for the second receipt.
+
+The next 400 programs at `abf7a1cfd6` on Linux used four shards and
+finished in 5,122.45 seconds of gate time (4.69 programs per minute).
+Of these, 138 agreed and 261 differed with matching TIR and native
+traces. The remaining probe imported `unittest.__main__`, which runs
+the test entry point during import and reached the host callback limit.
+The gate log retained only a prefix and a suffix. Count the typed
+summary after checking its complete input set against the selection.
+
+The host callback limit bounds reentry on a native stack independently
+of the guest recursion limit. When the next entry would exceed it, report
+the caller's last entered operation with its origin and runtime entry.
+A callback before the first operation has no caller site. Keep both as
+limits. The site locates the refused transition and does not establish
+that the program recurses forever.
+
 A failed proof must identify the operation that supplied it. On the
 HF-1029 tee witness, an integer claim on a string result named only
 `Call`. Report the function, block, operation index, source span and

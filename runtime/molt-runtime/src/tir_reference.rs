@@ -536,7 +536,11 @@ fn callback_result(
         let caller = image.last_step.get();
         if depth >= MAX_HOST_CALLBACKS {
             image.exhausted.store(true, Ordering::Relaxed);
-            Err(format!("host callback depth limit ({MAX_HOST_CALLBACKS})"))
+            let limit = format!("host callback depth limit ({MAX_HOST_CALLBACKS})");
+            Err(match caller {
+                Some(site) => format!("{limit} at {site}"),
+                None => format!("{limit} before first operation"),
+            })
         } else {
             image.callback_depth.set(depth + 1);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(image)))
