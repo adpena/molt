@@ -235,7 +235,8 @@ pub(crate) fn emit_method_site_call(
 /// shared operator read, whose generic state calls `generic`
 /// (`molt_getitem_method(sequence, index)`) and whose class-edge path calls
 /// `stub`, the program's operator item miss, with the record's address, the
-/// sequence and the index. Both words are borrowed.
+/// sequence, the header flags and class bits the edge test read, and the
+/// index. Both words are borrowed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_operator_item_get(
     builder: &mut FunctionBuilder<'_>,
@@ -272,13 +273,13 @@ pub(crate) fn emit_operator_item_get(
                 .call(generic, &[sequence, index]);
             b.frames.words.builder.inst_results(call)[0]
         },
-        |b, record| {
+        |b, record, header, class| {
             let call = b
                 .frames
                 .words
                 .builder
                 .ins()
-                .call(stub, &[record, sequence, index]);
+                .call(stub, &[record, sequence, header, class, index]);
             b.frames.words.builder.inst_results(call)[0]
         },
     )
@@ -295,6 +296,8 @@ pub(crate) fn emit_operator_item_miss(
     thread: Value,
     record: Value,
     sequence: Value,
+    header: Value,
+    class: Value,
     index: Value,
     generic: FuncRef,
     cold: FuncRef,
@@ -313,6 +316,8 @@ pub(crate) fn emit_operator_item_miss(
         thread,
         record,
         sequence,
+        header,
+        class,
         index,
         |b| {
             let call = b

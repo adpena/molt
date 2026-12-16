@@ -278,17 +278,30 @@ fn require_record_class<B: MethodSiteBuilder>(
     record: B::Word,
     receiver: B::Word,
 ) -> B::Word {
-    use WordComparison::Equal;
     let is_object = generate_has_tag(b, receiver, BoxTag::Ptr);
     b.require(is_object);
     let object = crate::boxed_word::generate_ptr_payload(b, receiver);
     let header = b.load_word(object, HEADER_FLAGS_OFFSET);
+    let class_word = crate::object_lifecycle::load_inline_aux_word(b, object, header);
+    let class = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
+    require_record_class_of(b, record, header, class);
+    object
+}
+
+/// [`require_record_class`] over an object whose header flags `header` and
+/// class bits `class` are already read: its shape and class equal the
+/// record's and the class is at the record's layout version.
+fn require_record_class_of<B: MethodSiteBuilder>(
+    b: &mut B,
+    record: B::Word,
+    header: B::Word,
+    class: B::Word,
+) {
+    use WordComparison::Equal;
     let shape = b.shift_right_arithmetic(header, HEADER_FLAGS_SIZE_CLASS_SHIFT);
     let expected_shape = b.load_word(record, METHOD_SITE_SHAPE_OFFSET);
     let same_shape = b.compare(Equal, shape, expected_shape);
     b.require(same_shape);
-    let class_word = crate::object_lifecycle::load_inline_aux_word(b, object, header);
-    let class = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
     let expected_class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
     let same_class = b.compare(Equal, class, expected_class);
     b.require(same_class);
@@ -297,7 +310,6 @@ fn require_record_class<B: MethodSiteBuilder>(
     let expected_version = b.load_word(record, METHOD_SITE_VERSION_OFFSET);
     let same_version = b.compare(Equal, version, expected_version);
     b.require(same_version);
-    object
 }
 
 /// Require that the record holds a compiled entry whose trailing defaults
@@ -424,21 +436,27 @@ pub fn generate_method_site_call<B: MethodSiteBuilder>(
 ///   miss: cold(), the operation's generic runtime entry, which fills the record
 /// ```
 ///
+/// Requires: `receiver` is an object whose header flags are `header` and
+/// whose inline class bits are `class`, as the caller's edge test read them.
+///
 /// Ensures: on the inline path the receiver, the arguments and the record's
 /// function are retained only after every check passed, so the miss sees
 /// its inputs as the call left them.
+#[allow(clippy::too_many_arguments)]
 pub fn generate_special_site_call<B: MethodSiteBuilder>(
     b: &mut B,
     thread: B::Word,
     record: B::Word,
     receiver: B::Word,
+    header: B::Word,
+    class: B::Word,
     args: &[B::Word],
     cold: impl FnOnce(&mut B) -> B::Word,
 ) -> B::Word {
     let result = b.local();
     b.attempt(
         |b| {
-            require_record_class(b, record, receiver);
+            require_record_class_of(b, record, header, class);
             let (entry, appended) = admit_record_entry(b, thread, record, args.len() + 1);
             let function = b.load_word(record, METHOD_SITE_FUNCTION_OFFSET);
             b.retain(function);
@@ -470,9 +488,10 @@ pub fn generate_special_site_call<B: MethodSiteBuilder>(
 /// ```
 ///
 /// `generic` is the operation's generic read (`molt_getitem_method(sequence,
-/// index)`). `stub`, given the record's address, calls the program's one
-/// operator item miss (`generate_operator_item_miss`), which reads the
-/// record. A loop that reads items sees the same cold path as a site-free
+/// index)`). `stub`, given the record's address and the header flags and
+/// class bits the edge test read, calls the program's one operator item miss
+/// (`generate_operator_item_miss`), which reads the record and reads neither
+/// word again. A loop that reads items sees the same cold path as a site-free
 /// read: one call whose inputs are the sequence and the index, plus the
 /// record's address made in the block that calls. The edge test is the
 /// record hit's own (`require_record_class` reads only an inline class
@@ -488,7 +507,7 @@ pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::Targe
     containers: crate::list_item::ItemContainers,
     locking: crate::list_item::ListLocking,
     generic: impl FnOnce(&mut B) -> B::Word,
-    stub: impl FnOnce(&mut B, B::Word) -> B::Word,
+    stub: impl FnOnce(&mut B, B::Word, B::Word, B::Word) -> B::Word,
 ) -> B::Word {
     use crate::list_item::{generate_list_item_get, load_header_flags};
     generate_list_item_get(b, sequence, index, containers, locking, |b| {
@@ -498,9 +517,9 @@ pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::Targe
                 let is_object = generate_has_tag(b, sequence, BoxTag::Ptr);
                 b.require(is_object);
                 let (pointer, flags) = load_header_flags(b, sequence);
-                crate::object_lifecycle::require_inline_class_edge(b, pointer, flags);
+                let class = crate::object_lifecycle::require_inline_class_edge(b, pointer, flags);
                 let record = b.record_address(record);
-                let returned = stub(b, record);
+                let returned = stub(b, record, flags, class);
                 b.set(read, returned);
             },
             |b| {
@@ -521,15 +540,20 @@ pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::Targe
 ///                                         whose miss is cold
 /// ```
 ///
-/// `cold`, given the record's address, is `molt_item_site_miss(record,
-/// sequence, index)`, which moves the record along `MethodSiteState`. A
-/// record never sees an exact builtin, so a builtin read leaves the state as
-/// it was. Both words are borrowed.
+/// `header` and `class` are the receiver's header flags and inline class
+/// bits, as the site's edge test (`require_inline_class_edge`) read them;
+/// the miss reads neither again. `cold`, given the record's address, is
+/// `molt_item_site_miss(record, sequence, index)`, which moves the record
+/// along `MethodSiteState`. A record never sees an exact builtin, so a
+/// builtin read leaves the state as it was. Both words are borrowed.
+#[allow(clippy::too_many_arguments)]
 pub fn generate_operator_item_miss<B: MethodSiteBuilder>(
     b: &mut B,
     thread: B::Word,
     record: B::Word,
     sequence: B::Word,
+    header: B::Word,
+    class: B::Word,
     index: B::Word,
     generic: impl FnOnce(&mut B) -> B::Word,
     cold: impl FnOnce(&mut B, B::Word) -> B::Word,
@@ -537,13 +561,20 @@ pub fn generate_operator_item_miss<B: MethodSiteBuilder>(
     let read = b.local();
     b.attempt(
         |b| {
-            let class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
+            let state = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
             let terminal = b.constant(METHOD_SITE_GENERIC_CLASS);
-            let specialized = b.compare(WordComparison::NotEqual, class, terminal);
+            let specialized = b.compare(WordComparison::NotEqual, state, terminal);
             b.require(specialized);
-            let returned = generate_special_site_call(b, thread, record, sequence, &[index], |b| {
-                cold(b, record)
-            });
+            let returned = generate_special_site_call(
+                b,
+                thread,
+                record,
+                sequence,
+                header,
+                class,
+                &[index],
+                |b| cold(b, record),
+            );
             b.set(read, returned);
         },
         |b| {

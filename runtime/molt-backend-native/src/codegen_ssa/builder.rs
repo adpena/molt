@@ -123,9 +123,10 @@ pub(crate) enum SiteBody {
     /// The program's one operator item miss, owned
     /// (`molt_codegen_abi::method_site::generate_operator_item_miss`): the
     /// record's `__getitem__` call, or `molt_getitem_method` once the record
-    /// is Generic; words `[thread, record, sequence, index]`, `record` the
-    /// record's address; the miss is `molt_item_site_miss(record, sequence,
-    /// index)`.
+    /// is Generic; words `[thread, record, sequence, header, class, index]`,
+    /// `record` the record's address and `header` and `class` the receiver's
+    /// header flags and inline class bits as the site's edge test read them;
+    /// the miss is `molt_item_site_miss(record, sequence, index)`.
     OperatorItemMiss,
     /// `list[index] = value` (`generate_list_item_set`); words `[list,
     /// index, value]`; the miss is `molt_setitem_method`.

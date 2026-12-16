@@ -151,7 +151,7 @@ impl<'ctx> LlvmBackend<'ctx> {
                             .unwrap_basic()
                             .into_int_value()
                     },
-                    |b, record| {
+                    |b, record, header, class| {
                         let token = b
                             .function
                             .get_first_param()
@@ -171,6 +171,8 @@ impl<'ctx> LlvmBackend<'ctx> {
                                     thread.into(),
                                     record.into(),
                                     sequence.into(),
+                                    header.into(),
+                                    class.into(),
                                     index.into(),
                                     admission.into(),
                                 ],
@@ -187,7 +189,8 @@ impl<'ctx> LlvmBackend<'ctx> {
     }
 
     /// The module's one operator item miss (`SiteBody::OperatorItemMiss`):
-    /// words `[thread, record, sequence, index, admission]`, one `noinline`
+    /// words `[thread, record, sequence, header, class, index, admission]`,
+    /// `header` and `class` as the site's edge test read them, one `noinline`
     /// copy per module, whose generic state is `molt_getitem_method(sequence,
     /// index)` and whose miss is `molt_item_site_miss(record, sequence,
     /// index)`.
@@ -196,10 +199,10 @@ impl<'ctx> LlvmBackend<'ctx> {
         let cold = self.runtime_import(RuntimeFn::ItemSiteMiss);
         self.site_helper_placed(
             crate::codegen_ssa::ProgramHelper::OperatorItemMiss.symbol(),
-            5,
+            7,
             "noinline",
             |b, words| {
-                let &[thread, record, sequence, index] = words else {
+                let &[thread, record, sequence, header, class, index] = words else {
                     unreachable!("the operator item miss helper's parameters")
                 };
                 generate_operator_item_miss(
@@ -207,6 +210,8 @@ impl<'ctx> LlvmBackend<'ctx> {
                     thread,
                     record,
                     sequence,
+                    header,
+                    class,
                     index,
                     |b| {
                         b.words

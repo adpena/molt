@@ -760,17 +760,19 @@ impl super::builder::HelperBody for ReleaseTerminalBody {
 /// (`SiteBody::OperatorItemMiss`): every operator item site calls it for a
 /// receiver whose header carries a class edge, so the site's loop holds one
 /// cold call, as a site-free item read does. Its words are the record's
-/// address, the sequence and the index.
+/// address, the sequence, the header flags and class bits the site's edge
+/// test read, and the index.
 pub(crate) struct OperatorItemMissBody;
 
 impl super::builder::HelperBody for OperatorItemMissBody {
     fn build<H: super::task::TaskPlacement>(&self, h: &mut H, params: &[H::Word]) -> H::Word {
-        let &[record, sequence, index] = params else {
-            unreachable!("the operator item miss takes three words")
+        let &[record, sequence, header, class, index] = params else {
+            unreachable!("the operator item miss takes five words")
         };
         let thread = h.thread_record_word();
         let admission = h.refcount_admission();
-        let args = [thread, record, sequence, index, admission].map(|word| h.word_value(word));
+        let args = [thread, record, sequence, header, class, index, admission]
+            .map(|word| h.word_value(word));
         let answer = h.site(SiteBody::OperatorItemMiss, &args);
         h.expect_word(answer)
     }

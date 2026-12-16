@@ -906,7 +906,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                 let generic = self.runtime_callee(RuntimeFn::GetitemMethod);
                 let stub = self.define_helper(
                     crate::codegen_ssa::ProgramHelper::OperatorItemMiss.symbol(),
-                    3,
+                    5,
                     &crate::codegen_ssa::OperatorItemMissBody,
                 );
                 emit_operator_item_get(
@@ -920,7 +920,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     stub,
                 )
             }
-            (SiteBody::OperatorItemMiss, &[thread, record, sequence, index, _]) => {
+            (SiteBody::OperatorItemMiss, &[thread, record, sequence, header, class, index, _]) => {
                 let generic = self.runtime_callee(RuntimeFn::GetitemMethod);
                 let cold = self.runtime_callee(RuntimeFn::ItemSiteMiss);
                 emit_operator_item_miss(
@@ -929,6 +929,8 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     thread,
                     record,
                     sequence,
+                    header,
+                    class,
                     index,
                     generic,
                     cold,
