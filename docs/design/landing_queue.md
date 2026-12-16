@@ -233,7 +233,15 @@ The host reserve and live free-memory check still apply. Release the grant
 at each batch boundary so a waiting build can acquire capacity that later
 gates do not need.
 
-**Native corpus (2026-12-15).** Give the batch its own grant. The existing
+**Native corpus (2026-12-16).** The full corpus is a separate keyed action.
+The trunk verdict keeps changed-program comparisons and the selected smoke
+tests. Split out the full run before scheduling their backend producers.
+Its command still fails on any resolved failure. Compare published program
+outcomes with the previous measured commit. A newly lost pass stops the line
+and identifies the intervening commits. Existing failures stay red in the
+ledger. A partial result cannot replace a completed measurement.
+
+Give the batch its own grant. The existing
 process pool distributes the files across at most the granted CPUs. Each
 worker closes its compiler before exit. The differential scheduler may
 reduce concurrency for memory or disk pressure. A replay alone requests
