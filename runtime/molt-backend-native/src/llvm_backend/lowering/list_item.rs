@@ -54,23 +54,17 @@ impl<'ctx> LlvmBackend<'ctx> {
         })
     }
 
-    /// The sequence iterator step (`molt_codegen_abi::iter_step`), whose miss
-    /// calls `molt_iter_next_unboxed(iterator, out)`: `(context, iterator,
-    /// out, admission) -> done word`.
+    /// The inline arm of the sequence iterator step
+    /// (`molt_codegen_abi::iter_step`): `(context, iterator, out, admission)
+    /// -> False after an inline step, None on a miss`. Late TIR places the
+    /// runtime step on the miss (`SequenceIterStep`).
     pub(super) fn iter_step_helper(&self) -> FunctionValue<'ctx> {
-        let cold_fn = self.runtime_import(RuntimeFn::IterNextUnboxed);
         self.site_helper("__molt_iter_step", 3, |b, words| {
             let &[iterator, out] = words else {
                 unreachable!("the iterator step helper's parameters")
             };
             generate_iter_step(b, iterator, out, ListLocking::BUILD, |b| {
-                b.words
-                    .builder
-                    .build_execution_call(cold_fn, &[iterator.into(), out.into()], "iter_step_miss")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .unwrap_basic()
-                    .into_int_value()
+                b.constant(molt_codegen_abi::box_none_bits() as u64)
             })
         })
     }

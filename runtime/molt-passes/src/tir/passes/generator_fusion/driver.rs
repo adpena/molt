@@ -109,8 +109,32 @@ pub(in crate::tir) fn run_observed(
                 None => break,
                 Some(Ok(candidate)) => candidate,
                 Some(Err(site)) => {
-                    if let Some(poll) = poll_bodies.get(&site.poll) {
-                        stats.refused_polls.push((poll.name.clone(), site.refusal));
+                    // The body the recognizer refused, as it saw it.
+                    if environment.get(BackendEnv::MOLT_DUMP_IR).is_some()
+                        || environment.get(BackendEnv::TIR_DUMP).is_some()
+                    {
+                        crate::tir::pass_manager::dump_tir_artifact(
+                            environment,
+                            &module.functions[caller_idx],
+                            "fusion_refused",
+                            &[],
+                        );
+                    }
+                    let poll_name = module
+                        .ids
+                        .iter()
+                        .position(|&id| id == site.poll)
+                        .map(|index| module.functions[index].name.clone());
+                    // A poll body's own refusal is already recorded; the
+                    // allocation adds only a reason the body does not give.
+                    if let Some(poll_name) = poll_name
+                        && !(site.refusal == PollRefusal::PollNotFusable
+                            && stats
+                                .refused_polls
+                                .iter()
+                                .any(|(name, _)| *name == poll_name))
+                    {
+                        stats.refused_polls.push((poll_name, site.refusal));
                     }
                     declined.insert(site.alloc_val);
                     continue;

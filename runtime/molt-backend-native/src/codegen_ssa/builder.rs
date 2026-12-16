@@ -103,10 +103,11 @@ pub(crate) enum SiteBody {
     ListAppend,
     /// The current length of an exact list. The miss calls `molt_len_list`.
     ListLength,
-    /// One step of an unproven sequence iterator
-    /// (`molt_codegen_abi::iter_step::generate_iter_step`), answering the done
-    /// word and writing one owned item to `out`; words `[iterator, out]`; the
-    /// miss is `molt_iter_next_unboxed(iterator, out)`.
+    /// The inline arm of an unproven sequence iterator's step
+    /// (`molt_codegen_abi::iter_step::generate_iter_step`): the `False` word
+    /// after an inline step, which wrote one owned item to `out`; `None` on a
+    /// miss, which changed nothing. Words `[iterator, out]`. The miss calls
+    /// nothing: late TIR places the runtime step (`SequenceIterStep`).
     IterStep,
     /// `next(reader)` on a proven tee reader, owned
     /// (`molt_codegen_abi::tee_step::generate_tee_next`); words `[reader,
