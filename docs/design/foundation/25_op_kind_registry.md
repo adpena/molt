@@ -1734,10 +1734,35 @@ Use the same differential entry for three questions on a file list.
   The comparison cannot see the order between stdout and stderr or an
   unprinted finalizer.
 
+When a copy or operation reads a stale operand, the refusal identifies
+the operand position, SSA value and source of its lifetime. An expired
+binding, cell, activation slot or receiver is distinct from a retired
+ownership generation. A credit for matching bits is diagnostic only.
+It cannot establish identity after storage reuse or renew a borrow. The
+first acquisition slot of an ended generation records the operation
+that withdrew the last credit, or the return or discard that consumed
+it. This records the end of invocation ownership. Another owner may
+still hold the object. No second log or heap read is required.
+
+A stopped observation can bypass guest cleanup. On Unix the active
+runtime must disarm the process timers it armed before it restores
+default signal dispositions. A successful change to a timer and its
+ownership record are serialized. A failed change preserves the previous
+owner. The alarm and real interval timer APIs share one selector. An
+inactive interpreter cannot cancel the active interpreter's timers
+(HF-1295). A surviving module cell remains a refusal, with its registry
+row and global name or function-cell index (HF-1296).
+
 Deadline rows name the phase that stopped. A compiler deadline can
 prevent TIR execution entirely. A compiled program deadline preserves
 any TIR observations already made. Neither provides a backend verdict.
 The judge reports its own step and callback budgets separately.
+The default is 1,000,000 steps per observation. To distinguish a long
+finite program from a possible stalled loop, replay the limited paths
+with `--tir-steps N` (a positive 32-bit integer). Each stage starts fresh.
+Calls and callbacks draw from the same allowance. The summary records
+the requested allowance. Increasing it leaves the callback depth guard
+and the wall deadline unchanged. A second limit is still inconclusive.
 
 One serial stream is the default. With an explicit `--jobs N` the
 differential pool schedules the selected paths across up to N workers

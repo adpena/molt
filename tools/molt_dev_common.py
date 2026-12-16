@@ -144,7 +144,6 @@ def _run_captured_gate(
     label: str | None = None,
     memory_lease: harness_memory_guard.memory_guard.MemoryLease | None = None,
     timeout: float | None = None,
-    capture_limit_bytes: int | None = None,
 ) -> harness_memory_guard.GuardedCompletedProcess[str]:
     """Run one gate: capture its streams, honor cancellation.
 
@@ -155,8 +154,6 @@ def _run_captured_gate(
     guard's keepalive line, which a captured run otherwise drops.
     """
     argv, env = _gate_launch(cmd, env, cwd=repo)
-    if streams is None and capture_limit_bytes is not None:
-        raise driver_errors.DriverError("bounded farm gate has no capture paths")
     proc = harness_memory_guard.guarded_completed_process(
         argv,
         prefix="MOLT_TEST_SUITE",
@@ -171,7 +168,6 @@ def _run_captured_gate(
         stdout_capture_path=streams[0] if streams else None,
         stderr_capture_path=streams[1] if streams else None,
         capture_tail_bytes=GATE_STREAM_TAIL_BYTES if streams else None,
-        capture_limit_bytes=capture_limit_bytes,
     )
     if not isinstance(
         proc, harness_memory_guard.GuardedCompletedProcess

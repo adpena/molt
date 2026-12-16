@@ -617,6 +617,61 @@ def test_cells_build_grouped_by_their_projected_environment(
     assert [cell.label for cell in ordered] == ["a", "c", "b", "d"]
 
 
+def test_capacity_refusal_stops_admission_and_does_not_bisect(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tools import harness_memory_guard, molt_dev_gates
+    from tools.molt_dev_policy import SelectedGate
+    from tools.proof_plan import CargoTargetAccess
+
+    first, second = _cell(), _cell(("--nocapture",))
+    second.sources = ["rule:llvm"]
+    selection = gate.Selection(
+        _reach("molt-tir"), (first, second), None, frozenset(), ()
+    )
+    attempted = []
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        attempted.append(args)
+        raise gate.DiskCapacityError("insufficient build capacity", {})
+
+    monkeypatch.setattr(gate, "selection_for", lambda _base: selection)
+    monkeypatch.setattr(gate, "cell_workers", lambda _count: 1)
+    monkeypatch.setattr(gate, "cell_result_keys", lambda *_a, **_k: ({}, Path()))
+    monkeypatch.setattr(gate, "admit_cargo_build", refuse)
+    args = ["--mode", "presubmit", "--keep-going"]
+    rc = gate.main(args)
+    assert rc == 2 and len(attempted) == 1
+    stdout, stderr = capsys.readouterr()
+    assert "insufficient build capacity" in stderr
+
+    def scope(command: tuple[str, ...], output: str, code: int) -> object:
+        outcome = molt_dev_gates.GateOutcome(
+            harness_memory_guard.GuardedCompletedProcess(
+                args=list(command),
+                returncode=code,
+                stdout=output,
+                stderr=stderr,
+                elapsed_s=0.1,
+                child_stderr=stderr,
+                descendants_closed=True,
+            )
+        )
+        return molt_dev_gates._classify_gate(
+            outcome,
+            (),
+            cancel_requested=False,
+            cargo_target_access=CargoTargetAccess.SHARED,
+            selected=SelectedGate(command, ("python", "cargo")),
+        )["failure_scope"]
+
+    command = (*gate.COMMAND, *args)
+    assert scope(command, stdout, rc) == "global"
+    assert scope(command, stdout, 1) == "partition"
+    assert scope(command, stdout + "usage error\n", rc) == "partition"
+    assert scope(("python", "other.py"), stdout, rc) == "partition"
+
+
 def test_missing_cell_toolchain_refuses_before_scheduling_builds(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

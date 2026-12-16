@@ -544,8 +544,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     """Each run takes a free worker slot; a second run takes the second slot
     while the first is held, and a run that finds every slot busy waits, then
     reports the host busy instead of refusing at once. A free slot goes to the
-    oldest waiting run of the highest rank (a landing before post-submit
-    before lane work), never to a younger poller."""
+    earliest projected finish, independently of which waiter polls first."""
     from molt import host_capacity
     from molt.file_locks import FileLockTimeout, _release_file_lock
     from tools import trunk_loop
@@ -606,6 +605,16 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     request = {"gates": gate_records([SelectedGate(("python", "-V"), ("python",))])}
     demand = trunk_loop.FarmDemand.selected(["landing"], request)
     assert not demand.builds
+    tests = [
+        SelectedGate(("cargo", "test", "-p", name), ("cargo",))
+        for name in ("one", "two")
+    ]
+    producer = SelectedGate(("cargo", "build"), ("cargo",))
+    mixed = {
+        "gates": gate_records([producer, *tests]),
+        "gate_resources": [{"build_growth_bytes": size} for size in (30, 70, 40)],
+    }
+    assert trunk_loop.FarmDemand.selected(["landing"], mixed).backing_bytes(host) == 100
     assert 0 < demand.backing_bytes(host) < 25 * 1024**3
     light = trunk_loop._acquire_worker_slot(
         tmp_path,
@@ -655,6 +664,30 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             arrival_ns=30,
         )
     host_capacity._drop_ticket(landing, landing_handle)
+    # A short job arriving 15 minutes into the queue can pass an hour of work.
+    long, long_handle = host_capacity._take_ticket(
+        queue, 0, arrival_ns=10, cost_seconds=3600
+    )
+    short = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        numbered=True,
+        purpose=cross_run.FarmPurpose.EXEC,
+        arrival_ns=900_000_000_000,
+        cost_seconds=3,
+    )
+    _release_file_lock(short.lock)
+    # Once the long job ages, even a one-second command must queue behind it.
+    with pytest.raises(FileLockTimeout):
+        trunk_loop._acquire_worker_slot(
+            tmp_path,
+            locks,
+            numbered=True,
+            purpose=cross_run.FarmPurpose.EXEC,
+            arrival_ns=3600_000_000_000,
+            cost_seconds=1,
+        )
+    host_capacity._drop_ticket(long, long_handle)
     # After the finite priority window a new landing cannot pass postsubmit.
     late, late_handle = host_capacity._take_ticket(queue, 0, arrival_ns=61_000_000_000)
     third = trunk_loop._acquire_worker_slot(
@@ -671,10 +704,11 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     _release_file_lock(third.lock)
 
 
+@pytest.mark.parametrize("proactive", [True, False])
 def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proactive: bool
 ) -> None:
-    from molt import cache_eviction
+    from molt import cache_eviction, disk_capacity, dx
     from molt.default_paths import shared_stdlib_cache_entry
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
@@ -705,12 +739,41 @@ def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing
     handle = _try_acquire_file_lock(held_lock)
     assert handle is not None
     try:
-        trunk_loop.collect_farm_targets(
-            host,
-            required_free_bytes=1 << 20,
-            measure_free=lambda _: 0 if expired.exists() else 1 << 30,
-            environ={"MOLT_CACHE": str(cache)},
-        )
+        env = {"MOLT_CACHE": str(cache)}
+        if proactive:
+            # d25c2d7611 admitted above the ordinary watermark, then
+            # exhausted the next child's floor during the same run.
+            free = 46_317_842_432
+            target = tmp_path / "target"
+            monkeypatch.setattr(
+                disk_capacity,
+                "_darwin_important_usage_bytes",
+                lambda _: free if expired.exists() else 64 << 30,
+            )
+            monkeypatch.setattr(
+                dx, "canonical_toolchain_root", lambda *_a, **_k: tmp_path
+            )
+            monkeypatch.setattr(
+                disk_capacity,
+                "_default_measure_free_bytes",
+                lambda _: free if expired.exists() else 64 << 30,
+            )
+            with monkeypatch.context() as blocked:
+                blocked.setattr(
+                    trunk_loop, "collect_farm_targets", lambda *a, **k: None
+                )
+                with pytest.raises(disk_capacity.DiskCapacityError):
+                    trunk_loop.require_worker_capacity(
+                        host, tmp_path, tmp_path, target, env
+                    )
+            trunk_loop.require_worker_capacity(host, tmp_path, tmp_path, target, env)
+        else:
+            trunk_loop.collect_farm_targets(
+                host,
+                required_free_bytes=1 << 20,
+                measure_free=lambda _: 0 if expired.exists() else 1 << 30,
+                environ=env,
+            )
     finally:
         _release_file_lock(handle)
     assert old.is_dir() and used.is_dir()

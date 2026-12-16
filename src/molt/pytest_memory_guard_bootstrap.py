@@ -1181,6 +1181,33 @@ def ensure_current_file_test_script_memory_guard(
     )
 
 
+class SiteObservation(NamedTuple):
+    origin: str
+    digest: str
+    initial_path: tuple[str, ...]
+    final_path: tuple[str, ...]
+
+
+def observe_site_guard(
+    origin: str, initial_path: tuple[str, ...]
+) -> SiteObservation | None:
+    """The non-test branch reads argv and imports only. Bind its path effect."""
+    import hashlib
+
+    before = tuple(sys.path)
+    cwd = os.getcwd()
+    environment = dict(os.environ)
+    if ensure_python_test_memory_guard():
+        return None
+    if tuple(sys.path) != before or os.getcwd() != cwd or os.environ != environment:
+        return None
+    try:
+        digest = hashlib.sha256(Path(origin).read_bytes()).hexdigest()
+    except OSError:
+        return None
+    return SiteObservation(origin, digest, initial_path, before)
+
+
 def ensure_python_test_memory_guard() -> bool:
     return (
         ensure_pytest_memory_guard()

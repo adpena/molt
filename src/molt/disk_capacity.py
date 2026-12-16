@@ -92,18 +92,29 @@ class DiskCapacityProbe:
 
 
 @dataclass(frozen=True, slots=True)
+class BatchReservation:
+    """Private bytes committed for the lifetime of a farm worker lease."""
+
+    bytes: int
+
+    def __post_init__(self) -> None:
+        if self.bytes <= 0:
+            raise ValueError("farm reservation must be positive")
+
+
+@dataclass(frozen=True, slots=True)
 class DiskCapacityReceipt:
     """Successful admission with a base requirement and per-path observations."""
 
     required_bytes: int
     probes: tuple[DiskCapacityProbe, ...]
 
-    def below_reclaim_target(self, path: Path, env: Mapping[str, str]) -> bool:
+    def below_reclaim_target(self, path: Path, target_bytes: int) -> bool:
         """Use the admitted volume observation without another disk probe."""
         return any(
             probe.requested_path == path
             and probe.available_bytes is not None
-            and probe.available_bytes < reclaim_target_bytes(env)
+            and probe.available_bytes < target_bytes
             for probe in self.probes
         )
 
@@ -129,6 +140,7 @@ class CapacityRoots:
 
     artifact: Path | None
     hot: HotState | None
+    workspace: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +202,9 @@ class DiskCapacityError(ValueError):
             return None
         if not all(
             probe.error is None
+            and not (
+                roots.workspace and probe.requested_path.is_relative_to(roots.workspace)
+            )
             and (available := probe.available_bytes) is not None
             and available < probe.required_bytes
             for probe in rejected
@@ -489,7 +504,11 @@ def _capacity_roots(
     env: Mapping[str, str] | None, artifact_root: Path | None
 ) -> CapacityRoots:
     """The resolved artifact root and its bound hot mirror, if configured."""
-    from molt.default_paths import configured_artifact_root_text, hot_state
+    from molt.default_paths import (
+        configured_artifact_root_text,
+        hot_state,
+        run_workspace,
+    )
 
     if artifact_root is None:
         configured = configured_artifact_root_text(env)
@@ -498,8 +517,17 @@ def _capacity_roots(
         artifact_root = Path(configured)
     artifact = artifact_root.expanduser().resolve()
     hot = hot_state(artifact)
+    workspace = run_workspace(env)
+    if workspace is not None and not (
+        workspace.parent.is_relative_to(artifact)
+        and workspace.parent.is_mount()
+        and workspace.parent != artifact
+    ):
+        workspace = None
     return CapacityRoots(
-        artifact, None if hot is None else replace(hot, root=hot.root.resolve())
+        artifact,
+        None if hot is None else replace(hot, root=hot.root.resolve()),
+        workspace,
     )
 
 
@@ -623,6 +651,7 @@ def build_capacity_shortfall(
     artifact_root: Path | None = None,
     measure_free_bytes: FreeSpaceMeasurement | None = None,
     committed_bytes: int = 0,
+    backing_commitment_bytes: int = 0,
     growth_bytes: int | None = None,
 ) -> DiskCapacityReceipt | DiskCapacityError:
     """The one build-capacity predicate: the receipt, or the rejection.
@@ -631,16 +660,14 @@ def build_capacity_shortfall(
     ``growth_bytes`` pays that plus the declared-write reserve; an unmeasured
     one pays the build floor.
     """
-    charge = (
-        minimum_headroom_bytes(env)
-        if growth_bytes is None
-        else HOST_STORAGE.declared_write_reserve.bytes + growth_bytes
-    )
+    write = HOST_STORAGE.declared_write_reserve.bytes + (growth_bytes or 0)
+    charge = minimum_headroom_bytes(env) if growth_bytes is None else write
     try:
         return _require_capacity(
             paths,
-            required_bytes=charge + committed_bytes,
+            required_bytes=charge + committed_bytes + backing_commitment_bytes,
             purpose="build",
+            workspace_bytes=write + committed_bytes,
             remedy=_BUILD_REMEDY,
             measure_free_bytes=measure_free_bytes,
             roots=_capacity_roots(env, artifact_root),
@@ -1076,6 +1103,7 @@ def _require_capacity(
     remedy: str,
     measure_free_bytes: FreeSpaceMeasurement | None,
     roots: CapacityRoots | None = None,
+    workspace_bytes: int | None = None,
 ) -> DiskCapacityReceipt:
     """Require ``required_bytes`` free on the filesystem of every path.
 
@@ -1113,14 +1141,32 @@ def _require_capacity(
         key=lambda probe: _path_sort_key(probe.requested_path),
     )
     hot = None if roots is None else roots.hot
+    workspace = None if roots is None else roots.workspace
+    if (
+        workspace is not None
+        and workspace_bytes is not None
+        and roots is not None
+        and roots.artifact is not None
+        and any(path.is_relative_to(workspace) for path in resolved_paths.values())
+    ):
+        # A slot has its own filesystem. Keep the backing check while the
+        # images are sparse, but never book host headroom inside each slot.
+        resolved_paths[_path_sort_key(roots.artifact)] = roots.artifact
     for resolved in sorted(resolved_paths.values(), key=_path_sort_key):
         on_hot_root = hot is not None and resolved.is_relative_to(hot.root)
+        charge = required_bytes
+        if on_hot_root and hot is not None:
+            charge = max(charge, hot.reserve_bytes)
+        elif (
+            workspace is not None
+            and workspace_bytes is not None
+            and resolved.is_relative_to(workspace)
+        ):
+            charge = workspace_bytes
         probes.append(
             _measure_capacity(
                 resolved,
-                max(required_bytes, hot.reserve_bytes)
-                if on_hot_root and hot is not None
-                else required_bytes,
+                charge,
                 measure_free_bytes,
                 allow_purgeable=not on_hot_root,
             )
