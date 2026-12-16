@@ -7578,5 +7578,7 @@ evidence_outputs = ["proof-receipts/evidence/tir-sample.json"]
 # One retained compiler and judge per shard plus the active build.
 # Account for both in the existing process-tree scheduler (design 25).
 env = { MOLT_DIFF_MEM_PER_JOB_GB = "8", MOLT_DIFF_TIMEOUT = "300", MOLT_DIFF_BUILD_TIMEOUT = "900" }
-argv = ["python", "tests/molt_diff.py", "--compiler-profile", "dev", "--tir-reference", "--tir-sample", "--tir-scope", "final", "--jobs", "10", "--target", "native", "--build-profile", "dev", "--deadline-s", "3600", "--json-output", "proof-receipts/evidence/tir-sample.json", "--files-from", "tests/differential/tir_suites.txt"]
+# Reserve the same final item and teardown as the full cell. A 3600 s
+# deadline stopped admission at 2100 s with 13 unstarted (design 25).
+argv = ["python", "tests/molt_diff.py", "--compiler-profile", "dev", "--tir-reference", "--tir-sample", "--tir-scope", "final", "--jobs", "10", "--target", "native", "--build-profile", "dev", "--deadline-s", "8400", "--json-output", "proof-receipts/evidence/tir-sample.json", "--files-from", "tests/differential/tir_suites.txt"]
 toolchains = ["python", "uv", "rustc", "cargo", "clang"]
