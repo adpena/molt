@@ -1341,7 +1341,7 @@ def test_lane_retire_refuses_an_unlanded_lane(
     args = molt_dev.build_parser().parse_args(argv)
     monkeypatch.setattr(controller, "pinned_controller", lambda repo, common, tip: tip)
 
-    def handoff(tip, arguments, *, repo):
+    def handoff(tip: str, arguments: list[str], *, repo: Path) -> int:
         assert repo == main and tip == _ref(main, "refs/remotes/origin/main")
         assert arguments == argv
         return lanes.cmd_lane_retire(args)
