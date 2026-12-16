@@ -5,9 +5,7 @@ docs/design/landing_queue.md, "Orchestrator-owned lanes". A lane is the branch
 ``lane/<slug>`` checked out in a slot worktree. The slots are
 ``<root>/worktrees/slot-01`` to ``slot-12`` beside the main checkout
 ``<root>/molt-src`` (`molt.custody_layout`; twelve is the live worktree
-limit). A slot outlives its lanes: its Cargo target and checkout
-inputs are keyed by its path, so each lane inherits them warm (HF-491). Its
-coordination record is ``logs/agents/lane-<slug>/coordination.json`` in the
+limit). Each lane’s coordination record is ``logs/agents/lane-<slug>/coordination.json`` in the
 main checkout, written by `tools/agent_coordination.py`.
 
 - ``lane start`` fetches the base, prefers the caller's registered slot if
@@ -18,9 +16,7 @@ main checkout, written by `tools/agent_coordination.py`.
   commit is on main by Change-Id or patch-id), or a superseded lane: upstream
   already holds its content (``content_superseded``). It refuses any other
   unlanded lane and writes no bundle: only the owner drops unlanded work
-  (HF-769). It releases a slot: the clean slot detaches at the upstream
-  commit and keeps its checkout state. A lane recorded before slots existed
-  has its own worktree, which it removes through
+  (HF-769). It removes the clean worktree through
   ``molt_dev_retire.cleanup_worktree``; that also retires the checkout's
   daemons and reclaims its checkout state (HF-313). Then it deletes the remote
   and the local branch and closes the record. It
@@ -43,6 +39,7 @@ from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 import re
@@ -717,20 +714,34 @@ def _lane_slots_lock(repo: Path) -> Generator[None]:
 
 
 def _choose_slot(
-    worktrees: list[dict[str, Any]],
+    worktrees: list[WorktreeRegistration],
     root: Path,
     ignore_globs: tuple[str, ...],
     *,
     preferred_repo: Path,
+    main: Path,
 ) -> tuple[Path, bool]:
     """Prefer the resolved caller's admissible registered slot, then path order.
 
     Reuse requires a clean, detached, unlocked and non-prunable registration.
     Every registered slot keeps its number reserved even when unavailable;
     an unregistered path with a slot's name is also left untouched. Otherwise
-    add the first unused slot name. Detach is the availability commit point:
-    the previous lane may still be finishing its ref/record retirement.
+    add the first unused slot name.
     """
+    from tools import coordination_records
+    from tools.linux_vm import LocalHost, _lsof_processes, _under
+
+    claimed = {
+        Path(location).resolve()
+        for record in coordination_records.load_records(main)
+        if record.active
+        for location in (
+            record.payload.get("repo_root"),
+            (record.payload.get("lane") or {}).get("worktree"),
+        )
+        if location
+    }
+    cwds: list[str] | None = None
     taken: set[int] = set()
     skipped: list[str] = []
     for row in sorted(
@@ -751,6 +762,30 @@ def _choose_slot(
             continue
         if not row.detached:
             continue
+        if path.resolve() in claimed:
+            skipped.append(f"{path} (active coordination record)")
+            continue
+        if cwds is None:
+            try:
+                snapshot = LocalHost(os.environ).run(
+                    ["lsof", "-nP", "-d", "cwd", "-Fpfn"], timeout=5
+                )
+                cwds = (
+                    [
+                        file.name
+                        for process in _lsof_processes(snapshot.stdout)
+                        for file in process.files
+                        if file.name
+                    ]
+                    if snapshot.returncode == 0
+                    else []
+                )
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                cwds = []
+        roots = [str(path.resolve())]
+        if not cwds or any(_under(cwd, roots) for cwd in cwds):
+            skipped.append(f"{path} (busy or unverified cwd)")
+            continue
         dirty = _dirty_paths(_driver().Git(path), ignore_globs)
         if dirty:
             skipped.append(f"{path} ({', '.join(dirty[:3])})")
@@ -758,7 +793,11 @@ def _choose_slot(
         return path, True
     for index in range(1, LANE_SLOT_LIMIT + 1):
         path = lane_slot_path(root, index)
-        if index not in taken and not (path.exists() or path.is_symlink()):
+        if (
+            index not in taken
+            and path.resolve() not in claimed
+            and not (path.exists() or path.is_symlink())
+        ):
             return path, False
     raise DriverError(
         f"all {LANE_SLOT_LIMIT} lane slots under {root} hold lanes"
@@ -1035,6 +1074,7 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
         if adopt is not None:
             _adopt_lane(git, main, slug, adopt, upstream, dispatch)
             return EXIT_OK
+        assert status is not None
         agent_coordination.update_task(
             main,
             lane_task(slug),
@@ -1066,9 +1106,10 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
     # A pinned claim must name the controller this process runs from; the
     # record keeps which driver started the lane.
     controller = molt_dev_controller.integration_controller(args)
-    owner = args.owner or os.environ.get("MOLT_AGENT_ID")
+    owner = args.owner or os.environ.get("MOLT_AGENT_ID", "")
+    refusals: list[str] = []
     if not owner:
-        raise DriverError(
+        refusals.append(
             "lane start needs --owner (or MOLT_AGENT_ID): every lane has an owner "
             f"and a worker normally holds at most {OPEN_CHANGE_CAP}"
         )
@@ -1098,37 +1139,36 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
     # start's worktree or branch, and no retirement removes a lane that is
     # still provisioning (reviews v4 and v5).
     with _lane_slug_lock(repo, slug), _lane_slots_lock(repo):
+        status = _record_status(main, slug)
         if _ref_sha(git, f"refs/heads/{branch}") is not None:
-            status = _record_status(main, slug)
             if status in coordination_records.ACTIVE_STATUSES:
-                raise DriverError(
+                refusals.append(
                     f"{branch} already exists; retire it (lane retire {slug}) or "
                     "choose another slug"
                 )
-            found = (
-                "no lane record (a start that stopped, or a branch made by "
-                "hand), so `lane retire` cannot take it"
-                if status is None
-                else f"a closed lane record ({_record_path(main, slug)}: "
-                f"{status or 'no status'})"
-            )
-            raise DriverError(
-                f"{branch} exists with {found}; {_hand_removal(git, branch)}, or "
-                "choose another slug"
-            )
-        if _record_status(main, slug) in coordination_records.ACTIVE_STATUSES:
-            raise DriverError(
+            else:
+                found = (
+                    "no lane record (a start that stopped, or a branch made by "
+                    "hand), so `lane retire` cannot take it"
+                    if status is None
+                    else f"a closed lane record ({_record_path(main, slug)}: "
+                    f"{status or 'no status'})"
+                )
+                refusals.append(
+                    f"{branch} exists with {found}; {_hand_removal(git, branch)}, or "
+                    "choose another slug"
+                )
+        elif status in coordination_records.ACTIVE_STATUSES:
+            refusals.append(
                 f"{_record_path(main, slug)} is an active record without its branch; "
                 "close it before reusing the slug"
             )
-        # Repair must be possible at saturation. Dispatch still validates
-        # the rows and records the reason before any slot is allocated.
-        if args.dispatch_reason != dag_dispatch.DispatchReason.LANDING_REPAIR:
+        if owner and args.dispatch_reason != dag_dispatch.DispatchReason.LANDING_REPAIR:
             refusal = open_change_refusal(
                 _owned_open_lanes(git, main, owner), owner, separate=args.separate
             )
             if refusal is not None:
-                raise DriverError(refusal)
+                refusals.append(refusal)
             refusal = work_in_progress_refusal(repo, now=time.time())
             if refusal is not None:
                 # Landed work may hold the slots; retire it before refusing.
@@ -1138,7 +1178,7 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
                     _warn(f"reconcile: {line}")
                 refusal = work_in_progress_refusal(repo, now=time.time())
             if refusal is not None:
-                raise DriverError(refusal)
+                refusals.append(refusal)
 
         _step(f"fetch {args.remote}/{args.branch}")
         git.fetch(args.remote, args.branch)
@@ -1150,15 +1190,18 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
         base_ref = args.base if args.base is not None else upstream
         base = git.rev_parse(f"{base_ref}^{{commit}}")
         _step(f"lane base: {base_ref} ({base}); {_last_green_status(git, upstream)}")
-        dispatch = _admit_dispatch(git, main, base, args)
-
-        worktree, reused = _choose_slot(
-            _worktrees(git), root, ignore_globs, preferred_repo=repo
-        )
-        if not reused and (worktree.exists() or worktree.is_symlink()):
-            raise DriverError(
-                f"{worktree} exists but is no registered slot; reconcile it"
+        try:
+            dispatch = _admit_dispatch(git, main, base, args)
+        except DriverError as exc:
+            refusals.append(str(exc))
+        try:
+            worktree, reused = _choose_slot(
+                _worktrees(git), root, ignore_globs, preferred_repo=repo, main=main
             )
+        except DriverError as exc:
+            refusals.append(str(exc))
+        if refusals:
+            raise DriverError("\n".join(refusals))
         _step(
             f"create {branch} at {git.short(base)} in "
             f"{'reused ' if reused else 'new '}slot {worktree}"
@@ -1253,15 +1296,15 @@ def content_superseded(git: GitPlumbing, tip: str, upstream: str) -> bool:
 
 
 def _verify_retirement_absence(
-    git: Any, branch: str, worktree: Path, remote: str, *, slot: bool
+    git: molt_dev.Git, branch: str, worktree: Path, remote: str
 ) -> None:
-    """A retired lane leaves no branch, no remote ref and no worktree holding
-    it; a slot's worktree stays, released for the next lane."""
+    """A retired lane leaves neither refs nor a registered checkout."""
     ref = f"refs/heads/{branch}"
     if (
-        (not slot and (worktree.exists() or worktree.is_symlink()))
+        worktree.exists()
+        or worktree.is_symlink()
         or any(
-            row.branch == branch or (not slot and row.path.resolve() == worktree)
+            row.branch == branch or row.path.resolve() == worktree
             for row in _worktrees(git)
         )
         or _ref_sha(git, ref) is not None
@@ -1378,7 +1421,6 @@ def _retire_lane(
         )
     record = _managed_record(main, slug)
     recorded_worktree = Path(record["lane"].get("worktree", "")).resolve()
-    slot = record["lane"].get("slot") is True
     if (
         record["lane"].get("branch") != branch
         or record.get("branch") != branch
@@ -1403,9 +1445,7 @@ def _retire_lane(
             raise DriverError(
                 f"no lane branch {branch}; reconcile its retirement receipt"
             )
-        _verify_retirement_absence(
-            git, branch, recorded_worktree, args.remote, slot=slot
-        )
+        _verify_retirement_absence(git, branch, recorded_worktree, args.remote)
         _complete_retirement(main, slug, receipt)
         return EXIT_OK
     if expected_tip is not None and tip != expected_tip:
@@ -1413,12 +1453,7 @@ def _retire_lane(
     worktree = _lane_worktree(worktrees, branch)
     if worktree is not None:
         validate_lane_handoff(git, branch, worktree, tip, ignore_globs=ignore_globs)
-    elif recorded_worktree.exists() and not any(
-        record.path.resolve() == recorded_worktree for record in worktrees
-    ):
-        # A registered path is another lane's reused slot or a released one;
-        # only an unregistered directory is a stray this retirement must not
-        # take (HF-753).
+    elif recorded_worktree.exists():
         raise DriverError(
             f"{recorded_worktree} exists outside its managed Git registration"
         )
@@ -1503,14 +1538,7 @@ def _retire_lane(
         fields={"lane_retirement": retirement},
         note=f"retiring tip={tip}",
     )
-    if worktree is not None and slot:
-        # The checks above proved the slot clean and the lane landed or
-        # superseded, so detaching it at the upstream commit loses nothing.
-        _step(f"release slot {worktree}")
-        rc = molt_dev_retire.release_slot(driver.Git(worktree), worktree, upstream)
-        if rc != EXIT_OK:
-            return rc
-    elif worktree is not None:
+    if worktree is not None:
         _step(f"remove worktree {worktree}")
         rc = molt_dev_retire.cleanup_worktree(
             driver.Git(worktree),
@@ -1542,7 +1570,7 @@ def _retire_lane(
     git._run(["update-ref", "-d", ref, tip])
     _ok(f"deleted {branch} ({git.short(tip)})")
 
-    _verify_retirement_absence(git, branch, recorded_worktree, args.remote, slot=slot)
+    _verify_retirement_absence(git, branch, recorded_worktree, args.remote)
     _complete_retirement(main, slug, retirement)
     return EXIT_OK
 
@@ -1929,7 +1957,7 @@ def add_lane_arguments(
 
     retire = commands.add_parser(
         "retire",
-        help="retire a landed or superseded lane and release its slot",
+        help="remove a landed or superseded lane and its worktree",
     )
     retire.add_argument("slug")
     retire.add_argument("--ignore", action="append", help="extra ignore glob")
