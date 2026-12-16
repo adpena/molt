@@ -411,11 +411,14 @@ fn parameter_and_stack_roots_are_lattice_drop_eligibility_facts() {
     let param = f.block(f.entry_block).args[0].id;
     let stack = f.fresh_value();
     let heap = f.fresh_value();
+    let place = f.fresh_value();
+    let reservation = op(OpCode::SplicedFrameSlot, vec![], vec![place]);
     let entry = f.block_mut(f.entry_block);
     entry.ops.push(op(OpCode::StackAlloc, vec![], vec![stack]));
     entry
         .ops
         .push(op(OpCode::ObjectNewBound, vec![], vec![heap]));
+    entry.ops.push(reservation.clone());
     entry.terminator = Terminator::Return { values: vec![] };
 
     let aliases = build_alias_union_find(&f);
@@ -428,6 +431,13 @@ fn parameter_and_stack_roots_are_lattice_drop_eligibility_facts() {
         !root_facts.is_drop_owned_root_candidate(param),
         "borrowed parameter roots are not function-owned drop candidates"
     );
+    // HF-1216. Raw activation storage has no Python object to release.
+    assert!(!root_facts.is_drop_owned_root_candidate(place));
+    assert!(!OwnershipRootFacts::result_holds_own_reference(
+        &reservation,
+        place,
+        &aliases
+    ));
     assert!(
         root_facts.is_drop_owned_root_candidate(stack),
         "unsupported boxed stack roots do not mint no-release facts"

@@ -1855,8 +1855,7 @@ impl ExecutionHost for Invocation<'_, '_> {
             crate::inc_ref_bits(self.py, selected.0);
             return self.finish_call(op, selected.0);
         }
-        if op.opcode == OpCode::CallRuntime
-            && let Some(function) = op.runtime
+        if let Some(function) = op.word_helper_target()
             && let Some(answer) = invoke_word_helper(self.py, function, args)?
         {
             return match answer {

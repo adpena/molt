@@ -1417,6 +1417,33 @@ fn a_frame_entering_callee_splices_with_its_frame_observable() {
     assert!(!forwarded.is_empty());
     assert!(forwarded.iter().all(|op| op.exception_edge_kind()
         == Some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind)));
+
+    // HF-1216. Exercise the actual drop pass before checking the borrow
+    // boundary. Its placement must never count a frame's identity slot.
+    crate::tir::drop_phase::finalize_function_drops(
+        &Default::default(),
+        &mut caller,
+        &crate::tir::target_info::TargetInfo::native_release_fast(),
+        None,
+    );
+    crate::tir::verify::verify_function(&caller).unwrap();
+    let place = caller.activation_places().next().expect("spliced identity");
+    let owner = caller
+        .blocks()
+        .find(|b| b.ops.iter().any(|op| op.results.contains(&place)))
+        .unwrap()
+        .id;
+    let block = caller.block_mut(owner);
+    block
+        .ops
+        .push(TirOp::new(OpCode::DecRef, vec![place], vec![]));
+    assert!(crate::tir::verify::verify_operation_shapes(&caller).is_err());
+    let block = caller.block_mut(owner);
+    block.ops.pop();
+    block.terminator = Terminator::Return {
+        values: vec![place],
+    };
+    assert!(crate::tir::verify::verify_operation_shapes(&caller).is_err());
 }
 
 /// A callee that binds home 1 to one of two ints on two paths and then
