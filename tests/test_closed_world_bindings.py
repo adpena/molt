@@ -259,7 +259,7 @@ def test_the_typed_import_names_the_module_its_result_is(user: dict[str, Any]) -
         ),
         (
             {"facts_math": ModuleNamespaceFacts(None, _premise())},
-            "its module can write an unknown global",
+            "reflects its own namespace",
         ),
         (
             {"facts_user": ModuleNamespaceFacts(frozenset({"math"}), _premise())},

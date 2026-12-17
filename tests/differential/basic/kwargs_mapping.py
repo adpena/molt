@@ -1,7 +1,5 @@
 """Purpose: differential coverage for kwargs mapping."""
 
-import sys
-
 
 class Mapping:
     def __init__(self):
@@ -22,8 +20,8 @@ print(f(**Mapping()))
 
 try:
     f(**42)
-except TypeError as exc:
-    print(str(exc) if sys.version_info >= (3, 15) else "typeerror")
+except TypeError:
+    print("typeerror")
 
 try:
     f(a=1, **{"a": 2})

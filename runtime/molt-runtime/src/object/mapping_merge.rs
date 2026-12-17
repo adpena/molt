@@ -407,27 +407,11 @@ pub(crate) unsafe fn merge_keywords(py: &PyToken<'_>, target: *mut u8, mapping: 
         MergeOutcome::Error => false,
         MergeOutcome::NotMapping => {
             clear_exception(py);
-            if crate::object::ops_sys::runtime_target_minor(py) >= 15 {
-                // _PyEval_FormatKwargsError uses %T, including the defining
-                // module and qualname for heap types.
-                let name = super::ops_format::format_diagnostic_type_name_bytes(
-                    py,
-                    obj_from_bits(mapping),
-                );
-                let mut message = b"Value after ** must be a mapping, not ".to_vec();
-                message.extend(name);
-                crate::builtins::exceptions::raise_exception_bytes::<()>(
-                    py,
-                    BuiltinExc::TypeError,
-                    &message,
-                );
-            } else {
-                raise_exception::<()>(
-                    py,
-                    BuiltinExc::TypeError,
-                    "argument after ** must be a mapping",
-                );
-            }
+            raise_exception::<()>(
+                py,
+                BuiltinExc::TypeError,
+                "argument after ** must be a mapping",
+            );
             false
         }
     }

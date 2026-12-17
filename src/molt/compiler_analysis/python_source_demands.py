@@ -25,6 +25,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from typing import Literal, NamedTuple, assert_never, cast
 
 from molt.compiler_analysis.python_builtin_shapes import (
+    MappingWriteScope,
     builtin_mapping_write_scope,
 )
 from molt.compiler_analysis.python_imports import (
@@ -43,7 +44,6 @@ from molt.compiler_analysis.python_source_keys import (
     PythonSourceProjection,
 )
 from molt.compiler_analysis.python_identity_catalog_generated import (
-    MappingWriteScope,
     PythonElementProtocol,
 )
 from molt.compiler_analysis.python_parameter_classes import representative_arguments

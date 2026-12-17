@@ -2851,17 +2851,6 @@ fn prepend_origin(py: &PyToken<'_>, exc_bits: u64) {
     }
 }
 
-/// Return the exception's owned traceback for the context manager protocol.
-pub(crate) fn molt_exception_traceback_attached_body(
-    _py: &crate::PyToken<'_>,
-    exc_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        exception_traceback(py, exc_bits)
-            .map_or_else(|| MoltObject::none().bits(), ExceptionValue::into_bits)
-    })
-}
-
 /// An explicit raise/throw Origin; valid bare reraises never call this service.
 pub(crate) fn molt_exception_trace_prepend_attached_body(
     _py: &crate::PyToken<'_>,

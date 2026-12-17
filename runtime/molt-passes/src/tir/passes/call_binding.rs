@@ -28,10 +28,8 @@
 //! Captured positional calls use the same signature and parameter layout,
 //! with live default probes and the original call on unresolved paths.
 
-mod builtin_loads;
 mod captured;
 mod expand;
-pub(crate) use builtin_loads::bind_builtin_load_calls;
 pub use captured::bind_captured_calls;
 
 use molt_ir::FunctionId;

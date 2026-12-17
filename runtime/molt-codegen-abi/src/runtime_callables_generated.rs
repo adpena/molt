@@ -1183,7 +1183,6 @@ pub enum RuntimeCallable {
     molt_exception_reduce = 0xFFFFFF85BCB01913,
     molt_exception_setstate = 0xFFFFFFD1DBDBFD8D,
     molt_exception_trace_prepend = 0xFFFFFF76A725764C,
-    molt_exception_traceback = 0xFFFFFFFD33404151,
     molt_exception_with_traceback = 0xFFFFFF3FF5487ADF,
     molt_exceptiongroup_combine = 0xFFFFFF800FCD51A7,
     molt_exceptiongroup_derive = 0xFFFFFFB4576B64A4,
@@ -4387,7 +4386,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_exception_reduce.key() == runtime_callable_key("molt_exception_reduce"));
     assert!(RuntimeCallable::molt_exception_setstate.key() == runtime_callable_key("molt_exception_setstate"));
     assert!(RuntimeCallable::molt_exception_trace_prepend.key() == runtime_callable_key("molt_exception_trace_prepend"));
-    assert!(RuntimeCallable::molt_exception_traceback.key() == runtime_callable_key("molt_exception_traceback"));
     assert!(RuntimeCallable::molt_exception_with_traceback.key() == runtime_callable_key("molt_exception_with_traceback"));
     assert!(RuntimeCallable::molt_exceptiongroup_combine.key() == runtime_callable_key("molt_exceptiongroup_combine"));
     assert!(RuntimeCallable::molt_exceptiongroup_derive.key() == runtime_callable_key("molt_exceptiongroup_derive"));

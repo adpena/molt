@@ -30,8 +30,6 @@ from molt.compiler_analysis.python_binding_flow import (
     python_canonical_member_writes,
 )
 from molt.compiler_analysis.python_identity_catalog_generated import (
-    IdentityWrite,
-    IMPORT_SPEC_INITIALIZING,
     IMPORT_SPEC_ATTRIBUTES,
     PythonMember,
 )
@@ -48,6 +46,11 @@ from molt.compiler_analysis.python_source_keys import PythonSourceKey
 from molt.compiler_analysis.python_value_identity import (
     canonical_import_binding_write_mask,
 )
+
+
+# Computed member writes affect every premise only when they can spell
+# one of the names governing instance type or closure cell identity.
+_IDENTITY_WRITE_NAMES: Final = ("__class__", "cell_contents")
 
 
 # The frame-locals writer as a scan view states it: present, site elided.
@@ -188,7 +191,7 @@ def python_namespace_stability_reason(
 ) -> str | None:
     """Why code may rebind ``name`` after initialization, or None."""
     if own_names is None:
-        return "its module can write an unknown global"
+        return "its module reflects its own namespace dynamically"
     if name in own_names:
         return "deferred code in its module writes it (global declaration)"
     if premise is None or premise.foreign_writes is None:
@@ -348,9 +351,9 @@ def _redirected_canonical(
 def _instance_class_writer(
     stores: Mapping[str, str], computed: Mapping[str, str], native_code: bool
 ) -> str | None:
-    if IdentityWrite.INSTANCE_CLASS in stores:
-        return stores[IdentityWrite.INSTANCE_CLASS]
-    site = computed.get(IdentityWrite.INSTANCE_CLASS)
+    if "__class__" in stores:
+        return stores["__class__"]
+    site = computed.get("__class__")
     return site or ("a native extension module" if native_code else None)
 
 
@@ -361,8 +364,8 @@ def _cell_writer(
     native_code: bool,
 ) -> str | None:
     for site in (
-        stores.get(IdentityWrite.CELL_CONTENTS),
-        computed.get(IdentityWrite.CELL_CONTENTS),
+        stores.get("cell_contents"),
+        computed.get("cell_contents"),
         frame_locals,
     ):
         if site is not None:
@@ -433,7 +436,7 @@ UNKNOWN_GRAPH_NAMESPACE_WRITES = PythonGraphNamespaceWrites(
     None,
     True,
     computed_member_writes=MappingProxyType(
-        dict.fromkeys(IdentityWrite, "an unknown graph")
+        dict.fromkeys(_IDENTITY_WRITE_NAMES, "an unknown graph")
     ),
     import_redirects=UNKNOWN_IMPORT_REDIRECTS,
     frame_locals_writer="an unknown graph",
@@ -582,7 +585,7 @@ class PythonGraphNamespaceIndex:
         )
         self.computed_member_writes.update(new_computed)
         escape_global = bool(new_computed) or any(
-            name in new_stores for name in IdentityWrite
+            name in new_stores for name in _IDENTITY_WRITE_NAMES
         )
         # The frame-locals writer is one fact of every premise.
         if batch.frame_locals_writer is not None and self.frame_locals_writer is None:
@@ -793,9 +796,16 @@ def graph_python_namespace_writes(
                     ),
                 )
             )
-        elif (
-            write.construct == "member_store" and write.name == IMPORT_SPEC_INITIALIZING
-        ):
+        elif write.construct == "reflection":
+            # A namespace mapping reached by identity may store any name; the
+            # ``sys`` mapping can rebind ``sys.modules`` itself.
+            spec_writers.append(
+                (
+                    None if write.module in (None, "sys") else write.module,
+                    _import_writer(write, label, "a namespace reflection"),
+                )
+            )
+        elif write.construct == "member_store" and write.name == "_initializing":
             spec_writers.append(
                 (None, _import_writer(write, label, "an _initializing store"))
             )
@@ -832,7 +842,7 @@ def graph_python_namespace_writes(
                 frame_locals = (write.line, f"{label}:{write.line}")
             continue
         if write.construct == "computed_member_store":
-            for name in IdentityWrite:
+            for name in _IDENTITY_WRITE_NAMES:
                 if (
                     write.key_bound is None or write.key_bound.admits(name)
                 ) and _earlier_site(computed_member_writes.get(name), site):

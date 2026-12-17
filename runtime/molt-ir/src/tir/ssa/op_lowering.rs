@@ -144,13 +144,6 @@ impl<'a> SsaContext<'a> {
         for _ in 0..result_count {
             results.push(self.fresh_value_typed());
         }
-        if let Some(identity) = op.cold().builtin_load {
-            assert_eq!(opcode, OpCode::ModuleGetGlobal);
-            let &[value] = results.as_slice() else {
-                panic!("admitted builtin load must produce one value");
-            };
-            self.builtin_values.push(BuiltinValue { value, identity });
-        }
 
         // An unpack's arity is its result count; a starred unpack's wire
         // `value` is the typed star position. Neither becomes an attr.

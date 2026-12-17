@@ -16,7 +16,6 @@
 #   "skip_none"       absent reads as None; omitted when None.
 #   "skip_false"      absent reads as false; omitted when false.
 #   "float_transport" absent reads as None; written through `float_transport`.
-#   "compiler_only"   cold Option; omitted from both transport directions.
 
 [[field]]
 name = "kind"
@@ -233,13 +232,6 @@ doc = """
 Python builtin or runtime intrinsic name consumed by `builtin_func`.
 `s_value` remains the executable runtime symbol; this field names the
 metadata/default authority used by `molt_func_new_builtin_named`."""
-
-[[field]]
-name = "builtin_load"
-type = "Option<molt_python_identity::PythonIdentity>"
-place = "cold"
-transport = "compiler_only"
-doc = """Identity of the value this own-module global load is proved to return."""
 
 [[field]]
 name = "runtime_symbol"

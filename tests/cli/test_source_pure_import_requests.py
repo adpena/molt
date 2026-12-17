@@ -4692,8 +4692,8 @@ def test_member_reads_share_one_hook_scan_per_argument_class(
 ) -> None:
     """Four named reads of a PEP 562 module cost two body scans: one for the
     literal read and one for every other name (exact arguments cost four).
-    Caching the result in globals()[name] gives no evidence of an unknown
-    reader. Only the literal branch's import enters the closure."""
+    The argument-free scan is the hook's unknown-name activation, present
+    either way. The closure keeps the literal branch's import only."""
     from molt.compiler_analysis.python_parameter_classes import UNMATCHED_ARGUMENT
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
@@ -4712,7 +4712,7 @@ def test_member_reads_share_one_hook_scan_per_argument_class(
     hook_jobs = sorted(
         arguments for module, owner, arguments in scanned if owner == hook
     )
-    assert hook_jobs == [((0, UNMATCHED_ARGUMENT),), ((0, "tasks"),)]
+    assert hook_jobs == [(), ((0, UNMATCHED_ARGUMENT),), ((0, "tasks"),)]
     assert "tasks_leaf" in imports
     assert "futures_leaf" not in imports
     body_loads = set()

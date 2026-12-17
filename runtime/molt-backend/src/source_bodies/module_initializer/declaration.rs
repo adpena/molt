@@ -18,6 +18,7 @@ use molt_ir::call_binding::PythonSignature;
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::frame_entry::{FRAME_ENTRY_STATEFUL, FrameEntryKind, FrameShape};
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{
     ExecutionContextPolicy, FunctionIR, FunctionReturnAbi, OpIR, OpKind, ParameterCustody,
 };
@@ -586,7 +587,6 @@ impl Emitter<'_> {
             let context = ModuleCallableContext {
                 scopes: source.lexical_scopes(),
                 scope: plan.scope,
-                variables: &plan.code.variables,
                 module: input.module,
                 global_layout: input.global_layout,
                 class_free: !plan.code.freevars.is_empty(),
@@ -611,13 +611,13 @@ impl Emitter<'_> {
         let class_free = !plan.code.freevars.is_empty();
         let enclosing_regions = std::mem::take(&mut declarations.regions);
         let body = Emitter::lower(
-            source,
+            source.tree(),
             plan.owner,
+            source.target(),
             frame_locals_exposed,
             Some(ModuleCallableContext {
                 scopes: source.lexical_scopes(),
                 scope: plan.scope,
-                variables: &plan.code.variables,
                 module: input.module,
                 global_layout: input.global_layout,
                 class_free,
@@ -637,7 +637,7 @@ impl Emitter<'_> {
             },
         );
         let regions = std::mem::replace(&mut declarations.regions, enclosing_regions);
-        let mut body = body.map_err(|(cause, _)| cause)?;
+        let mut body = body?;
         if !signature
             .positional
             .iter()
@@ -661,11 +661,7 @@ impl Emitter<'_> {
         let mut parameter_custody = vec![ParameterCustody::Transferred; params.len()];
         if class_free {
             params.insert(0, molt_ir::MOLT_CLOSURE_PARAM_NAME.to_owned());
-            // A closure-only entry transfers no arguments. Its canonical
-            // borrowed custody vector is absent.
-            if !parameter_custody.is_empty() {
-                parameter_custody.insert(0, ParameterCustody::Borrowed);
-            }
+            parameter_custody.insert(0, ParameterCustody::Borrowed);
         }
         let function_body = FunctionIR {
             name: (*symbol).to_owned(),
@@ -857,7 +853,10 @@ impl Emitter<'_> {
         }
         .encode()
         .map_err(|_| BodyRefusal::DeclarationLayout)?;
-        let mut evaluator = Emitter::new(source, [("format".to_owned(), 0)].into_iter().collect());
+        let mut evaluator = Emitter::new(
+            source.tree(),
+            [("format".to_owned(), 0)].into_iter().collect(),
+        );
         let mut enter = OpIR::new(OpKind::TraceEnterSlot);
         enter.s_value = Some(symbol.clone());
         enter.value = Some(
@@ -878,14 +877,34 @@ impl Emitter<'_> {
         let format = evaluator.value(load, pos).name;
         let limit = evaluator.int(2);
         let ordering = evaluator.emit_value(OpKind::Gt, [format, limit], pos);
-        let no = evaluator.literal(&Constant::False, None).name;
+        let no = evaluator.literal(&Constant::False, None)?.name;
         let supported = evaluator.emit_value(OpKind::Is, [ordering, no], pos);
         let unsupported = evaluator.emit_value(OpKind::Not, [supported], pos);
-        evaluator.begin_if(unsupported, pos);
-        evaluator.raise_builtin(BuiltinExc::NotImplementedError, None, pos);
+        let mut branch = OpIR::new(OpKind::If);
+        branch.args = Some(vec![unsupported]);
+        branch.type_hint = Some("bool".into());
+        evaluator.push(branch, pos);
+        let mut error = OpIR::new(OpKind::ExceptionNewBuiltinEmpty);
+        let kind = BuiltinExc::NotImplementedError;
+        error.value = Some(i64::from(kind as u16));
+        error.args = Some(Vec::new());
+        let error = evaluator.value(error, pos).name;
+        evaluator.runtime_call(RuntimeFn::ExceptionTracePrepend, [error.clone()], pos);
+        let mut raise = OpIR::new(OpKind::Raise);
+        raise.args = Some(vec![error]);
+        evaluator.push(raise, pos);
+        // RAISE already carries an exception with its recorded source frame.
+        // Carry that pending exception through the function's cleanup edge.
+        let mut check = OpIR::new(OpKind::CheckException);
+        check.value = Some(evaluator.exception_label);
+        check.exception_edge = Some(ExceptionEdgeKind::Unwind);
+        evaluator.push(check, pos);
+        let mut leave = OpIR::new(OpKind::Jump);
+        leave.value = Some(evaluator.exception_label);
+        evaluator.push(leave, pos);
         evaluator.push(OpIR::new(OpKind::EndIf), pos);
         let result = evaluator.annotation_mapping(items, pos);
-        evaluator.exit(result, pos)?;
+        evaluator.exit(result, pos);
         evaluator.append_callable_unwind();
         let mut locations = FrameLocations::from_body(&evaluator.ops);
         let table = locations.code_table(i64::from(location.line));

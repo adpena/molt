@@ -24,7 +24,7 @@ use crate::ir::FunctionIR;
 use super::blocks::BlockId;
 use super::cfg::CFG;
 use super::function::{DropPlacement, TirFunction, TirModule};
-use super::ssa::{BuiltinValue, SsaOutput, convert_to_ssa_with_name_and_params};
+use super::ssa::{SsaOutput, convert_to_ssa_with_name_and_params};
 use super::target_info::TargetInfo;
 use super::types::TirType;
 
@@ -98,7 +98,7 @@ fn lower_to_tir_impl(
     // A declaration has no executable body to rewrite or infer from. Preserve
     // its explicit ABI through assembly without inventing signature operations.
     if ir.is_extern {
-        return lower_prepared_function(environment, ir).0;
+        return lower_prepared_function(environment, ir);
     }
     // 0. Memory SSA: rewrite cell-based local variables (store_index/index on
     //    the locals list) into store_var/load_var. This enables the SSA pass
@@ -175,7 +175,7 @@ fn lower_to_tir_impl(
         parameter_custody: ir.parameter_custody.clone(),
         execution_context: ir.execution_context,
     };
-    let (mut tir_func, builtin_values) = if observe_async_work {
+    let mut tir_func = if observe_async_work {
         lower_prepared_with_async_work_materialization(
             environment,
             &mut tmp_ir,
@@ -185,9 +185,6 @@ fn lower_to_tir_impl(
         lower_prepared_function(environment, &tmp_ir)
     };
     if target_info.is_some() {
-        if !had_drop_inserted_marker {
-            super::passes::call_binding::bind_builtin_load_calls(&mut tir_func, &builtin_values);
-        }
         super::passes::global_slot_sites::canonicalize_initialized_reads(&mut tir_func);
     }
     tir_func.stateful_frame_layout = stateful_frame;
@@ -198,10 +195,7 @@ fn lower_to_tir_impl(
     tir_func
 }
 
-fn lower_prepared_function(
-    environment: &BackendEnvironment,
-    ir: &FunctionIR,
-) -> (TirFunction, Vec<BuiltinValue>) {
+fn lower_prepared_function(environment: &BackendEnvironment, ir: &FunctionIR) -> TirFunction {
     // Build the exact CFG consumed by SSA, then convert once. No catch_unwind:
     // panics propagate cleanly through rayon, preserving unwind safety.
     let cfg = CFG::build(&ir.ops);
@@ -224,13 +218,13 @@ fn lower_prepared_with_async_work_materialization(
     environment: &BackendEnvironment,
     ir: &mut FunctionIR,
     stateful: bool,
-) -> (TirFunction, Vec<BuiltinValue>) {
+) -> TirFunction {
     let transported_source_indices: Vec<_> = ir
         .ops
         .iter_mut()
         .map(|op| op.source_op_idx.take())
         .collect();
-    let (mut preview, builtin_values) = lower_prepared_function(environment, ir);
+    let mut preview = lower_prepared_function(environment, ir);
     for (op, source_op_idx) in ir.ops.iter_mut().zip(transported_source_indices) {
         op.source_op_idx = source_op_idx;
     }
@@ -257,21 +251,16 @@ fn lower_prepared_with_async_work_materialization(
         });
         op.set_source_op_index(source.source_op_index_or(prepared_index));
     }
-    (preview, builtin_values)
+    preview
 }
 
 /// Assemble a `TirFunction` from a `FunctionIR`, its `CFG`, and the `SsaOutput`.
-fn assemble_function(
-    ir: &FunctionIR,
-    cfg: &CFG,
-    ssa: SsaOutput,
-) -> (TirFunction, Vec<BuiltinValue>) {
+fn assemble_function(ir: &FunctionIR, cfg: &CFG, ssa: SsaOutput) -> TirFunction {
     let SsaOutput {
         names,
         blocks: mut tir_blocks,
         mut types,
         next_value,
-        builtin_values,
     } = ssa;
 
     // Determine semantic parameter types. `param_types` also carries the
@@ -342,7 +331,6 @@ fn assemble_function(
             blocks: tir_blocks,
             types,
             next_value,
-            builtin_values: Vec::new(),
         },
         entry_block,
         param_types,
@@ -364,7 +352,7 @@ fn assemble_function(
     } else {
         infer_return_type(function.blocks(), &exact)
     };
-    (function, builtin_values)
+    function
 }
 
 // Use shared is_structural from parent module (ensures SSA and lower_from_simple

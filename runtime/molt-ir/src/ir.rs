@@ -80,21 +80,6 @@ pub struct ModuleRegistryRowIR {
     /// cell-eligible (call_anatomy.md 4.5a): its layout's length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub static_cells: Option<u32>,
-    /// `IdentityMask` words: the builtins the module's global loads always
-    /// find. Read through `builtins()`.
-    #[serde(default, skip_serializing_if = "no_builtins")]
-    pub builtins: [u64; 4],
-}
-
-fn no_builtins(words: &[u64; 4]) -> bool {
-    words.iter().all(|word| *word == 0)
-}
-
-impl ModuleRegistryRowIR {
-    /// The builtins every global load of the module finds.
-    pub fn builtins(&self) -> molt_python_identity::IdentityMask {
-        molt_python_identity::Bits(self.builtins)
-    }
 }
 
 /// Per-build module registry projection (import bedrock, design doc 69 §3).
@@ -900,7 +885,6 @@ impl FunctionIrContractDigest {
 pub struct ResolvedFunctionIrContract {
     portable: FunctionIrContractDigest,
     resolved_sites: Option<[u8; 32]>,
-    builtin_loads: crate::addressed_program::BuiltinLoadProof,
 }
 
 impl ResolvedFunctionIrContract {
@@ -918,7 +902,6 @@ impl ResolvedFunctionIrContract {
         Ok(Self {
             portable: FunctionIrContractDigest(portable),
             resolved_sites: resolved_sites.map(|sites| sites.finalize().into()),
-            builtin_loads: crate::addressed_program::BuiltinLoadProof::from_ops(&function.ops),
         })
     }
 
@@ -931,7 +914,6 @@ impl ResolvedFunctionIrContract {
         if let Some(sites) = self.resolved_sites {
             key.precomputed_digest_field(b"resolved-function-reference-sites", &sites);
         }
-        self.builtin_loads.add_to_key(key);
     }
 }
 

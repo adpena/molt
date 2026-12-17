@@ -354,15 +354,10 @@ def test_own_mapping_writes_distinguish_initialization_from_later_callback(opera
             assert namespace["flag"] == 1
 
 
-@pytest.mark.parametrize(
-    "source",
-    [
-        "flag = 0\nnamespace = globals()\ndef callback():\n    namespace['flag'] = 1\n",
-        "flag = 0\ndef len(mapping):\n    mapping['flag'] = 1\n"
-        "def forward(mapping):\n    len(mapping)\ndef callback():\n    forward(globals())\n",
-    ],
-)
-def test_escaping_namespace_still_grants_future_writer_custody(source: str) -> None:
+def test_escaping_initial_namespace_still_grants_future_writer_custody() -> None:
+    source = (
+        "flag = 0\nnamespace = globals()\ndef callback():\n    namespace['flag'] = 1\n"
+    )
     namespace = {}
     exec(compile(source, "<escaped-own-writer>", "exec"), namespace)
     assert namespace["flag"] == 0
@@ -1686,8 +1681,7 @@ def test_inplace_write_reaches_function_builtins_before_attribute_store() -> Non
             "    ns = getattr(caller, 'f_globals', None)\n"
             "    if isinstance(ns, dict):\n"
             "        return ns.get('__name__')\n",
-            # An instance check can call user code with the mapping.
-            {None},
+            set(),
         ),
         # An alias that reads a non-dunder key is a reflection.
         (

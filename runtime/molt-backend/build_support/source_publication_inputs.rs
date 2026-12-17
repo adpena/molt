@@ -22,28 +22,22 @@ use std::path::{Path, PathBuf};
 
 const SOURCE_BODY_INPUTS: &[&str] = &[
     "runtime/molt-backend/src/source_bodies.rs",
-    "runtime/molt-python-identity/Cargo.toml",
+    "runtime/molt-backend/src/source_bodies/module_initializer.rs",
+    "runtime/molt-backend/src/source_bodies/module_initializer/class.rs",
+    "runtime/molt-backend/src/source_bodies/module_initializer/constants.rs",
+    "runtime/molt-backend/src/source_bodies/module_initializer/declaration.rs",
+    "runtime/molt-backend/src/source_bodies/module_initializer/imports.rs",
+    "runtime/molt-backend/src/source_bodies/module_initializer/suspension.rs",
+    "runtime/molt-backend/src/source_bodies/module_initializer/task.rs",
+    "runtime/molt-backend/src/source_bodies/publication.rs",
     "runtime/molt-codegen-abi/src/code_location.rs",
-    "runtime/molt-codegen-abi/src/exception_kinds_generated.rs",
-    "runtime/molt-codegen-abi/src/exception_layout.rs",
     "runtime/molt-codegen-abi/src/lib.rs",
-    "runtime/molt-codegen-abi/src/method_site.rs",
-    "runtime/molt-codegen-abi/src/object_lifecycle.rs",
     "runtime/molt-codegen-abi/src/task_site.rs",
-    "runtime/molt-ir/src/addressed_program.rs",
-    "runtime/molt-ir/src/call_argument_form.rs",
     "runtime/molt-ir/src/call_binding.rs",
-    "runtime/molt-ir/src/code_slots.rs",
     "runtime/molt-ir/src/compiled_declaration_generated.rs",
-    "runtime/molt-ir/src/content_digest.rs",
-    "runtime/molt-ir/src/deterministic_hash.rs",
     "runtime/molt-ir/src/frame_entry.rs",
     "runtime/molt-ir/src/ir.rs",
-    "runtime/molt-ir/src/ir/op_fields_generated.rs",
     "runtime/molt-ir/src/lib.rs",
-    "runtime/molt-ir/src/literal_payload.rs",
-    "runtime/molt-ir/src/runtime_fn_generated.rs",
-    "runtime/molt-ir/src/tir/lowering_model.rs",
     "runtime/molt-ir/src/tir/numeric_facts.rs",
     "runtime/molt-ir/src/tir/op_kinds_generated.rs",
 ];
@@ -51,22 +45,11 @@ const SOURCE_BODY_INPUTS: &[&str] = &[
 /// The directories whose files ``producer_inputs`` enumerates, each with
 /// the extension it selects. A build script watches each directory too:
 /// watching only the files present would miss a file added later.
-pub fn enumerated_directories(backend: &Path) -> io::Result<[(PathBuf, &'static str); 7]> {
+pub fn enumerated_directories(backend: &Path) -> io::Result<[(PathBuf, &'static str); 4]> {
     let names = workspace_root(backend)?.join("vendor/rust/ruff_unicode_names2");
     Ok([
         (backend.with_file_name("molt-discovery").join("src"), "rs"),
         (backend.join("src/backend_process/owner_scans"), "rs"),
-        (backend.join("src/source_bodies"), "rs"),
-        (
-            backend.with_file_name("molt-python-identity").join("src"),
-            "rs",
-        ),
-        (
-            backend
-                .with_file_name("molt-ir")
-                .join("src/tir/lowering_model"),
-            "rs",
-        ),
         (names.join("src"), "rs"),
         (names.join("data"), "txt"),
     ])
@@ -75,22 +58,20 @@ pub fn enumerated_directories(backend: &Path) -> io::Result<[(PathBuf, &'static 
 /// Required source files in the order used by the publication digest.
 pub fn producer_inputs(backend: &Path) -> io::Result<Vec<PathBuf>> {
     let workspace = workspace_root(backend)?;
-    let directories = enumerated_directories(backend)?;
-    let [_, _, _, _, _, names_src, names_data] = &directories;
+    let [discovery_src, owner_scans, names_src, names_data] = enumerated_directories(backend)?;
     let discovery = backend.with_file_name("molt-discovery");
     let mut inputs = vec![
         discovery.join("Cargo.toml"),
         backend.join("build.rs"),
         backend.join("build_support/source_publication_inputs.rs"),
     ];
+    files_with_extension(&discovery_src.0, discovery_src.1, &mut inputs)?;
     // These projections choose which Rust facts become public scan records.
     let carrier = backend.join("src/backend_process");
     inputs.push(carrier.join("protocol/schema_generated.rs"));
     inputs.push(carrier.join("syntax_facts.rs"));
     inputs.push(carrier.join("stdlib_members_generated.rs"));
-    for (tree, ext) in &directories[..5] {
-        files_with_extension(tree, ext, &mut inputs)?;
-    }
+    files_with_extension(&owner_scans.0, owner_scans.1, &mut inputs)?;
     inputs.extend(SOURCE_BODY_INPUTS.iter().map(|path| workspace.join(path)));
     let unicode = workspace.join("runtime/molt-obj-model/src");
     inputs.push(unicode.join("unicode.rs"));
@@ -209,12 +190,6 @@ mod tests {
         write(&carrier.join("syntax_facts.rs"), "\n");
         write(&carrier.join("stdlib_members_generated.rs"), "\n");
         write(&carrier.join("owner_scans/mod.rs"), "\n");
-        let nested = backend.join("src/source_bodies/suite/cleanup.rs");
-        write(&nested, "fn enter() {}");
-        let identity = workspace.join("runtime/molt-python-identity/src/lib.rs");
-        let model = workspace.join("runtime/molt-ir/src/tir/lowering_model/regions.rs");
-        write(&identity, "\n");
-        write(&model, "\n");
         for input in SOURCE_BODY_INPUTS {
             write(&workspace.join(input), "\n");
         }
@@ -225,15 +200,12 @@ mod tests {
                 discovery.join("Cargo.toml"),
                 backend.join("build.rs"),
                 backend.join("build_support/source_publication_inputs.rs"),
+                discovery.join("src/facts/mod.rs"),
+                discovery.join("src/lib.rs"),
                 protocol.clone(),
                 carrier.join("syntax_facts.rs"),
                 carrier.join("stdlib_members_generated.rs"),
-                discovery.join("src/facts/mod.rs"),
-                discovery.join("src/lib.rs"),
                 carrier.join("owner_scans/mod.rs"),
-                nested.clone(),
-                identity,
-                model,
             ]
             .into_iter()
             .chain(SOURCE_BODY_INPUTS.iter().map(|path| workspace.join(path)))
@@ -258,16 +230,13 @@ mod tests {
         assert_eq!(stray_inputs, clean_inputs);
         assert_eq!(stray_bytes, clean_bytes);
 
-        // An edit to a nested body emitter alone must retire stored IR.
-        write(&nested, "fn exit() {}");
-        let (_, emitter_edit) = covered(&backend);
-        assert_ne!(emitter_edit, clean_bytes);
+        // An edit to a crate source or to an admission input changes it.
         write(
             &discovery.join("src/facts/mod.rs"),
             "pub const X: u8 = 1;\n",
         );
         let (_, source_edit) = covered(&backend);
-        assert_ne!(source_edit, emitter_edit);
+        assert_ne!(source_edit, clean_bytes);
         write(
             &names.join("data/UnicodeData.txt"),
             "0042;LATIN CAPITAL LETTER B\n",

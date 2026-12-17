@@ -99,7 +99,6 @@ pub(crate) fn is_call_return_poll(op: &TirOp) -> bool {
         return false;
     }
     opcode_requires_async_work_poll_after_table(op.opcode)
-        || (op.opcode == OpCode::CallRuntime && op.origin == Some(molt_ir::OpKind::CallFunc))
         || (op.opcode == OpCode::Copy
             && matches!(
                 op.origin,

@@ -142,8 +142,6 @@ pub struct OpCold {
     /// `s_value` remains the executable runtime symbol; this field names the
     /// metadata/default authority used by `molt_func_new_builtin_named`.
     pub builtin_name: Option<String>,
-    /// Identity of the value this own-module global load is proved to return.
-    pub builtin_load: Option<molt_python_identity::PythonIdentity>,
     /// Canonical runtime callable provenance resolved by the frontend from a
     /// statically known module attribute/import and decoded by its stable runtime
     /// export. Target admission checks acquisition independently of execution.
@@ -213,7 +211,6 @@ impl OpCold {
         native_callable_symbol: None,
         native_callable_abi: None,
         builtin_name: None,
-        builtin_load: None,
         runtime_symbol: None,
         class_definition: None,
         exact_field_slots: None,
@@ -245,7 +242,6 @@ impl OpCold {
             && self.native_callable_symbol.is_none()
             && self.native_callable_abi.is_none()
             && self.builtin_name.is_none()
-            && self.builtin_load.is_none()
             && self.runtime_symbol.is_none()
             && self.class_definition.is_none()
             && self.exact_field_slots.is_none()
@@ -1173,7 +1169,6 @@ impl<'de> Deserialize<'de> for OpIR {
                         native_callable_symbol,
                         native_callable_abi,
                         builtin_name,
-                        builtin_load: None,
                         runtime_symbol,
                         class_definition,
                         exact_field_slots,
@@ -1720,7 +1715,6 @@ impl<'de> Deserialize<'de> for OpIR {
                         native_callable_symbol,
                         native_callable_abi,
                         builtin_name,
-                        builtin_load: None,
                         runtime_symbol,
                         class_definition,
                         exact_field_slots,

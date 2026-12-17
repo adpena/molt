@@ -284,16 +284,14 @@ pub const fn region_exit(region: RegionKind, exit: Exit) -> RegionExit {
             &[],
         ),
 
-        // On success and nonlocal control flow CPython pops the caught
-        // exception before replacing and deleting the handler target. A
-        // propagating exception instead cleans the name before reraising.
+        // Handlers.
         (R::Handler, E::Normal) => row(
-            &[A::RestoreCaught, A::ClearHandlerName],
+            &[A::ClearHandlerName, A::RestoreCaught],
             X::Restored,
             &[O::CaughtException],
         ),
         (R::Handler, E::Break | E::Continue | E::Return) => row(
-            &[A::RestoreCaught, A::ClearHandlerName, A::PassOutward],
+            &[A::ClearHandlerName, A::RestoreCaught, A::PassOutward],
             X::Restored,
             &[O::CaughtException],
         ),

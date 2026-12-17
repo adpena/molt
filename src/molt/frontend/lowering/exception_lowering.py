@@ -602,7 +602,14 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
             return [error, error, error]
         kind = MoltValue(self.next_var(), type_hint="Any")
         self.emit(MoltOp(kind="TYPE_OF", args=[error], result=kind))
-        traceback = self._emit_runtime_call("molt_exception_traceback", [error])
+        traceback = MoltValue(self.next_var(), type_hint="Any")
+        self.emit(
+            MoltOp(
+                kind="GETATTR_GENERIC_OBJ",
+                args=[error, "__traceback__"],
+                result=traceback,
+            )
+        )
         return [kind, error, traceback]
 
     def _emit_context_exit(

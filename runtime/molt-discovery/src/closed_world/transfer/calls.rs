@@ -16,25 +16,65 @@ impl<'a> Evaluator<'a> {
         keywords: &[NodeId],
         arguments: &[Fact],
     ) -> CallArguments {
-        use crate::call_arguments::{Step, steps};
         use crate::closed_world::deferred::RELEASE_CALLBACK_EFFECTS;
         use crate::effects_generated::{
             PYTHON_EFFECT_RAISES as RAISES, PYTHON_EFFECT_RELEASES_REFERENCE as RELEASES_REFERENCE,
         };
-        let plan = steps(self.tree, args, keywords);
+        /// One step of `call_argument_plan`.
+        enum Step {
+            Evaluate(usize),
+            Star(usize),
+            KeywordStar(usize),
+        }
+        let operand = |tree: &Tree, index: usize| -> NodeId {
+            if index < args.len() {
+                match tree.node(args[index]) {
+                    Node::Starred { value, .. } => *value,
+                    _ => args[index],
+                }
+            } else {
+                match tree.node(keywords[index - args.len()]) {
+                    Node::Keyword { value, .. } => *value,
+                    _ => keywords[index - args.len()],
+                }
+            }
+        };
+        let mut steps = Vec::new();
+        let mut deferred_star = None;
+        for (index, &argument) in args.iter().enumerate() {
+            steps.push(Step::Evaluate(index));
+            if matches!(self.tree.node(argument), Node::Starred { .. }) {
+                // A lone starred argument expands after the keywords.
+                if args.len() == 1 {
+                    deferred_star = Some(index);
+                } else {
+                    steps.push(Step::Star(index));
+                }
+            }
+        }
+        for (offset, &keyword) in keywords.iter().enumerate() {
+            let index = args.len() + offset;
+            steps.push(Step::Evaluate(index));
+            if matches!(self.tree.node(keyword), Node::Keyword { arg: None, .. }) {
+                steps.push(Step::KeywordStar(index));
+            }
+        }
+        if let Some(index) = deferred_star {
+            steps.push(Step::Star(index));
+        }
         let mut effects = NO_EFFECTS;
         let mut evaluated: Vec<ResultId> = Vec::with_capacity(arguments.len());
         let mut keys = effects::KeyEffects::default();
         let (mut published_release, mut pending_release) = (false, false);
         let (mut release_observed, mut cursor) = (0usize, 0usize);
-        for step in plan {
+        for step in steps {
             let (boundary, appended) = match step {
-                Step::Positional(_) | Step::Named(..) => continue,
-                Step::Evaluate(value) => {
+                Step::Evaluate(index) => {
+                    let value = operand(self.tree, index);
                     let fact = self.expression(results, value);
                     (fact.effects, Some((fact.result, value)))
                 }
-                Step::Star { index, .. } => (
+                Step::Star(index) => (
                     effects::iterable_unpack_effects(results.get(evaluated[index]).kind),
                     None,
                 ),

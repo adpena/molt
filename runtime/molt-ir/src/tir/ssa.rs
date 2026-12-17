@@ -12,7 +12,6 @@
 //! 5. Thread renamed values through terminator branch arguments.
 
 use crate::deterministic_hash::{HashMap, HashSet};
-use molt_python_identity::PythonIdentity;
 
 use crate::ir::OpIR;
 
@@ -50,14 +49,6 @@ pub struct SsaOutput {
     pub types: HashMap<ValueId, TirType>,
     /// Next free ValueId counter (for subsequent passes).
     pub next_value: u32,
-    /// Callable identities proved for exact results of admitted global loads.
-    pub builtin_values: Vec<BuiltinValue>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct BuiltinValue {
-    pub value: ValueId,
-    pub identity: PythonIdentity,
 }
 
 /// Convert a CFG together with its underlying `OpIR` slice into SSA-form
@@ -135,7 +126,6 @@ struct SsaContext<'a> {
     tir_blocks: Vec<TirBlock>,
     /// Value → type mapping.
     value_types: HashMap<ValueId, TirType>,
-    builtin_values: Vec<BuiltinValue>,
     op_names: super::names::TirNameInterner,
     /// Inline constant ops generated during translate_op (drained after each call).
     pending_inline_consts: Vec<super::ops::TirOp>,
@@ -177,7 +167,6 @@ impl<'a> SsaContext<'a> {
             block_arg_vars: vec![Vec::new(); n],
             tir_blocks: Vec::new(),
             value_types: HashMap::default(),
-            builtin_values: Vec::new(),
             op_names: Default::default(),
             pending_inline_consts: Vec::new(),
             params: params.to_vec(),
@@ -537,7 +526,6 @@ impl<'a> SsaContext<'a> {
             blocks: self.tir_blocks,
             types: self.value_types,
             next_value: self.next_value,
-            builtin_values: self.builtin_values,
         }
     }
 }

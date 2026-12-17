@@ -119,6 +119,7 @@ if TYPE_CHECKING:
 
 
 class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
+    global_imported_module_provenance: dict[str, frozenset[str]]
     global_imported_modules: dict[str, str]
     global_imported_names: dict[str, str]
     globals: dict[str, MoltValue]
@@ -1669,8 +1670,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _ensure_code_slots_init(self) -> None: ...
 
     def _ensure_module_annotation_exec_map(self) -> MoltValue: ...
-
-    def _enter_exception_stack(self) -> None: ...
 
     def _enter_frame_restore_scope(
         self, restore: Callable[[], object]

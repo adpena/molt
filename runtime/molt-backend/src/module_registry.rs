@@ -407,7 +407,6 @@ fn admit_catalog(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Reg
                 init_symbol: row.init_symbol,
                 extension: kind == RegistryKind::Extension,
                 static_cells: row.static_cells,
-                builtins: row.builtins,
             })
             .collect(),
         partition_release_scan: None,

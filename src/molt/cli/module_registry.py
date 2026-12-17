@@ -189,10 +189,6 @@ class ModuleRegistryRow:
         return self.name.rsplit(".", 1)[-1]
 
 
-# A module without proven builtin loads.
-_NO_BUILTINS: tuple[int, ...] = (0, 0, 0, 0)
-
-
 class _RegistryCatalogRow(NamedTuple):
     name: str
     init_symbol: str | None
@@ -205,8 +201,6 @@ class _RegistryCatalogRow(NamedTuple):
     portions: tuple[str, ...]
     globals: tuple[str, ...]
     static_cells: int | None
-    # IdentityMask words: the builtins every global load of the module finds.
-    builtins: tuple[int, ...]
 
 
 class _RegistryCatalog(TypedDict):
@@ -298,9 +292,7 @@ class ModuleRegistry:
         }
 
     def backend_ir_payload(
-        self,
-        static_cells: Mapping[str, int] | None = None,
-        builtins: Mapping[str, tuple[int, ...]] | None = None,
+        self, static_cells: Mapping[str, int] | None = None
     ) -> _RegistryCatalog:
         """Carry logical rows to the compiler's existing program-header admission."""
         return {
@@ -323,9 +315,6 @@ class ModuleRegistry:
                     static_cells=static_cells.get(row.name)
                     if static_cells is not None
                     else None,
-                    builtins=builtins.get(row.name, _NO_BUILTINS)
-                    if builtins is not None
-                    else _NO_BUILTINS,
                 )
                 for row in self.rows
             ],

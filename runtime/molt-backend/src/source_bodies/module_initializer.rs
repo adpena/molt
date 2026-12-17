@@ -2,10 +2,7 @@
 //! namespace publication. Program-level registry bindings are resolved later.
 
 use super::publication::FrameLocations;
-use super::{
-    BodyRefusal, Emitter, Lowered, NO_FRAME_FAILURE, Operand, SOURCE_FAILURE, SourceOp,
-    StatementExit,
-};
+use super::{BodyRefusal, Emitter, Lowered, Operand, SourceOp, StatementExit};
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use molt_ir::addressed_program::AddressedProgram;
@@ -511,6 +508,9 @@ pub struct ModuleInitializerRefusal {
     pub reason: BodyRefusal,
 }
 
+const SOURCE_FAILURE: i64 = 1;
+const NO_FRAME_FAILURE: i64 = 2;
+
 pub fn lower_module_initializer(
     source: &ProgramSource,
     input: ModuleInitializerInput<'_>,
@@ -573,7 +573,7 @@ fn lower_initializer(
     let frame_locals_writer =
         (source.target().minor() >= 13).then_some(input.frame_locals_may_be_written);
 
-    let mut emit = Emitter::new(source, Default::default());
+    let mut emit = Emitter::new(tree, Default::default());
     emit.module_layout = Some((input.module, input.global_layout));
     emit.reserved_code_symbols = Some(&reserved_symbols);
     emit.exception_label = NO_FRAME_FAILURE;
@@ -654,7 +654,9 @@ fn lower_initializer(
         .split_first()
         .and_then(|(&first, rest)| tree.statement_docstring(first).map(|doc| (doc, rest)))
         .unwrap_or((&Constant::None, body.as_slice()));
-    let doc = emit.literal(doc, None);
+    let doc = emit
+        .literal(doc, None)
+        .map_err(|reason| refused(Tree::ROOT, reason))?;
     emit.store_module_attribute(&module, "__doc__", doc.name, None);
     emit.module = Some(module.clone());
     emit.module_imports = Some(input.imports);
@@ -676,7 +678,9 @@ fn lower_initializer(
 
     emit.check(SOURCE_FAILURE);
     emit.current_line = None;
-    let complete = emit.literal(&Constant::True, None);
+    let complete = emit
+        .literal(&Constant::True, None)
+        .expect("bool is representable");
     emit.store_module_attribute(&module, "__molt_module_complete__", complete.name, None);
     emit.push(OpIR::new(OpKind::TraceExit), None);
     emit.push(OpIR::new(OpKind::RetVoid), None);
@@ -812,6 +816,58 @@ impl<'t> Emitter<'t> {
         (self.value(op, pos).name, table_index)
     }
 
+    fn string(&mut self, text: &str) -> String {
+        let mut op = OpIR::new(OpKind::ConstStr);
+        op.s_value = Some(text.to_owned());
+        self.value(op, None).name
+    }
+
+    pub(super) fn int(&mut self, number: i64) -> String {
+        let mut op = OpIR::new(OpKind::Const);
+        op.value = Some(number);
+        self.value(op, None).name
+    }
+
+    fn bytes(&mut self, bytes: Vec<u8>) -> String {
+        let mut op = OpIR::new(OpKind::ConstBytes);
+        op.bytes = Some(bytes);
+        self.value(op, None).name
+    }
+
+    fn emit_value(
+        &mut self,
+        kind: OpKind,
+        args: impl IntoIterator<Item = String>,
+        pos: Option<Position>,
+    ) -> String {
+        let mut op = OpIR::new(kind);
+        op.args = Some(args.into_iter().collect());
+        self.value(op, pos).name
+    }
+
+    fn emit_effect(
+        &mut self,
+        kind: OpKind,
+        args: impl IntoIterator<Item = String>,
+        pos: Option<Position>,
+    ) {
+        let mut op = OpIR::new(kind);
+        op.args = Some(args.into_iter().collect());
+        self.effect(op, pos);
+    }
+
+    pub(super) fn runtime_call(
+        &mut self,
+        runtime: RuntimeFn,
+        args: impl IntoIterator<Item = String>,
+        pos: Option<Position>,
+    ) -> String {
+        let mut op = OpIR::new(OpKind::Call);
+        op.s_value = Some(runtime.symbol().to_owned());
+        op.args = Some(args.into_iter().collect());
+        self.value(op, pos).name
+    }
+
     pub(super) fn store_module_attribute(
         &mut self,
         module: &str,
@@ -834,9 +890,11 @@ impl<'t> Emitter<'t> {
         name: &str,
         pos: Option<Position>,
     ) -> Lowered<Operand> {
+        if !simpleir_runtime_attribute_requirements(name).is_empty() {
+            return Err(BodyRefusal::Expression);
+        }
         let key = self.string(name);
         let mut op = OpIR::new(OpKind::ModuleGetGlobal);
-        op.runtime_requirement_bits = simpleir_runtime_attribute_requirements(name).bits();
         op.args = Some(vec![module, key]);
         if let Some(slot) = self.global_slot(name) {
             op.cold_mut().global_slot = Some(slot);
@@ -876,16 +934,13 @@ impl<'t> Emitter<'t> {
         for &arg in args {
             values.push(self.captured_expression(arg)?.name);
         }
-        let names = self.keyword_operands(keywords, &mut values)?;
-        let mut call = OpIR::new(if names.is_some() {
-            OpKind::CallKeywords
-        } else {
-            OpKind::CallFunc
-        });
-        // The source instruction consumes the callable and each stack
-        // operand on success and failure. A synthesized helper can borrow.
+        let Some(names) = self.keyword_operands(keywords, &mut values)? else {
+            let name = self.emit_value(OpKind::CallFunc, values, pos);
+            return Ok(Operand::owned(name));
+        };
+        let mut call = OpIR::new(OpKind::CallKeywords);
         let cold = call.cold_mut();
-        cold.keyword_names = names;
+        cold.keyword_names = Some(names);
         cold.argument_custody = Some(vec![molt_ir::ParameterCustody::Transferred; values.len()]);
         call.args = Some(values);
         Ok(self.value(call, pos))
@@ -927,7 +982,9 @@ impl<'t> Emitter<'t> {
                 let flag = self.value(flag, None).name;
                 let spec =
                     self.emit_value(OpKind::CallFunc, [class, name, loader, file, flag], None);
-                let yes = self.literal(&Constant::True, None);
+                let yes = self
+                    .literal(&Constant::True, None)
+                    .expect("bool is representable");
                 self.set_attribute(&spec, "has_location", yes.name);
                 if let Some(path) = path {
                     self.set_attribute(&spec, "submodule_search_locations", path);
@@ -1644,13 +1701,7 @@ mod tests {
         let results: Vec<_> = ops[..site]
             .iter()
             .filter(|op| op.kind == OpKind::CallFunc)
-            .map(|op| {
-                assert_eq!(
-                    op.cold().argument_custody.as_deref(),
-                    Some([molt_ir::ParameterCustody::Transferred].as_slice()),
-                );
-                op.out.as_deref().unwrap()
-            })
+            .map(|op| op.out.as_deref().unwrap())
             .collect();
         assert_eq!(results, arguments[1..]);
         assert_eq!(call.cold().keyword_names.as_ref().unwrap().0, ["flag"]);
@@ -2042,15 +2093,15 @@ mod tests {
     fn deferred_import_body_stays_with_the_ordinary_module_owner() {
         for local_import in [
             "",
-            "                from marker import read as selected\n",
-            "                from . import marker as selected\n",
-            "                import marker.child as selected\n",
-            "                global selected\n                import marker.child as selected\n",
+            "            from marker import read as selected\n",
+            "            from . import marker as selected\n",
+            "            import marker.child as selected\n",
+            "            global selected\n            import marker.child as selected\n",
         ] {
-            // The match suite defers before visiting the import. The
+            // While is unsupported before lowering sees its body. The
             // method's symbol table still owns its complete import facts.
             let text = format!(
-                "import module_marker\nclass Owner:\n    import class_marker\n    def read(self, value):\n        match value:\n            case _:\n{local_import}                return value\n"
+                "import module_marker\nclass Owner:\n    import class_marker\n    def read(self, value):\n        while value:\n{local_import}            return value\n"
             );
             let source = Arc::new(ProgramSource::parse(&text, TargetMinor::Py315).unwrap());
             let tree = source.tree();
@@ -2098,8 +2149,8 @@ mod tests {
 
     #[test]
     fn deferred_class_body_consumes_one_issued_revision_without_relowering() {
-        let text = "class Owner:\n    def read(self, value):\n        match value:\n            case _:\n                return value\n";
-        let direct = "class Owner:\n    def read(self, value):\n        while value:\n            return value\n";
+        let text = "class Owner:\n    def read(self, value):\n        while value:\n            return value\n";
+        let direct = "class Owner:\n    def read(self, value):\n        return value\n";
         let target = TargetMinor::Py315;
         let source = Arc::new(ProgramSource::parse(text, target).unwrap());
         let direct = ProgramSource::parse(direct, target).unwrap();

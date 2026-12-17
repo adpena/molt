@@ -40,25 +40,11 @@ OUTPUT = ROOT / "runtime" / "molt-ir" / "src" / "ir" / "op_fields_generated.rs"
 
 Place = Literal["hot", "cold"]
 Transport = Literal[
-    "wire_kind",
-    "always",
-    "default",
-    "skip_none",
-    "skip_false",
-    "float_transport",
-    "compiler_only",
+    "wire_kind", "always", "default", "skip_none", "skip_false", "float_transport"
 ]
 _PLACES: frozenset[str] = frozenset({"hot", "cold"})
 _TRANSPORTS: frozenset[str] = frozenset(
-    {
-        "wire_kind",
-        "always",
-        "default",
-        "skip_none",
-        "skip_false",
-        "float_transport",
-        "compiler_only",
-    }
+    {"wire_kind", "always", "default", "skip_none", "skip_false", "float_transport"}
 )
 
 
@@ -100,8 +86,6 @@ def load_fields(table: Path = TABLE) -> list[OpField]:
         optional = rust_type.startswith("Option<")
         if place == "cold" and not optional:
             raise ValueError(f"{table}: cold field {name} must be an Option")
-        if transport == "compiler_only" and place != "cold":
-            raise ValueError(f"{table}: compiler-only field {name} must be cold")
         if transport in {"always", "skip_none", "float_transport"} and not optional:
             raise ValueError(f"{table}: {name}: {transport} needs an Option type")
         if transport == "wire_kind" and place != "hot":
@@ -237,7 +221,6 @@ def render(fields: list[OpField]) -> str:
     )
     out.append("\n    }\n}\n\n")
 
-    fields = [field for field in fields if field.transport != "compiler_only"]
     # Serialize: today's flat map, keys in table order, today's skip rules.
     out.append(
         "struct FloatTransportRef<'a>(&'a Option<f64>);\n\n"
@@ -412,12 +395,7 @@ def _construct(hot: list[OpField], cold: list[OpField], *, indent: str) -> str:
     lines = [f"{indent}Ok(OpIR {{\n"]
     lines.extend(f"{indent}    {field.name},\n" for field in hot)
     lines.append(f"{indent}    cold: OpCold {{\n")
-    lines.extend(
-        f"{indent}        {field.name}: None,\n"
-        if field.transport == "compiler_only"
-        else f"{indent}        {field.name},\n"
-        for field in cold
-    )
+    lines.extend(f"{indent}        {field.name},\n" for field in cold)
     lines.append(f"{indent}    }}\n{indent}    .boxed(),\n{indent}}})\n")
     return "".join(lines)
 

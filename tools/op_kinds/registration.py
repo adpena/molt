@@ -42,19 +42,6 @@ def frontend_kinds_for_wire_kind(data: dict, spelling: str) -> tuple[str, ...]:
     return (spelling.upper(),)
 
 
-def frontend_wire_kinds(data: dict) -> dict[str, str]:
-    """Direct wire identities shared by both source emitters."""
-    lowering: dict[str, str] = {}
-    for wire in sorted(registered_python_wire_kinds(data)):
-        for frontend in frontend_kinds_for_wire_kind(data, wire):
-            lowering[frontend] = wire
-    for row in data.get("kind", []):
-        if row.get("group") == "gpu":
-            for wire in (row["canonical"], *row.get("aliases", [])):
-                lowering[wire] = wire
-    return lowering
-
-
 def registered_frontend_kinds(data: dict) -> set[str]:
     registered = {
         frontend_kind

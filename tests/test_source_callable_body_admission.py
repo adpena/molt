@@ -14,6 +14,7 @@ from molt.compiler_analysis.python_source_keys import python_node_source_key
 from molt.frontend import SimpleTIRGenerator
 from molt.frontend._types import SourceCallableDecision
 from molt.source_callable_bodies import SourceCallableBodies, SourceCallableBody
+from molt.type_facts import TypeHintPolicy
 
 
 _ECHO = """def echo(x):
@@ -67,6 +68,8 @@ def _echo_body(node: ast.FunctionDef | ast.Lambda, minor: int) -> SourceCallable
     return SourceCallableBody(
         ("x",),
         (python_node_source_key(read),),
+        (),
+        0,
         msgspec.Raw(msgspec.msgpack.encode(ops)),
     )
 
@@ -102,8 +105,53 @@ def test_owned_def_method_and_lambda_skip_visit_and_publish_exact_locations(
     assert actual.to_json(scope="module") == baseline.to_json(scope="module")
 
 
-def test_invalidated_frame_read_requires_a_live_home() -> None:
-    source = "def f(x):\n if x: return None\n return x"
+@pytest.mark.parametrize(
+    ("source", "writer", "policy", "receiver", "reason"),
+    [
+        (
+            "def f(x): return x.f()",
+            "writer",
+            "ignore",
+            (0,),
+            SourceCallableDecision.CAPTURE,
+        ),
+        (
+            "def f(x):\n if x: return None\n return x",
+            "writer",
+            "ignore",
+            (0,),
+            SourceCallableDecision.FRAME_WRITER,
+        ),
+        (
+            "def f(x: str): return x.upper()",
+            None,
+            "trust",
+            (0,),
+            SourceCallableDecision.DISPATCH,
+        ),
+        (
+            "def f(x): return x\nv0 = 0",
+            None,
+            "ignore",
+            (),
+            SourceCallableDecision.TEMPORARY_NAMES,
+        ),
+        (
+            "def f(x): return x." + "method(" + ",".join(["1"] * 31) + ")",
+            None,
+            "ignore",
+            (0,),
+            SourceCallableDecision.CALL_FORM,
+        ),
+    ],
+)
+def test_incompatible_whole_body_is_never_materialized(
+    source: str,
+    writer: str | None,
+    policy: TypeHintPolicy,
+    receiver: tuple[int, ...],
+    reason: SourceCallableDecision,
+) -> None:
     tree = ast.parse(source)
     node = tree.body[0]
     assert isinstance(node, ast.FunctionDef)
@@ -115,14 +163,16 @@ def test_invalidated_frame_read_requires_a_live_home() -> None:
     receipt = SourceCallableBody(
         ("x",),
         reads,
+        receiver,
+        31 if reason == SourceCallableDecision.CALL_FORM else 0,
         msgspec.Raw(b"\xc0"),
     )
-    premise = PythonNamespacePremise(None, 0, 0, (), (), frame_locals_writer="writer")
+    premise = PythonNamespacePremise(None, 0, 0, (), (), frame_locals_writer=writer)
     baseline = SimpleTIRGenerator(
-        "ignore", target_python=(3, 15), namespace_premise=premise
+        policy, target_python=(3, 15), namespace_premise=premise
     )
     actual = _NoBodyVisit(
-        "ignore",
+        policy,
         target_python=(3, 15),
         namespace_premise=premise,
         source_callable_bodies=SourceCallableBodies(
@@ -131,7 +181,7 @@ def test_invalidated_frame_read_requires_a_live_home() -> None:
     )
     baseline.visit(ast.parse(source))
     actual.visit(tree)
-    assert actual.source_callable_decisions == {SourceCallableDecision.FRAME_WRITER: 1}
+    assert actual.source_callable_decisions == {reason: 1}
     assert actual.to_json() == baseline.to_json()
 
 
@@ -188,6 +238,8 @@ def test_capture_relocations_bind_only_the_observable_lexical_reads() -> None:
     body = SourceCallableBody(
         ("left", "right"),
         (left, right),
+        (),
+        0,
         msgspec.Raw(msgspec.msgpack.encode(ops)),
         captures=(
             SourceCapture(left, 1, ((3, 0),)),
@@ -255,7 +307,9 @@ def test_shared_code_owner_rebinds_rust_frame_indices_and_sibling_table() -> Non
         empty,
         (),
     )
-    body = SourceCallableBody((), (), None, frame_without_optional_captures=frame)
+    body = SourceCallableBody(
+        (), (), (), 0, None, frame_without_optional_captures=frame
+    )
     source = [
         {"name": "initializer", "ops": declarations},
         {"name": symbol, "ops": [{**original[0], "s_value": symbol}, *original[1:]]},

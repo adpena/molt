@@ -2169,7 +2169,6 @@ macro_rules! attached_word_targets {
         ExceptionStackExit(a0) -> u64 = "molt_exception_stack_exit__molt_context_66fa900595616b00",
         ExceptionStackSetDepth(a0) -> u64 = "molt_exception_stack_set_depth__molt_context_66fa900595616b00",
         ExceptionTracePrepend(a0) -> u64 = "molt_exception_trace_prepend__molt_context_66fa900595616b00",
-        ExceptionTraceback(a0) -> u64 = "molt_exception_traceback__molt_context_66fa900595616b00",
         ExceptiongroupCombine(a0) -> u64 = "molt_exceptiongroup_combine__molt_context_66fa900595616b00",
         ExceptiongroupInit(a0, a1) -> u64 = "molt_exceptiongroup_init__molt_context_66fa900595616b00",
         ExceptiongroupMatch(a0, a1) -> u64 = "molt_exceptiongroup_match__molt_context_66fa900595616b00",

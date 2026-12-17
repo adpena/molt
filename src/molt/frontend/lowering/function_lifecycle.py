@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from molt.compiler_analysis.python_binding_flow import frame_locals_exposed
 from molt.compiler_analysis.python_function_kind import FunctionKind
+from molt.compiler_analysis.python_call_arguments import STACK_USE_GUIDELINE
 from molt.compiler_analysis.python_binding_facts import reachable_statement_prefix
 from molt.python_private_names import python_definition_name
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
@@ -91,8 +92,7 @@ def direct_callable_scope(
             python_first_arg=frontend._python_first_positional_arg(node.args),
             params=transport,
             type_facts_name=type_facts_name,
-            # The selected body producer owns its handler stack.
-            has_exception_handlers=False,
+            has_exception_handlers=frontend._body_has_exception_handlers(node.body),
             code_slots=code_slots,
             source_node=node,
         )
@@ -222,24 +222,21 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
         self, node: ast.FunctionDef | ast.Lambda, *, generated: bool = False
     ) -> bool:
         """Publish a complete source body only under its actual entry and read facts."""
-        if self.source_callable_bodies is not None:
-            required: set[PythonSourceKey] = set()
-            decision = self._source_callable_decision(
-                node, generated=generated, required=required
-            )
-            self.source_callable_decisions[decision] += 1
-            if decision == SourceCallableDecision.ACCEPTED:
-                data = self.funcs_map[self.current_func_name]
-                data["source_callable_body"] = self._source_callable_nodes[
-                    node
-                ].bind_captures(required)
-                self.current_ops.clear()
-                return True
-        if isinstance(node, ast.FunctionDef) and self._body_has_exception_handlers(
-            node.body
-        ):
-            self._enter_exception_stack()
-        return False
+        if self.source_callable_bodies is None:
+            return False
+        required: set[PythonSourceKey] = set()
+        decision = self._source_callable_decision(
+            node, generated=generated, required=required
+        )
+        self.source_callable_decisions[decision] += 1
+        if decision != SourceCallableDecision.ACCEPTED:
+            return False
+        data = self.funcs_map[self.current_func_name]
+        data["source_callable_body"] = self._source_callable_nodes[node].bind_captures(
+            required
+        )
+        self.current_ops.clear()
+        return True
 
     def _source_callable_decision(
         self,
@@ -273,6 +270,10 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
             or self.current_ops[1].args != [2]
         ):
             return SourceCallableDecision.FRAME_LAYOUT
+        if not self._source_callable_temporary_names.issubset(body.parameters):
+            return SourceCallableDecision.TEMPORARY_NAMES
+        if body.max_call_stack > STACK_USE_GUIDELINE:
+            return SourceCallableDecision.CALL_FORM
         for read in body.reads:
             fact = (
                 self.python_binding_index.expression_fact_at(read)
@@ -293,6 +294,16 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
                 return SourceCallableDecision.FRAME_WRITER
             if fact.binding_capture_required:
                 required.add(read)
+        if required and not required.issubset(site.read for site in body.captures):
+            return SourceCallableDecision.CAPTURE
+        for index in body.dynamic_receivers:
+            name = body.parameters[index]
+            value = self.locals[name]
+            if (
+                value.type_hint not in ("Unknown", "Any")
+                or self._exact_fact_for_value(value, name, fields=True) is not None
+            ):
+                return SourceCallableDecision.DISPATCH
         return SourceCallableDecision.ACCEPTED
 
     def _publish_python_frame_context(
@@ -651,31 +662,30 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
         else:
             self.funcs_map[name].pop("frame_entry_failure_label", None)
         if has_exception_handlers:
-            self._enter_exception_stack()
+            self.exception_stack_prev_baseline = MoltValue(
+                self.next_var(), type_hint="int"
+            )
+            self.emit(
+                MoltOp(
+                    kind="EXCEPTION_STACK_ENTER",
+                    args=[],
+                    result=self.exception_stack_prev_baseline,
+                )
+            )
+            self.exception_stack_depth_baseline = MoltValue(
+                self.next_var(), type_hint="int"
+            )
+            self.emit(
+                MoltOp(
+                    kind="EXCEPTION_STACK_DEPTH",
+                    args=[],
+                    result=self.exception_stack_depth_baseline,
+                )
+            )
         else:
             self.exception_stack_prev_baseline = None
             self.exception_stack_depth_baseline = None
         self._apply_type_facts(type_facts_name or name)
-
-    def _enter_exception_stack(self) -> None:
-        self.exception_stack_prev_baseline = MoltValue(self.next_var(), type_hint="int")
-        self.emit(
-            MoltOp(
-                kind="EXCEPTION_STACK_ENTER",
-                args=[],
-                result=self.exception_stack_prev_baseline,
-            )
-        )
-        self.exception_stack_depth_baseline = MoltValue(
-            self.next_var(), type_hint="int"
-        )
-        self.emit(
-            MoltOp(
-                kind="EXCEPTION_STACK_DEPTH",
-                args=[],
-                result=self.exception_stack_depth_baseline,
-            )
-        )
 
     @staticmethod
     def _python_first_positional_arg(arguments: ast.arguments) -> str | None:

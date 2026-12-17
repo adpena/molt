@@ -99,24 +99,3 @@ module_rebound = "before"
 if 1:
     module_rebound = "after"
 print("module live ", module_rebound)
-
-
-# A zero-trip loop skips the target store. A previous binding survives it.
-def last_item(items):
-    for item in items:
-        pass
-    return item
-
-
-def last_or_initial(items, item):
-    for item in items:
-        pass
-    return item
-
-
-for values in ([], [2, 3]):
-    try:
-        print(last_item(values))
-    except UnboundLocalError:
-        print("unbound loop target")
-    print(last_or_initial(values, 7))

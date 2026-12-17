@@ -74,6 +74,7 @@ class _GeneratorProtocolAttrs(Protocol):
     _next_exact_class_token: int
     _op_by_result: dict[str, MoltOp]
     _source_callable_nodes: dict[ast.AST, SourceCallableBody]
+    _source_callable_temporary_names: set[str]
     _source_is_stdlib_module: Any
     _statement_site: tuple[int, int, int | None, int | None] | None
     active_exceptions: list[ActiveException]
@@ -149,4 +150,3 @@ class _GeneratorProtocolAttrs(Protocol):
     global_elem_hints: dict[str, TypeHint]
     global_imported_attr_names: dict[str, str]
     global_imported_module_attr_mutations: set[tuple[str, str]]
-    global_imported_module_provenance: dict[str, frozenset[str]]

@@ -37,7 +37,7 @@ pub const TIR_OPTIMIZATION_WORKER_MEMORY_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub const TIR_OPTIMIZATION_WAVE_FUNCTIONS_PER_THREAD: usize = 1;
 pub const TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD: usize = 1_000;
 
-const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v8";
+const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v6";
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum TirPipelineCacheFlavor {
@@ -2721,11 +2721,7 @@ mod tests {
     }
 
     #[test]
-    fn one_semantic_epoch_and_exhaustive_flavor_discriminants_own_cache_invalidation() {
-        assert_eq!(
-            TIR_PIPELINE_SEMANTIC_EPOCH,
-            b"molt-tir-pipeline-semantics-v8"
-        );
+    fn cache_flavors_have_distinct_discriminants() {
         let discriminants = [
             TirPipelineCacheFlavor::Native.cache_discriminant(),
             TirPipelineCacheFlavor::Llvm.cache_discriminant(),

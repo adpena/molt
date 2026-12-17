@@ -2344,9 +2344,7 @@ def _prepare_backend_ir(
             + function_counts.get(name, 0)
             for name in static_cells.modules
         }
-        ir["module_catalog"] = module_registry.backend_ir_payload(
-            cell_words, integration_state.module_builtins
-        )
+        ir["module_catalog"] = module_registry.backend_ir_payload(cell_words)
     # Reachability-driven runtime-feature requirement / refusal (Option b,
     # docs/design/foundation/feature_reachability_tree_shaking.md). ``ir`` is the
     # finalized merged backend IR (exactly the function list the native/WASM

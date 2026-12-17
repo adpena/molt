@@ -8,6 +8,7 @@ use molt_discovery::closed_world::program::{
     ProgramModule, ProgramScanCache, SettledProgram, SourceAdmission,
 };
 use molt_discovery::closed_world::scan::LoweringImportRequirement;
+use molt_ir::builtin_bindings::BuiltinBindings;
 use molt_ir::content_digest::CompilationCacheKey;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -28,7 +29,11 @@ struct Input {
     normal_none_intrinsics: Bits<4>,
     entry_members: Bits<3>,
     members: Bits<3>,
-    namespace: Arc<OwnerNamespace>,
+    namespace_reflected: bool,
+    /// The module's deferred global writes; `None` when it reflects its own
+    /// namespace.
+    own_writes: Option<Vec<Box<str>>>,
+    builtin_writes: Arc<[builtin_bindings::NamedWrite]>,
 }
 
 #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
@@ -37,19 +42,6 @@ mod filesystem;
 pub(super) use filesystem::FilesystemState;
 
 impl Input {
-    fn builtin_inputs(&self) -> builtin_bindings::ModuleInputs<'_> {
-        builtin_bindings::ModuleInputs {
-            name: &self.name,
-            table: self.source.table(),
-            own_writes: self.namespace.own_writes.as_deref(),
-            foreign_writes: self.premise.foreign_writes.as_deref(),
-            code_rebinding: self.premise.code_rebinding,
-            members: self.members,
-            initializer_builtin_writes: self.namespace.initializer_builtin_writes,
-            writes: &self.namespace.builtin_writes,
-        }
-    }
-
     fn module<'a>(&'a self, policy: &'a UnitPolicy<'a>) -> ProgramModule<'a, 'a> {
         ProgramModule {
             name: &self.name,
@@ -71,11 +63,11 @@ impl Input {
             callback_member_writes: self.members,
             entry_invalid_members: self.entry_members,
             normal_none_intrinsics: self.normal_none_intrinsics,
-            foreign_writes_builtins: self.premise.foreign_writes.as_ref().is_some_and(|names| {
-                names
-                    .iter()
-                    .any(|name| name == molt_discovery::module_names::MODULE_BUILTINS)
-            }),
+            foreign_writes_builtins: self
+                .premise
+                .foreign_writes
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|name| name == "__builtins__")),
             target_minor: target.minor(),
             target_sys_platform: platform,
             native_class_preparation: self.native_class,
@@ -157,6 +149,8 @@ pub(super) struct ProgramState {
     projections: projections::SourceProjections,
     answers: BTreeMap<String, Answer>,
     lowering: Option<LoweringSelection>,
+    /// The builtin bindings of the settled revision that computed them.
+    builtin_bindings: Option<(u64, BuiltinBindings)>,
 }
 
 enum SourceInputError {
@@ -171,6 +165,7 @@ struct ProgramBinding<'a> {
     package: Option<&'a str>,
     is_package: bool,
     canonical: bool,
+    namespace_reflected: bool,
     native_class: bool,
     premise: &'a wire::OwnerScanPremise,
 }
@@ -229,6 +224,7 @@ impl OwnerSession {
             package: input.package.as_deref(),
             is_package: row.is_package,
             canonical: row.canonical_imports,
+            namespace_reflected: row.namespace_reflected,
             native_class: row.native_class_preparation,
             premise: &row.premise,
         };
@@ -242,7 +238,16 @@ impl OwnerSession {
         id: ModuleId,
         revision: &mut SourceRevision,
     ) -> Result<Arc<Input>, SourceInputError> {
-        let namespace = revision.namespace(binding.package, target);
+        let namespace = revision
+            .namespaces
+            .entry(binding.package.map(str::to_owned))
+            .or_insert_with(|| {
+                OwnerNamespace::from(&namespace_summary(
+                    revision.source.tree(),
+                    binding.package,
+                    target,
+                ))
+            });
         let names = |xs: &[String]| {
             xs.iter()
                 .map(|s| Box::<str>::from(s.as_str()))
@@ -258,7 +263,11 @@ impl OwnerSession {
             &revision.source.table().names,
             premise.foreign_writes.as_deref().map(names).as_deref(),
             premise.foreign_universe.as_deref().map(names).as_deref(),
-            namespace.own_writes.as_deref(),
+            if binding.namespace_reflected {
+                None
+            } else {
+                namespace.own_writes.as_deref()
+            },
         );
         let opaque = premise
             .opaque_activation_sources
@@ -285,8 +294,42 @@ impl OwnerSession {
             normal_none_intrinsics: normal_none_intrinsics(premise)?,
             entry_members: members(&premise.entry_member_writes)?,
             members: members(&premise.member_writes)?,
-            namespace,
+            namespace_reflected: binding.namespace_reflected,
+            own_writes: namespace.own_writes.clone(),
+            builtin_writes: Arc::clone(&namespace.builtin_writes),
         }))
+    }
+
+    /// The settled program's builtin bindings, computed once per revision.
+    /// A session that holds no settled program has none.
+    pub(in crate::backend_process) fn builtin_bindings(&mut self) -> BuiltinBindings {
+        let Some(revision) = self.program.revision else {
+            return BuiltinBindings::NoOwnerSession;
+        };
+        if let Some((cached, bindings)) = &self.program.builtin_bindings
+            && *cached == revision
+        {
+            return bindings.clone();
+        }
+        let inputs = self
+            .program
+            .sources
+            .values()
+            .map(|input| builtin_bindings::ModuleInputs {
+                name: &input.name,
+                tree: input.source.tree(),
+                scopes: input.source.lexical_scopes(),
+                own_writes: input.own_writes.as_deref(),
+                foreign_writes: input.premise.foreign_writes.as_deref(),
+                namespace_reflected: input.namespace_reflected,
+                code_rebinding: input.premise.code_rebinding,
+                members: input.members,
+                writes: &input.builtin_writes,
+            })
+            .collect::<Vec<_>>();
+        let bindings = builtin_bindings::builtin_bindings(&inputs);
+        self.program.builtin_bindings = Some((revision, bindings.clone()));
+        bindings
     }
 
     pub(in crate::backend_process) fn settle_program(
@@ -534,7 +577,6 @@ impl OwnerSession {
                             .expect("planned source belongs to its catalog")
                     },
                     input_for,
-                    policies.iter().map(|(input, _)| input.as_ref()),
                     lowering.with_closures,
                 );
                 staged_lowering = Some(LoweringSelection {
@@ -617,11 +659,8 @@ fn project_lowering<'a>(
     plan: &LoweringPlan,
     name: impl Fn(ModuleId) -> &'a str,
     input_for: impl Fn(&str) -> &'a Input,
-    admitted: impl Iterator<Item = &'a Input>,
     with_closures: bool,
 ) -> wire::ProgramLoweringPlan {
-    // A writer can be outside the set selected for lowering.
-    let admitted = admitted.map(Input::builtin_inputs).collect::<Vec<_>>();
     let mut closure_names = Vec::new();
     let mut closures = Vec::new();
     let mut closure_of = BTreeMap::new();
@@ -664,8 +703,6 @@ fn project_lowering<'a>(
                 .map(|&provider| name(provider).to_owned())
                 .collect();
             dependencies.sort_unstable();
-            let (builtins, builtin_refusals) =
-                builtin_bindings::lowering_fields(&source.builtin_inputs(), &admitted);
             wire::ProgramLoweringModule {
                 name: module.into(),
                 source_key: source.key.clone(),
@@ -700,8 +737,6 @@ fn project_lowering<'a>(
                     .flatten()
                     .map(|candidate| candidate.to_string())
                     .collect(),
-                builtins,
-                builtin_refusals,
             }
         })
         .collect();
@@ -809,6 +844,7 @@ mod tests {
             resolver_context: Some(text_key("test ordered roots")),
             is_package: false,
             canonical_imports: true,
+            namespace_reflected: false,
             native_class_preparation: false,
             premise: wire::OwnerScanPremise {
                 foreign_writes: Some(Vec::new()),

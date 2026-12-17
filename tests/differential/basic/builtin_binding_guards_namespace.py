@@ -1,9 +1,5 @@
 """An initializer can shadow builtins without a lexical store of either name."""
 
-from builtin_binding_guard_support import ordered
-
-print(ordered.run())
-
 
 def measure(value):
     return len(value), abs(-7)

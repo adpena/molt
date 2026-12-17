@@ -275,15 +275,9 @@ def test_exceptional_async_exit_retains_context_until_await_and_truth_finish() -
     truth = next(i for i, op in enumerate(tail) if i > await_exit and op.kind == "NOT")
     pop = next(i for i, op in enumerate(tail) if op.kind == "EXCEPTION_POP")
     assert await_exit < truth < pop
-    error = tail[0].args[0]
-    traceback = next(
-        op.result
-        for op in tail[:await_exit]
-        if op.kind == "CALL" and op.args == ["molt_exception_traceback", error]
-    )
     assert any(
-        op.kind == "CALL_FUNC" and op.args[-2:] == [error, traceback]
-        for op in tail[:await_exit]
+        op.kind == "GETATTR_GENERIC_OBJ" and op.args[1] == "__traceback__"
+        for op in tail
     )
     cleanup_label = next(
         op.args[0] for op in reversed(ops[:context]) if op.kind == "TRY_START"

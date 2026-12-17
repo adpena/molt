@@ -370,6 +370,7 @@ class GeneratorStateMixin(GeneratorMixinBase):
         )
         self.source_callable_decisions: Counter[SourceCallableDecision] = Counter()
         self._source_callable_nodes: dict[ast.AST, SourceCallableBody] = {}
+        self._source_callable_temporary_names: set[str] = set()
         self.state_count: int = 0
         # Other modules' sealed class models; this module's classes join as
         # drafts while their statements lower and as models once sealed.

@@ -8,8 +8,7 @@ struct Module {
     name: &'static str,
     source: ProgramSource,
     own: Option<Vec<Box<str>>>,
-    initial: InitializerBuiltinWrites,
-    writes: Box<[NamedWrite]>,
+    writes: Arc<[NamedWrite]>,
     foreign: Vec<String>,
     code_rebinding: bool,
 }
@@ -24,7 +23,6 @@ fn module(name: &'static str, text: &str, foreign: &[&str], code_rebinding: bool
             .own_names
             .as_ref()
             .map(|own| own.iter().cloned().collect()),
-        initial: summary.initializer_builtin_writes,
         writes: builtin_writes(&summary),
         source,
         foreign: foreign.iter().map(|name| name.to_string()).collect(),
@@ -52,31 +50,6 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
             false,
         ),
         module("star", "from os import *\nlen(())\n", &[], false),
-        module(
-            "immediate",
-            "globals()['len'] = fake\nglobals().update(abs=fake)\nlen(x), abs(x), range(x)\n",
-            &[],
-            false,
-        ),
-        module("open", "globals()[key] = fake\nlen(x)\n", &[], false),
-        module(
-            "prepared",
-            "class C:\n    def print(ns): ns['len'] = fake\n    print(globals())\nlen(())\n",
-            &[],
-            false,
-        ),
-        module(
-            "dispatch",
-            "isinstance(globals(), policy)\nlen(())\n",
-            &[],
-            false,
-        ),
-        module(
-            "forwarded",
-            "def check(ns): isinstance(ns, policy)\ncheck(globals())\nlen(())\n",
-            &[],
-            false,
-        ),
         module("rebound", "len(())\n", &[], true),
     ];
     let members = PythonMember::BUILTINS_OPEN.mask();
@@ -84,25 +57,20 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
         .iter()
         .map(|module| ModuleInputs {
             name: module.name,
-            table: module.source.table(),
+            tree: module.source.tree(),
+            scopes: module.source.lexical_scopes(),
             own_writes: module.own.as_deref(),
             foreign_writes: Some(module.foreign.as_slice()),
+            namespace_reflected: false,
             code_rebinding: module.code_rebinding,
             members,
-            initializer_builtin_writes: module.initial,
             writes: &module.writes,
         })
         .collect::<Vec<_>>();
-    use std::collections::BTreeMap;
-    let modules: BTreeMap<_, _> = inputs
-        .iter()
-        .map(|m| {
-            (
-                m.name,
-                module_builtins(m, &inputs).collect::<BTreeMap<_, _>>(),
-            )
-        })
-        .collect();
+    let bindings = builtin_bindings(&inputs);
+    let BuiltinBindings::Program(modules) = &bindings else {
+        panic!("a session computes a program table");
+    };
     let app = &modules["app"];
     let writer = |writer: &str| Some(Box::<str>::from(writer));
     assert_eq!(app["len"], Ok(PythonIdentity::BUILTIN_LEN));
@@ -128,42 +96,8 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
         Err(BuiltinWriter::StarImport { line: 1 })
     );
     assert_eq!(modules["rebound"]["len"], Err(BuiltinWriter::CodeRebinding));
-    assert_eq!(
-        modules["immediate"]["len"],
-        Err(BuiltinWriter::ModuleBinding)
-    );
-    assert_eq!(
-        modules["immediate"]["abs"],
-        Err(BuiltinWriter::ModuleBinding)
-    );
-    assert_eq!(
-        modules["immediate"]["range"],
-        Ok(PythonIdentity::BUILTIN_RANGE)
-    );
-    assert_eq!(modules["open"]["len"], Err(BuiltinWriter::ComputedOwnWrite));
-    for writer in ["prepared", "dispatch", "forwarded"] {
-        assert_eq!(modules[writer]["len"], Err(BuiltinWriter::ComputedOwnWrite));
-    }
-    let (mask, refusals) = lowering_fields(&inputs[0], &inputs);
-    assert_eq!(
-        mask,
-        [
-            PythonIdentity::BUILTIN_LEN,
-            PythonIdentity::BUILTIN_RANGE,
-            PythonIdentity::BUILTIN_LIST,
-            PythonIdentity::BUILTIN_STR,
-        ]
-        .into_iter()
-        .fold(
-            molt_python_identity::IdentityMask::EMPTY,
-            |mask, identity| { mask.union(identity.mask()) }
-        )
-        .0
-        .to_vec()
-    );
-    assert!(
-        refusals
-            .iter()
-            .any(|refusal| refusal.name == "print" && refusal.writer == "w writes it at line 3")
-    );
+    assert!(matches!(
+        BuiltinBindings::default().identity("app", "len"),
+        Err(molt_ir::builtin_bindings::Refusal::NoOwnerSession)
+    ));
 }

@@ -7,7 +7,6 @@ from .frontend_effects import (
 )
 from .registration import (
     frontend_kinds_for_wire_kind,
-    frontend_wire_kinds,
     registered_frontend_kinds,
     integration_lowered_kinds,
     registered_python_wire_kinds,
@@ -371,7 +370,14 @@ def _render_py_kind_types(data: dict) -> str:
         "# Declared lowering spellings; never derive identity with str.lower().\n"
     )
     out.append("FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {\n")
-    lowering = frontend_wire_kinds(data)
+    lowering: dict[str, str] = {}
+    for wire in sorted(registered_python_wire_kinds(data)):
+        for frontend in frontend_kinds_for_wire_kind(data, wire):
+            lowering[frontend] = wire
+    for row in data.get("kind", []):
+        if row.get("group") == "gpu":
+            for wire in (row["canonical"], *row.get("aliases", [])):
+                lowering[wire] = wire
     for frontend, wire in sorted(lowering.items()):
         out.append(f"    {frontend!r}: {wire!r},\n")
     out.append("}\n\n")

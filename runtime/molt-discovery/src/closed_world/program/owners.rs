@@ -319,9 +319,7 @@ impl ProgramModule<'_, '_> {
             .map(|id| source.table().names.get(id).clone())
             .collect();
         // UnitPolicy reads this spelling before constructing the evaluator.
-        cache
-            .foreign_slots
-            .push(crate::module_names::MODULE_BUILTINS.into());
+        cache.foreign_slots.push("__builtins__".into());
         cache.foreign_slots.sort_unstable();
         cache.foreign_slots.dedup();
         if let Some(solved) = retained {

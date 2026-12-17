@@ -8,7 +8,7 @@
 //!
 //! Python's rule (`_Analyzer._configure_callback_namespace` and
 //! `_callback_rebinds_module_name`, `python_binding_flow.py`): with no closed
-//! foreign write set, or a module with computed own writes, every
+//! foreign write set, or a module that reflects its own namespace, every
 //! global is writable. Otherwise a callback rebinds the names other code
 //! writes, the names the module's own deferred code writes, and any name
 //! outside a scan view's universe (the view does not say whether other code
@@ -33,7 +33,7 @@ pub struct CallbackWritable {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CallbackWrites {
-    /// Any global: no closed graph, or a write with an unknown name.
+    /// Any global: no closed graph, or the module reflects its namespace.
     All,
     Bounded {
         /// Foreign named writes and the module's own deferred writes.
@@ -55,7 +55,7 @@ impl CallbackWritable {
     /// `foreign`: the names other code writes, `None` when a written name is
     /// computed (open). `universe`: a scan view's name universe, `None` for a
     /// whole premise. `own`: the module's own deferred writes, `None` when the
-    /// module can write through an unknown key.
+    /// module reflects its own namespace.
     pub fn from_premise(
         foreign: Option<&[NameId]>,
         universe: Option<&[NameId]>,
@@ -142,12 +142,14 @@ impl CallbackWritable {
     }
 
     fn answer(&self, question: CallbackQuestion) -> bool {
-        match (&self.writes, question) {
-            (_, CallbackQuestion::ForeignWrite(name)) => self
+        if let CallbackQuestion::ForeignWrite(name) = question {
+            return self
                 .foreign
                 .as_ref()
-                .is_none_or(|foreign| foreign.contains(&name)),
-            (_, CallbackQuestion::ForeignUnrestricted) => self.foreign.is_none(),
+                .is_none_or(|foreign| name.is_some_and(|name| foreign.contains(&name)));
+        }
+        match (&self.writes, question) {
+            (_, CallbackQuestion::ForeignWrite(_)) => unreachable!(),
             (CallbackWrites::All, CallbackQuestion::ExplicitSlot(_))
             | (CallbackWrites::Bounded { .. }, CallbackQuestion::Unrestricted)
             | (
@@ -176,11 +178,10 @@ impl CallbackWritable {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum CallbackQuestion {
-    ForeignWrite(NameId),
+    ForeignWrite(Option<NameId>),
     MayRebind(NameId),
     ExplicitSlot(NameId),
     Unrestricted,
-    ForeignUnrestricted,
     UninternedProviderMember,
 }
 
@@ -202,12 +203,11 @@ impl PolicyReads {
         self.namespace
             .keys()
             .filter_map(|question| match *question {
-                CallbackQuestion::ForeignWrite(name)
-                | CallbackQuestion::MayRebind(name)
-                | CallbackQuestion::ExplicitSlot(name) => Some(name),
-                CallbackQuestion::Unrestricted
-                | CallbackQuestion::ForeignUnrestricted
-                | CallbackQuestion::UninternedProviderMember => None,
+                CallbackQuestion::ForeignWrite(name) => name,
+                CallbackQuestion::MayRebind(name) | CallbackQuestion::ExplicitSlot(name) => {
+                    Some(name)
+                }
+                CallbackQuestion::Unrestricted | CallbackQuestion::UninternedProviderMember => None,
             })
     }
 
@@ -252,10 +252,7 @@ impl<'a> PolicyReader<'a> {
     /// Whether code outside the module may write a named export slot.
     /// Own writes and names outside a projected universe do not answer it.
     pub(super) fn foreign_write(self, name: Option<NameId>) -> bool {
-        self.read(name.map_or(
-            CallbackQuestion::ForeignUnrestricted,
-            CallbackQuestion::ForeignWrite,
-        ))
+        self.read(CallbackQuestion::ForeignWrite(name))
     }
 
     pub(super) fn writes_slot(self, name: NameId) -> bool {
@@ -264,13 +261,6 @@ impl<'a> PolicyReader<'a> {
 
     pub(super) fn is_unrestricted(self) -> bool {
         self.read(CallbackQuestion::Unrestricted)
-    }
-
-    /// Whether code outside the module may write a name its premise does
-    /// not spell. An unrestricted premise without it is open only through
-    /// the module's own computed writes.
-    pub(super) fn foreign_unrestricted(self) -> bool {
-        self.read(CallbackQuestion::ForeignUnrestricted)
     }
 
     pub(super) fn normal_none(self, exact_callee: IdentityMask, supplied: IdentityMask) -> bool {
@@ -314,15 +304,6 @@ mod tests {
         let log = PolicyReadLog::default();
         let reader = PolicyReader::new(&projected, Some(&log));
         assert!(!reader.is_unrestricted());
-        assert!(!log.finish().holds_under(&CallbackWritable::ALL));
-
-        // The same unrestricted local answer may name a very different
-        // set of external writers when an own computed store is present.
-        let own = CallbackWritable::from_premise(Some(&[]), None, None);
-        let log = PolicyReadLog::default();
-        let reader = PolicyReader::new(&own, Some(&log));
-        assert!(reader.is_unrestricted());
-        assert!(!reader.foreign_unrestricted());
         assert!(!log.finish().holds_under(&CallbackWritable::ALL));
     }
 }

@@ -2,6 +2,7 @@
 
 use super::{BodyRefusal, Emitter, Lowered};
 use molt_discovery::closed_world::scan::is_compiler_intrinsics_module;
+use molt_discovery::closed_world::scope::Storage;
 use molt_discovery::{Node, NodeId, Position, SourceKey};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{OpIR, OpKind};
@@ -94,7 +95,8 @@ impl Emitter<'_> {
                     let mut value = self.import_value(tree.source_key(alias), name, &[], 0, pos)?;
                     if asname.is_some() {
                         for attr in name.split('.').skip(1) {
-                            value = self.import_member(value, attr, pos);
+                            let name = self.string(attr);
+                            value = self.emit_value(OpKind::ModuleImportFrom, [value, name], pos);
                         }
                     }
                     self.store_import_name(tree.import_binding(alias), value, position)?;
@@ -143,7 +145,9 @@ impl Emitter<'_> {
                         let module = self.module.clone().expect("admitted module star import");
                         self.emit_effect(OpKind::ModuleImportStar, [value.clone(), module], pos);
                     } else {
-                        let member = self.import_member(value.clone(), member, pos);
+                        let member = self.string(member);
+                        let member =
+                            self.emit_value(OpKind::ModuleImportFrom, [value.clone(), member], pos);
                         self.store_import_name(tree.import_binding(alias), member, position)?;
                     }
                 }
@@ -158,14 +162,17 @@ impl Emitter<'_> {
             self.store_source_name(&module, name, value, Some(pos));
             return Ok(());
         }
-        self.store_callable_name(name, value, pos)
-    }
-
-    fn import_member(&mut self, module: String, name: &str, pos: Option<Position>) -> String {
-        let mut op = OpIR::new(OpKind::ModuleImportFrom);
-        op.runtime_requirement_bits = super::simpleir_runtime_attribute_requirements(name).bits();
-        op.args = Some(vec![module, self.string(name)]);
-        self.value(op, pos).name
+        let (scopes, owner) = self.callable_scope.ok_or(BodyRefusal::DeclarationLayout)?;
+        match scopes.storage(owner, name) {
+            Storage::Fast => self.store_callable_local(name, value, pos),
+            Storage::Global => {
+                let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], Some(pos));
+                let name = self.string(name);
+                self.emit_effect(OpKind::DictSet, [globals, name, value], Some(pos));
+                Ok(())
+            }
+            Storage::ClassNamespace | Storage::Cell(_) => Err(BodyRefusal::DeclarationLayout),
+        }
     }
 
     fn import_value(

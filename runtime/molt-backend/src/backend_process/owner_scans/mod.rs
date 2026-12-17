@@ -17,9 +17,7 @@ use molt_discovery::closed_world::program::{
 };
 use molt_discovery::closed_world::scan::ModuleContext;
 use molt_discovery::closed_world::transfer::{CodeRebinding, UnitPolicy};
-use molt_discovery::namespace_summary::{
-    InitializerBuiltinWrites, NamespaceSummary, namespace_summary,
-};
+use molt_discovery::namespace_summary::{NamespaceSummary, namespace_summary};
 use molt_discovery::{SourceKey, TargetMinor};
 use molt_ir::addressed_program::FunctionDigest;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
@@ -70,8 +68,7 @@ fn activation_key(key: &wire::SourceKey) -> Option<SourceKey> {
 struct OwnerNamespace {
     own_writes: Option<Vec<Box<str>>>,
     refinements: HashSet<SourceKey>,
-    initializer_builtin_writes: InitializerBuiltinWrites,
-    builtin_writes: Box<[builtin_bindings::NamedWrite]>,
+    builtin_writes: Arc<[builtin_bindings::NamedWrite]>,
 }
 
 impl From<&NamespaceSummary> for OwnerNamespace {
@@ -87,7 +84,6 @@ impl From<&NamespaceSummary> for OwnerNamespace {
                 .filter(|row| row.key_source.is_some() || !row.borrowed_if.is_empty())
                 .filter_map(|row| row.source_owner)
                 .collect(),
-            initializer_builtin_writes: summary.initializer_builtin_writes,
             builtin_writes: builtin_bindings::builtin_writes(summary),
         }
     }
@@ -97,7 +93,7 @@ impl From<&NamespaceSummary> for OwnerNamespace {
 /// to the same connection without building an SSA until an owner is requested.
 pub(super) struct PreparedSource {
     program: ProgramSource,
-    namespace: Arc<OwnerNamespace>,
+    namespace: OwnerNamespace,
     pub(super) may_publish_callables: bool,
 }
 
@@ -109,7 +105,7 @@ impl PreparedSource {
     ) -> Self {
         Self {
             program,
-            namespace: Arc::new(summary.into()),
+            namespace: summary.into(),
             may_publish_callables,
         }
     }
@@ -154,24 +150,8 @@ impl SourceView {
 struct SourceRevision {
     digest: String,
     source: Arc<ProgramSource>,
-    namespaces: HashMap<Option<String>, Arc<OwnerNamespace>>,
+    namespaces: HashMap<Option<String>, OwnerNamespace>,
     file_execution: Option<(Vec<String>, bool)>,
-}
-
-impl SourceRevision {
-    fn namespace(&mut self, package: Option<&str>, target: TargetMinor) -> Arc<OwnerNamespace> {
-        Arc::clone(
-            self.namespaces
-                .entry(package.map(str::to_owned))
-                .or_insert_with(|| {
-                    Arc::new(OwnerNamespace::from(&namespace_summary(
-                        self.source.tree(),
-                        package,
-                        target,
-                    )))
-                }),
-        )
-    }
 }
 
 /// Each parsed generation stays with its source slot and target. Discovery
@@ -187,7 +167,7 @@ impl SourceRevisions {
         target: TargetMinor,
         source: &wire::SyntaxFactsSource,
         program: ProgramSource,
-        namespace: Option<Arc<OwnerNamespace>>,
+        namespace: Option<OwnerNamespace>,
     ) {
         let slot = SourceView::of(source, target);
         if let Some(prior) = self.slots.get_mut(&slot)
@@ -472,8 +452,17 @@ impl OwnerSession {
         if premise.foreign_writes.is_none() || premise.code_rebinding {
             return Ok(answer);
         }
-        let namespace = revision.namespace(input.package.as_deref(), target);
         let source = &revision.source;
+        let namespace = revision
+            .namespaces
+            .entry(input.package.clone())
+            .or_insert_with(|| {
+                OwnerNamespace::from(&namespace_summary(
+                    source.tree(),
+                    input.package.as_deref(),
+                    target,
+                ))
+            });
         let owner =
             |key: &wire::SourceKey| activation_key(key).filter(|key| source.has_owner(*key));
         let words = |items: &[String]| {
@@ -510,11 +499,10 @@ impl OwnerSession {
             callback_member_writes: members(&premise.member_writes)?,
             entry_invalid_members: members(&premise.entry_member_writes)?,
             normal_none_intrinsics: normal_none_intrinsics(premise)?,
-            foreign_writes_builtins: premise.foreign_writes.as_deref().is_some_and(|words| {
-                words
-                    .iter()
-                    .any(|word| word == molt_discovery::module_names::MODULE_BUILTINS)
-            }),
+            foreign_writes_builtins: premise
+                .foreign_writes
+                .as_deref()
+                .is_some_and(|words| words.iter().any(|word| word == "__builtins__")),
             target_minor: target.minor(),
             target_sys_platform: request.target_sys_platform.as_deref(),
             native_class_preparation: true,
