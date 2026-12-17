@@ -52,8 +52,8 @@ Under spec 0216 a module's globals change outside its own statements only throug
 - **its own deferred code**: `global` declarations and own-namespace item writes with literal keys.
   Initialization stores such as `globals().pop("_require_intrinsic", None)` affect the current
   binding state; they do not authorize later callbacks to replace that name. The statement
-  still reaches the module's own mapping: no syntactic admission proves it a tolerant delete.
-  The namespace effect table (HF-1189) owns that proof;
+  reaches no mapping when the program proves it a row of the own-namespace effect table
+  (HF-1189, below);
 - **named writes from other modules**: an attribute store, `setattr`/`delattr`, `__setattr__`, or a
   `__dict__`/`vars()` item write on a module reference (an import binding, its attribute chain, or a
   `sys.modules` entry);
@@ -1639,6 +1639,141 @@ rule here: a tuple test uses `__eq__` alone, so a lying subclass passes it
   differential drives both: a parser with a custom action and a subparser.
 
 A client whose proof fails stays unwired: it reads top, as today.
+
+## Own-namespace effect table (HF-1189)
+
+### Problem
+
+A module that calls `globals()` loses static cells. Slice 7 (181aad84e7) deleted HF-844's
+one-shape admission because the Rust emitter did not lower it: a cell module ran a real
+`dict.pop` and missed the cell. 174 stdlib glue modules end with
+`globals().pop("_require_intrinsic", None)` and lost their cells.
+
+### The table
+
+`namespace_summary::own_namespace_delete` is the table. The namespace summary admits a use only
+through it, and both initializer emitters lower only the statements it admitted. It has one
+row today:
+
+| Use of the module's own `globals()` | Effect | Lowering |
+| --- | --- | --- |
+| `globals().pop(k, d)` as a statement, at module scope | deletes `k` if bound | evaluate `k` and `d`, then `module_del_global_if_present(k)` |
+
+Every other use reaches the mapping at its line, as before: `pop` with its value used, `pop(k)`
+(raises `KeyError`), `del globals()[k]`, `globals()[k]`, `get`, `in`, `setdefault`, `update`,
+iteration, a call argument, a store, an alias. The table lists no reach: a reach needs no row.
+The key must be a finite string set (`crate::string_set`); a literal is a one-element set. The
+default's form does not matter: CPython evaluates it before the call, so the lowering evaluates
+it for its effect.
+
+### Who decides
+
+1. **Summary (per source).** A module-scope, executing `globals()` call that is a table row
+   with a finite key records an `OwnNamespaceDeleteRow` (statement, line, key set) instead of
+   a reach. Its names are initialization writes, as for any immediate item write. The
+   summary's `own_namespace_line` covers only uses outside the table.
+2. **Program (lowering plan).** A row reaches no mapping only while `globals` is the builtin
+   in that module and the key set's premises hold. The plan already proves each module's
+   builtin reads (`builtin_bindings::lowering_fields`: no own binding, `global` declaration,
+   star import or foreign write reaches the name) and holds the premises the graph voids
+   (`GraphWrites::settle`). A proven row goes to `ProgramLoweringModule.own_namespace_deletes`.
+   An unproven row is a reach: its line joins `own_namespace_line`. The cells decision reads
+   only that joined line.
+3. **Emitters.** The list reaches the Rust initializer through
+   `ProgramInitializerContext.own_namespace_deletes` and the Python frontend through
+   `PythonOwnNamespaceWrites.deletes` (part of the worker payload and the lowering identity).
+   Each lowers exactly the listed statements; the list holds only module-scope statements. Admitted rows and
+   lowered rows are one set, decided once. The Python frontend lowers a literal key; a
+   computed key there is an internal-invariant rejection, because it would have to forget each
+   name of the set from its binding state.
+
+No reader re-derives admissibility. Each emitter tests membership of the statement's
+location in the list; the Rust initializer then calls `own_namespace_delete` only to find the
+key and default nodes of a statement the list already holds.
+
+Soundness by construction: the summary decides every use of the module's own `globals()` value
+in one place (`Collector::visit_call`). A use that is not a direct table row with a finite key
+reaches the mapping at its line. An alias is such a use: `g = globals()` reaches at the
+assignment, whatever `g` does later (`tests/test_python_namespace_writes.py`,
+`test_own_namespace_reach_is_any_use`).
+
+### Deviations from the approved design (2026-12-17, accepted by the integrator)
+
+1. **The flow lives in the summary and the lowering plan, not the closed world.** The approved
+   design routed own uses through the closed world's mapping origin. The closed world gives a
+   `globals()` mapping an origin (`ElementProtocol::ReflectedGlobals`,
+   `closed_world/transfer/operations.rs`, the argument case) only when the mapping is passed
+   to a call, to follow it across formals. A module's direct use of its own mapping never
+   enters that flow; the summary sees it. The identity proof the lowering needs is the
+   program's builtin proof, which sits beside the lowering plan. The property the design
+   wanted holds: admitted rows and lowered rows are one list.
+2. **Both emitters lower the list.** The approved design named the Rust initializer. The tip
+   still lowers 20 of the 28 module bodies of the witness program in the Python frontend
+   (`math`, `os` and `typing` among them), and 8 in the Rust initializer. The first build
+   lowered in the Rust initializer only; the witness then showed those three modules
+   cell-eligible with `_require_intrinsic` still bound. The Python `visit_Expr` branch dies
+   with the last Python-lowered initializer; its deletion belongs to the slice that ends
+   Python lowering.
+
+### Convergence finding: two entries for one `globals()` value
+
+A `globals()` value now has two entries. The namespace summary decides a module's direct use
+of its own mapping (this table). The closed world's `ReflectedGlobals` origin follows the
+mapping when it is passed as a call argument. The closed world cannot take the direct use yet:
+its transfer records an origin only at the argument boundary, and its answer reaches the
+lowering plan after the summary's own-namespace line is consumed by the cells decision. One
+entry needs the closed world to produce the origin at the `globals()` call itself and to answer
+"every consumer is a table row" per module. Not built here.
+
+### Alias
+
+`g = globals(); g.pop(...)` is the general mechanism with one source unwired. The table reads
+the direct consumer of the `globals()` call. An alias's uses are other consumers, and so
+reaches. Count: 0 aliases in the Molt stdlib; 5 in CPython 3.15.2 Lib (3 function-scope and 2
+module-scope assignments of `globals()`).
+
+### Open item: module-scope key sets stay top
+
+`for _name in ("a", "b"): globals().pop(_name, None)` at module scope stays a reach.
+`string_set` reads a module-scope name as top: a foreign attribute store or a function's
+`global` declaration can rebind it. The premise these sets need is "no foreign writer and no
+`global` declaration writes this module name". The namespace graph already knows the foreign
+writers; the summary knows the `global` declarations. 6 stdlib files (10 uses) wait for it.
+
+### Census (2026-12-17; the tip's Molt stdlib and pinned CPython 3.15.2 Lib; tests and idlelib excluded)
+
+- **Molt stdlib:** 261 `globals()` uses in 206 files.
+  - Module-scope `pop(<literal>, <constant>)` with the value unused: 180 uses, 171 files.
+  - `pop(_name, None)` inside a module-scope `for _name in (<literal str tuple>)`: 10 uses.
+  - Function-scope `get(<literal>)`: 9. `in` with a literal key: 4.
+  - Stores: 5 module-scope with a name key, 5 function-scope with a name key, 4 with a literal key.
+  - Other: 2 deletes with a name key, 2 loads with a literal key, 2 loads with a computed key.
+  - `globals()` passed to a call: 25. `update`: 4. Comprehension use: 2. `keys`: 1.
+- **Files:** 148 files use only the literal pop and lower with the row above. 6 more add a
+  module-scope set pop (above). 12 more use only bounded keys but need new operations:
+  `k in globals()` (6 sites), `globals()[k] = v` (8), `del globals()[k]` (3) and
+  `globals().get(k)` (4, function scope). 42 files keep a real reach: `globals()` passed to a
+  call (25), a store with an unbounded key (10), another attribute (5).
+- **CPython 3.15.2 Lib:** 38 uses in 24 files, almost all reaches: `update`, `items`,
+  function-scope loads by name, aliases. One value-used `pop`.
+
+### Next operations
+
+One primitive serves the 12 waiting files: a module global load that returns the `Missing`
+sentinel instead of raising. Before adding it, check what TIR has: `module_get_global` is one
+runtime call that reads the module, falls back to builtins and raises `NameError`, so it is
+not composed of a missing-yielding load. `global_slot_get` and the static cell loads read a
+layout slot by index; every waiting key is a literal, so it has a slot. If a slot load already
+yields `Missing` for an unbound global, the three bodies compose from it and no primitive is
+added. Three late-TIR bodies sit over it: is-bound (`k in globals()`),
+get-or-default (`globals().get(k, d)`), and a delete that raises `KeyError` when the load is
+missing (`del globals()[k]`). The store row lowers with the existing module global store.
+
+### Proof
+
+`tests/differential/basic/module_static_cells_literal_pop.py` matches CPython on Cranelift and
+LLVM, with the witness module, `math`, `os` and `typing` cell-eligible. It covers a literal pop
+of a bound and an unbound name, a conditional pop, and a default with an effect.
 
 ## Tests
 

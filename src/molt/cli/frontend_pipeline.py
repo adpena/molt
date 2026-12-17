@@ -317,7 +317,11 @@ def _prepare_frontend_analysis(
         )
         namespace_declarations[module_name] = names
         namespace_own_writes[module_name] = PythonOwnNamespaceWrites(
-            None if row.own_names is None else frozenset(row.own_names)
+            None if row.own_names is None else frozenset(row.own_names),
+            frozenset(
+                (site.line, site.col, site.end_line, site.end_col)
+                for site in row.own_namespace_deletes
+            ),
         )
         if row.can_publish:
             body_sources[module_name] = row.source
@@ -1194,6 +1198,7 @@ def _prepare_frontend_pipeline(
             names.initializer_bindings if names is not None else frozenset(),
             names.isolate_spawn_line if names is not None else None,
             initializer_star_import=names is None or names.has_star_import,
+            own_namespace_deletes=tuple(row.own_namespace_deletes),
         )
     integration_state.global_layouts = {
         module: module_global_layout(

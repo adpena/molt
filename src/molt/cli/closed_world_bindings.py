@@ -42,6 +42,7 @@ from molt.source_callable_bodies import (
     published_facts,
 )
 from molt._intrinsic_symbols import INTRINSIC_DEFAULTS, INTRINSIC_SIGNATURES
+from molt.backend_protocol_generated import SourceKey
 from molt._public_objects_generated import PUBLIC_DIRECT_CALL_BINDINGS
 from molt._wasm_abi_generated import WASM_NON_RUNTIME_CALLABLE_INTRINSICS
 from molt.compiler_analysis.python_import_redirects import ImportRedirects
@@ -109,6 +110,9 @@ class ModuleNamespaceFacts:
     initializer_bindings: frozenset[str] = frozenset()
     isolate_spawn_line: int | None = None
     initializer_star_import: bool = False
+    # The module-scope ``globals().pop(k, d)`` statements the program proves
+    # reach no mapping (HF-1189); the initializer lowers each to a delete.
+    own_namespace_deletes: tuple[SourceKey, ...] = ()
 
     def stable_reason(self, name: str) -> str | None:
         return python_namespace_stability_reason(self.own_names, self.premise, name)

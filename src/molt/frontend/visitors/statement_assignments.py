@@ -230,6 +230,34 @@ class AssignmentStatementVisitorMixin(GeneratorMixinBase):
         self._emit_assign_statement(node)
         self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
 
+    def visit_Expr(self, node: ast.Expr) -> None:
+        """Lower a module-scope ``globals().pop(k, d)`` statement that the
+        program proves reaches no mapping (``own_namespace_deletes``, HF-1189):
+        evaluate ``d``, then delete ``k`` if it is bound. The Rust initializer
+        lowers the same statements from the same list."""
+        writes = self.namespace_own_writes
+        # A synthesized statement has no source location and no row.
+        site = tuple(
+            getattr(node, field, None)
+            for field in ("lineno", "col_offset", "end_lineno", "end_col_offset")
+        )
+        if writes is None or site not in writes.deletes:
+            self.generic_visit(node)
+            return None
+        call = node.value
+        assert isinstance(call, ast.Call) and len(call.args) == 2
+        key, default = call.args
+        # The program admits a computed key only from a finite string set
+        # whose names this lowering would have to forget one by one.
+        if not (isinstance(key, ast.Constant) and type(key.value) is str):
+            raise FrontendRejection(
+                Diagnostic.INTERNAL_INVARIANT,
+                f"own-namespace delete at line {node.lineno} has a computed key",
+            )
+        self.visit(default)
+        self._emit_delete_name(key.value, allow_missing=True)
+        return None
+
     def visit_Delete(self, node: ast.Delete) -> None:
         def delete_target(target: ast.AST) -> None:
             if isinstance(target, (ast.Tuple, ast.List)):

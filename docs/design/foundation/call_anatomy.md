@@ -2414,6 +2414,9 @@ Retired 2026-12-13: the admission was one syntactic shape, and the Rust emitter 
 it, so a cell module's real `dict.pop` missed the cell. Both spellings are deleted. 174 stdlib
 glue modules with the statement reach their own mapping again and lose static cells until the
 namespace effect table (HF-1189) proves the delete.
+HF-1189 (2026-12-17) proves it: the own-namespace effect table admits the statement when the
+program proves `globals` is the builtin, and both initializer emitters lower the admitted list
+(`docs/design/verified_namespace_premises.md`, "Own-namespace effect table").
 
 **Third consumer: init-dominated cell reads (lane initonce, HF-846, 2026-11-14).** A read of an
 `InitOnce` cell `M.n` in `M`'s own code that runs only after `n`'s one store is one load:

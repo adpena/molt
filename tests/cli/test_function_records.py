@@ -603,6 +603,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         global_layout=("value",),
         import_hook="observe_frame",
         frame_locals="may_write",
+        own_namespace_deletes=(),
     )
     request = ProgramInitializer(
         source=SyntaxFactsSource(

@@ -152,6 +152,7 @@ def publish_callable_source(
         global_layout=(),
         import_hook="observe_frame",
         frame_locals=_frame_locals(premise),
+        own_namespace_deletes=(),
     )
     store = table.publication_store()
     (answer,) = table.publish_callables(
@@ -454,6 +455,9 @@ def publish_module_initializers(
             global_layout=row.globals,
             import_hook=import_hook,
             frame_locals=_frame_locals(premise),
+            own_namespace_deletes=(
+                namespace.own_namespace_deletes if namespace is not None else ()
+            ),
         )
         if declaration.needs_body_publication:
             sources.append(ProgramCallableSource(source=source, context=context))

@@ -44,6 +44,8 @@ pub(super) struct DiscoveredSources {
     sequence: ProviderSequence,
     redirects: ImportRedirects,
     mapping_writes: BTreeSet<MappingWrite>,
+    /// The string-set premises the program voids (`ReachedWrites::voided`).
+    voided_premises: BTreeSet<molt_discovery::string_set::SetPremises>,
     lowering: Option<Arc<LoweringPlan>>,
     sources: BTreeMap<String, AdmittedSource>,
     refused: BTreeMap<String, RefusedProvider>,
@@ -360,6 +362,24 @@ impl DiscoveredSources {
                     &admitted,
                     &mappings,
                 );
+                // An own-namespace table row reaches no mapping only while
+                // `globals` is the builtin here and its key set holds.
+                let globals_proven = builtins
+                    .intersects(molt_python_identity::PythonIdentity::BUILTIN_GLOBALS.mask());
+                let (proven, unproven): (Vec<_>, Vec<_>) = source
+                    .namespace
+                    .own_namespace_deletes
+                    .iter()
+                    .partition(|row| {
+                        globals_proven && !self.voided_premises.contains(&row.names.premises)
+                    });
+                let own_namespace_line = unproven
+                    .iter()
+                    .map(|row| row.line)
+                    .chain(Some(source.namespace.own_namespace_line))
+                    .filter(|&line| line != 0)
+                    .min()
+                    .unwrap_or(0);
                 wire::ProgramLoweringModule {
                     name: module.into(),
                     own_names: source
@@ -367,7 +387,11 @@ impl DiscoveredSources {
                         .own_writes
                         .as_ref()
                         .map(|writes| writes.iter().map(ToString::to_string).collect()),
-                    own_namespace_line: source.namespace.own_namespace_line,
+                    own_namespace_line,
+                    own_namespace_deletes: proven
+                        .iter()
+                        .map(|row| source_key(row.statement))
+                        .collect(),
                     source: admitted_source.body_source(),
                     can_publish: source.products.declarations.needs_body_publication
                         || (admitted_source.view.support_roots.is_empty()
@@ -406,7 +430,7 @@ impl DiscoveredSources {
                         .flatten()
                         .map(|candidate| candidate.to_string())
                         .collect(),
-                    builtins,
+                    builtins: builtins.0.to_vec(),
                     builtin_refusals,
                 }
             })
@@ -3535,6 +3559,7 @@ pub(super) fn discover(
             program: answer,
             sequence: sequence.finish(&mut session.filesystem.scans),
             mapping_writes: reached_writes.mappings,
+            voided_premises: reached_writes.voided,
             redirects,
             lowering,
             sources: stage.sources,

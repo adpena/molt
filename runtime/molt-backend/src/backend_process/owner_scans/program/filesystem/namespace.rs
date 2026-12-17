@@ -33,7 +33,7 @@ pub(super) struct ReachedWrites {
     pub(super) mappings: BTreeSet<MappingWrite>,
     /// The string-set premises the last `close` voided. A reader of a row
     /// named under one of them reads the name as computed.
-    voided: BTreeSet<SetPremises>,
+    pub(super) voided: BTreeSet<SetPremises>,
 }
 
 impl ReachedWrites {

@@ -161,8 +161,6 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
             molt_python_identity::IdentityMask::EMPTY,
             |mask, identity| { mask.union(identity.mask()) }
         )
-        .0
-        .to_vec()
     );
     assert!(
         refusals

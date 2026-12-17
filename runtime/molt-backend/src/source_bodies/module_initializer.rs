@@ -142,6 +142,9 @@ pub struct ModuleInitializerInput<'a> {
     /// The whole program admits a writer of PEP 667 frame locals, or the
     /// namespace premise could not establish its absence.
     pub frame_locals_may_be_written: bool,
+    /// Module-scope statements of the own-namespace effect table the program
+    /// proves (`molt_discovery::namespace_summary::own_namespace_delete`).
+    pub own_namespace_deletes: &'a [SourceKey],
 }
 
 #[derive(Clone)]
@@ -383,6 +386,7 @@ pub fn lower_module_initializer(
         input.imports,
     );
     emit.reserved_code_symbols = Some(&reserved_symbols);
+    emit.own_namespace_deletes = input.own_namespace_deletes;
     emit.exception_label = NO_FRAME_FAILURE;
     let module_name = emit.string(input.module);
     let module = emit.emit_value(OpKind::ModuleNew, [module_name.clone()], None);
@@ -867,6 +871,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                own_namespace_deletes: &[],
             },
         )
     }
@@ -910,6 +915,7 @@ mod tests {
             imports,
             global_layout: &[],
             frame_locals_may_be_written: true,
+            own_namespace_deletes: &[],
         };
         let initializer = lower_module_initializer(&source, input).unwrap();
         assert!(
@@ -1042,6 +1048,7 @@ mod tests {
             imports,
             global_layout: &[],
             frame_locals_may_be_written: true,
+            own_namespace_deletes: &[],
         };
         let declarations = [body[0], owner.statements[0], owner.statements[1]];
         let direct = lower_module_initializer(&source, ModuleInitializerInput { ..input })
@@ -1254,6 +1261,7 @@ mod tests {
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
                     frame_locals_may_be_written: false,
+                    own_namespace_deletes: &[],
                 },
             )
             .err()
@@ -1312,6 +1320,7 @@ mod tests {
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                own_namespace_deletes: &[],
             },
         )
         .unwrap();
@@ -1354,6 +1363,7 @@ mod tests {
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                own_namespace_deletes: &[],
             },
         )
         .unwrap();
@@ -1491,6 +1501,7 @@ mod tests {
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                own_namespace_deletes: &[],
             },
         )
         .unwrap();
@@ -1574,6 +1585,7 @@ mod tests {
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
                     frame_locals_may_be_written,
+                    own_namespace_deletes: &[],
                 },
             )
             .unwrap()
@@ -1667,6 +1679,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                own_namespace_deletes: &[],
             },
         )
         .unwrap();
@@ -1776,6 +1789,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                own_namespace_deletes: &[],
             },
         )
         .unwrap();
@@ -1856,6 +1870,7 @@ mod tests {
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                own_namespace_deletes: &[],
             },
         )
         .unwrap();
@@ -1992,6 +2007,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                own_namespace_deletes: &[],
             },
         )
         .unwrap();
@@ -2063,6 +2079,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                own_namespace_deletes: &[],
             },
         )
         .unwrap();
@@ -2125,6 +2142,7 @@ mod tests {
                     imports: OPEN_IMPORTS,
                     global_layout: &layout,
                     frame_locals_may_be_written: true,
+                    own_namespace_deletes: &[],
                 },
             )
             .unwrap()
@@ -2189,6 +2207,7 @@ mod tests {
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
                     frame_locals_may_be_written: true,
+                    own_namespace_deletes: &[],
                 },
             )
             .unwrap()

@@ -804,6 +804,8 @@ class ProgramInitializerContext(
     global_layout: tuple[str, ...]
     import_hook: ProgramImportHook
     frame_locals: ProgramFrameLocals
+    # `ProgramLoweringModule.own_namespace_deletes`; empty without a whole-program proof.
+    own_namespace_deletes: tuple[SourceKey, ...]
 
 
 class ProgramFixedImport(
@@ -1326,6 +1328,8 @@ class ProgramLoweringModule(
     own_names: tuple[str, ...] | None
     # The first line whose code reaches the module's own namespace mapping by identity; 0 for none.
     own_namespace_line: int
+    # The module-scope `globals().pop(k, d)` statements the program proves reach no mapping (HF-1189): the initializer lowers each to a delete of `k` if bound.
+    own_namespace_deletes: tuple[SourceKey, ...]
     # The module's callables whose values reached code reads or whose bodies it demands.
     demanded_callables: tuple[SourceKey, ...]
 

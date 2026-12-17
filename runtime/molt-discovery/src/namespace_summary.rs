@@ -20,7 +20,7 @@ use ruff_python_ast::{CmpOp, Operator, UnaryOp};
 use crate::TargetMinor;
 use crate::catalog_generated::{
     BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES, BUILTIN_TYPE_TEST_IDENTITIES, BuiltinContainer,
-    BuiltinMethodEffect, CODE_EXECUTION_CALL_IDENTITIES, FRAME_LOCALS, FrameSource,
+    BuiltinMethodEffect, CODE_EXECUTION_CALL_IDENTITIES, DictLookup, FRAME_LOCALS, FrameSource,
     IMPORT_SPEC_ATTRIBUTES, IMPORT_SPEC_INITIALIZING, MappingWriteScope, builtin_method_effect,
     canonical_import_identity, frame_source,
 };
@@ -135,7 +135,76 @@ pub struct NamespaceSummary {
     /// In `_source_order`.
     pub foreign_writes: Vec<WriteRow>,
     pub own_reflection_line: u32,
+    /// The first line that reaches the module's own mapping outside the
+    /// own-namespace effect table; 0 for none.
     pub own_namespace_line: u32,
+    /// The table rows that reach no mapping if the program proves their
+    /// premises (`OwnNamespaceDelete`), in source order.
+    pub own_namespace_deletes: Vec<OwnNamespaceDeleteRow>,
+}
+
+/// One module-scope `globals().pop(k, d)` statement with its value unused.
+/// It deletes each name of `names` that is bound, so it reaches no mapping
+/// while `globals` is the builtin and the key set's premises hold. The
+/// program decides both; until then the row stands for a reach at `line`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnNamespaceDeleteRow {
+    pub statement: SourceKey,
+    pub line: u32,
+    pub names: StringSet,
+}
+
+/// The own-namespace effect table (HF-1189): one use of a module's own
+/// `globals()` mapping that compiles to an operation on its globals. The
+/// namespace summary and the module initializer both read it, so a use the
+/// initializer cannot lower is never admitted. Every other use reaches the
+/// mapping.
+///
+/// The one row today is `globals().pop(key, default)` as a statement: it
+/// evaluates `key` and `default`, then deletes `key` if it is bound
+/// (`module_del_global_if_present`). The key must be a finite string set
+/// (`crate::string_set`); the default's form does not matter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnNamespaceDelete {
+    /// The `globals()` call.
+    pub globals: NodeId,
+    pub key: NodeId,
+    pub default: NodeId,
+}
+
+/// The table row `statement` is, if any. The caller proves that `globals`
+/// names the builtin.
+pub fn own_namespace_delete(tree: &Tree, statement: NodeId) -> Option<OwnNamespaceDelete> {
+    let Node::Expr { value } = tree.node(statement) else {
+        return None;
+    };
+    let (method, args, keywords) = call_parts(tree, *value)?;
+    let [key, default] = *args else {
+        return None;
+    };
+    let Node::Attribute {
+        value: receiver,
+        attr,
+        ctx: Ctx::Load,
+    } = tree.node(method)
+    else {
+        return None;
+    };
+    let (callee, globals_args, globals_keywords) = call_parts(tree, *receiver)?;
+    (keywords.is_empty()
+        && !is_starred(tree, key)
+        && !is_starred(tree, default)
+        && DictLookup::from_source(attr) == Some(DictLookup::Pop)
+        && globals_args.is_empty()
+        && globals_keywords.is_empty()
+        && name_id(tree, callee)
+            .and_then(builtin_identity)
+            .is_some_and(|(identity, _)| identity == PythonIdentity::BUILTIN_GLOBALS))
+    .then_some(OwnNamespaceDelete {
+        globals: *receiver,
+        key,
+        default,
+    })
 }
 
 /// Whether calling the namespace mapping's `method` only reads the mapping.
@@ -1294,6 +1363,7 @@ struct Collector<'t> {
     initializer_builtin_writes: InitializerBuiltinWrites,
     own_reflection_line: u32,
     own_namespace_line: u32,
+    own_namespace_deletes: Vec<OwnNamespaceDeleteRow>,
     mapping_flow: Option<MappingFlow>,
     local_definitions: HashMap<(NodeId, Box<str>), bool>,
     write_index: HashMap<WriteKey, usize>,
@@ -1317,6 +1387,7 @@ impl<'t> Collector<'t> {
             initializer_builtin_writes: InitializerBuiltinWrites::Names(IdentityMask::EMPTY),
             own_reflection_line: 0,
             own_namespace_line: 0,
+            own_namespace_deletes: Vec::new(),
             mapping_flow: None,
             local_definitions: HashMap::new(),
             write_index: HashMap::new(),
@@ -2814,6 +2885,9 @@ impl<'t> Collector<'t> {
                 }
             }
             "globals" | "vars" | "locals" if args.is_empty() => {
+                if func == "globals" && self.own_namespace_delete(site) {
+                    return;
+                }
                 if func == "globals" || site.module_scope {
                     self.reaches_own_namespace(node);
                     self.own_namespace_use(site);
@@ -2826,6 +2900,36 @@ impl<'t> Collector<'t> {
             "exec" | "eval" if args.len() < 2 => self.reflects_own_namespace(node),
             _ => {}
         }
+    }
+
+    /// Record a module-scope `globals()` call that is a row of the
+    /// own-namespace effect table with a finite key set. Its names are
+    /// initialization writes, as for any immediate item write.
+    fn own_namespace_delete(&mut self, site: Site) -> bool {
+        let tree = self.tree;
+        if !site.module_scope || !site.executing || site.callback_deferred {
+            return false;
+        }
+        let Some(statement) = site.grandparent.and_then(|call| tree.parent(call)) else {
+            return false;
+        };
+        let Some(row) =
+            own_namespace_delete(tree, statement).filter(|row| row.globals == site.node)
+        else {
+            return false;
+        };
+        let Some(names) = string_set(tree, row.key) else {
+            return false;
+        };
+        for name in &names.names {
+            self.initializer_write(name);
+        }
+        self.own_namespace_deletes.push(OwnNamespaceDeleteRow {
+            statement: tree.source_key(statement),
+            line: tree.line(statement).max(1),
+            names,
+        });
+        true
     }
 
     /// `_consumer`: the expression as its consumer sees it.
@@ -3362,11 +3466,14 @@ pub fn namespace_summary(
     collector.collect();
     let mut foreign_writes = collector.writes;
     foreign_writes.sort_by(|left, right| source_order(left).cmp(&source_order(right)));
+    let mut own_namespace_deletes = collector.own_namespace_deletes;
+    own_namespace_deletes.sort_by_key(|row| row.statement);
     NamespaceSummary {
         initializer_builtin_writes: collector.initializer_builtin_writes,
         own_names: (collector.own_reflection_line == 0).then_some(collector.own_names),
         foreign_writes,
         own_reflection_line: collector.own_reflection_line,
         own_namespace_line: collector.own_namespace_line,
+        own_namespace_deletes,
     }
 }

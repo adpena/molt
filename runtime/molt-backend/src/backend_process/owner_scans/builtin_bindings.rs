@@ -168,7 +168,7 @@ pub(super) fn lowering_fields(
     module: &ModuleInputs<'_>,
     program: &[ModuleInputs<'_>],
     mappings: &MappingSites,
-) -> (Vec<u64>, Vec<wire::ProgramBuiltinRefusal>) {
+) -> (IdentityMask, Vec<wire::ProgramBuiltinRefusal>) {
     let mut proven = IdentityMask::EMPTY;
     let mut refusals = Vec::new();
     for (name, identity, binding) in module_builtins(module, program) {
@@ -183,7 +183,7 @@ pub(super) fn lowering_fields(
         }
     }
     refusals.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    (proven.0.to_vec(), refusals)
+    (proven, refusals)
 }
 
 fn module_builtins<'a>(

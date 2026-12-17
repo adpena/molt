@@ -836,6 +836,8 @@ pub(crate) struct ProgramInitializerContext {
     pub(crate) global_layout: Vec<String>,
     pub(crate) import_hook: ProgramImportHook,
     pub(crate) frame_locals: ProgramFrameLocals,
+    /// `ProgramLoweringModule.own_namespace_deletes`; empty without a whole-program proof.
+    pub(crate) own_namespace_deletes: Vec<SourceKey>,
 }
 
 /// A symbolic registry row with an admitted closed import lane.
@@ -1316,6 +1318,8 @@ pub(crate) struct ProgramLoweringModule {
     pub(crate) own_names: Option<Vec<String>>,
     /// The first line whose code reaches the module's own namespace mapping by identity; 0 for none.
     pub(crate) own_namespace_line: u32,
+    /// The module-scope `globals().pop(k, d)` statements the program proves reach no mapping (HF-1189): the initializer lowers each to a delete of `k` if bound.
+    pub(crate) own_namespace_deletes: Vec<SourceKey>,
     /// The module's callables whose values reached code reads or whose bodies it demands.
     pub(crate) demanded_callables: Vec<SourceKey>,
 }

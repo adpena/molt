@@ -408,7 +408,8 @@ impl Compiler<'_> {
                 fixed_rows: &BTreeMap::new(),
                 hook: ImportHook::ObserveFrame,
             };
-            let input = initializers::lowering_input(context, &code_symbols, imports);
+            let deletes = initializers::own_namespace_deletes(context).map_err(invalid)?;
+            let input = initializers::lowering_input(context, &code_symbols, imports, &deletes);
             let frame_writer = input.frame_locals_may_be_written;
             let initializer = lower_module_initializer(source, input).map_err(|refusal| {
                 Diagnostic::Lowering {
@@ -582,6 +583,7 @@ fn context(
         } else {
             wire::ProgramFrameLocals::Stable
         },
+        own_namespace_deletes: row.own_namespace_deletes.clone(),
     })
 }
 

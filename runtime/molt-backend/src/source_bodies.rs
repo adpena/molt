@@ -491,6 +491,8 @@ struct Emitter<'t> {
     source: &'t ProgramSource,
     module_name: &'t str,
     global_layout: &'t [String],
+    /// Module-scope statements the program proves are own-namespace deletes.
+    own_namespace_deletes: &'t [SourceKey],
     used_module_imports: Vec<ImportDependency>,
     /// The innermost statement or expression whose lowering refused first.
     refusal_node: Option<NodeId>,
@@ -568,6 +570,7 @@ impl<'t> Emitter<'t> {
             source,
             module_name,
             global_layout,
+            own_namespace_deletes: &[],
             used_module_imports: Vec::new(),
             refusal_node: None,
         }
@@ -964,7 +967,18 @@ impl<'t> Emitter<'t> {
         let suite = self.callable_scope.is_some() || self.class_namespace.is_some();
         match self.tree.node(id) {
             Node::Expr { value } => {
-                if let Some((receiver, pairs)) = self.dictionary_update(*value) {
+                if let Some(delete) = self.own_namespace_delete(id) {
+                    // `globals().pop(k, d)`: the value is unused and `d` is
+                    // evaluated whatever the outcome (HF-1189).
+                    let key = self.captured_expression(delete.key)?;
+                    self.expression(delete.default)?;
+                    let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
+                    self.emit_effect(
+                        OpKind::ModuleDelGlobalIfPresent,
+                        [active, key.name],
+                        Some(pos),
+                    );
+                } else if let Some((receiver, pairs)) = self.dictionary_update(*value) {
                     let dict = self.captured_expression(receiver)?;
                     let pairs = self.captured_expression(pairs)?;
                     self.emit_effect(OpKind::DictUpdate, [dict.name, pairs.name], Some(pos));
@@ -1683,6 +1697,22 @@ impl<'t> Emitter<'t> {
             Some(Home::Stored(value)) => value,
             _ => id,
         }
+    }
+
+    /// The own-namespace effect table row the program proves at `statement`:
+    /// membership in the list decides; the table only names its operands.
+    fn own_namespace_delete(
+        &self,
+        statement: NodeId,
+    ) -> Option<molt_discovery::namespace_summary::OwnNamespaceDelete> {
+        if self.own_namespace_deletes.is_empty()
+            || !self
+                .own_namespace_deletes
+                .contains(&self.tree.source_key(statement))
+        {
+            return None;
+        }
+        molt_discovery::namespace_summary::own_namespace_delete(self.tree, statement)
     }
 
     fn dictionary_update(&self, id: NodeId) -> Option<(NodeId, NodeId)> {
@@ -2973,6 +3003,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: false,
+                own_namespace_deletes: &[],
             },
         )
     }

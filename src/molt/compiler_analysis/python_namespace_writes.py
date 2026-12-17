@@ -24,7 +24,16 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypeAlias, cast, get_args
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Final,
+    Literal,
+    NamedTuple,
+    TypeAlias,
+    cast,
+    get_args,
+)
 
 from molt.compiler_analysis.python_source_keys import (
     PythonSourceLocations,
@@ -399,9 +408,15 @@ class PythonNamespaceSummary:
 class PythonOwnNamespaceWrites:
     """The globals a module's own deferred code may rebind
     (``PythonNamespaceSummary.own_names``): ``names`` is None when the code
-    may write an unknown global. It does not depend on the package."""
+    may write an unknown global. It does not depend on the package.
+
+    ``deletes`` holds the ``(line, col, end_line, end_col)`` of each
+    module-scope ``globals().pop(k, d)`` statement the program proves reaches
+    no mapping (``ProgramLoweringModule.own_namespace_deletes``, HF-1189).
+    The initializer lowers each one to a delete of ``k`` if bound."""
 
     names: frozenset[str] | None
+    deletes: frozenset[tuple[int, int, int, int]] = frozenset()
 
     @classmethod
     def of(cls, summary: PythonNamespaceSummary) -> PythonOwnNamespaceWrites:
@@ -410,24 +425,36 @@ class PythonOwnNamespaceWrites:
     @staticmethod
     def payload_of(
         writes: PythonOwnNamespaceWrites | None,
-    ) -> dict[str, list[str] | None] | None:
+    ) -> dict[str, list[Any] | None] | None:
         """The exact JSON form for worker payloads and lowering identities."""
         if writes is None:
             return None
-        return {"names": None if writes.names is None else sorted(writes.names)}
+        return {
+            "names": None if writes.names is None else sorted(writes.names),
+            "deletes": [list(site) for site in sorted(writes.deletes)],
+        }
 
     @classmethod
     def decode(cls, raw: object) -> PythonOwnNamespaceWrites | None:
         if raw is None:
             return None
-        if not isinstance(raw, dict) or set(raw) != {"names"}:
+        if not isinstance(raw, dict) or set(raw) != {"names", "deletes"}:
             raise ValueError("invalid own namespace writes")
+        deletes = raw["deletes"]
+        if not isinstance(deletes, list) or not all(
+            isinstance(site, list)
+            and len(site) == 4
+            and all(type(part) is int for part in site)
+            for site in deletes
+        ):
+            raise ValueError("invalid own namespace deletes")
+        sites = frozenset((site[0], site[1], site[2], site[3]) for site in deletes)
         names = raw["names"]
         if names is None:
-            return cls(None)
+            return cls(None, sites)
         if not isinstance(names, list) or not all(type(name) is str for name in names):
             raise ValueError("invalid own namespace write names")
-        return cls(frozenset(names))
+        return cls(frozenset(names), sites)
 
 
 def admitted_own_namespace_writes(

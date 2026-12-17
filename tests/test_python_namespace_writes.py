@@ -1581,8 +1581,12 @@ def test_code_object_reads_are_code_rows(source: str, rows: int) -> None:
         ("x = 1\ndef f():\n    return globals().get('x')\n", 3),
         ("x = 1\nexec('y = 2')\n", 2),
         ("x = 1\nprint(x)\n", 0),
-        # A keyed mapping call reaches the mapping in any position.
-        ("x = 1\nglobals().pop('x', None)\n", 2),
+        # A keyed mapping call reaches the mapping in any position, except
+        # the effect table's row, which the program proves (HF-1189).
+        ("x = 1\nglobals().pop('x', None)\n", 0),
+        ("x = 1\ny = globals().pop('x', None)\n", 2),
+        # An alias is another consumer of the value: a reach where it binds.
+        ("x = 1\ng = globals()\ng.pop('x', None)\n", 2),
         ("x = 1\ndef f():\n    globals().pop('x', None)\n", 3),
     ],
 )

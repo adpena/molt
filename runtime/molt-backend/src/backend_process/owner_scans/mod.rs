@@ -80,6 +80,8 @@ struct OwnerNamespace {
     foreign_writes: Vec<molt_discovery::namespace_summary::WriteRow>,
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
     own_namespace_line: u32,
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    own_namespace_deletes: Vec<molt_discovery::namespace_summary::OwnNamespaceDeleteRow>,
 }
 
 impl OwnerNamespace {
@@ -99,6 +101,8 @@ impl OwnerNamespace {
             builtin_writes: builtin_bindings::builtin_writes(&summary),
             #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
             own_namespace_line: summary.own_namespace_line,
+            #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+            own_namespace_deletes: summary.own_namespace_deletes.clone(),
             #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
             foreign_writes: summary.into_owned().foreign_writes,
         }

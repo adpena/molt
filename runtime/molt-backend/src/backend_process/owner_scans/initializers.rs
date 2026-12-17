@@ -23,10 +23,33 @@ use std::sync::Arc;
 mod symbols;
 pub(super) use symbols::reserve;
 
+/// The proven own-namespace deletes of a context, as statement keys.
+pub(super) fn own_namespace_deletes(
+    module: &wire::ProgramInitializerContext,
+) -> Result<Vec<molt_discovery::SourceKey>, String> {
+    module
+        .own_namespace_deletes
+        .iter()
+        .map(|key| {
+            molt_discovery::SourceKind::from_name(&key.kind)
+                .filter(|kind| *kind == molt_discovery::SourceKind::Expr)
+                .map(|kind| molt_discovery::SourceKey {
+                    line: key.line,
+                    col: key.col,
+                    end_line: key.end_line,
+                    end_col: key.end_col,
+                    kind,
+                })
+                .ok_or_else(|| format!("invalid own-namespace delete in {}", module.module))
+        })
+        .collect()
+}
+
 pub(super) fn lowering_input<'a>(
     module: &'a wire::ProgramInitializerContext,
     code_symbols: &'a std::collections::BTreeMap<molt_discovery::SourceKey, &'a str>,
     imports: ModuleImportPolicy<'a>,
+    own_namespace_deletes: &'a [molt_discovery::SourceKey],
 ) -> ModuleInitializerInput<'a> {
     let invocation = match module.mode {
         wire::ProgramInitializerMode::Script => ModuleInvocation::Script,
@@ -51,6 +74,7 @@ pub(super) fn lowering_input<'a>(
         imports,
         global_layout: &module.global_layout,
         frame_locals_may_be_written: module.frame_locals == wire::ProgramFrameLocals::MayWrite,
+        own_namespace_deletes,
     }
 }
 
@@ -373,7 +397,8 @@ impl OwnerSession {
                 .iter()
                 .map(|(site, symbol)| (*site, symbol.as_str()))
                 .collect();
-            let lowering = lowering_input(module, &code_symbols, imports);
+            let deletes = own_namespace_deletes(module)?;
+            let lowering = lowering_input(module, &code_symbols, imports, &deletes);
             let Ok(mut initializer) = lower_module_initializer(&source, lowering) else {
                 if request.hold_for_link {
                     *selected
@@ -501,6 +526,7 @@ mod tests {
                 global_layout: vec!["value".to_owned()],
                 import_hook: wire::ProgramImportHook::ObserveFrame,
                 frame_locals: wire::ProgramFrameLocals::MayWrite,
+                own_namespace_deletes: Vec::new(),
             },
         }
     }

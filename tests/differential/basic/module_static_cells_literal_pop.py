@@ -1,7 +1,7 @@
-"""Purpose: a module-scope ``globals().pop("name", <constant>)`` statement is a
-tolerant delete of a module global (HF-844). It keeps the module in static
-cells, deletes a bound name, ignores an unbound one, and leaves a stdlib
-module without the helper it pops."""
+"""Purpose: a module-scope ``globals().pop("name", default)`` statement is a
+tolerant delete of a module global (HF-1189). It keeps the module in static
+cells, deletes a bound name, ignores an unbound one, evaluates the default,
+and leaves a stdlib module without the helper it pops."""
 
 import math
 import os
@@ -37,6 +37,13 @@ try:
     print(dropped)
 except NameError as exc:
     print("conditional pop", type(exc).__name__)
+
+# The default is evaluated whatever the outcome.
+globals().pop("keep", print("default evaluated"))
+try:
+    print(keep)
+except NameError as exc:
+    print("popped keep", type(exc).__name__)
 
 # Stdlib modules pop their intrinsic loader at the end of their body.
 print("math loader", hasattr(math, "_require_intrinsic"))
