@@ -1635,7 +1635,7 @@ impl TirOp {
         };
         use crate::OpKind;
         match (self.opcode, self.origin) {
-            (OpCode::DelBoundary, _) | (OpCode::Copy, Some(OpKind::Release)) => {
+            (OpCode::CustodyEnd, _) | (OpCode::Copy, Some(OpKind::Release)) => {
                 RefcountBalanceRole::Decrement
             }
             (OpCode::Copy, Some(kind))

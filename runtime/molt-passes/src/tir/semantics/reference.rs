@@ -483,7 +483,7 @@ struct CallTemporaries {
 impl CallTemporaries {
     fn in_body(body: &TirFunction) -> Self {
         let mut plan = Self::default();
-        if body.drop_placement.complete {
+        if body.drop_placement.is_placed() {
             return plan;
         }
         for op in body.blocks().flat_map(|block| &block.ops) {
@@ -1527,7 +1527,7 @@ pub fn check_translation(
     compare(&"TIR text", body);
     // A saved terminal artifact can be replayed, but cannot be fed back
     // into an optimizer expecting ownership still to be placed.
-    if !body.drop_placement.complete {
+    if !body.drop_placement.is_placed() {
         let environment = Default::default();
         crate::tir::type_refine::refine_types(body);
         compare(&"input refinement", body);

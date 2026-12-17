@@ -1095,7 +1095,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
     /// lends a fresh reference to each owner. Afterwards every transfer
     /// must be paid for by the explicit refcount operations in the body.
     fn transfer(&mut self, body: &TirFunction, args: &[Object]) -> Result<(), String> {
-        if body.drop_placement.complete {
+        if body.drop_placement.is_placed() {
             // Reject a repeated transfer before consuming any credit.
             let mut needed = HashMap::default();
             for &word in args {
@@ -1743,7 +1743,7 @@ impl ExecutionHost for Invocation<'_, '_> {
         incoming: &mut [Object],
     ) -> Result<(), String> {
         use molt_ir::ir::ParameterCustody;
-        if !caller.drop_placement.complete && callee.drop_placement.complete {
+        if !caller.drop_placement.is_placed() && callee.drop_placement.is_placed() {
             for (position, word) in incoming.iter_mut().enumerate() {
                 if callee.parameter_custody(position) == ParameterCustody::Transferred {
                     self.validate(*word)?;
@@ -1796,7 +1796,7 @@ impl ExecutionHost for Invocation<'_, '_> {
                 word.1,
                 Source::Home { .. } | Source::StaticCell { .. } | Source::PollReceiver
             ) {
-                if body.drop_placement.complete {
+                if body.drop_placement.is_placed() {
                     let credit = self
                         .credits
                         .get(&word.0)
@@ -2695,7 +2695,7 @@ impl ExecutionHost for Invocation<'_, '_> {
                 if callable.0 == builder.0 {
                     return Err("the argument builder cannot be its own callable".into());
                 }
-                if body.drop_placement.complete {
+                if body.drop_placement.is_placed() {
                     self.transfer(body, args)?;
                 } else {
                     self.withdraw(*builder)?;
