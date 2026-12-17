@@ -2577,6 +2577,40 @@ This also fixes the HF-492 shape by construction. `Stack(r)` makes the
 region's exits, not the last SSA use, the release points, so an
 unreachable back edge changes nothing.
 
+#### CPython's release points
+
+Finalizer order is observable, so "every exit of the boundary" must equal
+CPython's order, not only release once. CPython 3.15 releases at these
+points (`Python/compile.c` `unwind_fblock`, `Python/ceval.c` unwinding):
+
+| State | Event | CPython releases |
+| --- | --- | --- |
+| `Stack(for)` | exhaustion | at `FOR_ITER`'s exhaustion jump, before the `else` clause and the next statement |
+| `Stack(for)` | `break` | at the break, after every `finally` inside the loop body and before any `finally` outside it |
+| `Stack(for)` | `return` in the body | the same unwind order as `break`, then the return value leaves |
+| `Stack(for)` | exception | on entry to the first handler outside the loop, before the handler body; with no handler in the frame, when the frame unwinds, before the caller sees the exception |
+| `Bound(b)` | rebind | after the new value is stored (`STORE_FAST` drops the old one second) |
+| `Bound(b)` | `del` | at `DELETE_FAST` |
+| `Bound(b)` | scope end | at frame clear, in `co_varnames` order, after the return value is computed |
+| `Bound(b)` | exception leaving the frame | not at the raise: the traceback keeps the frame and its locals until the traceback dies |
+| `Frame(s)` | the generator ends | when the generator frame finishes or the generator object dies |
+
+The last `Bound` row and the last `Stack` row differ: an exception
+releases a stack value at unwind but keeps a local alive through the
+traceback. The `raising-body-iterator` case of
+`for_loop_iterator_custody.py` holds the stack half.
+
+Molt may release earlier or later than this only where nothing can see
+it. The proof is the `FinalizerSensitive` closure in
+`ownership_lattice_min`. It must cover every object that has a `__del__`,
+every target of a `weakref.ref`, `weakref.finalize` or `WeakValue*`
+container in the closed world, every generator or coroutine (closing runs
+`finally`), and every container that owns one of these. A root outside
+that closure has no finalizer and no weak observer, so its release time
+changes memory, not output. Slice 1 checks the weakref and generator
+members of the closure; a missing member is a defect in the closure, not
+a licence to move a release.
+
 #### The type is the proof
 
 - The wire. `DEC_REF` leaves the producer op set in `op_kinds.toml`, so
@@ -2616,6 +2650,24 @@ witnesses on native. The prediction: they fail with the HF-492 order. That
 shows drop insertion alone has no stack custody yet. A pass would show
 that some other fact already holds the iterator, and slice 2 would shrink.
 
+Result, 2026-12-17, `hf1306-tip` at `b152b9421d`, macOS arm64, native,
+dev profile. Without the edit, both witnesses pass. With it:
+
+| Case | Without the front-end release |
+| --- | --- |
+| `builtin_shape_lifetimes` line 355 | fails: the HF-492 order |
+| module-temporary iterator, breaking | fails: `released` before `before-break` |
+| function-temporary iterator, breaking | matches CPython |
+| raising body | matches CPython |
+| the other six cases | match CPython |
+
+Only module code lost the iterator. In a function, a finalizer-sensitive
+iterator already reaches the loop exit through another fact, probably the
+`FinalizerSensitive` boundary extension. Slice 2 starts by naming that
+fact. If it is the boundary extension, `Stack(r)` reuses its placement
+and adds the region boundary for module code and for roots outside the
+closure.
+
 #### Slices
 
 1. `Custody` column in `ownership_lattice_min`, filled from today's facts.
@@ -2623,14 +2675,26 @@ that some other fact already holds the iterator, and slice 2 would shrink.
    census table above is reproduced from the column.
 2. `Stack(r)` placement in drop insertion for the `for` iterator. The
    front end stops emitting its `DEC_REF`; `generator_fusion` sets
-   `Dissolved` and drops its `exit_release` role. Acceptance: both
-   witnesses and the judge trace match CPython; ordinary loops emit the
-   same TIR as before.
+   `Dissolved` and drops its `exit_release` role. The judge gains its
+   `DecRef` arm: it replays a release as the host decrement. Acceptance:
+   - both witnesses and one program per custody state match CPython, on
+     native and in the judge's finalizer trace;
+   - `range_devirt` runs before drop insertion, so with no front-end
+     release it no longer declines with
+     `Step(IteratorShared(Op(DecRef)))`. Report the number of argparse
+     closure loops the counted-loop recognizer accepts, before and after;
+   - `bench_sum`'s loop over a proven range at the C bar: instructions
+     per iteration before and after;
+   - the eight-program table.
 3. The other six front-end writers move to `Bound` or `Stack` facts, and
    `native_iterator/credit.rs` states a normal-only `Temporary` owner.
 4. `DEC_REF` leaves the wire set; `CreatableOpCode` and `ReleaseAuthority`
    land. The second writer is now unwritable.
 5. The Rust front end lowers `for` with a region marker and no release.
+
+Design B's slices touch `molt-discovery` (the interner, `scope.rs`, the
+class table). Design C's touch `molt-passes`, `molt-ir` and the Python
+front end. No file is in both, so the two interleave.
 
 #### Alternatives rejected
 
