@@ -72,56 +72,56 @@ kind = "builtin_function_or_method"
 name = "utf_7_encode"
 qualname = "utf_7_encode"
 module = "_codecs"
-bindings = ["_codecs.utf_7_encode", "codecs.utf_7_encode"]
+bindings = ["_codecs.utf_7_encode"]
 
 [object.molt_codecs_utf_16_encode]
 kind = "builtin_function_or_method"
 name = "utf_16_encode"
 qualname = "utf_16_encode"
 module = "_codecs"
-bindings = ["_codecs.utf_16_encode", "codecs.utf_16_encode"]
+bindings = ["_codecs.utf_16_encode"]
 
 [object.molt_codecs_utf_16_le_encode]
 kind = "builtin_function_or_method"
 name = "utf_16_le_encode"
 qualname = "utf_16_le_encode"
 module = "_codecs"
-bindings = ["_codecs.utf_16_le_encode", "codecs.utf_16_le_encode"]
+bindings = ["_codecs.utf_16_le_encode"]
 
 [object.molt_codecs_utf_16_be_encode]
 kind = "builtin_function_or_method"
 name = "utf_16_be_encode"
 qualname = "utf_16_be_encode"
 module = "_codecs"
-bindings = ["_codecs.utf_16_be_encode", "codecs.utf_16_be_encode"]
+bindings = ["_codecs.utf_16_be_encode"]
 
 [object.molt_codecs_utf_32_encode]
 kind = "builtin_function_or_method"
 name = "utf_32_encode"
 qualname = "utf_32_encode"
 module = "_codecs"
-bindings = ["_codecs.utf_32_encode", "codecs.utf_32_encode"]
+bindings = ["_codecs.utf_32_encode"]
 
 [object.molt_codecs_utf_32_le_encode]
 kind = "builtin_function_or_method"
 name = "utf_32_le_encode"
 qualname = "utf_32_le_encode"
 module = "_codecs"
-bindings = ["_codecs.utf_32_le_encode", "codecs.utf_32_le_encode"]
+bindings = ["_codecs.utf_32_le_encode"]
 
 [object.molt_codecs_utf_32_be_encode]
 kind = "builtin_function_or_method"
 name = "utf_32_be_encode"
 qualname = "utf_32_be_encode"
 module = "_codecs"
-bindings = ["_codecs.utf_32_be_encode", "codecs.utf_32_be_encode"]
+bindings = ["_codecs.utf_32_be_encode"]
 
 [object.molt_codecs_utf_8_encode]
 kind = "builtin_function_or_method"
 name = "utf_8_encode"
 qualname = "utf_8_encode"
 module = "_codecs"
-bindings = ["_codecs.utf_8_encode", "codecs.utf_8_encode"]
+bindings = ["_codecs.utf_8_encode"]
 
 [object.molt_binascii_a2b_base64]
 kind = "builtin_function_or_method"
@@ -221,33 +221,6 @@ qualname = "compile"
 module = "builtins"
 bindings = ["builtins.compile"]
 
-[object.molt_copyreg_newobj_ex]
-signature = "cls, args, kwargs"
-arguments = "cls, args, kwargs"
-kind = "function"
-name = "__newobj_ex__"
-qualname = "__newobj_ex__"
-module = "copyreg"
-bindings = ["copyreg.__newobj_ex__"]
-
-[object.molt_copyreg_reconstructor]
-signature = "cls, base, state"
-arguments = "cls, base, state"
-kind = "function"
-name = "_reconstructor"
-qualname = "_reconstructor"
-module = "copyreg"
-bindings = ["copyreg._reconstructor"]
-
-[object.molt_copyreg_reduce_ex]
-signature = "self, proto"
-arguments = "self, proto"
-kind = "function"
-name = "_reduce_ex"
-qualname = "_reduce_ex"
-module = "copyreg"
-bindings = ["copyreg._reduce_ex"]
-
 [object.molt_del_attr_name]
 kind = "builtin_function_or_method"
 name = "delattr"
@@ -295,7 +268,7 @@ kind = "builtin_function_or_method"
 name = "cmp_to_key"
 qualname = "cmp_to_key"
 module = "_functools"
-bindings = ["functools.cmp_to_key", "_functools.cmp_to_key"]
+bindings = ["_functools.cmp_to_key"]
 publisher = "_functools.cmp_to_key"
 
 [object.molt_functools_partial_type]
@@ -305,22 +278,13 @@ kind = "type"
 name = "partial"
 qualname = "partial"
 module = "functools"
-bindings = ["functools.partial", "_functools.partial"]
+bindings = ["_functools.partial"]
 
 [object.molt_functools_partial_type.constructor]
 callback = "molt_functools_partial_new"
 posonly = ["cls"]
 vararg = "args"
 varkw = "keywords"
-
-[object.molt_functools_total_ordering]
-signature = "cls"
-arguments = "cls"
-kind = "function"
-name = "total_ordering"
-qualname = "total_ordering"
-module = "functools"
-bindings = ["functools.total_ordering"]
 
 [object.molt_getattr_builtin]
 kind = "builtin_function_or_method"
@@ -1534,7 +1498,7 @@ kind = "builtin_function_or_method"
 name = "default_int_handler"
 qualname = "default_int_handler"
 module = "_signal"
-bindings = ["signal.default_int_handler", "_signal.default_int_handler"]
+bindings = ["_signal.default_int_handler"]
 
 [object.molt_sorted_builtin]
 kind = "builtin_function_or_method"
@@ -1569,7 +1533,7 @@ kind = "builtin_function_or_method"
 name = "monotonic"
 qualname = "monotonic"
 module = "time"
-bindings = ["socketserver.time", "time.monotonic"]
+bindings = ["time.monotonic"]
 
 [object.molt_vars_builtin]
 kind = "builtin_function_or_method"
@@ -1701,7 +1665,7 @@ kind = "builtin_function_or_method"
 name = "reduce"
 qualname = "reduce"
 module = "_functools"
-bindings = ["functools.reduce", "_functools.reduce"]
+bindings = ["_functools.reduce"]
 publisher = "_functools.reduce"
 [object.molt_functools_reduce.call]
 posonly = ["function", "iterable"]
@@ -1828,7 +1792,7 @@ kind = "builtin_function_or_method"
 name = "raise_signal"
 qualname = "raise_signal"
 module = "_signal"
-bindings = ["_signal.raise_signal", "signal.raise_signal"]
+bindings = ["_signal.raise_signal"]
 producer = "compiled"
 publisher = "_signal.raise_signal"
 
@@ -1837,7 +1801,7 @@ kind = "builtin_function_or_method"
 name = "alarm"
 qualname = "alarm"
 module = "_signal"
-bindings = ["_signal.alarm", "signal.alarm"]
+bindings = ["_signal.alarm"]
 producer = "compiled"
 publisher = "_signal.alarm"
 
@@ -1846,7 +1810,7 @@ kind = "builtin_function_or_method"
 name = "setitimer"
 qualname = "setitimer"
 module = "_signal"
-bindings = ["_signal.setitimer", "signal.setitimer"]
+bindings = ["_signal.setitimer"]
 producer = "compiled"
 publisher = "_signal.setitimer"
 
@@ -1855,7 +1819,7 @@ kind = "builtin_function_or_method"
 name = "getitimer"
 qualname = "getitimer"
 module = "_signal"
-bindings = ["_signal.getitimer", "signal.getitimer"]
+bindings = ["_signal.getitimer"]
 producer = "compiled"
 publisher = "_signal.getitimer"
 
@@ -1864,7 +1828,7 @@ kind = "builtin_function_or_method"
 name = "pause"
 qualname = "pause"
 module = "_signal"
-bindings = ["_signal.pause", "signal.pause"]
+bindings = ["_signal.pause"]
 producer = "compiled"
 publisher = "_signal.pause"
 
@@ -1873,7 +1837,7 @@ kind = "builtin_function_or_method"
 name = "set_wakeup_fd"
 qualname = "set_wakeup_fd"
 module = "_signal"
-bindings = ["_signal.set_wakeup_fd", "signal.set_wakeup_fd"]
+bindings = ["_signal.set_wakeup_fd"]
 producer = "compiled"
 publisher = "_signal.set_wakeup_fd"
 
@@ -1890,7 +1854,7 @@ kind = "builtin_function_or_method"
 name = "strsignal"
 qualname = "strsignal"
 module = "_signal"
-bindings = ["_signal.strsignal", "signal.strsignal"]
+bindings = ["_signal.strsignal"]
 producer = "compiled"
 publisher = "_signal.strsignal"
 
@@ -1907,7 +1871,7 @@ kind = "builtin_function_or_method"
 name = "pthread_kill"
 qualname = "pthread_kill"
 module = "_signal"
-bindings = ["_signal.pthread_kill", "signal.pthread_kill"]
+bindings = ["_signal.pthread_kill"]
 producer = "compiled"
 publisher = "_signal.pthread_kill"
 
@@ -1955,7 +1919,7 @@ kind = "builtin_function_or_method"
 name = "call"
 qualname = "call"
 module = "_operator"
-bindings = ["_operator.call", "operator.call"]
+bindings = ["_operator.call"]
 producer = "compiled"
 publisher = "_operator.call"
 
@@ -1964,6 +1928,6 @@ kind = "builtin_function_or_method"
 name = "indexOf"
 qualname = "indexOf"
 module = "_operator"
-bindings = ["_operator.indexOf", "operator.indexOf"]
+bindings = ["_operator.indexOf"]
 producer = "compiled"
 publisher = "_operator.indexOf"

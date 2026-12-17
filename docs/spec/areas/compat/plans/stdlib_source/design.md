@@ -634,14 +634,17 @@ source imports or partial writes are permitted. Pin refresh requires explicit
 reconciliation of every patch; unchanged pins with changed bytes fail closed.
 No concrete subset patch is approved by this design.
 
-For each module and semantic target the snapshot records a closed source-owner
-kind: upstream Python, C glue, not yet migrated, or unavailable. This is source
-custody, not the full-coverage attestation. Capture derives availability from
-the pinned tree. Family migration changes custody to upstream Python only when
-its replacement and consumer deletion land together. Remaining rewrites are
-explicit open defects, never fallback providers for migrated names. At the final
-outcome there are no not-yet-migrated Python rows and `src/molt/stdlib` contains
-only C glue or compiler-private support with a documented producer.
+Custody is two tables. `config/cpython_stdlib_members.json` pins each Python
+module a release ships (path, SHA-256, Git object), and the compiler admits only
+those bytes. A file under `src/molt/stdlib` is C glue or compiler-private
+support. `tools/gen_stdlib_members.py` refuses a file there for a module the
+release ships in Python: a Molt rewrite is a second semantics, not a provider.
+A release module with neither a pin nor a provider is listed in the generated
+index (`ReleaseIndex.missing`) and refuses at build time.
+
+Owner, 2026-12-17: "pull the plug on it and just do it" and "You can land it
+red." Custody flipped to the pins for every pinned Python module at once.
+Failures burn down afterwards, one general mechanism at a time (HF-1166).
 
 **Candidate lookup (HF-1166, 2026-12-16).** A runtime demand may
 carry a string that cannot name a file in the portable source domain.

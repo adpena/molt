@@ -152,15 +152,6 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_compile_builtin": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "compile", "compile", "builtins"
     ),
-    "molt_copyreg_newobj_ex": PublicObjectIdentity(
-        PublicObjectKind.FUNCTION, "__newobj_ex__", "__newobj_ex__", "copyreg"
-    ),
-    "molt_copyreg_reconstructor": PublicObjectIdentity(
-        PublicObjectKind.FUNCTION, "_reconstructor", "_reconstructor", "copyreg"
-    ),
-    "molt_copyreg_reduce_ex": PublicObjectIdentity(
-        PublicObjectKind.FUNCTION, "_reduce_ex", "_reduce_ex", "copyreg"
-    ),
     "molt_del_attr_name": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "delattr", "delattr", "builtins"
     ),
@@ -187,9 +178,6 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     ),
     "molt_functools_partial_type": PublicObjectIdentity(
         PublicObjectKind.TYPE, "partial", "partial", "functools"
-    ),
-    "molt_functools_total_ordering": PublicObjectIdentity(
-        PublicObjectKind.FUNCTION, "total_ordering", "total_ordering", "functools"
     ),
     "molt_getattr_builtin": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "getattr", "getattr", "builtins"
@@ -922,21 +910,13 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "builtins.ascii": "molt_ascii_from_obj",
     "builtins.bin": "molt_bin_builtin",
     "_codecs.utf_7_encode": "molt_codecs_utf_7_encode",
-    "codecs.utf_7_encode": "molt_codecs_utf_7_encode",
     "_codecs.utf_16_encode": "molt_codecs_utf_16_encode",
-    "codecs.utf_16_encode": "molt_codecs_utf_16_encode",
     "_codecs.utf_16_le_encode": "molt_codecs_utf_16_le_encode",
-    "codecs.utf_16_le_encode": "molt_codecs_utf_16_le_encode",
     "_codecs.utf_16_be_encode": "molt_codecs_utf_16_be_encode",
-    "codecs.utf_16_be_encode": "molt_codecs_utf_16_be_encode",
     "_codecs.utf_32_encode": "molt_codecs_utf_32_encode",
-    "codecs.utf_32_encode": "molt_codecs_utf_32_encode",
     "_codecs.utf_32_le_encode": "molt_codecs_utf_32_le_encode",
-    "codecs.utf_32_le_encode": "molt_codecs_utf_32_le_encode",
     "_codecs.utf_32_be_encode": "molt_codecs_utf_32_be_encode",
-    "codecs.utf_32_be_encode": "molt_codecs_utf_32_be_encode",
     "_codecs.utf_8_encode": "molt_codecs_utf_8_encode",
-    "codecs.utf_8_encode": "molt_codecs_utf_8_encode",
     "binascii.a2b_hex": "molt_binascii_a2b_hex",
     "binascii.a2b_qp": "molt_binascii_a2b_qp",
     "binascii.a2b_uu": "molt_binascii_a2b_uu",
@@ -954,7 +934,6 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "builtins.dir": "molt_dir_builtin",
     "builtins.divmod": "molt_divmod_builtin",
     "builtins.format": "molt_format_builtin",
-    "functools.cmp_to_key": "molt_functools_cmp_to_key",
     "_functools.cmp_to_key": "molt_functools_cmp_to_key",
     "builtins.getattr": "molt_getattr_builtin",
     "builtins.globals": "molt_globals_builtin",
@@ -1085,13 +1064,11 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "builtins.round": "molt_round_builtin",
     "select.select": "molt_select_select",
     "builtins.setattr": "molt_set_attr_name",
-    "signal.default_int_handler": "molt_signal_default_int_handler",
     "_signal.default_int_handler": "molt_signal_default_int_handler",
     "builtins.sorted": "molt_sorted_builtin",
     "_string.formatter_field_name_split": "molt_string_formatter_field_name_split",
     "_string.formatter_parser": "molt_string_formatter_parse",
     "builtins.sum": "molt_sum_builtin",
-    "socketserver.time": "molt_time_monotonic",
     "time.monotonic": "molt_time_monotonic",
     "builtins.vars": "molt_vars_builtin",
     "time.monotonic_ns": "molt_time_monotonic_ns",

@@ -1007,8 +1007,14 @@ def classify_stdlib_module_statuses(
     *,
     target_python: TargetPythonVersion,
     namespace_inventory: StdlibNamespaceInventory | None = None,
+    compiled_from_source: frozenset[str] = frozenset(),
 ) -> StdlibIntrinsicClassification:
-    """Classify the source facts for one closed namespace inventory."""
+    """Classify the source facts for one closed namespace inventory.
+
+    ``compiled_from_source`` names modules compiled from pinned upstream
+    source. They read no Molt intrinsic and stay in the graph only so other
+    modules' imports resolve; their status is ``python-compiled``.
+    """
     from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
     from molt.cli.module_graph_cache import stdlib_intrinsic_source_facts_inventory
     from molt.cli.syntax_facts import (
@@ -1034,7 +1040,15 @@ def classify_stdlib_module_statuses(
                     raise UnresolvedStaticImportError(
                         f"stdlib namespace changed during classification: {name}: {module_graph[name]}"
                     )
-        facts = stdlib_intrinsic_source_facts_inventory(inventory, inventory.premises)
+        classified = replace(
+            inventory,
+            snapshots={
+                name: item
+                for name, item in inventory.snapshots.items()
+                if name not in compiled_from_source
+            },
+        )
+        facts = stdlib_intrinsic_source_facts_inventory(classified, inventory.premises)
     from molt.cli.module_import_scanner import _complete_import_scan
     from molt.cli.module_resolution import _ModuleResolutionCache
 
@@ -1066,4 +1080,11 @@ def classify_stdlib_module_statuses(
                 ),
             ),
         )
-    return _closed_intrinsic_statuses(module_graph, facts)
+    classification = _closed_intrinsic_statuses(module_graph, facts)
+    return replace(
+        classification,
+        statuses={
+            **{name: STATUS_PYTHON_COMPILED for name in compiled_from_source},
+            **classification.statuses,
+        },
+    )

@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
-import runpy
-import sys
 import tomllib
-import types
 from pathlib import Path
 
 import pytest
@@ -160,26 +156,3 @@ def test_both_alias_projections_read_the_declarative_input(
     monkeypatch.setattr(gen_codecs, "ALIAS_DATA", path)
     assert dict(gen_codecs._alias_entries())["private_probe"] == "Utf8"
     assert dict(gen_codecs._python_alias_entries()) == {"private_probe": "utf_8"}
-
-
-def test_runtime_aliases_constructs_only_the_intrinsic_mapping(monkeypatch) -> None:
-    runtime_source = ROOT / "src/molt/stdlib/encodings/aliases.py"
-    # A copied reference dict is executable work even if its name is private.
-    tree = ast.parse(runtime_source.read_text(encoding="utf-8"))
-    assert not any(isinstance(node, ast.Dict) for node in ast.walk(tree))
-    calls: list[str] = []
-    supplied = {"independent_probe": "private_codec"}
-
-    def resolve(name):
-        calls.append(name)
-        assert name == "molt_encodings_aliases_map"
-        return lambda: supplied
-
-    intrinsics = types.ModuleType("_intrinsics")
-    intrinsics.require_intrinsic = resolve
-    monkeypatch.setitem(sys.modules, "_intrinsics", intrinsics)
-    namespace = runpy.run_path(str(runtime_source))
-    assert calls == ["molt_encodings_aliases_map"]
-    assert namespace["aliases"] == supplied
-    assert namespace["aliases"] is not supplied
-    assert "_STATIC_ALIASES" not in namespace

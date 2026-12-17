@@ -1,1 +1,0 @@
-"""ctypes macholib package shim."""

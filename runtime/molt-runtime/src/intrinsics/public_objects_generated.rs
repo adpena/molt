@@ -45,9 +45,6 @@ pub(crate) enum PublicObjectId {
     CallableBuiltin,
     Chr,
     CompileBuiltin,
-    CopyregNewobjEx,
-    CopyregReconstructor,
-    CopyregReduceEx,
     DelAttrName,
     DirBuiltin,
     DivmodBuiltin,
@@ -56,7 +53,6 @@ pub(crate) enum PublicObjectId {
     FormatBuiltin,
     FunctoolsCmpToKey,
     FunctoolsPartialType,
-    FunctoolsTotalOrdering,
     GetattrBuiltin,
     GlobalsBuiltin,
     HasAttrName,
@@ -450,24 +446,6 @@ impl PublicObjectId {
                 qualname: crate::NameId::Compile,
                 module: crate::NameId::Builtins,
             },
-            Self::CopyregNewobjEx => PublicObjectIdentity {
-                kind: PublicObjectKind::Function,
-                name: crate::NameId::DunderNewobjEx,
-                qualname: crate::NameId::DunderNewobjEx,
-                module: crate::NameId::Copyreg,
-            },
-            Self::CopyregReconstructor => PublicObjectIdentity {
-                kind: PublicObjectKind::Function,
-                name: crate::NameId::Reconstructor,
-                qualname: crate::NameId::Reconstructor,
-                module: crate::NameId::Copyreg,
-            },
-            Self::CopyregReduceEx => PublicObjectIdentity {
-                kind: PublicObjectKind::Function,
-                name: crate::NameId::PrivateReduceEx,
-                qualname: crate::NameId::PrivateReduceEx,
-                module: crate::NameId::Copyreg,
-            },
             Self::DelAttrName => PublicObjectIdentity {
                 kind: PublicObjectKind::BuiltinFunctionOrMethod,
                 name: crate::NameId::Delattr,
@@ -514,12 +492,6 @@ impl PublicObjectId {
                 kind: PublicObjectKind::Type,
                 name: crate::NameId::Partial,
                 qualname: crate::NameId::Partial,
-                module: crate::NameId::PublicFunctools,
-            },
-            Self::FunctoolsTotalOrdering => PublicObjectIdentity {
-                kind: PublicObjectKind::Function,
-                name: crate::NameId::TotalOrdering,
-                qualname: crate::NameId::TotalOrdering,
                 module: crate::NameId::PublicFunctools,
             },
             Self::GetattrBuiltin => PublicObjectIdentity {
@@ -2038,9 +2010,6 @@ impl PublicObjectId {
             Self::CallableBuiltin => None,
             Self::Chr => None,
             Self::CompileBuiltin => None,
-            Self::CopyregNewobjEx => None,
-            Self::CopyregReconstructor => None,
-            Self::CopyregReduceEx => None,
             Self::DelAttrName => None,
             Self::DirBuiltin => None,
             Self::DivmodBuiltin => None,
@@ -2070,7 +2039,6 @@ impl PublicObjectId {
                     },
                 })
             }
-            Self::FunctoolsTotalOrdering => None,
             Self::GetattrBuiltin => None,
             Self::GlobalsBuiltin => None,
             Self::HasAttrName => None,

@@ -2685,14 +2685,24 @@ fn apply_sdk_search(
     // still resolve under normal precedence.
     let absent = absent_sdk_roots(target)?;
     let present = |name: &ModuleName| !absent.iter().any(|root| name.starts_with(root));
+    // The pin table owns every name it lists: the upstream Lib root is its
+    // only location. The SDK seals the remaining names (C glue and
+    // compiler-private support).
+    let pinned: BTreeSet<_> = inventory(target.minor())
+        .map(|(_, members)| members)
+        .unwrap_or_default()
+        .iter()
+        .map(|member| module_name(member.name))
+        .collect::<Result<_, _>>()?;
     let modules: BTreeSet<_> = module_names(&policy.stdlib_modules)?
         .into_iter()
-        .filter(present)
+        .filter(|name| present(name) && !pinned.contains(name))
         .collect();
     let mut preferred: BTreeSet<_> = module_names(&policy.extension_modules)?
         .into_iter()
         .filter(|name| {
             present(name)
+                && !pinned.contains(name)
                 && !name.starts_with(&toolchain)
                 && !name.ancestors().any(|parent| modules.contains(&parent))
         })

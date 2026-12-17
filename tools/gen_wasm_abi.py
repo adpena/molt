@@ -164,7 +164,6 @@ OUT_COMPILER_DECLARATION_RS = (
 OUT_OBJECT_LAYOUT_RS = ROOT / "runtime/molt-codegen-abi/src/object_layout_generated.rs"
 OUT_INLINE_INT_RS = ROOT / "runtime/molt-codegen-abi/src/inline_int_generated.rs"
 OUT_BOXING_LEAN = ROOT / "formal/lean/MoltTIR/Runtime/NanBoxFacts.lean"
-OUT_WEAKREF_STDLIB = ROOT / "src/molt/stdlib/weakref.py"
 OUT_SYS_STDLIB = ROOT / "src/molt/stdlib/sys.py"
 
 
@@ -185,7 +184,6 @@ def _attached_entry_output_paths() -> tuple[Path, ...]:
 # Every path this generator renders; the render cache holds exactly these.
 OUTPUT_PATHS: tuple[Path, ...] = (
     OUT_OBJECT_LAYOUT_RS,
-    OUT_WEAKREF_STDLIB,
     OUT_SYS_STDLIB,
     OUT_INLINE_INT_RS,
     OUT_BOXING_LEAN,
@@ -282,10 +280,7 @@ def _render_cache_key(rustfmt_version: str) -> str:
         digest.update(f"len={len(data)}\n".encode())
         digest.update(data)
         digest.update(b"\n")
-    for path, label in (
-        (OUT_WEAKREF_STDLIB, "WEAK CONTAINER ABI"),
-        (OUT_SYS_STDLIB, "STRUCT SEQUENCE ABI"),
-    ):
+    for path, label in ((OUT_SYS_STDLIB, "STRUCT SEQUENCE ABI"),):
         for part in _stdlib_wire_source_parts(path, label):
             digest.update(
                 f"source={_cache_relative_path(path)} len={len(part)}\n".encode()
@@ -2368,17 +2363,6 @@ def render_js_socket_abi(data: dict) -> str:
 def render_outputs(data: dict) -> dict[Path, str]:
     """Render every output from a loaded manifest, bypassing the render cache."""
     outputs: dict[Path, str] = {}
-    weak = data["iterator_storage"]["weak"]
-    before, after = _stdlib_wire_source_parts(OUT_WEAKREF_STDLIB, "WEAK CONTAINER ABI")
-    weakref_constants = [
-        "# From runtime/runtime_abi.toml. Regenerate with tools/generators.py.",
-        *(
-            f"_WEAK_{name.upper()} = {value}"
-            for name, value in weak["container_kinds"].items()
-        ),
-        *(f"_{name.upper()} = {value}" for name, value in weak["projections"].items()),
-    ]
-    outputs[OUT_WEAKREF_STDLIB] = before + "\n".join(weakref_constants) + "\n" + after
     before, after = _stdlib_wire_source_parts(OUT_SYS_STDLIB, "STRUCT SEQUENCE ABI")
     struct_sequence = data["class_shaped_storage"]["struct_sequence"]
     struct_sequence_constants = [

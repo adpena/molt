@@ -744,7 +744,6 @@ outputs = [
   "src/molt/_compiled_declaration_generated.py",
   "src/molt/_wasm_abi_generated.py",
   "src/molt/stdlib/sys.py",
-  "src/molt/stdlib/weakref.py",
   "wasm/wasm_abi_generated.json",
   "wasm/execution_abi_generated.js",
   "wasm/wasi_errno_generated.js",
@@ -1000,22 +999,6 @@ enum_name = "TokenConstant"
 owned_by = "tools/gen_token_metadata.py"
 source_table = "config/cpython_stdlib_snapshot.json"
 audited_defaults = []
-
-[[generator]]
-tool = "tools/gen_stdlib_stubs.py"
-outputs = []
-# A stub is an admitted parity gap: the structural audit counts it, and
-# lowering the module replaces the file, so the set changes with every lowering.
-output_family = "src/molt/stdlib stub files (every module whose __getattr__ raises the gap error, per stdlib_intrinsic_policy.is_stdlib_stub_source; new union members remain unavailable until implemented)"
-source = "tools/stdlib_module_union.py + tools/generator_io.py + src/molt/stdlib_intrinsic_policy.py"
-upstream_generators = ["tools/gen_stdlib_module_union.py"]
-check_mode = true
-toolchains = []
-check_command = "tools/gen_stdlib_stubs.py --check"
-idempotent = true
-sync_test = "tests/test_stdlib_stubs.py"
-closed_domains = []
-discovery_only = false
 
 [[generator]]
 tool = "tools/gen_cpython_abi_layout.py"

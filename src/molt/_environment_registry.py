@@ -4348,36 +4348,6 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
-      "audience": "user",
-      "default": "0",
-      "kind": "bool",
-      "name": "MOLT_MP_DEBUG",
-      "output_neutral": false,
-      "owner": "src/molt/stdlib/multiprocessing/_core.py",
-      "summary": "Set to 1 to print multiprocessing spawn, worker, and entry-resolution diagnostics to stderr; the parent copies the value into every spawned child's environment; only the exact value 1 enables it, default off.",
-      "values": []
-    },
-    {
-      "audience": "internal",
-      "default": "",
-      "kind": "string",
-      "name": "MOLT_MP_ENTRY",
-      "output_neutral": false,
-      "owner": "src/molt/stdlib/multiprocessing/_core.py",
-      "summary": "Module name of the parent's entry module; multiprocessing Process.start and the pool worker spawn set it for the child, and the child's _spawn_main imports it to rebuild __main__ (treated as __main__ when unset).",
-      "values": []
-    },
-    {
-      "audience": "internal",
-      "default": "",
-      "kind": "path",
-      "name": "MOLT_MP_MAIN_PATH",
-      "output_neutral": false,
-      "owner": "src/molt/stdlib/multiprocessing/_core.py",
-      "summary": "Absolute path of the parent's __main__ file; multiprocessing spawn sets it for the child, and the child's _spawn_main derives a fallback module name from it when the entry module is __main__; unset adds no path candidate.",
-      "values": []
-    },
-    {
       "audience": "internal",
       "default": "0",
       "kind": "bool",
@@ -4385,26 +4355,6 @@ _REGISTRY_JSON = r"""{
       "output_neutral": false,
       "owner": "runtime/molt-runtime/src/builtins/platform.rs",
       "summary": "Marks a multiprocessing child; the parent sets it to 1 when it spawns a Process or pool worker, the compiled entry module skips its top-level body when the frozen startup selector is exactly 1, multiprocessing.spawn then runs spawn_main, and the runtime process-io trace reports whether it is present.",
-      "values": []
-    },
-    {
-      "audience": "internal",
-      "default": "",
-      "kind": "string",
-      "name": "MOLT_MP_START_METHOD",
-      "output_neutral": false,
-      "owner": "src/molt/stdlib/multiprocessing/_core.py",
-      "summary": "Start method name the parent selected (spawn, fork, or forkserver); multiprocessing spawn sets it for the child, and the child's _spawn_main adopts it as its default start method; unset keeps the child's built-in default.",
-      "values": []
-    },
-    {
-      "audience": "user",
-      "default": "0",
-      "kind": "bool",
-      "name": "MOLT_MP_TRACE_SPAWN",
-      "output_neutral": false,
-      "owner": "src/molt/stdlib/multiprocessing/_core.py",
-      "summary": "Set to 1 to write low-level multiprocessing spawn trace lines straight to file descriptor 2; only the exact value 1 enables it, default off.",
       "values": []
     },
     {

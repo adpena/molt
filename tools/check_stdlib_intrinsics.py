@@ -801,6 +801,15 @@ def _module_audits(
     return audits
 
 
+def _compiled_from_source(module_paths: dict[str, Path]) -> frozenset[str]:
+    """Modules whose selected bytes are the pinned upstream source."""
+    return frozenset(
+        module
+        for module, path in module_paths.items()
+        if not path.is_relative_to(STDLIB_ROOT)
+    )
+
+
 def _stdlib_module_audits(
     target_python: TargetPythonVersion,
 ) -> tuple[StdlibIntrinsicClassification, list[ModuleAudit]]:
@@ -813,7 +822,9 @@ def _stdlib_module_audits(
         if STDLIB_PROGRESS_MARKER_RE.search(path.read_text(encoding="utf-8")):
             progress_marker_modules.add(module)
     classification = classify_stdlib_module_statuses(
-        module_paths, target_python=target_python
+        module_paths,
+        target_python=target_python,
+        compiled_from_source=_compiled_from_source(module_paths),
     )
     audits = _module_audits(
         classification,
@@ -868,7 +879,13 @@ def _run_audit(args: argparse.Namespace) -> int:
 
     target_python = _parse_target_python_version(args.target_python)
     for logical, path in _provider_sources(target_python):
-        errors, intrinsic_names, has_stdlib_progress_marker = _scan_file(path)
+        # A pinned upstream source reads no Molt intrinsic, and its grammar is
+        # the target's, which the host frontend may not parse. It counts for
+        # coverage only.
+        if path.is_relative_to(STDLIB_ROOT):
+            errors, intrinsic_names, has_stdlib_progress_marker = _scan_file(path)
+        else:
+            errors, intrinsic_names, has_stdlib_progress_marker = [], (), False
         module, module_kind = _module_entry(logical)
         if has_stdlib_progress_marker:
             progress_marker_modules.add(module)
@@ -902,7 +919,9 @@ def _run_audit(args: argparse.Namespace) -> int:
             failures.append((path, errors))
 
     intrinsic_classification = classify_stdlib_module_statuses(
-        module_paths, target_python=target_python
+        module_paths,
+        target_python=target_python,
+        compiled_from_source=_compiled_from_source(module_paths),
     )
     unresolved_intrinsic_imports = intrinsic_classification.unresolved_imports_payload()
     if unresolved_intrinsic_imports:

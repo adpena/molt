@@ -1079,11 +1079,13 @@ fn ssa_agrees_with_reaching_definitions_on_constructs() {
 }
 
 #[test]
-fn ssa_agrees_with_reaching_definitions_on_the_standard_library() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src/molt/stdlib");
+fn ssa_agrees_with_reaching_definitions_on_the_python_tree() {
+    // Hand-written Python the repository owns: the C-glue providers and the
+    // compiler's analysis package.
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src/molt");
     let mut files = 0;
     let mut reads = 0;
-    let mut stack = vec![root];
+    let mut stack = vec![src.join("stdlib"), src.join("compiler_analysis")];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -1105,7 +1107,7 @@ fn ssa_agrees_with_reaching_definitions_on_the_standard_library() {
             }
         }
     }
-    assert!(files > 100, "the corpus holds the stdlib sources ({files})");
+    assert!(files > 100, "the corpus holds the Python tree ({files})");
     assert!(reads > 10_000, "the corpus exercises many reads ({reads})");
 }
 
@@ -1319,50 +1321,13 @@ fn module_export_projection_keeps_literal_order_and_rejects_exposure() {
     };
     use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
 
-    let types = include_str!("../../../../src/molt/stdlib/types.py");
-    let io = include_str!("../../../../src/molt/stdlib/io.py");
     let bootstrap = include_str!("../../../../src/molt/stdlib/_frozen_importlib_external.py");
     let known = |names: &[&str]| Known(names.iter().copied().map(Box::<str>::from).collect());
     let cases = [
         (
-            types,
-            known(&[
-                "AsyncGeneratorType",
-                "BuiltinFunctionType",
-                "BuiltinMethodType",
-                "CapsuleType",
-                "CellType",
-                "ClassMethodDescriptorType",
-                "CodeType",
-                "CoroutineType",
-                "EllipsisType",
-                "FrameType",
-                "FunctionType",
-                "GeneratorType",
-                "MappingProxyType",
-                "MethodType",
-                "MethodDescriptorType",
-                "MethodWrapperType",
-                "ModuleType",
-                "NoneType",
-                "NotImplementedType",
-                "GenericAlias",
-                "GetSetDescriptorType",
-                "LambdaType",
-                "MemberDescriptorType",
-                "SimpleNamespace",
-                "TracebackType",
-                "UnionType",
-                "WrapperDescriptorType",
-                "DynamicClassAttribute",
-                "coroutine",
-                "get_original_bases",
-                "new_class",
-                "prepare_class",
-                "resolve_bases",
-            ]),
+            "__all__ = names()\n",
+            Unknown(NonliteralOrObservableAssignment),
         ),
-        (io, Unknown(NonliteralOrObservableAssignment)),
         (bootstrap, Unknown(ObservableNamespace)),
         ("pass", Absent),
         ("__all__ = ()", known(&[])),

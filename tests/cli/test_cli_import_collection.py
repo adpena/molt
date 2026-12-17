@@ -8110,21 +8110,6 @@ def test_collect_imports_type_checking_alias_rebind_stops_pruning() -> None:
     assert "warnings" in imports
 
 
-def test_molt_os_module_init_retains_reentrant_type_checking_branch() -> None:
-    tree = ast.parse((ROOT / "src/molt/stdlib/os.py").read_text(encoding="utf-8"))
-
-    imports = _source_import_scan._collect_imports(
-        tree,
-        module_name="os",
-        import_scan_mode="module_init",
-    )
-
-    assert "abc" in imports
-    # abc executes before TYPE_CHECKING is stored. Its import can populate a
-    # finalizable prior binding whose release rewrites the newly stored False.
-    assert "typing" in imports
-
-
 def test_collect_imports_resolves_module_constant_via_helper_call() -> None:
     source = (
         "import importlib\n"
@@ -13384,23 +13369,6 @@ def _stub_backend_daemon_harness(monkeypatch: pytest.MonkeyPatch) -> None:
         "_load_cli_harness_memory_guard",
         lambda project_root: _NoopHarness(),
     )
-
-
-def test_typing_module_init_imports_collections_abc_without_warnings_regex() -> None:
-    tree = ast.parse((ROOT / "src/molt/stdlib/typing.py").read_text(encoding="utf-8"))
-
-    imports = _source_import_scan._collect_imports(
-        tree,
-        module_name="typing",
-        import_scan_mode="module_init",
-    )
-
-    assert "_collections_abc" in imports
-    assert "warnings" not in imports
-    assert "re" not in imports
-
-    # Class construction in typing exposes protocol families. The source-only
-    # initialization scanner above still excludes its lexical lazy imports.
 
 
 @pytest.mark.parametrize(
