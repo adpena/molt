@@ -785,6 +785,11 @@ impl<'a> DropEligibility<'a> {
             && !self.is_raw_scalar_root(root)
             && self.root_facts.is_drop_owned_root_candidate(root)
     }
+
+    /// Activation storage: the frame owns it, and no release names it.
+    fn is_activation_place(&self, root: ValueId) -> bool {
+        self.root_facts.activation_places.contains(&root)
+    }
 }
 
 /// Operand values whose held reference ends at this explicit release op.
@@ -890,22 +895,16 @@ impl PythonLifetimeFacts {
         facts
     }
 
-    /// Existing Python binding owners, independent of where they release.
-    /// Explicit physical release keeps a reference to its boundary; it does not
-    /// turn an expression or handler-control owner into a Python local name.
-    /// Home stores end this provenance, including its canonical phi carriers.
-    /// A finalizer on the value never makes a compiler slot a binding.
-    pub(crate) fn binding_custody_roots(
-        &self,
-        drop_eligibility: &DropEligibility<'_>,
-    ) -> HashSet<ValueId> {
-        self.bound_local_roots
-            .iter()
-            .copied()
-            .chain(self.parameter_binding_roots.iter().copied())
-            .chain(self.binding_release_roots.iter().copied())
-            .filter(|&root| drop_eligibility.is_droppable(root))
-            .collect()
+    /// Whether `root` is an existing Python binding owner, independent of
+    /// where it releases. Explicit physical release keeps a reference to its
+    /// boundary; it does not turn an expression or handler-control owner into
+    /// a Python local name. Home stores end this provenance, including its
+    /// canonical phi carriers. A finalizer on the value never makes a compiler
+    /// slot a binding.
+    fn is_binding_owner(&self, root: ValueId) -> bool {
+        self.bound_local_roots.contains(&root)
+            || self.parameter_binding_roots.contains(&root)
+            || self.binding_release_roots.contains(&root)
     }
 
     /// Normalization can delete a raw or conditionally-valid DelBoundary.
@@ -1022,6 +1021,88 @@ impl PythonLifetimeFacts {
 
     pub(crate) fn has_explicit_release_boundary(&self, root: ValueId) -> bool {
         self.explicit_release_roots.contains(&root)
+    }
+}
+
+/// The custody of a reference an alias root holds, before drop insertion
+/// places its release (`docs/design/rust_compiler_pipeline.md`, "One release
+/// writer"). Every root that holds a reference has exactly one state. Slice 1
+/// fills the column from the facts above and changes no placement; drop
+/// insertion's release is the one transition out of it. The states whose
+/// writers do not exist yet (`Dissolved`, `Released`) and the region and
+/// binding payloads arrive with their producers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Custody {
+    /// An owned SSA temporary: released at its last use.
+    Temporary,
+    /// A value a region holds and an explicit release that is no source
+    /// binding boundary pops: a `for` iterator, an awaiter, a `finally`'s
+    /// pending return value, a removed frame's stack, a handler's caught
+    /// exception, a native-iterator credit's normal-side end. Today this
+    /// state also holds the bindings the front end releases with a bare
+    /// `DEC_REF` (module-level, free-variable and boxed `del`, cell
+    /// rebinding): no binding fact marks them yet.
+    Stack,
+    /// A Python binding: a bound local, an owned parameter, or a value a
+    /// source binding boundary (`del`, rebinding) releases.
+    Bound,
+    /// Activation storage, which the frame owns.
+    Frame,
+}
+
+/// One [`Custody`] per alias root that holds a reference.
+pub(crate) struct CustodyColumn {
+    states: HashMap<ValueId, Custody>,
+}
+
+impl CustodyColumn {
+    pub(crate) fn compute(
+        func: &TirFunction,
+        lifetimes: &PythonLifetimeFacts,
+        eligibility: &DropEligibility<'_>,
+    ) -> Self {
+        let values = func.blocks().flat_map(|block| {
+            block
+                .args
+                .iter()
+                .map(|argument| argument.id)
+                .chain(block.ops.iter().flat_map(|op| op.results.iter().copied()))
+        });
+        let raised: HashSet<ValueId> = exception_creation_ref_values(func)
+            .into_iter()
+            .map(|value| eligibility.root(value))
+            .collect();
+        let mut states = HashMap::default();
+        for root in values.map(|value| eligibility.root(value)) {
+            let custody = if eligibility.is_activation_place(root) {
+                Custody::Frame
+            } else if !eligibility.is_droppable(root) {
+                continue;
+            } else if lifetimes.is_binding_owner(root) {
+                Custody::Bound
+            } else if raised.contains(&root) || !lifetimes.has_explicit_release_boundary(root) {
+                // A new exception is a temporary whose last use is its
+                // `Raise`; drop insertion places that release before this
+                // column exists.
+                Custody::Temporary
+            } else {
+                Custody::Stack
+            };
+            states.insert(root, custody);
+        }
+        Self { states }
+    }
+
+    pub(crate) fn roots(&self, custody: Custody) -> impl Iterator<Item = ValueId> + '_ {
+        self.states
+            .iter()
+            .filter(move |&(_, &state)| state == custody)
+            .map(|(&root, _)| root)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state(&self, root: ValueId) -> Option<Custody> {
+        self.states.get(&root).copied()
     }
 }
 

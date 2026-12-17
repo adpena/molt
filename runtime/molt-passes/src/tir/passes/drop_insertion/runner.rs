@@ -8,9 +8,9 @@ use crate::tir::function::TirFunction;
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::liveness::{compute_liveness_in_domain, compute_raw_scalars};
 use crate::tir::passes::ownership_lattice_min::{
-    DropEligibility, OperandTransfer, OwnershipLattice, OwnershipRootFacts, PythonLifetimeFacts,
-    StatementReleasePlan, op_result_absorbs_operand_ownership, terminator_branch_args,
-    terminator_uses_root,
+    Custody, CustodyColumn, DropEligibility, OperandTransfer, OwnershipLattice, OwnershipRootFacts,
+    PythonLifetimeFacts, StatementReleasePlan, op_result_absorbs_operand_ownership,
+    terminator_branch_args, terminator_uses_root,
 };
 use crate::tir::values::ValueId;
 
@@ -441,8 +441,8 @@ fn run_planned(
     // Both follow the same canonical moves; only positive binding provenance
     // requires a home store to end the old source-name owner. In particular an
     // exception MatchRef stays owned by its region when a handler binds it.
-    let binding_custody_seeds = python_lifetime_facts.binding_custody_roots(&drop_eligibility);
-    let binding_roots = points.with_carriers(binding_custody_seeds.iter().copied());
+    let custody = CustodyColumn::compute(func, &python_lifetime_facts, &drop_eligibility);
+    let binding_roots = points.with_carriers(custody.roots(Custody::Bound));
 
     // ── 0b. Python named-owner release deferral ──
     // Explicit DEL_BOUNDARY/slot ownership remains authoritative. For a
@@ -592,9 +592,8 @@ fn run_planned(
         },
         &has_binding_custody,
         &|root| {
-            let mut sources: Vec<_> = binding_custody_seeds
-                .iter()
-                .copied()
+            let mut sources: Vec<_> = custody
+                .roots(Custody::Bound)
                 .filter(|&seed| points.with_carriers([seed]).contains(&root))
                 .collect();
             sources.sort_unstable();

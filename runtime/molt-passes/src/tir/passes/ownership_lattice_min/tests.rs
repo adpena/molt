@@ -654,9 +654,8 @@ fn python_lifetime_facts_track_bound_slots_and_explicit_releases() {
     assert!(
         lat.is_finalizer_sensitive_root(compiler_slot_root)
             && !boundary_roots.contains(&compiler_slot_root)
-            && !facts
-                .binding_custody_roots(&drop_eligibility)
-                .contains(&compiler_slot_root),
+            && CustodyColumn::compute(&f, &facts, &drop_eligibility).state(compiler_slot_root)
+                == Some(Custody::Temporary),
         "a finalizer does not make an unmarked compiler slot a Python binding"
     );
     assert!(
@@ -1568,10 +1567,12 @@ fn physical_release_does_not_invent_or_erase_python_binding_provenance() {
     let raw = HashSet::default();
     let eligibility = DropEligibility::new(&aliases, &ownership, &raw);
     let mut facts = PythonLifetimeFacts::compute(&function, &aliases);
-    assert_eq!(
-        facts.binding_custody_roots(&eligibility),
-        HashSet::from_iter([parameter, deleted, replaced, named]),
-    );
+    let custody = CustodyColumn::compute(&function, &facts, &eligibility);
+    for bound in [parameter, deleted, replaced, named] {
+        assert_eq!(custody.state(bound), Some(Custody::Bound), "{bound:?}");
+    }
+    // A DecRef with no source binding boundary is another writer's pop.
+    assert_eq!(custody.state(temporary), Some(Custody::Stack));
     assert!(facts.has_explicit_release_boundary(temporary));
     // Physical normalization must not erase source deletion provenance; a
     // deleted release must also stop claiming a physical release obligation.
@@ -1581,7 +1582,8 @@ fn physical_release_does_not_invent_or_erase_python_binding_provenance() {
         .retain(|op| op.opcode != OpCode::DelBoundary);
     facts.refresh_explicit_release_roots(&function, &aliases);
     assert!(!facts.has_explicit_release_boundary(deleted));
-    assert!(facts.binding_custody_roots(&eligibility).contains(&deleted));
+    let custody = CustodyColumn::compute(&function, &facts, &eligibility);
+    assert_eq!(custody.state(deleted), Some(Custody::Bound));
 }
 
 /// An init-dominated static cell read (HF-846) is a view of an object its
