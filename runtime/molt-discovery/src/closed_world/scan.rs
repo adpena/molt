@@ -1541,7 +1541,7 @@ fn import_name_value(
         });
         match spelling {
             Spelling::Exact(text) => Some(Scalar::Str((&*text).into())),
-            Spelling::Bound(_) | Spelling::Unknown => None,
+            Spelling::Bound(_) | Spelling::OneOf(_) | Spelling::Unknown => None,
         }
     })
 }

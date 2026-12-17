@@ -412,6 +412,16 @@ pub(crate) struct StringBound {
     pub(crate) minimum: u64,
 }
 
+/// The graph facts a write's finite name set rests on (`PythonNamePremises`, HF-1306).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NamePremises {
+    /// The set reads a local binding: a frame-locals writer voids it.
+    pub(crate) local: bool,
+    /// Sorted builtins the set calls: a write to one voids it.
+    pub(crate) builtins: Vec<String>,
+}
+
 /// A call that must borrow its positional argument for a module value to stay local (`ModuleBorrowRequirement`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -442,6 +452,8 @@ pub(crate) struct NamespaceWriteRow {
     pub(crate) key_source: Option<SourceKey>,
     /// Every use that must borrow for the module value to stay local, sorted.
     pub(crate) borrowed_if: Vec<BorrowRequirement>,
+    /// A name taken from a finite string set: the premises the set rests on; null for a literal or computed name.
+    pub(crate) name_premises: Option<NamePremises>,
 }
 
 /// The raw namespace-write summary of one source (`PythonNamespaceSummary`, HF-226).

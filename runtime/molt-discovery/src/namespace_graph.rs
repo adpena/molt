@@ -339,6 +339,9 @@ pub struct GraphWrites<K> {
     /// The first row that writes a computed name through a computed
     /// `sys.modules` key or reflection.
     any_module_writer: Option<Site>,
+    /// Rows named from a finite string set, with their writer, joined by
+    /// name until `settle` finds the graph voids their premises (HF-1306).
+    conditional: Vec<(Box<str>, K, WriteRow)>,
 }
 
 impl<K> Default for GraphWrites<K> {
@@ -357,6 +360,7 @@ impl<K> Default for GraphWrites<K> {
             redirects: ImportRedirects::default(),
             target_writers: BTreeMap::new(),
             any_module_writer: None,
+            conditional: Vec::new(),
         }
     }
 }
@@ -387,6 +391,10 @@ impl<K: Ord + Clone> GraphWrites<K> {
             site: site.to_string(),
             construct,
         };
+        if row.name_premises.is_some() {
+            self.conditional
+                .push((writer.0.into(), writer.1.clone(), row.clone()));
+        }
         let name = row.name.as_deref();
         let module = row.module.as_deref();
         let redirects = &mut self.redirects;
@@ -590,6 +598,71 @@ impl<K: Ord + Clone> GraphWrites<K> {
                 }
             }
         }
+    }
+
+    /// Join, as computed names, the set-named rows whose premises the
+    /// graph voids, to a fixpoint. The join is monotone: a named write is
+    /// part of the same row's computed-name write, so nothing is retracted.
+    /// Call after the last `add` and before any read. Returns the premises
+    /// the graph voided, so a reader of the unsettled rows reads a voided
+    /// set's name as computed.
+    pub fn settle(
+        &mut self,
+        native_code: bool,
+        resolve: impl Fn(&str) -> Option<K>,
+    ) -> BTreeSet<crate::string_set::SetPremises> {
+        let mut voided_premises = BTreeSet::new();
+        loop {
+            let (voided, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.conditional)
+                .into_iter()
+                .partition(|(_, _, row)| {
+                    row.name_premises
+                        .as_ref()
+                        .is_some_and(|premises| self.voids(premises, native_code))
+                });
+            self.conditional = held;
+            if voided.is_empty() {
+                return voided_premises;
+            }
+            for (writer, key, row) in voided {
+                voided_premises.extend(row.name_premises.clone());
+                let widened = WriteRow {
+                    name: None,
+                    name_premises: None,
+                    construct: match row.construct {
+                        WriteConstruct::MemberStore | WriteConstruct::LocalDefinitionStore => {
+                            WriteConstruct::ComputedMemberStore
+                        }
+                        construct => construct,
+                    },
+                    ..row
+                };
+                self.add((&writer, &key), &widened, &resolve);
+            }
+        }
+    }
+
+    /// Whether the graph voids a finite string set's premises. A set that
+    /// reads a local holds only while no frame-locals writer exists (the
+    /// predicate `premise` gives `escape_writes`). A builtin the set calls
+    /// holds only while no write reaches it: neither `builtins` nor any module
+    /// namespace, which could shadow it, may receive that name.
+    fn voids(&self, premises: &crate::string_set::SetPremises, native_code: bool) -> bool {
+        if premises.local && (self.frame_locals.is_some() || native_code) {
+            return true;
+        }
+        premises.builtins.iter().any(|&name| {
+            self.members
+                .intersects(canonical_member_writes_of(Some("builtins"), Some(name)))
+                || self
+                    .any_module
+                    .as_ref()
+                    .is_none_or(|names| names.contains(name))
+                || self
+                    .by_target
+                    .values()
+                    .any(|names| names.as_ref().is_none_or(|names| names.contains(name)))
+        })
     }
 
     /// The premise of `target`, a module the graph admitted.

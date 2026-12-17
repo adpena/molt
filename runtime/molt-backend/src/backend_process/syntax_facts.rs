@@ -33,10 +33,10 @@ use sha2::{Digest, Sha256};
 use super::protocol::schema_generated::{
     BorrowRequirement, CallableCandidate, InitializerShape as WireInitializerShape,
     ModuleFunctionFacts, ModuleNamesFacts, ModulePublicationsFacts, ModuleSyntaxFacts,
-    NamespaceSummaryFacts, NamespaceWriteConstruct, NamespaceWriteRow, SourceImportAlias,
-    SourceKey, SourceQualifiedCall, StringBound, SyntaxFactsRequest, SyntaxFactsResponse,
-    SyntaxFactsResult, SyntaxFactsSource, SyntaxFactsStoreRead, SyntaxRefusal, SyntaxRefusalKind,
-    UnicodeEncodeErrorArgs,
+    NamePremises, NamespaceSummaryFacts, NamespaceWriteConstruct, NamespaceWriteRow,
+    SourceImportAlias, SourceKey, SourceQualifiedCall, StringBound, SyntaxFactsRequest,
+    SyntaxFactsResponse, SyntaxFactsResult, SyntaxFactsSource, SyntaxFactsStoreRead, SyntaxRefusal,
+    SyntaxRefusalKind, UnicodeEncodeErrorArgs,
 };
 
 impl From<&CodegenRefusal> for SyntaxRefusal {
@@ -525,6 +525,10 @@ fn write_row(row: WriteRow) -> NamespaceWriteRow {
                 position,
             })
             .collect(),
+        name_premises: row.name_premises.map(|premises| NamePremises {
+            local: premises.local,
+            builtins: premises.builtins.into_iter().map(String::from).collect(),
+        }),
     }
 }
 

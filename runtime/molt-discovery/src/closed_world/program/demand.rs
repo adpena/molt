@@ -320,7 +320,8 @@ pub struct MappingWrite {
     pub target: MappingOwner,
     pub writer: ModuleId,
     pub site: SourceKey,
-    pub key: Option<Box<str>>,
+    /// The written key's finite string set; `None` when it is unbounded.
+    pub key: Option<crate::string_set::StringSet>,
     pub acquisition: (ModuleId, SourceKey),
     /// An escape admits a possible writer. A store has no escape phase.
     pub exposure: Option<DemandPhase>,
@@ -435,7 +436,12 @@ struct SourceDemands {
     flow: CallableFlow,
     /// Only projections that can mutate a mapping need joining after the
     /// positive source flow settles. The scan owns all receiver slices.
-    mapping_sinks: Vec<(ModuleId, SourceKey, SourceKey, Option<Box<str>>)>,
+    mapping_sinks: Vec<(
+        ModuleId,
+        SourceKey,
+        SourceKey,
+        Option<crate::string_set::StringSet>,
+    )>,
     has_mapping_source: bool,
     names: Names,
     /// Join module slots to program identities once as each immutable
@@ -1901,20 +1907,22 @@ impl SourceDemands {
         if !self.has_mapping_source {
             return writes;
         }
-        let mut record = |writer, site, receiver, key: Option<&str>, exposure| {
-            for (target, module, source) in self.flow.mappings(Value::Source(writer, receiver)) {
-                writes.insert(MappingWrite {
-                    target,
-                    writer,
-                    site,
-                    key: key.map(Into::into),
-                    acquisition: (module, source),
-                    exposure,
-                });
-            }
-        };
+        let mut record =
+            |writer, site, receiver, key: Option<&crate::string_set::StringSet>, exposure| {
+                for (target, module, source) in self.flow.mappings(Value::Source(writer, receiver))
+                {
+                    writes.insert(MappingWrite {
+                        target,
+                        writer,
+                        site,
+                        key: key.cloned(),
+                        acquisition: (module, source),
+                        exposure,
+                    });
+                }
+            };
         for (id, site, receiver, key) in &self.mapping_sinks {
-            record(*id, *site, *receiver, key.as_deref(), None);
+            record(*id, *site, *receiver, key.as_ref(), None);
         }
         for demand in &self.open {
             if matches!(

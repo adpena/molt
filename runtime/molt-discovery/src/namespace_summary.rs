@@ -25,6 +25,7 @@ use crate::catalog_generated::{
     canonical_import_identity, frame_source,
 };
 use crate::lexical::{self, AnnotationExecution, RegionKind};
+use crate::string_set::{SetPremises, StringSet, string_set};
 use crate::tree::{Constant, Ctx, Node, NodeId, SourceKey, Tree};
 use molt_python_identity::{IdentityMask, PythonIdentity, builtin_identity};
 
@@ -108,6 +109,9 @@ pub struct WriteRow {
     pub initialized: Vec<Box<str>>,
     pub key_source: Option<SourceKey>,
     pub borrowed_if: Vec<BorrowRequirement>,
+    /// A name taken from a finite string set: the graph facts the set rests
+    /// on (`crate::string_set`); `None` for a literal or computed name.
+    pub name_premises: Option<SetPremises>,
 }
 
 /// Shadowing through the initializer's own namespace mapping. Lexical
@@ -265,6 +269,10 @@ fn is_function(tree: &Tree, node: NodeId) -> bool {
 pub(crate) enum Spelling {
     Exact(Box<str>),
     Bound(StringBound),
+    /// One of a finite set of strings, valid under the set's graph
+    /// premises (`crate::string_set`). A reader that cannot carry the
+    /// premises reads it as `Unknown`.
+    OneOf(StringSet),
     Unknown,
 }
 
@@ -372,8 +380,9 @@ pub(crate) fn string_spelling_with_facts(
             .as_str()
             .map_or(Spelling::Unknown, |text| Spelling::Exact(text.into()));
     }
+    let unspelled = || string_set(tree, node).map_or(Spelling::Unknown, Spelling::OneOf);
     let Some(parts) = string_parts(tree, node, &mut exact_value) else {
-        return Spelling::Unknown;
+        return unspelled();
     };
     if parts.iter().all(Option::is_some) {
         return Spelling::Exact(
@@ -394,7 +403,7 @@ pub(crate) fn string_spelling_with_facts(
     trailing.reverse();
     let suffix: String = trailing.concat();
     if prefix.is_empty() && suffix.is_empty() {
-        return Spelling::Unknown;
+        return unspelled();
     }
     let minimum = parts
         .iter()
@@ -1257,6 +1266,7 @@ type WriteKey = (
     Vec<Box<str>>,
     Option<SourceKey>,
     Vec<BorrowRequirement>,
+    Option<SetPremises>,
 );
 
 /// Optional arguments of `_record`.
@@ -1268,6 +1278,7 @@ struct RecordExtra {
     initialized: Vec<Box<str>>,
     key_source: Option<SourceKey>,
     borrowed_if: Vec<BorrowRequirement>,
+    name_premises: Option<SetPremises>,
 }
 
 /// `_NamespaceWriteCollector`.
@@ -1677,6 +1688,7 @@ impl<'t> Collector<'t> {
             extra.initialized.clone(),
             extra.key_source,
             extra.borrowed_if.clone(),
+            extra.name_premises.clone(),
         );
         let line = self.tree.line(extra.node.unwrap_or(site.node));
         let row = WriteRow {
@@ -1690,6 +1702,7 @@ impl<'t> Collector<'t> {
             initialized: extra.initialized,
             key_source: extra.key_source,
             borrowed_if: extra.borrowed_if,
+            name_premises: extra.name_premises,
         };
         match self.write_index.get(&key) {
             Some(&index) => {
@@ -1704,22 +1717,46 @@ impl<'t> Collector<'t> {
         }
     }
 
+    /// One named attribute store: on a local proven to hold a definition, or
+    /// on any receiver.
+    fn named_member_store(
+        &mut self,
+        name: Box<str>,
+        site: Site,
+        receiver: Option<NodeId>,
+        name_premises: Option<SetPremises>,
+    ) {
+        let conservative =
+            IMPORT_SPEC_ATTRIBUTES.contains(&&*name) || &*name == IMPORT_SPEC_INITIALIZING;
+        let construct = if let Some(receiver) = receiver
+            && !conservative
+            && self.local_definition(receiver)
+        {
+            WriteConstruct::LocalDefinitionStore
+        } else {
+            WriteConstruct::MemberStore
+        };
+        self.record(
+            None,
+            Some(name),
+            construct,
+            site,
+            RecordExtra {
+                name_premises,
+                ..RecordExtra::default()
+            },
+        );
+    }
+
     /// `_member_store`: an attribute write on a receiver that is not a
     /// module reference.
     fn member_store(&mut self, name: NameArg<'_>, site: Site, receiver: Option<NodeId>) {
         match string_spelling(self.tree, name) {
-            Spelling::Exact(name) => {
-                let conservative =
-                    IMPORT_SPEC_ATTRIBUTES.contains(&&*name) || &*name == IMPORT_SPEC_INITIALIZING;
-                let construct = if let Some(receiver) = receiver
-                    && !conservative
-                    && self.local_definition(receiver)
-                {
-                    WriteConstruct::LocalDefinitionStore
-                } else {
-                    WriteConstruct::MemberStore
-                };
-                self.record(None, Some(name), construct, site, RecordExtra::default());
+            Spelling::Exact(name) => self.named_member_store(name, site, receiver, None),
+            Spelling::OneOf(set) => {
+                for name in set.names {
+                    self.named_member_store(name, site, receiver, Some(set.premises.clone()));
+                }
             }
             spelling => {
                 let key_source = match (&spelling, name) {
@@ -2816,8 +2853,14 @@ impl<'t> Collector<'t> {
         })
     }
 
-    /// `_item_write`: (writes, literal name).
-    fn item_write(&mut self, site: Site) -> (bool, Option<Box<str>>) {
+    /// `_item_write` with its literal key.
+    fn item_write_literal(&mut self, site: Site) -> (bool, Option<Box<str>>) {
+        let (writes, key) = self.item_write(site);
+        (writes, literal_string(self.tree, key).map(Box::from))
+    }
+
+    /// `_item_write`: (writes, the key expression).
+    fn item_write(&mut self, site: Site) -> (bool, Option<NodeId>) {
         let tree = self.tree;
         let (value, parent, grandparent) = Self::consumer(tree, site);
         let Some(parent_id) = parent else {
@@ -2833,7 +2876,7 @@ impl<'t> Collector<'t> {
                 if matches!(ctx, Ctx::Load) {
                     return (false, None);
                 }
-                return (true, literal_string(tree, Some(*slice)).map(Box::from));
+                return (true, Some(*slice));
             }
             Node::Attribute {
                 value: subject,
@@ -2848,10 +2891,7 @@ impl<'t> Collector<'t> {
                         return (false, None);
                     }
                     if mapping_write_scope(attr) == Some(MappingWriteScope::Key) {
-                        return (
-                            true,
-                            literal_string(tree, args.first().copied()).map(Box::from),
-                        );
+                        return (true, args.first().copied());
                     }
                 }
                 return (true, None);
@@ -2867,8 +2907,27 @@ impl<'t> Collector<'t> {
     /// `_namespace_use`.
     fn namespace_use(&mut self, site: Site, module: Option<Box<str>>) {
         self.reflection_use(site, module.clone());
-        let (writes, name) = self.item_write(site);
+        let (writes, key) = self.item_write(site);
         if !writes {
+            return;
+        }
+        let name = literal_string(self.tree, key).map(Box::from);
+        if name.is_none()
+            && let Some(key) = key
+            && let Spelling::OneOf(set) = string_spelling(self.tree, NameArg::Expr(key))
+        {
+            for name in set.names {
+                self.record(
+                    module.clone(),
+                    Some(name),
+                    WriteConstruct::Namespace,
+                    site,
+                    RecordExtra {
+                        name_premises: Some(set.premises.clone()),
+                        ..RecordExtra::default()
+                    },
+                );
+            }
             return;
         }
         if name.is_none()
@@ -2946,7 +3005,7 @@ impl<'t> Collector<'t> {
 
     /// `_frame_locals_use`.
     fn frame_locals_use(&mut self, site: Site) {
-        let (writes, name) = self.item_write(site);
+        let (writes, name) = self.item_write_literal(site);
         if writes && name.is_none() && !self.escape_writes(site) {
             return;
         }
@@ -2974,7 +3033,7 @@ impl<'t> Collector<'t> {
     /// `_own_namespace_use`.
     fn own_namespace_use(&mut self, site: Site) {
         let tree = self.tree;
-        let (writes, name) = self.item_write(site);
+        let (writes, name) = self.item_write_literal(site);
         if !writes {
             return;
         }
@@ -3140,13 +3199,16 @@ impl<'t> Collector<'t> {
         let source_site = Some(tree.source_key(operation));
         let spelled = string_spelling(tree, key);
         let key_source = match (&spelled, key) {
-            (Spelling::Unknown, NameArg::Expr(node)) => Some(tree.source_key(node)),
+            (Spelling::Unknown | Spelling::OneOf(_), NameArg::Expr(node)) => {
+                Some(tree.source_key(node))
+            }
             _ => None,
         };
         let (name, key_bound) = match spelled {
             Spelling::Exact(name) => (Some(name), None),
             Spelling::Bound(bound) => (None, Some(bound)),
-            Spelling::Unknown => (None, None),
+            // Neither row carries the set's premises: unwired (no site).
+            Spelling::OneOf(_) | Spelling::Unknown => (None, None),
         };
         self.record(
             Some("sys.modules".into()),
@@ -3193,7 +3255,8 @@ impl<'t> Collector<'t> {
         let (module, key_bound) = match string_spelling(self.tree, key) {
             Spelling::Exact(name) => (Some(name), None),
             Spelling::Bound(bound) => (None, Some(bound)),
-            Spelling::Unknown => (None, None),
+            // Neither row carries the set's premises: unwired (no site).
+            Spelling::OneOf(_) | Spelling::Unknown => (None, None),
         };
         let initialized = self.initialized_before(at);
         self.record(

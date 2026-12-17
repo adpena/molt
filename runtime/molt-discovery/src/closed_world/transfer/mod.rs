@@ -30,6 +30,7 @@ mod operations;
 mod values;
 
 use crate::SourceKind;
+use crate::string_set::StringSet;
 use std::collections::{HashMap, HashSet};
 
 use crate::catalog_generated::{
@@ -1487,7 +1488,9 @@ pub struct SourceElement {
     pub source: SourceKey,
     pub protocol: ElementProtocol,
     pub origins: Vec<SourceKey>,
-    pub key: Option<Box<str>>,
+    /// The key's finite string set (`crate::string_set`); a literal is a
+    /// one-element set with no premises.
+    pub key: Option<StringSet>,
 }
 
 /// The parts of an expression's value a source demand reads.
@@ -1676,7 +1679,7 @@ fn literal_mapping_update_keys(tree: &Tree, call: NodeId, unbound: bool) -> Opti
 struct ElementRead {
     source: SourceKey,
     protocol: ElementProtocol,
-    key: Option<Box<str>>,
+    key: Option<StringSet>,
 }
 
 /// Whether `outer`'s span holds `inner`'s (`python_source_contains`).

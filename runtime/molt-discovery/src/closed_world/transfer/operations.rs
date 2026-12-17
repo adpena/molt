@@ -1014,9 +1014,9 @@ impl<'a> Evaluator<'a> {
             ..site
         };
         let key = match results.get(arguments[name].result).value.as_ref() {
-            Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => {
-                text.as_utf8().map(Box::from)
-            }
+            Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => text
+                .as_utf8()
+                .map(|text| crate::string_set::StringSet::exact(text.into())),
             _ => None,
         };
         let read = ElementRead {
@@ -1072,9 +1072,9 @@ impl<'a> Evaluator<'a> {
             ..self.tree.source_key(node)
         };
         let key = match results.get(arguments[1].result).value.as_ref() {
-            Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => {
-                text.as_utf8().map(Box::from)
-            }
+            Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => text
+                .as_utf8()
+                .map(|text| crate::string_set::StringSet::exact(text.into())),
             _ => None,
         };
         let origins = results.keys(results.get(owner).source_origins).to_vec();
@@ -1159,7 +1159,7 @@ impl<'a> Evaluator<'a> {
         match string_spelling(self.tree, NameArg::Expr(operand)) {
             Spelling::Exact(name) => FIELDS.contains(&&*name),
             Spelling::Bound(bound) => FIELDS.iter().any(|field| bound.admits(field)),
-            Spelling::Unknown => true,
+            Spelling::OneOf(_) | Spelling::Unknown => true,
         }
     }
 

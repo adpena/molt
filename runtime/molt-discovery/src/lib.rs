@@ -25,6 +25,7 @@ pub mod module_names;
 pub mod namespace_graph;
 pub mod namespace_summary;
 pub mod source;
+pub mod string_set;
 pub mod support_slice;
 pub mod symtable;
 pub mod tree;

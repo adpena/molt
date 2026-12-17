@@ -610,6 +610,9 @@ def _decode_namespace(facts: NamespaceSummaryFacts) -> PythonNamespaceSummary:
                         [_source_key(item.call), item.position]
                         for item in row.borrowed_if
                     ],
+                    None
+                    if row.name_premises is None
+                    else [row.name_premises.local, list(row.name_premises.builtins)],
                 ]
             )
             for row in facts.foreign_writes

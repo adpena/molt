@@ -5,6 +5,7 @@ use molt_discovery::SourceKey;
 use molt_discovery::closed_world::program::OwnerTransferKind;
 use molt_discovery::closed_world::scan::{ImportPlan, SourceAllExports, UnitScan};
 use molt_discovery::closed_world::transfer::Selector;
+use molt_discovery::string_set::StringSet;
 use molt_ir::deterministic_hash::HashMap;
 
 use super::super::protocol::schema_generated as wire;
@@ -149,7 +150,11 @@ impl SourceKeys {
                 owner: self.id(row.source),
                 protocol: row.protocol.name().into(),
                 origins: self.many(&row.origins),
-                key: row.key.as_deref().map(str::to_owned),
+                key: row
+                    .key
+                    .as_ref()
+                    .and_then(StringSet::exact_name)
+                    .map(str::to_owned),
             })
             .collect();
         let callables = scan

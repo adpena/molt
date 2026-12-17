@@ -111,29 +111,33 @@ impl MappingSites {
     pub(super) fn new(writes: &BTreeSet<MappingWrite>, names: &BTreeMap<ModuleId, &str>) -> Self {
         let mut sites = Self::default();
         for write in writes {
-            let identity = match write.key.as_deref() {
-                Some(key) => match builtin_identity(key) {
-                    Some((identity, _)) => Some(identity),
-                    None => continue,
-                },
-                None => None,
+            // A finite key set routes each of its builtin names.
+            let identities: Vec<Option<PythonIdentity>> = match &write.key {
+                Some(key) => key
+                    .names
+                    .iter()
+                    .filter_map(|name| builtin_identity(name).map(|(identity, _)| Some(identity)))
+                    .collect(),
+                None => vec![None],
             };
-            sites.0.entry((write.target, identity)).or_insert_with(|| {
-                let (reader, origin) = write.acquisition;
-                let operation = write
-                    .exposure
-                    .map_or("mapping mutation", |phase| phase.name());
-                let target = match write.target {
-                    MappingOwner::Globals(id) => names[&id],
-                    MappingOwner::Builtins => {
-                        molt_discovery::catalog_generated::BUILTINS_MODULE_NAME
-                    }
-                };
-                format!(
-                    "{operation} at {}:{} via {target} mapping acquired at {}:{}",
-                    names[&write.writer], write.site.line, names[&reader], origin.line
-                )
-            });
+            for identity in identities {
+                sites.0.entry((write.target, identity)).or_insert_with(|| {
+                    let (reader, origin) = write.acquisition;
+                    let operation = write
+                        .exposure
+                        .map_or("mapping mutation", |phase| phase.name());
+                    let target = match write.target {
+                        MappingOwner::Globals(id) => names[&id],
+                        MappingOwner::Builtins => {
+                            molt_discovery::catalog_generated::BUILTINS_MODULE_NAME
+                        }
+                    };
+                    format!(
+                        "{operation} at {}:{} via {target} mapping acquired at {}:{}",
+                        names[&write.writer], write.site.line, names[&reader], origin.line
+                    )
+                });
+            }
         }
         sites
     }

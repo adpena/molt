@@ -299,6 +299,14 @@ fields = [
 ]
 
 [[struct]]
+name = "NamePremises"
+doc = "The graph facts a write's finite name set rests on (`PythonNamePremises`, HF-1306)."
+fields = [
+  { name = "local", type = "bool", doc = "The set reads a local binding: a frame-locals writer voids it." },
+  { name = "builtins", type = "[str]", doc = "Sorted builtins the set calls: a write to one voids it." },
+]
+
+[[struct]]
 name = "BorrowRequirement"
 doc = "A call that must borrow its positional argument for a module value to stay local (`ModuleBorrowRequirement`)."
 fields = [
@@ -320,6 +328,7 @@ fields = [
   { name = "initialized", type = "[str]", doc = "A `guarded_import` row's modules whose bodies have completed whenever it runs, sorted." },
   { name = "key_source", type = "SourceKey?", doc = "The expression supplying a computed cache key or member name." },
   { name = "borrowed_if", type = "[BorrowRequirement]", doc = "Every use that must borrow for the module value to stay local, sorted." },
+  { name = "name_premises", type = "NamePremises?", doc = "A name taken from a finite string set: the premises the set rests on; null for a literal or computed name." },
 ]
 
 [[struct]]

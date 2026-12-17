@@ -1409,6 +1409,237 @@ CPython 3.12.16 as oracle and denominator.
   difftest`, WASM through `tests/molt_diff.py`). On main the repro prints
   `replaced <class 'int'> 97`.
 
+## Finite string sets for computed names (HF-1306)
+
+### Problem
+
+A computed name with no literal prefix or suffix spells `Unknown`. The row
+producer then records the write with no name and no bound, and every reader
+takes the widest answer:
+
+- A namespace-write key with no name on `builtins` writes every member,
+  `__import__` included. `ImportRedirects` turns it into a global writer, and
+  every import of the program "may be redirected".
+- A computed member store with no bound writes every identity-sensitive member
+  name (`computed_member_writes`).
+- A `getattr`, `hasattr` or `delattr` with no member name selects the owner's
+  reflected builtins and takes unknown effects.
+
+One site shows the cost. `gettext.py:375` (CPython 3.15.2 `gettext.py:334`)
+is `NullTranslations.install`:
+
+```python
+allowed = {"gettext", "ngettext", "npgettext", "pgettext"}
+for name in allowed & set(names):
+    builtins.__dict__[name] = getattr(self, name)
+```
+
+`argparse`, `getopt`, `email`, `importlib.resources`, `unittest`, `zipfile` and
+`mimetypes` import `gettext`: 51 of the 723 modules in `src/molt/stdlib`. On main
+25c2ad5ed1, adding `import argparse` to a program takes its static module cells
+from 28 eligible of 30 to 0 of 54. A loop that reads a module global goes from
+12.0 to 90.9 Ir per iteration on Cranelift and from 6.0 to 53.9 on LLVM
+(molt-linux, release, callgrind).
+
+### The fact
+
+One fact: the finite set of strings an expression can evaluate to. The lattice
+is a finite set of exact strings; join is union; top is `Unknown`. `Exact(s)`
+is the one-element set. `Bound` stays the existing prefix, suffix and length
+spelling. A finite set's `Bound` is the existing `StringBound` join of its
+members (common prefix, common suffix, least length), so a reader that takes
+only a bound keeps working.
+
+`string_spelling_with_facts` is the one producer
+(`molt-discovery/src/string_set.rs`). It gains a `OneOf` result. No second
+spelling function exists. A reader that cannot carry the set's premises (below)
+reads `OneOf` as `Unknown`; the match on `Spelling` names that arm, so no
+reader takes a set by accident. Every reader of a computed name reads it:
+
+| Client | Site | Reads today | Reads after |
+| --- | --- | --- | --- |
+| Namespace-write key | `namespace_use`, `item_write` | literal only | `OneOf`: one named row per member |
+| `sys.modules` key, guarded import name | `import_binding`, `guarded_import` | `Exact`, `Bound` | unwired: reads `Unknown` (0 sites) |
+| `setattr`/`delattr` on a module | `"setattr" \| "delattr"` | `Exact` | unwired: reads `Unknown` (0 sites) |
+| Computed member store | `member_store` | `Exact`, `Bound` | `OneOf`: one named store per member |
+| `getattr`/`hasattr`/`delattr` member name | `reflective_member_call` | the transfer's literal value | `OneOf`: one attribute selection per member, joined |
+
+Census (AST prototype of these rules; non-literal names only). Pinned Lib: 583
+files. `src/molt/stdlib`: 724. The 77-program corpus: 0 non-literal sites.
+
+| Client | Molt stdlib sites | Finite after |
+| --- | --- | --- |
+| namespace-write key | 28 | 1 (`gettext.py:375`) |
+| `sys.modules` key, guarded import | 18 | 0 |
+| setattr/delattr on a module | 0 | 0 |
+| computed member store | 44 | 3 (`contextlib.py:96`, `unittest/mock.py:159`, `urllib/request.py:311`) |
+| `getattr` name | 98 | 7 (including `argparse.py:884`, `:1847`) |
+| `hasattr` name | 13 | 1 |
+
+Frequency is counted in programs, not sites: the one key site removes every
+static cell from each program that imports `gettext`.
+
+### Transfer rules
+
+Each rule gives a set or top. The fact is a may-set over all paths.
+
+1. A `str` literal is its one-element set.
+2. A set, list or tuple display, or `frozenset`, `set`, `tuple` or `list` of
+   one such argument, is a container. (`sorted` is not: the graph has no
+   canonical member for `builtins.sorted`, so a write to it is not a premise
+   the graph can check.) Its member set is the union
+   of its elements' sets; a starred element gives top. Builtin constructors
+   count only when the name resolves to the builtin (the binding flow's exact
+   builtin certificate).
+3. `a & b`: the member set of either finite operand (both finite: their
+   intersection). `a - b`: the member set of `a`. `a | b`: the union; top if
+   either is top.
+4. Iteration: the target of `for x in c` and of a comprehension over `c` takes
+   the member set of `c`.
+5. A name bound exactly once in the body (assignment, loop target or
+   comprehension target) takes the set of that binding.
+6. `x if c else y` is the union.
+
+A name or container gives top when, before the read on any path:
+
+- it is bound more than once, by an augmented assignment, a `del`, a walrus,
+  an `except ... as`, an import, or a `global` or `nonlocal` declaration;
+- it is mutated: `add`, `update`, `discard`, `remove`, `pop`, `clear`,
+  `append`, `extend`, `insert`, `setdefault`, any `*_update`, an augmented
+  operator, or an item store or delete;
+- it is passed to any call other than the rule 2 constructors, stored in an
+  attribute, yielded, returned or captured by a nested scope;
+- it is a module global (another module may rebind it).
+
+Every rule has one negative unit case in `namespace_summary.rs`: the same
+shape with the spoiling operation gives `Unknown`.
+
+A `str` is immutable, so passing the string name to a call (`getattr(self,
+name)`) does not change it. Only a rebinding changes it. Containers are
+mutable, so any use outside the rule 2 to 4 positions gives top.
+
+### Operator dispatch
+
+`a & b`, `a - b` and `a | b` mean set algebra only when both operands are
+exact sets. `set.__and__` returns `NotImplemented` for a non-set operand, and
+then the right operand's `__rand__` decides the result. So rule 3 applies only
+when each operand is a set display or a call of the builtin `set` or
+`frozenset` (directly, or through a name bound once to one). Otherwise it
+gives top.
+
+A call of `set`, `frozenset`, `tuple` or `list` means the builtin only while
+no code rebinds that name. The module binds it nowhere (a syntax fact the
+producer checks). No write reaches the `builtins` member, and no write may
+give any module namespace that name, which would shadow the builtin in the
+writing module. The last two are graph facts. The row carries no writer
+module, so the join checks every module namespace: a computed-name write to
+any module voids the premise.
+
+### Graph premises of a set
+
+A set can rest on two facts that only the graph knows:
+
+1. no frame-locals writer can rebind the local it reads (see below);
+2. no write reaches a builtin it calls (`builtins.set` and the others).
+
+A row that the set narrows carries these premises (`NamePremises` on the
+wire: whether it reads a local binding, and the builtin names it calls). The
+join is monotone, so resolution needs no retraction. A named write is a subset
+of the same row's computed-name write. When a graph fails a group's premise,
+the join adds the group's computed-name projection to what it already holds.
+The result equals the widened answer.
+
+- `graph_python_namespace_writes` walks the rows by name. It checks each
+  group against the walk's own facts, to a fixpoint. It keeps the groups that
+  hold as `ConditionalWrites(premises, widened)`.
+- `PythonGraphNamespaceIndex.merge` holds those groups. After each merge it
+  folds the widened projection of every group the merged graph now voids.
+  `ImportRedirects`, members and named writes are all read after that fold,
+  so they need no conditional form of their own.
+
+### Frame-proxy rebinding
+
+PEP 667 lets code holding a frame write its fast locals
+(`sys._getframe(1).f_locals["name"] = "__import__"`). A set that rests on a
+local binding holds only while no frame-locals writer can reach the frame. The
+graph already applies this rule to local definition stores
+(`_escape_writes(..., frame_locals_can_rebind)`). A row whose name set comes
+from a local binding carries that dependence. The graph join reads the set
+only when the graph has no frame-locals writer; otherwise the row reads as an
+unknown key, as today. The producer cannot decide this alone, because the
+frame-locals writer is a graph fact.
+
+The mapping-alias keys of `MappingFlow::alias_keys` need no such condition. A
+frame proxy can rebind a mapping alias only to another namespace mapping, and
+every expression that yields one (`globals()`, `vars(m)`, `m.__dict__`,
+`fn.__globals__`, `frame.f_globals`) already records a reflection row, which
+widens the graph. A string needs no producer that leaves a row: a literal is
+enough. That asymmetry is why the set fact carries the condition and the alias
+keys do not.
+
+Native code is a frame-locals writer. The premise already treats a program
+with native artifacts so (`native_code`). Because the program fact is one
+fact of the graph, the discovery owner merges it once as
+`NATIVE_FRAME_LOCALS_WRITES`, a batch whose only fact is that writer. A batch
+read as a whole graph with `native_code` folds the same way.
+
+The rule the Rust join (`molt-discovery/src/namespace_graph.rs`, at the stack
+tip) must carry is the same: a row whose name set rests on a local binding, or
+on a builtin it calls, contributes its named writes only when the graph has no
+frame-locals writer and no write to that builtin. Otherwise it contributes an
+unknown-key write. The regression test is that a program importing `argparse`
+has more than zero eligible static module cells.
+
+### Finding for the convergence work: two row paths for one mapping write
+
+At the stack tip, `owner_scans/program/filesystem/namespace.rs` writes a namespace row for one
+`Mapping.write` site twice. One row comes from closed-world demand (`:125`, `mapping_writes`). The
+other comes from the summary's `foreign_writes` (`:152-196`).
+Both exist because they see different receivers. The summary sees a mapping it can spell
+(`builtins.__dict__[k]`, `globals()[k]`). Demand follows a mapping value through aliases, calls and
+parameters, which syntax cannot. So neither subsumes the other in general. Where the summary spells
+the receiver, the demand row duplicates it. This lane keeps both, and both read the one string-set
+producer. Merging them is convergence work.
+
+### Follow-up: a third spelling of the row wire
+
+The generator (`tools/gen_backend_protocol.py` from `runtime/backend_protocol.toml`)
+writes the Rust and Python decoders of `NamespaceWriteRow`. A third, hand-written
+spelling of the same row persists summaries in caches:
+`python_namespace_write_payload` (`src/molt/compiler_analysis/python_namespace_writes.py:177`)
+and its validator `decode_python_namespace_write` (`:198`, with
+`_decode_name_premises` at `:334`). `src/molt/cli/syntax_facts.py:588` rebuilds
+that list from the generated type. Its readers are `src/molt/cli/module_graph_cache.py:374`/`:421`
+and `src/molt/cli/python_source_closure.py:487`/`:511`. This lane extends it by one
+field and bumps both cache schemas. The generator should own the persisted form
+too; that change is separate work.
+
+### Soundness of `&` under `str` subclasses
+
+The fact claims dictionary-slot equivalence: each value hashes and compares
+equal to one member. Namespace dictionaries and attribute lookup select a slot
+by exactly that test. `a & b` iterates the smaller operand and keeps that
+operand's objects. So an element may be a `str` subclass from `names`. It
+survives only if its hash equals a member's hash and its `__eq__` holds. It
+then selects that member's slot. A guard like `name in ("A", "B")` is not a
+rule here: a tuple test uses `__eq__` alone, so a lying subclass passes it
+(see the `typing_extensions` case above).
+
+### Proof
+
+- Keys: the argparse A/B on main (eligible back to 28 of 30; loop Ir back to
+  12.0 and 6.0). A differential that calls
+  `translation(...).install(["gettext"])` and then calls the installed builtin
+  matches CPython 3.15.2. The program's writable builtins are the four members.
+- Member stores: `contextlib.py:96` gives `computed_member_writes` five named
+  writes instead of every identity name. A differential reads `__name__`,
+  `__qualname__` and `__doc__` of a wrapped function. A second differential
+  writes a class's identity name through the same loop.
+- `getattr`: `argparse.py:884` and `:1847` select named members. A
+  differential drives both: a parser with a custom action and a subparser.
+
+A client whose proof fails stays unwired: it reads top, as today.
+
 ## Tests
 
 - `tests/test_python_namespace_writes.py`: every recognized construct, reads that are not writes, and

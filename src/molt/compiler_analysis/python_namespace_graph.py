@@ -40,7 +40,10 @@ from molt.compiler_analysis.python_import_redirects import (
     ImportWriter,
     import_redirects,
 )
-from molt.compiler_analysis.python_namespace_writes import PythonNamespaceWrite
+from molt.compiler_analysis.python_namespace_writes import (
+    PythonNamePremises,
+    PythonNamespaceWrite,
+)
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
 from molt.compiler_analysis.python_value_identity import (
     canonical_import_binding_write_mask,
@@ -298,6 +301,10 @@ class PythonGraphNamespaceWrites:
     # object (``local_definition_store`` rows): module writes only while a
     # frame-locals writer could rebind that local (``_escape_writes``).
     local_definition_stores: Mapping[str, str] = field(default_factory=dict)
+    # Rows named from a finite string set whose premises held in this walk,
+    # each group with its computed-name projection (HF-1306). A graph that
+    # fails a group's premise joins the projection (``_set_premise_fails``).
+    conditional: tuple[ConditionalWrites, ...] = ()
 
     def premise(
         self,
@@ -308,6 +315,13 @@ class PythonGraphNamespaceWrites:
         opaque_activation_sources: tuple[PythonSourceKey, ...] | None = None,
         native_code: bool = False,
     ) -> PythonNamespacePremise:
+        if native_code and any(group.premises.local for group in self.conditional):
+            # Native code writes frame locals, which voids these groups; this
+            # walk held them as named. No caller walks a native graph here.
+            raise ValueError(
+                "a native graph voids set-named rows: walk it with its "
+                "frame-locals writer"
+            )
         frame_locals_writer = _frame_locals_writer(
             self.frame_locals_writer, native_code
         )
@@ -417,6 +431,51 @@ def _escape_writes(
     return _EscapeWrites(tuple(sorted(stores.items())), frozenset(stores))
 
 
+@dataclass(frozen=True, slots=True)
+class ConditionalWrites:
+    """Rows named from one finite string set, under the set's premises."""
+
+    premises: PythonNamePremises
+    # The same rows with their names computed: what they write when a premise
+    # fails.
+    widened: PythonGraphNamespaceWrites
+
+
+def _set_premise_fails(
+    premises: PythonNamePremises,
+    frame_locals_writer: str | None,
+    members: MemberMask,
+    by_source: Mapping[Path, frozenset[str] | set[str] | None],
+    any_module: frozenset[str] | set[str] | None,
+) -> bool:
+    """Whether a graph voids a finite string set's premises.
+
+    A set that reads a local holds only while no frame-locals writer exists
+    (the predicate ``_escape_writes`` reads). A builtin the set calls holds
+    only while no write reaches it: neither ``builtins`` nor any module
+    namespace, which could shadow it, may receive that name.
+    """
+    if premises.local and frame_locals_writer is not None:
+        return True
+    for name in premises.builtins:
+        if members & python_canonical_member_writes("builtins", name):
+            return True
+        if any_module is None or name in any_module:
+            return True
+        if any(names is None or name in names for names in by_source.values()):
+            return True
+    return False
+
+
+def _computed_name(write: PythonNamespaceWrite) -> PythonNamespaceWrite:
+    """A set-named row with its name computed: its premise-failure meaning."""
+    if write.construct in {"member_store", "local_definition_store"}:
+        return replace(
+            write, name=None, construct="computed_member_store", name_premises=None
+        )
+    return replace(write, name=None, name_premises=None)
+
+
 NO_GRAPH_NAMESPACE_WRITES = PythonGraphNamespaceWrites(
     MappingProxyType({}), frozenset(), NO_INVALID_MEMBERS, NO_INVALID_MEMBERS
 )
@@ -495,7 +554,72 @@ def graph_python_namespace_writes(
 
     Source capture, package children, graph discovery and fixpoint scheduling
     remain with the graph owner; this function performs no filesystem work.
+    Rows named from a finite string set join by name while this walk keeps
+    their premises; a group the walk voids joins computed (HF-1306).
     """
+    rows = tuple(writes)
+    groups: dict[PythonNamePremises, list[PythonNamespaceWrite]] = {}
+    for write in rows:
+        if write.name_premises is not None:
+            groups.setdefault(write.name_premises, []).append(write)
+    if not groups:
+        return _graph_rows(rows, resolve_module, entry=entry, writer=writer)
+    failed: set[PythonNamePremises] = set()
+    while True:
+        graph = _graph_rows(
+            (
+                *rows,
+                *(
+                    _computed_name(row)
+                    for premises in failed
+                    for row in groups[premises]
+                ),
+            ),
+            resolve_module,
+            entry=entry,
+            writer=writer,
+        )
+        voided = {
+            premises
+            for premises in groups
+            if premises not in failed
+            and _set_premise_fails(
+                premises,
+                graph.frame_locals_writer,
+                graph.members,
+                graph.by_source,
+                graph.any_module,
+            )
+        }
+        if not voided:
+            break
+        failed |= voided
+    return replace(
+        graph,
+        conditional=tuple(
+            ConditionalWrites(
+                premises,
+                _graph_rows(
+                    tuple(_computed_name(row) for row in groups[premises]),
+                    resolve_module,
+                    entry=entry,
+                    writer=writer,
+                ),
+            )
+            for premises in sorted(groups)
+            if premises not in failed
+        ),
+    )
+
+
+def _graph_rows(
+    writes: Iterable[PythonNamespaceWrite],
+    resolve_module: Callable[[str], Path | None],
+    *,
+    entry: bool,
+    writer: tuple[str, Path] | None,
+) -> PythonGraphNamespaceWrites:
+    """One walk of rows whose names are taken as written."""
     by_source: dict[Path, set[str] | None] = {}
     any_module: set[str] | None = set()
     reflected: set[Path] | None = set()

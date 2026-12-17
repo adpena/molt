@@ -14,6 +14,7 @@ use molt_discovery::namespace_graph::{
     canonical_member_writes_of,
 };
 use molt_discovery::namespace_summary::{StringBound, WriteConstruct, WriteRow};
+use molt_discovery::string_set::SetPremises;
 use molt_python_identity::PythonMember;
 
 // Source slots can be sparse after edits. Within one source the scan
@@ -30,6 +31,9 @@ enum Reach {
 pub(super) struct ReachedWrites {
     rows: BTreeMap<ModuleId, Box<[Reach]>>,
     pub(super) mappings: BTreeSet<MappingWrite>,
+    /// The string-set premises the last `close` voided. A reader of a row
+    /// named under one of them reads the name as computed.
+    voided: BTreeSet<SetPremises>,
 }
 
 impl ReachedWrites {
@@ -41,10 +45,23 @@ impl ReachedWrites {
         sources: &BTreeMap<String, AdmittedSource>,
         implementation: &[ModuleName],
     ) -> bool {
+        let imports = |module, name| {
+            canonical_member_writes_of(module, name)
+                .intersects(PythonMember::BUILTINS_IMPORT.mask())
+        };
         self.mappings.iter().any(|row| {
             matches!(row.target, MappingOwner::Builtins)
-                && canonical_member_writes_of(Some(BUILTINS_MODULE_NAME), row.key.as_deref())
-                    .intersects(PythonMember::BUILTINS_IMPORT.mask())
+                && match row
+                    .key
+                    .as_ref()
+                    .filter(|key| !self.voided.contains(&key.premises))
+                {
+                    Some(key) => key
+                        .names
+                        .iter()
+                        .any(|name| imports(Some(BUILTINS_MODULE_NAME), Some(name))),
+                    None => imports(Some(BUILTINS_MODULE_NAME), None),
+                }
         }) || sources.values().any(|source| {
             let input = &source.input;
             if implementation
@@ -75,11 +92,14 @@ impl ReachedWrites {
                                     | WriteConstruct::Namespace
                                     | WriteConstruct::ModuleEscape => {
                                         row.module.is_some()
-                                            && canonical_member_writes_of(
+                                            && imports(
                                                 row.module.as_deref(),
-                                                row.name.as_deref(),
+                                                row.name.as_deref().filter(|_| {
+                                                    row.name_premises.as_ref().is_none_or(
+                                                        |premises| !self.voided.contains(premises),
+                                                    )
+                                                }),
                                             )
-                                            .intersects(PythonMember::BUILTINS_IMPORT.mask())
                                     }
                                     _ => false,
                                 }
@@ -122,19 +142,33 @@ pub(super) fn close(
                 MappingOwner::Globals(id) => *slots.get(&id).ok_or("missing mapping owner")?,
                 MappingOwner::Builtins => BUILTINS_MODULE_NAME,
             };
-            let row = WriteRow {
-                module: Some(target.into()),
-                name: mutation.key.clone(),
-                line: mutation.site.line,
-                source_site: Some(mutation.site),
-                construct: WriteConstruct::Namespace,
-                source_owner: None,
-                key_bound: None,
-                key_source: None,
-                initialized: Vec::new(),
-                borrowed_if: Vec::new(),
+            // A key from a finite string set writes one row per name, under
+            // the set's premises (HF-1306); an unbounded key writes any name.
+            let names: Vec<Option<Box<str>>> = match &mutation.key {
+                Some(key) => key.names.iter().cloned().map(Some).collect(),
+                None => vec![None],
             };
-            writes.add((writer, &mutation.writer), &row, resolve);
+            let name_premises = mutation
+                .key
+                .as_ref()
+                .map(|key| key.premises.clone())
+                .filter(|premises| !premises.is_unconditional());
+            for name in names {
+                let row = WriteRow {
+                    module: Some(target.into()),
+                    name,
+                    line: mutation.site.line,
+                    source_site: Some(mutation.site),
+                    construct: WriteConstruct::Namespace,
+                    source_owner: None,
+                    key_bound: None,
+                    key_source: None,
+                    initialized: Vec::new(),
+                    borrowed_if: Vec::new(),
+                    name_premises: name_premises.clone(),
+                };
+                writes.add((writer, &mutation.writer), &row, resolve);
+            }
         }
         for source in sources.values() {
             let input = &source.input;
@@ -187,6 +221,7 @@ pub(super) fn close(
                         name: None,
                         construct: WriteConstruct::Setattr,
                         borrowed_if: Vec::new(),
+                        name_premises: None,
                         ..row.clone()
                     };
                     writes.add((&input.name, &input.id), &shadow, resolve);
@@ -218,6 +253,8 @@ pub(super) fn close(
         .filter_map(|name| top(name))
         .collect();
     let native_code = !native_artifacts.is_empty();
+    // Set-named rows hold only while the joined graph keeps their premises.
+    reached.voided = writes.settle(native_code, resolve);
     let mut children: BTreeMap<ModuleName, BTreeSet<Box<str>>> = BTreeMap::new();
     for name in sources
         .keys()

@@ -69,7 +69,7 @@ _EXECUTABLE_TOOL_IMPORT_POLICY = PythonImportPolicy(
     unknown_relative_sources="local_inventory",
 )
 _DYNAMIC_IMPORT_MANIFEST = Path("src/molt/cli/python_source_closure.toml")
-_GRAPH_CACHE_SCHEMA_VERSION = 23
+_GRAPH_CACHE_SCHEMA_VERSION = 24
 _StoredGraphEntries = dict[str, dict[str, object]]
 _StoredQueries = dict[str, object]
 _SourceSelectors = dict[Path, input_report.ProbeOutcome]

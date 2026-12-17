@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 # Persisted summaries carry this; bump it when the summary rows or their codec
 # change. The Rust producer's fingerprint separately identifies the syntax it
 # recognizes (``SyntaxFactsResponse.producer``).
-SUMMARY_SCHEMA: Final = 25
+SUMMARY_SCHEMA: Final = 26
 
 
 PythonNamespaceWriteConstruct: TypeAlias = Literal[
@@ -125,6 +125,19 @@ class ModuleBorrowRequirement(NamedTuple):
     position: int
 
 
+class PythonNamePremises(NamedTuple):
+    """The graph facts a name taken from a finite string set rests on (HF-1306).
+
+    ``local``: the set reads a local binding, which a frame-locals writer can
+    rebind. ``builtins``: the builtins the set calls, sorted; a write to one
+    voids the set. When either fails the graph reads the row's name as
+    computed (``python_namespace_graph``).
+    """
+
+    local: bool
+    builtins: tuple[str, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class PythonNamespaceWrite:
     """One named write to another module's namespace.
@@ -152,6 +165,8 @@ class PythonNamespaceWrite:
     key_source: PythonSourceKey | None = None
     # All these uses must borrow for the module value to stay local.
     borrowed_if: tuple[ModuleBorrowRequirement, ...] = ()
+    # A name taken from a finite string set: the premises the set rests on.
+    name_premises: PythonNamePremises | None = None
 
     @property
     def needs_binding_refinement(self) -> bool:
@@ -173,11 +188,14 @@ def python_namespace_write_payload(
         list(write.initialized),
         None if write.key_source is None else list(locations.key(write.key_source)),
         [[list(locations.key(call)), position] for call, position in write.borrowed_if],
+        None
+        if write.name_premises is None
+        else [write.name_premises.local, list(write.name_premises.builtins)],
     ]
 
 
 def decode_python_namespace_write(raw: object) -> PythonNamespaceWrite:
-    if not isinstance(raw, list) or len(raw) != 10:
+    if not isinstance(raw, list) or len(raw) != 11:
         raise ValueError("invalid foreign namespace write")
     (
         module,
@@ -190,6 +208,7 @@ def decode_python_namespace_write(raw: object) -> PythonNamespaceWrite:
         initialized,
         key_source,
         borrows,
+        premises,
     ) = raw
     if type(raw_construct) is not str or raw_construct not in get_args(
         PythonNamespaceWriteConstruct
@@ -307,7 +326,33 @@ def decode_python_namespace_write(raw: object) -> PythonNamespaceWrite:
         tuple(cast(list[str], initialized)),
         None if key_source is None else decode_python_source_key(key_source),
         tuple(borrowed_if),
+        _decode_name_premises(premises, construct, name),
     )
+
+
+def _decode_name_premises(
+    raw: object, construct: PythonNamespaceWriteConstruct, name: str | None
+) -> PythonNamePremises | None:
+    if raw is None:
+        return None
+    if (
+        not isinstance(raw, list)
+        or len(raw) != 2
+        or type(raw[0]) is not bool
+        or not isinstance(raw[1], list)
+        or not all(type(item) is str for item in raw[1])
+        or raw[1] != sorted(set(raw[1]))
+        or name is None
+        or construct not in _SET_NAMED_CONSTRUCTS
+    ):
+        raise ValueError("invalid namespace write name premises")
+    return PythonNamePremises(raw[0], tuple(raw[1]))
+
+
+# The rows a finite name set may name (``namespace_summary.rs``).
+_SET_NAMED_CONSTRUCTS = frozenset(
+    {"namespace", "member_store", "local_definition_store"}
+)
 
 
 @dataclass(frozen=True, slots=True)

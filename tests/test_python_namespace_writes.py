@@ -282,7 +282,7 @@ def test_namespace_write_codec_rejects_unschedulable_or_malformed_owner(owner) -
 def test_namespace_write_codec_rejects_a_non_string_construct() -> None:
     with pytest.raises(ValueError, match="construct"):
         decode_python_namespace_write(
-            ["sys.modules", None, [], 1, None, None, None, [], [1], []]
+            ["sys.modules", None, [], 1, None, None, None, [], [1], [], None]
         )
 
 

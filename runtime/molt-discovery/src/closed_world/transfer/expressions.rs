@@ -370,11 +370,13 @@ impl<'a> Evaluator<'a> {
                 } else {
                     data.identities
                 };
+                // A literal key is exact; a computed one may still take one
+                // of a finite set of strings (`crate::string_set`, HF-1306).
                 let key = match results.get(index.result).value.as_ref() {
-                    Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => {
-                        text.as_utf8().map(Box::from)
-                    }
-                    _ => None,
+                    Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => text
+                        .as_utf8()
+                        .map(|text| crate::string_set::StringSet::exact(text.into())),
+                    _ => crate::string_set::string_set(self.tree, slice),
                 };
                 let source = self.tree.source_key(node);
                 // A store or delete target writes the mapping, a projection

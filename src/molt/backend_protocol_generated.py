@@ -348,6 +348,17 @@ class StringBound(
     minimum: int
 
 
+class NamePremises(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The graph facts a write's finite name set rests on (`PythonNamePremises`, HF-1306)."""
+
+    # The set reads a local binding: a frame-locals writer voids it.
+    local: bool
+    # Sorted builtins the set calls: a write to one voids it.
+    builtins: tuple[str, ...]
+
+
 class BorrowRequirement(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -380,6 +391,8 @@ class NamespaceWriteRow(
     key_source: SourceKey | None
     # Every use that must borrow for the module value to stay local, sorted.
     borrowed_if: tuple[BorrowRequirement, ...]
+    # A name taken from a finite string set: the premises the set rests on; null for a literal or computed name.
+    name_premises: NamePremises | None
 
 
 class NamespaceSummaryFacts(

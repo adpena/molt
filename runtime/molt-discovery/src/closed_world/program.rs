@@ -3242,7 +3242,11 @@ mod tests {
             .mapping_writes
             .iter()
             .filter(|w| {
-                w.writer == ModuleId(1) && w.site.line == 1 && w.key.as_deref() == Some("len")
+                w.writer == ModuleId(1)
+                    && w.site.line == 1
+                    && w.key
+                        .as_ref()
+                        .is_some_and(|key| key.names.iter().map(|name| &**name).eq(["len"]))
             })
             .map(|w| (w.target, w.acquisition.0, w.acquisition.1.line, w.exposure))
             .collect::<BTreeSet<_>>();
