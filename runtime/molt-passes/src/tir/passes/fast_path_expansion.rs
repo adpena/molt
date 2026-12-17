@@ -1973,13 +1973,23 @@ pub(crate) fn charge_static_calls(
 /// read as a new origin source beside the slow arm's unwind source, and the
 /// exception-region verifier rejected the join (HF-891: a `<` on two boxed
 /// words in a generator's nested range loop).
+///
+/// An original op proven not to raise proves every op that replaces it: each
+/// arm computes the op's result on part of its operand domain, so an arm op
+/// that raised would be a raise of the op. The proof may rest on facts the
+/// arm's own values no longer show (a float arm's `Mod` reads a converted
+/// divisor, not the nonzero constant that proved the op), so the arm reads it
+/// from the original rather than re-deriving it.
 fn state_fast_arm_raise_proofs(func: &TirFunction, fast_ops: &mut [TirOp], original: &TirOp) {
     let source = original.exception_source_kind();
+    let proven = original.has_proof(ProofKind::Nothrow);
     for fast in fast_ops.iter_mut() {
         if fast.has_proof(ProofKind::Nothrow) {
             continue;
         }
-        if crate::tir::op_semantics::op_instance_effects_for_op(fast, &func.value_types).nothrow {
+        if proven
+            || crate::tir::op_semantics::op_instance_effects_for_op(fast, &func.value_types).nothrow
+        {
             fast.mark_proof(ProofKind::Nothrow);
         } else {
             fast.set_exception_source_kind(source);
@@ -2060,6 +2070,12 @@ fn expand_numeric(
     // runtime, which the op tables declare as raising; unmarked, each would be
     // a new exception source in front of a check that expects none.
     let cannot_raise = !raise.op_may_raise(&op);
+    // Record the proof on the op itself: every op that replaces it reads it
+    // there (`state_fast_arm_raise_proofs`).
+    let mut op = op;
+    if cannot_raise {
+        op.mark_proof(ProofKind::Nothrow);
+    }
     // The op's own exact result type, from its operands' exact types: an add
     // of two exact ints is an exact int. The runtime call that replaces it is
     // typed "an object" by its contract, and the join would lose the fact.

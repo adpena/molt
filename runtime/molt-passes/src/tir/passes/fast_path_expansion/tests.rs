@@ -1266,6 +1266,37 @@ fn replacing_an_op_that_may_raise_keeps_its_exception_source() {
     ));
 }
 
+/// An op proven not to raise proves every op that replaces it. `i % 100` was
+/// proven while `i` was an exact int; a later pass left `i` a boxed word, so
+/// the expansion builds a float arm whose `Mod` divides by a converted
+/// constant that no longer shows the proof. bench_exception_check failed to
+/// build in the exception-region verifier on both backends.
+#[test]
+fn every_op_replacing_a_proven_op_carries_its_proof() {
+    let (mut func, _) = binary(OpCode::Mod, [TirType::DynBox, TirType::DynBox]);
+    for block in func.blocks_mut() {
+        for op in &mut block.ops {
+            if op.opcode == OpCode::Mod {
+                op.mark_proof(ProofKind::Nothrow);
+            }
+        }
+    }
+    run(&mut func);
+    assert!(
+        !ops(&func, OpCode::IntToFloat).is_empty(),
+        "a mixed float arm converts the int operand"
+    );
+    for block in func.blocks() {
+        for op in &block.ops {
+            assert!(
+                !crate::tir::passes::effects::op_may_throw_with_types(op, &func.value_types),
+                "{:?} replaces a modulo proven not to raise",
+                op.opcode
+            );
+        }
+    }
+}
+
 /// `total < 100` where `total` is an exact int of unknown size (a boxed
 /// word) and the result is planned as a raw bool. No backend lane owns that
 /// shape, so before this case the op called the runtime and then asked the
