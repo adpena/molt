@@ -2326,7 +2326,7 @@ def cmd_land(args: argparse.Namespace) -> int:
             head=head,
             upstream=upstream,
             session_id=session_id,
-            static_only=args.static_only,
+            static_only=not args.precheck_only,
             # The consumer gate ran these on this exact tree before commit.
             proven=proven_gates(repo, git.rev_parse(f"{head}^{{tree}}"), exact=True),
         )
@@ -3124,7 +3124,7 @@ def add_queue_arguments(
     precheck.add_argument(
         "--precheck-only",
         action="store_true",
-        help="repair and precheck the lane exactly as land does, then stop: "
+        help="repair the lane, run static checks and the try run, then stop: "
         "nothing is queued and no runner starts (a worker's handoff check); "
         "a precheck the budget cut short exits 1",
     )

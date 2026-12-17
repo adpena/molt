@@ -8627,6 +8627,7 @@ def test_queue_preserves_source_merges_and_resolves_their_citations(
     _assert_no_patch_diff_work(commands)
 
 
+@pytest.mark.slow
 def test_queue_bisects_a_failed_batch_and_lands_the_rest(
     drv, origin_and_clone, tmp_path, capsys, monkeypatch
 ):
@@ -10192,9 +10193,12 @@ def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_ba
         args.func(args)
 
 
-def test_land_try_run_failure_queues_nothing(
-    drv, origin_and_clone, tmp_path, monkeypatch
-):
+def test_try_failure_blocks_handoff_and_fails_queued_batch(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from tools import molt_dev_queue as queue
 
     _, work = origin_and_clone
@@ -10204,13 +10208,19 @@ def test_land_try_run_failure_queues_nothing(
     _lane(work, "try-broken", {"broken.txt": "the try run refuses this\n"})
 
     with pytest.raises(CandidateFailure, match="test ! -e broken.txt"):
-        _land_without_runner(drv, monkeypatch, lane)
+        _land_without_runner(drv, monkeypatch, lane, "--precheck-only")
 
-    assert queue.pending(queue.queue_paths(lane)) == []
-    assert "batch" not in counter.read_text(encoding="utf-8").split()
+    paths = queue.queue_paths(lane)
+    assert queue.pending(paths) == []
+    assert _land_without_runner(drv, monkeypatch, lane) == EXIT_OK
+    requests = queue.pending(paths)
+    assert len(requests) == 1
+    _run_queue(drv, work)
+    assert _statuses(paths, requests) == ["failed"]
+    assert "broken.txt" not in _origin_tree(work)
 
 
-def test_land_budget_cancellation_names_unfinished_gates_and_blocks_queue(
+def test_handoff_budget_cancellation_names_unfinished_gates(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
@@ -10246,9 +10256,7 @@ def test_land_budget_cancellation_names_unfinished_gates_and_blocks_queue(
     assert "pending landing request" not in shown
     assert queue.pending(queue.queue_paths(lane)) == []
 
-    assert _land_without_runner(drv, monkeypatch, lane) == EXIT_FAIL
-    assert queue.pending(queue.queue_paths(lane)) == []
-    assert counter.read_text(encoding="utf-8").split().count("static") == 2
+    assert counter.read_text(encoding="utf-8").split() == ["static"]
 
 
 def test_land_budget_refusal_writes_a_record_the_landing_executor_reruns(
@@ -10436,10 +10444,10 @@ def test_land_stops_on_disk_capacity_refusal(
     if failure == "fault":
         # Only the capacity verdict is a refusal; another fault stays a fault.
         with pytest.raises(OSError, match="controller fault"):
-            _land_without_runner(drv, monkeypatch, lane)
+            _land_without_runner(drv, monkeypatch, lane, "--precheck-only")
         assert queue.pending(queue.queue_paths(lane)) == []
         return
-    assert _land_without_runner(drv, monkeypatch, lane) == EXIT_FAIL
+    assert _land_without_runner(drv, monkeypatch, lane, "--precheck-only") == EXIT_FAIL
 
     shown = "".join(capsys.readouterr())
     assert "precheck try run refused" in shown

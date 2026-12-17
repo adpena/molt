@@ -334,7 +334,7 @@ collector stops the owned service.
 | Subcommand | Purpose |
 |---|---|
 | `integrate` | controller → fetch → rebase → verify-commits → cite → markers → gates → push → confirm → cleanup. `--dry-run`, `--no-push`, `--cleanup-worktree`, `--marker`, `--extra-gate`, `--expected-upstream`, `--candidate-controller`, `--ignore` (cleanup only). |
-| `land` | Apply the plan's `repair` steps in the lane and commit what they change, run the lane's precheck (static gates plus the try run, within `PRECHECK_BUDGET`), then queue this checkout's committed HEAD for the landing runner and return; start a runner unless one holds the runner lock. `--wait` exits 0 only when the commit landed. `--no-precheck` queues without the repairs and the precheck. `--precheck-only` repairs and prechecks, then stops, queueing nothing (a worker's handoff check); it exits 1 when the budget refused a gate. `--static-only` repairs and runs only the static gates, then stops. `--fast` is the integrator's push to main for compiler stacks (see [direct integration](#direct-integration-for-a-small-apparatus-fix) for small apparatus fixes): it merges `origin/main` into the lane, repairs it, resolves change citations as a new commit, runs the static gates and the complete try run (direct-reader pytest cohorts and changed-crate Clippy; see the separate commit gates below; `FAST_LANDING_BUDGET`, and a refusal fails) on that exact merged tree, writes a landing receipt, then commits one empty landing commit whose text the receipt generates and pushes it with `--force-with-lease=refs/heads/main:<base>`; a moved main is merged and tested again (3 attempts). `--subject` names the landing commit; `--no-push` stops after the receipt; `--no-push --keep-going` writes no receipt: it runs every selected gate and test with no `--maxfail=1`, cancellation, isolate-and-retry or result cache, prints one table (gate, exit code, failed test count, failed node ids grouped by the first line of their error) and exits 1 if any gate failed; a change that adds enforcement (a guard, a write check, a conftest change) runs it once before landing; `--dry-run` prints the merge and the static, try-run and deferred gates ([design](../design/landing_queue.md), section 9). |
+| `land` | Apply the plan's `repair` steps in the lane and commit what they change, check its static gates, then queue this checkout's committed HEAD for the landing runner and return; start a runner unless one holds the runner lock. `--wait` exits 0 only when the commit landed. `--no-precheck` queues without the repairs and the precheck. `--precheck-only` repairs, checks statics and runs the try run, then stops, queueing nothing (a worker's handoff check); it exits 1 when the budget refused a gate. `--static-only` repairs and runs only the static gates, then stops. `--fast` is the integrator's push to main for compiler stacks (see [direct integration](#direct-integration-for-a-small-apparatus-fix) for small apparatus fixes): it merges `origin/main` into the lane, repairs it, resolves change citations as a new commit, runs the static gates and the complete try run (direct-reader pytest cohorts and changed-crate Clippy; see the separate commit gates below; `FAST_LANDING_BUDGET`, and a refusal fails) on that exact merged tree, writes a landing receipt, then commits one empty landing commit whose text the receipt generates and pushes it with `--force-with-lease=refs/heads/main:<base>`; a moved main is merged and tested again (3 attempts). `--subject` names the landing commit; `--no-push` stops after the receipt; `--no-push --keep-going` writes no receipt: it runs every selected gate and test with no `--maxfail=1`, cancellation, isolate-and-retry or result cache, prints one table (gate, exit code, failed test count, failed node ids grouped by the first line of their error) and exits 1 if any gate failed; a change that adds enforcement (a guard, a write check, a conftest change) runs it once before landing; `--dry-run` prints the merge and the static, try-run and deferred gates ([design](../design/landing_queue.md), section 9). |
 | `queue run` | The runner (started by `land`) lands queued commits in batches through `integrate` and bisects candidate failures. When the farm refuses disk admission or closes the run with an infrastructure refusal, the runner records the selected requests as stopped and continues through the queue. `--candidate-controller` is for a controller repair. |
 | `queue postsubmit` | The postsubmit runner qualifies the newest published tree in its own sandbox using the diff from last green. A pass whose own gates (in either share) already failed with clean closure stops once main has moved past its commit, and publishes RED with the failures found so far and `failures_complete: false`; the health report and red-failure readers say the list is partial. Every other pass runs to its end, because only a finished pass can advance last green while main keeps moving; the runner then takes the newest pending tip. Direction: a pass reuses gate results keyed on their inputs, so a newer pass reruns only what changed. Explicit cancellation still closes the owned farm run by record, and local gates must close before the sandbox changes. A collector that loses transport leaves the farm run available for collection. A RED verdict is published before the first-parent culprit search. When closure is uncertain, `queue status` reports the custody hold and its recovery command. The hold blocks sandbox reuse until `queue postsubmit` verifies closure. The command exits 1 on a red tip, inconclusive run or custody hold. |
 | `queue status` | Pending requests, the bisection plan and recent results as JSON. `--recent N`. |
@@ -671,25 +671,14 @@ diff since the merge base changed (another writer touched the checkout), and
 refuses to repair a branch
 that a pending landing request pins. Repairs have no deadline and sit outside
 the try-run budget. Then `land` runs
-the precheck against that fetched main tip through the same
-selection, environment and executor as `integrate`: the static gates (linters,
-formatters, type checks, generators and policy audits) and the try run, which
-is the dependency graph's test cohorts (changed tests and their direct
-readers) and the gates of `precheck = true` rules (changed-crate Clippy).
-Other Cargo builds and the rules' curated pytest cohorts wait for the batch. A
-failing gate stops `land` before it queues anything. The static gates run to
-their verdict with no deadline. `PRECHECK_BUDGET` (`tools/molt_dev_policy.py`,
-10 minutes, following the owner's 2026-11-05 correction) bounds the try run
-alone, from its first gate: at the limit the
-guards cancel running gates, later gates never start, and `land` names each
-refused gate, then queues; the batch runs every selected gate. Shared Cargo
-output capacity is checked at selection and again at each gate launch, including
-retries. The launch receipt supplies the opening capacity measurement. A shortfall
-can trigger one serialized cleanup of its measured hot volume. An unresolved
-shortfall stops the gate as a runner refusal, and try runs retain completed gates
-and name the refused ones. The driver then writes one request under
-`<git-common-dir>/molt/landing-queue/requests/` and returns; the request pins
-the commit.
+static checks against the fetched main tip. A failure blocks admission.
+The driver writes one request under `<git-common-dir>/molt/landing-queue/requests/`
+and returns. The request pins the commit. The batch runs the merged selection,
+including the direct readers and changed-crate checks.
+
+For a worker handoff, `--precheck-only` also runs the direct readers and
+`precheck = true` rules under `PRECHECK_BUDGET`. A capacity refusal or
+cancellation names the unfinished gates and fails the handoff.
 
 The approved whole-presubmit target is 600 seconds at p90, reached by selecting
 actual readers rather than increasing this bound. Recent postsubmit failures

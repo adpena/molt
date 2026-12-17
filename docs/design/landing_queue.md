@@ -922,28 +922,27 @@ One runner owns main. Agents enqueue and continue.
 - **Design.** `molt_dev.py land` checks the lane, runs its precheck, and
   writes one request under `<git-common-dir>/molt/landing-queue/`, then
   returns. It first applies the lane plan's `repair` steps and commits what
-  they change, so a stale projection never reaches a gate. The precheck then
-  runs, in the lane, the selected gates that only read the candidate's files
-  (`SelectedGate.static`: toolchains within `PRECHECK_TOOLCHAINS`, not a
-  pytest session) and the try run (`SelectedGate.try_run`: the dependency
-  graph's presubmit cohorts and the gates of `precheck = true` rules, such as
-  changed-crate Clippy; `tools/molt_dev_precheck.py`) within
-  `PRECHECK_BUDGET` (the static gates run to their verdict outside it; the
-  budget clock starts with the try run; repairs are unbounded and outside the
-  try-run budget). One submitting clock covers the remote request and
-  remaining local gates. On expiry the collector closes the exact service
-  before the queue takes its unproven gates. A lint, format or direct-reader
-  test failure costs that lane alone instead of a batch run; GitHub's merge
-  queue likewise admits only changes whose required checks passed, Zuul runs
-  its check pipeline before its gate pipeline, and Chromium's commit queue and
-  Google's TAP run a fast presubmit of affected targets. The budget cancels
-  what is still running and names every unfinished gate. Both cancellation
-  and disk-capacity refusal block queue admission.
+  they change. Queue admission checks the static gates. The consumer gate
+  gives early feedback on changed tests, direct readers and reached Cargo
+  cells. The batch owns the remaining tests and checks on the merged tree.
+  A failure first visible there costs a failed batch and bisection for a
+  multi-lane batch. A failing singleton needs a repair and a fresh request.
+
+  On 8ee20c6f the consumer executed 22 gates, precheck reused 22, the try
+  run executed one (1.3 gate-seconds), and the batch executed two. Removing
+  that speculative execution would take 25 executions to 24. On 8389857fe6
+  the consumer executed 38 plus 17 for relocking, precheck executed 27,
+  and the batch executed 82. The try run selected 33 gates and was stopped
+  after 600 seconds. Its completed count is unknown. Neither run blocked
+  submission or exposed a failure. The second had at least 164 executions
+  outside the try run. These are historical counts, not timing forecasts.
+
   The repair commit runs the installed hooks, takes only the lane's own diff
   and declared generator outputs, and is refused for a branch that a pending
   request pins. `--no-precheck` skips repairs and precheck.
-  `--precheck-only` runs it and stops: nothing is queued and no runner
-  starts, so a worker proves its handoff on the landing path itself.
+  `--precheck-only` adds the try run for a worker handoff. Its budget
+  starts after static checks. A capacity refusal or cancellation stops
+  the handoff. It queues nothing and starts no runner.
   `--static-only` repairs and runs only the static gates, the cheap
   deterministic tier (rustc's `x.py test tidy`, Chromium's upload
   presubmit). `--fast` is the integrator's push (section 9). `land`

@@ -1,28 +1,8 @@
-"""Repair a landing, then try it in its lane before the queue takes it.
+"""Repair a lane and check its static gates before queue admission.
 
-The queue's runner replays queued lanes onto main and runs each batch's gates
-once; one failing lane holds the runner for its whole gate run. ``land``
-therefore does two things in the lane first.
-
-1. **Repair.** The lane's own proof plan declares the mechanical repairs its
-   read-only gates ask for (``repair``: encoding pins and formatting).
-   ``repair_landing`` applies them against the merge base and commits what
-   they change as one commit. Repairs have no deadline: they sit outside the
-   try-run budget. Generators are not a repair (``tools/generators.py check``
-   runs at postsubmit).
-2. **Precheck.** ``precheck_landing`` runs the static gates (toolchains within
-   ``PRECHECK_TOOLCHAINS``, not a pytest session) and the try run: the
-   dependency graph's test cohorts (changed tests and their direct readers) and
-   the gates of ``precheck = true`` rules (changed-crate Clippy), within
-   ``PRECHECK_BUDGET``. A failure stops ``land`` before it queues anything.
-   The static gates run to their verdict without a deadline; the budget
-   clock starts with the try run and refuses whatever has not finished when
-   it runs out. Cancellation and capacity refusal both stop admission.
-
-Chromium's commit queue and Google's TAP run a fast presubmit of the affected
-targets before the merge, as Zuul runs its check pipeline before its gate
-pipeline. Other Cargo builds, compiled programs and the rules' curated pytest
-cohorts stay with the batch.
+Explicit handoff and fast landing also run the selected try gates. Their
+budget begins after repair and static checks. The queue executes the merged
+selection in the batch, without a speculative try run on the lane.
 """
 
 from __future__ import annotations
