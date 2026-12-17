@@ -2286,6 +2286,211 @@ all eight cells. The run at `e09580afe8` again matched all 60 counts and
 all eight runtime deltas against `7b8703efcf`. The measurements cover
 these programs and inputs only.
 
+### Names resolved once, and one class catalog
+
+Owner, 2026-12-17: "No patches or special classes" and "We're anticipating
+regrets, distilling, and building for the future." This section makes the
+spelled form unwritable. A callee is a `Resolved`, a member is a `Symbol`,
+and every class fact is a column of one table keyed by a class id. The
+class lane's sealed layout ("Instance fields and method lookup") fills the
+same row type for user classes.
+
+#### The defect class
+
+At `4a151d4447` the front half compares identifier strings in 83 distinct
+lines of non-test Rust in 20 files under `molt-discovery`, plus 11 name
+tables, and in 6 lines in 4 files under `molt-backend`. The count covers
+`matches!`, `==` and match arms on a string literal; a line that matches
+twice counts once. Each comparison re-derives a
+fact that one producer already owns. The builtin certificate is the
+example: `AddressedProgram` stamps it on each builtin load, but
+`string_set`, `namespace_summary` and two emitter readers asked the
+spelling again. `string_set` answers `{"a"}` for
+`def f(set): for n in set(['a'])`, because its own resolver does not see
+parameters. No consumer miscompiles on that fact today; the defect is the
+second resolver.
+
+#### Structure
+
+1. **Symbols.** Tree lowering interns every identifier once into
+   `Symbol(u32)`. The catalog generator pre-seeds the interner with every
+   catalogued spelling: builtin names, the member names of each catalog
+   column, and the names the language fixes. Each one is a generated
+   constant (`sym::POP`, `sym::SUPER`, `sym::DUNDER_ALL`). Program names
+   follow them. `Node::Name` and `Node::Attribute` store `Symbol`. Strings
+   stay only for messages and reflection (`Tree::spelling`).
+2. **Resolution, once.** One pass after the symtable fills
+   `Tree::resolution: Vec<Resolved>`, indexed by `NodeId`, for every name
+   load. `Resolved` is `Local(slot)`, `Cell`, `Global(ModuleMember)`,
+   `Builtin(CertifiedBuiltin)` or `Unresolved`. The callee, an `isinstance`
+   operand, a class base and an `except` clause read this one table.
+   `namespace_summary::builtin_at`, `string_set::module_binds` and the
+   string resolvers in `closed_world/scope.rs` are deleted.
+3. **One constructor for a builtin.** `CertifiedBuiltin` has a private field.
+   Its only constructor, `resolution::certify(scope, certificate, symbol)`,
+   takes the symtable `Scope` and the module row's builtin certificate (the
+   `IdentityMask` that `AddressedProgram` stamps as `builtin_load`). It
+   returns `Some` only for `Scope::GlobalImplicit` with the identity
+   certified. Other modules can match `Resolved::Builtin(builtin)` and call
+   `builtin.identity()`; rustc rejects any other construction, tests
+   included. A parameter named `set` resolves to `Local`.
+4. **No `&str` names in analyses.** These functions take `Symbol` or
+   `Resolved` instead of a name string: in `namespace_summary`,
+   `builtin_at` (deleted), `scope_binds`, `mapping_read`, `exposes_writer`,
+   `namespace_accessor`, `mapping_write_scope`, `star_hook_use`,
+   `binds_only_definitions`, `initializer_write`, `alias_keys` and the callee
+   of `visit_call`; in `string_set`, `module_binds` (deleted) and `builtin`;
+   in `closed_world/scope.rs`, `binds`, `enclosing_owner`, `cell_owner`,
+   `free_owner` and `storage`; in `closed_world/cfg.rs`, `var`, `read`,
+   `write` and `delete`; in `symtable.rs`, `flags`, `set_flags`, `contains`,
+   `remove`, `scope`, `lookup`, the `add_def` family, `members` and
+   `module_flags`; the `method` parameter in `call_shapes.rs` and
+   `builtin_shapes.rs`; and the generated `builtin_method_effect` and
+   `builtin_identity`, which become arrays indexed by `Symbol`. The interner
+   is the only string-to-id function, called once per identifier
+   occurrence. File and dotted module paths (`filesystem.rs`, import names in
+   `program.rs`) name files, not identifiers, and stay strings.
+5. **Count.** Before: 83 lines plus 11 tables in `molt-discovery`, 6 lines
+   in `molt-backend`. Target: no identifier comparison outside generated
+   catalog code and no name table. One generated `FutureFeature` enum
+   replaces the two `FUTURE_FEATURES` tables (`admission.rs:21`,
+   `symtable.rs:533`).
+
+#### Three kinds of spelled site
+
+| Kind | Sites at `4a151d4447` | Answer |
+|---|---|---|
+| Builtin callee or accessor | 17 lines and 3 tables: `globals` (`cfg.rs:1630`), `super` (`scope.rs:502`, `transfer/mod.rs:1129`, `symtable.rs:1695`), `namespace_summary.rs` 1602, 1610, 2856–2900, `CANDIDATE_CALLS`, `CONSTRUCTORS`, `EXACT_SETS`, `operations.rs:1152` | `Resolved::Builtin`; arms match identity constants; `CONSTRUCTORS` and `EXACT_SETS` become the columns `keeps_members` and `exact_set` |
+| Member of a builtin type | about 45 lines and 4 tables: `cfg.rs` 1569, 1617; `call_shapes.rs` 114, 461, 467, 472, 601, 602; `values.rs:930`; `builtin_shapes.rs` 579, 1126–1570, 1405; `truth.rs:1082`; `namespace_summary.rs` 1696, 2054, 2590, 2713, 2756–2823, 3223, 3233; `expressions.rs:822`; `HOOK_`, `GLOBALS_`, `CODE_` and `CODE_YIELDING_ATTRIBUTES` | `MemberRow[class][symbol]`, read after the receiver's class is proven |
+| Name the language fixes | about 25 lines and 2 tables: `__future__`, `__all__`, `__name__`, `__package__`, `__spec__`, `__path__`, `__class__`, `__classdict__`, `self` (CPython's compiler compares it for `__static_attributes__`), `braces`, `IMPLICIT_MODULE_NAMES`, `_intrinsics` | One generated `sym::` constant each, compared as `Symbol == Symbol` |
+
+The `__classdictcell__` search at `module_initializer.rs:1935` is in that
+file's test module; it moves to the same constant when the test is next
+touched. Eight comparison lines are not identifiers. They become enums at their parse
+boundary, as a separate item owned by this design: the Unicode category
+`"Cn"` (`admission.rs:124`), `"win32"` (`call_shapes.rs:563`), the target
+and output kinds `"native"`, `"object"` and `"archive"`
+(`cli_args/parse.rs:276`, `native_artifact.rs:55–56`), and the object
+formats `"macho"` and `"elf"` (`native_artifact_facts.rs:190–222`).
+
+The dunder filter at `owner_scans/corpus.rs:569` stands for "the runtime
+reads this member implicitly as a protocol slot". Its typed source is the
+`is_slot` column of `MemberRow`.
+
+#### One class catalog
+
+`ClassRow[class_id]` holds the class facts, and `MemberRow[class_id][symbol]`
+holds the member facts. Member columns: `effect` (`Observes`,
+`Writes(scope)`, `Binds`; `builtin_method_effect` today), `shape_transfer`
+(a closed enum: `Append`, `Insert`, `Extend`, `Remove`, `Pop`, `Clear`,
+`Reverse`, `Count`, `Index`, `Keys`, `Split`, `Strip`, `Find`, `Replace`,
+`Join` and the rest), the signature with keyword parameter symbols,
+`reflects` (exposes globals, code or a namespace) and `is_slot`.
+`builtin_shapes` keeps one transfer function per `shape_transfer` variant.
+Those functions are semantics keyed by a typed enum, not by spelling.
+
+The constructor plan is one mechanism for every class. A call whose callee
+resolves to class `C` reads `ClassRow[C].constructor`: the `__new__` and
+`__init__` entries, the signature and the result layout. It binds when the
+row has both entries as proven code addresses or runtime functions,
+`physical_arguments` places the arguments, and the metaclass column says
+`type.__call__` is not replaced. Otherwise it records a typed `BindDecline`.
+No class name selects a row or a first slice. A row with an unproven entry
+is the partial form: the same mechanism with fewer sources wired.
+
+Rows come from two sources into one table:
+
+- Builtin classes: `tools/gen_python_identity_catalog.py`, from
+  `python_identity_catalog.toml`, `manifest.pyi` (the runtime's entries) and
+  `runtime_abi.toml`. It replaces the hand-written
+  `BUILTIN_CLASS_SIGNATURES` (one row, `range`) and the class list in
+  `native_constructors.rs::owns_constructor_descriptors`, which the
+  generator emits from the same rows. Adding a builtin class is a catalog
+  row, with no code change.
+- User classes: the class lane's sealed layout fills `ClassRow` for user
+  class ids. This design builds no user-class producer. The Python front
+  end's `ConstructorPlan | ConstructorRefusal` (`class_model.py`) is the
+  contract to distil; its refusals become `BindDecline` variants.
+
+The row types live in `runtime/molt-python-identity/src/class_catalog.rs`,
+a file the class lane does not edit.
+
+Uses in the argparse program at `b4f4ce9ab8`, over 1,007 loads of 50 names
+with no catalog row: callee 515 (exception classes 197, `int` 69, `bool` 45,
+`type` 45, `str` 33, `list` 26, `super` 20, `dict` 19, `tuple` 18, `float`
+12, `set` 10, `bytes` 9, other 12); `isinstance` or `issubclass` argument
+158; tuple member in a type test or `except` 76; alias as decorator or base
+73; returned 33; other 152. The constructor plan serves the 515 calls. The
+234 type-test and `except` uses need only the class identity.
+
+#### Two-year view
+
+- Extension types: a source-built extension's `PyType_Spec` slots fill the
+  same `ClassRow`, with C function addresses as entries.
+- A second Python version: catalog rows carry a version mask. The
+  generator emits one table per target minor, chosen once at admission
+  (`TargetMinor`).
+- User classes, builtin classes and extension types share one row type and
+  one binder.
+
+#### Compile cost (owner: "1000x")
+
+- Per identifier occurrence: one interner hash at tree lowering. It
+  replaces the repeated hashes and comparisons in the symtable, the scope
+  resolvers, `builtin_identity` and each `matches!`.
+- Per name or attribute node: one 8-byte `Resolved`, written once.
+- Per call site: one load from `resolution`, one index into `ClassRow` or
+  `MemberRow`, and one `physical_arguments` check. No string hash and no
+  scope walk; `builtin_at` walks the scope chain on every query today.
+- Per module: one linear resolution pass. The pre-seeded symbols are a
+  static table.
+- Unchanged rebuild: `Resolved` and the plans are pure functions of the
+  module tree and its registry row's certificate. Both already feed the
+  module's lowering digest, so a stored result for that digest skips the
+  whole computation. A catalog change changes the compiler fingerprint.
+
+Cold and warm processes. The per-site savings and the per-module pass hold
+in a cold one-shot run: they remove work and add no state. The skip of an
+unchanged module needs a store of results keyed by the module digest. The
+daemon keeps its resident function bodies in memory, and a daemon lease
+ships only the bodies the daemon lacks. The one-shot route, which Windows
+always takes, ships every body and starts a new process. I have not
+verified an on-disk store for front-half results on that route. If there
+is none, Windows repeats the linear resolution pass for every module on
+every build, but pays no per-site string work. Windows takes the one-shot
+route because the CLI enables the daemon only for `os.name == "posix"`
+(`backend_daemon_config.py:10`) and the server uses
+`std::os::unix::net`. No design records a reason.
+
+#### Slices
+
+Each slice is one commit with the eight-program table.
+
+1. The interner and `Symbol` in the tree, with generated `sym::` constants.
+   Kind 3 sites migrate. No behaviour change.
+2. Soundness: the `Resolved` table and `certify`. Kind 1 sites and
+   `string_set` migrate. `builtin_at`, `module_binds` and the string
+   resolvers in `scope.rs` are deleted. Acceptance: `certify` is the only
+   constructor of `CertifiedBuiltin`. The `string_set` producer probe is
+   the one test.
+3. `MemberRow`. Kind 2 sites migrate; `builtin_method_effect` becomes an
+   array.
+4. `ClassRow.constructor` for builtin classes from the generator.
+   `BUILTIN_CLASS_SIGNATURES` and the hand list in `native_constructors.rs`
+   are deleted. The binder reads `ClassRow`.
+5. User-class rows come from the class lane into the same table.
+
+#### Alternatives rejected
+
+- Keep strings and add a lint against new comparisons. A lint polices what
+  is left; the type makes the wrong form unwritable. A lint also cannot
+  tell a builtin callee from a shadowing local: that needs the resolution.
+- One resolver per analysis, as today. Each analysis repeats the scope walk
+  and each can disagree with the certificate; `string_set` did. One table
+  written once removes the disagreement and the repeated cost.
+- Intern only at the analyses that compare. That leaves `Box<str>` in the
+  tree and a string hash at every query site.
+
 ## Porting method
 
 The Rust frontend translates an admitted syntax tree to typed TIR. The pinned
