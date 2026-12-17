@@ -5,7 +5,6 @@ use super::{
     OwnerEvaluationCache, ProgramCatalog, ProgramModule, ProgramScanCache, ProgramSource,
     SourceAdmission, UnitScan,
 };
-use crate::closed_world::cfg::NameId;
 use crate::closed_world::premise::CallbackWritable;
 use crate::closed_world::transfer::UnitPolicyInputs;
 use crate::tree::{SourceKey, Tree};
@@ -268,7 +267,7 @@ fn admissible(
 }
 
 /// The cross-module solve reads the module root and indexes publication
-/// by NameId. All other source positions travel in the evaluated scans.
+/// by LocalSymbol. All other source positions travel in the evaluated scans.
 /// The only tree indices in a scan identify local initializer calls.
 fn same_coordinates(prior: &ProgramSource, current: &ProgramSource, local: &LocalScans) -> bool {
     let old_tree = prior.tree();
@@ -287,12 +286,7 @@ fn same_coordinates(prior: &ProgramSource, current: &ProgramSource, local: &Loca
     }
     let old = &prior.table().names;
     let new = &current.table().names;
-    old.len() == new.len()
-        && (0..old.len()).all(|index| {
-            let id =
-                NameId::from_index(u32::try_from(index).expect("an interned name fits NameId"));
-            old.get(id) == new.get(id)
-        })
+    old == new
 }
 
 #[derive(Default)]

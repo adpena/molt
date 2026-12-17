@@ -3546,6 +3546,8 @@ pub(super) fn discover(
         let evaluation = &session.evaluation;
         work.demand_us = evaluation.demand_us;
         work.demand_rounds = evaluation.demand_rounds;
+        work.build_join = evaluation.build_join;
+        work.tree_intern = evaluation.tree_intern;
         work.unit_visits = evaluation.unit_visits;
         work.distinct_units = evaluation.distinct_units;
         work.propagation_us = evaluation.propagation_us;

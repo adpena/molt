@@ -121,7 +121,7 @@ impl<'a> Evaluator<'a> {
             .exits
             .iter()
             .filter(|(var, _)| ssa.var(*var).storage == Storage::ClassNamespace)
-            .map(|&(var, value)| (self.table.names.get(ssa.var(var).name).clone(), value))
+            .map(|&(var, value)| (Box::from(self.table.names.get(ssa.var(var).name)), value))
             .collect();
         let mut namespace: Vec<(Box<str>, Resolution)> = Vec::new();
         for (name, value) in exits {
@@ -397,7 +397,7 @@ impl<'a> Evaluator<'a> {
     /// `class_result` through this scope's cache: the class body's captured
     /// bindings and the statement's arguments decide the creation.
     pub(super) fn class_creation(&mut self, results: &mut Results, definition: NodeId) -> ResultId {
-        let mut captures: Vec<((NodeId, NameId), ValueId)> = self
+        let mut captures: Vec<((NodeId, LocalSymbol), ValueId)> = self
             .captures
             .iter()
             .filter(|((node, _), _)| *node == definition)

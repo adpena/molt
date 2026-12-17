@@ -17,7 +17,7 @@ use molt_python_identity::PythonIdentity;
 pub(super) enum InitializerPublication {
     NoNormalExit,
     Normal {
-        /// Indexed by the provider's own NameId.
+        /// Indexed by the provider's own LocalSymbol.
         names: Vec<Option<ExitBinding>>,
         has_star_import: bool,
     },

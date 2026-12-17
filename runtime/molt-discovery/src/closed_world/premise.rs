@@ -19,14 +19,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::catalog_generated::FEATURE_DEPENDENT_NONE_INTRINSICS;
-use crate::closed_world::cfg::{NameId, Names};
+use crate::symbol::{LocalSymbol, LocalSymbols};
 use molt_python_identity::IdentityMask;
 
 /// The module globals a callback may rebind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallbackWritable {
     writes: CallbackWrites,
-    foreign: Option<HashSet<NameId>>,
+    foreign: Option<HashSet<LocalSymbol>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,9 +35,9 @@ enum CallbackWrites {
     All,
     Bounded {
         /// Foreign named writes and the module's own deferred writes.
-        names: HashSet<NameId>,
+        names: HashSet<LocalSymbol>,
         /// The names the premise speaks for; `None` for a whole premise.
-        universe: Option<HashSet<NameId>>,
+        universe: Option<HashSet<LocalSymbol>>,
     },
 }
 
@@ -54,9 +54,9 @@ impl CallbackWritable {
     /// whole premise. `own`: the module's own deferred writes, `None` when the
     /// module can write through an unknown key.
     pub fn from_premise(
-        foreign: Option<&[NameId]>,
-        universe: Option<&[NameId]>,
-        own: Option<&[NameId]>,
+        foreign: Option<&[LocalSymbol]>,
+        universe: Option<&[LocalSymbol]>,
+        own: Option<&[LocalSymbol]>,
     ) -> Self {
         let writes = match (foreign, own) {
             (Some(foreign), Some(own)) => CallbackWrites::Bounded {
@@ -75,7 +75,7 @@ impl CallbackWritable {
     /// Provider reads can spell arbitrary names, including ones absent from
     /// the tree and its implicit loader slots.
     pub fn from_spelled_premise(
-        names: &Names,
+        names: &LocalSymbols,
         foreign: Option<&[Box<str>]>,
         universe: Option<&[Box<str>]>,
         own: Option<&[Box<str>]>,
@@ -94,7 +94,7 @@ impl CallbackWritable {
     }
 
     #[cfg(test)]
-    pub(super) fn admits(&self, name: NameId) -> bool {
+    pub(super) fn admits(&self, name: LocalSymbol) -> bool {
         self.answer(CallbackQuestion::MayRebind(name))
     }
 
@@ -123,9 +123,9 @@ impl CallbackWritable {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum CallbackQuestion {
-    ForeignWrite(NameId),
-    MayRebind(NameId),
-    ExplicitSlot(NameId),
+    ForeignWrite(LocalSymbol),
+    MayRebind(LocalSymbol),
+    ExplicitSlot(LocalSymbol),
     Unrestricted,
     ForeignUnrestricted,
 }
@@ -145,7 +145,7 @@ impl PolicyReads {
 
     /// Foreign-slot membership is the only part of a bounded local premise
     /// a change to one spelled foreign name can affect.
-    pub(super) fn named_slots(&self) -> impl Iterator<Item = NameId> + '_ {
+    pub(super) fn named_slots(&self) -> impl Iterator<Item = LocalSymbol> + '_ {
         self.namespace
             .iter()
             .filter_map(|&(question, _)| match question {
@@ -211,20 +211,20 @@ impl<'a> PolicyReader<'a> {
         }
     }
 
-    pub(super) fn admits(self, name: NameId) -> bool {
+    pub(super) fn admits(self, name: LocalSymbol) -> bool {
         self.read(CallbackQuestion::MayRebind(name))
     }
 
     /// Whether code outside the module may write a named export slot.
     /// Own writes and names outside a projected universe do not answer it.
-    pub(super) fn foreign_write(self, name: Option<NameId>) -> bool {
+    pub(super) fn foreign_write(self, name: Option<LocalSymbol>) -> bool {
         self.read(name.map_or(
             CallbackQuestion::ForeignUnrestricted,
             CallbackQuestion::ForeignWrite,
         ))
     }
 
-    pub(super) fn writes_slot(self, name: NameId) -> bool {
+    pub(super) fn writes_slot(self, name: LocalSymbol) -> bool {
         self.read(CallbackQuestion::ExplicitSlot(name))
     }
 
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn individual_membership_does_not_certify_other_callback_answers() {
-        let name = NameId::from_index(0);
+        let name = LocalSymbol::from_index(0);
         let projected = CallbackWritable::from_premise(Some(&[]), Some(&[]), Some(&[]));
         let explicit = CallbackWritable::from_premise(Some(&[name]), None, Some(&[]));
         assert_eq!(projected.admits(name), explicit.admits(name));

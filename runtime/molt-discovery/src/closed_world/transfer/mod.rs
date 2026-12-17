@@ -44,7 +44,7 @@ use crate::catalog_generated::{
     intrinsic_target_property,
 };
 use crate::closed_world::cfg::{
-    BlockId, EffectKind, Event, NameId, Terminator, Var, WriteSource, globals_keyed_call,
+    BlockId, EffectKind, Event, Terminator, Var, WriteSource, globals_keyed_call,
 };
 use crate::closed_world::premise::{CallbackWritable, PolicyReadLog, PolicyReader};
 use crate::closed_world::scan::is_compiler_intrinsics_module;
@@ -57,6 +57,7 @@ use crate::facts::builtin_shapes::{
 };
 use crate::facts::effects;
 use crate::facts::result::{Deferred, DemandPhase, ResultId, Results};
+use crate::symbol::LocalSymbol;
 use molt_python_identity::{
     IdentityMask, MemberMask, PythonIdentity, PythonMember, builtin_identity,
 };
@@ -551,14 +552,14 @@ struct SolvedScope {
     builtins_rebindable: bool,
     /// Reads a class definition makes of the enclosing scope's bindings for
     /// its body (`cfg::build`'s captures), by (class statement, name).
-    captures: HashMap<(NodeId, NameId), ValueId>,
+    captures: HashMap<(NodeId, LocalSymbol), ValueId>,
     /// Per own cell: the events where a nested definition captures it
     /// (`cell_exposed`), built on first use.
     capture_points: HashMap<Var, Vec<EventRef>>,
     /// Per block: the blocks a path from its end reaches, built on first use.
     reach: HashMap<BlockId, Vec<bool>>,
     /// For a class body: the enclosing bindings it starts from.
-    entries: HashMap<NameId, Resolution>,
+    entries: HashMap<LocalSymbol, Resolution>,
     /// This body executes immediately with the initializer's globals mapping.
     initializer_globals: bool,
     /// For a class body: whether a callback may have run before it starts.
@@ -594,7 +595,7 @@ struct SolvedScope {
     plain_classes: HashMap<NodeId, bool>,
     /// For a class body: each captured global's later module bindings, which
     /// a function defined in the body may also see on activation.
-    outer_futures: HashMap<NameId, Resolution>,
+    outer_futures: HashMap<LocalSymbol, Resolution>,
     /// The source elements this scope's reads project (`source_elements`).
     elements: HashMap<SourceKey, SourceElement>,
     /// The member selections this scope's evaluation publishes
@@ -869,7 +870,7 @@ impl<'a> Evaluator<'a> {
         policy: &'a UnitPolicy<'a>,
         callback: PolicyReader<'a>,
         scope: ScopeId,
-        entries: HashMap<NameId, Resolution>,
+        entries: HashMap<LocalSymbol, Resolution>,
         entry_tainted: bool,
     ) -> Self {
         let module = &table.graphs[ScopeId::MODULE.index()];
@@ -882,7 +883,7 @@ impl<'a> Evaluator<'a> {
                 .any(|event| {
                     matches!(event, Event::Write { var, source, .. }
                     if source.binds() && var.storage == Storage::Global
-                        && table.names.get(var.name).as_ref() == crate::module_names::MODULE_BUILTINS)
+                        && var.name.catalog() == Some(crate::symbol::sym::DUNDER_BUILTINS))
                 });
         let graph = &table.graphs[scope.index()];
         let mut evaluator = Evaluator {
@@ -1170,7 +1171,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The capture reads a nested definition makes in this scope.
-    fn definition_captures(&self, definition: NodeId) -> Vec<(NameId, ValueId, Var)> {
+    fn definition_captures(&self, definition: NodeId) -> Vec<(LocalSymbol, ValueId, Var)> {
         self.table.graphs[self.scope.index()]
             .ssa()
             .reads
@@ -1403,7 +1404,7 @@ impl<'a> Evaluator<'a> {
         let scope = self.table.scopes.scope_of(definition)?;
         let mut entries = HashMap::new();
         let mut tainted_at = None;
-        let captures: Vec<((NodeId, NameId), ValueId)> = self
+        let captures: Vec<((NodeId, LocalSymbol), ValueId)> = self
             .captures
             .iter()
             .filter(|((node, _), _)| *node == definition)
@@ -2018,7 +2019,7 @@ impl<'a> ModuleEvaluation<'a> {
         exports
     }
 
-    pub(super) fn foreign_namespace_write(&self, name: Option<NameId>) -> bool {
+    pub(super) fn foreign_namespace_write(&self, name: Option<LocalSymbol>) -> bool {
         self.evaluators[&ScopeId::MODULE]
             .callback
             .foreign_write(name)

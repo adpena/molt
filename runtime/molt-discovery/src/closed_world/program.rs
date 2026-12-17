@@ -2915,7 +2915,7 @@ mod tests {
 
     #[test]
     fn cached_locals_requalify_uninterned_provider_members() {
-        use crate::closed_world::cfg::NameId;
+        use crate::symbol::LocalSymbol;
 
         let source = [
             ("entry", "from provider import missing\nmissing()\n"),
@@ -2932,7 +2932,7 @@ mod tests {
                 .is_none()
         );
         let names: Vec<_> = (0..revisions[1].table().names.len())
-            .map(|index| NameId::from_index(u32::try_from(index).unwrap()))
+            .map(|index| LocalSymbol::from_index(u32::try_from(index).unwrap()))
             .collect();
         let whole = closed_callback();
         let view = CallbackWritable::from_premise(Some(&[]), Some(&names), Some(&[]));

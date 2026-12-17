@@ -16,31 +16,10 @@ use crate::tree::{Constant, Node, NodeId, SourceKey, Tree};
 mod publications;
 pub use publications::ModulePublications;
 
-/// The loader entry that selects a frame's builtin namespace.
-pub const MODULE_BUILTINS: &str = "__builtins__";
-
-/// Module names the binding analysis and export check consult without a
-/// spelling in the source: loader metadata, builtins and export controls.
-pub const IMPLICIT_MODULE_NAMES: [&str; 18] = [
-    "__name__",
-    "__package__",
-    "__spec__",
-    "__path__",
-    "__file__",
-    "__cached__",
-    "__loader__",
-    "__doc__",
-    MODULE_BUILTINS,
-    "__all__",
-    "__annotations__",
-    "__annotate__",
-    "__conditional_annotations__",
-    "__dict__",
-    "__getattr__",
-    "__dir__",
-    "__class__",
-    "__debug__",
-];
+/// The loader entry that selects a frame's builtin namespace, for spelled
+/// inputs. A module table names it `sym::DUNDER_BUILTINS`.
+pub const MODULE_BUILTINS: &str =
+    crate::symbol::sym::SPELLINGS[crate::symbol::sym::DUNDER_BUILTINS.index()];
 
 /// The intrinsic id whose literal spelling admits isolate spawning.
 const ISOLATE_SPAWN_INTRINSIC: &str = "molt_thread_spawn";
@@ -50,7 +29,7 @@ const ISOLATE_SPAWN_INTRINSIC: &str = "molt_thread_spawn";
 pub struct ModuleNames {
     /// Every name the module's own code can reach in its namespace by
     /// spelling: module symbols, nested scopes' global symbols, identifiers
-    /// in string literals, annotation names and [`IMPLICIT_MODULE_NAMES`].
+    /// in string literals, annotation names and the implicit module slots (`sym::IMPLICIT_MODULE`).
     pub universe: BTreeSet<Box<str>>,
     /// Module symbols that are assigned, imported or define a namespace.
     pub initializer_bindings: BTreeSet<Box<str>>,
@@ -186,7 +165,12 @@ pub(crate) fn from_symbols(
         );
         pending.extend(table.children(child));
     }
-    universe.extend(IMPLICIT_MODULE_NAMES.iter().map(|name| Box::from(*name)));
+    universe.extend(
+        crate::symbol::sym::IMPLICIT_MODULE
+            .iter()
+            .filter_map(|symbol| symbol.catalog_spelling())
+            .map(Box::from),
+    );
     let mut isolate_spawn_line: Option<u32> = None;
     let mut has_star_import = false;
     let mut needs_body_publication = false;

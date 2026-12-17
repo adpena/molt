@@ -11,11 +11,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use crate::TargetMinor;
-use crate::closed_world::cfg::{self, Cfg, Names};
+use crate::closed_world::cfg::{self, Cfg};
 use crate::closed_world::scan::{self, CallableDeclaration, Declaration};
 use crate::closed_world::scope::{ScopeId, ScopeTree};
 use crate::closed_world::ssa::{self, Ssa};
 use crate::lexical;
+use crate::symbol::LocalSymbols;
 use crate::tree::{Node, NodeId, SourceKey, Tree};
 
 /// One scope's graph and SSA form.
@@ -42,7 +43,7 @@ pub struct ModuleTable {
     pub scopes: Arc<ScopeTree>,
     /// One entry per scope, indexed by `ScopeId`.
     pub graphs: Vec<ScopeTable>,
-    pub names: Names,
+    pub names: LocalSymbols,
     functions: Option<Arc<HashMap<NodeId, CallableDeclaration>>>,
     /// Per node, indexed by `NodeId`: the scope whose code evaluates it.
     owners: Vec<ScopeId>,
@@ -136,12 +137,10 @@ pub(super) fn module_table_with_scopes(
     scopes: Arc<ScopeTree>,
     functions: Option<Arc<HashMap<NodeId, CallableDeclaration>>>,
 ) -> ModuleTable {
-    let mut names = Names::default();
-    // The loader, export and namespace queries read implicit module slots even
-    // when the tree never spells them. Their IDs must survive premise revisions.
-    for name in crate::module_names::IMPLICIT_MODULE_NAMES {
-        names.intern_str(name);
-    }
+    // The table starts with the catalog symbols, so the implicit module slots
+    // the loader, export and namespace queries read have their ids (`sym::`)
+    // even when the tree never spells them.
+    let mut names = LocalSymbols::default();
     let graphs = (0..scopes.scopes.len())
         .map(|index| {
             let scope = ScopeId(index as u32);

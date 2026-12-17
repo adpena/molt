@@ -213,6 +213,8 @@ class Schema:
     # The catalog's `element_protocol` table (`PythonElementProtocol`), in
     # catalog order.
     element_protocols: tuple[str, ...]
+    # The catalog's `implicit_module_names`: module slots every table holds.
+    implicit_module_names: tuple[str, ...]
 
     def identity_group_mask(self, identities: tuple[str, ...]) -> int:
         bits = dict(self.identity_bits)
@@ -415,6 +417,7 @@ def load_schema(
         "demand_phase",
         "identity_groups",
         "element_protocol",
+        "implicit_module_names",
     }:
         raise SchemaError("unknown or missing identity-catalog top-level keys")
     if type(data["schema_version"]) is not int or data["schema_version"] != 3:
@@ -953,11 +956,25 @@ def load_schema(
         *_demand_phases(data["demand_phase"]),
         _identity_groups(data["identity_groups"], identity_names),
         element_protocols,
+        _implicit_module_names(data["implicit_module_names"]),
     )
 
 
 # The manifest arity of each wrapper protocol's producer.
 _CAPTURE_PRODUCER_ARITY: Final = {"class_method": 1, "static_method": 1, "property": 3}
+
+
+def _implicit_module_names(raw: object) -> tuple[str, ...]:
+    if (
+        not isinstance(raw, list)
+        or not raw
+        or len(set(raw)) != len(raw)
+        or not all(
+            isinstance(name, str) and re.fullmatch(r"__[a-z_]+__", name) for name in raw
+        )
+    ):
+        raise SchemaError("implicit_module_names must list unique dunder names")
+    return tuple(raw)
 
 
 def _element_protocols(raw: object) -> tuple[str, ...]:
@@ -1623,22 +1640,36 @@ def render_discovery_rust(schema: Schema) -> str:
         "use molt_python_identity::{Bits, IdentityMask, MemberMask, PythonIdentity, PythonMember};\n\n",
     ]
 
-    # Member selection uses the runtime registry's protocol names. A user
-    # spelling enters the program interner only when no such role applies.
+    # Catalog symbols: the spellings every module table and every build
+    # pre-seeds at the same ids (`crate::symbol`). The demand solve's member
+    # protocols use the runtime registry's spellings.
     registry = load_runtime_names()
-    roles = ("Call", "Getattr", "Init", "Class", "Dict")
+    spellings = list(schema.implicit_module_names)
+    for role in ("Call", "Getattr", "Init", "Class", "Dict"):
+        spelling = registry["Dunder" + role]
+        if spelling not in spellings:
+            spellings.append(spelling)
+
+    def constant(spelling: str) -> str:
+        return "DUNDER_" + spelling.strip("_").upper()
+
     lines.extend(
         [
-            "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n",
-            "pub(crate) enum DemandProtocol {\n",
-            *(f"    {role},\n" for role in roles),
-            "}\nimpl DemandProtocol {\n",
-            "pub(crate) fn from_source(name: &str) -> Option<Self> { match name {\n",
+            "/// Catalog symbols: the same id in every module table and every build.\n",
+            "pub mod sym {\n",
+            "use crate::symbol::Symbol;\n",
             *(
-                f'    "{registry["Dunder" + role]}" => Some(Self::{role}),\n'
-                for role in roles
+                f"pub const {constant(spelling)}: Symbol = Symbol::catalog({index});\n"
+                for index, spelling in enumerate(spellings)
             ),
-            "_ => None,\n} }\n}\n",
+            "/// The spelling of each catalog symbol, by id.\n",
+            f"pub(crate) const SPELLINGS: [&str; {len(spellings)}] = [\n",
+            *(f'    "{spelling}",\n' for spelling in spellings),
+            "];\n",
+            "/// The module slots every table holds without a source spelling.\n",
+            f"pub const IMPLICIT_MODULE: [Symbol; {len(schema.implicit_module_names)}] = [\n",
+            *(f"    {constant(name)},\n" for name in schema.implicit_module_names),
+            "];\n}\n",
         ]
     )
 

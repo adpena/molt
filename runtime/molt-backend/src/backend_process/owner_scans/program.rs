@@ -101,6 +101,8 @@ pub(super) struct DiscoveryWork {
     provider_requests: usize,
     demand_us: u64,
     demand_rounds: usize,
+    build_join: u64,
+    tree_intern: u64,
     unit_visits: usize,
     distinct_units: usize,
     propagation_us: u64,

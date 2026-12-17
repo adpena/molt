@@ -12,10 +12,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
-use super::cfg::{self, BlockId, Cfg, Event, Names, Var};
+use super::cfg::{self, BlockId, Cfg, Event, Var};
 use super::program::{ModuleDiscovery, ModuleId, ProgramInputError, SourceAdmission};
 use super::scope::{ScopeId, ScopeTree, Storage};
 use super::ssa::{self, EventRef, Ssa, ValueDef, ValueId};
+use crate::symbol::LocalSymbols;
 use crate::tree::{Node, Tree};
 use crate::{TargetMinor, canonical, lexical, lower, parse_module};
 
@@ -708,7 +709,7 @@ fn assert_ssa_matches_dataflow(source: &str, minor: u8, label: &str) -> usize {
     let scopes = scopes_of(&tree, minor);
     let mut checked = 0;
     for index in 0..scopes.scopes.len() {
-        let mut names = Names::default();
+        let mut names = LocalSymbols::default();
         let graph = cfg::build(&tree, &scopes, ScopeId(index as u32), &mut names);
         let form = ssa::build(&tree, &graph);
         ssa::assert_program_order(&graph, &form);
@@ -746,7 +747,7 @@ fn reaching_lines(source: &str, scope_name: Option<&str>, name: &str) -> Vec<Vec
             })
             .expect("the named scope"),
     };
-    let mut names = Names::default();
+    let mut names = LocalSymbols::default();
     let graph = cfg::build(&tree, &scopes, scope, &mut names);
     let form = ssa::build(&tree, &graph);
     let wanted = names.intern(name.into());

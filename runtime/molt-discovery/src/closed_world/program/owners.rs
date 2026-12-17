@@ -237,6 +237,10 @@ pub struct OwnerEvaluationCache {
     pub propagation_us: u64,
     pub initializer_us: u64,
     pub demand_rounds: usize,
+    /// Program interner calls in this operation's demand solves (`build_join`).
+    pub build_join: u64,
+    /// Local interner calls that built the reached module tables (`tree_intern`).
+    pub tree_intern: u64,
     pub unit_visits: usize,
     pub distinct_units: usize,
     retained: HashMap<Option<ModuleId>, ResidentEvaluation>,
@@ -355,7 +359,7 @@ impl ProgramModule<'_, '_> {
         cache.normal_result_reads = reads.normal_results();
         cache.foreign_slots = reads
             .named_slots()
-            .map(|id| self.source.table().names.get(id).clone())
+            .map(|id| Box::from(self.source.table().names.get(id)))
             .collect();
         // UnitPolicy reads this spelling before constructing the evaluator.
         cache

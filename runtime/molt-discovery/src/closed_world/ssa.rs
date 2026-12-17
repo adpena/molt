@@ -888,18 +888,19 @@ impl Builder<'_> {
 #[cfg(test)]
 mod tests {
     use super::{ValueDef, build};
-    use crate::closed_world::cfg::{self, Cfg, EffectKind, Event, Names};
+    use crate::closed_world::cfg::{self, Cfg, EffectKind, Event};
     use crate::closed_world::scope::{ScopeId, ScopeTree, Storage};
+    use crate::symbol::LocalSymbols;
     use crate::tree::{Node, NodeId, Tree};
     use crate::{TargetMinor, canonical, lexical, lower, parse_module};
 
-    fn module_graph(source: &str) -> (Tree, Cfg, Names) {
+    fn module_graph(source: &str) -> (Tree, Cfg, LocalSymbols) {
         let target = TargetMinor::from_minor(12).expect("3.12");
         let parsed = parse_module(source, target).expect("the source parses");
         let mut tree = lower::lower_module(parsed.parsed.syntax(), source, parsed.target);
         canonical::canonicalize(&mut tree);
         let scopes = ScopeTree::build(&tree, lexical::module_annotation_execution(&tree, target));
-        let mut names = Names::default();
+        let mut names = LocalSymbols::default();
         let graph = cfg::build(&tree, &scopes, ScopeId::MODULE, &mut names);
         (tree, graph, names)
     }

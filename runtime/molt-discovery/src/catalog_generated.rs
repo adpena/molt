@@ -5,25 +5,73 @@
 
 use molt_python_identity::{Bits, IdentityMask, MemberMask, PythonIdentity, PythonMember};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum DemandProtocol {
-    Call,
-    Getattr,
-    Init,
-    Class,
-    Dict,
-}
-impl DemandProtocol {
-    pub(crate) fn from_source(name: &str) -> Option<Self> {
-        match name {
-            "__call__" => Some(Self::Call),
-            "__getattr__" => Some(Self::Getattr),
-            "__init__" => Some(Self::Init),
-            "__class__" => Some(Self::Class),
-            "__dict__" => Some(Self::Dict),
-            _ => None,
-        }
-    }
+/// Catalog symbols: the same id in every module table and every build.
+pub mod sym {
+    use crate::symbol::Symbol;
+    pub const DUNDER_NAME: Symbol = Symbol::catalog(0);
+    pub const DUNDER_PACKAGE: Symbol = Symbol::catalog(1);
+    pub const DUNDER_SPEC: Symbol = Symbol::catalog(2);
+    pub const DUNDER_PATH: Symbol = Symbol::catalog(3);
+    pub const DUNDER_FILE: Symbol = Symbol::catalog(4);
+    pub const DUNDER_CACHED: Symbol = Symbol::catalog(5);
+    pub const DUNDER_LOADER: Symbol = Symbol::catalog(6);
+    pub const DUNDER_DOC: Symbol = Symbol::catalog(7);
+    pub const DUNDER_BUILTINS: Symbol = Symbol::catalog(8);
+    pub const DUNDER_ALL: Symbol = Symbol::catalog(9);
+    pub const DUNDER_ANNOTATIONS: Symbol = Symbol::catalog(10);
+    pub const DUNDER_ANNOTATE: Symbol = Symbol::catalog(11);
+    pub const DUNDER_CONDITIONAL_ANNOTATIONS: Symbol = Symbol::catalog(12);
+    pub const DUNDER_DICT: Symbol = Symbol::catalog(13);
+    pub const DUNDER_GETATTR: Symbol = Symbol::catalog(14);
+    pub const DUNDER_DIR: Symbol = Symbol::catalog(15);
+    pub const DUNDER_CLASS: Symbol = Symbol::catalog(16);
+    pub const DUNDER_DEBUG: Symbol = Symbol::catalog(17);
+    pub const DUNDER_CALL: Symbol = Symbol::catalog(18);
+    pub const DUNDER_INIT: Symbol = Symbol::catalog(19);
+    /// The spelling of each catalog symbol, by id.
+    pub(crate) const SPELLINGS: [&str; 20] = [
+        "__name__",
+        "__package__",
+        "__spec__",
+        "__path__",
+        "__file__",
+        "__cached__",
+        "__loader__",
+        "__doc__",
+        "__builtins__",
+        "__all__",
+        "__annotations__",
+        "__annotate__",
+        "__conditional_annotations__",
+        "__dict__",
+        "__getattr__",
+        "__dir__",
+        "__class__",
+        "__debug__",
+        "__call__",
+        "__init__",
+    ];
+    /// The module slots every table holds without a source spelling.
+    pub const IMPLICIT_MODULE: [Symbol; 18] = [
+        DUNDER_NAME,
+        DUNDER_PACKAGE,
+        DUNDER_SPEC,
+        DUNDER_PATH,
+        DUNDER_FILE,
+        DUNDER_CACHED,
+        DUNDER_LOADER,
+        DUNDER_DOC,
+        DUNDER_BUILTINS,
+        DUNDER_ALL,
+        DUNDER_ANNOTATIONS,
+        DUNDER_ANNOTATE,
+        DUNDER_CONDITIONAL_ANNOTATIONS,
+        DUNDER_DICT,
+        DUNDER_GETATTR,
+        DUNDER_DIR,
+        DUNDER_CLASS,
+        DUNDER_DEBUG,
+    ];
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DictLookup {

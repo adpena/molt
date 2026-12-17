@@ -10,6 +10,31 @@ template_provider = { module = "string.templatelib", template = "Template", inte
 import_spec_initializing = "_initializing"
 import_spec_attributes = ["__spec__", "__class__", "__path__"]
 
+# Module names the binding analysis and export check consult without a
+# spelling in the source: loader metadata, builtins and export controls.
+# Each one is a catalog symbol (`sym::`), the same id in every module table
+# and every build.
+implicit_module_names = [
+    "__name__",
+    "__package__",
+    "__spec__",
+    "__path__",
+    "__file__",
+    "__cached__",
+    "__loader__",
+    "__doc__",
+    "__builtins__",
+    "__all__",
+    "__annotations__",
+    "__annotate__",
+    "__conditional_annotations__",
+    "__dict__",
+    "__getattr__",
+    "__dir__",
+    "__class__",
+    "__debug__",
+]
+
 # The callables whose call values a source scan follows by call site
 # (`SOURCE_CALLABLE_IDENTITIES`): every intrinsic callable, every public import
 # callable and every native iterator, plus the builtins a scan follows as

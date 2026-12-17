@@ -1106,16 +1106,16 @@ impl<'a> Evaluator<'a> {
         let scope_info = self.table.scopes.scope(self.scope);
         let name = self.table.names.get(var.name);
         let class_lookup = scope_info.kind == ScopeKind::Class
-            && !scope_info.declarations.globals.contains(name.as_ref())
+            && !scope_info.declarations.globals.contains(name)
             && (self.dynamic_namespace || self.tainted_locally_before(at));
         let live_annotation_lookup =
             self.table
                 .scopes
                 .annotation_class(self.scope)
                 .is_some_and(|class| {
-                    !scope_info.declarations.bound.contains(name.as_ref())
-                        && !scope_info.declarations.globals.contains(name.as_ref())
-                        && !class.declarations.globals.contains(name.as_ref())
+                    !scope_info.declarations.bound.contains(name)
+                        && !scope_info.declarations.globals.contains(name)
+                        && !class.declarations.globals.contains(name)
                 });
         if class_lookup || live_annotation_lookup {
             // A dynamic class lookup, or a later read of the live annotation

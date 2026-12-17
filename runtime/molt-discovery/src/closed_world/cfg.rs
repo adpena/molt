@@ -21,14 +21,8 @@
 use std::collections::HashMap;
 
 use crate::closed_world::scope::{ScopeId, ScopeKind, ScopeTree, Storage};
-use crate::facts::intern::{Id, Interner};
+use crate::symbol::{LocalSymbol, LocalSymbols};
 use crate::tree::{Ctx, Node, NodeId, Tree};
-
-/// A name, interned once per module table (I4: the solve compares ids).
-pub type NameId = Id<Box<str>>;
-
-/// The names of one module table.
-pub type Names = Interner<Box<str>>;
 
 /// A dense index of a block in one [`Cfg`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -43,7 +37,7 @@ impl BlockId {
 /// One variable of a scope: a name and where it lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Var {
-    pub name: NameId,
+    pub name: LocalSymbol,
     pub storage: Storage,
     /// The inline comprehension that owns this fast target. A captured
     /// target carries its owner in `Storage::Cell`.
@@ -258,7 +252,7 @@ struct FinallyFrame {
 
 struct Builder<'t> {
     tree: &'t Tree,
-    names: &'t mut Names,
+    names: &'t mut LocalSymbols,
     scopes: &'t ScopeTree,
     scope: ScopeId,
     blocks: Vec<Block>,
@@ -281,7 +275,7 @@ struct Builder<'t> {
 /// [`Event::Define`]; list, set and dict comprehensions are built inline
 /// (PEP 709 semantics: targets isolated, walrus targets bound outside),
 /// generator expressions are nested scopes.
-pub fn build(tree: &Tree, scopes: &ScopeTree, scope: ScopeId, names: &mut Names) -> Cfg {
+pub fn build(tree: &Tree, scopes: &ScopeTree, scope: ScopeId, names: &mut LocalSymbols) -> Cfg {
     let mut builder = Builder {
         tree,
         names,

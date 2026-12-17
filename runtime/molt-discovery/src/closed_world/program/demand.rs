@@ -14,47 +14,13 @@ use super::{
     OwnerQueryError, ProgramInputError, ProgramModule, ProgramScanCache, ReachedProgram,
 };
 use crate::SourceKey;
-use crate::catalog_generated::{
-    DemandPhase, DemandProtocol, ElementProtocol, IMPORT_CALLABLE_IDENTITIES,
-};
+use crate::catalog_generated::{DemandPhase, ElementProtocol, IMPORT_CALLABLE_IDENTITIES};
 use crate::closed_world::partitions::{ParameterClass, UNMATCHED_ARGUMENT};
 use crate::closed_world::premise::{CallbackWritable, PolicyReads};
 use crate::closed_world::scan::{Declaration, FunctionKind, ImportedMember, UnitScan};
 use crate::closed_world::transfer::{Selector, SourceCall, SourceClass, UnitPolicyInputs};
-use crate::facts::intern::{Id, Interner};
+use crate::symbol::{Symbol, Symbols, sym};
 use crate::tree::Tree;
-
-/// A program name is either a protocol operation or a dense source name.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Name {
-    Protocol(DemandProtocol),
-    Source(Id<Box<str>>),
-}
-
-impl Name {
-    fn index(self) -> (bool, usize) {
-        match self {
-            Self::Protocol(role) => (false, role as usize),
-            Self::Source(id) => (true, id.index()),
-        }
-    }
-}
-
-#[derive(Default)]
-struct Names(Interner<Box<str>>);
-
-impl Names {
-    fn intern(&mut self, name: &str) -> Name {
-        DemandProtocol::from_source(name)
-            .map_or_else(|| Name::Source(self.0.intern_str(name)), Name::Protocol)
-    }
-
-    fn find(&self, name: &str) -> Option<Name> {
-        DemandProtocol::from_source(name)
-            .map(Name::Protocol)
-            .or_else(|| self.0.find(name).map(Name::Source))
-    }
-}
 
 /// What one origin of a class member is, which fixes what a call through
 /// an instance binds (design 78, 5.6).
@@ -120,7 +86,7 @@ enum Binding {
 
 #[derive(Debug)]
 struct Member {
-    name: Name,
+    name: Symbol,
     kind: MemberKind,
     origins: Option<Vec<SourceKey>>,
 }
@@ -135,12 +101,12 @@ struct ClassFacts {
     implicit: HashSet<SourceKey>,
     /// The body's own `def` and `class` statements by the name they bind,
     /// in name order.
-    defined: Vec<(Name, SourceKey)>,
+    defined: Vec<(Symbol, SourceKey)>,
     open: bool,
 }
 
 impl ClassFacts {
-    fn member(&self, name: Name) -> Option<&Member> {
+    fn member(&self, name: Symbol) -> Option<&Member> {
         self.members
             .binary_search_by_key(&name.index(), |member| member.name.index())
             .ok()
@@ -148,7 +114,7 @@ impl ClassFacts {
     }
 
     /// The body's definitions that bind `name`.
-    fn defined(&self, name: Name) -> impl Iterator<Item = SourceKey> + '_ {
+    fn defined(&self, name: Symbol) -> impl Iterator<Item = SourceKey> + '_ {
         let start = self
             .defined
             .partition_point(|(defined, _)| defined.index() < name.index());
@@ -160,8 +126,8 @@ impl ClassFacts {
 
     /// Every name the class binds: its namespace members and the names of
     /// its body's definitions.
-    fn names(&self) -> Vec<Name> {
-        let mut names: Vec<Name> = self
+    fn names(&self) -> Vec<Symbol> {
+        let mut names: Vec<Symbol> = self
             .members
             .iter()
             .map(|member| member.name)
@@ -443,15 +409,15 @@ struct SourceDemands {
         Option<crate::string_set::StringSet>,
     )>,
     has_mapping_source: bool,
-    names: Names,
+    names: Symbols,
     /// Join module slots to program identities once as each immutable
     /// initializer enters this solve. Demand grows only by adding modules.
-    published: HashMap<ModuleId, HashMap<Name, usize>>,
+    published: HashMap<ModuleId, HashMap<Symbol, usize>>,
     sites: Vec<Site>,
     /// A reached call and the conditional import transfer selected by its callee.
     imports: Vec<(usize, usize)>,
     /// Pending import bindings drain when the provider is first reached.
-    unbound: HashMap<Name, Vec<(Value, Option<Name>)>>,
+    unbound: HashMap<Symbol, Vec<(Value, Option<Symbol>)>>,
     /// A newly reached import sink wakes only sites that call it.
     callers: HashMap<Callable, BTreeSet<(usize, Binding)>>,
     refinements: Vec<(Callable, usize, Binding)>,
@@ -473,8 +439,8 @@ struct SourceDemands {
     /// call's operands do not bind directly.
     operands: BTreeSet<(Operand, Option<(ModuleId, SourceKey)>)>,
     /// Member selections: the name and the value that receives the member.
-    selects: Vec<(Name, Value)>,
-    select_ids: HashMap<(Name, Value), usize>,
+    selects: Vec<(Symbol, Value)>,
+    select_ids: HashMap<(Symbol, Value), usize>,
     classes: HashMap<Callable, Arc<ClassFacts>>,
     /// Each `classmethod` or `staticmethod` descriptor: what it binds and
     /// the functions it holds.
@@ -485,10 +451,10 @@ struct SourceDemands {
     /// instance calls them with no call site, as a protocol calls a dunder.
     accessors: HashSet<Callable>,
     /// The calls dispatched by each member name (`UnitScan::member_calls`).
-    member_sites: HashMap<Name, Vec<usize>>,
+    member_sites: HashMap<Symbol, Vec<usize>>,
     /// The live classes that define each member name. A class going live
     /// dispatches every pending call on its members: the fixed point.
-    implementers: HashMap<Name, Vec<Callable>>,
+    implementers: HashMap<Symbol, Vec<Callable>>,
     /// Classes available for dispatch at reached member calls.
     live: HashSet<Callable>,
     escaped_modules: HashSet<ModuleId>,
@@ -537,10 +503,8 @@ impl SourceDemands {
                 || write.names.as_ref().is_none_or(|names| {
                     names.iter().any(|name| {
                         matches!(
-                            DemandProtocol::from_source(name),
-                            Some(
-                                DemandProtocol::Class | DemandProtocol::Dict | DemandProtocol::Init
-                            )
+                            self.names.find(name),
+                            Some(sym::DUNDER_CLASS | sym::DUNDER_DICT | sym::DUNDER_INIT)
                         )
                     })
                 })
@@ -552,8 +516,8 @@ impl SourceDemands {
         }
         for attr in &scan.attributes {
             if matches!(
-                DemandProtocol::from_source(&attr.name),
-                Some(DemandProtocol::Dict | DemandProtocol::Init | DemandProtocol::Class)
+                self.names.find(&attr.name),
+                Some(sym::DUNDER_DICT | sym::DUNDER_INIT | sym::DUNDER_CLASS)
             ) {
                 for &receiver in &attr.receivers {
                     expose(receiver, attr.source);
@@ -779,7 +743,7 @@ impl SourceDemands {
             })
             .collect();
         members.sort_by_key(|member| member.name.index());
-        let mut defined: Vec<(Name, SourceKey)> = class
+        let mut defined: Vec<(Symbol, SourceKey)> = class
             .defined
             .iter()
             .map(|(name, key)| (self.names.intern(name), *key))
@@ -802,7 +766,7 @@ impl SourceDemands {
     /// The may-origins of member `name` of a class: what the namespace facts
     /// name, or, when they cannot name its value, the body's definitions of
     /// that name. A function a descriptor holds is reached through it.
-    fn member_origins(&self, class: Callable, name: Name) -> Vec<SourceKey> {
+    fn member_origins(&self, class: Callable, name: Symbol) -> Vec<SourceKey> {
         let (module, _) = class;
         let Some(facts) = self.classes.get(&class) else {
             return Vec::new();
@@ -825,7 +789,7 @@ impl SourceDemands {
 
     /// A call dispatched by `name` may select the member `name` of a live
     /// class: each origin flows to the callee its kind binds.
-    fn dispatch(&mut self, site: usize, class: Callable, name: Name) {
+    fn dispatch(&mut self, site: usize, class: Callable, name: Symbol) {
         let (module, _) = class;
         for origin in self.member_origins(class, name) {
             let callee = self.origin_kind(module, origin).instance_callee(site);
@@ -1102,7 +1066,7 @@ impl SourceDemands {
             self.refinements
                 .extend(std::mem::take(&mut self.awaiting_literal));
         }
-        let by_name: HashMap<Name, ModuleId> = graph
+        let by_name: HashMap<Symbol, ModuleId> = graph
             .keys()
             .map(|&id| (self.names.intern(inputs[&id].name), id))
             .collect();
@@ -1113,15 +1077,15 @@ impl SourceDemands {
                 publications.get(&id).map(Arc::as_ref)
             {
                 self.published.entry(id).or_insert_with(|| {
-                    inputs[&id]
-                        .source
-                        .table()
-                        .names
-                        .values()
+                    // The provider joins the build once; its slots relocate
+                    // by array index.
+                    let relocation = self.names.join(&inputs[&id].source.table().names);
+                    relocation
+                        .symbols()
                         .zip(names)
                         .enumerate()
-                        .filter_map(|(slot, (spelling, entry))| {
-                            entry.as_ref().map(|_| (self.names.intern(spelling), slot))
+                        .filter_map(|(slot, (symbol, entry))| {
+                            entry.as_ref().map(|_| (symbol, slot))
                         })
                         .collect()
                 });
@@ -1214,7 +1178,7 @@ impl SourceDemands {
                         let site = match usage {
                             Use::Select(select) => {
                                 let (name, target) = self.selects[select];
-                                if name == Name::Protocol(DemandProtocol::Class) {
+                                if name == sym::DUNDER_CLASS {
                                     // The inherited class descriptor can return the
                                     // receiver's class. Carry that origin through aliases
                                     // to the same mutation and escape uses as a direct
@@ -1524,7 +1488,7 @@ impl SourceDemands {
             });
             let initializer =
                 class
-                    .member(Name::Protocol(DemandProtocol::Init))
+                    .member(sym::DUNDER_INIT)
                     .and_then(|member| match member.origins.as_deref() {
                         Some([function]) if function.kind == SourceKind::FunctionDef => {
                             Some(*function)
@@ -1571,9 +1535,9 @@ struct Members<'a, 'm> {
     publications: &'a HashMap<ModuleId, Arc<InitializerPublication>>,
     graph: &'a BTreeMap<ModuleId, ModuleDiscovery>,
     /// Each reached module by its dotted name.
-    by_name: HashMap<Name, ModuleId>,
+    by_name: HashMap<Symbol, ModuleId>,
     /// Each reached submodule by its parent and its last name component.
-    children: HashMap<(ModuleId, Name), ModuleId>,
+    children: HashMap<(ModuleId, Symbol), ModuleId>,
     /// Each reached module's reached submodules.
     submodules: HashMap<ModuleId, Vec<ModuleId>>,
     declarations: &'a HashMap<Callable, Declaration>,
@@ -1608,12 +1572,12 @@ impl SourceDemands {
         &self,
         module: ModuleId,
         names: &'b [Option<super::publication::ExitBinding>],
-        name: Name,
+        name: Symbol,
     ) -> Option<&'b super::publication::ExitBinding> {
         names[*self.published[&module].get(&name)?].as_ref()
     }
 
-    fn select(&mut self, name: Name, target: Value) -> usize {
+    fn select(&mut self, name: Symbol, target: Value) -> usize {
         let key = (name, target);
         if let Some(&id) = self.select_ids.get(&key) {
             return id;
@@ -1665,7 +1629,7 @@ impl SourceDemands {
         members: &Members<'_, '_>,
         base: &str,
         target: Value,
-        member: Option<Name>,
+        member: Option<Symbol>,
     ) {
         let name = self.names.intern(base);
         if let Some(&provider) = members.by_name.get(&name) {
@@ -1675,7 +1639,7 @@ impl SourceDemands {
         }
     }
 
-    fn bind_provider(&mut self, root: Callable, target: Value, member: Option<Name>) {
+    fn bind_provider(&mut self, root: Callable, target: Value, member: Option<Symbol>) {
         if let Some(name) = member {
             let select = self.select(name, target);
             self.flow
@@ -1725,9 +1689,8 @@ impl SourceDemands {
                                 .register(Value::Source(module, star.alias), Use::Select(select));
                         }
                     }
-                    if name != Name::Protocol(DemandProtocol::Getattr)
-                        && let Some(getattr) =
-                            self.binding(module, names, Name::Protocol(DemandProtocol::Getattr))
+                    if name != sym::DUNDER_GETATTR
+                        && let Some(getattr) = self.binding(module, names, sym::DUNDER_GETATTR)
                     {
                         for &declaration in &getattr.declarations {
                             self.flow.register(
@@ -1786,7 +1749,7 @@ impl SourceDemands {
             }
             // Calling a function's `__call__` calls the function.
             SourceKind::FunctionDef | SourceKind::AsyncFunctionDef | SourceKind::Lambda
-                if name == Name::Protocol(DemandProtocol::Call) =>
+                if name == sym::DUNDER_CALL =>
             {
                 self.flow.publish(target, origin);
             }
@@ -2013,7 +1976,7 @@ impl SourceDemands {
                 // Exposing the mapping permits writes without an attribute
                 // store, including through aliases retained by other code.
                 for attr in &unit.scan.attributes {
-                    if DemandProtocol::from_source(&attr.name) == Some(DemandProtocol::Dict) {
+                    if self.names.find(&attr.name) == Some(sym::DUNDER_DICT) {
                         for &key in &attr.receivers {
                             for receiver in self.flow.instances(Value::Source(id, key)) {
                                 expose(receiver);
@@ -2273,6 +2236,13 @@ impl ProgramScanCache {
         });
         let mut receivers = demands.receiver_facts();
         let member_write_operands = demands.member_writers(&program.discovered, &mut receivers);
+        evaluation.build_join += demands.names.joined();
+        evaluation.tree_intern = program
+            .discovered
+            .keys()
+            .filter_map(|id| modules.get(id))
+            .map(|module| module.source.table().names.interned())
+            .sum();
         Ok(DemandDiscovery {
             mapping_writes: demands.mapping_writes(),
             modules: program.discovered,
