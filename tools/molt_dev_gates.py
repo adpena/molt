@@ -175,11 +175,14 @@ class GateVerdict(StrEnum):
     REFUSED = "refused"
     UNREACHED = "unreached"
     CANCELLED = "cancelled"
+    SKIPPED = "skipped"
 
     @classmethod
-    def decide(cls, status: object, scope: object = None) -> GateVerdict:
+    def decide(cls, record: Mapping[str, object]) -> GateVerdict:
         """Admit the executor's wire status and scope together, failing closed."""
-        match status, scope:
+        match record.get("status"), record.get("failure_scope"):
+            case "skipped", _:
+                return cls.SKIPPED
             case "cancelled", _:
                 return cls.CANCELLED
             case "unreached", _:
@@ -1350,10 +1353,16 @@ def recorded_gate_history(
             if not record.get("argv"):
                 continue
             key = gate_cost_key(record["argv"])
-            if record.get("status") == "success":
+            # Timing history is advisory and never admits a pass. It has
+            # only command status, without an executor failure scope.
+            try:
+                outcome = GateVerdict(record.get("status"))
+            except ValueError:
+                continue
+            if outcome is GateVerdict.PASSED:
                 seconds.setdefault(key, float(record.get("duration_seconds") or 0.0))
             elif not (
-                record.get("status") == "failure"
+                outcome is GateVerdict.FAILED
                 and (record.get("guard_outcome") or {}).get("descendants_closed")
                 is True
                 and type(record.get("build_growth_bytes")) is int
@@ -2514,7 +2523,7 @@ def _run_serial_gate(
             )
     # A cancelled gate reached no outcome; as in an executor block, its time
     # is no gate's result.
-    verdict = GateVerdict.decide(classified["status"], classified["failure_scope"])
+    verdict = GateVerdict.decide(classified)
     if not collection and verdict is not GateVerdict.CANCELLED:
         gate_seconds.append((elapsed, shown))
         runtime.exit_codes[shown] = rc
@@ -2553,7 +2562,7 @@ def _run_serial_gate(
             (shown,),
             {ordinal: max(guard.violation.rss_kb * 1024, outcome.peak_rss_bytes or 0)},
         )
-    if verdict in (GateVerdict.REFUSED, GateVerdict.UNREACHED):
+    if verdict not in (GateVerdict.PASSED, GateVerdict.FAILED):
         raise DriverError(f"gate runner stopped: {classified['failure_reason']}")
     if verdict is GateVerdict.FAILED:
         runtime.say(f"    gate: {shown}")
@@ -3162,6 +3171,8 @@ def _run_executor_block(
     wall = time.monotonic() - block_started
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     records = {record["id"]: record for record in receipt.get("commands", ())}
+    for record in records.values():
+        record["status"] = GateVerdict.decide(record)
 
     def stopped(where: str) -> DriverError:
         # The runner, not the candidate, stopped the block.
@@ -3182,16 +3193,16 @@ def _run_executor_block(
     for command in commands:
         outcome = outcomes.get(command.id)
         record = records.get(command.id, {})
-        status = record.get("status")
+        verdict: GateVerdict = record.get("status", GateVerdict.REFUSED)
         shown = display(command.gate.command)
-        if status in {"cancelled", "skipped"} and not isinstance(
+        if verdict in (GateVerdict.CANCELLED, GateVerdict.SKIPPED) and not isinstance(
             outcome, BaseException
         ):
             # Only a stop caused elsewhere cancels a gate; it never passed.
             # Its guard's closure verdict is evidence, never the block's.
             cleanup = record.get("cancellation_cleanup")
             runtime.say(
-                f"    gate {status}: {shown}"
+                f"    gate {verdict}: {shown}"
                 + (f" (guard cleanup: {cleanup})" if cleanup else "")
             )
             if cleanup:
@@ -3216,7 +3227,6 @@ def _run_executor_block(
         # that changed it reports the canonical clean-source refusal.
         if record.get("source_changed") is True:
             runtime.check_source()
-        verdict = GateVerdict.decide(status, record.get("failure_scope"))
         if verdict in (GateVerdict.REFUSED, GateVerdict.FAILED):
             if verdict is GateVerdict.REFUSED:
                 control_failures.append(f"at {shown}: {record.get('failure_reason')}")
@@ -3235,7 +3245,7 @@ def _run_executor_block(
             continue
         if verdict is not GateVerdict.PASSED:
             control_failures.append(
-                f"at {shown}: {record.get('failure_reason') or status}"
+                f"at {shown}: {record.get('failure_reason') or verdict}"
             )
             continue
         runtime.passed.append(command.gate)
@@ -3248,7 +3258,8 @@ def _run_executor_block(
         and not runner_errors
         and not control_failures
         and all(
-            record.get("status") in {"success", "cancelled", "skipped"}
+            record["status"]
+            in (GateVerdict.PASSED, GateVerdict.CANCELLED, GateVerdict.SKIPPED)
             and record.get("cancellation_cleanup") is None
             for record in records.values()
         )
@@ -3264,7 +3275,10 @@ def _run_executor_block(
     # queue bisects; a runner or guard fault seen after it is evidence on
     # that failure, never a stop in its place (HF-605).
     trigger = receipt.get("execution", {}).get("failure_trigger")
-    if trigger is not None and trigger.get("failure_scope") == "partition":
+    if (
+        trigger is not None
+        and records[trigger["command_id"]]["status"] is GateVerdict.FAILED
+    ):
         command = next(
             command for command in commands if command.id == trigger["command_id"]
         )

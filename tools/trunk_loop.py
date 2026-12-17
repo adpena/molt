@@ -126,18 +126,32 @@ class TerminalStatus(StrEnum):
     INFRASTRUCTURE = "infrastructure"  # the run stopped before a verdict
 
 
+def run_state(record: Mapping[str, object]) -> RunState:
+    state = record["state"]
+    return state if isinstance(state, RunState) else RunState(state)
+
+
+def read_run(path: Path) -> dict:
+    """Decode the run state once when admitting the local or remote record."""
+    record = json.loads(path.read_bytes())
+    if not isinstance(record, dict) or "state" not in record:
+        raise ValueError(f"{path}: missing run state")
+    record["state"] = run_state(record)
+    return record
+
+
 class InvalidRunTransition(RuntimeError):
     """A run record was asked to take an edge its lifecycle does not have."""
 
 
 def transition(record: dict, target: RunState, **fields: object) -> None:
     """Move ``record`` to ``target`` with ``fields``, or refuse the edge."""
-    current = RunState(record["state"])
+    current = run_state(record)
     if target not in RUN_TRANSITIONS[current]:
         raise InvalidRunTransition(
             f"{record.get('run_id')}: {current} -> {target} is not a run transition"
         )
-    record.update(state=target.value, **fields)
+    record.update(state=target, **fields)
 
 
 def failure_text(exc: BaseException) -> str:
@@ -174,7 +188,7 @@ def _backing_records(
     for commit, owner in backing.lima_runs():
         path = runs / commit / host / "runs" / owner / "run.json"
         try:
-            record = json.loads(path.read_bytes())
+            record = read_run(path)
         except (OSError, ValueError):
             continue
         if not (
@@ -186,7 +200,6 @@ def _backing_records(
             and isinstance(record.get("host"), dict)
             and record["host"].get("name") == host
             and record.get("lima_backing_device") == backing.device
-            and isinstance(record.get("state"), str)
         ):
             continue
         yield path, record
@@ -235,14 +248,14 @@ def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None
     for path, record in _backing_records(backing, runs, host):
         owner = record["run_id"]
         if (
-            record["state"] == RunState.LAUNCHED
+            record["state"] is RunState.LAUNCHED
             and lease_state(path) is LeaseState.RELEASED
         ):
             try:
                 collect(path, wait=False)
             except (WorkerVanished, OSError, RuntimeError, ValueError) as exc:
                 print(f"trunk-loop: hold {owner}: {exc}", file=sys.stderr)
-            record = json.loads(path.read_bytes())
+            record = read_run(path)
         if record["state"] in _TERMINAL_RUN_STATES:
             _release_lima_reservation(path, record)
 
@@ -264,7 +277,7 @@ def _open_run_marker(record_path: Path) -> Path:
 
 def _write_run_record(path: Path, record: dict) -> None:
     write_json(path, record)
-    if not RUN_TRANSITIONS[RunState(record["state"])]:
+    if not RUN_TRANSITIONS[record["state"]]:
         _release_lima_reservation(path, record)
 
 
@@ -1855,7 +1868,7 @@ def start(
             "cells": args.cell,
             "run_id": run_id,
             "created_at": datetime.now(UTC).isoformat(),
-            "state": RunState.PREPARING.value,
+            "state": RunState.PREPARING,
         }
         if (estimate := getattr(args, "expected_seconds", None)) is not None:
             record["cost_seconds"] = estimate
@@ -2272,8 +2285,8 @@ def cancel(record_path: Path, *, reason: str) -> RunState | None:
             return _cancel_leased(record_path, reason=reason)
         finally:
             _release_file_lock(handle)
-    record = json.loads(record_path.read_text(encoding="utf-8"))
-    state = RunState(record["state"])
+    record = read_run(record_path)
+    state = record["state"]
     if state in {RunState.CANCELLED, RunState.COLLECTED, RunState.VANISHED}:
         return state
     if state is not RunState.LAUNCHED:
@@ -2321,8 +2334,8 @@ def _stop_leased(
 
 
 def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
-    record = json.loads(record_path.read_text(encoding="utf-8"))
-    state = RunState(record["state"])
+    record = read_run(record_path)
+    state = record["state"]
     if state in {RunState.CANCELLED, RunState.COLLECTED, RunState.VANISHED}:
         return state
     if state is not RunState.LAUNCHED:
@@ -2343,9 +2356,7 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
     if terminal is not None:
         try:
             _collect_live(record_path, record)
-            return RunState(
-                json.loads(record_path.read_text(encoding="utf-8"))["state"]
-            )
+            return read_run(record_path)["state"]
         except ResultRefused as exc:
             # The caller abandons this run, and its worker is done: a refused
             # result still closes the run, or every later start collects it.
@@ -2665,17 +2676,17 @@ def collect(
     inventory: tuple[cross_run.Host, ...] | None = None,
     limit: RunLimit = RunLimit(),
 ) -> int:
-    record = json.loads(record_path.read_text(encoding="utf-8"))
-    if not RUN_TRANSITIONS[RunState(record["state"])]:
+    record = read_run(record_path)
+    if not RUN_TRANSITIONS[record["state"]]:
         _release_lima_reservation(record_path, record)
-    if RunState(record["state"]) is RunState.COLLECTED and "landing" in record:
+    if record["state"] is RunState.COLLECTED and "landing" in record:
         # Landing replay only reads the durable local archive.
         return _recorded_collection(record_path, record, inventory=inventory)
     # A poll can collect a finished result or act on a cancellation, so it
     # needs the same ownership as a waiting collector.
     with collector_lease(record_path):
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-        match RunState(record["state"]):
+        record = read_run(record_path)
+        match record["state"]:
             case RunState.COLLECTED:
                 return _recorded_collection(record_path, record, inventory=inventory)
             case RunState.VANISHED:
@@ -3042,7 +3053,7 @@ def retire_remote_run(
     admitted host. A standalone recovery without that snapshot validates its
     destructive retirement against the current local inventory.
     """
-    if RunState(record["state"]) not in _TERMINAL_RUN_STATES:
+    if record["state"] not in _TERMINAL_RUN_STATES:
         raise InvalidRunTransition(
             f"{record['run_id']}: only a terminal run retires its allocations"
         )
@@ -3115,8 +3126,7 @@ def _retire_allocations(
         (record["controller"], record["controller_commit"]),
     ]
     never_launched = (
-        RunState(record["state"]) is RunState.ABANDONED
-        and "launch_attempted_at" not in record
+        record["state"] is RunState.ABANDONED and "launch_attempted_at" not in record
     )
     if not never_launched and host.os is not authorities().HostOS.LINUX:
         return RemoteRetirement.DEFERRED, "host has no inherited farm slot lock"
@@ -3262,7 +3272,7 @@ def retire_terminal_runs(
     for marker in sorted((trunk / OPEN_RUNS / host_name).glob("*")):
         record_path = trunk / marker.read_text(encoding="utf-8")
         try:
-            record = json.loads(record_path.read_text(encoding="utf-8"))
+            record = read_run(record_path)
         except FileNotFoundError:
             print(
                 f"trunk-loop: open run {marker.name} has no record; "
@@ -3272,10 +3282,10 @@ def retire_terminal_runs(
             continue
         if record.get("schema") != SCHEMA:
             continue
-        state = record.get("state")
+        state = record["state"]
         ownership = LeaseState.UNOBSERVED
         if state in {RunState.LAUNCHED, RunState.PREPARING}:
-            lease = COLLECTOR_LEASE if state == RunState.LAUNCHED else STARTER_LEASE
+            lease = COLLECTOR_LEASE if state is RunState.LAUNCHED else STARTER_LEASE
             try:
                 ownership = lease_state(record_path, lease=lease)
             except OSError as exc:
@@ -3287,7 +3297,7 @@ def retire_terminal_runs(
                     file=sys.stderr,
                 )
                 continue
-        if state == RunState.LAUNCHED:
+        if state is RunState.LAUNCHED:
             launched = datetime.fromisoformat(record["launch_attempted_at"])
             ended = now > launched + ORPHANED_RUN_AGE
             try:
@@ -3297,13 +3307,10 @@ def retire_terminal_runs(
                 print(
                     f"trunk-loop: orphaned {record['run_id']}: {exc}", file=sys.stderr
                 )
-            record = json.loads(record_path.read_text(encoding="utf-8"))
-        elif state == RunState.PREPARING and ownership is LeaseState.RELEASED:
+            record = read_run(record_path)
+        elif state is RunState.PREPARING and ownership is LeaseState.RELEASED:
             record = _after_starter(record_path, now)
-        try:
-            terminal = RunState(record["state"]) in _TERMINAL_RUN_STATES
-        except ValueError:
-            continue
+        terminal = record["state"] in _TERMINAL_RUN_STATES
         retired = (record.get("remote_retirement") or {}).get("status")
         if terminal:
             _release_lima_reservation(record_path, record)
@@ -3321,7 +3328,7 @@ def retire_record(
     record_path: Path, *, inventory: tuple[cross_run.Host, ...] | None = None
 ) -> RemoteRetirement:
     with collector_lease(record_path):
-        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record = read_run(record_path)
         return retire_remote_run(record_path, record, inventory=inventory)
 
 
@@ -3347,8 +3354,8 @@ def start_retirement(record_path: Path, *, inventory_path: Path) -> None:
 
 def _after_starter(record_path: Path, now: datetime) -> dict:
     """Read the starter's last word once its OS lease has closed."""
-    record = json.loads(record_path.read_text(encoding="utf-8"))
-    if record["state"] == RunState.PREPARING and "launch_attempted_at" not in record:
+    record = read_run(record_path)
+    if record["state"] is RunState.PREPARING and "launch_attempted_at" not in record:
         transition(
             record,
             RunState.ABANDONED,
@@ -3374,7 +3381,7 @@ def finish_collection(
             collect(record_path, inventory=inventory)
         except (RunCancelled, WorkerVanished) as exc:
             print(f"trunk-loop: {record_path}: {exc}", file=sys.stderr)
-            if RunState(json.loads(record_path.read_text())["state"]) not in (
+            if read_run(record_path)["state"] not in (
                 RunState.CANCELLED,
                 RunState.VANISHED,
             ):
@@ -4339,7 +4346,7 @@ def retain_linux_slot(stage: Path, lock: _FileLockHandle) -> None:
 def launch_worker(record_path: Path) -> int:
     """A process launcher can hand its worker to the same Linux service."""
     stage = record_path.parent
-    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record = read_run(record_path)
     host, _ = transfer_for_record(record)
     if host.os is not authorities().HostOS.LINUX:
         return worker(record_path)
@@ -4437,7 +4444,7 @@ def worker(record_path: Path) -> int:
     # PowerShell redirection (which writes UTF-16) and no inherited SSH pipe.
     bind_standard_streams(stage / "worker.log")
     authorities()
-    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record = read_run(record_path)
     host, _ = transfer_for_record(record)
     inherited_slot = host.os is authorities().HostOS.LINUX
     status = TerminalStatus.INFRASTRUCTURE

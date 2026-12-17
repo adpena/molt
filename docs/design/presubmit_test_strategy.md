@@ -714,6 +714,7 @@ classifies the evidence once. Readers use that decision through publication.
 | --- | --- | --- |
 | Admission lacks an input, capacity or proof of closure | Refused(reason) | Stop and name the missing evidence |
 | The host cannot be reached | Unreached(host) | Report that observation once |
+| The executor omits work after a stop | Skipped | Leave that obligation unsatisfied |
 | The owner stops work, including at the budget | Cancelled(by) | Preserve completed proofs and stop |
 | A closed command reports failure | Failed(evidence) | Keep its diagnostics and block |
 | A closed command succeeds for its admitted inputs | Passed(key) | Only this exact key may satisfy another selection |
@@ -729,6 +730,21 @@ release before reading the starter's final record. A missing lease proves
 nothing. The collector takes its own exclusive lease for any remaining work.
 The run owns remote retirement and reports its errors separately. A cleanup
 error cannot replace a test verdict. The queue admits no partial precheck.
+
+#### Admitting gate declarations (HF-1310, pending)
+
+Land the pinned controller reader before changing the plan. Resolve each
+command's declaration from its plan row or the selector's data contract.
+A rule name, scheduling class or unknown pytest node supplies no scope.
+Refuse the command and name the missing input before lookup. Never execute
+candidate code to obtain a declaration. Use Git identities for files and
+traversed directories, both sides for a diff, and the actual log range for
+history. A pass needs the same admitted tools, effective profile, execution
+cell, environment and command at every stage. Check each selected key at
+the hook, including remote executions in their own cell. Keep the last two
+distinct passes per normalized command in the result writer. An absent
+pass cannot authorize a commit. Product consumers still require the actual
+outputs. File and environment reads inside opaque children remain unverified.
 
 ### Implementation progress on 2026-12-14
 

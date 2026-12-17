@@ -190,11 +190,10 @@ class PostsubmitHold:
             case PostsubmitCustody.GUARD:
                 return _postsubmit_custody_blocker(paths.postsubmit_sandbox) is None
             case PostsubmitCustody.FARM:
-                from tools.trunk_loop import LeaseState, RunState, lease_state
+                from tools.trunk_loop import LeaseState, RunState, lease_state, read_run
 
-                record = json.loads(self.path.read_text(encoding="utf-8"))
                 return (
-                    RunState(record["state"])
+                    read_run(self.path)["state"]
                     in {
                         RunState.CANCELLED,
                         RunState.COLLECTED,
@@ -793,8 +792,7 @@ def _probe_at(
             scratch_receipt is not None
             and not Path(str(scratch_receipt)).is_relative_to(scratch)
         )
-        or GateVerdict.decide(verdict["status"], verdict["failure_scope"])
-        not in (GateVerdict.PASSED, GateVerdict.FAILED)
+        or GateVerdict.decide(verdict) not in (GateVerdict.PASSED, GateVerdict.FAILED)
         or result.child_returncode != result.returncode
         or result.timed_out
     ):

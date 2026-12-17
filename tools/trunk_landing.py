@@ -654,16 +654,17 @@ def _find_collected_landing(root: Path) -> CollectedLanding | None:
         TerminalStatus,
         _result_zip,
         archive_restore_lease,
+        read_run,
         verified_collected_archive,
     )
 
     for path in sorted((root / "runs").glob("*/run.json"), reverse=True):
         try:
-            run = json.loads(path.read_text(encoding="utf-8"))
+            run = read_run(path)
             prior = run.get("landing")
             terminal = run.get("terminal", {})
             if (
-                run.get("state") != RunState.COLLECTED
+                run["state"] is not RunState.COLLECTED
                 or terminal.get("status") != TerminalStatus.SUCCESS
                 or terminal.get("commit") != run.get("commit")
                 or terminal.get("run_id") != path.parent.name
@@ -992,8 +993,7 @@ def _cancel_abandoned(record_path: Path, reason: str) -> bool:
     from tools import trunk_loop
 
     try:
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-        state = trunk_loop.RunState(record["state"])
+        state = trunk_loop.read_run(record_path)["state"]
         if state is trunk_loop.RunState.LAUNCHED:
             state = trunk_loop.cancel(record_path, reason=reason)
         return state in {
