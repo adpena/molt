@@ -2491,6 +2491,158 @@ Each slice is one commit with the eight-program table.
 - Intern only at the analyses that compare. That leaves `Box<str>` in the
   tree and a string hash at every query site.
 
+### One release writer: reference custody as a state machine
+
+Owner, 2026-12-17: "Sounds like a lot of implicit state machines over the
+past 72 hours." A reference's custody is a lifecycle, and today the
+presence of an op encodes it. This section names the states, gives the one
+transition function, and makes a second release writer unwritable. The
+rule is "Implicit state machines" (HF-1030) in
+`docs/design/foundation/typed_identity_state_machines.md`.
+
+#### The defect class
+
+HF-492: a `for` loop whose body always breaks released its iterator at the
+first `next()`. The unreachable back edge left that step as the last SSA
+use, and drop insertion releases at the last use. The fix added a second
+writer. Today one iterator reference has three actors:
+
+| Path | Actor | What it does |
+| --- | --- | --- |
+| Normal loop exit | front end, `_emit_iter_loop` | emits `DEC_REF` after the exit |
+| Exceptional exit | drop insertion, exception landings | releases the owned root |
+| Fused generator | `generator_fusion` | deletes the front end's `DEC_REF` (`exit_release` role) |
+
+Drop insertion keeps its own last-use release out of the way only because
+rail 3 treats any pre-existing `DecRef` as path-authoritative. The custody
+state lives in whether an op exists. A Rust front end that lowers `for`
+would have to port the `DEC_REF`, which is porting, not distilling.
+
+The iterator is one client. The census of release writers on
+`hf1306-tip` (`e3e3840860`):
+
+| Writer | Sites | CPython event it stands for |
+| --- | ---: | --- |
+| front end `_emit_drop_owned_value` | 7 | `for` iterator pop (END_FOR/POP_TOP), scope-exit unbind, rebinding a cell or local (STORE_FAST), awaiter pop in an async generator |
+| drop insertion | 1 pass | last use, Python boundaries, exception landings |
+| `native_iterator/credit.rs` | 1 | normal-side end of a native iterator credit |
+
+Every other TIR `DecRef` construction is in a test module.
+
+#### States and the one transition function
+
+A reference that some value holds is in exactly one state:
+
+```rust
+enum Custody {
+    /// An SSA temporary: released at its last use.
+    Temporary,
+    /// CPython holds it on the value stack across a region: a `for`
+    /// iterator (GET_ITER), a `with` manager's exit (BEFORE_WITH), an
+    /// `async for` iterator (GET_AITER), a `yield from` subject (SEND).
+    Stack(RegionId),
+    /// A Python name holds it: released when the name is rebound, deleted
+    /// or its scope ends.
+    Bound(BindingId),
+    /// A frame slot owns it (a generator expression's `.0`).
+    Frame(SlotId),
+    /// Ownership moved into an operand that adopts it.
+    Transferred,
+    /// The object never materializes (a fused generator's iterator).
+    Dissolved,
+    Released,
+}
+```
+
+`Custody` is a column that `ownership_lattice_min` fills for each alias
+root, beside `DropEligibility`. The producers set the first state: the
+front end marks a stack value's region and a name's binding; it emits no
+release. The one transition to `Released` is drop insertion's
+`release(root, exit)`, called once for each exit of the state's boundary:
+
+| From | Boundary | Exits drop insertion releases on |
+| --- | --- | --- |
+| `Temporary` | the last use | after the use, or on the arc where it dies |
+| `Stack(r)` | region `r` | every arc that leaves `r`: exhaustion, `break`, `return`, and each exception landing |
+| `Bound(b)` | the binding's live range | rebind, `del`, scope exit, exception landings |
+| `Frame(s)` | the frame | the frame's own teardown |
+| `Transferred`, `Dissolved` | none | never |
+
+Other passes own the other transitions. `generator_fusion` moves
+`Stack(r)` to `Dissolved` when it elides the frame. A call that adopts an
+operand moves it to `Transferred` (`transfers.rs`). Neither pass deletes
+or writes a release; drop insertion reads the final state.
+
+This also fixes the HF-492 shape by construction. `Stack(r)` makes the
+region's exits, not the last SSA use, the release points, so an
+unreachable back edge changes nothing.
+
+#### The type is the proof
+
+- The wire. `DEC_REF` leaves the producer op set in `op_kinds.toml`, so
+  the serde `SimpleIR` decoder refuses it. No front end, Python or Rust,
+  can write a release. The front end writes custody instead: a region
+  marker it already has (`LOOP_START` to the exits) and the binding facts
+  drop insertion already reads.
+- TIR. `TirOp::new` takes a generated `CreatableOpCode` that excludes
+  `DecRef`. The only constructor of a release is
+  `TirOp::release(root, ReleaseAuthority)`, and `ReleaseAuthority` has a
+  private field in `drop_insertion`. A second writer does not compile.
+  Tests get a `#[cfg(test)]` authority.
+- Post-drop passes (`refcount_elim`) may remove a retain and release pair;
+  they never create a release.
+
+No verifier rule or lint polices a second writer; the program that would
+need one does not type-check.
+
+#### Check: judge and lattice
+
+`ownership_lattice_min` states the static claim: every `Stack(r)` root has
+exactly one release on each exit of `r` and none inside it. The judge
+confirms it dynamically: it replays final TIR with each release as a host
+`Py_DECREF`, so finalizers run in Molt's order, and compares the event
+trace with CPython 3.15.2. The judge does not model `DecRef` today
+(`semantics/reference.rs` has no release arm). Its owner adds that arm;
+this design needs it and does not edit that file.
+
+The witnesses are the existing ones: `builtin_shape_lifetimes`
+(`["before-break", "published-released", "after-loop"]`) and
+`for_loop_iterator_custody.py`.
+
+#### Bounded experiment before the slices
+
+Remove only the front end's loop-exit `DEC_REF` and run the HF-492
+witnesses on native. The prediction: they fail with the HF-492 order. That
+shows drop insertion alone has no stack custody yet. A pass would show
+that some other fact already holds the iterator, and slice 2 would shrink.
+
+#### Slices
+
+1. `Custody` column in `ownership_lattice_min`, filled from today's facts.
+   No placement change. Acceptance: every root gets one state, and the
+   census table above is reproduced from the column.
+2. `Stack(r)` placement in drop insertion for the `for` iterator. The
+   front end stops emitting its `DEC_REF`; `generator_fusion` sets
+   `Dissolved` and drops its `exit_release` role. Acceptance: both
+   witnesses and the judge trace match CPython; ordinary loops emit the
+   same TIR as before.
+3. The other six front-end writers move to `Bound` or `Stack` facts, and
+   `native_iterator/credit.rs` states a normal-only `Temporary` owner.
+4. `DEC_REF` leaves the wire set; `CreatableOpCode` and `ReleaseAuthority`
+   land. The second writer is now unwritable.
+5. The Rust front end lowers `for` with a region marker and no release.
+
+#### Alternatives rejected
+
+- Keep the front-end `DEC_REF` and port it to the Rust front end. Two
+  writers stay, and every new region construct needs another hand
+  release.
+- Make the loop exit a synthetic "use" of the iterator. Liveness would
+  hold it, but a use that reads nothing is the same implicit state in a
+  different op.
+- A verifier rule that rejects two releases of one root. It polices the
+  defect after the fact; the type prevents it.
+
 ## Porting method
 
 The Rust frontend translates an admitted syntax tree to typed TIR. The pinned
