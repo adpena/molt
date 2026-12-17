@@ -2,8 +2,8 @@
 
 use super::task::{TaskLayout, TaskLocals};
 use super::{
-    BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclaration, ModuleCallableEntry,
-    ModuleInitializerInput, Operand, located_operations,
+    BodyRefusal, CodeSite, Emitter, FrameLocations, Lowered, ModuleCallableDeclaration,
+    ModuleCallableEntry, ModuleInitializerInput, Operand, located_operations,
 };
 use crate::source_bodies::ModuleCallableContext;
 use molt_codegen_abi::exception_layout::BuiltinExc;
@@ -28,7 +28,6 @@ pub(super) struct TypeBinding {
 }
 
 struct Annotations<'a> {
-    symbol: &'a str,
     qualname: Option<&'a str>,
     items: AnnotationItems<'a>,
 }
@@ -182,7 +181,7 @@ impl Emitter<'_> {
         }
         let reserved_symbol = *input
             .code_symbols
-            .get(&source_declaration.owner)
+            .get(&CodeSite::Definition(source_declaration.owner))
             .filter(|symbol| !symbol.is_empty() && **symbol != input.symbol)
             .ok_or(BodyRefusal::DeclarationLayout)?;
         let poll_symbol;
@@ -447,7 +446,6 @@ impl Emitter<'_> {
                     plan.owner,
                     &type_params,
                     Some(Annotations {
-                        symbol,
                         qualname: Some(qualname),
                         items: AnnotationItems::Signature(&annotations),
                     }),
@@ -841,7 +839,6 @@ impl Emitter<'_> {
     pub(super) fn namespace_annotation_function(
         &mut self,
         owner: NodeId,
-        symbol: &str,
         qualname: Option<&str>,
         layout: &CodeNameLayout<'_>,
     ) -> Lowered<String> {
@@ -849,7 +846,6 @@ impl Emitter<'_> {
             owner,
             &[],
             Some(Annotations {
-                symbol,
                 qualname,
                 items: AnnotationItems::Namespace(layout),
             }),
@@ -894,14 +890,14 @@ impl Emitter<'_> {
                     || info.name.to_string(),
                     |parent| format!("{parent}.{}", info.name),
                 ),
-                format!("{}__annotate__", annotation.symbol),
+                self.evaluator_symbol(expression)?,
                 ModuleCallableEntry::Annotation(expression),
                 vec!["format"],
             )
         } else {
             (
                 self.type_qualname(&info.name)?,
-                format!("{}$type{}", input.symbol, expression.index()),
+                self.evaluator_symbol(expression)?,
                 ModuleCallableEntry::TypeValue(expression),
                 if format {
                     vec![molt_discovery::symtable::TYPE_FORMAT]
@@ -910,12 +906,6 @@ impl Emitter<'_> {
                 },
             )
         };
-        if self
-            .reserved_code_symbols
-            .is_some_and(|names| names.contains(symbol.as_str()))
-        {
-            return Err(BodyRefusal::DeclarationLayout);
-        }
         let has_default = format && annotations.is_none();
         let freevars = info
             .freevars
@@ -1094,6 +1084,21 @@ impl Emitter<'_> {
         });
         self.namespace = Some(ctx);
         Ok(function)
+    }
+
+    /// The symbol the source's reservation issued for the evaluator code
+    /// object of `owner`. The reservation is the one authority for every
+    /// code object the module declares.
+    fn evaluator_symbol(&self, owner: NodeId) -> Lowered<String> {
+        let ctx = self
+            .namespace
+            .as_ref()
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+        ctx.input
+            .code_symbols
+            .get(&CodeSite::Evaluator(ctx.source.tree().source_key(owner)))
+            .map(|symbol| (*symbol).to_owned())
+            .ok_or(BodyRefusal::DeclarationLayout)
     }
 
     fn check_annotation_format(&mut self, format: String, pos: Option<Position>) {

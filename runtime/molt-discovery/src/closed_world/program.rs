@@ -491,6 +491,12 @@ impl ProgramSource {
             .get_or_init(|| initializer_shape(&self.tree))
     }
 
+    /// The owners of the source's evaluator code objects (annotation and
+    /// type-value functions), in node order.
+    pub fn type_evaluator_owners(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.type_evaluators().iter().map(|(owner, _)| *owner)
+    }
+
     fn type_evaluators(&self) -> &[(NodeId, symtable::TypeEvaluator)] {
         &self.code_metadata.evaluators
     }

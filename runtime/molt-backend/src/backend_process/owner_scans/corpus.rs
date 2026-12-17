@@ -391,13 +391,12 @@ impl Compiler<'_> {
                 .ok_or_else(|| invalid("missing held source".into()))?;
             let source = &selected.source;
             let symbols =
-                initializers::reserve(source, &context.function_prefix).ok_or_else(|| {
-                    Diagnostic::Lowering {
+                molt_backend::source_bodies::reserve_code_symbols(source, &context.function_prefix)
+                    .ok_or_else(|| Diagnostic::Lowering {
                         module: row.name.clone(),
                         site: None,
                         reason: wire::BodyRefusalKind::DeclarationLayout,
-                    }
-                })?;
+                    })?;
             let code_symbols = symbols
                 .iter()
                 .map(|(site, symbol)| (*site, symbol.as_str()))

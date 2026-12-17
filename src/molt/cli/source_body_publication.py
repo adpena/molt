@@ -336,17 +336,19 @@ def read_module_initializer(
             seed = _read_module_body(store, body, facts, header, materialize)
             function = seed.function
             name = function.get("name")
+            # The initializer's declaration table states which code objects
+            # it owns; the issuer reserved each symbol. Read that table, not
+            # the symbol's spelling.
+            if not isinstance(name, str):
+                raise ValueError("module declaration has no executable owner")
+            declaration = initializer.initializer.declarations.get(name)
             if (
-                not isinstance(name, str)
-                or not name.startswith(context.function_prefix)
+                declaration is None
                 or name in function_names
                 or function.get("module") != context.module
                 or function.get("source_file") != context.filename
             ):
                 raise ValueError("module declaration has no executable owner")
-            declaration = initializer.initializer.declarations.get(name)
-            if declaration is None:
-                raise ValueError("module declaration lost its exact signature")
             metadata[name] = declaration.metadata(function)
             function_names.add(name)
             seeds.append(seed)

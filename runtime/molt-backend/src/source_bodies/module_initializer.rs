@@ -1,6 +1,7 @@
 //! Ordered source effects of a module activation, including its code and
 //! namespace publication. Program-level registry bindings are resolved later.
 
+use super::code_symbols::CodeSite;
 use super::publication::FrameLocations;
 use super::{
     BodyRefusal, Emitter, Lowered, NO_FRAME_FAILURE, Operand, SOURCE_FAILURE, SourceOp,
@@ -135,7 +136,7 @@ pub struct ModuleInitializerInput<'a> {
     pub filename: &'a str,
     pub invocation: ModuleInvocation<'a>,
     /// Exact function and class body symbols reserved for this source revision.
-    pub code_symbols: &'a BTreeMap<SourceKey, &'a str>,
+    pub code_symbols: &'a BTreeMap<CodeSite, &'a str>,
     pub imports: ModuleImportPolicy<'a>,
     /// Canonical sorted layout of this module's registry namespace.
     pub global_layout: &'a [String],
@@ -462,7 +463,7 @@ pub fn lower_module_initializer(
     emit.module_code = Some(&layout);
     if !layout.deferred_annotations.is_empty() {
         let evaluator = emit
-            .namespace_annotation_function(Tree::ROOT, input.symbol, None, &layout)
+            .namespace_annotation_function(Tree::ROOT, None, &layout)
             .map_err(|reason| refused(emit.refusal_node.unwrap_or(Tree::ROOT), reason))?;
         emit.store_module_attribute(
             &module,
@@ -863,16 +864,35 @@ mod tests {
         hook: ImportHook::Canonical,
     };
 
+    fn definitions<const N: usize>(entries: [(SourceKey, &str); N]) -> BTreeMap<CodeSite, &str> {
+        entries
+            .into_iter()
+            .map(|(site, symbol)| (CodeSite::Definition(site), symbol))
+            .collect()
+    }
+
     fn script(text: &str) -> Result<ModuleInitializer, ModuleInitializerRefusal> {
         let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
+        let reserved = super::super::reserve_code_symbols(&source, "py.__main__.").unwrap();
+        let code_symbols = reserved
+            .iter()
+            .map(|(site, symbol)| (*site, symbol.as_str()))
+            .collect();
+        script_with(&source, &code_symbols)
+    }
+
+    fn script_with(
+        source: &ProgramSource,
+        code_symbols: &BTreeMap<CodeSite, &str>,
+    ) -> Result<ModuleInitializer, ModuleInitializerRefusal> {
         lower_module_initializer(
-            &source,
+            source,
             ModuleInitializerInput {
                 module: "__main__",
                 symbol: "module_init",
                 filename: "application.py",
                 invocation: ModuleInvocation::Script,
-                code_symbols: &BTreeMap::new(),
+                code_symbols,
                 imports: ModuleImportPolicy {
                     hook: ImportHook::ObserveFrame,
                     ..OPEN_IMPORTS
@@ -906,7 +926,7 @@ mod tests {
         let class = source.class_statement(body[0]).unwrap();
         let method = tree.source_key(class.statements[1]);
         let poll = "py.provider.Owner_read_poll";
-        let symbols = BTreeMap::from([
+        let symbols = definitions([
             (class.source, "py.provider.Owner__class_body"),
             (method, "py.provider.Owner_read"),
         ]);
@@ -1033,7 +1053,7 @@ mod tests {
             unreachable!()
         };
         let owner = source.class_statement(body[1]).unwrap();
-        let symbols = BTreeMap::from([
+        let symbols = definitions([
             (tree.source_key(body[0]), "py.provider.read"),
             (owner.source, "py.provider.Owner__class_body"),
             (
@@ -1381,7 +1401,7 @@ mod tests {
         )
         .unwrap();
         let symbol = "py.__main__.identity";
-        let declarations = BTreeMap::from([(source.callable_owners()[0].0, symbol)]);
+        let declarations = definitions([(source.callable_owners()[0].0, symbol)]);
         let init = lower_module_initializer(
             &source,
             ModuleInitializerInput {
@@ -1653,7 +1673,7 @@ mod tests {
             declaration,
             source.callable_declaration(*node).unwrap()
         ));
-        let symbols = BTreeMap::from([(*owner, symbol)]);
+        let symbols = definitions([(*owner, symbol)]);
         let initializer = lower_module_initializer(
             &source,
             ModuleInitializerInput {
@@ -1737,7 +1757,7 @@ mod tests {
                 TargetMinor::from_minor(minor).unwrap(),
             )
             .unwrap();
-            let symbols = BTreeMap::from([(source.callable_owners()[0].0, "py.main.identity")]);
+            let symbols = definitions([(source.callable_owners()[0].0, "py.main.identity")]);
             lower_module_initializer(
                 &source,
                 ModuleInitializerInput {
@@ -1780,9 +1800,13 @@ mod tests {
 
     #[test]
     fn unsupported_initializer_does_not_export_a_partial_body() {
-        let error = script("a = 1\nclass Unsupported:\n    pass\n")
-            .err()
-            .unwrap();
+        // A declaration without a reserved symbol refuses the whole initializer.
+        let source = ProgramSource::parse(
+            "a = 1\nclass Unsupported:\n    pass\n",
+            TargetMinor::from_minor(15).unwrap(),
+        )
+        .unwrap();
+        let error = script_with(&source, &BTreeMap::new()).err().unwrap();
         assert_eq!(error.reason, BodyRefusal::DeclarationLayout);
         assert_eq!(error.source.kind, molt_discovery::SourceKind::ClassDef);
         assert_eq!(error.source.line, 2);
@@ -1816,7 +1840,7 @@ mod tests {
         };
         let then_class = source.class_statement(body[0]).unwrap();
         let else_class = source.class_statement(orelse[0]).unwrap();
-        let symbols = BTreeMap::from([
+        let symbols = definitions([
             (tree.source_key(build.owner), "py.provider.build"),
             (then_class.source, "py.provider.Inner_then__class_body"),
             (else_class.source, "py.provider.Inner_else__class_body"),
@@ -1928,7 +1952,7 @@ mod tests {
         let class = source
             .class_statement(tree.children(Tree::ROOT)[0])
             .unwrap();
-        let symbols = BTreeMap::from([
+        let symbols = definitions([
             (class.source, "py.provider.Owner__class_body"),
             (
                 tree.source_key(class.statements[0]),
@@ -2014,7 +2038,7 @@ mod tests {
             tree.node(items[2]),
             Node::FunctionDef { name, .. } if name.as_ref() == "_Owner__method"
         ));
-        let symbols = BTreeMap::from([
+        let symbols = definitions([
             (tree.source_key(body[0]), class_symbol),
             (tree.source_key(items[2]), method_symbol),
             (tree.source_key(items[4]), owner_symbol),

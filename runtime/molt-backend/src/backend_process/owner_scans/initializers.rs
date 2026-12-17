@@ -5,7 +5,7 @@ use crate::backend_process::syntax_facts::{is_sha256, text_key, write_record_byt
 use molt_backend::source_bodies::{
     FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,
     ModuleInitializerInput, ModuleInvocation, NamedEntry, SourceOperationFacts,
-    lower_module_initializer,
+    lower_module_initializer, reserve_code_symbols,
 };
 use molt_discovery::TargetMinor;
 use molt_discovery::module_names::InitializerShape;
@@ -19,9 +19,6 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
-
-mod symbols;
-pub(super) use symbols::reserve;
 
 /// The proven own-namespace deletes of a context, as statement keys.
 pub(super) fn own_namespace_deletes(
@@ -47,7 +44,7 @@ pub(super) fn own_namespace_deletes(
 
 pub(super) fn lowering_input<'a>(
     module: &'a wire::ProgramInitializerContext,
-    code_symbols: &'a std::collections::BTreeMap<molt_discovery::SourceKey, &'a str>,
+    code_symbols: &'a std::collections::BTreeMap<molt_backend::source_bodies::CodeSite, &'a str>,
     imports: ModuleImportPolicy<'a>,
     own_namespace_deletes: &'a [molt_discovery::SourceKey],
 ) -> ModuleInitializerInput<'a> {
@@ -390,7 +387,7 @@ impl OwnerSession {
             }
             let frame_locals_may_be_written =
                 module.frame_locals == wire::ProgramFrameLocals::MayWrite;
-            let Some(symbols) = symbols::reserve(&source, &module.function_prefix) else {
+            let Some(symbols) = reserve_code_symbols(&source, &module.function_prefix) else {
                 continue;
             };
             let code_symbols = symbols

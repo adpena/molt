@@ -2,11 +2,13 @@
 //! Declaration publication binds the first operation's code-owner symbol. The
 //! ordinary module location publisher consumes the end-line facts after assembly.
 mod calls;
+mod code_symbols;
 mod comprehensions;
 mod module_initializer;
 mod patterns;
 mod protected;
 mod publication;
+pub use code_symbols::{CodeSite, reserve_code_symbols};
 use module_initializer::ImportDependency;
 pub use module_initializer::{
     FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,

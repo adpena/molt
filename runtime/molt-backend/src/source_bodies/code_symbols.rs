@@ -1,24 +1,39 @@
-//! Reserve one compiled symbol per callable or inline class code owner.
+//! Reserve one compiled symbol per code object a module source declares:
+//! callables, inline class bodies and the evaluators CPython compiles for
+//! annotations and type values.
 
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scan::FunctionKind;
 use molt_discovery::{Node, NodeId, SourceKey, Tree};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A code object a module's source declares, as the symbol reservation
+/// keys it. The module body itself keeps the initializer symbol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CodeSite {
+    /// A `def`, `lambda`, generator expression or class body.
+    Definition(SourceKey),
+    /// The annotation or type-value function CPython compiles for this
+    /// owner (PEP 649 `__annotate__`, PEP 695 evaluators). Its code object
+    /// is a constant of the owner's enclosing code, the module included.
+    Evaluator(SourceKey),
+}
+
 /// Reserve a slot for each source occurrence, including multiple definitions
 /// of the same class attribute. The compiled name is independent of the
 /// visible Python binding. Stateful entries reserve their poll symbol too.
-pub(in crate::backend_process::owner_scans) fn reserve(
+pub fn reserve_code_symbols(
     source: &ProgramSource,
     module_prefix: &str,
-) -> Option<BTreeMap<SourceKey, String>> {
+) -> Option<BTreeMap<CodeSite, String>> {
     let tree = source.tree();
     let Node::Module { body } = tree.node(Tree::ROOT) else {
         return None;
     };
+    let definition = |site: NodeId| CodeSite::Definition(tree.source_key(site));
     let mut occupied = BTreeSet::new();
     let mut symbols = BTreeMap::new();
-    let mut add = |site: NodeId, base: String, stateful: bool| -> Option<()> {
+    let mut add = |site: CodeSite, base: String, stateful: bool| -> Option<()> {
         if base.is_empty() || base.contains('.') {
             return None;
         }
@@ -35,14 +50,20 @@ pub(in crate::backend_process::owner_scans) fn reserve(
             occupied.insert(format!("{candidate}_poll"));
         }
         occupied.insert(candidate.clone());
-        symbols.insert(tree.source_key(site), format!("{module_prefix}{candidate}"));
-        Some(())
+        symbols
+            .insert(site, format!("{module_prefix}{candidate}"))
+            .is_none()
+            .then_some(())
     };
     // Module function reservations are visible before initializer effects.
     for &site in body {
         if let Node::FunctionDef { name, .. } = tree.node(site) {
             let kind = source.callable_kind(site)?;
-            add(site, name.to_string(), kind != FunctionKind::Sync)?;
+            add(
+                definition(site),
+                name.to_string(),
+                kind != FunctionKind::Sync,
+            )?;
         }
     }
     let mut suites = vec![(None, body.iter())];
@@ -59,7 +80,7 @@ pub(in crate::backend_process::owner_scans) fn reserve(
                 };
                 if tree.parent(site) != Some(Tree::ROOT) {
                     let kind = source.callable_kind(site)?;
-                    add(site, base.clone(), kind != FunctionKind::Sync)?;
+                    add(definition(site), base.clone(), kind != FunctionKind::Sync)?;
                 }
                 suites.push((Some(base), body.iter()));
             }
@@ -69,7 +90,7 @@ pub(in crate::backend_process::owner_scans) fn reserve(
                 } else {
                     name.to_string()
                 };
-                add(site, format!("{base}__class_body"), false)?;
+                add(definition(site), format!("{base}__class_body"), false)?;
                 suites.push((Some(base), body.iter()));
             }
             Node::With { body, .. }
@@ -112,11 +133,21 @@ pub(in crate::backend_process::owner_scans) fn reserve(
         ) {
             let kind = source.callable_kind(site)?;
             add(
-                site,
+                definition(site),
                 format!("$v{}", site.index()),
                 kind != FunctionKind::Sync,
             )?;
         }
+    }
+    // An evaluator is its own code object: a constant of its owner's
+    // enclosing code (the module's, for module annotations). No identifier
+    // can spell `$`, so these names never meet a source definition.
+    for owner in source.type_evaluator_owners() {
+        add(
+            CodeSite::Evaluator(tree.source_key(owner)),
+            format!("$e{}", owner.index()),
+            false,
+        )?;
     }
     Some(symbols)
 }
@@ -140,14 +171,17 @@ mod tests {
         let Node::ClassDef { body: children, .. } = tree.node(body[1]) else {
             unreachable!();
         };
-        let symbols = reserve(&module, "py.provider.").unwrap();
-        assert_eq!(symbols[&tree.source_key(body[0])], "py.provider.read");
+        let symbols = reserve_code_symbols(&module, "py.provider.").unwrap();
         assert_eq!(
-            symbols[&tree.source_key(body[1])],
+            symbols[&CodeSite::Definition(tree.source_key(body[0]))],
+            "py.provider.read"
+        );
+        assert_eq!(
+            symbols[&CodeSite::Definition(tree.source_key(body[1]))],
             "py.provider.Owner__class_body"
         );
         assert_eq!(
-            symbols[&tree.source_key(children[0])],
+            symbols[&CodeSite::Definition(tree.source_key(children[0]))],
             "py.provider.Owner___private"
         );
         let rebinding = ProgramSource::parse(
@@ -170,25 +204,25 @@ mod tests {
         let Node::ClassDef { body: methods, .. } = tree.node(body[0]) else {
             unreachable!();
         };
-        let symbols = reserve(&rebinding, "py.provider.").unwrap();
+        let symbols = reserve_code_symbols(&rebinding, "py.provider.").unwrap();
         assert_eq!(
-            symbols[&tree.source_key(methods[0])],
+            symbols[&CodeSite::Definition(tree.source_key(methods[0]))],
             "py.provider.Owner_method_2"
         );
         assert_eq!(
-            symbols[&tree.source_key(methods[1])],
+            symbols[&CodeSite::Definition(tree.source_key(methods[1]))],
             "py.provider.Owner_method_1"
         );
         assert_eq!(
-            symbols[&tree.source_key(methods[2])],
+            symbols[&CodeSite::Definition(tree.source_key(methods[2]))],
             "py.provider.Owner_method_poll"
         );
         assert_eq!(
-            symbols[&tree.source_key(body[1])],
+            symbols[&CodeSite::Definition(tree.source_key(body[1]))],
             "py.provider.Owner_method"
         );
         assert_eq!(
-            symbols[&tree.source_key(body[2])],
+            symbols[&CodeSite::Definition(tree.source_key(body[2]))],
             "py.provider.Owner_method_1_poll"
         );
     }

@@ -1,7 +1,7 @@
 //! Ordered class statements using the live namespace and existing frame protocol.
 
 use super::{
-    BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
+    BodyRefusal, CodeSite, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
     ModuleInitializerInput, Operand, SourceOp,
 };
 use crate::source_bodies::ClassNamespace;
@@ -64,7 +64,7 @@ impl<'t> Emitter<'t> {
         }
         let symbol = input
             .code_symbols
-            .get(&class_key)
+            .get(&CodeSite::Definition(class_key))
             .filter(|symbol| !symbol.is_empty() && **symbol != input.symbol)
             .ok_or(BodyRefusal::DeclarationLayout)?;
         let position = self.statement_line(owner)?;
@@ -321,8 +321,7 @@ impl<'t> Emitter<'t> {
             self.statement(statement)?;
         }
         if !layout.deferred_annotations.is_empty() {
-            let evaluator =
-                self.namespace_annotation_function(owner, symbol, Some(&qualname), &layout)?;
+            let evaluator = self.namespace_annotation_function(owner, Some(&qualname), &layout)?;
             self.store_source_name(
                 &module,
                 molt_discovery::symtable::CLASS_ANNOTATE,

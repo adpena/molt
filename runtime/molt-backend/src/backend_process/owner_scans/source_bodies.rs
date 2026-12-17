@@ -130,8 +130,9 @@ impl OwnerSession {
                 // the ordinary module owner. Use a separate local name space
                 // that no identifier in source can occupy.
                 let prefix = format!("{}$", row.context.function_prefix);
-                let symbols = initializers::reserve(program, &prefix)
-                    .ok_or_else(|| format!("cannot reserve source symbols for {module}"))?;
+                let symbols =
+                    molt_backend::source_bodies::reserve_code_symbols(program, &prefix)
+                        .ok_or_else(|| format!("cannot reserve source symbols for {module}"))?;
                 let code_symbols = symbols
                     .iter()
                     .map(|(site, symbol)| (*site, symbol.as_str()))
