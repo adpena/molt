@@ -1055,8 +1055,12 @@ For the performance methodology lock, the resolver first merges the authored
 TOML scope with Git. The hash is recomputed after the affected generators run,
 so it locks the exact merged sources and their regenerated projections. If both
 parents independently changed compatibility and recorded different hashes, the
-merged methodology receives a new version. An unresolved authored conflict
-leaves the merge pending.
+merged methodology receives a new version. A parent that restores an older
+version also changes compatibility. Choose one above the base and both
+parents so a rollback cannot reuse a historical comparison class. On
+1f52b8dad1 the base was v231 and the two parents recorded v230 and v231.
+The former refusal left a second 17-gate run (37 seconds) to record v232.
+An unresolved authored conflict still leaves the merge pending.
 
 Any source conflict leaves the merge and its index unchanged. An excluded
 generator conflict names its producer and manifest reason. Generator errors

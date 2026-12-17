@@ -202,8 +202,6 @@ def _merged_methodology_scope(
     baseline = method.parse(base, label="merge base")
     current = method.parse(ours, label="current")
     incoming = method.parse(theirs, label="incoming")
-    if min(current.version, incoming.version) < baseline.version:
-        return None
     # Keep lock projections out of the authored merge. Valid placeholders
     # keep even a mixed-file merge subject to the canonical TOML reader.
     base, ours, theirs = (
