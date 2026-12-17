@@ -546,9 +546,6 @@
 {"expect_molt_fail": false, "file": "tests/differential/basic/int_round_trunc_protocol.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/int_str_fused_conversion.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/int_string_fast_decimal.py", "raw_status": "pass"}
-{"expect_molt_fail": true, "file": "tests/differential/basic/invoke_ffi_bridge_capability_denied.py", "raw_status": "fail"}
-{"expect_molt_fail": true, "file": "tests/differential/basic/invoke_ffi_bridge_capability_enabled.py", "raw_status": "pass"}
-{"expect_molt_fail": true, "file": "tests/differential/basic/invoke_ffi_os_getcwd.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/iter_callable_sentinel.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/iter_consume_raises_in_try.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/iter_getitem_fallback.py", "raw_status": "pass"}
