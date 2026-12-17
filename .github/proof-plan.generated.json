@@ -10025,7 +10025,7 @@
       "local.namespace-discovery-consumers.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 'tests/cli/test_cli_module_graph_discovery_authority.py::test_public_stdlib_deferred_demand_graph[dataclasses-minimal]' tests/cli/test_cli_module_graph_discovery_authority.py::test_literal_keyword_reaches_computed_import_through_bound_methods",
       "local.native-callable-abi.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_gen_native_callable_abi.py",
       "local.native-callable-lowering-projection.0": "python -m pytest -q -n 0 tests/test_gen_native_callable_abi.py",
-      "local.native-differential-corpus.0": "python tests/molt_diff.py --target native --json tests/differential",
+      "local.native-differential-corpus.0": "python tests/molt_diff.py --target native --json --build-only tests/benchmarks tests/differential",
       "local.native-launch-abi.0": "cargo test --locked --profile dev-fast -p molt-jit --test runner_launch",
       "local.native-launch-abi.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_gen_native_launch_abi.py",
       "local.native-object-emission.0": "cargo test --locked --profile dev-fast -p object@0.40.0 -p cranelift-object@0.137.4 -p molt-backend --no-default-features --features molt-backend/native-backend --test integration --test basic --test native_extern_linkage --no-fail-fast -- --skip read::coff::coff_extended_relocations --skip read::elf::get_buildid_bad_elf --skip read::elf::get_buildid_less_bad_elf --skip read::elf::zero_sized_section_works --skip read::macho::test_macho_entry_point --skip read::macho::test_go_macho --skip read::macho::test_macho_load_command_offset",
@@ -12782,9 +12782,9 @@
         "command_ids": [
           "local.native-differential-corpus.0"
         ],
-        "description": "Post-submit owns the native program results for each published tree.",
+        "description": "Post-submit owns the native comparisons and build-only benchmark coverage for each published tree.",
         "gates": [
-          "python tests/molt_diff.py --target native --json tests/differential"
+          "python tests/molt_diff.py --target native --json --build-only tests/benchmarks tests/differential"
         ],
         "globs": [
           "src/**",
@@ -12796,6 +12796,7 @@
           "uv.lock",
           ".python-version",
           "tests/differential/**",
+          "tests/benchmarks/**",
           "tests/molt_diff.py",
           "tools/compat/**",
           "tools/keyed_results.py",

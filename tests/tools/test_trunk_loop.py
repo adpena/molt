@@ -1092,7 +1092,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
 
 
 def test_a_waiting_collector_survives_an_unreachable_host(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A failed observation says nothing about a detached run. 2026-12-08: one
     dropped SSH read cancelled a landing 18 minutes into its farm gates."""
@@ -1106,14 +1108,27 @@ def test_a_waiting_collector_survives_an_unreachable_host(
             raise cross_run.HostUnreachable("fixture: Read from remote host")
         return None, {"commit": "other", "run_id": "r"}
 
-    host = SimpleNamespace(os=cross_run.HostOS.MACOS)
+    host = SimpleNamespace(name="selected-host", os=cross_run.HostOS.MACOS)
     monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda record: (host, None))
     monkeypatch.setattr(trunk_loop, "observe", observe)
     monkeypatch.setattr(trunk_loop, "UNREACHABLE_POLL_S", 0)
     record = {"run_id": "r", "commit": "c", "worker": None}
+    record_path = tmp_path / "run.json"
+    trunk_loop.write_json(record_path, record)
     with pytest.raises(trunk_loop.ResultRefused, match="does not bind this run"):
-        trunk_loop._collect_live(Path("unused"), record, wait=True)
+        trunk_loop._collect_live(record_path, record, wait=True)
+    assert "selected-host" in capsys.readouterr().out
     assert len(calls) == 2
+
+    def lose_record(*_args: object, **_kwargs: object) -> tuple[None, None]:
+        record_path.unlink()
+        return None, None
+
+    monkeypatch.setattr(trunk_loop, "observe", lose_record)
+    with pytest.raises(
+        trunk_loop.WorkerVanished, match="selected-host.*record disappeared"
+    ):
+        trunk_loop._collect_live(record_path, record, wait=True)
 
 
 def test_cancel_closes_a_run_whose_finished_result_is_refused(

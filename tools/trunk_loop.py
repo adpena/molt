@@ -2727,6 +2727,10 @@ def _collect_live(
     blind_since: float | None = None
 
     def check_cancellation() -> None:
+        if not record_path.is_file():
+            raise WorkerVanished(
+                f"{record['run_id']} on {host.name}: run record disappeared: {record_path}"
+            )
         if (reason := _requested_cancellation(record_path)) is not None:
             _stop_leased(record_path, record, host, transport, reason)
             raise RunCancelled(reason)
@@ -2768,7 +2772,7 @@ def _collect_live(
             if not wait or time.monotonic() - blind_since > UNREACHABLE_LIMIT_S:
                 raise
             print(
-                f"trunk-loop: {record['run_id']} host unreachable "
+                f"trunk-loop: {record['run_id']} host {host.name} unreachable "
                 f"({failure_text(exc)[:200]}); the run continues there",
                 flush=True,
             )
@@ -2799,7 +2803,7 @@ def _collect_live(
             return 3
         owner = farm_service(record["stage"]) if linux else record["launcher_pid"]
         print(
-            f"trunk-loop: {record['run_id']} worker {owner} alive; "
+            f"trunk-loop: {record['run_id']} on {host.name} worker {owner} alive; "
             "waiting for terminal receipt",
             flush=True,
         )
