@@ -134,7 +134,7 @@ schema = "molt-perf-methodology-v1"
 # v241 admits proven own-namespace deletes (HF-1189), so modules that pop
 # their own globals keep static cells.
 version = 241
-content_sha256 = "bbd0de0f4ebb1706f2b03f5b844ae9640d816f66f7fe0a003b052f929c127a71"
+content_sha256 = "d9d72a94ff45c443161087804166d1322dd19d539874cff7890db717aa881651"
 
 [[methodology]]
 path = "tools/safe_run.py"
