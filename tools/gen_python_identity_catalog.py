@@ -1758,7 +1758,6 @@ def render_discovery_rust(schema: Schema) -> str:
         for identity, result, protocol, _producer in schema.builtin_return_captures
     )
     lines.append("        _ => return None,\n    })\n}\n\n")
-    all_members = sum(1 << bit for _, bit in schema.member_bits)
     lines.extend(
         [
             "pub const NO_IDENTITIES: IdentityMask = IdentityMask::EMPTY;\n",
@@ -1767,7 +1766,6 @@ def render_discovery_rust(schema: Schema) -> str:
             "pub const UNKNOWN_IDENTITY: IdentityMask = OTHER_IDENTITY.union(UNBOUND_IDENTITY);\n",
             "pub const SENTINEL_IDENTITIES: IdentityMask = UNKNOWN_IDENTITY;\n",
             "pub const NO_INVALID_MEMBERS: MemberMask = MemberMask::EMPTY;\n",
-            f"pub const ALL_INVALID_MEMBERS: MemberMask = Bits([{_rust_words(all_members, member_words)}]);\n",
         ]
     )
     # The same role fixes both the module registry slot and its member.
@@ -1957,6 +1955,30 @@ def render_discovery_rust(schema: Schema) -> str:
         + ", ".join(f"PythonMember::{guard}" for guard in dict.fromkeys(guards))
         + "]),\n"
         for owner, guards in wildcard_guards.items()
+    )
+    lines.append("];\n")
+    # The members a write of an unknown name may change, per owner
+    # (`CANONICAL_OWNER_WRITES`): every named write's guards and every
+    # wildcard guard that owner declares.
+    member_bit = dict(schema.member_bits)
+    owner_guards: dict[str, int] = {}
+    for owners in write_guards.values():
+        for owner, guards in owners.items():
+            for guard in guards:
+                owner_guards[owner] = (
+                    owner_guards.get(owner, 0) | 1 << member_bit[guard]
+                )
+    for owner, guards in wildcard_guards.items():
+        for guard in guards:
+            owner_guards[owner] = owner_guards.get(owner, 0) | 1 << member_bit[guard]
+    lines.append(
+        "\n/// The members a write of an unknown name may change, per owner\n"
+        "/// (`CANONICAL_OWNER_WRITES`).\n"
+        "pub const CANONICAL_OWNER_WRITES: &[(PythonIdentity, MemberMask)] = &[\n"
+    )
+    lines.extend(
+        f"    (PythonIdentity::{owner}, Bits([{_rust_words(mask, member_words)}])),\n"
+        for owner, mask in sorted(owner_guards.items())
     )
     lines.append("];\n")
     identity_bit = dict(schema.identity_bits)

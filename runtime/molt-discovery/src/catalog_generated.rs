@@ -302,8 +302,6 @@ pub const UNBOUND_IDENTITY: IdentityMask = PythonIdentity::UNBOUND.mask();
 pub const UNKNOWN_IDENTITY: IdentityMask = OTHER_IDENTITY.union(UNBOUND_IDENTITY);
 pub const SENTINEL_IDENTITIES: IdentityMask = UNKNOWN_IDENTITY;
 pub const NO_INVALID_MEMBERS: MemberMask = MemberMask::EMPTY;
-pub const ALL_INVALID_MEMBERS: MemberMask =
-    Bits([0xffffffffffffffff, 0xffffffffffffffff, 0x00000001ffffffff]);
 pub const TYPING_MODULE: &str = "typing";
 pub const TEMPLATE_MODULE: &str = "string.templatelib";
 pub const TYPE_PARAMETERS: &str = "__type_params__";
@@ -1944,6 +1942,63 @@ pub const CANONICAL_WILDCARD_WRITES: &[(PythonIdentity, &[PythonMember])] = &[(
     PythonIdentity::MODULE_SPEC_CLASS,
     &[PythonMember::MODULE_SPEC_CLASS],
 )];
+
+/// The members a write of an unknown name may change, per owner
+/// (`CANONICAL_OWNER_WRITES`).
+pub const CANONICAL_OWNER_WRITES: &[(PythonIdentity, MemberMask)] = &[
+    (
+        PythonIdentity::BUILTINS_MODULE,
+        Bits([0xffffc21bffffe088, 0xffffffffffffffff, 0x000000003fffffff]),
+    ),
+    (
+        PythonIdentity::DATACLASSES_MODULE,
+        Bits([0x00002c2000000000, 0x0000000000000000, 0x0000000000000000]),
+    ),
+    (
+        PythonIdentity::IMPORTLIB_MACHINERY_MODULE,
+        Bits([0x0000000000000004, 0x0000000000000000, 0x0000000000000000]),
+    ),
+    (
+        PythonIdentity::IMPORTLIB_MODULE,
+        Bits([0x0000000000000103, 0x0000000000000000, 0x0000000000000000]),
+    ),
+    (
+        PythonIdentity::IMPORTLIB_UTIL_MODULE,
+        Bits([0x0000000000000200, 0x0000000000000000, 0x0000000000000000]),
+    ),
+    (
+        PythonIdentity::INSPECT_MODULE,
+        Bits([0x0000000000000020, 0x0000000000000000, 0x0000000000000000]),
+    ),
+    (
+        PythonIdentity::INTRINSICS_MODULE,
+        Bits([0x0000000400000800, 0x0000000000000000, 0x0000000000000000]),
+    ),
+    (
+        PythonIdentity::MODULE_SPEC_CLASS,
+        Bits([0x0000000000000040, 0x0000000000000000, 0x0000000000000000]),
+    ),
+    (
+        PythonIdentity::MOLT_GPU_MODULE,
+        Bits([0x0000010000000000, 0x0000000000000000, 0x0000000000000000]),
+    ),
+    (
+        PythonIdentity::MOLT_MODULE,
+        Bits([0x0000008000000000, 0x0000000000000000, 0x0000000000000000]),
+    ),
+    (
+        PythonIdentity::OPERATOR_MODULE,
+        Bits([0x0000000000000000, 0x0000000000000000, 0x00000001c0000000]),
+    ),
+    (
+        PythonIdentity::SYS_MODULE,
+        Bits([0x0000000000001090, 0x0000000000000000, 0x0000000000000000]),
+    ),
+    (
+        PythonIdentity::TYPING_MODULE,
+        Bits([0x0000104000000400, 0x0000000000000000, 0x0000000000000000]),
+    ),
+];
 
 /// Every canonical module (`ANY_CANONICAL_MODULE_IDENTITY`).
 pub const ANY_CANONICAL_MODULE_IDENTITY: IdentityMask = Bits([

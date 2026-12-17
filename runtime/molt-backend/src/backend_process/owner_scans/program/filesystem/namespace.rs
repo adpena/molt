@@ -87,6 +87,14 @@ impl ReachedWrites {
                                     WriteConstruct::ImportHooks | WriteConstruct::ImportBinding => {
                                         true
                                     }
+                                    // An escape is a write only where `close`
+                                    // writes its shadow: the demand proved the
+                                    // escaped operand reaches a member write.
+                                    WriteConstruct::ModuleEscape
+                                        if !matches!(reach, Reach::WritableEscape) =>
+                                    {
+                                        false
+                                    }
                                     WriteConstruct::Attribute
                                     | WriteConstruct::Setattr
                                     | WriteConstruct::Namespace

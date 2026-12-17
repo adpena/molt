@@ -13,7 +13,7 @@ use std::fmt;
 
 use crate::SourceKey;
 use crate::catalog_generated::{
-    ALL_INVALID_MEMBERS, ANY_CANONICAL_MODULE_IDENTITY, CANONICAL_IMPORT_MODULES,
+    ANY_CANONICAL_MODULE_IDENTITY, CANONICAL_IMPORT_MODULES, CANONICAL_OWNER_WRITES,
     CANONICAL_WILDCARD_WRITES, IMPORT_SPEC_ATTRIBUTES, IMPORT_SPEC_INITIALIZING, IdentityWrite,
     NO_IDENTITIES, NO_INVALID_MEMBERS, canonical_import_identity, canonical_member_identities,
     canonical_member_writes,
@@ -191,7 +191,12 @@ pub fn canonical_member_writes_of(module: Option<&str>, name: Option<&str>) -> M
         return NO_INVALID_MEMBERS;
     }
     match name {
-        None => ALL_INVALID_MEMBERS,
+        // A computed name writes some member of the receiver: only the
+        // owners the receiver names (every owner for a computed module).
+        None => CANONICAL_OWNER_WRITES
+            .iter()
+            .filter(|(owner, _)| base.intersects(owner.mask()))
+            .fold(NO_INVALID_MEMBERS, |members, (_, guards)| members | *guards),
         Some(name) => member_write_mask(base, name),
     }
 }
@@ -733,5 +738,23 @@ impl<K: Ord + Clone> GraphWrites<K> {
                 .or(native),
             frame_locals_writer,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::canonical_member_writes_of;
+    use molt_python_identity::PythonMember;
+
+    /// A computed-name write changes only members of the receiver it names:
+    /// a write on `sys` cannot rebind `builtins.__import__`, while a write
+    /// on `builtins` or on a computed module can.
+    #[test]
+    fn computed_name_writes_only_the_receivers_members() {
+        let import = PythonMember::BUILTINS_IMPORT.mask();
+        assert!(!canonical_member_writes_of(Some("sys"), None).intersects(import));
+        assert!(!canonical_member_writes_of(Some("builtins.classmethod"), None).intersects(import));
+        assert!(canonical_member_writes_of(Some("builtins"), None).intersects(import));
+        assert!(canonical_member_writes_of(None, None).intersects(import));
     }
 }
