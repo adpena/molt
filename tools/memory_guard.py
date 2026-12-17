@@ -1480,6 +1480,11 @@ def run_guarded(
             popen_kwargs = {**popen_kwargs, **inherit_stdio_kwargs()}
         if input is not None:
             popen_kwargs["stdin"] = subprocess.PIPE
+        elif capture_limit_bytes is not None or capture_output:
+            # A captured child is a recorded action, not an interactive one:
+            # its declared input is its only input. An inherited terminal or
+            # open pipe would let a stdin read block it until the deadline.
+            popen_kwargs["stdin"] = subprocess.DEVNULL
         if launch.pass_fds:
             popen_kwargs["pass_fds"] = launch.pass_fds
         if launch.preexec_fn is not None:

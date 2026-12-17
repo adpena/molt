@@ -129,8 +129,10 @@ schema = "molt-perf-methodology-v1"
 # v225 rejects incomplete instruction observations instead of recording zero time
 # or empty streams. A missing RSS sample alone does not stop a closed launch.
 # v226 applies the same short-child rule to the legacy benchmark harness.
-version = 230
-content_sha256 = "b0158138917e073c9c3302959c5979fd9576fdf3974614637c03385e8cf8598c"
+# v232 follows the revert of Rust front-end slice 2: bodies return to the Python
+# lowering, which moves instructions retired on every program.
+version = 232
+content_sha256 = "f97ba26ef7f1f570695e97ca85ea51186a5ce41f92def273f1c75c9d21c09db7"
 
 [[methodology]]
 path = "tools/safe_run.py"

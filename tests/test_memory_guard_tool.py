@@ -4678,6 +4678,32 @@ def test_run_command_passes_through_success() -> None:
     assert result.elapsed_s > 0
 
 
+def test_captured_child_reads_no_inherited_stdin() -> None:
+    """A captured child's declared input is its only input.
+
+    The runtime gate ran a libtest child that reads one stdin line under a
+    caller whose stdin was an open pipe; the child blocked until the guard's
+    deadline (``tir_reference::guest_output_survives_optimization``).
+    """
+    read_end, write_end = os.pipe()
+    saved = os.dup(0)
+    os.dup2(read_end, 0)
+    try:
+        result = memory_guard.run_guarded(
+            [sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"],
+            max_rss_kb=1_000_000,
+            poll_interval=0.01,
+            timeout=10.0,
+        )
+    finally:
+        os.dup2(saved, 0)
+        for fd in (saved, read_end, write_end):
+            os.close(fd)
+
+    assert result.returncode == 0
+    assert result.stdout == "''\n"
+
+
 def test_run_guarded_binary_capture_preserves_bytes() -> None:
     result = memory_guard.run_guarded(
         [
