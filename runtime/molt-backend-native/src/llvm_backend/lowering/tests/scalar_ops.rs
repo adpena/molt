@@ -122,7 +122,7 @@ fn refcount_uses_lowered_carriers_without_boxing() {
         lowering
             .values
             .set_repr(ValueId(0), crate::codegen_ssa::HeldCarrier::of(&ty.clone()));
-        for opcode in [OpCode::IncRef, OpCode::DecRef, OpCode::DelBoundary] {
+        for opcode in [OpCode::IncRef, OpCode::DecRef] {
             lowering.lower_op(
                 func.entry_block,
                 &TirOp::new(opcode, vec![ValueId(0)], vec![]),
@@ -133,7 +133,7 @@ fn refcount_uses_lowered_carriers_without_boxing() {
         let ir = llvm_fn.print_to_string().to_string();
         let expected =
             if crate::codegen_ssa::HeldCarrier::of(&ty) == crate::codegen_ssa::HeldCarrier::Boxed {
-                3
+                2
             } else {
                 0
             };

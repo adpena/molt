@@ -277,7 +277,6 @@ struct ClassNamespace<'a> {
     // An enclosing cell may be relayed to a method even if the class
     // itself stores an attribute of the same name in its mapping.
     inherited: Vec<(&'a str, String)>,
-    annotations: Vec<(&'a str, NodeId)>,
 }
 
 impl ClassNamespace<'_> {
@@ -474,6 +473,7 @@ struct Emitter<'t> {
     loop_depth: usize,
     module: Option<String>,
     namespace: Option<module_initializer::NamespaceEmission<'t>>,
+    module_code: Option<&'t molt_discovery::closed_world::scope::CodeNameLayout<'t>>,
     class_namespace: Option<ClassNamespace<'t>>,
     // In code-object order, before the inherited closure cells. The
     // frame owns each handle. A rebound free cell has its own address.
@@ -556,6 +556,7 @@ impl<'t> Emitter<'t> {
             loop_depth: 0,
             module: None,
             namespace: None,
+            module_code: None,
             class_namespace: None,
             cells: Vec::new(),
             rebound_cells: Vec::new(),
@@ -962,9 +963,13 @@ impl<'t> Emitter<'t> {
         }
     }
 
+    fn has_execution_frame(&self) -> bool {
+        self.callable_scope.is_some() || self.module.is_some()
+    }
+
     fn statement_node(&mut self, id: NodeId) -> Lowered<StatementExit> {
         let pos = self.statement_line(id)?;
-        let suite = self.callable_scope.is_some() || self.class_namespace.is_some();
+        let framed = self.has_execution_frame();
         match self.tree.node(id) {
             Node::Expr { value } => {
                 if let Some(delete) = self.own_namespace_delete(id) {
@@ -989,31 +994,14 @@ impl<'t> Emitter<'t> {
             }
             Node::Match { subject, cases } => self.match_statement(*subject, cases, pos),
             Node::Pass => Ok(StatementExit::Normal),
-            Node::Global { .. } | Node::Nonlocal { .. } if self.module.is_some() || suite => {
-                Ok(StatementExit::Normal)
-            }
-            Node::Delete { targets }
-                if (self.callable_scope.is_some() || self.class_namespace.is_some())
-                    && self.stateful.is_none() =>
-            {
+            Node::Global { .. } | Node::Nonlocal { .. } if framed => Ok(StatementExit::Normal),
+            Node::Delete { targets } if framed => {
                 for &target in targets {
                     self.delete_target(target, pos)?;
                 }
                 Ok(StatementExit::Normal)
             }
             Node::Assign { targets, value, .. } => {
-                // The initializer's entire statement either belongs to this
-                // emitter or is refused. Evaluate the value exactly once.
-                if self.class_namespace.is_none()
-                    && let Some(module) = self.module.clone()
-                {
-                    let operand = self.expression(*value)?;
-                    for &target in targets {
-                        let name = self.assignment_name(target)?;
-                        self.store_source_name(&module, name, operand.name.clone(), Some(pos));
-                    }
-                    return Ok(StatementExit::Normal);
-                }
                 self.assign(targets, *value, pos)?;
                 Ok(StatementExit::Normal)
             }
@@ -1021,20 +1009,23 @@ impl<'t> Emitter<'t> {
                 target,
                 value,
                 simple,
-                ..
-            } if self.callable_scope.is_some() || (!simple && self.class_namespace.is_some()) => {
-                // Function-local and non-simple annotations are never evaluated. An empty
-                // annotation still evaluates the target's address operands.
+                annotation,
+            } if self.callable_scope.is_some() || (!simple && self.module.is_some()) => {
+                // An empty annotation still evaluates the target's address operands.
                 if let Some(value) = value {
                     self.assign(std::slice::from_ref(target), *value, pos)?;
                 } else {
                     self.place(*target)?;
                 }
+                if self.module.is_some()
+                    && self.source.lexical_scopes().annotation_execution.is_eager()
+                {
+                    // Non-simple namespace annotations run last, for effects only.
+                    self.expression(*annotation)?;
+                }
                 Ok(StatementExit::Normal)
             }
-            Node::AugAssign { target, op, value }
-                if self.callable_scope.is_some() || self.class_namespace.is_some() =>
-            {
+            Node::AugAssign { target, op, value } if framed => {
                 let place = self.place(*target)?;
                 let old = self.read_place(*target, &place)?;
                 let old = self.capture(old, *target)?;
@@ -1049,9 +1040,7 @@ impl<'t> Emitter<'t> {
                 annotation,
                 value,
                 simple: true,
-            } if self.module.is_some()
-                && (self.tree.future_annotations() || self.class_namespace.is_some()) =>
-            {
+            } if self.module.is_some() => {
                 let name = self.assignment_name(*target)?;
                 self.namespace_annotation(name, *annotation, *value, pos)?;
                 Ok(StatementExit::Normal)
@@ -1063,11 +1052,11 @@ impl<'t> Emitter<'t> {
                 iter,
                 body,
                 orelse,
-            } if suite => self.for_loop(*is_async, *target, *iter, body, orelse, pos),
-            Node::While { test, body, orelse } if suite => {
+            } if framed => self.for_loop(*is_async, *target, *iter, body, orelse, pos),
+            Node::While { test, body, orelse } if framed => {
                 self.while_loop(*test, body, orelse, pos)
             }
-            Node::Break | Node::Continue if suite => {
+            Node::Break | Node::Continue if framed => {
                 if !self
                     .regions
                     .iter()
@@ -1087,14 +1076,14 @@ impl<'t> Emitter<'t> {
                 is_async,
                 items,
                 body,
-            } if suite => self.with_items(items, body, *is_async, pos),
+            } if framed => self.with_items(items, body, *is_async, pos),
             Node::Try {
                 is_star,
                 body,
                 handlers,
                 orelse,
                 finalbody,
-            } if suite => self.try_statement(body, handlers, orelse, finalbody, *is_star, pos),
+            } if framed => self.try_statement(body, handlers, orelse, finalbody, *is_star, pos),
             Node::Return { value } => {
                 if self.module.is_some() {
                     return Err(BodyRefusal::Statement);
@@ -1106,11 +1095,11 @@ impl<'t> Emitter<'t> {
                 self.exit(result, Some(pos))?;
                 Ok(StatementExit::Return)
             }
-            Node::Raise { exc, cause } if suite => {
+            Node::Raise { exc, cause } if framed => {
                 self.raise_statement(*exc, *cause, Some(pos))?;
                 Ok(StatementExit::Return)
             }
-            Node::Assert { test, msg } if suite => {
+            Node::Assert { test, msg } if framed => {
                 let truth = self.condition(*test)?;
                 let failed = self.emit_value(OpKind::Not, [truth.name], Some(pos));
                 self.begin_if(failed, Some(pos));
@@ -1241,15 +1230,9 @@ impl<'t> Emitter<'t> {
         if is_async {
             return Ok(self.emit_value(OpKind::Aiter, [iterable.name], Some(pos)));
         }
-        let iterator = self.emit_value(OpKind::Iter, [iterable.name], Some(pos));
-        let none = self.literal(&Constant::None, Some(pos)).name;
-        let no_iterator = self.emit_value(OpKind::Is, [iterator.clone(), none], Some(pos));
-        self.begin_if(no_iterator, Some(pos));
-        let message = self.string("object is not iterable");
-        self.raise_builtin(BuiltinExc::TypeError, Some(message), Some(pos));
-        self.push(OpIR::new(OpKind::EndIf), Some(pos));
-
-        Ok(iterator)
+        // `iter` raises TypeError itself for a non-iterable; the check after
+        // it takes that exception, so the result is never None.
+        Ok(self.emit_value(OpKind::Iter, [iterable.name], Some(pos)))
     }
 
     fn begin_iteration(
@@ -1337,8 +1320,9 @@ impl<'t> Emitter<'t> {
         }
         self.push(OpIR::new(OpKind::LoopEnd), Some(pos));
         if let Some(iterator) = iterator {
-            // END_FOR releases the iterator before entering the else suite.
-            self.emit_effect(OpKind::DecRef, [iterator], Some(pos));
+            // END_FOR ends the iterator's custody before the else suite.
+            // Drop insertion places the release there (HF-492).
+            self.emit_effect(OpKind::CustodyEnd, [iterator], Some(pos));
         }
         // The body need never run. In particular, a loop target with
         // no previous binding still contains the missing sentinel.
@@ -1434,9 +1418,12 @@ impl<'t> Emitter<'t> {
     }
 
     fn delete_global(&mut self, name: &str, pos: Option<Position>) {
-        let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
+        let module = self
+            .module
+            .clone()
+            .unwrap_or_else(|| self.value(OpIR::new(OpKind::ConstNone), None).name);
         let key = self.string(name);
-        self.emit_effect(OpKind::ModuleDelGlobal, [active, key], pos);
+        self.emit_effect(OpKind::ModuleDelGlobal, [module, key], pos);
     }
 
     // A PEP 709 target occupies a host slot even if the same name
@@ -1520,6 +1507,23 @@ impl<'t> Emitter<'t> {
             self.load_free_cell(name, cell, pos)
         }
     }
+    fn task_local_offset(&self, name: &str) -> Lowered<Option<i64>> {
+        let Some(frame) = &self.stateful else {
+            return Ok(None);
+        };
+        self.slots
+            .get(name)
+            .and_then(|&slot| frame.lexical_offsets.get(slot))
+            .copied()
+            .map(Some)
+            .ok_or(BodyRefusal::DeclarationLayout)
+    }
+
+    fn clear_task_local(&mut self, offset: i64, pos: Option<Position>) {
+        let missing = self.value(OpIR::new(OpKind::Missing), pos).name;
+        self.store_task_word(offset, missing, pos);
+    }
+
     fn store_callable_name(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {
         match self.callable_storage(name) {
             Some(Storage::Global) => {
@@ -1538,13 +1542,7 @@ impl<'t> Emitter<'t> {
             }
             Some(Storage::Fast) | None => {}
         }
-        if let Some(frame) = &self.stateful {
-            let offset = self
-                .slots
-                .get(name)
-                .and_then(|&slot| frame.lexical_offsets.get(slot))
-                .copied()
-                .ok_or(BodyRefusal::DeclarationLayout)?;
+        if let Some(offset) = self.task_local_offset(name)? {
             self.store_task_word(offset, value, Some(pos));
         } else {
             self.store_fast_name(name, value, Some(pos));
@@ -1637,7 +1635,13 @@ impl<'t> Emitter<'t> {
                     }
                     return Ok(());
                 }
-                let (scopes, scope) = self.callable_scope.ok_or(BodyRefusal::DeclarationLayout)?;
+                let (scopes, scope) = match self.callable_scope {
+                    Some(owner) => owner,
+                    None if self.module.is_some() => {
+                        (self.source.lexical_scopes(), ScopeId::MODULE)
+                    }
+                    None => return Err(BodyRefusal::DeclarationLayout),
+                };
                 match scopes.storage(scope, name) {
                     Storage::Global => {
                         self.delete_global(name, pos);
@@ -1656,6 +1660,12 @@ impl<'t> Emitter<'t> {
                     Storage::ClassNamespace => {
                         return Err(BodyRefusal::DeclarationLayout);
                     }
+                }
+                if let Some(offset) = self.task_local_offset(name)? {
+                    // As with a local read, deletion must reject an already empty slot.
+                    self.load_task_local(name, offset, pos);
+                    self.clear_task_local(offset, pos);
+                    return Ok(());
                 }
                 let slot = self.local_slot(name);
                 if self.writable_frame || self.homes[slot] == Home::MaybeUnbound {
@@ -2442,9 +2452,7 @@ impl<'t> Emitter<'t> {
                 .map(Operand::owned)
                 .ok_or(BodyRefusal::DeclarationLayout),
             Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
-                if self.callable_scope.is_some()
-                    || self.class_namespace.is_some()
-                    || self.evaluating_type =>
+                if self.has_execution_frame() || self.evaluating_type =>
             {
                 self.comprehension(id)
             }

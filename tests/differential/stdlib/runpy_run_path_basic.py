@@ -1,13 +1,9 @@
+# MOLT_META: include_modules=runpy_compiled_fixture,runpy_compiled_package.__main__
 """Purpose: runpy.run_path executes a compiler-admitted source path transactionally."""
 
 import os
 import runpy
 import sys
-
-
-def _admit_compiled_runpy_module() -> None:
-    import runpy_compiled_fixture
-    import runpy_compiled_package.__main__
 
 
 path = os.path.join(os.path.dirname(__file__), "runpy_compiled_fixture.py")
@@ -18,7 +14,7 @@ print(ns["name_seen"])
 print(ns["file_seen"].endswith("runpy_compiled_fixture.py"))
 print(ns["package_seen"])
 print(ns["spec_seen"] is None)
-print(ns["cached_seen"] is None)
+print(ns["cached_present"], ns["cached_seen"] is None)
 print(ns["loader_seen"] is None)
 print(ns["sys_modules_seen"])
 print(str(ns["argv0_seen"]).endswith("runpy_compiled_fixture.py"))

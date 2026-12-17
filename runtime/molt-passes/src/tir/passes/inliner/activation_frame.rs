@@ -73,7 +73,7 @@ pub(super) fn present(
 
 /// Release a value the splice holds for the activation.
 pub(super) fn release(held: ValueId) -> TirOp {
-    TirOp::new(OpCode::DelBoundary, vec![held], vec![])
+    TirOp::new(OpCode::CustodyEnd, vec![held], vec![])
 }
 
 /// A block that retires the activation `identity` and continues at `next`:

@@ -401,7 +401,7 @@ def test_awaitable_owner_is_released_after_origin_capture(body: str) -> None:
         transfer, release = ops[index + 1 : index + 3]
         assert transfer.kind == FrontendKinds.CHECK_EXCEPTION
         assert transfer.exception_edge is ExceptionEdgeKind.ORIGIN
-        assert release.kind == FrontendKinds.DEC_REF
+        assert release.kind == FrontendKinds.CUSTODY_END
         assert release.args == [awaiter]
 
 

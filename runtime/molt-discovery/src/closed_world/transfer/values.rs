@@ -591,56 +591,65 @@ impl<'a> Evaluator<'a> {
                 let Node::Alias { name, asname } = self.tree.node(alias) else {
                     return identities(OTHER_IDENTITY);
                 };
-                // `import a.b` binds `a`; `import a.b as c` binds `a.b`.
-                let module = if asname.is_some() {
-                    &**name
-                } else {
-                    name.split('.').next().unwrap_or(name)
-                };
-                // The alias is the bound value's source.
-                let key = self.tree.source_key(alias);
-                Fact {
-                    effects: NO_EFFECTS,
-                    identities: self.import_identity(module, at),
-                    result: with_origin(results, unknown, key),
-                }
-            }
-            WriteSource::ImportFrom(alias) => {
-                let Node::Alias { name, .. } = self.tree.node(alias) else {
-                    return identities(OTHER_IDENTITY);
-                };
                 let Some(statement) = self.tree.parent(alias) else {
                     return identities(OTHER_IDENTITY);
                 };
-                let Node::ImportFrom { module, level, .. } = self.tree.node(statement) else {
-                    return identities(OTHER_IDENTITY);
-                };
-                if *level == 0
-                    && let Some(module) = module
-                    && is_compiler_intrinsics_module(module)
-                {
-                    return match compiler_intrinsic_callable(name) {
-                        Some(binding) => identities(binding.identity.mask()),
-                        None => Fact {
-                            effects: NO_EFFECTS,
-                            identities: PythonIdentity::INERT_VALUE.mask(),
-                            result: results.scalar(crate::value::Scalar::None, false),
-                        },
-                    };
-                }
-                let identities = match module.as_deref().filter(|_| *level == 0) {
-                    Some(module) if self.provider_is_canonical(&format!("{module}.{name}")) => {
-                        let base = self.import_identity(module, at);
-                        self.member_value(base, name, at)
+                let (candidate, deferred) = match self.tree.node(statement) {
+                    Node::Import { is_lazy, .. } => {
+                        // Only an explicit alias binds the entire dotted path.
+                        let module = if asname.is_some() {
+                            &**name
+                        } else {
+                            name.split('.').next().unwrap_or(name)
+                        };
+                        (self.import_identity(module, at), *is_lazy)
                     }
-                    _ => OTHER_IDENTITY,
+                    Node::ImportFrom {
+                        module,
+                        level,
+                        is_lazy,
+                        ..
+                    } => {
+                        let provider = module.as_deref().filter(|_| *level == 0);
+                        let member = match provider {
+                            Some(module) if is_compiler_intrinsics_module(module) => {
+                                match compiler_intrinsic_callable(name) {
+                                    Some(binding) if !*is_lazy => {
+                                        return identities(binding.identity.mask());
+                                    }
+                                    Some(binding) => binding.identity.mask(),
+                                    None if *is_lazy => OTHER_IDENTITY,
+                                    None => {
+                                        return Fact {
+                                            effects: NO_EFFECTS,
+                                            identities: PythonIdentity::INERT_VALUE.mask(),
+                                            result: results
+                                                .scalar(crate::value::Scalar::None, false),
+                                        };
+                                    }
+                                }
+                            }
+                            Some(module)
+                                if self.provider_is_canonical(&format!("{module}.{name}")) =>
+                            {
+                                self.member_value(self.import_identity(module, at), name, at)
+                            }
+                            _ => OTHER_IDENTITY,
+                        };
+                        (member, *is_lazy)
+                    }
+                    _ => return identities(OTHER_IDENTITY),
                 };
-                // The alias is the bound value's source.
-                let key = self.tree.source_key(alias);
+                // A deferred declaration retains its possible targets for reachability,
+                // but the provider at declaration cannot prove the value at resolution.
                 Fact {
                     effects: NO_EFFECTS,
-                    identities,
-                    result: with_origin(results, unknown, key),
+                    identities: if deferred {
+                        candidate | OTHER_IDENTITY
+                    } else {
+                        candidate
+                    },
+                    result: with_origin(results, unknown, self.tree.source_key(alias)),
                 }
             }
             WriteSource::Definition(node) => {

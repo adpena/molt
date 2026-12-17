@@ -348,7 +348,7 @@ from it. `frame_home_store`, `frame_home_cell` and `frame_home_private_cell`
 adopt their operand and yield a non-owning view of the binding; the prologue
 stores every parameter and free-variable cell (`_emit_frame_home_prologue`),
 `MAKE_CELL` stores the new cell and ends the parameter's reference with a
-`DEL_BOUNDARY`, `del` is `frame_home_clear`, and a PEP 709 comprehension moves
+`CUSTODY_END`, `del` is `frame_home_clear`, and a PEP 709 comprehension moves
 each enclosing binding out (`frame_home_take`) and stores it back on its normal
 and exceptional exits. From 3.13 a read that the binding analysis cannot prove
 free of an intervening callback (a read without a fact included) is a

@@ -1,7 +1,7 @@
 //! Code object names follow source evaluation order, including names in code
 //! branches the compiler can later remove. Storage is owned by `ScopeTree`.
 
-use indexmap::IndexSet;
+use indexmap::{IndexMap, IndexSet};
 
 use super::{ScopeId, ScopeKind, ScopeTree, Storage};
 use crate::lexical::AnnotationExecution;
@@ -17,6 +17,9 @@ pub struct CodeNameLayout<'a> {
     pub class_cells: ClassCells,
     pub setup_annotations: bool,
     pub shared_annotation_state: bool,
+    /// Expression identity keeps repeated bindings distinct. The index is
+    /// the source ordinal, including annotations in never-taken branches.
+    pub deferred_annotations: IndexMap<NodeId, &'a str>,
 }
 
 impl ScopeTree {
@@ -55,8 +58,7 @@ impl ScopeTree {
             variables: parameters.iter().map(Box::as_ref).collect(),
             names: IndexSet::new(),
             namespace_annotations: false,
-            setup_annotations: false,
-            deferred_annotation: false,
+            deferred_annotations: IndexMap::new(),
         };
         if matches!(tree.node(scope.node), Node::GeneratorExp { .. }) {
             layout.variables.insert(crate::symtable::OUTER_ITERATOR);
@@ -85,10 +87,14 @@ impl ScopeTree {
         let shared_annotation_state =
             scope.kind == ScopeKind::Module && target.minor() >= 14 && layout.namespace_annotations;
         if shared_annotation_state {
-            layout.names.shift_remove("__conditional_annotations__");
-            layout.names.shift_insert(0, "__conditional_annotations__");
+            layout
+                .names
+                .shift_remove(crate::symtable::CONDITIONAL_ANNOTATIONS);
+            layout
+                .names
+                .shift_insert(0, crate::symtable::CONDITIONAL_ANNOTATIONS);
         }
-        if layout.deferred_annotation {
+        if !layout.deferred_annotations.is_empty() {
             layout.names.insert(if class_scope {
                 crate::symtable::CLASS_ANNOTATE
             } else {
@@ -109,6 +115,9 @@ impl ScopeTree {
         // CPython folds a fast local's cell into that local's slot and
         // appends the remaining cells in name order.
         let mut cells: Vec<_> = cellvars.iter().map(Box::as_ref).collect();
+        if shared_annotation_state && !cells.contains(&crate::symtable::CONDITIONAL_ANNOTATIONS) {
+            cells.push(crate::symtable::CONDITIONAL_ANNOTATIONS);
+        }
         cells.sort_unstable_by_key(|name| {
             (
                 layout.variables.get_index_of(name).unwrap_or(usize::MAX),
@@ -121,8 +130,10 @@ impl ScopeTree {
             class_cells,
             freevars: freevars.iter().map(Box::as_ref).collect(),
             cellvars: cells,
-            setup_annotations: layout.setup_annotations,
+            setup_annotations: layout.namespace_annotations
+                && self.annotation_execution != AnnotationExecution::Deferred,
             shared_annotation_state,
+            deferred_annotations: layout.deferred_annotations,
         })
     }
 }
@@ -137,8 +148,7 @@ struct Layout<'a> {
     variables: IndexSet<&'a str>,
     names: IndexSet<&'a str>,
     namespace_annotations: bool,
-    setup_annotations: bool,
-    deferred_annotation: bool,
+    deferred_annotations: IndexMap<NodeId, &'a str>,
 }
 
 impl<'a> Layout<'a> {
@@ -223,11 +233,10 @@ impl<'a> Layout<'a> {
                     if scopes.annotation_execution.is_eager() {
                         self.visit(*annotation);
                     }
-                    if *simple && matches!(tree.node(*target), Node::Name { .. }) {
+                    if *simple && let Node::Name { id: name, .. } = tree.node(*target) {
                         if scopes.annotation_execution == AnnotationExecution::Deferred {
-                            self.deferred_annotation = true;
+                            self.deferred_annotations.insert(*annotation, name);
                         } else {
-                            self.setup_annotations = true;
                             self.names.insert("__annotations__");
                         }
                     }

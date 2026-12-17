@@ -462,7 +462,12 @@ observable effect. Let a sealed summary discharge a read at image construction
 when no reachable writer can change it. Reopen the dependency on a conflicting
 writer. A deferred import retains its target in the image and does not publish
 an initialized-module fact. Bootstrap and PEP 810 share the typed initialization
-obligation. The 27 syntax refusals are a compiler capability gap. The migration
+obligation. The 27 syntax refusals are a compiler capability gap.
+The 2026-12-15 join of 321 failing Python providers to the pinned census
+reaches lazy syntax in 262 required-import closures and the missing C
+provider for `_sre` in 219. The counts overlap. Of those 262, 239 reach
+`collections`. HF-1164 separates possible import identities from initialized
+values in discovery. It does not yet enable a provider change. The migration
 admits zero patches for them. A separately approved subset patch requires an
 upstream digest, a rule and an expiry witness, and retires when that rule closes.
 Share immutable body inputs across programs. Keep each program's roots, writers
@@ -637,6 +642,58 @@ its replacement and consumer deletion land together. Remaining rewrites are
 explicit open defects, never fallback providers for migrated names. At the final
 outcome there are no not-yet-migrated Python rows and `src/molt/stdlib` contains
 only C glue or compiler-private support with a documented producer.
+
+**Candidate lookup (HF-1166, 2026-12-16).** A runtime demand may
+carry a string that cannot name a file in the portable source domain.
+Empty components, separators, a drive separator or NUL exclude that
+candidate before search. An explicit module entry still needs a
+`ModuleName`. A valid string import may name a non-identifier file.
+A missing provider does not prove the import succeeds at run time.
+
+Linux probe 6969aa10 staged 418 verified release files for 68 package
+roots in a temporary SDK. The managed ensurepip initializer differed
+from the release, so the probe used the pinned bytes. The 6 GiB process
+guard stopped the session after 85 of 322 rows. A control and 82 imports
+had partial lowering (7,533 diagnostics). Two import graphs refused at
+provider admission because a widget command reached lookup. This is
+front-end evidence only. No module changed owner.
+
+The original control reached 195 modules and lowered 126. All 82 partial import
+graphs repeated the control's 69 first diagnostics. Of these, 19 stopped
+at deletion and 15 at assignment (eight pinned sources and 26 SDK sources
+in total). The initializer had a names-only assignment traversal and
+excluded module deletion. Both now use the shared target traversal in the
+Rust front end. Count a module as lowered only after its entire body
+verifies, since a later statement can still refuse.
+
+At 26ac582fda, Linux 011370ad lowered 164/195. Of the 34 assignment and
+deletion witnesses, 30 cleared and four stopped at a later loop. Eight
+others cleared through frame and exception handling. The 31 remaining
+refusals split into 19 protected or loop suites, six declaration layouts,
+four lazy imports, one annotation and one function definition. This
+experiment staged 418 files. With those same files, f0578f5d3d (Linux
+86a0a1a8) reached 187/195 including http.client. Eight first refusals
+remain across four lazy imports, two function definitions, one annotated
+assignment and one augmented assignment. It changed no production source selection. The annotation refusal in the SDK and its sibling in the support graph require the compiler to publish a deferred evaluator before module execution. Replacing these annotations with strings would change observable namespace behavior.
+
+**Namespace evidence (HF-1166, 2026-12-16).** Comparing module-level
+imports with the 3.15.2 AST across the 321 failing Python-owned providers
+found 113 local sources importing `annotations` from `__future__` where
+the pin does not, 18 with the opposite difference, two with that import in
+both and 188 with neither. A string search misclassifies the documentation
+in `pydoc_data.topics`. These counts measure source differences. Only an
+executed module can establish the resulting namespace. Preserve upstream
+imports and their actual bindings, including future-feature objects.
+
+**Callable custody (HF-1035).** Module ownership determines the admitted
+source. A callable takes its execution kind from its defining provider and
+keeps it through aliases and re-exports. Assigning every binding in a glue
+module the native kind would hide real Python frames. Today `_struct` and
+`_pickle` import ten Python functions from their public consumers. Restore
+the dependency direction by generating those native exports from the
+provider declarations and compiling the public modules from the pin. A
+release differential must check type, callability and identity across the
+re-export, together with observable frame and callback behavior.
 
 Generate a compact source catalog alongside the consumed sources. Dense
 `StdlibModuleId` and `StdlibReleaseId` index flat tuples of source records.

@@ -333,7 +333,7 @@ pub(super) fn splice_call_site(
             .expect("cloned activation exit");
 
         if let Some(held) = held_callable {
-            let mut release = TirOp::new(OpCode::DelBoundary, vec![held], vec![]);
+            let mut release = TirOp::new(OpCode::CustodyEnd, vec![held], vec![]);
             release.source_span = call_span;
             block.ops.push(release);
         }

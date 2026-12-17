@@ -294,16 +294,14 @@ pub(crate) struct SyntaxFactsSource {
     pub(crate) support_roots: Vec<String>,
 }
 
-/// The pinned CPython Lib that supplies the listed modules. Discovery resolves each listed module only there, and admits a file only if its bytes match the backend's pinned SHA-256 for that release and module.
+/// The managed Lib root. The compiler owns the exact target release, source inventory, digests and runtime edges.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpstreamStdlib {
-    /// The exact CPython release, for example 3.15.2; it must belong to the target minor.
+    /// Must equal the compiler's exact release for the target minor.
     pub(crate) release: String,
-    /// The index of the upstream root that holds that release's Lib directory.
+    /// The index of that release's upstream Lib root.
     pub(crate) root: u32,
-    /// The modules the pinned inventory supplies from Lib; each must have a pinned digest.
-    pub(crate) modules: Vec<String>,
 }
 
 /// One discovery wave: every newly admitted source, described for one target minor.

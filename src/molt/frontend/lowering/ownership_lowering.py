@@ -10,10 +10,16 @@ from molt.target_python_policy import TargetPythonFeature, target_python_has
 
 
 class OwnershipLoweringMixin(GeneratorMixinBase):
-    def _emit_drop_owned_value(self, value: MoltValue | None) -> None:
+    def _emit_custody_end(self, value: MoltValue | None) -> None:
+        """State that Python's reference to ``value`` ends here.
+
+        This is a custody end, not a release: drop insertion reads it as the
+        value's lexical boundary and places the release (HF-492).
+        """
         if value is None or value.name == "none":
             return
-        self.emit(MoltOp(kind="DEC_REF", args=[value], result=MoltValue("none")))
+        self.emit(MoltOp(kind="CUSTODY_END", args=[value], result=MoltValue("none")))
+
 
     def _emit_removed_frame_slot_open(self, slot: str) -> None:
         """Open a removed frame's target slot before its loop: it starts
@@ -48,9 +54,7 @@ class OwnershipLoweringMixin(GeneratorMixinBase):
                 metadata={"var": slot},
             )
         )
-        self.emit(
-            MoltOp(kind="DEL_BOUNDARY", args=[previous], result=MoltValue("none"))
-        )
+        self._emit_custody_end(previous)
 
     def _emit_removed_frame_exit(
         self,
@@ -70,9 +74,7 @@ class OwnershipLoweringMixin(GeneratorMixinBase):
         loop pops its iterator). CPython drops ``popped``, then clears the
         stack and the slots in the target's direction. One object may sit in
         several of these places; each Molt value is one reference, so its
-        custody ends at its last place in that sequence. A target binding's
-        custody ends as a ``del`` does (DEL_BOUNDARY); ``.0`` and the stack
-        are temporaries the rewrite owns, released in place (DEC_REF).
+        custody ends at its last place in that sequence.
         """
         targets = [self._emit_removed_frame_slot_load(slot) for slot in target_slots]
         slots = [outer, *targets]
@@ -87,15 +89,5 @@ class OwnershipLoweringMixin(GeneratorMixinBase):
         for index, value in enumerate(cleared):
             last[value.name] = index
             values[value.name] = value
-        bindings = {value.name for value in targets}
         for name in sorted(last, key=last.__getitem__):
-            if name in bindings:
-                self.emit(
-                    MoltOp(
-                        kind="DEL_BOUNDARY",
-                        args=[values[name]],
-                        result=MoltValue("none"),
-                    )
-                )
-            else:
-                self._emit_drop_owned_value(values[name])
+            self._emit_custody_end(values[name])

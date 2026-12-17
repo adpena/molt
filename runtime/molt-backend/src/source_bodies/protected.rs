@@ -302,7 +302,7 @@ impl<'t> Emitter<'t> {
                 } => {
                     self.exception_label = outer;
                     self.emit_label(OpKind::TryEnd, handler, pos);
-                    self.emit_effect(OpKind::DecRef, [value], pos);
+                    self.emit_effect(OpKind::CustodyEnd, [value], pos);
                 }
                 Region::Try {
                     handler,
@@ -343,7 +343,7 @@ impl<'t> Emitter<'t> {
                     for action in regions::region_exit(kind, exit).actions {
                         match action {
                             A::ReleaseIterator => self.emit_effect(
-                                OpKind::DecRef,
+                                OpKind::CustodyEnd,
                                 [iterator.clone().expect("for iterator")],
                                 pos,
                             ),
@@ -416,7 +416,7 @@ impl<'t> Emitter<'t> {
         self.emit_label(OpKind::TryEnd, handler, pos);
         self.push(OpIR::new(OpKind::ExceptionPush), pos);
         self.push(OpIR::new(OpKind::ExceptionPop), pos);
-        let mut release = OpIR::new(OpKind::DecRef);
+        let mut release = OpIR::new(OpKind::CustodyEnd);
         release.args = Some(vec![value.to_owned()]);
         release.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
         self.push(release, pos);
@@ -516,6 +516,9 @@ impl<'t> Emitter<'t> {
         at: Position,
     ) -> Lowered<Option<HandlerName<'t>>> {
         Ok(if let Some(name) = name {
+            // A handler binds through the same lexical place as assignment.
+            // Remember its owner for every exceptional and nonlocal exit.
+            self.write_place(super::Place::Name(name), error, at)?;
             if let Some(class) = &self.class_namespace {
                 let target = if class.globals.contains(name) {
                     HandlerName::Global(name)
@@ -527,10 +530,11 @@ impl<'t> Emitter<'t> {
                 } else {
                     HandlerName::Namespace(name)
                 };
-                self.write_place(super::Place::Name(name), error, at)?;
                 return Ok(Some(target));
             }
-            self.store_callable_name(name, error, at)?;
+            if self.module.is_some() {
+                return Ok(Some(HandlerName::Global(name)));
+            }
             Some(match self.callable_storage(name) {
                 Some(super::Storage::Global) => HandlerName::Global(name),
                 Some(super::Storage::Cell(_)) => HandlerName::Cell(name),
@@ -553,8 +557,7 @@ impl<'t> Emitter<'t> {
             Some(HandlerName::Task(offset)) => {
                 let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
                 self.store_task_word(offset, none, pos);
-                let missing = self.value(OpIR::new(OpKind::Missing), None).name;
-                self.store_task_word(offset, missing, pos);
+                self.clear_task_local(offset, pos);
             }
             Some(HandlerName::Home(slot)) => {
                 let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
@@ -591,7 +594,11 @@ impl<'t> Emitter<'t> {
                 // CPython first replaces the exception, then deletes
                 // the binding even if the handler deleted it already.
                 let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
-                self.store_global(name, none, pos);
+                if let Some(module) = self.module.clone() {
+                    self.store_module_attribute(&module, name, none, pos);
+                } else {
+                    self.store_global(name, none, pos);
+                }
                 self.delete_global(name, pos);
             }
             None => {}

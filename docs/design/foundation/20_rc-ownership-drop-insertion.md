@@ -343,7 +343,7 @@ callee lookup.
   stores it into its frame home at entry: the store consumes it, and the home
   releases it at the next store, a `del` or the frame's exit (see Frame homes
   below). An exceptional exit before that store releases it there. Otherwise
-  it is released at its `DelBoundary` (exit, rebind, `del`), by lexical custody
+  it is released at its `CustodyEnd` (exit, rebind, `del`), by lexical custody
   before each `Return` that does not return it, and by landings on exceptional
   exits.
 - A return evaluates its expression before frame teardown starts, as CPython's
@@ -402,7 +402,7 @@ IR. DropInsertion rejects stale cached reads, old explicit releases, and
 deferred named owners that would otherwise leave a second owner behind.
 Statement-held expression temporaries (including walrus and chained
 assignments), owned captures, borrowed parameters, and binding views can
-legitimately retain independent references across a store. `DelBoundary` on
+legitimately retain independent references across a store. `CustodyEnd` on
 a binding view is also rejected: clearing its owning home implements `del`.
 
 An explicit physical `DecRef` proves a reference's release boundary; it does
@@ -413,7 +413,7 @@ releases the MatchRef. The same rule applies to explicitly released expression
 captures, including references carried through joins. `PythonLifetimeFacts`
 records positive binding provenance from transferred parameters, `bound_local`
 stores and source deletion/rebinding boundaries. A finalizer on a stored value
-never makes a compiler slot a binding (HF-1054). It captures source boundaries before `DelBoundary` normalizes to
+never makes a compiler slot a binding (HF-1054). It captures source boundaries before `CustodyEnd` normalizes to
 `DecRef`, then refreshes the physical release projection after normalization.
 Both binding provenance and boundary-held references follow the existing
 `PointAvailability` move graph. Release placement still consumes the complete
@@ -781,7 +781,7 @@ owned argument is classified once:
   that the arc does not initialize.
 
 A root's name gives up its object at a transfer, at an explicit release
-(`DelBoundary`, `DeleteVar`, a pre-existing `DecRef`) and at an operation that
+(`CustodyEnd`, `DeleteVar`, a pre-existing `DecRef`) and at an operation that
 adopts its own `+1` (§1.6).
 From that point it owns nothing on any path until its definition runs again,
 although that definition still reaches. Every placement asks one query,
@@ -808,7 +808,7 @@ parameter and an explicitly released root are lexical: they keep their objects
 to a Python boundary rather than their last SSA use. The one `bound_local`
 producer is a comprehension's hidden local in code without frame homes (module
 code, a class body). The SSA lift gives that store CPython's `STORE_FAST` rule:
-it emits a `DelBoundary` of the binding it replaces, right after the store, and
+it emits a `CustodyEnd` of the binding it replaces, right after the store, and
 the scope's exit stores `missing`, which releases the last element. The scope's
 entry store replaces nothing, as `LOAD_FAST_AND_CLEAR` starts from an empty
 slot, so an element abandoned by an exception dies at that exception's landing
@@ -827,7 +827,69 @@ lexical planner releases it:
 A move, an explicit release or an adoption ends custody by itself, and a
 check's landing releases what its handler abandons. The return boundary, the
 explicit `del` and rebind boundaries and loop rebinding all read this one
-authority. Regression pins:
+authority.
+
+**Custody ends.** A front states where Python's reference ends and never
+places a release. It emits a custody end (`CustodyEnd`) at each producer in the
+inventory below. Drop
+insertion is the one consumer: it turns each into a `DecRef` when the root is
+pass-owned and deletes it otherwise. The reason is HF-492: a loop iterator must
+live until the loop exits even when the body always breaks, so its release
+point is lexical, not its last use, and only drop insertion may place it.
+Four checks hold the rule at its edges. `lower_from_simple` refuses a `DecRef`
+in a body that is not drop-complete. The verifier refuses a custody end in a
+drop-complete body, and code generation runs that check at entry. A body's
+placement is a typed state (`ReleasePlacement`, `Unplaced` or `Placed`): it
+enters TIR `Placed` only when its wire states `drop_inserted`, and the terminal
+drop phase admits only an `Unplaced` body, in every build, and leaves it
+`Placed`. Before drop
+insertion, a custody end is not a reader (`TirOp::is_custody_end`, generated
+from `custody_end_opcodes`): a value that only its custody ends name is
+unobserved, and a pass that retires the value retires them with it.
+
+The custody-end producers are this inventory, and no other list counts them.
+Each producer has a differential under `tests/differential/` whose output
+changes if its release moves.
+
+| Producer | Python boundary | Witness |
+| --- | --- | --- |
+| Python front `loop_lowering.py` | loop iterator at exit (`END_FOR`) | `basic/for_loop_iterator_custody.py` |
+| Python front `local_bindings.py` | parameter moved into its cell (`MAKE_CELL`) | `basic/parameter_cell_custody.py` |
+| Python front `statement_assignments.py` | `del` of a module global | `basic/deep_release_finalizers.py` |
+| Python front `statement_assignments.py` | `del` of a nonlocal | `basic/nonlocal_delete_custody.py` |
+| Python front `statement_assignments.py` | `del` of a local without a plain home | `basic/frame_binding_lifetime.py` |
+| Python front `async_gen.py` (`_emit_await_value`) | awaiter after its await | `basic/await_completion_result_lifetime.py` |
+| Python front `call_reductions.py` | saved cell after inline any()/all() | `basic/inline_reduction_saved_cell_custody.py` |
+| Rust front `source_bodies.rs` | loop iterator at exit (`END_FOR`) | `basic/for_loop_iterator_custody.py` |
+| Rust front `protected.rs` | pending return value at its region's end | `basic/generator_finally_return_lifetime.py` |
+| Rust front `protected.rs` | loop iterator at a `break` or `return` | `basic/for_loop_iterator_custody.py` |
+| Rust front `protected.rs` | return value when the final suite raises | `basic/generator_finally_return_lifetime.py` |
+| Rust front `module_initializer/suspension.rs` | awaiter after its await | `basic/await_completion_result_lifetime.py` |
+| `ssa.rs` | prior binding at a `STORE_FAST` rebinding | `basic/frame_binding_lifetime.py` |
+| inliner `activation.rs` | inlined callee's bindings at its exit | `basic/frame_elision_finalizers.py` (fires: 2 call sites inlined) |
+| inliner `activation_frame.rs` | value the splice holds for the activation | unwitnessed: no diagnostic shows it |
+| inliner `splice.rs` | held callable at the activation's exit | unwitnessed: the splice refuses the witness |
+| `megafunction_split.rs` | transferred argument in the split stub | unwitnessed: the pass keeps the witness whole |
+
+A pass producer's witness exercises it only when the pass fires on that
+program. `MOLT_INLINE_STATS=1` and the split pass's own line show what fired.
+Each run was a Cranelift and an LLVM build on molt-linux:
+
+- `frame_elision_finalizers.py` (`a74fbdc482`): `[E1] ... 2 call sites
+  inlined into 2 functions`, so `activation.rs` fires. The same run reports `observable
+  splice refused: a frame state stays on a callback point` for
+  `ordered_locals`. No diagnostic names `activation_frame.rs` or a splice that
+  completed, so those two rows have no witness.
+- `megafunction_split_parameter_custody.py`: `kept
+  py.megafunction_split_parameter_custody.long_body ... whole: InteriorReturn`,
+  with a value return (10239 ops, `78f960ff03`) and with none (10245 ops,
+  `a74fbdc482`). The Rust front
+  declares every function `ExecutionContextPolicy::Local`
+  (`module_initializer/declaration.rs`), and a local-context body keeps the
+  single-exit rule (`megafunction_split.rs`), so the split never forms the stub
+  custody end for a declared function's body.
+
+Regression pins:
 
 - `collections.namedtuple`: `_field_getter` looked dead at a loop exit through
   a `copy_var` alias, while scope cleanup still owned it until `return cls`
@@ -985,7 +1047,7 @@ the value the loop exits with. A phi that only the exit reads dies on the arc
 into the body and is released there by edge-dying placement. A lexical phi, a
 Python local's carrier, is released on the back edge that rebinds it, after the
 new value exists: CPython's `STORE_FAST` release on overwrite. A frontend rebind
-that emits its own `DelBoundary` releases it there instead. Pinned by
+that emits its own `CustodyEnd` releases it there instead. Pinned by
 `dead_loop_phi_is_released_on_header_entry`, `loop_carried_phi_dropped_on_backedge`
 and `store_var_boundary_transferred_through_loop_phi_releases_phi_once`.
 

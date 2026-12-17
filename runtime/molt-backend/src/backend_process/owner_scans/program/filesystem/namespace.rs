@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{CallbackWritable, reached_bodies, source_key};
-use super::{AdmittedSource, DiscoveryStage, ModuleId, ModuleName, SettledProgram, wire};
+use super::{
+    AdmittedSource, DiscoveryStage, ModuleId, ModuleName, SettledProgram, SupportRole, wire,
+};
 use molt_discovery::SourceKey;
 use molt_discovery::catalog_generated::{
     BUILTINS_MODULE_NAME, CANONICAL_IMPORT_MODULES, DemandPhase,
@@ -122,6 +124,7 @@ impl ReachedWrites {
 /// previous revision shares immutable syntax, never the mutable policy.
 pub(super) fn close(
     stage: &mut DiscoveryStage<'_>,
+    roots: &BTreeMap<SupportRole, BTreeSet<ModuleId>>,
     reached: &mut ReachedWrites,
     answer: Option<&SettledProgram>,
 ) -> Result<Option<ImportRedirects>, String> {
@@ -311,7 +314,7 @@ pub(super) fn close(
         let input = std::sync::Arc::get_mut(&mut source.input)
             .ok_or("initializer still holds a filesystem policy during settlement")?;
         let id = input.id;
-        let premise = writes.premise(
+        let mut premise = writes.premise(
             &id,
             PremiseInputs {
                 children: if input.package {
@@ -329,6 +332,12 @@ pub(super) fn close(
                 native_code,
             },
         );
+        // Explicit roots are entry points for callers outside the static
+        // import graph. A caller can execute the body in a fresh namespace
+        // and observe that mapping. Its dependencies remain ordinary imports.
+        premise.namespace_reflected |= roots
+            .get(&SupportRole::Explicit)
+            .is_some_and(|external| external.contains(&id));
         if input.premise.admit(premise) {
             changed = true;
             input.callback = CallbackWritable::from_spelled_premise(

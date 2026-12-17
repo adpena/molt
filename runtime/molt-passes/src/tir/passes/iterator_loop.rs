@@ -52,7 +52,6 @@ use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{RangeDevirtRole, opcode_range_devirt_role_table};
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
-use molt_ir::OpKind;
 use molt_ir::tir::decline::{DeclineSite, IteratorReader, StepLoopRefusal};
 
 use super::value_identity::forwarded_python_value_source;
@@ -375,8 +374,11 @@ impl DefUse {
                         }
                         let op = &func.block(block).ops[index];
                         // An exception edge's payload moves the object into
-                        // a handler argument, itself one of the aliases.
-                        let observes = forwarded_python_value_source(op) == Some(value)
+                        // a handler argument, itself one of the aliases. A
+                        // custody end reads nothing; it retires with the
+                        // iterator.
+                        let observes = op.is_custody_end()
+                            || forwarded_python_value_source(op) == Some(value)
                             || op.opcode == OpCode::CheckException
                             || matches!(op.opcode, OpCode::Is | OpCode::IsNot)
                             || op.runtime == Some(RuntimeFn::SplicedFrameBindHome);
@@ -411,13 +413,23 @@ pub(super) fn exception_targets(func: &TirFunction) -> HashSet<BlockId> {
         .collect()
 }
 
-/// The iterator constructor: a `GetIter`, or its preserved frontend carrier
-/// (a `Copy` of kind `Iter`) that generator bodies keep.
+/// The iterator constructor: a `GetIter`.
 pub(super) fn is_iterator_constructor(op: &TirOp) -> bool {
-    match opcode_range_devirt_role_table(op.opcode) {
-        RangeDevirtRole::IteratorCandidate => true,
-        _ => op.opcode == OpCode::Copy && op.origin == Some(OpKind::Iter),
-    }
+    opcode_range_devirt_role_table(op.opcode) == RangeDevirtRole::IteratorCandidate
+}
+
+/// One `next` step and what [`StepLoopFacts::step_loop_outcomes`] found.
+pub(super) struct StepOutcome {
+    pub(super) site: DeclineSite,
+    /// The iterable of the step's iterator constructor, when there is one.
+    pub(super) iterable: Option<ValueId>,
+    pub(super) outcome: Result<StepLoop, StepLoopRefusal>,
+}
+
+struct ConstructedIterator {
+    iterator: ValueId,
+    block: BlockId,
+    iterable: ValueId,
 }
 
 /// A loop that consumes one iterator through one step (module documentation).
@@ -481,16 +493,13 @@ impl StepLoopFacts {
     pub(super) fn step_loops(&self, func: &TirFunction) -> Vec<StepLoop> {
         self.step_loop_outcomes(func)
             .into_iter()
-            .filter_map(|(_, outcome)| outcome.ok())
+            .filter_map(|step| step.outcome.ok())
             .collect()
     }
 
     /// Every `next` step that could start a step loop, with the loop or the
     /// fact that refused it.
-    pub(super) fn step_loop_outcomes(
-        &self,
-        func: &TirFunction,
-    ) -> Vec<(DeclineSite, Result<StepLoop, StepLoopRefusal>)> {
+    pub(super) fn step_loop_outcomes(&self, func: &TirFunction) -> Vec<StepOutcome> {
         let mut blocks: Vec<BlockId> = func.block_ids().collect();
         blocks.sort_unstable();
         let mut found = Vec::new();
@@ -499,11 +508,44 @@ impl StepLoopFacts {
                 if opcode_range_devirt_role_table(op.opcode)
                     == RangeDevirtRole::NextUnboxedCandidate
                 {
-                    found.push((DeclineSite::of(op), self.step_loop(func, block, index)));
+                    found.push(StepOutcome {
+                        site: DeclineSite::of(op),
+                        iterable: self
+                            .constructed_iterator(func, op)
+                            .map(|constructed| constructed.iterable),
+                        outcome: self.step_loop(func, block, index),
+                    });
                 }
             }
         }
         found
+    }
+
+    /// The iterator a `next` step reads, when it is the result of one
+    /// iterator constructor, with that constructor's block and the iterable
+    /// it reads. Def-use alone decides it, so a refusal of the loop's shape
+    /// still knows what the step iterates.
+    fn constructed_iterator(
+        &self,
+        func: &TirFunction,
+        step: &TirOp,
+    ) -> Option<ConstructedIterator> {
+        let [iterator_use] = step.operands.as_slice() else {
+            return None;
+        };
+        let iterator = self.def_use.root(*iterator_use);
+        let constructor = self.def_use.op(func, iterator)?;
+        let Def::Op { block, .. } = self.def_use.defs[&iterator] else {
+            return None;
+        };
+        let [source] = constructor.operands.as_slice() else {
+            return None;
+        };
+        is_iterator_constructor(constructor).then(|| ConstructedIterator {
+            iterator,
+            block,
+            iterable: self.def_use.root(*source),
+        })
     }
 
     fn step_loop(
@@ -514,7 +556,7 @@ impl StepLoopFacts {
     ) -> Result<StepLoop, StepLoopRefusal> {
         use StepLoopRefusal as Refusal;
         let op = &func.block(block).ops[index];
-        let ([iterator_use], [item, done]) = (op.operands.as_slice(), op.results.as_slice()) else {
+        let ([_], [item, done]) = (op.operands.as_slice(), op.results.as_slice()) else {
             return Err(Refusal::Shape);
         };
         if op.is_async_work_poll() {
@@ -583,22 +625,14 @@ impl StepLoopFacts {
             }
         }
         // Fact 3: the iterator is one `GetIter` outside the loop.
-        let iterator = self.def_use.root(*iterator_use);
-        let constructor = self
-            .def_use
-            .op(func, iterator)
-            .ok_or(Refusal::IteratorNotConstructed)?;
-        let Def::Op {
+        let ConstructedIterator {
+            iterator,
             block: constructor_block,
-            ..
-        } = self.def_use.defs[&iterator]
-        else {
-            return Err(Refusal::IteratorNotConstructed);
-        };
-        let [source] = constructor.operands.as_slice() else {
-            return Err(Refusal::IteratorNotConstructed);
-        };
-        if !is_iterator_constructor(constructor) || body.contains(&constructor_block) {
+            iterable,
+        } = self
+            .constructed_iterator(func, op)
+            .ok_or(Refusal::IteratorNotConstructed)?;
+        if body.contains(&constructor_block) {
             return Err(Refusal::IteratorNotConstructed);
         }
         // Fact 4: nothing else advances or reads it.
@@ -615,7 +649,7 @@ impl StepLoopFacts {
             test,
             next,
             iterator,
-            iterable: self.def_use.root(*source),
+            iterable,
         })
     }
 }

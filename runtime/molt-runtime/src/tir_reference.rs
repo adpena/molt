@@ -151,6 +151,20 @@ enum Source {
     },
 }
 
+impl Source {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Home { .. } => "binding",
+            Self::StaticCell { .. } => "cell",
+            Self::Credit(_) => "owned",
+            Self::SavedHome { .. } => "saved binding",
+            Self::ActivationSlot(_) => "activation slot",
+            Self::Stable => "stable",
+            Self::PollReceiver => "poll receiver",
+        }
+    }
+}
+
 struct Credits {
     generation: usize,
     count: usize,
@@ -1188,14 +1202,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
             (_, [input]) if tag.holds_reference() => {
                 self.transfer(body, std::slice::from_ref(input))
                     .map_err(|error| {
-                        let source = match input.1 {
-                            Source::Home { .. } => "binding",
-                            Source::StaticCell { .. } => "cell",
-                            Source::Credit(_) | Source::SavedHome { .. } => "owned",
-                            Source::ActivationSlot(_) => "activation slot",
-                            Source::Stable => "stable",
-                            Source::PollReceiver => "poll receiver",
-                        };
+                        let source = input.1.kind();
                         let parameter = body
                             .block(body.entry_block)
                             .args
@@ -1321,8 +1328,31 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         if live {
             Ok(())
         } else {
-            Err("use after final release of a runtime object".into())
+            Err(match word.1 {
+                Source::Credit(_) | Source::SavedHome { .. } => {
+                    "use after final release of a runtime object"
+                }
+                Source::Home { .. } => "expired frame binding view",
+                Source::StaticCell { .. } => "replaced static cell value",
+                Source::ActivationSlot(_) => "expired activation slot",
+                Source::PollReceiver => "expired poll receiver",
+                Source::Stable => unreachable!("stable values are always live"),
+            }
+            .into())
         }
+    }
+
+    /// A retained owner can outlive the particular borrow presented by
+    /// this operand. Report both facts without dereferencing retired bits.
+    fn validate_operand(&self, op: &TirOp, index: usize, word: Object) -> Result<(), String> {
+        self.validate(word).map_err(|error| {
+            let id = op.operands.get(index);
+            let matching_bits = self.credits.contains_key(&word.0);
+            format!(
+                "{error} at operand {index} {id:?} from {}, credit for matching bits {matching_bits}",
+                word.1.kind()
+            )
+        })
     }
 
     fn withdraw(&mut self, word: Object) -> Result<(), String> {
@@ -1680,7 +1710,7 @@ impl ExecutionHost for Invocation<'_, '_> {
 
     fn copy_value(&mut self, op: &TirOp, value: &Object) -> Result<Object, String> {
         use molt_ir::tir::op_kinds_generated::RefcountBalanceRole;
-        self.validate(*value)?;
+        self.validate_operand(op, 0, *value)?;
         match op.reference_effect() {
             RefcountBalanceRole::Increment => Ok(self.retain(*value)),
             RefcountBalanceRole::NotRefcountBalance => Ok(*value),
@@ -1846,8 +1876,8 @@ impl ExecutionHost for Invocation<'_, '_> {
         use crate::builtins::{exceptions, frames};
         use molt_ir::tir::op_kinds_generated::RefcountBalanceRole;
         use molt_ir::{OpKind, frame_entry::FrameEntryKind};
-        for &arg in args {
-            self.validate(arg)?;
+        for (index, &arg) in args.iter().enumerate() {
+            self.validate_operand(op, index, arg)?;
         }
         use molt_ir::tir::op_kinds_generated::{ActivationSlot, activation_slot};
         if let Some(ActivationSlot::Reserve) = activation_slot(op.opcode) {
@@ -3381,10 +3411,10 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             String,
             molt_passes::tir::ReplayInputs,
             ObservationHeader,
-            molt_passes::tir::ReplayScope,
+            (molt_passes::tir::ReplayScope, std::num::NonZeroU32),
             Option<ObservationHeader>,
         );
-        let (path, pipeline, inputs, (exit, stdout_len, stderr_len), scope, compiled): Request =
+        let (path, pipeline, inputs, (exit, stdout_len, stderr_len), (scope, steps), compiled): Request =
             serde_json::from_str(&header).map_err(|e| e.to_string())?;
         let mut expected = vec![
             0;
@@ -3472,7 +3502,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                     methods: Mutex::default(),
                     functions: Mutex::default(),
                     reached: Mutex::default(),
-                    fuel: AtomicUsize::new(1_000_000),
+                    fuel: AtomicUsize::new(steps.get() as usize),
                     exhausted: AtomicBool::default(),
                     cache_sites: Default::default(),
                     checks: AtomicUsize::default(),

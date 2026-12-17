@@ -1000,6 +1000,16 @@ cut to retire its callers, adapters or duplicate data before landing it.
 Use ordinary build and run witnesses that fail if the retired producer is
 called. The process census records which entry points still start CPython.
 
+### Discovery progress on 2026-12-15
+
+HF-1164. An import write points to its alias. The parent statement supplies
+the projection and timing. Reachability joins possible identities by union.
+A deferred declaration retains its candidate and the unknown alternative,
+so a provider constant cannot remove an edge before resolution. The scanner
+still visits the import. Initializer emission and publication remain open.
+The pinned CPython 3.15.2 resolver reads the target at use
+(`Objects/lazyimportobject.c` lines 418–519, PSF license).
+
 ### Progress on 2026-12-14
 
 | Authored Python lines from Git | Main `717d32d242` | Held front half `f97bfe6f2f` and cutover `c9c90aa3f9` |
@@ -3753,6 +3763,68 @@ origins and its outstanding obligations. While an obligation remains, the read r
 the runtime namespace and initialization protocol. This includes imports of partially
 initialized modules and failed providers that may be retried.
 
+Module initializers and callable bodies use one assignment traversal. Evaluate
+the right side once and visit targets left to right. Each unpack finishes
+before its child stores start. A later failure leaves earlier stores visible.
+Only the name destination depends on lexical storage. At module scope a
+deletion consumes the live globals mapping, including its static cells,
+and raises on an absent binding. Attribute and subscript targets evaluate
+their addresses at the point of mutation. The chained module stores witness
+in `source_bodies/module_initializer.rs` exercises these effects together.
+
+Once the module frame is entered, an explicit raise and the failure arm
+of an assertion use the same exception origin and unwind as a callable.
+The initializer owns cache removal on failed imports and leaves the frame
+once. In the HF-1033 probe the outer module-name check in `test.support`
+obscured the refused raise. The initializer now publishes the first inner
+refusal recorded by the shared emitter, as callable lowering does.
+
+A live execution frame owns loops and protected regions. A lexical scope
+owns the place where an exception target is stored. These are independent
+facts. A module has a frame and the binding lives in the module dictionary.
+Bind through ordinary assignment, then publish None and delete from that
+same module on every handler exit, including a break through the handler.
+An initializer still cannot return from a function. The module handler
+witness checks both the destination of cleanup and absence of a local home.
+
+Linux 86a0a1a8 at f0578f5d3d lowered 187/195 modules in the staged source
+control, up from 164 with no losses. It produced 1,209,674 ops across 6,218
+functions in 11.457 s cold. This remains a partial front-end result.
+A place is evaluated once before reading its old value and evaluating the
+right operand. A module writes the result through the same lexical
+destination as assignment. Deletion checks a suspended local in its
+activation before publishing the missing value there. The next resume
+and a frame proxy observe the same slot. Attribute and subscript deletion
+use the captured receiver and key regardless of suspension.
+
+PEP 709 puts a comprehension target in the enclosing code object's
+`co_varnames` even at module scope. A captured target also contributes
+a cell. Use the symbol table's block kind for every code owner, including
+the root, and publish the variable and cell order from its code layout.
+Namespace frames give each target a private temporary or cell. The mapping
+still holds its previous binding on normal and exceptional exit. For
+`x = 8; items = [x for x in data]; seen = x`, CPython 3.15.2 lists x in
+both co_names and co_varnames. The initializer must issue one module
+store of x, no module write by the loop and a live module read after it.
+
+Deferred namespace annotations use the code layout's ordered map from
+expression identity to target name. Two annotations of one name get
+separate ordinals. A module publishes its evaluator before the body and
+marks each executed statement after its assignment. The evaluator reads
+the live ordinal set for each expression, in order. Classes use the same
+declaration order and still refuse conditional class annotations pending
+support for the shared cell. Earlier targets use eager evaluation and
+future annotations keep their string protocol. In both modes even a
+non-simple target requires an initial mapping. CPython 3.12.16 evaluates
+the non-simple annotation last for effects only (Python/compile.c lines
+6319–6335 and 6421–6426), while 3.15.2 defers only simple targets.
+
+The CPython 3.15.2 oracle for a skipped first statement followed by an
+executed annotation reports `{1}` in `__conditional_annotations__`.
+See Python/codegen.c lines 804–967 and 5712–5744 and Python/compile.c
+lines 1298–1325 (PSF-2.0). Keying by name would conflate statements and
+collecting expressions at runtime would lose the initial evaluator.
+
 Precompiled standard-library code follows the same rule. Code and checked import
 summaries can be shared by content. A mutable Python object created by an initializer
 belongs to that interpreter's initialized namespace. The pinned upstream
@@ -4009,6 +4081,19 @@ these overlapping schedules and the cost of a Rust incremental solver remain ope
 
 ### Discovery and entry resolution contract
 
+A build can declare a caller that source analysis cannot see. For each
+`SupportRole::Explicit` module ID, namespace settlement joins a possible
+observation of that module's globals into the same premise as a source
+reflection. A caller can request fresh execution and inspect the result
+without an attribute read in the module. A package parent or dependency
+does not inherit this property merely by being in the closure. HF-956
+measures the consequence of omitting the fact. The other source of the same fact is
+a reached private execution capability. The qualified callable catalog
+classifies namespace effects for both exact and computed member reads.
+Discovery uses its existing reflection rows. A runtime-selected body
+requires an unbounded target set until the program proves a smaller one.
+The registry still admits exactly the same modules.
+
 This contract governs the Rust port of entry resolution and module discovery
 (slice 1a, then 1b). The pinned CPython of the target minor is the oracle.
 The Python discovery that the port replaces is a subject, never an oracle.
@@ -4117,6 +4202,21 @@ stand in for `opcode` or `_opcode_metadata`. Those three are defects in the
 patched stdlib, not exceptions.
 
 ## Phase 1 progress
+
+- HF-1164 (2026-12-16). The scope walk records which global slots an
+  explicit lazy declaration can populate. A semantic lookup through globals
+  can run an initializer after reading the binding and before the next
+  operation. The existing import effect invalidates callback-writable facts
+  there. A local variable and a capture for a dormant body do not resolve a
+  module slot. This is conservative when a declaration was overwritten.
+  Admission still awaits runtime resolution, raw namespace aliases and retry.
+
+- HF-1166 (2026-12-16). Protocol 51 removes the caller-selected upstream
+  module list. The CLI supplies a release root and the Rust filesystem host
+  binds the target inventory once before discovery. Each reached member has
+  one generated record for path, digest and runtime edges. The CLI derives
+  emitted paths relative to that root, preserving package initializers.
+  This leaves custody unchanged for 282 release-specific source records.
 
 - R1, source admission (2026-11-29): `runtime/molt-discovery` parses a module for a target minor
   with the Ruff parser crates pinned at release 0.17.6 (`a7ba68b491`) and applies the CPython

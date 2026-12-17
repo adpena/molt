@@ -10,6 +10,7 @@ use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_discovery::catalog_generated::SyntaxMember;
 use molt_discovery::closed_world::program::{CallableDefinitionPlan, ProgramSource};
 use molt_discovery::closed_world::scan::FunctionKind;
+use molt_discovery::closed_world::scope::CodeNameLayout;
 use molt_discovery::{Constant, Node, NodeId, Position};
 use molt_ir::call_binding::PythonSignature;
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
@@ -28,8 +29,13 @@ pub(super) struct TypeBinding {
 
 struct Annotations<'a> {
     symbol: &'a str,
-    qualname: &'a str,
-    items: &'a [(&'a str, NodeId)],
+    qualname: Option<&'a str>,
+    items: AnnotationItems<'a>,
+}
+
+enum AnnotationItems<'a> {
+    Signature(&'a [(&'a str, NodeId)]),
+    Namespace(&'a CodeNameLayout<'a>),
 }
 
 struct CallablePublication<'a> {
@@ -442,8 +448,8 @@ impl Emitter<'_> {
                     &type_params,
                     Some(Annotations {
                         symbol,
-                        qualname,
-                        items: &annotations,
+                        qualname: Some(qualname),
+                        items: AnnotationItems::Signature(&annotations),
                     }),
                 )?;
                 self.set_attribute(
@@ -832,12 +838,12 @@ impl Emitter<'_> {
         self.deferred_type(expression, parameters, None)
     }
 
-    pub(super) fn class_annotation_function(
+    pub(super) fn namespace_annotation_function(
         &mut self,
         owner: NodeId,
         symbol: &str,
-        qualname: &str,
-        items: &[(&str, NodeId)],
+        qualname: Option<&str>,
+        layout: &CodeNameLayout<'_>,
     ) -> Lowered<String> {
         self.deferred_type(
             owner,
@@ -845,7 +851,7 @@ impl Emitter<'_> {
             Some(Annotations {
                 symbol,
                 qualname,
-                items,
+                items: AnnotationItems::Namespace(layout),
             }),
         )
     }
@@ -866,15 +872,28 @@ impl Emitter<'_> {
         let info = source
             .type_evaluator(expression)
             .ok_or(BodyRefusal::DeclarationLayout)?;
-        let location = self
-            .tree
-            .position(expression)
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+        let location = if expression == molt_discovery::Tree::ROOT {
+            // The module prologue and its evaluator start on line one,
+            // even when the first annotation follows executable statements.
+            Position {
+                line: 1,
+                col: 0,
+                end_line: 1,
+                end_col: 0,
+            }
+        } else {
+            self.tree
+                .position(expression)
+                .ok_or(BodyRefusal::DeclarationLayout)?
+        };
         let pos = Some(location);
         let format = source.target().minor() >= 14;
         let (qualname, symbol, entry, names) = if let Some(annotation) = &annotations {
             (
-                format!("{}.__annotate__", annotation.qualname),
+                annotation.qualname.map_or_else(
+                    || info.name.to_string(),
+                    |parent| format!("{parent}.{}", info.name),
+                ),
                 format!("{}__annotate__", annotation.symbol),
                 ModuleCallableEntry::Annotation(expression),
                 vec!["format"],
@@ -995,7 +1014,12 @@ impl Emitter<'_> {
             emit.check_annotation_format(arg.name, pos);
         }
         let result = if let Some(annotation) = annotations {
-            emit.annotation_mapping(annotation.items, pos, &[])?
+            match annotation.items {
+                AnnotationItems::Signature(items) => emit.annotation_mapping(items, pos, &[])?,
+                AnnotationItems::Namespace(layout) => {
+                    emit.namespace_annotation_mapping(layout, pos)?
+                }
+            }
         } else {
             emit.expression(expression)?
         };

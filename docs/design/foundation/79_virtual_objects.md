@@ -107,7 +107,7 @@ function can reach a set of SSA values, allocated only where something can obser
    `d = None; for ...: d = {...}; return d` builds the dict once after the loop, or returns
    `None` when the loop never ran. A guarded site (a `Mixed` or presence test) splits its block
    into a guard chain, the materialization and a join; one block holds at most one. A lifetime
-   boundary (`DelBoundary`, an inlined callee's scope exit) of a quiet object is no escape:
+   boundary (`CustodyEnd`, an inlined callee's scope exit) of a quiet object is no escape:
    its release time is unobservable (fact 1). The pass never takes its own materializations
    as candidates again.
 

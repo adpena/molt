@@ -64,7 +64,7 @@ fn read(values: Vec<ValueId>) -> TirOp {
 
 /// The `del` of the binding `value`.
 fn del(value: ValueId) -> TirOp {
-    op(OpCode::DelBoundary, vec![value], vec![])
+    op(OpCode::CustodyEnd, vec![value], vec![])
 }
 
 /// Numbers values as the pipeline does: GVN, then copy propagation.

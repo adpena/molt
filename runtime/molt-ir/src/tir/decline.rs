@@ -125,8 +125,12 @@ pub struct RangeLoopDecline {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RangeLoopRefusal {
-    /// The step is not a one-iterator, two-result loop step.
-    Step(StepLoopRefusal),
+    /// The step forms no step loop (`refusal`); `iterable` says what the
+    /// step iterates, so a census can keep the range loops alone.
+    Step {
+        iterable: IterableKind,
+        refusal: StepLoopRefusal,
+    },
     /// The iterable has no producing operation.
     IterableUnproduced,
     /// The iterable is neither a range constructor nor a uniform tuple of
@@ -142,6 +146,22 @@ pub enum RangeLoopRefusal {
     TupleIndexNotExact,
     /// The loop header is the function's entry block.
     HeaderIsEntry,
+}
+
+/// What a refused step iterates, read from its iterator's one constructor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IterableKind {
+    /// A range constructor.
+    RangeConstructor,
+    /// An item selected from a fresh tuple (a uniform tuple of ranges is the
+    /// case range devirtualization reads).
+    TupleSelection,
+    /// Some other producing operation.
+    NotRange,
+    /// The iterable has no producing operation.
+    Unproduced,
+    /// The step's iterator is not the result of one iterator constructor.
+    NoConstructor,
 }
 
 /// Why `iterator_loop::StepLoopFacts::step_loop` found no step loop.

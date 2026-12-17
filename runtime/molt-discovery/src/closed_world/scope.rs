@@ -91,6 +91,9 @@ pub struct Scope {
 #[derive(Clone, Debug)]
 pub struct ScopeTree {
     pub scopes: Vec<Scope>,
+    /// Global slots that an explicit declaration may populate with a deferred
+    /// import. Shared by the module and all scopes that read its namespace.
+    pub(super) deferred_globals: BTreeSet<Box<str>>,
     by_node: HashMap<NodeId, ScopeId>,
     annotations: HashMap<NodeId, ScopeId>,
     pub annotation_execution: AnnotationExecution,
@@ -126,6 +129,7 @@ impl ScopeTree {
                 cells: BTreeSet::new(),
                 subtree_end: 1,
             }],
+            deferred_globals: BTreeSet::new(),
             by_node: HashMap::from([(Tree::ROOT, ScopeId::MODULE)]),
             annotations: HashMap::new(),
             annotation_execution,
@@ -212,6 +216,21 @@ impl ScopeTree {
 
     fn collect(&mut self, tree: &Tree, node: NodeId, parent: ScopeId) {
         let kind = match tree.node(node) {
+            Node::Import {
+                names,
+                is_lazy: true,
+            }
+            | Node::ImportFrom {
+                names,
+                is_lazy: true,
+                ..
+            } => {
+                // The symbol table admits explicit lazy imports at module
+                // scope only. An alias has no nested lexical regions.
+                self.deferred_globals
+                    .extend(names.iter().map(|&alias| tree.import_binding(alias).into()));
+                return;
+            }
             Node::FunctionDef { .. } | Node::Lambda { .. } => ScopeKind::Function,
             Node::ClassDef { .. } => ScopeKind::Class,
             Node::ListComp { .. }

@@ -513,8 +513,7 @@ fn generated_runtime_call_agreement_imports_declared_native_function() {
                     ops: vec![
                         OpIR {
                             args: Some(params.clone()),
-                            out: (bound || kind == molt_ir::OpKind::GetIter)
-                                .then(|| "result".into()),
+                            out: (bound || kind == molt_ir::OpKind::Iter).then(|| "result".into()),
                             ..OpIR::new(kind)
                         },
                         if bound {

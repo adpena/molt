@@ -364,9 +364,6 @@ pub fn lower_module_initializer(
     let layout = source
         .code_name_layout(Tree::ROOT)
         .ok_or_else(|| refused(Tree::ROOT, BodyRefusal::DeclarationLayout))?;
-    if !layout.variables.is_empty() {
-        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
-    }
     // A module code object starts at line one. Individual source operations
     // keep their own locations, including after leading comments or blanks.
     let first_line = 1;
@@ -431,14 +428,10 @@ pub fn lower_module_initializer(
         qualname: "<module>",
         filename: input.filename,
         doc: None,
-        varnames: &[],
+        varnames: &layout.variables,
         code_names: &layout.names,
-        freevars: &[],
-        cellvars: if layout.shared_annotation_state {
-            &["__conditional_annotations__"]
-        } else {
-            &[]
-        },
+        freevars: &layout.freevars,
+        cellvars: &layout.cellvars,
     }
     .encode()
     .map_err(|_| refused(Tree::ROOT, BodyRefusal::DeclarationLayout))?;
@@ -458,14 +451,37 @@ pub fn lower_module_initializer(
 
     let publication_index = emit.ops.len();
     emit.emit_effect(OpKind::FrameLocalsSet, [globals.clone()], None);
-    if source.future_annotations() {
-        if layout.shared_annotation_state {
-            let state = emit.emit_value(OpKind::SetNew, [], None);
-            emit.store_module_attribute(&module, "__conditional_annotations__", state, None);
-        }
-        if layout.setup_annotations {
-            emit.setup_string_annotations(globals, None);
-        }
+    emit.module = Some(module.clone());
+    let mut declarations = class::NamespaceDeclarations::default();
+    emit.namespace = Some(NamespaceEmission {
+        source,
+        input: &input,
+        frame_locals_exposed: frame_locals_writer.unwrap_or(false),
+        declarations: &mut declarations,
+    });
+    emit.module_code = Some(&layout);
+    if !layout.deferred_annotations.is_empty() {
+        let evaluator = emit
+            .namespace_annotation_function(Tree::ROOT, input.symbol, None, &layout)
+            .map_err(|reason| refused(emit.refusal_node.unwrap_or(Tree::ROOT), reason))?;
+        emit.store_module_attribute(
+            &module,
+            molt_codegen_abi::NameId::DunderAnnotate.as_str(),
+            evaluator,
+            None,
+        );
+    }
+    if layout.shared_annotation_state {
+        let state = emit.emit_value(OpKind::SetNew, [], None);
+        emit.store_module_attribute(
+            &module,
+            molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
+            state,
+            None,
+        );
+    }
+    if layout.setup_annotations {
+        emit.setup_annotation_mapping(globals, None);
     }
     let (doc, statements) = body
         .split_first()
@@ -478,17 +494,9 @@ pub fn lower_module_initializer(
         doc.name,
         None,
     );
-    emit.module = Some(module.clone());
-    let mut declarations = class::NamespaceDeclarations::default();
-    emit.namespace = Some(NamespaceEmission {
-        source,
-        input: &input,
-        frame_locals_exposed: frame_locals_writer.unwrap_or(false),
-        declarations: &mut declarations,
-    });
     for &statement in statements {
         emit.statement(statement)
-            .map_err(|reason| refused(statement, reason))?;
+            .map_err(|reason| refused(emit.refusal_node.unwrap_or(statement), reason))?;
     }
 
     emit.check(SOURCE_FAILURE);
@@ -954,7 +962,7 @@ mod tests {
             edges,
             [
                 (OpKind::CheckException, Some(ExceptionEdgeKind::Origin)),
-                (OpKind::DecRef, None),
+                (OpKind::CustodyEnd, None),
                 (OpKind::CheckException, Some(ExceptionEdgeKind::Origin)),
             ]
         );
@@ -998,6 +1006,7 @@ mod tests {
                 concat!(
                     "async def read(pending, /):\n",
                     "    value = await pending\n",
+                    "    del pending\n",
                     "    return value\n",
                     "class Owner:\n",
                     "    def walk(self, values, /, *, bonus=2):\n",
@@ -1008,6 +1017,7 @@ mod tests {
                     "        try:\n",
                     "            yield await pending\n",
                     "        finally:\n",
+                    "            del self.buffer[:1]\n",
                     "            self.done = True\n",
                 ),
                 TargetMinor::Py315,
@@ -1242,9 +1252,29 @@ mod tests {
     }
 
     #[test]
+    fn initializer_failures_use_the_active_frame_unwind() {
+        let initializer = script(concat!(
+            "if unavailable:\n    raise ImportError(reason)\n",
+            "assert compatible, reason\n",
+        ))
+        .unwrap();
+        let ops = &initializer.function.ops;
+        let raises: Vec<_> = ops
+            .windows(2)
+            .filter(|pair| pair[0].kind == OpKind::Raise)
+            .collect();
+        assert_eq!(raises.len(), 2);
+        for pair in raises {
+            assert_eq!(pair[1].kind, OpKind::CheckException);
+            assert_eq!(pair[1].value, Some(SOURCE_FAILURE));
+            assert_eq!(pair[1].exception_edge, Some(ExceptionEdgeKind::Unwind));
+        }
+    }
+
+    #[test]
     fn module_initializer_refuses_debug_binding_on_all_supported_targets() {
         for target in TargetMinor::ALL {
-            let source = ProgramSource::parse("\n__debug__ = 1\n", target);
+            let source = ProgramSource::parse("if condition:\n    __debug__ = 1\n", target);
             if target.minor() >= 14 {
                 assert!(source.is_err());
                 continue;
@@ -1442,8 +1472,127 @@ mod tests {
     }
 
     #[test]
+    fn leaving_a_module_handler_clears_the_exception_on_its_own_module() {
+        let initializer = script(concat!(
+            "for item in items:\n",
+            "    try:\n        check(item)\n",
+            "    except ValueError as problem:\n        break\n",
+        ))
+        .unwrap();
+        let ops = &initializer.function.ops;
+        let mut clears = 0;
+        for (index, op) in ops.iter().enumerate() {
+            if op.kind != OpKind::ModuleDelGlobal {
+                continue;
+            }
+            let module = &op.args.as_ref().unwrap()[0];
+            let store = ops[..index]
+                .iter()
+                .rev()
+                .find(|op| op.kind == OpKind::ModuleSetAttr)
+                .unwrap();
+            let args = store.args.as_ref().unwrap();
+            assert_eq!(&args[0], module);
+            assert!(
+                ops[..index].iter().any(|op| {
+                    op.kind == OpKind::ConstNone && op.out.as_ref() == Some(&args[2])
+                })
+            );
+            clears += 1;
+        }
+        assert!(clears > 0);
+        assert!(!ops.iter().any(|op| op.kind == OpKind::FrameHomeStore));
+    }
+
+    #[test]
+    fn module_comprehension_targets_are_private_even_when_captured() {
+        let text = "x = 8\nitems = [x for x in data]\nseen = x\n";
+        let init = script(text).unwrap();
+        let ops = &init.function.ops;
+        assert!(ops.iter().any(|op| op.kind == OpKind::LoadVar));
+        assert!(!ops.iter().any(|op| op.kind == OpKind::FrameHomeTake));
+        let x = |op: &OpIR| {
+            ops.iter().any(|name| {
+                name.kind == OpKind::ConstStr
+                    && name.s_value.as_deref() == Some("x")
+                    && name.out.as_ref() == op.args.as_ref().and_then(|args| args.get(1))
+            })
+        };
+        assert_eq!(
+            ops.iter()
+                .filter(|op| op.kind == OpKind::ModuleSetAttr && x(op))
+                .count(),
+            1
+        );
+        assert!(
+            ops.iter()
+                .any(|op| op.kind == OpKind::ModuleGetGlobal && x(op))
+        );
+
+        let source = ProgramSource::parse(
+            "marker: int\nitems = [lambda: x for x in data]\n",
+            TargetMinor::from_minor(15).unwrap(),
+        )
+        .unwrap();
+        let code = source.code_name_layout(Tree::ROOT).unwrap();
+        assert_eq!(code.variables, ["x"]);
+        assert_eq!(code.cellvars, ["x", "__conditional_annotations__"]);
+    }
+
+    #[test]
+    fn deferred_module_annotations_track_statements_not_binding_names() {
+        let initializer = script(concat!(
+            "before = __annotate__(1)\n",
+            "x: first() = 1\n",
+            "if flag:\n    x: second()\n",
+            "after = __annotate__(1)\n",
+        ))
+        .unwrap();
+        let ops = &initializer.function.ops;
+        let setup = ops
+            .iter()
+            .position(|op| op.kind == OpKind::FuncNew)
+            .unwrap();
+        let call = ops
+            .iter()
+            .position(|op| op.kind == OpKind::CallFunc)
+            .unwrap();
+        assert!(setup < call);
+        let integers: BTreeMap<_, _> = ops
+            .iter()
+            .filter(|op| op.kind == OpKind::Const)
+            .filter_map(|op| Some((op.out.as_deref()?, op.value?)))
+            .collect();
+        let ordinals: Vec<_> = ops
+            .iter()
+            .filter(|op| op.kind == OpKind::SetAdd)
+            .map(|op| integers[op.args.as_ref().unwrap()[1].as_str()])
+            .collect();
+        assert_eq!(ordinals, [0, 1]);
+        let [evaluator] = initializer.declared_functions.as_slice() else {
+            panic!("one evaluator per namespace")
+        };
+        let effects: Vec<_> = evaluator
+            .ops
+            .iter()
+            .map(|op| op.kind)
+            .filter(|op| matches!(op, OpKind::Contains | OpKind::CallFunc | OpKind::StoreIndex))
+            .collect();
+        assert_eq!(
+            effects,
+            [OpKind::Contains, OpKind::CallFunc, OpKind::StoreIndex].repeat(2)
+        );
+    }
+
+    #[test]
     fn chained_module_stores_take_one_rhs_value_in_source_order() {
-        let initializer = script("left = right = compute()\n").unwrap();
+        let initializer = script(concat!(
+            "left = obj.field = mapping[key] = right = compute()\n",
+            "a, b = left\n",
+            "right += a\n",
+            "del left, mapping[key], obj.field\n",
+        ))
+        .unwrap();
         let ops = &initializer.function.ops;
         let mut calls = ops.iter().filter(|op| op.kind == OpKind::CallFunc);
         let value = calls.next().unwrap().out.as_deref().unwrap();
@@ -1464,6 +1613,21 @@ mod tests {
             })
             .collect();
         assert_eq!(stored, ["left", "right"]);
+        let expected = [
+            OpKind::SetAttrGenericObj,
+            OpKind::StoreIndex,
+            OpKind::UnpackSequence,
+            OpKind::InplaceAdd,
+            OpKind::ModuleDelGlobal,
+            OpKind::DelIndex,
+            OpKind::DelAttrGenericObj,
+        ];
+        let effects: Vec<_> = ops
+            .iter()
+            .map(|op| op.kind)
+            .filter(|kind| expected.contains(kind))
+            .collect();
+        assert_eq!(effects, expected);
     }
 
     #[test]

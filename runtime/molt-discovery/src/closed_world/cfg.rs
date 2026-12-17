@@ -65,7 +65,7 @@ pub enum EffectKind {
     Operation,
     /// Conversion of a conditional operand, after its evaluation.
     TruthConversion,
-    /// An `import` or `from ... import`.
+    /// An import declaration or the resolution of a deferred binding.
     Import,
     /// `await`, `yield` or `yield from`: other code runs while suspended.
     Suspend,
@@ -90,10 +90,8 @@ pub enum WriteSource {
     Parameter(NodeId),
     /// The function or class object a definition statement creates.
     Definition(NodeId),
-    /// An `import` alias.
+    /// An alias. Its parent owns both the projection and the initialization policy.
     Import(NodeId),
-    /// A `from ... import` alias.
-    ImportFrom(NodeId),
     /// The exception an `except ... as` handler binds.
     Exception(NodeId),
     /// An augmented assignment's result (`x += v`, the target node).
@@ -474,6 +472,13 @@ impl Builder<'_> {
     fn read(&mut self, name: &str, node: NodeId) {
         let var = self.var(name);
         self.event(Event::Read { var, node });
+        // A semantic load observes the binding before it can run a deferred
+        // initializer. Capturing the environment of a nested scope does not.
+        if matches!(var.storage, Storage::Global | Storage::ClassNamespace)
+            && self.scopes.deferred_globals.contains(name)
+        {
+            self.effect(node, EffectKind::Import);
+        }
     }
 
     fn write(&mut self, name: &str, node: NodeId, source: WriteSource) {
@@ -766,7 +771,7 @@ impl Builder<'_> {
                         continue;
                     }
                     let bound = asname.clone().unwrap_or_else(|| name.clone());
-                    self.write(&bound, alias, WriteSource::ImportFrom(alias));
+                    self.write(&bound, alias, WriteSource::Import(alias));
                 }
             }
             Node::Global { .. } | Node::Nonlocal { .. } | Node::Pass => {}

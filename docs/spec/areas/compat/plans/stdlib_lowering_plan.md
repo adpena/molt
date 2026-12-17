@@ -188,6 +188,28 @@ collections, and socket reaches collections through functools. Neither file
 itself declares a lazy import. Resolve these import dependencies once for
 every consumer, then qualify the concurrency substrate in the order below.
 
+**Failure impact, 2026-12-15.** Of the 573 native failures on the control,
+19 lacked a usable oracle and 321 had a Python source owner. Joining those
+321 with the pinned reachability census gives the following disjoint counts.
+The second row includes siblings in each package and still counts programs.
+A clear cell means the census found no blocker. Only a differential can
+establish a match.
+
+| Scope | Clear | PEP 810 only | PEP 810 and `_sre` only | Other blockers present |
+| --- | ---: | ---: | ---: | ---: |
+| Required imports | 50 | 39 | 213 | 19 |
+| Whole package | 22 | 5 | 204 | 90 |
+
+Every one of the 219 required closures reaching `_sre` also needs PEP 810.
+The first runtime witness, `_colorize`, is among the five whose only observed
+package blocker is deferred initialization. For the next joint blocker,
+`re/_compiler.py` in the pin supplies code words and capture metadata to
+`_sre.compile`. The current `molt_re_compile` in
+`runtime/molt-runtime-regex/src/regex/compile_api.rs` takes pattern text and
+flags. Re-parsing the text there would discard the source compiler's decisions.
+The C provider must consume the release's program representation and preserve
+its validation, capture and error contracts. See HF-1164 and HF-1166.
+
 **Native cost controls.** Runs `d7389c06` and `4be792ea` on molt-linux at
 `6e6a9896a8` used LLVM dev, full stdlib and CPython 3.15.2. Both executions
 of each executable matched the oracle. Counts describe the build graph.

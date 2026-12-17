@@ -3,11 +3,22 @@
 - **Author** Alejandro Peña
 - **Date** 2026-11-21
 - **Status** Approved with the integrator's November 21 decisions
-- **Status 2026-12-13** HF-1166 first cohort covers 52 encoding modules that
-  build compact maps, plus UTF-8. Other families remain open. The general
-  catalog, resource and patch requirements below describe the intended scope.
+- **Status 2026-12-16** HF-1166. The release inventory in
+  `config/cpython_stdlib_members.json` admits 69 encoding sources each for
+  3.12.16 and 3.13.18, and 70 each for 3.14.10 and 3.15.2. All four also
+  admit `selectors.py` (d586105c56). These are source counts. They do not
+  certify the runtime behavior of the full import closure.
 
-## First cohort
+Linux run `8f82ebee` at `f37ec83cbc` verified selection of the upstream
+root, relative path and SHA-256 for all 282 release records. The 3.15.2
+discovery comparison found 648 exact matches in 806 names. The remaining
+names comprise 101 E4 provider differences, six test-only exclusions, one
+intentional absence, five package-data namespaces and 45 unavailable
+names under HF-1166. The latter are 39 Python files and six descendant
+namespaces. The previous report labeled that category HF-855, which
+tracks the asyncio rewrite.
+
+## Current source custody
 
 The member receipts in `config/cpython_stdlib_members.json` bind each file to
 its exact release, revision, Git blob and SHA-256. On a pin update, verify the
@@ -16,11 +27,14 @@ new files against the pinned Lib tree and update the receipts. Run
 Rust admission table. The generator rejects an overlay for an admitted file.
 `tools/gen_codecs.py` uses the same receipts for the default release.
 
-The resolver asks uv for the managed Lib only on the first upstream demand.
-After alias resolution the Rust syntax host selects the member by exact release
-and module, opens it relative to Lib without following links and verifies its
-digest before any syntax-store lookup. Discovery uses the matching source
-snapshot. Scan authority and frontend source leases check subsequent reads.
+The command resolves the managed Lib directory for the pinned release.
+Protocol 51 carries that release and root. Only Rust selects members. A root
+requires exactly one declaration for the target release and cannot appear in
+unrestricted search. After alias resolution the filesystem host uses the same
+generated row for the module's search scope, relative path, digest and runtime
+imports. It checks the release before provider queries and verifies the bytes
+of each reached member before syntax reuse. Scan authority and frontend
+source leases check subsequent reads. The Python projection serves audits.
 The graph retains the physical path for custody and uses the virtual stdlib
 origin for emitted code. No sources in this cohort require patches.
 - **Architecture** [Closed-world stdlib](../stdlib_lowering_plan.md#closed-world-stdlib-architecture)

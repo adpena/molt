@@ -644,7 +644,7 @@ fn lower_to_simple_emits_separate_drop_fact_markers() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    func.drop_placement.complete = true;
+    func.drop_placement.releases = crate::tir::function::ReleasePlacement::Placed;
     func.drop_placement.exception_regions = true;
     func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
 

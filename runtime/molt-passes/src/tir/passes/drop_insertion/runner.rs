@@ -102,7 +102,7 @@ fn run_planned(
         .var(BackendEnv::MOLT_DEBUG_DROP)
         .map(|p| p == "ALL" || func.name.contains(&p))
         .unwrap_or(false);
-    if func.drop_placement.complete {
+    if func.drop_placement.is_placed() {
         return stats;
     }
     let audit_start = std::time::Instant::now();
@@ -172,7 +172,7 @@ fn run_planned(
     );
 
     // Alias-root canonicalization (design 20 §1.2) and root-only ownership facts
-    // are stable across the DelBoundary normalization below: DelBoundary carries
+    // are stable across the CustodyEnd normalization below: CustodyEnd carries
     // no results and therefore cannot change alias roots or result-validity /
     // non-owning-copy root facts. Statement-boundary facts are computed later on
     // the normalized op stream so their op indices remain exact.
@@ -221,13 +221,13 @@ fn run_planned(
     // Class-3 (non-owning, unmapped) `Copy` results are their OWN alias root (the
     // union-find declines to fold them), so the `r == v` rail alone would admit
     // them; exclude the lattice-owned non-owning roots explicitly.
-    // Capture source binding provenance before DelBoundary becomes DecRef.
+    // Capture source binding provenance before CustodyEnd becomes DecRef.
     // Normalization changes placement, not these stable alias-root facts.
     // A physical DecRef may instead belong to an exception or expression owner.
     let mut python_lifetime_facts = PythonLifetimeFacts::compute(func, &aliases);
 
     // ── 0a. `del`-boundary normalization (#58) ────────────────────────────────
-    // The frontend carries a function-scope `del x` as `DelBoundary(v)` so the
+    // The frontend carries a function-scope `del x` as `CustodyEnd(v)` so the
     // Python lifetime boundary survives optimization (it used to lower to
     // NOTHING, leaving the release at whatever SSA-last-use happened to be —
     // coincidentally early). This pass is the release authority on
@@ -247,7 +247,7 @@ fn run_planned(
             let had = block.ops.len();
             let mut rewritten: Vec<TirOp> = Vec::with_capacity(had);
             for mut op in block.ops.drain(..) {
-                if op.opcode != OpCode::DelBoundary {
+                if op.opcode != OpCode::CustodyEnd {
                     rewritten.push(op);
                     continue;
                 }
@@ -257,11 +257,11 @@ fn run_planned(
                 let r = canon(v);
                 assert!(
                     !ownership_root_facts.is_binding_view_root(r),
-                    "DropInsertion({}): DelBoundary of binding view {:?}; clear the owning home instead",
+                    "DropInsertion({}): CustodyEnd of binding view {:?}; clear the owning home instead",
                     function_name,
                     r
                 );
-                // `DelBoundary` is unconditional. A conditionally-valid result
+                // `CustodyEnd` is unconditional. A conditionally-valid result
                 // may be stale on one outgoing edge, so deletion is the only
                 // safe normalization for that root.
                 if drop_eligibility.is_droppable(r)
@@ -285,7 +285,7 @@ fn run_planned(
     }
     python_lifetime_facts.refresh_explicit_release_roots(func, &aliases);
 
-    // Normalize uses before solving liveness. Deleted DelBoundary operands must
+    // Normalize uses before solving liveness. Deleted CustodyEnd operands must
     // not keep phantom uses alive; definitions and representations are unchanged,
     // so the established domain can be reused without repeating its analysis.
     let live = compute_liveness_in_domain(func, &aliases, &raw_scalars);
@@ -398,7 +398,7 @@ fn run_planned(
     // path, a conditional result only inside its initialized region, and only
     // where the root's name still owns its object. The same custody classifies
     // every block-argument binding, on terminator and exception arcs alike, for
-    // the retains placed below. Computed after `DelBoundary` normalization,
+    // the retains placed below. Computed after `CustodyEnd` normalization,
     // whose op indices it records. Placement only reads `func` until the plans
     // are applied.
     let mut points = PointAvailability::compute_with_transport(
@@ -445,7 +445,7 @@ fn run_planned(
     let binding_roots = points.with_carriers(custody.roots(Custody::Bound));
 
     // ── 0b. Python named-owner release deferral ──
-    // Explicit DEL_BOUNDARY/slot ownership remains authoritative. For a
+    // Explicit CUSTODY_END/slot ownership remains authoritative. For a
     // boundaryless pure-SSA root, positive bound_local provenance requires the
     // Python local lifetime even if no defines_del fact is present: opaque
     // results and mutable classes can have observable destruction.
@@ -563,7 +563,7 @@ fn run_planned(
     // lexical binding stays bound across adoption and generic consumption,
     // and is retained there. A binding store ends the binding it stores: the home
     // owns the object from then on, so a lexical root moves into it, and no
-    // `Return`, landing, arc or `DelBoundary` release names it again.
+    // `Return`, landing, arc or `CustodyEnd` release names it again.
     let last_reads: HashMap<BlockId, HashMap<ValueId, usize>> = block_ids
         .iter()
         .copied()
@@ -1700,7 +1700,7 @@ fn run_planned(
     // release at scope exit. Mark every non-bailed function that reaches this
     // point so native has exactly one RC authority even when the correct TIR
     // edit is the empty edit.
-    func.drop_placement.complete = true;
+    func.drop_placement.releases = crate::tir::function::ReleasePlacement::Placed;
     stats.facts_changed += 1;
     if debug_this {
         let mut out = format!("[DROP] {} inserted={} blocks:\n", func.name, inserted);

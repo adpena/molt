@@ -630,7 +630,11 @@ def load_table(table_path: Path = TABLE) -> dict:
     qualified_callables = data.get("simpleir_runtime_qualified_callable", [])
     if not isinstance(qualified_callables, list) or not all(
         isinstance(row, dict)
-        and set(row) == {"qualified", "symbol"}
+        and set(row) <= {"qualified", "symbol", "namespace_source"}
+        and (
+            "namespace_source" not in row
+            or row["namespace_source"] in ("Factory", "Callback", "PrivateExecution")
+        )
         and isinstance(row.get("qualified"), str)
         and row["qualified"]
         and isinstance(row.get("symbol"), str)
@@ -1976,10 +1980,11 @@ def _validate_generator_fusion_iter_use_roles(data: dict, opcodes: set[str]) -> 
             "generator_fusion_iter_use_roles must be a non-empty array of tables"
         )
     seen: set[str] = set()
+    # The loop exit's release is the iterator's custody end, whichever opcode
+    # custody_end_opcodes names; the other roles name one opcode.
+    custody_ends = set(data.get("custody_end_opcodes", []))
     expected_opcode_by_role = {
         "next_use": "IterNextUnboxed",
-        "none_guard": "Is",
-        "exit_release": "DecRef",
     }
     for row in rows:
         if not isinstance(row, dict):
@@ -2013,6 +2018,13 @@ def _validate_generator_fusion_iter_use_roles(data: dict, opcodes: set[str]) -> 
                 f"generator_fusion_iter_use_roles {opcode}: role must be one of "
                 f"{allowed}, got {role!r}"
             )
+        if role == "exit_release":
+            if opcode not in custody_ends:
+                raise OpKindTableError(
+                    f"generator_fusion_iter_use_roles {opcode}: role 'exit_release' "
+                    "requires a custody_end_opcodes member"
+                )
+            continue
         expected_opcode = expected_opcode_by_role[role]
         if opcode != expected_opcode:
             raise OpKindTableError(
@@ -2384,7 +2396,7 @@ def _validate_pass_delta_opcode_facts(data: dict) -> None:
     for key in (
         "pass_delta_inc_ref_opcodes",
         "pass_delta_dec_ref_opcodes",
-        "pass_delta_del_boundary_opcodes",
+        "pass_delta_custody_end_opcodes",
     ):
         extra = sorted(set(data.get(key, [])) - rc_events)
         if extra:

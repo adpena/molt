@@ -318,7 +318,7 @@ fn obsolete_parameter_release_after_home_store_is_refused() {
         &mut func,
         vec![
             store(0, param, view),
-            op(OpCode::DelBoundary, vec![param], vec![]),
+            op(OpCode::CustodyEnd, vec![param], vec![]),
             exit(),
         ],
         done(vec![]),
@@ -352,7 +352,7 @@ fn unmarked_source_binding_cannot_survive_its_home_store() {
         vec![
             produce(value),
             store(0, value, view),
-            op(OpCode::DelBoundary, vec![value], vec![]),
+            op(OpCode::CustodyEnd, vec![value], vec![]),
             exit(),
         ],
         done(vec![]),
@@ -542,7 +542,7 @@ fn carried_parameter_owner_cannot_survive_a_home_store() {
 /// Silently deleting this boundary would keep the home bound. Only the home
 /// clear operation can implement deletion of a home-backed Python name.
 #[test]
-#[should_panic(expected = "DelBoundary of binding view")]
+#[should_panic(expected = "CustodyEnd of binding view")]
 fn deleting_a_view_instead_of_its_home_is_refused() {
     let mut func = function("deletes_view_not_home", &[TRANSFERRED]);
     let param = parameter(&func, 0);
@@ -551,7 +551,7 @@ fn deleting_a_view_instead_of_its_home_is_refused() {
         &mut func,
         vec![
             store(0, param, view),
-            op(OpCode::DelBoundary, vec![view], vec![]),
+            op(OpCode::CustodyEnd, vec![view], vec![]),
             exit(),
         ],
         done(vec![]),

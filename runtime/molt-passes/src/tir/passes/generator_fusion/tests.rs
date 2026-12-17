@@ -234,8 +234,7 @@ const ITERATION_HANDLER_LABEL: i64 = 92;
 
 /// Build a consumer: `for x in counter(5): ...` at function scope.
 ///   entry: n5=5; g=AllocTask(counter_poll, function, args=[n5], size=64);
-///          it=iter(g); isnone=is(it,None); br guard
-///   guard: cond_br isnone -> exit : loophdr
+///          it=iter(g); br loophdr
 ///   loophdr: br cond
 ///   cond: elem, done = iter_next_unboxed(it); check (Origin) -> handler;
 ///         cond_br done -> exit : body
@@ -259,7 +258,6 @@ fn append_counter_consumer(
     entry: crate::tir::blocks::BlockId,
     label_offset: i64,
 ) -> crate::tir::blocks::BlockId {
-    let guard = f.fresh_block();
     let loophdr = f.fresh_block();
     let condb = f.fresh_block();
     let body = f.fresh_block();
@@ -275,10 +273,6 @@ fn append_counter_consumer(
     f.value_types.insert(g, TirType::DynBox);
     let it = f.fresh_value();
     f.value_types.insert(it, TirType::DynBox);
-    let nonev = f.fresh_value();
-    f.value_types.insert(nonev, TirType::None);
-    let isnone = f.fresh_value();
-    f.value_types.insert(isnone, TirType::Bool);
     {
         let e = f.get_or_insert_block_with(entry, || TirBlock {
             id: entry,
@@ -296,28 +290,12 @@ fn append_counter_consumer(
         });
         at.payload = molt_ir::tir::ops::OpPayload::AllocationSize(64);
         e.ops.push(at);
-        let mut iter = op(OpCode::Copy, vec![g], vec![it]);
-        iter.origin = Some(molt_ir::OpKind::Iter);
-        e.ops.push(iter);
-        e.ops.push(op(OpCode::ConstNone, vec![], vec![nonev]));
-        e.ops.push(op(OpCode::Is, vec![it, nonev], vec![isnone]));
+        e.ops.push(op(OpCode::GetIter, vec![g], vec![it]));
         e.terminator = Terminator::Branch {
-            target: guard,
+            target: loophdr,
             args: vec![],
         };
     }
-    f.insert_block(TirBlock {
-        id: guard,
-        args: vec![],
-        ops: vec![],
-        terminator: Terminator::CondBranch {
-            cond: isnone,
-            then_block: exit,
-            then_args: vec![],
-            else_block: loophdr,
-            else_args: vec![],
-        },
-    });
     f.insert_block(TirBlock {
         id: loophdr,
         args: vec![],
@@ -1148,22 +1126,24 @@ fn a_spliced_latch_requires_a_marked_poll_without_an_intervening_guest_operation
 #[test]
 fn identity_comparison_to_another_object_keeps_the_iterator() {
     let mut caller = consumer();
+    let identity = caller.fresh_value();
     let entry = caller.block_mut(caller.entry_block);
-    // This is the sentinel used for a fused iterator. Identity against it
-    // must remain false, just as identity against another iterator must.
-    let constant = entry
+    // An identity test observes the iterator object the splice deletes.
+    let it = entry
         .ops
-        .iter_mut()
+        .iter()
+        .find(|op| op.opcode == OpCode::GetIter)
+        .unwrap()
+        .results[0];
+    let other = entry
+        .ops
+        .iter()
         .find(|op| op.opcode == OpCode::ConstInt)
-        .unwrap();
-    constant.payload = crate::tir::ops::OpPayload::Int(1);
-    let different = constant.results[0];
-    let guard = entry
+        .unwrap()
+        .results[0];
+    entry
         .ops
-        .iter_mut()
-        .find(|op| op.opcode == OpCode::Is)
-        .unwrap();
-    guard.operands[1] = different;
+        .push(op(OpCode::Is, vec![it, other], vec![identity]));
     let mut module = TirModule::with_own_table("m", vec![counter_poll(), caller]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
     let stats = run_generator_fusion(
@@ -1185,21 +1165,21 @@ fn identity_comparison_to_another_object_keeps_the_iterator() {
 
 #[test]
 fn fusion_deletes_the_loop_exit_release_of_the_iterator() {
-    // The frontend releases the loop's iterator at exit (HF-492, CPython's
-    // END_FOR). The role ExitRelease accepts that DecRef; the splice deletes
-    // it, because the elided frame has no object to release.
+    // The frontend ends the loop iterator's custody at exit (HF-492,
+    // CPython's END_FOR). The role ExitRelease accepts that custody end; the
+    // splice deletes it, because the elided frame has no object to release.
     let mut caller = consumer();
     let it = caller
         .blocks()
         .flat_map(|block| &block.ops)
-        .find(|op| op.opcode == OpCode::Is)
+        .find(|op| op.opcode == OpCode::GetIter)
         .unwrap()
-        .operands[0];
+        .results[0];
     let exit = caller
         .blocks_mut()
         .find(|block| matches!(block.terminator, Terminator::Return { .. }))
         .unwrap();
-    exit.ops.push(op(OpCode::DecRef, vec![it], vec![]));
+    exit.ops.push(op(OpCode::CustodyEnd, vec![it], vec![]));
     let mut module = TirModule::with_own_table("m", vec![counter_poll(), caller]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
     let stats = run_generator_fusion(
@@ -1216,7 +1196,7 @@ fn fusion_deletes_the_loop_exit_release_of_the_iterator() {
     let releases = module.functions[1]
         .blocks()
         .flat_map(|block| &block.ops)
-        .filter(|op| op.opcode == OpCode::DecRef && op.operands == [it])
+        .filter(|op| op.is_custody_end() && op.operands == [it])
         .count();
     assert_eq!(releases, 0);
 }

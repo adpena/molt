@@ -399,8 +399,11 @@ impl<'a> SsaContext<'a> {
                     // STORE_FAST: the previous binding dies after the new one
                     // is bound. The drop phase turns this boundary into the
                     // release, or deletes it for a value it does not own.
+                    // A lift of a drop-complete body emits no custody end:
+                    // such a body is a lower_to_simple output, whose stores
+                    // carry no bound_local. The verifier checks it.
                     tir_blocks[bid].ops.push(
-                        TirOp::new(OpCode::DelBoundary, vec![previous], vec![])
+                        TirOp::new(OpCode::CustodyEnd, vec![previous], vec![])
                             .with_span(source_span),
                     );
                 }

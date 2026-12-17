@@ -144,6 +144,12 @@ def test_run_cpython_uses_script_directory_as_import_authority(
     cwd.mkdir()
     script_dir.mkdir()
 
+    # A declared source root may supply imports, never startup code that
+    # changes the observations before the script runs.
+    (cwd / "src").mkdir()
+    (cwd / "src" / "sitecustomize.py").write_text(
+        "print('unexpected startup import')\n", encoding="utf-8"
+    )
     if sibling_kind == "module":
         (script_dir / "reference_sibling.py").write_text(
             "SOURCE = 'script-module'\n", encoding="utf-8"

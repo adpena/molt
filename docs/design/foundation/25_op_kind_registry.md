@@ -1734,10 +1734,22 @@ Use the same differential entry for three questions on a file list.
   The comparison cannot see the order between stdout and stderr or an
   unprinted finalizer.
 
+When a copy or operation reads a stale operand, the refusal identifies
+the operand position, SSA value and source of its lifetime. An expired
+binding, cell, activation slot or receiver is distinct from a retired
+ownership generation. A credit for matching bits is diagnostic only.
+It cannot establish identity after storage reuse or renew a borrow.
+
 Deadline rows name the phase that stopped. A compiler deadline can
 prevent TIR execution entirely. A compiled program deadline preserves
 any TIR observations already made. Neither provides a backend verdict.
 The judge reports its own step and callback budgets separately.
+The default is 1,000,000 steps per observation. To distinguish a long
+finite program from a possible stalled loop, replay the limited paths
+with `--tir-steps N` (a positive 32-bit integer). Each stage starts fresh.
+Calls and callbacks draw from the same allowance. The summary records
+the requested allowance. Increasing it leaves the callback depth guard
+and the wall deadline unchanged. A second limit is still inconclusive.
 
 One serial stream is the default. With an explicit `--jobs N` the
 differential pool schedules the selected paths across up to N workers
@@ -2186,7 +2198,7 @@ travel through ordinary opaque calls; no parallel spelling classifier is needed.
 Explicit Python release operands have one generated projection in the ownership
 module. `PythonLifetimeFacts` records canonical release roots once; lexical drop
 placement consumes that set, and point availability consumes the same per-op
-projection. `DecRef`, `DeleteVar` old-slot operands, and `DelBoundary` therefore
+projection. `DecRef`, `DeleteVar` old-slot operands, and `CustodyEnd` therefore
 cannot drift between release placement and lifetime facts. Terminal activation
 lowering exposes yield/pending exits as Returns before shared ownership analysis;
 there is no separate suspension-retain classification lane.

@@ -44,8 +44,8 @@ def load_rows(path: Path) -> tuple[Mapping[str, Any], ...]:
 
 def _failure_reason(test: Mapping[str, Any], backends: list[Mapping[str, Any]]) -> str:
     tag = test.get("reason_tag")
-    if tag == "xpass":
-        return "xpass"
+    if tag in ("xpass", "no_oracle"):
+        return tag
     if tag == "timeout" or any(row.get("timed_out") for row in backends):
         return "timeout"
     if tag in {"infrastructure_error", "guard_interrupted"}:

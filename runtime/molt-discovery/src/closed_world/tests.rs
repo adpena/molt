@@ -1248,9 +1248,38 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
             &["other", "p", "p.x"],
         ),
     ];
-    for (source, callback, expected) in cases {
-        let tree = tree_of(source, 12);
-        let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
+    // A lazy declaration cannot prune a branch on the provider's current value.
+    let deferred: [(&str, CallbackWritable, &[&str]); 4] = [
+        // Reading the deferred binding may run the provider after the
+        // assignment. Its initializer can set the importing module's flag.
+        (
+            "lazy import writer\nenabled = False\nalias = writer\nif enabled:\n    import required\n",
+            CallbackWritable::ALL,
+            &["writer", "required"],
+        ),
+        (
+            "lazy from writer import member as trigger\nenabled = False\nalias = trigger\nif enabled:\n    import required\n",
+            CallbackWritable::ALL,
+            &["writer", "writer.member", "required"],
+        ),
+        (
+            "lazy from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
+            CallbackWritable::ALL,
+            &["typing", "typing.TYPE_CHECKING", "a", "b"],
+        ),
+        (
+            "lazy import typing as t\nif t.TYPE_CHECKING:\n    import a\nimport c\n",
+            CallbackWritable::ALL,
+            &["typing", "a", "c"],
+        ),
+    ];
+    for (minor, (source, callback, expected)) in cases
+        .into_iter()
+        .map(|case| (12, case))
+        .chain(deferred.into_iter().map(|case| (15, case)))
+    {
+        let tree = tree_of(source, minor);
+        let table = super::table::module_table(&tree, TargetMinor::from_minor(minor).unwrap());
         let unit = UnitPolicy {
             callback: &callback,
             canonical_imports: true,
@@ -1259,7 +1288,7 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
             entry_invalid_members: Default::default(),
             normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
-            target_minor: 12,
+            target_minor: minor,
             target_sys_platform: None,
             native_class_preparation: false,
             activation_arguments: &[],

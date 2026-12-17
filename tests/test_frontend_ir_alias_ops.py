@@ -249,13 +249,6 @@ def test_class_control_flow_type_alias_publishes_through_class_namespace() -> No
     )
 
 
-def test_dec_ref_lowers_to_explicit_ownership_lane() -> None:
-    dec = _map_single(
-        MoltOp(kind="DEC_REF", args=[MoltValue("value")], result=MoltValue("released"))
-    )
-    assert dec == {"kind": "dec_ref", "args": ["value"], "out": "released"}
-
-
 @pytest.mark.parametrize(
     "kind", ["INC_REF", "BORROW", "RELEASE", "BOX", "UNBOX", "CAST", "WIDEN"]
 )

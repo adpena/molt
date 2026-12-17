@@ -1582,7 +1582,7 @@ for native, LLVM and WASM.
    slot proof across callbacks, including an `operator.index` callback in a counted loop.
 
 Every other release keeps its read: rebinding or `del` of a value not proven finalizer-free
-(`ResourceWarning` lines depend on it), `DeleteVar` and `DelBoundary`. The classification is
+(`ResourceWarning` lines depend on it), `DeleteVar` and `CustodyEnd`. The classification is
 typed: `op_kinds.toml` lists `temporary_release_opcodes` (`DecRef`) and
 `binding_release_copy_kinds` (`frame_home_store`, `frame_home_clear`, whose only Python
 callback is releasing the previous binding of home `value`), rendered as exhaustive
@@ -2340,6 +2340,14 @@ size, interleaved against the base, output identical: LLVM 119.0 G → 12.46 G i
 (-89.5%), 3.8 s → 0.35 s user; Cranelift 124.3 G → 16.34 G (-86.9%), 4.0 s → 0.45 s. Compiled code
 rose from 2.5% to 20.5% of samples; the module-global stores (54%) are the next consumer, and the
 late-TIR float `sqrt` (about 15%) waits for the shared lowering (HF-843).
+
+A dynamic entry's caller can take the whole namespace, including when it
+executes the same initializer in a fresh module. Discovery marks each explicit
+root as reflected by module ID (HF-956). Its globals stay in the dictionary.
+Ordinary imports retain their own proof until a reached capability can
+also execute them privately. The execution target can be a runtime path
+or a loader's module object. Without a bound target, every admitted body
+can run against another globals mapping and cannot own static cells.
 
 **Second consumer: module globals as static cells (lane static-module-cells, 2026-11-13).** A
 module is cell-eligible when no code reaches its namespace mapping by identity and every writer is

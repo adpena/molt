@@ -103,6 +103,14 @@ every record; moving them out of the active namespace bounds active-reader
 cost without deleting history or scanning it on each retirement.
 Generic cleanup preserves evidence, unrecognized provider caches and selected
 user installations; an extra path cannot escape its declared build outputs.
+Evidence compaction admits each task and the referencing registries
+together. Lock stripes have finite cardinality. A task and a registry can
+therefore need the same exclusive lock. One retirement plan validates
+every logical owner and acquires each physical stripe once. A live reader
+still blocks publication. The daily collector holds the union for one
+bounded task inventory and publication and rechecks raw writes before
+the move (HF-702).
+
 Explicit checkout retirement holds registry/package leases, refuses live
 coordination and guarded source, verifies an archive when ignored/WIP payload
 exists, and publishes a recovery index in the surviving common Git directory.
@@ -1382,6 +1390,18 @@ resident products and reserve both images as the farm user with
 private bytes only after the worker routes all writes there. Cross-device
 immutable inputs need read-only references or charged copies.
 
+**Numbered output placement (2026-12-15, S2).** The judge landing found
+21.63 GiB free against 25 GiB required while both Lima slot mounts were
+empty. The inventory declares each image size. At numbered slot take, check
+the mount, loop backing path, file length and device size before placing
+the mutable target, run projections, temporary files and DX scratch there.
+The service closes its children, then removes its own directory under its
+slot lock, including on cancellation. Git checkouts, control files, evidence
+and independent jobs remain on the guest volume. End occupancy includes
+filesystem overhead and does not establish peak usage. This measures private
+writes on thin slots. Keep the backing check until both reservations and
+overrun isolation are proved.
+
 **Product sizes (2026-12-15, S3).** Lima had 702 JIT, 64 WASM, 123 native
 and 242 host-tool entries. Reading all 2,577 file sizes at each publication
 cost 0.019, 0.260, 0.739 and 1.691 seconds per kind in a live inventory.
@@ -1433,7 +1453,12 @@ on a miss. The outer farm reservation still accounts for a possible miss.
 **Interim floor.** Both images per guest are still sparse. The lease
 no longer reads or records whole-device growth. At 340b4c415b a single
 42,270,760,960 B delta cost two slots 84,541,521,920 B before headroom.
-Keep the existing backing checks until reservation. Check statfs once
+Keep the existing backing checks until reservation. The host reserve and
+reclaim threshold govern the backing filesystem. A mounted workspace
+pays declared writes plus the 1 GiB writer reserve. Its filesystem bounds
+unmeasured output. Host collection cannot make room on a full slot.
+WSL starts with 35,098,894,336 bytes free inside a slot, already below the
+40 GiB host reclaim threshold. Check statfs once
 at slot take and between
 gates against a constant profile reserve. A breach stops that unit only
 through its cgroup. A single gate can still fill the host, starving another

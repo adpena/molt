@@ -1,14 +1,8 @@
+# MOLT_META: include_modules=runpy_compiled_fixture,runpy_compiled_namespace.__main__,runpy_compiled_package.__main__,runpy_compiled_package_no_main
 """Purpose: runpy.run_module executes compiler-admitted modules and package mains."""
 
 import runpy
 import sys
-
-
-def _admit_compiled_runpy_modules() -> None:
-    import runpy_compiled_fixture
-    import runpy_compiled_package.__main__
-    import runpy_compiled_package_no_main
-    import runpy_compiled_namespace.__main__
 
 
 ns = runpy.run_module("runpy_compiled_fixture")
@@ -18,14 +12,15 @@ print(ns["package_seen"])
 print(getattr(ns["spec_seen"], "name", None))
 print(ns["loader_seen"] is not None)
 print(ns["loader_seen"] is getattr(ns["spec_seen"], "loader", None))
-print(ns["cached_seen"] == getattr(ns["spec_seen"], "cached", None))
+print(ns["cached_present"], ns["cached_seen"] == getattr(ns["spec_seen"], "cached", None))
 
 alias = runpy.run_module(
     "runpy_compiled_fixture",
     run_name="alias.runner",
-    init_globals={"seed": 9},
+    init_globals={"seed": 9, "__cached__": "caller-owned"},
 )
 print(alias["seed_seen"])
+print(alias["cached_present"], alias["cached_seen"] == "caller-owned")
 print(alias["name_seen"])
 print(alias["package_seen"])
 print(getattr(alias["spec_seen"], "name", None))

@@ -31,6 +31,7 @@ from molt.file_publication import (
     resolve_owned_path,
 )
 from molt.portable_paths import portable_path_identity, portable_relative_path
+from molt.python_module_names import included_module_name
 from molt.toolchain_identity import (
     StableRegularFileIdentity,
     capture_stable_regular_file,
@@ -64,6 +65,7 @@ _METADATA_KEYS = frozenset(
         "expect_molt_stdout_sha256",
         "finding",
         "host_toolchains",
+        "include_modules",
         "max_py",
         "min_py",
         "platforms",
@@ -74,7 +76,9 @@ _METADATA_KEYS = frozenset(
         "verified_subset_scope",
     }
 )
-_LIST_KEYS = frozenset({"architectures", "backends", "host_toolchains", "platforms"})
+_LIST_KEYS = frozenset(
+    {"architectures", "backends", "host_toolchains", "include_modules", "platforms"}
+)
 _PYTHON_MINOR_RE = re.compile(r"3\.(?:0|[1-9][0-9]*)\Z", re.ASCII)
 _TOOLCHAIN_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z", re.ASCII)
 _REASON_RE = re.compile(r"[a-z][a-z0-9_]*\Z", re.ASCII)
@@ -143,6 +147,7 @@ class TestMetadata:
     stdout_mode: str = "exact"
     stderr_mode: str = "ignore"
     stdlib_profile: str | None = None
+    include_modules: tuple[str, ...] = ()
     host_toolchains: tuple[tuple[str, str], ...] = ()
 
     def as_record(self) -> dict[str, object]:
@@ -176,6 +181,8 @@ class TestMetadata:
             record["stdout"] = self.stdout_mode
         if self.stderr_mode != "ignore":
             record["stderr"] = self.stderr_mode
+        if self.include_modules:
+            record["include_modules"] = list(self.include_modules)
         if self.stdlib_profile is not None:
             record["stdlib_profile"] = self.stdlib_profile
         if self.host_toolchains:
@@ -467,6 +474,10 @@ def parse_metadata_bytes(path: Path, source_bytes: bytes) -> TestMetadata:
         stdout_mode=stdout_mode[0] if stdout_mode else "exact",
         stderr_mode=stderr_mode[0] if stderr_mode else "ignore",
         stdlib_profile=profiles[0] if profiles else None,
+        include_modules=tuple(
+            included_module_name(name, source="MOLT_META include_modules")
+            for name in raw.get("include_modules", ())
+        ),
         host_toolchains=tuple(host_toolchains),
     )
 

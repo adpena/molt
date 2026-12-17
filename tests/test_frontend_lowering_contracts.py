@@ -1747,12 +1747,15 @@ def f(value, seq):
 """
     ops = _lowered_function(source, ".f")["ops"]
     kinds = [op.get("kind") for op in ops]
-    assert "del_boundary" not in kinds
+    producers = {op["out"]: op for op in ops if isinstance(op.get("out"), str)}
+    # The loop's iterator is a stack value, not a binding: its custody ends
+    # at the loop exit. No custody end names a frame binding.
+    custody_ends = [op for op in ops if op.get("kind") == "custody_end"]
+    assert [producers[op["args"][0]].get("kind") for op in custody_ends] == ["iter"]
     assert "delete_var" not in kinds
     assert not any(op.get("bound_local") for op in ops)
     ret_index = kinds.index("ret")
     assert kinds[ret_index - 1] == "trace_exit"
-    producers = {op["out"]: op for op in ops if isinstance(op.get("out"), str)}
     # The frame's exit releases its homes, so the returned binding is first
     # captured as an owned value.
     assert producers[ops[ret_index]["args"][0]].get("kind") == "binding_alias"

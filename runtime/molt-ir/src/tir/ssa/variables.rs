@@ -90,7 +90,7 @@ pub(super) fn visit_simple_ir_ssa_result_slots<'a>(
 /// hidden local in module code or a class body). CPython's STORE_FAST drops
 /// the name's previous value after it binds the new one, so this store reads
 /// the slot's previous definition (liveness) and releases it (the rename walk
-/// places a DelBoundary right after the store). HF-1055.
+/// places a CustodyEnd right after the store). HF-1055.
 pub(super) fn store_replaced_binding(op: &OpIR) -> Option<&str> {
     if op.kind != crate::OpKind::StoreVar || op.bound_local != Some(true) {
         return None;

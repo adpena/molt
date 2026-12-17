@@ -50,7 +50,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
     // FunctionIR has no function attributes. Preserve both drop facts as
     // leading markers so projecting and re-lifting a body is idempotent.
     // The exception-region marker covers only handler-safe releases.
-    if func.drop_placement.complete {
+    if func.drop_placement.is_placed() {
         out.push(OpIR {
             kind: molt_ir::OpKind::DropInserted,
             ..OpIR::new(molt_ir::OpKind::DropInserted)

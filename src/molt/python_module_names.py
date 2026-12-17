@@ -3,8 +3,21 @@
 from __future__ import annotations
 
 import keyword
+import re
 import unicodedata
 from collections.abc import Sequence
+
+
+_DOTTED_MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+
+def included_module_name(value: object, *, source: str) -> str:
+    """Validate a dynamic build root under the CLI's ASCII dotted grammar."""
+    if not isinstance(value, str) or not _DOTTED_MODULE_NAME.fullmatch(value):
+        raise ValueError(
+            f"{source} entries must be dotted Python module names; invalid entry: {value!r}"
+        )
+    return value
 
 
 def canonical_python_module_name(value: object, *, field: str) -> str:

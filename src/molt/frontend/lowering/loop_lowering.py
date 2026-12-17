@@ -136,7 +136,7 @@ class LoopLoweringMixin(GeneratorMixinBase):
             # that always breaks does not end its life at the first step
             # (HF-492). A frame-owned iterator stays with its frame.
             if source is not IteratorSource.FRAME:
-                self._emit_drop_owned_value(iter_obj)
+                self._emit_custody_end(iter_obj)
 
         if guard_map:
             guard_cond = self._emit_guard_map_condition(guard_map)
@@ -475,18 +475,9 @@ class LoopLoweringMixin(GeneratorMixinBase):
         # iterator its caller already acquired says so with IteratorSource.
         res = MoltValue(self.next_var(), type_hint="iter")
         self.emit(MoltOp(kind="ITER_NEW", args=[iterable], result=res))
-        if self.try_end_labels:
-            self._emit_raise_if_pending()
-        else:
-            self._emit_raise_if_pending()
-        none_val = MoltValue(self.next_var(), type_hint="None")
-        self.emit(MoltOp(kind="CONST_NONE", args=[], result=none_val))
-        is_none = MoltValue(self.next_var(), type_hint="bool")
-        self.emit(MoltOp(kind="IS", args=[res, none_val], result=is_none))
-        self.emit(MoltOp(kind="IF", args=[is_none], result=MoltValue("none")))
-        err_val = self._emit_exception_new("TypeError", "object is not iterable")
-        self._emit_raise(err_val, origin=True)
-        self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
+        # ITER_NEW raises TypeError itself for a non-iterable; the check takes
+        # that exception, so the result is never None.
+        self._emit_raise_if_pending()
         return res
 
     def _emit_iter_next_checked(self, iter_obj: MoltValue) -> MoltValue:

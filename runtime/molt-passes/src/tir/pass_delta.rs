@@ -55,7 +55,7 @@ pub(crate) struct FactProfile {
     pub rc_events: usize,
     pub inc_ref_ops: usize,
     pub dec_ref_ops: usize,
-    pub del_boundary_ops: usize,
+    pub custody_end_ops: usize,
     pub exception_events: usize,
     pub heap_alloc_ops: usize,
     pub branch_census: BranchCensus,
@@ -271,7 +271,7 @@ impl FactProfile {
             rc_events: 0,
             inc_ref_ops: 0,
             dec_ref_ops: 0,
-            del_boundary_ops: 0,
+            custody_end_ops: 0,
             exception_events: 0,
             heap_alloc_ops: 0,
             branch_census: BranchCensus::capture(func),
@@ -345,8 +345,8 @@ impl FactProfile {
         if facts.dec_ref {
             self.dec_ref_ops += 1;
         }
-        if facts.del_boundary {
-            self.del_boundary_ops += 1;
+        if facts.custody_end {
+            self.custody_end_ops += 1;
         }
         if facts.exception_event {
             self.exception_events += 1;

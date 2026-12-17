@@ -258,7 +258,7 @@ def _rust(
     return {name: answered.get(name, _unlisted(name)) for name in names}
 
 
-UNAVAILABLE = "unavailable (HF-855)"
+UNAVAILABLE = "unavailable (HF-1166)"
 PACKAGE_DATA = "package data, not carried"
 
 # Stdlib names the contract's stated map excludes by name.

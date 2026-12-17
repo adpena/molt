@@ -813,7 +813,7 @@ class AssignmentStatementVisitorMixin(GeneratorMixinBase):
                 self._emit_module_global_del(name)
             # Emit dec_ref for the local SSA variable so refcount drops
             # to zero immediately, triggering __del__ (CPython parity).
-            self._emit_drop_owned_value(local_val)
+            self._emit_custody_end(local_val)
             return
         if name in self.global_decls:
             if allow_missing:
@@ -828,7 +828,7 @@ class AssignmentStatementVisitorMixin(GeneratorMixinBase):
                 raise FrontendRejection(
                     Diagnostic.SYNTAX_FORM, "nonlocal binding not found"
                 )
-            self._emit_drop_owned_value(old_val)
+            self._emit_custody_end(old_val)
             return
         # Only box for closure-captured variables; non-closure locals use the
         # first-class delete_var local-slot transition so the backend sees one
@@ -843,7 +843,7 @@ class AssignmentStatementVisitorMixin(GeneratorMixinBase):
             self._emit_delete_local_value(name, missing)
         else:
             self._store_local_value(name, missing)
-            self._emit_drop_owned_value(old_val)
+            self._emit_custody_end(old_val)
         self.unbound_check_names.add(name)
         return
 

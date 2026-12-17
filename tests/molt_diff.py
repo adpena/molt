@@ -384,25 +384,13 @@ def _diff_capabilities(env: dict[str, str]) -> str:
     return "fs,env,time,random"
 
 
-def _metadata_stdlib_profile(file_path: str) -> tuple[str | None, str | None]:
-    try:
-        return test_policy.parse_metadata(file_path).stdlib_profile, None
-    except ValueError as exc:
-        return None, str(exc)
-
-
 def _apply_metadata_env_overrides(
     file_path: str,
     env: dict[str, str],
     *,
-    metadata: test_policy.TestMetadata | None = None,
+    metadata: test_policy.TestMetadata,
 ) -> str | None:
-    if metadata is None:
-        profile, error = _metadata_stdlib_profile(file_path)
-        if error is not None:
-            return error
-    else:
-        profile = metadata.stdlib_profile
+    profile = metadata.stdlib_profile
     if profile is None:
         return None
     explicit = env.get("MOLT_DIFF_STDLIB_PROFILE", "").strip().lower()
@@ -1123,6 +1111,8 @@ def _backend_execution_context(
     env["PYTHONPATH"] = "src"
     overrides = _collect_env_overrides(file_path)
     env.update(overrides)
+    if metadata is None:
+        metadata = test_policy.parse_metadata(file_path)
     metadata_error = _apply_metadata_env_overrides(
         file_path,
         env,
@@ -1151,6 +1141,7 @@ def _backend_execution_context(
         molt_cli_python=compiler_frontend.python,
         build_profile=build_profile,
         declared_environment=tuple(sorted(overrides)),
+        include_modules=metadata.include_modules,
         capabilities=_diff_capabilities(env),
         environment=env,
         budget=budget,
@@ -1458,9 +1449,6 @@ def _default_jobs() -> int:
     count = host_capacity.cpu_count()
     guard = _diff_memory_guard_config()
     count = min(count, _memory_guard_max_jobs(guard))
-    max_jobs = os.environ.get("MOLT_DIFF_MAX_JOBS", "").strip()
-    if max_jobs.isdigit():
-        count = min(count, max(1, int(max_jobs)))
     return max(1, count)
 
 
@@ -1519,7 +1507,9 @@ def _diff_resource_pressure_plan(
 
 
 def _memory_guard_max_jobs(config: _DiffMemoryGuardConfig) -> int:
-    return _diff_resource_pressure_plan(config).diff_max_jobs
+    count = _diff_resource_pressure_plan(config).diff_max_jobs
+    maximum = os.environ.get("MOLT_DIFF_MAX_JOBS", "").strip()
+    return min(count, max(1, int(maximum))) if maximum.isdigit() else count
 
 
 def _config_payload(config: _DiffMemoryGuardConfig) -> dict[str, object]:
@@ -1686,7 +1676,7 @@ def _open_log_file(path: Path | None):
 @dataclass(frozen=True, slots=True)
 class _ShardJudge:
     binary: Path
-    scope: compat_backends.ReplayScope
+    policy: compat_backends.ReplayPolicy
     active: Any
     stop_admission: Callable[[], None]
 
@@ -1743,7 +1733,7 @@ def _install_worker_state(
         resources = contextlib.ExitStack()
         _WORKER_TIR = resources.enter_context(
             tir_corpus(
-                judge.scope, binary=judge.binary, stop_admission=judge.stop_admission
+                judge.policy, binary=judge.binary, stop_admission=judge.stop_admission
             )
         )
         with judge.active.get_lock():
@@ -2317,6 +2307,7 @@ def _run_subprocess(
         cwd=Path(_repo_root()),
         timeout=timeout,
         capture_output=True,
+        pipe_output=os.name == "posix",
         text=False,
         cancellation_requested=compat_backends.suite_stop_requested,
     )
@@ -2540,6 +2531,7 @@ def _run_batch_compile_build(
             respect_pythonpath=True,
             python_version=target_python.short,
             stdlib_profile=stdlib_profile,
+            include_modules=execution_context.include_modules,
             capabilities=diff_caps or None,
             # The native lane is Cranelift by name; `auto` would follow the
             # profile (LLVM for release) and test LLVM twice.
@@ -2719,125 +2711,6 @@ def _molt_diff_execute_script():
         _sys.path.insert(0, _script_dir)
     _sys.argv[:] = [_script_arg, *_sys.argv[2:]]
 
-    if "importlib_resources_" in _script_path:
-        # Keep zipfile available even when tests temporarily replace sys.path
-        # with synthetic roots that omit the host stdlib path.
-        import zipfile as _molt_diff_zipfile_preload  # noqa: F401
-        try:
-            from importlib.readers import MultiplexedPath as _MoltDiffMultiplexedPath
-        except Exception:
-            _MoltDiffMultiplexedPath = None
-        if _MoltDiffMultiplexedPath is not None and not hasattr(
-            _MoltDiffMultiplexedPath, "__fspath__"
-        ):
-            def _molt_diff_multiplexed_fspath(self):
-                paths = getattr(self, "_paths", None)
-                if isinstance(paths, (list, tuple)) and paths:
-                    return str(paths[0])
-                return str(self)
-            _MoltDiffMultiplexedPath.__fspath__ = _molt_diff_multiplexed_fspath
-
-    if "importlib_extension_exec_" in _script_path:
-        _orig_create_module = _machinery.ExtensionFileLoader.create_module
-        _orig_exec_module = _machinery.ExtensionFileLoader.exec_module
-
-        def _strip_ext(path):
-            for suffix in (".so", ".pyd", ".dll", ".dylib"):
-                if path.endswith(suffix):
-                    return path[: -len(suffix)]
-            return None
-
-        def _strip_cpython_tag(stem):
-            marker = ".cpython-"
-            if marker in stem:
-                return stem.split(marker, 1)[0]
-            return stem
-
-        def _candidate_shim_paths(module_file):
-            out = []
-            if not module_file:
-                return out
-
-            def _append(candidate):
-                if candidate and candidate not in out:
-                    out.append(candidate)
-
-            _append(f"{module_file}.molt.py")
-            _append(f"{module_file}.py")
-
-            stripped = _strip_ext(module_file)
-            if stripped:
-                _append(f"{stripped}.molt.py")
-                _append(f"{stripped}.py")
-                stripped_tag = _strip_cpython_tag(stripped)
-                if stripped_tag != stripped:
-                    _append(f"{stripped_tag}.molt.py")
-                    _append(f"{stripped_tag}.py")
-
-            dirname = _os.path.dirname(module_file)
-            basename = _os.path.basename(module_file)
-            base_noext = _strip_ext(basename) or basename
-            base_tag = _strip_cpython_tag(base_noext)
-
-            if dirname:
-                if base_tag.startswith("__init__"):
-                    _append(_os.path.join(dirname, "__init__.molt.py"))
-                    _append(_os.path.join(dirname, "__init__.py"))
-
-                if _os.path.basename(dirname) == "__pycache__":
-                    parent = _os.path.dirname(dirname)
-                    _append(_os.path.join(parent, f"{base_tag}.molt.py"))
-                    _append(_os.path.join(parent, f"{base_tag}.py"))
-
-            return out
-
-        def _molt_diff_create_module(self, spec):
-            try:
-                return _orig_create_module(self, spec)
-            except (ImportError, OSError, PermissionError):
-                return None
-
-        def _molt_diff_exec_module(self, module):
-            module_file = getattr(module, "__file__", None)
-            if not module_file:
-                spec = getattr(module, "__spec__", None)
-                module_file = (
-                    getattr(spec, "origin", None) if spec is not None else None
-                )
-            shim_path = None
-            for candidate in _candidate_shim_paths(module_file):
-                if _os.path.exists(candidate):
-                    shim_path = candidate
-                    break
-            shim_exists = bool(shim_path)
-            exec_failed = False
-            try:
-                _orig_exec_module(self, module)
-            except (ImportError, OSError, PermissionError):
-                exec_failed = True
-                if not shim_exists:
-                    raise
-            if shim_exists:
-                with open(shim_path, "rb") as _shim_file:
-                    _shim_src = _shim_file.read()
-                try:
-                    _shim_code = compile(_shim_src, shim_path, "exec")
-                except SyntaxError:
-                    _shim_text = _shim_src.decode("utf-8", "surrogateescape")
-                    _shim_unescaped = bytes(_shim_text, "utf-8").decode(
-                        "unicode_escape"
-                    )
-                    _shim_code = compile(_shim_unescaped, shim_path, "exec")
-                exec(_shim_code, module.__dict__, module.__dict__)
-            elif not exec_failed:
-                # Match Molt runtime behavior where extension execution without
-                # a loadable shim is treated as unavailable.
-                raise ImportError("extension execution unavailable")
-            return None
-
-        _machinery.ExtensionFileLoader.create_module = _molt_diff_create_module
-        _machinery.ExtensionFileLoader.exec_module = _molt_diff_exec_module
-
     _script_loader = _machinery.SourceFileLoader("__main__", _script_path)
     _script_bytes = _script_loader.get_data(_script_path)
     try:
@@ -2870,7 +2743,9 @@ _molt_diff_execute_script()
     if timeout == 0:
         return budget.exhausted_result()
     result = _run_subprocess(
-        [*python_command, "-c", bootstrap, file_path],
+        # E3: declared roots are import inputs. Site startup must not run
+        # their hooks and preload modules before the guest chooses its path.
+        [*python_command, "-S", "-c", bootstrap, file_path],
         env=env,
         timeout=timeout,
     )
@@ -3165,8 +3040,7 @@ def _run_molt_owned(
             build_cmd.append("--no-cache")
         if rebuild:
             build_cmd.append("--rebuild")
-        if stdlib_profile is not None:
-            build_cmd.extend(["--stdlib-profile", stdlib_profile])
+        execution_context.extend_build_args(build_cmd)
         build_timeout = budget.limit(build_timeout)
         if build_timeout == 0:
             return budget.exhausted_result(build_failed=True)
@@ -3565,10 +3439,6 @@ def _print_rss_top(
 # ---------------------------------------------------------------------------
 
 
-def _is_compile_error(err: str) -> bool:
-    return any(tag in err for tag in ("SyntaxError", "IndentationError", "TabError"))
-
-
 _COMPAT_BACKEND_REGISTRY: dict[str, compat_backends.BackendAdapter] | None = None
 
 
@@ -3662,7 +3532,7 @@ class _InterruptedReplay(RuntimeError):
 
 @contextlib.contextmanager
 def tir_corpus(
-    scope: compat_backends.ReplayScope = compat_backends.ReplayScope.PASSES,
+    policy: compat_backends.ReplayPolicy = compat_backends.ReplayPolicy(),
     *,
     binary: Path | None = None,
     stop_admission: Callable[[], None] | None = None,
@@ -3757,7 +3627,7 @@ def tir_corpus(
                         ) from exc
 
                 try:
-                    yield compat_backends.TirCorpus(exchange, scope)
+                    yield compat_backends.TirCorpus(exchange, policy)
                 finally:
                     if not cancelled.is_set():
                         channel.shutdown(socket.SHUT_WR)
@@ -3799,7 +3669,7 @@ def _replay_tir(
     guest_out = guest_err = b""
     guest = None
     if (
-        corpus.scope == ReplayScope.FINAL
+        corpus.policy.scope == ReplayScope.FINAL
         and compiled.stdout is not None
         and not compiled.build_failed
     ):
@@ -3819,7 +3689,7 @@ def _replay_tir(
             "argv0": argv0,
         },
         (expected.returncode, len(out), len(err)),
-        corpus.scope,
+        (corpus.policy.scope, corpus.policy.steps),
         guest,
     )
     request = b"".join(
@@ -3865,11 +3735,11 @@ def _replay_tir(
             if (
                 not isinstance(fingerprint, str)
                 or not re.fullmatch("[0-9a-f]{64}", fingerprint)
-                or corpus.scope != ReplayScope.FINAL
+                or corpus.policy.scope != ReplayScope.FINAL
             ):
                 return refuse("invalid final observation digest")
             fingerprints = ((backend, fingerprint),)
-        elif corpus.scope == ReplayScope.FINAL and error is None:
+        elif corpus.policy.scope == ReplayScope.FINAL and error is None:
             return refuse("missing final observation digest")
         matched = payload["compiled_match"]
         routes = ()
@@ -4357,11 +4227,10 @@ def diff_test(
             record["reason_tag"] = "infrastructure_error"
             return
         if cpython.timed_out:
-            print(f"[FAIL] {file_path} (cpython timed out)")
+            print(f"[UNCALIBRATED] {file_path} (no oracle, CPython timed out)")
             print(cpython.stderr)
-            record["raw_status"] = "fail"
-            record["resolved_status"] = "fail"
-            record["reason_tag"] = "timeout"
+            record["raw_status"] = record["resolved_status"] = "uncalibrated"
+            record["reason_tag"] = "no_oracle"
             return
         if cpython.resource_failure is not None:
             print(f"[OOM] {file_path} (cpython)")
@@ -4369,20 +4238,24 @@ def diff_test(
             record["raw_status"] = "oom"
             record["resolved_status"] = "oom"
             return
-        if cp_ret != 0 and (
-            "msgpack is required for parse_msgpack fallback" in cp_err
-            or "cbor2 is required for parse_cbor fallback" in cp_err
-        ):
-            print(f"[SKIP] {file_path} (missing msgpack/cbor2 in CPython env)")
-            record["raw_status"] = "skip"
-            record["resolved_status"] = "skip"
-            return
         record["cpython_stdout_sha256"] = hashlib.sha256(
             cp_out.encode("utf-8", errors="surrogateescape")
         ).hexdigest()
         record["cpython_stderr_sha256"] = hashlib.sha256(
             cp_err.encode("utf-8", errors="surrogateescape")
         ).hexdigest()
+        # A failed fixture can agree on both exit status and an empty stdout.
+        # A source rejection and a requested exception signature are themselves
+        # observations. Neither requires the program to produce stdout.
+        if cp_ret == 1 and not cpython.build_failed:
+            signature = compat_comparison.extract_exception_signature(cp_err)
+            observes_error = stderr_mode == "exception_signature" and signature
+            if not observes_error and (not cp_out or stderr_mode == "ignore"):
+                record["raw_status"] = record["resolved_status"] = "uncalibrated"
+                record["reason_tag"] = "no_oracle"
+                print(f"[UNCALIBRATED] {file_path} (no oracle, CPython exit {cp_ret})")
+                print(cp_err)
+                return
         record["comparison_law"] = compat_comparison.COMPARISON_LAW_VERSION
 
         # The CPython oracle, the meta gating, the comparison law, and the
@@ -4396,15 +4269,9 @@ def diff_test(
                 return False, "backend timed out"
             if cpython.build_failed and not outcome.build_failed:
                 return False, "Molt accepted source CPython rejected at compilation"
-            if not cpython.build_failed and outcome.stdout is None:
-                # Build failure. Mirror the historical parity case: a CPython
-                # compile error that Molt also rejects at build time is a PASS.
-                if (
-                    cp_ret != 0
-                    and _is_compile_error(cp_err)
-                    and _is_compile_error(outcome.stderr)
-                ):
-                    return True, ""
+            if not cpython.build_failed and (
+                outcome.build_failed or outcome.stdout is None
+            ):
                 return False, "molt failed to build"
             child_stderr = outcome.child_stderr or ""
             if cpython.build_failed:
@@ -4710,7 +4577,7 @@ def run_diff(
     warm_cache: bool = False,
     deadline_s: float | None = None,
     oracle_version: str | None = None,
-    tir_scope: compat_backends.ReplayScope | None = None,
+    tir_policy: compat_backends.ReplayPolicy | None = None,
     tir_sample: bool = False,
 ) -> dict:
     admission = _AdmissionDeadline.for_run(deadline_s, targets)
@@ -4766,7 +4633,7 @@ def run_diff(
     ) -> None:
         # Workers capture stdout. Publish every completed observation from the
         # parent, independently of guest failure logging and summary closure.
-        if tir_scope is None:
+        if tir_policy is None:
             return
         if not isinstance(trace, compat_backends.TirObservation):
             trace = compat_backends.TirObservation.refused(
@@ -4789,7 +4656,7 @@ def run_diff(
     if tir_sample:
         test_files = _judge_sample(test_files)
     if jobs is None:
-        jobs = _default_jobs() if tir_scope is None and len(test_files) > 1 else 1
+        jobs = _default_jobs() if tir_policy is None and len(test_files) > 1 else 1
     run_id = _diff_run_id()
     os.environ["MOLT_DIFF_RUN_ID"] = run_id
     guard_config = _diff_memory_guard_config()
@@ -4822,7 +4689,7 @@ def run_diff(
     # writes its summary instead of waiting out their budgets (HF-232).
     worker_context = compiler_process.worker_context()
     suite_stop = worker_context.RawValue("i", 0)
-    interrupted = worker_context.Event() if tir_scope is not None else None
+    interrupted = worker_context.Event() if tir_policy is not None else None
 
     def admits() -> bool:
         return (interrupted is None or not interrupted.is_set()) and admission.admits()
@@ -4887,7 +4754,7 @@ def run_diff(
             atexit.register(close_suite_sentinel)
         os.environ.setdefault("CARGO_TARGET_DIR", str(_diff_cargo_target_root()))
         test_files = _order_test_files(test_files, jobs)
-        if warm_cache and tir_scope is None:
+        if warm_cache and tir_policy is None:
             shared_cache = os.environ.get("MOLT_CACHE")
             if not shared_cache:
                 shared_cache = str(_diff_cache_root())
@@ -4928,8 +4795,8 @@ def run_diff(
         if jobs <= 1:
             with (
                 (
-                    tir_corpus(tir_scope, stop_admission=interrupted.set)
-                    if tir_scope is not None and interrupted is not None
+                    tir_corpus(tir_policy, stop_admission=interrupted.set)
+                    if tir_policy is not None and interrupted is not None
                     else contextlib.nullcontext()
                 ) as tir_reference,
                 _open_log_file(log_file) as log_handle,
@@ -4994,10 +4861,10 @@ def run_diff(
                 with _open_log_file(log_aggregate) as aggregate_handle:
                     executor_kwargs: dict[str, int] = {"max_workers": jobs}
                     judge = None
-                    if tir_scope is not None and interrupted is not None:
+                    if tir_policy is not None and interrupted is not None:
                         judge = _ShardJudge(
                             build_tir_reference(),
-                            tir_scope,
+                            tir_policy,
                             worker_context.Value("i", 0),
                             interrupted.set,
                         )
@@ -5195,7 +5062,7 @@ def run_diff(
                 run_id, limit if _diff_measure_rss() else 0, phase="build"
             )
         ]
-        if tir_scope is not None:
+        if tir_policy is not None:
             agreed = sum(row["agreed"] for row in tir_by_path.values())
             reached = sorted(
                 {op for row in tir_by_path.values() for op in row["opcodes"]}
@@ -5208,14 +5075,15 @@ def run_diff(
                 {
                     "tir": {
                         "selected": len(test_files),
-                        "scope": tir_scope,
+                        "scope": tir_policy.scope,
+                        "steps": tir_policy.steps,
                         "targets": targets,
                         "jobs": jobs,
                         "agreed": agreed,
                         "opcodes": reached,
                     }
                 }
-                if tir_scope is not None
+                if tir_policy is not None
                 else {}
             ),
             "discovered": discovered,
@@ -5256,7 +5124,7 @@ def run_diff(
                                 str(not_run_cause)
                             ).row()
                         }
-                        if tir_scope is not None
+                        if tir_policy is not None
                         else {}
                     ),
                 }
@@ -5297,7 +5165,7 @@ def run_diff(
                 )
                 or "",
                 "warm_cache": warm_cache,
-                "batch_compile_server": tir_scope is not None
+                "batch_compile_server": tir_policy is not None
                 or _diff_batch_compile_server_enabled(),
                 "memory_guard": {
                     "enabled": True,
@@ -5429,6 +5297,11 @@ if __name__ == "__main__":
         help="Compare final TIR observations with a prior --json-output summary",
     )
     parser.add_argument(
+        "--tir-steps",
+        type=int,
+        help="Maximum TIR steps per observation, shared by nested calls",
+    )
+    parser.add_argument(
         "--tir-scope",
         choices=list(compat_backends.ReplayScope),
         type=compat_backends.ReplayScope,
@@ -5551,6 +5424,8 @@ if __name__ == "__main__":
         ):
             parser.error("--tir-reference requires the pinned CPython target")
 
+    if args.tir_steps is not None and not args.tir_reference:
+        parser.error("--tir-steps requires --tir-reference")
     if args.tir_scope and not args.tir_reference:
         parser.error("--tir-scope requires --tir-reference")
     if args.tir_sample and not args.tir_reference:
@@ -5601,11 +5476,17 @@ if __name__ == "__main__":
         Path(args.failures_output).expanduser() if args.failures_output else None
     )
 
-    tir_scope = (
-        (args.tir_scope or compat_backends.ReplayScope.PASSES)
-        if args.tir_reference
-        else None
-    )
+    tir_policy = None
+    if args.tir_reference:
+        scope = args.tir_scope or compat_backends.ReplayScope.PASSES
+        try:
+            tir_policy = (
+                compat_backends.ReplayPolicy(scope)
+                if args.tir_steps is None
+                else compat_backends.ReplayPolicy(scope, args.tir_steps)
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
     if target_paths:
         targets = [Path(path) for path in target_paths]
         try:
@@ -5614,7 +5495,7 @@ if __name__ == "__main__":
                 python_exe,
                 build_profile=build_profile,
                 targets=backend_targets,
-                tir_scope=tir_scope,
+                tir_policy=tir_policy,
                 tir_sample=args.tir_sample,
                 target_python=args.molt_target_python,
                 jobs=args.jobs,
@@ -5657,7 +5538,7 @@ if __name__ == "__main__":
             python_exe,
             build_profile=build_profile,
             targets=backend_targets,
-            tir_scope=tir_scope,
+            tir_policy=tir_policy,
             target_python=args.molt_target_python,
             jobs=args.jobs,
             log_dir=log_dir,
