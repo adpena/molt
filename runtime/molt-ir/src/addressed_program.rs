@@ -12,8 +12,10 @@
 //! owned symbolic bodies, and final assembly binds the shared symbol table.
 //!
 //! Validation splits along the same line: each admitted body passes
-//! [`crate::ir::validate_function_transport_contract`] once, and every assembled program
-//! passes [`validate_program_transport_contract`].
+//! [`crate::ir::validate_function_transport_contract`] once, and every program
+//! passes the one program resolution ([`AddressedProgram::resolve`]), whether a
+//! daemon keeps it addressed or a one-shot receiver opens every body
+//! ([`AddressedProgram::assemble`]).
 
 use crate::deterministic_hash::{HashMap, HashSet};
 use std::fmt;
@@ -32,8 +34,7 @@ use crate::ir::registry_catalog::{
 };
 use crate::ir::{
     BackendIrDocument, FunctionIR, ModuleRegistryIR, PgoProfileIR, SimpleIR,
-    symbolic_function_body, validate_function_transport_execution, validate_module_slots,
-    validate_program_transport_contract,
+    symbolic_function_body, validate_function_transport_execution,
 };
 use crate::runtime_callable_abi_generated::CompiledExecutionEntry;
 
@@ -369,8 +370,6 @@ pub enum ProgramAssemblyError {
     /// Program positions whose digest has neither a shipped body nor a
     /// resident one; the sender ships them and asks again.
     MissingFunctions(Vec<usize>),
-    /// The assembled program's function references do not resolve.
-    FunctionReferences(crate::function_table::FunctionReferenceError),
     /// The assembled program fails the cross-function transport contract.
     Invalid(String),
 }
@@ -384,7 +383,6 @@ impl fmt::Display for ProgramAssemblyError {
                 positions.len(),
                 positions.first().copied().unwrap_or_default()
             ),
-            Self::FunctionReferences(error) => write!(formatter, "{error}"),
             Self::Invalid(reason) => formatter.write_str(reason),
         }
     }
@@ -994,29 +992,23 @@ impl AddressedProgram {
         })
     }
 
-    /// Compose the program in order. `resident(position, digest)` supplies a
-    /// function the lease does not ship, decoded from an [`AdmittedWireBody`]
-    /// (I2), so it is not validated again. Shipped bodies move into the
-    /// program; nothing is cloned.
+    /// Compose the program in order and open every body. The program passes
+    /// the one resolution [`Self::resolve`] owns (callee bindings, builtin-load
+    /// identities, program validation), so a one-shot receiver lowers exactly
+    /// what the daemon lowers. `resident(position, digest)` supplies a function
+    /// the lease does not ship.
     pub fn assemble(
         self,
-        resident: impl FnMut(usize, &FunctionDigest) -> Option<FunctionIR>,
+        resident: impl FnMut(usize, &FunctionDigest) -> Option<AdmittedWireBody>,
     ) -> Result<BackendIrDocument, ProgramAssemblyError> {
-        let mut document = self.unresolved_document(resident)?;
-        // Resident bodies stay symbolic (shared across programs); ids are
-        // resolved on this program's own copies (HF-847 slice 1, D2).
-        crate::function_table::resolve_function_references(&mut document.ir.functions)
-            .map_err(ProgramAssemblyError::FunctionReferences)?;
-        validate_program_transport_contract(&document.ir).map_err(|error| {
-            ProgramAssemblyError::Invalid(format!("invalid SimpleIR contract: {error}"))
-        })?;
-        document
-            .code_slots
-            .validate_functions(&document.ir.functions)
-            .map_err(|error| ProgramAssemblyError::Invalid(error.to_string()))?;
-        validate_module_slots(document.module_registry.as_ref(), &document.ir.functions)
-            .map_err(|error| ProgramAssemblyError::Invalid(error.to_string()))?;
-        Ok(document)
+        self.resolve(resident)?
+            .into_document(|bodies| {
+                bodies
+                    .into_iter()
+                    .map(|body| body.materialize().map(|(function, _)| function))
+                    .collect()
+            })
+            .map_err(ProgramAssemblyError::Invalid)
     }
 
     /// Consume a complete body fragment before it has a program's slots or

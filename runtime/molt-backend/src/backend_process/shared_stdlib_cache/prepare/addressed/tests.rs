@@ -35,7 +35,7 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
             {"kind":"ret","args":["size"]}]}]}"#,
     )
     .unwrap();
-    let resolved = |source: SimpleIR, mask: IdentityMask| {
+    let document = |source: SimpleIR, mask: IdentityMask| {
         let registry = ApplicationRegistryPacker::pack(ModuleRegistryCatalog {
             schema: MODULE_REGISTRY_SCHEMA_VERSION,
             registry_digest: "0".repeat(64),
@@ -57,18 +57,45 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
             }],
         })
         .unwrap();
-        AddressedProgram::from_compiler_document(BackendIrDocument {
+        BackendIrDocument {
             ir: source,
             module_registry: Some(registry),
             code_slots: Default::default(),
-        })
-        .unwrap()
-        .resolve(|_, _| unreachable!())
-        .unwrap()
+        }
+    };
+    let resolved = |source: SimpleIR, mask: IdentityMask| {
+        AddressedProgram::from_compiler_document(document(source, mask))
+            .unwrap()
+            .resolve(|_, _| unreachable!())
+            .unwrap()
     };
     let id = FunctionId::from_index(0);
     let mut proven = resolved(source.clone(), PythonIdentity::BUILTIN_LEN.mask());
     let mut revoked = resolved(source.clone(), IdentityMask::EMPTY);
+    // A one-shot receiver opens the whole lease at once; it lowers the same
+    // proven load, not a generic call (the Windows backend has no daemon).
+    let lease = encode_complete_lease(&document(
+        source.clone(),
+        PythonIdentity::BUILTIN_LEN.mask(),
+    ))
+    .unwrap();
+    let opened = AddressedProgram::from_msgpack_reader_with_registry::<ApplicationRegistryPacker>(
+        &mut lease.as_slice(),
+        false,
+    )
+    .and_then(AddressedProgram::into_complete_document)
+    .unwrap();
+    let one_shot = lower_to_tir_for_target(
+        &Default::default(),
+        &opened.ir.functions[0],
+        &TargetInfo::native_release_fast(),
+    );
+    assert!(
+        one_shot
+            .blocks()
+            .flat_map(|block| &block.ops)
+            .any(|op| op.runtime == Some(RuntimeFn::Len))
+    );
     let mut direct = source;
     // Keep the same call without the publication or the escaping use.
     let body = &mut direct.functions[0];

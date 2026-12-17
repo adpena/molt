@@ -347,10 +347,14 @@ fn a_partial_lease_names_exactly_the_positions_it_cannot_fill() {
 fn resident_bodies_fill_the_rest() {
     let source = three_functions();
     let digests = lease_function_digests(&source).unwrap();
-    let store: HashMap<FunctionDigest, FunctionIR> = [0, 2]
-        .into_iter()
-        .map(|position| (digests[position], source.ir.functions[position].clone()))
-        .collect();
+    let complete = encode_complete_lease(&source).unwrap();
+    let store: HashMap<FunctionDigest, AdmittedWireBody> =
+        AddressedProgram::from_msgpack_reader_keeping_wire(&mut &complete[..])
+            .unwrap()
+            .shipped_wire()
+            .filter(|(digest, _)| *digest != digests[1])
+            .map(|(digest, wire)| (digest, wire.clone()))
+            .collect();
     let program = decode(&encode_lease(&source, |position| position == 1).unwrap()).unwrap();
     let mut asked = Vec::new();
     let document = program
@@ -406,7 +410,7 @@ fn kept_wire_bytes_are_the_shipped_bytes_and_decode_to_the_admitted_body() {
     )
     .unwrap();
     let from_resident = first
-        .assemble(|_, digest| resident.get(digest).map(|wire| wire.decode().unwrap()))
+        .assemble(|_, digest| resident.get(digest).cloned())
         .unwrap();
     let complete = decode(&encode_complete_lease(&source).unwrap())
         .unwrap()
