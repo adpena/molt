@@ -1642,29 +1642,49 @@ def render_discovery_rust(schema: Schema) -> str:
 
     # Catalog symbols: the spellings every module table and every build
     # pre-seeds at the same ids (`crate::symbol`). The demand solve's member
-    # protocols use the runtime registry's spellings.
+    # protocols use the runtime registry's spellings. Code names the fixed
+    # spellings by constant; a builtin is reached through `BUILTINS` by id.
     registry = load_runtime_names()
-    spellings = list(schema.implicit_module_names)
+    named = list(schema.implicit_module_names)
     for role in ("Call", "Getattr", "Init", "Class", "Dict"):
         spelling = registry["Dunder" + role]
-        if spelling not in spellings:
-            spellings.append(spelling)
+        if spelling not in named:
+            named.append(spelling)
+    spellings = list(named)
+    builtins = {row.name: row for row in schema.builtins}
+    spellings.extend(name for name in builtins if name not in spellings)
 
     def constant(spelling: str) -> str:
         return "DUNDER_" + spelling.strip("_").upper()
+
+    def builtin(spelling: str) -> str:
+        row = builtins.get(spelling)
+        if row is None:
+            return "    None,\n"
+        return (
+            f"    Some((PythonIdentity::{row.identity}, PythonMember::{row.guard})),\n"
+        )
 
     lines.extend(
         [
             "/// Catalog symbols: the same id in every module table and every build.\n",
             "pub mod sym {\n",
             "use crate::symbol::Symbol;\n",
+            "use molt_python_identity::{PythonIdentity, PythonMember};\n",
+            "/// The number of catalog symbols (K): part of the compiler fingerprint.\n",
+            f"pub const COUNT: usize = {len(spellings)};\n",
             *(
                 f"pub const {constant(spelling)}: Symbol = Symbol::catalog({index});\n"
-                for index, spelling in enumerate(spellings)
+                for index, spelling in enumerate(named)
             ),
             "/// The spelling of each catalog symbol, by id.\n",
-            f"pub(crate) const SPELLINGS: [&str; {len(spellings)}] = [\n",
+            "pub(crate) const SPELLINGS: [&str; COUNT] = [\n",
             *(f'    "{spelling}",\n' for spelling in spellings),
+            "];\n",
+            "/// The builtin each catalog symbol names, with the `builtins` member\n",
+            "/// that guards it (`BUILTIN_IDENTITIES`), by id.\n",
+            "pub(crate) const BUILTINS: [Option<(PythonIdentity, PythonMember)>; COUNT] = [\n",
+            *(builtin(spelling) for spelling in spellings),
             "];\n",
             "/// The module slots every table holds without a source spelling.\n",
             f"pub const IMPLICIT_MODULE: [Symbol; {len(schema.implicit_module_names)}] = [\n",

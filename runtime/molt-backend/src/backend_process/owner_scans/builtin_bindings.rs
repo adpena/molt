@@ -243,26 +243,29 @@ fn module_builtins<'a>(
     } else {
         None
     };
-    module.table.names.values().filter_map(move |name| {
-        let name = name.as_ref();
-        let (identity, guard) = builtin_identity(name)?;
-        let binding = if let Some(writer) = &whole_module {
-            Err(writer.clone())
-        } else if shadows.intersects(identity.mask()) {
-            Err(BuiltinWriter::ModuleBinding)
-        } else if foreign(name) {
-            let (writer, line) = locate(program, identity, |target| target == module.name);
-            Err(BuiltinWriter::ForeignWrite { writer, line })
-        } else if module.members.intersects(guard.mask()) {
-            let (writer, line) = locate(program, identity, |target| {
-                canonical_import_identity(target) == Some(PythonIdentity::BUILTINS_MODULE)
-            });
-            Err(BuiltinWriter::BuiltinsWrite { writer, line })
-        } else {
-            Ok(())
-        };
-        Some((name, identity, binding))
-    })
+    module
+        .table
+        .names
+        .spelled()
+        .filter_map(move |(symbol, name)| {
+            let (identity, guard) = symbol.catalog()?.builtin()?;
+            let binding = if let Some(writer) = &whole_module {
+                Err(writer.clone())
+            } else if shadows.intersects(identity.mask()) {
+                Err(BuiltinWriter::ModuleBinding)
+            } else if foreign(name) {
+                let (writer, line) = locate(program, identity, |target| target == module.name);
+                Err(BuiltinWriter::ForeignWrite { writer, line })
+            } else if module.members.intersects(guard.mask()) {
+                let (writer, line) = locate(program, identity, |target| {
+                    canonical_import_identity(target) == Some(PythonIdentity::BUILTINS_MODULE)
+                });
+                Err(BuiltinWriter::BuiltinsWrite { writer, line })
+            } else {
+                Ok(())
+            };
+            Some((name, identity, binding))
+        })
 }
 
 /// The first module, in program order, whose row writes the builtin into

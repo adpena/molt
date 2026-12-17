@@ -35,6 +35,17 @@ impl Symbol {
     pub fn catalog_spelling(self) -> Option<&'static str> {
         sym::SPELLINGS.get(self.index()).copied()
     }
+
+    /// The builtin this symbol names, with the `builtins` member that
+    /// guards it: one array load, no spelling.
+    pub fn builtin(
+        self,
+    ) -> Option<(
+        molt_python_identity::PythonIdentity,
+        molt_python_identity::PythonMember,
+    )> {
+        sym::BUILTINS.get(self.index()).copied().flatten()
+    }
 }
 
 /// A spelling in one module table's domain.
@@ -74,6 +85,8 @@ fn id(index: usize) -> u32 {
 #[derive(Clone, Debug)]
 pub struct LocalSymbols {
     spellings: IndexSet<Box<str>>,
+    /// The catalog ids this module admitted; every table holds them all.
+    admitted: [bool; sym::COUNT],
     /// Interner calls: one per identifier occurrence the table admits.
     interned: u64,
 }
@@ -81,7 +94,7 @@ pub struct LocalSymbols {
 /// Two tables are equal when they spell the same symbols at the same ids.
 impl PartialEq for LocalSymbols {
     fn eq(&self, other: &Self) -> bool {
-        self.spellings.iter().eq(other.spellings.iter())
+        self.admitted == other.admitted && self.spellings.iter().eq(other.spellings.iter())
     }
 }
 impl Eq for LocalSymbols {}
@@ -90,6 +103,7 @@ impl Default for LocalSymbols {
     fn default() -> Self {
         Self {
             spellings: seeded(),
+            admitted: [false; sym::COUNT],
             interned: 0,
         }
     }
@@ -97,16 +111,21 @@ impl Default for LocalSymbols {
 
 impl LocalSymbols {
     pub fn intern(&mut self, spelling: Box<str>) -> LocalSymbol {
+        let index = self.spellings.insert_full(spelling).0;
+        self.admit(index)
+    }
+
+    fn admit(&mut self, index: usize) -> LocalSymbol {
         self.interned += 1;
-        LocalSymbol(id(self.spellings.insert_full(spelling).0))
+        if let Some(admitted) = self.admitted.get_mut(index) {
+            *admitted = true;
+        }
+        LocalSymbol(id(index))
     }
 
     pub fn intern_str(&mut self, spelling: &str) -> LocalSymbol {
         match self.spellings.get_index_of(spelling) {
-            Some(index) => {
-                self.interned += 1;
-                LocalSymbol(id(index))
-            }
+            Some(index) => self.admit(index),
             None => self.intern(spelling.into()),
         }
     }
@@ -123,9 +142,14 @@ impl LocalSymbols {
             .map(|index| LocalSymbol(id(index)))
     }
 
-    /// Every spelling, in id order: the catalog first.
-    pub fn values(&self) -> impl Iterator<Item = &Box<str>> {
-        self.spellings.iter()
+    /// The symbols this module admitted, with their spellings, in id
+    /// order: catalog symbols it spells, then its own.
+    pub fn spelled(&self) -> impl Iterator<Item = (LocalSymbol, &str)> {
+        self.spellings
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| self.admitted.get(index).copied().unwrap_or(true))
+            .map(|(index, spelling)| (LocalSymbol(id(index)), &**spelling))
     }
 
     pub fn len(&self) -> usize {

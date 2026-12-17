@@ -58,9 +58,7 @@ use crate::facts::builtin_shapes::{
 use crate::facts::effects;
 use crate::facts::result::{Deferred, DemandPhase, ResultId, Results};
 use crate::symbol::LocalSymbol;
-use molt_python_identity::{
-    IdentityMask, MemberMask, PythonIdentity, PythonMember, builtin_identity,
-};
+use molt_python_identity::{IdentityMask, MemberMask, PythonIdentity, PythonMember};
 
 /// No effects (`NO_EFFECTS`).
 const NO_EFFECTS: PythonEffectMask = 0;

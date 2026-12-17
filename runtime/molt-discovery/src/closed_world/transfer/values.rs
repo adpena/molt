@@ -2,6 +2,7 @@
 //! facts of loops, name reads and their taint.
 
 use super::*;
+use crate::symbol::Symbol;
 
 impl<'a> Evaluator<'a> {
     fn resolution_can_release(results: &Results, previous: Resolution) -> bool {
@@ -1128,8 +1129,7 @@ impl<'a> Evaluator<'a> {
             };
             let (mut identities, result) = (resolution.identities, resolution.result);
             let members = self.invalid_members_at(at);
-            let name = self.table.names.get(var.name);
-            let mut fallback = match builtin_identity(name) {
+            let mut fallback = match var.name.catalog().and_then(Symbol::builtin) {
                 Some((identity, guard)) => guarded_member_identity(
                     members,
                     PythonIdentity::BUILTINS_MODULE.mask(),
@@ -1210,9 +1210,8 @@ impl<'a> Evaluator<'a> {
         }
         let bound = identities != UNBOUND_IDENTITY;
         if identities.intersects(UNBOUND_IDENTITY) {
-            let name = self.table.names.get(var.name);
             let members = self.invalid_members_at(at);
-            let mut fallback = match builtin_identity(name) {
+            let mut fallback = match var.name.catalog().and_then(Symbol::builtin) {
                 Some((identity, guard)) => guarded_member_identity(
                     members,
                     PythonIdentity::BUILTINS_MODULE.mask(),
