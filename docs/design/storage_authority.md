@@ -103,6 +103,14 @@ every record; moving them out of the active namespace bounds active-reader
 cost without deleting history or scanning it on each retirement.
 Generic cleanup preserves evidence, unrecognized provider caches and selected
 user installations; an extra path cannot escape its declared build outputs.
+Evidence compaction admits each task and the referencing registries
+together. Lock stripes have finite cardinality. A task and a registry can
+therefore need the same exclusive lock. One retirement plan validates
+every logical owner and acquires each physical stripe once. A live reader
+still blocks publication. The daily collector holds the union for one
+bounded task inventory and publication and rechecks raw writes before
+the move (HF-702).
+
 Explicit checkout retirement holds registry/package leases, refuses live
 coordination and guarded source, verifies an archive when ignored/WIP payload
 exists, and publishes a recovery index in the surviving common Git directory.
@@ -712,8 +720,16 @@ the storage settings are streamlined, standardized and typed.
      declared build growth and scratch to the slot and protect the child
      floor plus outstanding slot commitments on the backing volume. On
      shortfall collect under reader locks and remeasure before gate one.
-     Private test targets and scratch end at guard closure. Ordered build
-     producers keep their shared outputs through the run. When the collector
+     Farm scratch and Cargo targets end at guard closure. Commands sharing
+     a rule's mutable target keep it through the last reader, including retries.
+     The backend publishes its host tool separately. Budget overlapping targets
+     using each gate's maximum recorded growth on that host, including closed
+     failed builds, or 1,350,000,000 bytes for an unseen gate. These intervals
+     can include concurrent writes. Nested Cargo children charge the same gate
+     estimate plus the declared write reserve inside the slot. Run 72ec9c1b
+     lost that boundary one directory below the run and charged the backing
+     floor against 26,681,253,888 free slot bytes during gate 33.
+     When the collector
      still falls short and no other slot is building, it empties the kache
      store and the compile cache with every slot lock held (owner rule,
      2026-12-10). Farm gates run rustc directly (HF-1028), so a farm kache
@@ -1553,6 +1569,13 @@ The writer checks the encoded bytes against the reader's 16 MiB bound before
 launch, update or reconciliation. An oversized update leaves the prior record
 intact. A 64,555-generation closure that blocked post-submit on 38a93059f7
 produced a 17,668,352-byte marker. Replaying its update took 798,766 bytes.
+
+On December 16 the archived original still blocked a new guard after PID
+reuse (HF-479). For an oversized retired record, a family scan may spend
+up to two marker extents on one stable, exact JSON decode to identify the
+publisher by filename, token, PID and birth. Only a proven different birth
+can exclude it. The size error stays, and the body grants no closure or
+retirement authority. Live markers retain the original bound.
 
 
 ### Cargo output classes (2026-12-15, S2, HF-1047)

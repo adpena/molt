@@ -391,9 +391,16 @@ def _registered(main: Path) -> list[Path]:
     ]
 
 
+def _assert_removed(main: Path, worktree: Path) -> None:
+    assert worktree.resolve() not in _registered(main)
+    assert not worktree.exists()
+
+
+def _detached_checkout(main: Path, path: Path) -> None:
+    _git(main, "worktree", "add", "--detach", str(path), "origin/main")
+
+
 def _assert_released(main: Path, worktree: Path) -> None:
-    """A retired lane's slot stays registered, detached and clean, so the next
-    lane inherits its warm checkout state (HF-491)."""
     assert worktree.resolve() in _registered(main)
     assert _git(worktree, "symbolic-ref", "-q", "HEAD", check=False).returncode == 1
     assert _git(worktree, "status", "--porcelain").stdout == ""
@@ -491,6 +498,7 @@ def test_lane_start_bases_on_fetched_main_and_reports_last_green(
 
     main = family / "molt-src"
     old = _ref(main, "refs/remotes/origin/main")
+    assert old is not None
     head = _commit_file(main, "new-main.txt", "unqualified\n", "new main")
     _git(main, "push", "-q", "origin", "main")
     if selection in ("behind", "override"):
@@ -640,8 +648,6 @@ def test_a_second_start_of_a_slug_refuses_while_the_first_runs(
 # process a second holder stops at the in-process mutex (review v5, A-1). It
 # installs the fixture's checkout inputs and skips provisioning. With
 # ``hold``, it writes ``ready`` when it reaches that module function and waits
-# for ``go`` before it calls it. A release_slot hold instead pauses immediately
-# after the real detach, before retirement deletes refs and closes its record.
 _LANE_CHILD = """
 import sys, time
 from pathlib import Path
@@ -653,16 +659,14 @@ from tools.driver_errors import DriverError
 cp.checkout_input = _fixture_checkout_input
 lanes.provision_lane = lambda worktree: []
 if {hold!r}:
-    owner = lanes.molt_dev_retire if {hold!r} == "release_slot" else lanes
+    owner = lanes
     real = getattr(owner, {hold!r})
     def held(*args, **kwargs):
-        after_release = {hold!r} == "release_slot"
-        result = real(*args, **kwargs) if after_release else None
         Path({ready!r}).write_text("ready")
         deadline = time.monotonic() + _HANG_BOUND_S
         while not Path({go!r}).exists() and time.monotonic() < deadline:
             time.sleep(0.02)
-        return result if after_release else real(*args, **kwargs)
+        return real(*args, **kwargs)
     setattr(owner, {hold!r}, held)
 command = lanes.cmd_lane_start if {command!r} == "start" else lanes.cmd_lane_retire
 try:
@@ -805,7 +809,7 @@ def test_two_processes_retiring_one_slug_never_meet(
         signals[1].write_text("go", encoding="utf-8")
         close_owned_test_process(first)
     assert "RESULT ok 0" in out, out + err
-    _assert_released(main, worktree)
+    _assert_removed(main, worktree)
     assert _ref(main, "refs/heads/lane/dup") is None
     assert _record(family, "dup")["status"] == "landed"
 
@@ -1041,7 +1045,7 @@ def test_lane_start_refuses_past_the_work_in_progress_limit(
 
 def test_lanes_take_distinct_slots_and_reuse_a_released_one(family: Path) -> None:
     """Concurrent lanes take distinct slots; a retired lane's slot is the next
-    lane's, at the same path, so its path-keyed state stays warm (HF-491)."""
+    lane's, at the same path, with fresh checkout state."""
     main = family / "molt-src"
     first = _start(family, "first")
     second = _start(family, "second")
@@ -1050,7 +1054,7 @@ def test_lanes_take_distinct_slots_and_reuse_a_released_one(family: Path) -> Non
     assert runs.read_text(encoding="utf-8") == "run\n"
 
     assert lanes.cmd_lane_retire(_args(family, slug="first")) == EXIT_OK
-    _assert_released(main, first)
+    _assert_removed(main, first)
     third = _start(family, "third")
     assert third == first
     # The reused slot's checkout input is current: no second provisioning run.
@@ -1071,6 +1075,8 @@ def test_lane_start_prefers_the_callers_released_slot(
     preferred = _start(family, "preferred")
     for slug in ("first", "preferred"):
         assert lanes.cmd_lane_retire(_args(family, slug=slug)) == EXIT_OK
+        _detached_checkout(main, first if slug == "first" else preferred)
+        lanes.provision_lane(first if slug == "first" else preferred)
     caller = preferred
     if alias:
         caller = tmp_path / "caller-alias"
@@ -1103,6 +1109,8 @@ def test_lane_start_does_not_prefer_a_caller_outside_the_selected_slot_root(
     main = family / "molt-src"
     caller = _start(family, "caller")
     assert lanes.cmd_lane_retire(_args(family, slug="caller")) == EXIT_OK
+    _detached_checkout(main, caller)
+    lanes.provision_lane(caller)
     selected_root = family / "other-slots"
     args = _args(family, slug="elsewhere", repo=str(caller))
     args.root = str(selected_root)
@@ -1124,6 +1132,7 @@ def test_lane_start_leaves_an_unavailable_caller_untouched(
     assert lanes.cmd_lane_retire(_args(family, slug="first")) == EXIT_OK
     if state == "dirty":
         assert lanes.cmd_lane_retire(_args(family, slug="caller")) == EXIT_OK
+        _detached_checkout(main, caller)
         (caller / "README.md").write_bytes(b"owner's tracked change\n")
         (caller / "notes.txt").write_bytes(b"owner's untracked change\n")
     before_record = _record(family, "caller")
@@ -1157,6 +1166,7 @@ def test_lane_start_reserves_protected_slot_numbers(
     main = family / "molt-src"
     held = _start(family, "held")
     assert lanes.cmd_lane_retire(_args(family, slug="held")) == EXIT_OK
+    _detached_checkout(main, held)
     if protection == "locked":
         _git(main, "worktree", "lock", "--reason", "owner custody", str(held))
         saved = held
@@ -1192,47 +1202,6 @@ def test_lane_start_reserves_protected_slot_numbers(
         assert not held.exists()
 
 
-def test_lane_start_reuses_a_slot_while_its_old_retirement_finishes(
-    family: Path, tmp_path: Path
-) -> None:
-    """Detach admits a new owner before the old process deletes refs/record."""
-    from tests.process_guard_common import close_owned_test_process
-
-    main = family / "molt-src"
-    first = _start(family, "first")
-    released = _start(family, "retiring")
-    assert lanes.cmd_lane_retire(_args(family, slug="first")) == EXIT_OK
-    signals = (tmp_path / "ready", tmp_path / "go")
-    retiring = _lane_child(
-        family, signals, command="retire", slug="retiring", hold="release_slot"
-    )
-    try:
-        _await_hold(retiring, signals[0], "its completed detach")
-        _assert_released(main, released)
-        assert _ref(main, "refs/heads/lane/retiring") is not None
-        assert _record(family, "retiring")["status"] == "running"
-        assert (
-            lanes.cmd_lane_start(_args(family, slug="next", repo=str(released)))
-            == EXIT_OK
-        )
-        assert Path(_record(family, "next")["repo_root"]) == released
-        (released / "new-owner.txt").write_bytes(b"new lane custody\n")
-        signals[1].write_text("go", encoding="utf-8")
-        out, err = retiring.communicate(timeout=120)
-    finally:
-        signals[1].write_text("go", encoding="utf-8")
-        close_owned_test_process(retiring)
-    assert "RESULT ok 0" in out, out + err
-    assert _ref(main, "refs/heads/lane/retiring") is None
-    assert _record(family, "retiring")["status"] == "landed"
-    assert _record(family, "next")["status"] == "running"
-    assert (
-        _git(released, "symbolic-ref", "HEAD").stdout.strip() == "refs/heads/lane/next"
-    )
-    assert (released / "new-owner.txt").read_bytes() == b"new lane custody\n"
-    _assert_released(main, first)
-
-
 def test_lane_start_from_released_slot_uses_family_work_in_progress_count(
     family: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1241,6 +1210,7 @@ def test_lane_start_from_released_slot_uses_family_work_in_progress_count(
     main = family / "molt-src"
     slot = _start(family, "first")
     assert lanes.cmd_lane_retire(_args(family, slug="first")) == EXIT_OK
+    _detached_checkout(main, slot)
     before = _registered(main)
     # Two registered checkouts, but only main is active WIP. Activating the
     # released slot consumes the second WIP position without another checkout.
@@ -1263,6 +1233,7 @@ def test_a_free_slot_with_changes_is_skipped_untouched(family: Path) -> None:
     main = family / "molt-src"
     first = _start(family, "first")
     assert lanes.cmd_lane_retire(_args(family, slug="first")) == EXIT_OK
+    _detached_checkout(main, first)
     (first / "notes.txt").write_text("someone's\n", encoding="utf-8")
 
     second = _start(family, "second")
@@ -1292,6 +1263,8 @@ def test_a_failed_start_in_a_reused_slot_detaches_it_again(
     main = family / "molt-src"
     slot = _start(family, "first")
     assert lanes.cmd_lane_retire(_args(family, slug="first")) == EXIT_OK
+    _detached_checkout(main, slot)
+    lanes.provision_lane(slot)
     warm = slot / "uv-environment-tree" / "ready"
     assert warm.is_file()
 
@@ -1373,7 +1346,7 @@ def test_lane_retire_drops_only_a_lane_whose_content_upstream_holds(
     assert _ref(main, "refs/heads/lane/held") == tip
 
     assert lanes.cmd_lane_retire(_args(family, slug="held")) == EXIT_OK
-    _assert_released(main, worktree)
+    _assert_removed(main, worktree)
     assert _ref(main, "refs/heads/lane/held") is None
     record = _record(family, "held")
     assert record["status"] == "superseded"
@@ -1381,7 +1354,7 @@ def test_lane_retire_drops_only_a_lane_whose_content_upstream_holds(
     assert not (family / "drift-bundles").exists()
 
 
-def test_lane_retire_releases_a_landed_lane_and_keeps_its_slot_warm(
+def test_lane_retire_removes_a_landed_worktree_and_preserves_leased_scratch(
     family: Path,
     isolated_checkout_artifacts: Path,
 ) -> None:
@@ -1410,26 +1383,21 @@ def test_lane_retire_releases_a_landed_lane_and_keeps_its_slot_warm(
 
     with checkout_state_use(((scratch, None),), publish=False):
         assert lanes.cmd_lane_retire(_args(family, slug="landed")) == 0
-    _assert_released(main, worktree)
+    _assert_removed(main, worktree)
     assert (scratch / "clone" / "big.bin").read_bytes() == b"x" * 64
     assert (scratch / "measure.json").read_text(encoding="utf-8") == "{}"
     assert (scratch / OWNER_RECORD).exists()
-    assert _registered(main) == [main.resolve(), worktree.resolve()]
-    assert _git(worktree, "rev-parse", "HEAD").stdout.strip() == tip
+    assert _registered(main) == [main.resolve()]
     assert _ref(main, "refs/heads/lane/landed") is None
     origin = family.parent / "origin.git"
     assert _ref(origin, "refs/heads/lane/landed") is None
     assert _ref(origin, "refs/heads/main") == tip
     assert _record(family, "landed")["status"] == "landed"
-    # The slot keeps its checkout state, and the next lane inherits it warm
-    # (HF-491): the same path keys the same Cargo target and environment.
-    assert (state / "pyvenv.cfg").read_text(encoding="utf-8") == "home = /x\n"
     assert _start(family, "next") == worktree
-    assert (state / "pyvenv.cfg").read_text(encoding="utf-8") == "home = /x\n"
     assert _record(family, "next")["lane"]["slot"] is True
 
 
-def test_lane_retire_finishes_a_landed_lane_whose_slot_another_lane_reuses(
+def test_lane_start_reserves_a_detached_slot_with_an_active_record(
     family: Path,
 ) -> None:
     # HF-753: a landed lane's slot served another lane before its record was
@@ -1439,15 +1407,10 @@ def test_lane_retire_finishes_a_landed_lane_whose_slot_another_lane_reuses(
     _commit_file(worktree, "first.txt", "first\n", "first work")
     _git(worktree, "push", "-q", "origin", "HEAD:main", "HEAD:refs/heads/lane/first")
     _git(worktree, "checkout", "-q", "--detach")
-    assert _start(family, "second") == worktree
-
-    assert lanes.cmd_lane_retire(_args(family, slug="first")) == 0
-    assert _record(family, "first")["status"] == "landed"
-    assert _ref(main, "refs/heads/lane/first") is None
-    assert (
-        _git(worktree, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-        == "lane/second"
-    )
+    assert _start(family, "second") != worktree
+    assert _record(family, "first")["status"] == "running"
+    assert _ref(main, "refs/heads/lane/first") is not None
+    _assert_released(main, worktree)
 
 
 def _replay_onto_advanced_main(family: Path, commits: list[str], amend: bool) -> None:
@@ -1481,7 +1444,7 @@ def test_lane_retire_accepts_a_replayed_and_amended_landing(family: Path) -> Non
     )
 
     assert lanes.cmd_lane_retire(_args(family, slug="replayed")) == 0
-    _assert_released(family / "molt-src", worktree)
+    _assert_removed(family / "molt-src", worktree)
     assert _ref(main, "refs/heads/lane/replayed") is None
     assert _record(family, "replayed")["status"] == "landed"
 
@@ -1700,7 +1663,7 @@ def test_merge_resolution_requires_ancestry_before_lane_retirement(
     _git(main, "commit", "-q", "--amend", "--no-edit")
     _git(main, "push", "-q", "origin", "HEAD:main")
     assert lanes.cmd_lane_retire(_args(family, slug="merge-rules")) == EXIT_OK
-    _assert_released(family / "molt-src", worktree)
+    _assert_removed(family / "molt-src", worktree)
     assert _git(main, "show", "origin/main:resolution-only.txt").stdout == resolution
     assert (
         _git(main, "merge-base", "--is-ancestor", merge, "origin/main").returncode == 0
@@ -1758,7 +1721,7 @@ def test_reconcile_retires_lanes_that_landed_by_another_route(family: Path) -> N
     needs = reconcile(time.time() + 3 * 86400)
     assert _record(family, "elsewhere")["status"] == "landed"
     assert _ref(main, "refs/heads/lane/elsewhere") is None
-    _assert_released(main, elsewhere)
+    _assert_removed(main, elsewhere)
     assert _record(family, "held")["status"] == "running"
     assert (held / "notes.txt").is_file()
     assert any(line.startswith("lane/held landed but kept") for line in needs)
@@ -1902,7 +1865,7 @@ def test_queue_provisions_selected_sandbox_inputs_and_retires_a_landed_lane(
     assert not (paths.sandbox / "edgebox-typescript-tree").exists()
     _git(main, "fetch", "-q", "origin")
     assert "queued.txt" in _git(main, "ls-tree", "--name-only", "origin/main").stdout
-    _assert_released(family / "molt-src", worktree)
+    _assert_removed(family / "molt-src", worktree)
     assert _ref(main, "refs/heads/lane/queued") is None
     assert _record(family, "queued")["status"] == "landed"
 
@@ -1925,7 +1888,7 @@ def test_a_fast_landing_retires_the_managed_lane_it_published(
 
     captured = capsys.readouterr()
     assert "retired lane/fast" in captured.out + captured.err
-    _assert_released(main, worktree)
+    _assert_removed(main, worktree)
     assert _ref(main, "refs/heads/lane/fast") is None
     assert _record(family, "fast")["status"] == "landed"
 
@@ -2033,7 +1996,7 @@ def test_the_landing_runner_waits_out_a_brief_hold_of_the_slug_lock(
     assert "RESULT refused lane/queued already exists" in starts[0], starts[0]
     result = queue.read_result(paths, request.id)
     assert result is not None and result["status"] == "landed", result
-    _assert_released(family / "molt-src", worktree)
+    _assert_removed(family / "molt-src", worktree)
     assert _ref(main, "refs/heads/lane/queued") is None
     assert _record(family, "queued")["status"] == "landed"
 
@@ -2128,7 +2091,7 @@ def test_queue_retires_a_lane_whose_ignored_output_its_writers_regenerate(
     assert args.func(args) == EXIT_OK
     landed = queue.read_result(paths, request.id)
     assert landed is not None and landed["status"] == "landed"
-    _assert_released(family / "molt-src", worktree)
+    _assert_removed(family / "molt-src", worktree)
     assert _ref(main, "refs/heads/lane/built") is None
 
 
@@ -2257,7 +2220,7 @@ def test_published_lane_retirement_holds_preserve_signal_and_fail_waiter(
             return EXIT_FAIL
 
         # A slot lane's cleanup step is its release (HF-491).
-        monkeypatch.setattr(lanes.molt_dev_retire, "release_slot", fail_cleanup)
+        monkeypatch.setattr(lanes.molt_dev_retire, "cleanup_worktree", fail_cleanup)
     before = sentinel.read_bytes()
     args = molt_dev.build_parser().parse_args(
         ["queue", "run", "--repo", str(main), "--candidate-controller"]
@@ -2293,7 +2256,7 @@ def test_published_lane_retirement_holds_preserve_signal_and_fail_waiter(
                             recovered[path] = stream.read()
         assert recovered == expected
         assert not any(path.exists() for path in expected)
-        _assert_released(main, worktree)
+        _assert_removed(main, worktree)
         assert _ref(main, "refs/heads/lane/held") is None
         return
     assert result["status"] == "landed_retirement_failed"
@@ -2358,7 +2321,7 @@ def test_already_published_lane_retires_and_replay_uses_closed_custody(
     )
     assert args.func(args) == EXIT_OK
     assert queue._await_landing(paths, request.id) == EXIT_OK
-    _assert_released(family / "molt-src", worktree)
+    _assert_removed(family / "molt-src", worktree)
     assert queue.last_green(molt_dev.Git(main)) == tip
     # A crash after retirement but before queue-result publication is idempotent
     # only with the exact recorded tip and path, not merely a missing branch.
@@ -2478,7 +2441,7 @@ def test_lane_retirement_recovers_failed_final_record_write(
             record = _record(family, "receipt")
             assert record["status"] == "running"
             assert record["lane_retirement"]["tip"] == tip
-            _assert_released(family / "molt-src", worktree)
+            _assert_removed(family / "molt-src", worktree)
             assert _ref(main, "refs/heads/lane/receipt") is None
             raise OSError("terminal record publication interrupted")
         return update(*args, **kwargs)
@@ -2814,7 +2777,7 @@ def test_old_in_lane_runner_repins_after_unlock_and_retires_without_gates(
     second_result = queue.read_result(paths, requests[1].id)
     assert first_result is not None and second_result is not None
     assert second_result["status"] == "landed"
-    _assert_released(main, second)
+    _assert_removed(main, second)
     if advanced_after_publication:
         assert first_result["status"] == "landed_retirement_failed"
         assert "advanced after enrollment" in first_result["detail"]
@@ -2822,7 +2785,7 @@ def test_old_in_lane_runner_repins_after_unlock_and_retires_without_gates(
         assert _ref(main, "refs/heads/lane/legacy-runner") is not None
     else:
         assert first_result["status"] == "landed"
-        _assert_released(main, first)
+        _assert_removed(main, first)
     assert not paths.plan.exists()
 
 

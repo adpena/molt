@@ -33,7 +33,7 @@ bind_repository_imports(__file__)
 
 from tools.cross_run import FarmPurpose, Host, HostOS, parse_inventory  # noqa: E402
 from tools.driver_errors import CandidateFailure, DriverError, GateStopped  # noqa: E402
-from tools.molt_dev_gates import GateObservation  # noqa: E402
+from tools.molt_dev_gates import GateHistory, GateObservation  # noqa: E402
 from tools.molt_dev_policy import (  # noqa: E402
     FAST_LANDING_BUDGET,
     GateConfig,
@@ -373,6 +373,40 @@ def wait_for_holder(
             sleep(limit.remaining(min(FARM_HOLDER_POLL_SECONDS, remaining)))
 
 
+def _farm_history(repo: Path, host: str) -> GateHistory:
+    from molt.dx import artifact_root
+    from tools.molt_dev_gates import recorded_gate_history
+
+    return recorded_gate_history(
+        (artifact_root(repo) / "evidence" / "trunk-loop").glob(
+            f"*/{host}/landing/*/proof.heavy.json"
+        )
+    )
+
+
+def _observations(
+    repo: Path,
+    gates: Sequence[SelectedGate],
+    purpose: FarmPurpose,
+    history: GateHistory,
+) -> tuple[GateObservation | None, ...]:
+    from tools.molt_dev_gates import (
+        _local_command,
+        backend_cargo_profile,
+        gate_cost_key,
+    )
+
+    return tuple(
+        history.resources.get(
+            (
+                gate_cost_key(_local_command(0, gate, "", repo=repo).argv),
+                backend_cargo_profile(gate, landing_mode(purpose)),
+            )
+        )
+        for gate in gates
+    )
+
+
 def place_run(
     repo: Path, purpose: FarmPurpose, gates: Sequence[SelectedGate]
 ) -> tuple[str, dict]:
@@ -425,6 +459,14 @@ def place_run(
                     below_floor=True,
                 )
                 continue
+            if gates and demand.builds:
+                observed = _observations(
+                    repo, gates, purpose, _farm_history(repo, host.name)
+                )
+                demand = FarmDemand.from_gates(
+                    gates,
+                    [item.build_growth_bytes if item else None for item in observed],
+                )
             growth = demand.backing_bytes(host)
             transient = growth + scratch if demand.builds else 0
             if purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT):
@@ -783,6 +825,23 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
         raise DriverError("remote landing receipt omits gate timings")
 
 
+def _report_large_stream(path: Path) -> None:
+    """Preview oversized EXEC streams from the full collected evidence."""
+    limit = 256 * 1024
+    size = path.stat().st_size
+    if size <= limit:
+        return
+    half = limit // 2
+    with path.open("rb") as stream:
+        head = stream.read(half)
+        stream.seek(-half, os.SEEK_END)
+        tail = stream.read(half)
+    print(f"farm: full stream {path} ({size} bytes)")
+    print(head.decode(errors="replace"))
+    print(f"farm: dropped {size - limit} bytes from display, full stream {path}")
+    print(tail.decode(errors="replace"))
+
+
 def run_remote(
     repo: Path,
     commit: str,
@@ -1012,7 +1071,6 @@ def _run_remote(
         cost_order,
         gate_cost_key,
         recorded_gate_history,
-        backend_cargo_profile,
     )
 
     inventory_path = _inventory_path(repo)
@@ -1020,13 +1078,7 @@ def _run_remote(
     # The farm keeps no run history, so this Mac orders the request from the
     # host's collected receipts: cheap gates first, within each rule's order.
     # The farm keeps the order it is sent (an unseen gate counts as 0 s).
-    history = recorded_gate_history(
-        (artifact_root(repo) / "evidence" / "trunk-loop").glob(
-            f"*/{host}/landing/*/proof.heavy.json"
-        )
-        if gates
-        else ()
-    )
+    history = _farm_history(repo, host) if gates else recorded_gate_history(())
     costs = {
         gate: history.seconds.get(
             gate_cost_key(_local_command(0, gate, "", repo=repo).argv), 0.0
@@ -1038,15 +1090,7 @@ def _run_remote(
         for ordinal, _gate in cost_order(list(enumerate(gates)), costs.__getitem__)
     ]
     gates = [gates[ordinal] for ordinal in order]
-    gate_resources = tuple(
-        history.resources.get(
-            (
-                gate_cost_key(_local_command(0, gate, "", repo=repo).argv),
-                backend_cargo_profile(gate, landing_mode(purpose)),
-            )
-        )
-        for gate in gates
-    )
+    gate_resources = _observations(repo, gates, purpose, history)
     tree = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", commit + "^{tree}"])
     request = landing_request(
         commit,
@@ -1129,6 +1173,13 @@ def _run_remote(
         receipt["error"] = str(receipt["error"]).replace(
             remote_output, str(result.parent)
         )
+    if purpose == FarmPurpose.EXEC:
+        from tools.molt_dev_gates import gate_evidence_directories
+
+        for directory in gate_evidence_directories(result.parent):
+            for stream in directory.glob("gate-*.*.log"):
+                if stream.name.endswith((".stdout.log", ".stderr.log")):
+                    _report_large_stream(stream)
     admit_result(receipt, request, config=config)
     if collected_landing is not None and (reused := receipt.get("reused")):
         print(

@@ -16,8 +16,6 @@ import ast
 from typing import (
     Any,
     Callable,
-    Sequence,
-    cast,
 )
 
 from molt.frontend._mixin_base import GeneratorMixinBase
@@ -450,121 +448,6 @@ class ComprehensionMixin(GeneratorMixinBase):
         if isinstance(node, ast.DictComp):
             return [node.key, node.value]
         return [node.elt]
-
-    def _comprehension_frame_can_fuse(
-        self, node: ast.GeneratorExp | ast.ListComp | ast.SetComp | ast.DictComp
-    ) -> bool:
-        """Prove this reducer's frame-eliding optimization preserves ownership."""
-        target_names = {
-            name
-            for comp in node.generators
-            for name in self._collect_target_names(comp.target)
-        }
-        if target_names.intersection(self.comprehension_bindings):
-            # Reducer local substitution cannot replace an active scoped slot.
-            return False
-        if not isinstance(node, ast.GeneratorExp):
-            return True
-        authority = self._lexical_dependencies()
-        names = (
-            authority.summary(node).body.lexical | authority.declarations(node).bound
-        )
-        # A real generator owns .0; counted fusion has no iterator frame.
-        # Retain the real frame when class-cell observation can distinguish it.
-        if "__class__" in names:
-            return False
-        refusal = self._removed_frame_exception_exit_refusal(node.generators[0])
-        if refusal is None:
-            return True
-        self.constructor_fallbacks.setdefault(self.current_func_name, []).append(
-            f"{self.module_name}:{node.lineno} generator expression keeps its "
-            f"frame: an exception may leave it while {refusal}"
-        )
-        return False
-
-    def _removed_frame_exception_exit_refusal(
-        self, comp: ast.comprehension
-    ) -> str | None:
-        """Why removing this generator's frame is unproven on an exception
-        edge, or None (design 20, "A removed frame's exception exit").
-
-        CPython keeps the frame with the traceback, so `.0` and the target
-        bindings clear only when the handler drops the exception. Removing the
-        frame ends them on the exception edge instead. That is unobservable
-        only when neither release can run Python code: the binding analysis's
-        release facts prove it. A missing fact refuses.
-        """
-        index = self.python_binding_index
-        fact = None if index is None else index.iteration_fact(comp)
-        if fact is None:
-            return "its iteration has no binding-analysis fact"
-        if fact.release_effects:
-            return "releasing its iterable may run a finalizer"
-        if fact.element_result.release_may_call:
-            return "releasing an item it binds may run a finalizer"
-        return None
-
-    def _can_inline_simple_comp(
-        self,
-        generators: list[ast.comprehension],
-        exprs: Sequence[ast.AST],
-    ) -> bool:
-        """Check whether a comprehension can be lowered as an inline loop.
-
-        Requirements: single generator, no async, simple target (Name or a
-        flat Tuple of Names), no nested comprehensions in emitted element
-        expressions. This is a reducer-fusion shape predicate, not a choice of
-        Python executing frame; materialized comprehensions always stay inline.
-
-        Tuple targets such as ``for i, value in enumerate(values)`` are
-        accepted: the inline emitter assigns to a temp Name and emits an
-        explicit unpack, matching the semantics of CPython's tuple-target
-        ``for`` loops without forcing the comprehension onto the
-        generator-poll path (which has known Cranelift codegen
-        fragility for large surrounding functions).
-        """
-        if len(generators) != 1:
-            return False
-        comp = generators[0]
-        if comp.is_async:
-            return False
-        if isinstance(comp.target, ast.Name):
-            pass
-        elif isinstance(comp.target, ast.Tuple):
-            # Only accept flat tuples of plain Name elements (no nested
-            # tuples, no Starred/Subscript/Attribute targets).
-            if not comp.target.elts:
-                return False
-            for elt in comp.target.elts:
-                if not isinstance(elt, ast.Name):
-                    return False
-        else:
-            return False
-        # Reducer fusion currently accepts no nested expression scopes.
-        # Their materialization visitor remains fully caller-frame preserving.
-        for expr in exprs:
-            for child in ast.walk(expr):
-                if isinstance(
-                    child, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-                ):
-                    return False
-        return True
-
-    def _inline_simple_comp_target(
-        self, comp: ast.comprehension, temp_prefix: str
-    ) -> tuple[str, list[str] | None]:
-        if isinstance(comp.target, ast.Name):
-            return comp.target.id, None
-        if isinstance(comp.target, ast.Tuple) and all(
-            isinstance(e, ast.Name) for e in comp.target.elts
-        ):
-            tuple_target_names = [cast(ast.Name, e).id for e in comp.target.elts]
-            target_name = f"{temp_prefix}_{self.next_var()}"
-            return target_name, tuple_target_names
-        raise FrontendRejection(
-            Diagnostic.SYNTAX_FORM,
-            "Only simple comprehension targets supported",
-        )
 
     def _emit_materialized_comprehension(
         self,

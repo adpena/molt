@@ -180,7 +180,7 @@ fn declared_import_ids(module: &dyn Module) -> BTreeMap<String, FuncId> {
                 .unwrap_or(name).to_owned(), id, declaration.linkage)))
         .filter(|(name, _, linkage)| {
             *linkage == cranelift_module::Linkage::Import
-                || name == crate::codegen_ssa::RELEASE_TERMINAL_HELPER
+                || name == crate::codegen_ssa::ProgramHelper::ReleaseTerminal.symbol()
         })
         .map(|(name, id, _)| (name, id))
         .collect()
@@ -192,7 +192,7 @@ fn declared_import_ids(module: &dyn Module) -> BTreeMap<String, FuncId> {
 fn release_call_sites(function: &Function, ids: &BTreeMap<String, FuncId>) -> Vec<(Block, Inst)> {
     let mut sites: Vec<_> = [
         molt_ir::runtime_fn_generated::RuntimeFn::DecRefObj.symbol(),
-        crate::codegen_ssa::RELEASE_TERMINAL_HELPER,
+        crate::codegen_ssa::ProgramHelper::ReleaseTerminal.symbol(),
     ]
     .into_iter()
     .filter_map(|name| ids.get(name))

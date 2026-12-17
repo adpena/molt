@@ -578,9 +578,7 @@ def test_rerun_failed_passes_only_when_each_named_test_passes_alone(
         )
 
     monkeypatch.setattr(gate, "run_cargo_test", run_cargo_test)
-    assert gate.main(["--mode", "presubmit", gate.RERUN_OPTION, str(log)]) == (
-        0 if passes else 1
-    )
+    assert gate.main([gate.RERUN_OPTION, str(log)]) == (0 if passes else 1)
     assert ran == [tuple(rerun["argv"])]
     last = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert last["status"] == ("passed" if passes else "failed")

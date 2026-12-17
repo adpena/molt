@@ -2302,14 +2302,36 @@ def cmd_difftest(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------
 
 
+def _fix_base(git: Git) -> str:
+    """Scope a new managed lane to the base it started from."""
+    from tools import molt_dev_lanes as lanes
+
+    branch = git.symbolic_head()
+    if branch and branch.startswith(lanes.LANE_BRANCH_PREFIX):
+        slug = lanes.lane_slug(branch.removeprefix(lanes.LANE_BRANCH_PREFIX))
+        main = lanes._main_checkout(lanes._worktrees(git))
+        lane = lanes._managed_record(main, slug)["lane"]
+        if lane.get("branch") != branch or lane.get("worktree") != str(
+            git.repo.resolve()
+        ):
+            raise DriverError(
+                f"managed lane record does not bind {branch} to {git.repo}"
+            )
+        head = git.head_sha()
+        if lane.get("base_commit") == head:
+            return head
+    return git._run(
+        ["hash-object", "-t", "tree", "--stdin"], input_text=""
+    ).stdout.strip()
+
+
 def cmd_fix(args: argparse.Namespace) -> int:
     """Apply every mechanical repair the read-only gates ask for, in one pass.
 
     The checkout's proof plan declares the repairs (``repair``); ``land``
     applies the same steps to a lane before its precheck, against its merge
-    base. ``fix`` repairs the whole checkout: its base is the empty tree, so
-    every path counts as changed and every reproducible generator renders,
-    then the generator check proves every output current. A plan without a
+    base. A lane still at its recorded base has only working tree changes.
+    Other checkouts retain whole-tree repair. A plan without a
     ``repair`` section is refused, never reported as repaired.
     Pre-commit hooks stay read-only (they must never rewrite another agent's
     unstaged work); this is the one command their failures point to.
@@ -2325,12 +2347,7 @@ def cmd_fix(args: argparse.Namespace) -> int:
         config = GateConfig.parse(
             plan.read_text(encoding="utf-8"), str(plan), root=repo
         )
-        empty_tree = (
-            Git(repo)
-            ._run(["hash-object", "-t", "tree", "--stdin"], input_text="")
-            .stdout.strip()
-        )
-        steps = repair_steps(config, base=empty_tree)
+        steps = repair_steps(config, base=_fix_base(Git(repo)))
     except (OSError, DriverError) as exc:
         _fail(f"fix: cannot read the declared repairs: {exc}")
         _collect_driver_maintenance(repo, context.environment)
@@ -2350,7 +2367,7 @@ def cmd_fix(args: argparse.Namespace) -> int:
             _collect_driver_maintenance(repo, context.environment)
             return 1
     _say(
-        f"fix: {len(steps)} declared repair step(s) applied to the whole checkout; "
+        f"fix: {len(steps)} declared repair step(s) applied; "
         "every generated output current"
     )
     _collect_driver_maintenance(repo, context.environment)

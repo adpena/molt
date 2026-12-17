@@ -569,7 +569,7 @@ class AnalysisCollectStaticMixin(GeneratorMixinBase):
     def _collect_namedexpr_names(self, node: ast.AST) -> list[str]:
         # Source order, deduplicated.  Walrus (:=) targets are synced to the
         # enclosing scope by iterating this result and emitting INDEX / module-
-        # attr-set ops per name (see _collect_inline_comp_walrus_names callers),
+        # attr-set ops per name,
         # so a set leaked PYTHONHASHSEED order into the emitted IR (#34,
         # walrus-target class).  Set-semantics consumers wrap in set(...).
         names: list[str] = []
@@ -1234,37 +1234,6 @@ class AnalysisCollectStaticMixin(GeneratorMixinBase):
         for stmt in nodes:
             collector.visit(stmt)
         return collector.names
-
-    def _collect_inline_comp_walrus_names(
-        self, exprs: Sequence[ast.AST], ifs: Sequence[ast.AST]
-    ) -> list[str]:
-        # Source order, deduplicated (deterministic): the result drives boxing
-        # and the post-loop walrus-target sync emission, so it must not depend
-        # on hash order (#34).
-        walrus_names: list[str] = []
-        seen: set[str] = set()
-        for node in (*exprs, *ifs):
-            for name in self._collect_namedexpr_names(node):
-                if name not in seen:
-                    seen.add(name)
-                    walrus_names.append(name)
-        return walrus_names
-
-    def _collect_inline_comp_lambda_free_vars(
-        self, exprs: Sequence[ast.AST], ifs: Sequence[ast.AST]
-    ) -> set[str]:
-        lambda_free_vars: set[str] = set()
-        for root in [*exprs, *ifs]:
-            for child in ast.walk(root):
-                if isinstance(
-                    child, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef)
-                ):
-                    for inner in ast.walk(child):
-                        if isinstance(inner, ast.Name) and isinstance(
-                            inner.ctx, ast.Load
-                        ):
-                            lambda_free_vars.add(inner.id)
-        return lambda_free_vars
 
     def _collect_arg_value_names(self, value: Any, out: set[str]) -> None:
         if isinstance(value, MoltValue):

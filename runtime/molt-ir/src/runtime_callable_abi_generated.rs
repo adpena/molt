@@ -21071,6 +21071,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_issubclass_builtin__molt_context_66fa900595616b00",
         },
+        "molt_item_site_miss" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_item_site_miss__molt_context_66fa900595616b00",
+        },
         "molt_iter" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_iter__molt_context_66fa900595616b00",

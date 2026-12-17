@@ -36,9 +36,9 @@ struct Machine {
     header_u32: HashMap<u64, u32>,
     locals: Vec<u64>,
     events: Vec<Event>,
-    /// A `require` failed in the running `attempt`: the rest of its fast path
-    /// does not execute.
-    bailed: bool,
+    /// The open attempts; a failed `require` means the rest of the fast
+    /// path does not execute.
+    exits: crate::frame_record::InterpretedExits,
 }
 
 impl Machine {
@@ -128,14 +128,14 @@ impl WordBuilder for Machine {
 
 impl crate::thread_record::RecordWordBuilder for Machine {
     fn load_word(&mut self, address: u64, offset: i32) -> u64 {
-        if self.bailed {
+        if self.exits.failed() {
             0
         } else {
             self.read(address, offset)
         }
     }
     fn store_word(&mut self, address: u64, offset: i32, value: u64) {
-        if !self.bailed {
+        if !self.exits.failed() {
             self.write(address, offset, value);
         }
     }
@@ -152,7 +152,7 @@ impl FrameBuilder for Machine {
         self.locals.len() - 1
     }
     fn set(&mut self, local: usize, value: u64) {
-        if !self.bailed {
+        if !self.exits.failed() {
             self.locals[local] = value;
         }
     }
@@ -160,7 +160,7 @@ impl FrameBuilder for Machine {
         self.locals[local]
     }
     fn load_header_u32(&mut self, pointer: u64, offset: i32) -> u64 {
-        if self.bailed {
+        if self.exits.failed() {
             return 0;
         }
         u64::from(
@@ -174,12 +174,12 @@ impl FrameBuilder for Machine {
         left.wrapping_add(right)
     }
     fn retain(&mut self, bits: u64) {
-        if !self.bailed {
+        if !self.exits.failed() {
             self.events.push(Event::Retain(bits));
         }
     }
     fn release(&mut self, bits: u64) {
-        if !self.bailed {
+        if !self.exits.failed() {
             self.events.push(Event::Release(bits));
         }
     }
@@ -190,25 +190,52 @@ impl FrameBuilder for Machine {
     fn exit_slow(&mut self, base: u64) {
         self.events.push(Event::ExitSlow(base));
     }
-    fn attempt(&mut self, fast: impl FnOnce(&mut Self), slow: impl FnOnce(&mut Self)) {
-        assert!(!self.bailed, "an attempt nested in a failed fast path");
+    fn attempt_exits<E: crate::frame_record::AttemptExit<u64>>(
+        &mut self,
+        entry: E,
+        fast: impl FnOnce(&mut Self),
+        mut slow: impl FnMut(&mut Self, E),
+    ) {
+        self.exits.open(&entry);
         fast(self);
-        if std::mem::take(&mut self.bailed) {
-            slow(self);
+        if let Some(exit) = self.exits.close::<E>() {
+            slow(self, exit);
         }
+    }
+    fn leaving<E: crate::frame_record::AttemptExit<u64>, R>(
+        &mut self,
+        exit: E,
+        region: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.exits.enter(&exit);
+        let result = region(self);
+        self.exits.leave();
+        result
     }
     fn require(&mut self, condition: bool) {
         if !condition {
-            self.bailed = true;
+            self.exits.fail();
+        }
+    }
+    fn abandon(&mut self) {
+        self.exits.fail();
+    }
+    fn dispatch(&mut self, value: u64, cases: &[u64], mut arm: impl FnMut(&mut Self, usize)) {
+        if self.exits.failed() {
+            return;
+        }
+        match cases.iter().position(|&case| case == value) {
+            Some(index) => arm(self, index),
+            None => self.exits.fail(),
         }
     }
     fn if_then(&mut self, condition: bool, then: impl FnOnce(&mut Self)) {
-        if condition && !self.bailed {
+        if condition && !self.exits.failed() {
             then(self);
         }
     }
     fn counted_loop(&mut self, count: u64, descending: bool, mut body: impl FnMut(&mut Self, u64)) {
-        if self.bailed {
+        if self.exits.failed() {
             return;
         }
         if descending {
@@ -611,7 +638,11 @@ const TASK: u64 = 0x5_0000;
 /// A task whose constructor initialized its persistent record.
 fn stateful_machine() -> (Machine, u64) {
     let mut machine = Machine::new();
-    let base = TASK - crate::HEADER_SIZE_BYTES as u64 - crate::GC_HEAD_BYTES as u64;
+    // The record ends at the sidecar's class edge, the word before the GC head.
+    let base = TASK
+        - crate::HEADER_SIZE_BYTES as u64
+        - crate::GC_HEAD_BYTES as u64
+        - crate::INLINE_AUX_WORD_BYTES as u64;
     machine.write(
         base,
         FrameHeaderField::Flags.offset(),

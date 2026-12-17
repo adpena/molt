@@ -102,8 +102,7 @@ pub(crate) fn emit_task_construction(
     let mut frames = NativeFrameBuilder {
         words: NativeWords { builder },
         sites,
-        slow_blocks: Vec::new(),
-
+        attempts: Vec::new(),
         tasks: Some(tasks),
     };
     generate_task_construction(&mut frames, layout, poll, frame_bytes, context, payload)

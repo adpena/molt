@@ -55,9 +55,8 @@ use crate::frame_record::FrameBuilder;
 use crate::list_item::ListLocking;
 use crate::word::WordComparison;
 use crate::{
-    HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS,
-    HEADER_FLAGS_AUX_KIND_MASK, HEADER_FLAGS_AUX_KIND_SHIFT, HEADER_FLAGS_OFFSET,
-    HEADER_TYPE_ID_OFFSET, HeaderAuxKind, SEQUENCE_STORAGE_WORD_BYTES, TYPE_ID_OBJECT,
+    HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS, HEADER_FLAGS_OFFSET,
+    HEADER_TYPE_ID_OFFSET, SEQUENCE_STORAGE_WORD_BYTES, TYPE_ID_OBJECT,
 };
 
 /// Convert a signed byte displacement into an admitted boxed field index.
@@ -142,18 +141,7 @@ fn require_not_missing<B: FrameBuilder>(b: &mut B, word: B::Word) {
             compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_OBJECT));
         b.if_then(is_object, |b| {
             let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
-            let aux_kind = b.and(header, HEADER_FLAGS_AUX_KIND_MASK);
-            let class_inline = compare_immediate(
-                b,
-                WordComparison::Equal,
-                aux_kind,
-                u64::from(HeaderAuxKind::ClassInline.code()) << HEADER_FLAGS_AUX_KIND_SHIFT,
-            );
-            b.require(class_inline);
-            let class_word = crate::object_lifecycle::load_inline_aux_word(b, pointer, header);
-            let class_bits = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
-            let has_class = compare_immediate(b, WordComparison::NotEqual, class_bits, 0);
-            b.require(has_class);
+            crate::object_lifecycle::require_class_edge(b, pointer, header);
         });
     });
 }

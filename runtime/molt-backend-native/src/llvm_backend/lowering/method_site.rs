@@ -12,11 +12,21 @@ use crate::llvm_backend::execution_abi::ExecutionBuilderExt;
 use crate::llvm_backend::execution_abi::ExecutionModuleExt;
 use inkwell::values::IntValue;
 use molt_codegen_abi::inline_refcount::RefcountOperation;
+use molt_codegen_abi::list_item::{ItemContainers, ListLocking};
 use molt_codegen_abi::method_site::{
     MethodSiteBuilder, generate_method_site_call, generate_method_site_load,
+    generate_operator_item_get, generate_operator_item_miss,
 };
 
 impl<'ctx> MethodSiteBuilder for LlvmFrameBuilder<'_, 'ctx> {
+    /// A site helper takes its record's address as a parameter; inlined,
+    /// it is the record global's constant address.
+    type Record = IntValue<'ctx>;
+
+    fn record_address(&mut self, record: IntValue<'ctx>) -> IntValue<'ctx> {
+        record
+    }
+
     fn call_entry(
         &mut self,
         entry: IntValue<'ctx>,
@@ -66,7 +76,7 @@ impl<'ctx> MethodSiteBuilder for LlvmFrameBuilder<'_, 'ctx> {
 
 impl<'ctx> LlvmBackend<'ctx> {
     /// The method site call body with `nargs` arguments
-    /// (`SiteBody::MethodSiteCall`): words `[thread, record, callable, self,
+    /// (`SiteBody::MethodSiteCall`): words `[record, thread, callable, self,
     /// args..., admission]`, whose miss is `cold`.
     pub(super) fn method_site_call_helper(
         &self,
@@ -78,7 +88,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             &format!("__molt_method_site_call_{nargs}"),
             4 + nargs + 1,
             |b, words| {
-                let (thread, record, callable, self_word) =
+                let (record, thread, callable, self_word) =
                     (words[0], words[1], words[2], words[3]);
                 let args = &words[4..];
                 generate_method_site_call(b, thread, record, callable, self_word, args, |b| {
@@ -98,6 +108,142 @@ impl<'ctx> LlvmBackend<'ctx> {
 }
 
 impl<'ctx> LlvmBackend<'ctx> {
+    /// The operator item read over the `containers` a site's proof admits
+    /// (`SiteBody::OperatorItemGet`): words `[record, sequence, index,
+    /// admission]`, whose generic state is `molt_getitem_method(sequence,
+    /// index)` and whose class-edge path calls the module's operator item
+    /// miss.
+    pub(super) fn operator_item_get_helper(
+        &self,
+        containers: ItemContainers,
+    ) -> FunctionValue<'ctx> {
+        let generic = self.runtime_import(RuntimeFn::GetitemMethod);
+        let stub = self.operator_item_miss_helper();
+        let kinds = match containers {
+            ItemContainers::Lists => "lists",
+            ItemContainers::Tuple => "tuple",
+            ItemContainers::ListsOrTuple => "sequence",
+        };
+        self.site_helper(
+            &format!("__molt_operator_item_get_{kinds}"),
+            4,
+            |b, words| {
+                let &[record, sequence, index] = words else {
+                    unreachable!("the operator item read helper's parameters")
+                };
+                generate_operator_item_get(
+                    b,
+                    record,
+                    sequence,
+                    index,
+                    containers,
+                    ListLocking::BUILD,
+                    |b| {
+                        b.words
+                            .builder
+                            .build_execution_call(
+                                generic,
+                                &[sequence.into(), index.into()],
+                                "operator_item_get_generic",
+                            )
+                            .unwrap()
+                            .try_as_basic_value()
+                            .unwrap_basic()
+                            .into_int_value()
+                    },
+                    |b, record, header, class| {
+                        let token = b
+                            .function
+                            .get_first_param()
+                            .expect("a compiled helper takes the execution context")
+                            .into_int_value();
+                        let thread = super::refcount::thread_record_bits(
+                            b.words.builder,
+                            self.context,
+                            token,
+                        );
+                        let admission = b.admission;
+                        b.words
+                            .builder
+                            .build_execution_call(
+                                stub,
+                                &[
+                                    thread.into(),
+                                    record.into(),
+                                    sequence.into(),
+                                    header.into(),
+                                    class.into(),
+                                    index.into(),
+                                    admission.into(),
+                                ],
+                                "operator_item_get_stub",
+                            )
+                            .unwrap()
+                            .try_as_basic_value()
+                            .unwrap_basic()
+                            .into_int_value()
+                    },
+                )
+            },
+        )
+    }
+
+    /// The module's one operator item miss (`SiteBody::OperatorItemMiss`):
+    /// words `[thread, record, sequence, header, class, index, admission]`,
+    /// `header` and `class` as the site's edge test read them, one `noinline`
+    /// copy per module, whose generic state is `molt_getitem_method(sequence,
+    /// index)` and whose miss is `molt_item_site_miss(record, sequence,
+    /// index)`.
+    pub(super) fn operator_item_miss_helper(&self) -> FunctionValue<'ctx> {
+        let generic = self.runtime_import(RuntimeFn::GetitemMethod);
+        let cold = self.runtime_import(RuntimeFn::ItemSiteMiss);
+        self.site_helper_placed(
+            crate::codegen_ssa::ProgramHelper::OperatorItemMiss.symbol(),
+            7,
+            "noinline",
+            |b, words| {
+                let &[thread, record, sequence, header, class, index] = words else {
+                    unreachable!("the operator item miss helper's parameters")
+                };
+                generate_operator_item_miss(
+                    b,
+                    thread,
+                    record,
+                    sequence,
+                    header,
+                    class,
+                    index,
+                    |b| {
+                        b.words
+                            .builder
+                            .build_execution_call(
+                                generic,
+                                &[sequence.into(), index.into()],
+                                "operator_item_miss_generic",
+                            )
+                            .unwrap()
+                            .try_as_basic_value()
+                            .unwrap_basic()
+                            .into_int_value()
+                    },
+                    |b, record| {
+                        b.words
+                            .builder
+                            .build_execution_call(
+                                cold,
+                                &[record.into(), sequence.into(), index.into()],
+                                "operator_item_miss_cold",
+                            )
+                            .unwrap()
+                            .try_as_basic_value()
+                            .unwrap_basic()
+                            .into_int_value()
+                    },
+                )
+            },
+        )
+    }
+
     /// The method site load body (`SiteBody::MethodSiteLoad`): words
     /// `[record, receiver, self_out, admission]`, whose miss is
     /// `molt_method_site_load(record, receiver, self_out)`.
@@ -107,7 +253,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             let &[record, receiver, self_out] = words else {
                 unreachable!("the load helper's parameters")
             };
-            generate_method_site_load(b, record, receiver, self_out, |b| {
+            generate_method_site_load(b, record, receiver, self_out, |b, record| {
                 b.words
                     .builder
                     .build_execution_call(
@@ -204,7 +350,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             release: self.ensure_refcount_helper(RefcountOperation::Release),
             enter: self.runtime_import(RuntimeFn::FrameRecordEnter),
             exit: self.runtime_import(RuntimeFn::FrameRecordExit),
-            slow_blocks: Vec::new(),
+            attempts: Vec::new(),
             task_imports: None,
         };
         let result = body(&mut sites, &words[..params - 1]);

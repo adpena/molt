@@ -118,8 +118,9 @@ use super::spliced_frame::OperationBracket;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
-    FastPathExpansionRule, ReprRawI64FullDeoptSeedRule, opcode_fast_path_expansion_rule_table,
-    opcode_repr_raw_i64_full_deopt_seed_rule_table, opcode_requires_i64_shift_count_guard_table,
+    ExceptionEdgeKind, FastPathExpansionRule, ReprRawI64FullDeoptSeedRule,
+    opcode_fast_path_expansion_rule_table, opcode_repr_raw_i64_full_deopt_seed_rule_table,
+    opcode_requires_i64_shift_count_guard_table,
 };
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
@@ -188,13 +189,40 @@ impl UnprovenIterable {
     }
 }
 
-/// Place the inline sequence iterator step on every `IterNextUnboxed` where
-/// a fast path pays ([`FastPathBlocks`]).
+/// Expand every `IterNextUnboxed` where a fast path pays ([`FastPathBlocks`])
+/// into the inline sequence step and its miss:
+///
+/// ```text
+///   [link ops]                                ; the step's frame bracket, if any
+///   %e, %d = IterNextUnboxed %it
+///   [pop]
+///   check_exception (Origin) -> handler
+///   rest...
+/// becomes
+///   %item, %hit = SequenceIterStep %it        ; runs no Python, raises nothing
+///   %f = ConstBool false
+///   cond_br %hit, ^join(%item, %f), ^miss
+/// ^miss: [link ops]
+///        %e1, %d1 = IterNextUnboxed %it       ; the runtime step
+///        [pop]
+///        check_exception (Origin) -> handler
+///        br ^join(%e1, %d1)
+/// ^join(%e, %d): rest...
+/// ```
+///
+/// The inline arm admits only the runtime's sequence iterators over a list,
+/// tuple or unit range (`molt_codegen_abi::iter_step`), whose step runs no
+/// Python, so nothing can observe a frame there: the bracket and the step's
+/// own check cover the miss alone (spliced_frames.md 4.4). A check that also
+/// services asynchronous work stays in the join. The expansion holds in every
+/// concurrency mode: a free-threaded runtime's site emits only the miss
+/// (iter_step G5), so every step takes the miss arm.
+///
 /// With `TIR_OPT_STATS=1` it reports, per site, why the iterable stays
-/// unproven and whether the step was placed. A proven list or range loop never
-/// reaches here: `iter_devirt` and `range_devirt` already made it an index
-/// loop.
-pub fn mark_iter_steps(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
+/// unproven and whether the step was expanded. A proven list or range loop
+/// never reaches here: `iter_devirt` and `range_devirt` already made it an
+/// index loop.
+pub fn expand_iter_steps(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
     let mut stats = PassStats::default();
     let mut sites: Vec<(BlockId, usize)> = Vec::new();
     for (block, body) in func.block_entries() {
@@ -217,17 +245,124 @@ pub fn mark_iter_steps(environment: &BackendEnvironment, func: &mut TirFunction)
     if environment.enabled(BackendEnv::TIR_OPT_STATS) {
         report_iter_steps(func, &sites, &placement);
     }
-    for (block, index) in sites {
-        if placement.contains(block) {
-            let op = &mut func.get_block_mut(block).expect("a site's block").ops[index];
-            let flag = molt_ir::tir::op_flags::TirOpFlag::InlineIterStep;
-            if !op.has_flag(flag) {
-                op.set_flag(flag, true);
-                stats.attrs_changed += 1;
-            }
-        }
+    sites.retain(|&(block, _)| placement.contains(block));
+    if sites.is_empty() {
+        return stats;
     }
+    // A bracket's pop names its record count as a constant.
+    let bracketed = func
+        .blocks()
+        .flat_map(|block| &block.ops)
+        .any(|op| op.runtime == Some(molt_ir::runtime_fn_generated::RuntimeFn::SplicedFramePop));
+    let ranges = bracketed.then(|| {
+        let facts = super::value_identity::ScalarFacts::new(func);
+        super::value_range::compute_with_scalar_facts(Some(environment), &facts)
+    });
+    let mut moved_terminators: HashMap<BlockId, BlockId> = HashMap::default();
+    // The last site of a block first: an earlier site's index stays valid.
+    for &(block, index) in sites.iter().rev() {
+        let join = expand_iter_step(func, block, index, ranges.as_ref());
+        moved_terminators.entry(block).or_insert(join);
+        stats.ops_added += 2;
+        stats.values_changed += 1;
+    }
+    func.remap_loop_terminators(&moved_terminators);
     stats
+}
+
+/// Expand the `IterNextUnboxed` at `index` of `block` (`expand_iter_steps`);
+/// answers the join, which now ends with the block's terminator.
+fn expand_iter_step(
+    func: &mut TirFunction,
+    block: BlockId,
+    index: usize,
+    ranges: Option<&crate::tir::ValueRangeResult>,
+) -> BlockId {
+    let Split {
+        op,
+        rest,
+        terminator,
+    } = split(func, block, index);
+    let span = op.source_span;
+    let (&[iterator], &[element, done]) = (op.operands.as_slice(), op.results.as_slice()) else {
+        panic!("IterNextUnboxed takes one iterator and answers [element, done]");
+    };
+    let mut tail = rest.into_iter().peekable();
+    let bracket = ranges.and_then(|ranges| {
+        OperationBracket::take(&mut func.block_mut(block).ops, &mut tail, ranges)
+    });
+    // The step's own Origin check observes only the runtime step.
+    let check = tail.next_if(|next| {
+        next.opcode == OpCode::CheckException
+            && next.exception_edge_kind() == Some(ExceptionEdgeKind::Origin)
+            && !next.is_async_work_poll()
+    });
+
+    let element_type = func
+        .value_types
+        .get(&element)
+        .cloned()
+        .unwrap_or(TirType::DynBox);
+    let item = fresh_typed(func, element_type.clone());
+    let hit = fresh_typed(func, TirType::Bool);
+    let not_done = fresh_typed(func, TirType::Bool);
+    let miss = func.fresh_block();
+    let join = func.fresh_block();
+    end_block(
+        func,
+        block,
+        vec![
+            new_op(
+                OpCode::SequenceIterStep,
+                vec![iterator],
+                vec![item, hit],
+                span,
+            ),
+            TirOp::const_bool(false, not_done).with_span(span),
+        ],
+        Terminator::CondBranch {
+            cond: hit,
+            then_block: join,
+            then_args: vec![item, not_done],
+            else_block: miss,
+            else_args: Vec::new(),
+        },
+    );
+
+    let runtime_element = fresh_typed(func, element_type.clone());
+    let runtime_done = fresh_typed(func, TirType::Bool);
+    let mut runtime_step = op;
+    runtime_step.results = vec![runtime_element, runtime_done];
+    let mut miss_ops = match bracket {
+        Some(bracket) => bracket.surround(vec![runtime_step]),
+        None => vec![runtime_step],
+    };
+    miss_ops.extend(check);
+    func.insert_block(TirBlock {
+        id: miss,
+        args: Vec::new(),
+        ops: miss_ops,
+        terminator: Terminator::Branch {
+            target: join,
+            args: vec![runtime_element, runtime_done],
+        },
+    });
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![
+            TirValue {
+                id: element,
+                ty: element_type,
+            },
+            TirValue {
+                id: done,
+                ty: TirType::Bool,
+            },
+        ],
+        ops: tail.collect(),
+        terminator,
+    });
+    join
 }
 
 /// The producer class of the iterable behind `iterator`: through a `GetIter`
@@ -1838,13 +1973,27 @@ pub(crate) fn charge_static_calls(
 /// read as a new origin source beside the slow arm's unwind source, and the
 /// exception-region verifier rejected the join (HF-891: a `<` on two boxed
 /// words in a generator's nested range loop).
+///
+/// An original op proven not to raise proves every op that replaces it: each
+/// arm computes the op's result on part of its operand domain, so an arm op
+/// that raised would be a raise of the op. The proof may rest on facts the
+/// arm's own values no longer show (a float arm's `Mod` reads a converted
+/// divisor, not the nonzero constant that proved the op), so the arm reads it
+/// from the original rather than re-deriving it. Precondition: every arm,
+/// with the conversions it inserts, computes the op on a subdomain of the
+/// op's operands. A mixed arm converts only an inline-int payload
+/// (|x| < 2**46), which `IntToFloat` represents exactly, so the conversion
+/// cannot raise the OverflowError Python's int-to-float conversion can.
 fn state_fast_arm_raise_proofs(func: &TirFunction, fast_ops: &mut [TirOp], original: &TirOp) {
     let source = original.exception_source_kind();
+    let proven = original.has_proof(ProofKind::Nothrow);
     for fast in fast_ops.iter_mut() {
         if fast.has_proof(ProofKind::Nothrow) {
             continue;
         }
-        if crate::tir::op_semantics::op_instance_effects_for_op(fast, &func.value_types).nothrow {
+        if proven
+            || crate::tir::op_semantics::op_instance_effects_for_op(fast, &func.value_types).nothrow
+        {
             fast.mark_proof(ProofKind::Nothrow);
         } else {
             fast.set_exception_source_kind(source);
@@ -1925,6 +2074,12 @@ fn expand_numeric(
     // runtime, which the op tables declare as raising; unmarked, each would be
     // a new exception source in front of a check that expects none.
     let cannot_raise = !raise.op_may_raise(&op);
+    // Record the proof on the op itself: every op that replaces it reads it
+    // there (`state_fast_arm_raise_proofs`).
+    let mut op = op;
+    if cannot_raise {
+        op.mark_proof(ProofKind::Nothrow);
+    }
     // The op's own exact result type, from its operands' exact types: an add
     // of two exact ints is an exact int. The runtime call that replaces it is
     // typed "an object" by its contract, and the join would lose the fact.

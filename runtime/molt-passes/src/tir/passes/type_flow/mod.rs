@@ -37,6 +37,7 @@ pub use fields::{ClassFields, FieldRefusal};
 mod ranges;
 mod relevance;
 mod sites;
+mod writers;
 
 #[cfg(test)]
 mod tests;
@@ -370,6 +371,15 @@ fn optimize_bodies(
     // store: join the stores and type the loads (design 78, 3.3).
     let facts = fields::FieldFacts::solve(module, members);
     outcome.class_fields = facts.class_fields();
+    // The special-method writers: the diagnostic view only, until the
+    // proven operator tier reads the fact (design 78, 5.14).
+    if report_sites {
+        writers::SpecialWriters::solve(module, members).report(
+            module,
+            members,
+            &mut outcome.report,
+        );
+    }
     fields::type_field_loads(
         module,
         members,

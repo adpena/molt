@@ -17,6 +17,7 @@ use target_lexicon::Architecture;
 use super::*;
 use crate::codegen_ssa::{
     CheckedBinary, CodegenBuilder, FloatBinary, IntBinary, MachineKind, RichCompareOp, SiteBody,
+    SiteRecord,
 };
 
 /// The trap a path that never executes ends with.
@@ -512,7 +513,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
         let pointer = self.module.target_config().pointer_type();
         self.ins().symbol_value(pointer, local)
     }
-    fn site_record(&mut self, symbol: &str, image: &[u8]) -> Value {
+    fn site_record(&mut self, symbol: &str, image: &[u8]) -> SiteRecord {
         let data = self
             .module
             .declare_data(symbol, Linkage::Local, true, false)
@@ -527,8 +528,10 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
         let local = self
             .module
             .declare_data_in_func(data, self.words.builder.func);
-        let pointer = self.module.target_config().pointer_type();
-        self.ins().symbol_value(pointer, local)
+        SiteRecord::new(local.as_u32())
+    }
+    fn site_record_address(&mut self, record: SiteRecord) -> Value {
+        emit_site_record_address(self.words.builder, site_record_global(record))
     }
     fn static_cell_block(&mut self, module: &str) -> Value {
         self.data_address(&molt_ir::code_slots::static_cell_block_symbol(module))
@@ -623,7 +626,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
         let slow = match operation {
             RefcountOperation::Retain => self.runtime_callee(RuntimeFn::IncRefObj),
             RefcountOperation::Release if plain => self.define_helper(
-                crate::codegen_ssa::RELEASE_TERMINAL_HELPER,
+                crate::codegen_ssa::ProgramHelper::ReleaseTerminal.symbol(),
                 1,
                 &crate::codegen_ssa::ReleaseTerminalBody,
             ),
@@ -747,7 +750,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                 let free = self.runtime_callee(RuntimeFn::HeapFree);
                 let cold = self.runtime_callee(RuntimeFn::DecRefObj);
                 let release_fields = self.define_helper(
-                    crate::codegen_ssa::RELEASE_FIELDS_HELPER,
+                    crate::codegen_ssa::ProgramHelper::ReleaseFields.symbol(),
                     2,
                     &crate::codegen_ssa::ReleaseFieldsBody,
                 );
@@ -857,11 +860,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                 })
             }
             (SiteBody::IterStep, &[iterator, out, _]) => {
-                let cold = self.runtime_callee(RuntimeFn::IterNextUnboxed);
-                emit_iter_step(self.words.builder, sites, iterator, out, |builder| {
-                    let call = builder.ins().call(cold, &[iterator, out]);
-                    builder.inst_results(call)[0]
-                })
+                emit_iter_step(self.words.builder, sites, iterator, out)
             }
             (SiteBody::TeeNext, &[reader, default, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::NextBuiltin);
@@ -897,12 +896,49 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                 let block = self.data_address(molt_ir::MODULE_READY_SYMBOL);
                 emit_module_import_closed(self.words.builder, block, id, sites.retain, cold)
             }
-            (SiteBody::MethodSiteCall { cold, .. }, &[thread, record, ref words @ .., _]) => {
+            (SiteBody::MethodSiteCall { cold, record, .. }, &[thread, ref words @ .., _]) => {
                 let cold = self.runtime_callee(cold);
+                let record = site_record_global(record);
                 emit_method_site_call(self.words.builder, sites, thread, record, words, cold)
             }
-            (SiteBody::MethodSiteLoad, &[record, receiver, self_out, _]) => {
+            (SiteBody::OperatorItemGet { containers, record }, &[sequence, index, _]) => {
+                let record = site_record_global(record);
+                let generic = self.runtime_callee(RuntimeFn::GetitemMethod);
+                let stub = self.define_helper(
+                    crate::codegen_ssa::ProgramHelper::OperatorItemMiss.symbol(),
+                    5,
+                    &crate::codegen_ssa::OperatorItemMissBody,
+                );
+                emit_operator_item_get(
+                    self.words.builder,
+                    sites,
+                    record,
+                    sequence,
+                    index,
+                    containers,
+                    generic,
+                    stub,
+                )
+            }
+            (SiteBody::OperatorItemMiss, &[thread, record, sequence, header, class, index, _]) => {
+                let generic = self.runtime_callee(RuntimeFn::GetitemMethod);
+                let cold = self.runtime_callee(RuntimeFn::ItemSiteMiss);
+                emit_operator_item_miss(
+                    self.words.builder,
+                    sites,
+                    thread,
+                    record,
+                    sequence,
+                    header,
+                    class,
+                    index,
+                    generic,
+                    cold,
+                )
+            }
+            (SiteBody::MethodSiteLoad { record }, &[receiver, self_out, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::MethodSiteLoad);
+                let record = site_record_global(record);
                 emit_method_site_load(self.words.builder, sites, record, receiver, self_out, cold)
             }
             (body, args) => panic!("{body:?} takes other words than {}", args.len()),

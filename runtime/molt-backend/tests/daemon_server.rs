@@ -2,13 +2,15 @@
 //! it unlinks its socket, finishes the connections it accepted, and exits.
 #![cfg(unix)]
 
+#[path = "support/backend_child.rs"]
+mod backend_child;
 #[path = "support/calling_program.rs"]
 mod calling_program;
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 const PROTOCOL_VERSION: u32 = include!(concat!(
@@ -61,7 +63,7 @@ fn admit_cold_backend() {
     const COLD_IMAGE_PATIENCE: Duration = Duration::from_secs(1200);
     static ADMISSION: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     let result = ADMISSION.get_or_init(|| {
-        let mut probe = Command::new(env!("CARGO_BIN_EXE_molt-backend"))
+        let mut probe = backend_child::backend_command(backend_child::backend_executable())
             .arg("--features")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -112,7 +114,7 @@ impl Daemon {
         }
         std::fs::create_dir(&dir).expect("create private daemon test directory");
         let socket = dir.join("d.sock");
-        let child = Command::new(env!("CARGO_BIN_EXE_molt-backend"))
+        let child = backend_child::backend_command(backend_child::backend_executable())
             .arg("--daemon")
             .arg("--socket")
             .arg(&socket)
@@ -503,7 +505,7 @@ fn stdio_held_link_generation_compiles_without_reopening_program_lease() {
         .as_str()
         .expect("IR lease in request")
         .to_owned();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_molt-backend"))
+    let mut child = backend_child::backend_command(backend_child::backend_executable())
         .arg("--stdio")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

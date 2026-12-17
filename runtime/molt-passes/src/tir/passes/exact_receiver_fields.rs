@@ -230,6 +230,12 @@ impl ExactMembers {
     }
 
     /// The class statement `class` names, for diagnostics.
+    /// Every class with a closed source proof: the classes the frontend
+    /// stamps as namespace-closed.
+    pub(super) fn classes(&self) -> impl Iterator<Item = ClassId> + '_ {
+        self.definitions.keys().copied()
+    }
+
     pub(super) fn definition(&self, class: ClassId) -> &str {
         self.definitions
             .get(&class)

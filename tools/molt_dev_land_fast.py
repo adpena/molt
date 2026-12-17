@@ -954,17 +954,20 @@ def _retire_landed(
     if not lane.startswith("lane/"):
         sweep(lane)
         return
-    from tools.molt_dev_lanes import retire_landed_lane
+    from tools.molt_dev_lanes import _main_checkout, _worktrees, retire_landed_lane
+
+    main = _main_checkout(_worktrees(drv.Git(repo)))
 
     slug = lane.removeprefix("lane/")
     kept = retire_landed_lane(
-        repo,
+        main,
         slug=slug,
         remote=args.remote,
         branch=args.branch,
         tip=tip,
         worktree=repo,
     )
+    repo = main
     sweep(None)
     if kept is None:
         _ok(f"retired {lane}")

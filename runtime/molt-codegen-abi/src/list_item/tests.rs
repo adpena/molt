@@ -87,7 +87,7 @@ impl Machine {
             index,
             containers,
             ListLocking::Gil,
-            |m| {
+            |m, ()| {
                 m.events.push(Event::Cold);
                 COLD
             },
@@ -217,12 +217,10 @@ fn everything_but_an_exact_list_at_an_inline_int_takes_the_runtime() {
             );
             int(0)
         }),
-        ("sidecar", |m| {
-            m.write_bytes(
-                LIST,
-                HEADER_AUX_KIND_OFFSET,
-                HeaderAuxKind::Sidecar.code().into(),
-                2,
+        ("sidecar class edge", |m| {
+            m.set_aux(
+                HeaderAuxKind::Sidecar,
+                crate::box_ptr_bits(0x0000_00e0_0000) as u64 & !7,
             );
             int(0)
         }),
@@ -244,6 +242,12 @@ fn everything_but_an_exact_list_at_an_inline_int_takes_the_runtime() {
         assert_eq!(m.get(index), COLD, "{name}");
         assert_eq!(m.events, [Event::Cold], "{name}");
     }
+    // HF-1300: storage does not decide exactness. An exact list whose
+    // allocation took a sidecar keeps its class edge clear at the same
+    // address, so the inline read admits it.
+    let mut m = Machine::list(TYPE_ID_LIST, &OBJECTS);
+    m.set_aux(HeaderAuxKind::Sidecar, 0);
+    assert_eq!(m.get(int(0)), OBJECTS[0]);
     let mut m = Machine::list(TYPE_ID_LIST, &OBJECTS);
     assert_eq!(
         generate_list_item_get(
@@ -252,7 +256,7 @@ fn everything_but_an_exact_list_at_an_inline_int_takes_the_runtime() {
             int(0),
             ItemContainers::ListsOrTuple,
             ListLocking::Gil,
-            |_| COLD
+            |_, ()| COLD
         ),
         COLD,
         "a non-pointer container"
@@ -305,7 +309,7 @@ fn a_free_threaded_build_always_takes_the_runtime() {
         int(0),
         ItemContainers::ListsOrTuple,
         ListLocking::FreeThreaded,
-        |_| COLD,
+        |_, ()| COLD,
     );
     assert_eq!((read, m.events.len()), (COLD, 0));
 }

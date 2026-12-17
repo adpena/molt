@@ -187,7 +187,9 @@ const _: () = {
     assert!(PLAN_OBJECT_BYTES_SHIFT + PLAN_VALUE_BITS == u64::BITS);
 };
 
-/// Load the inline aux word once the header has admitted its representation.
+/// Load the aux word at the inline address once the header has admitted its
+/// representation: the class edge of a ClassInline or Sidecar object, or the
+/// state word of a StateInline object.
 pub(crate) fn load_inline_aux_word<B: FrameBuilder>(
     b: &mut B,
     payload: B::Word,
@@ -200,6 +202,46 @@ pub(crate) fn load_inline_aux_word<B: FrameBuilder>(
     let base = b.add(payload, preceding_head);
     b.load_word(base, crate::inline_aux_payload_offset(false))
 }
+
+/// Inside an `attempt`: continue only when the object at `payload`, whose
+/// header flags are `flags`, carries a class edge: an aux kind in the class
+/// lane (ClassInline or Sidecar, which both keep the edge at the inline aux
+/// word's address) with a class word set; answer the class bits. Every other
+/// object is an exact builtin.
+pub(crate) fn require_class_edge<B: FrameBuilder>(
+    b: &mut B,
+    payload: B::Word,
+    flags: B::Word,
+) -> B::Word {
+    let carries_class = generate_may_carry_class(b, flags);
+    b.require(carries_class);
+    let class_word = load_inline_aux_word(b, payload, flags);
+    let class_bits = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
+    let has_class = compare_immediate(b, WordComparison::NotEqual, class_bits, 0);
+    b.require(has_class);
+    class_bits
+}
+
+/// Whether the header's aux kind can carry a class edge: an inline class
+/// word or a sidecar. An object without one is an exact builtin.
+pub(crate) fn generate_may_carry_class<B: FrameBuilder>(b: &mut B, flags: B::Word) -> B::Predicate {
+    let class_lane = b.and(flags, CLASS_LANE);
+    compare_immediate(b, WordComparison::NotEqual, class_lane, 0)
+}
+
+/// The aux-kind bit set exactly for the kinds that can carry a class edge.
+pub(crate) const CLASS_LANE: u64 =
+    (HeaderAuxKind::ClassInline.code() as u64) << HEADER_FLAGS_AUX_KIND_SHIFT;
+const _: () = {
+    assert!(CLASS_LANE.is_power_of_two());
+    assert!(
+        ((HeaderAuxKind::Sidecar.code() as u64) << HEADER_FLAGS_AUX_KIND_SHIFT) & CLASS_LANE != 0
+    );
+    assert!(
+        ((HeaderAuxKind::StateInline.code() as u64) << HEADER_FLAGS_AUX_KIND_SHIFT) & CLASS_LANE
+            == 0
+    );
+};
 
 fn compare_immediate<B: FrameBuilder>(
     b: &mut B,

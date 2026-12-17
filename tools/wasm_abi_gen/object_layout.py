@@ -3890,8 +3890,8 @@ def render_rust_method_site_storage(data: dict) -> str:
     fields = layout["fields"]
     defaults = layout["max_defaults"]
     empty = layout["empty_class"]
+    generic = layout["generic_class"]
     lookups = layout["lookups"]
-    lookup_order = ("ordinary", "enter", "exit")
     if (
         len(fields) != len(set(fields))
         or any(not re.fullmatch(r"[a-z][a-z0-9_]*", field) for field in fields)
@@ -3900,7 +3900,10 @@ def render_rust_method_site_storage(data: dict) -> str:
         or not 0 < defaults <= 0xFF
         or type(empty) is not int
         or not 0 < empty < (1 << 64)
-        or set(lookups) != set(lookup_order)
+        or type(generic) is not int
+        or not 0 < generic < (1 << 64)
+        or generic == empty
+        or lookups.get("ordinary") != 0
         or any(
             type(value) is not int or not 0 <= value < 1 << 64
             for value in lookups.values()
@@ -3908,9 +3911,12 @@ def render_rust_method_site_storage(data: dict) -> str:
         or len(set(lookups.values())) != len(lookups)
     ):
         raise WasmAbiManifestError("invalid method_site_storage record")
+    # The record word orders the lookups; the table is their one authority.
+    lookup_order = tuple(sorted(lookups, key=lookups.__getitem__))
     lines = [
         f"pub const METHOD_SITE_MAX_DEFAULTS: usize = {defaults};",
         f"pub const METHOD_SITE_EMPTY_CLASS: u64 = {empty};",
+        f"pub const METHOD_SITE_GENERIC_CLASS: u64 = {generic};",
         "pub const METHOD_SITE_NO_DICT: u64 = u64::MAX;",
         *(
             f"pub const METHOD_SITE_LOOKUP_{key.upper()}: u64 = {lookups[key]};"
@@ -3943,6 +3949,7 @@ def render_rust_method_site_storage(data: dict) -> str:
             "    METHOD_SITE_RECORD_BYTES as u64,",
             "    METHOD_SITE_MAX_DEFAULTS as u64,",
             "    METHOD_SITE_EMPTY_CLASS,",
+            "    METHOD_SITE_GENERIC_CLASS,",
             "    METHOD_SITE_NO_DICT,",
             *(f"    METHOD_SITE_LOOKUP_{key.upper()}," for key in lookup_order),
             "]);",
@@ -4592,13 +4599,20 @@ def _render_aux_sidecar(data: dict) -> list[str]:
         "target_pointer": "::core::sync::atomic::AtomicPtr<u8>",
         "boxed_word": "$word",
         "frame_record": "[$word; $crate::FRAME_RECORD_HEADER_WORDS]",
+        "aux_word": "$word",
     }
     if (
         len(tail) != len(storage)
         or {kind for _, kind in tail} != storage.keys()
         or {name for name, _ in tail}
-        != {"extent", "raised_exception", "frame_function", "frame_record"}
-        or tail[-1] != ("frame_record", "frame_record")
+        != {
+            "extent",
+            "raised_exception",
+            "frame_function",
+            "frame_record",
+            "class_edge",
+        }
+        or tail[-2:] != [("frame_record", "frame_record"), ("class_edge", "aux_word")]
     ):
         raise WasmAbiManifestError("invalid auxiliary sidecar tail")
     word_bytes = data["sequence_storage"]["word_bytes"]
@@ -4614,6 +4628,7 @@ def _render_aux_sidecar(data: dict) -> list[str]:
             "target_pointer": (pointer_bytes, pointer_bytes),
             "boxed_word": (word_bytes, word_bytes),
             "frame_record": (record_bytes, word_bytes),
+            "aux_word": (word_bytes, word_bytes),
         }
         for name, kind in tail:
             width, field_alignment = geometry[kind]
@@ -4621,18 +4636,16 @@ def _render_aux_sidecar(data: dict) -> list[str]:
             offsets[name] = position
             position += width
         if position % alignment:
-            raise WasmAbiManifestError(
-                "persistent frame record must end at the GC head"
-            )
+            raise WasmAbiManifestError("the class edge must end at the GC head")
         return {"bytes": position, **offsets}
 
     layouts = [
         (pointer_bytes * 8, for_target(pointer_bytes)) for pointer_bytes in (4, 8)
     ]
     return [
-        "/// A compiled poll record ends immediately before the GC head of its task.",
-        "pub const STATEFUL_FRAME_BASE_FROM_TASK_PAYLOAD: i32 =",
-        "    -HEADER_SIZE_BYTES - GC_HEAD_BYTES as i32;",
+        "/// A compiled poll record ends at the sidecar's class edge, the word",
+        "/// immediately before the GC head of its task (the inline aux word's address).",
+        "pub const STATEFUL_FRAME_BASE_FROM_TASK_PAYLOAD: i32 = inline_aux_payload_offset(true);",
         "",
         "/// Physical geometry of a task's auxiliary record for the compiled target.",
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
@@ -4678,10 +4691,13 @@ def _render_aux_sidecar(data: dict) -> list[str]:
         "        #[repr(C)]",
         "        pub(crate) struct MoltAuxSidecar {",
         *(
-            f"            {'pub(crate) ' if field in {'class_edge', 'poll_fn', 'state', 'shape'} else ''}{field}: $word,"
+            f"            {'pub(crate) ' if field in {'poll_fn', 'state', 'shape'} else ''}{field}: $word,"
             for field in words
         ),
-        *(f"            {name}: {storage[kind]}," for name, kind in tail),
+        *(
+            f"            {'pub(crate) ' if name == 'class_edge' else ''}{name}: {storage[kind]},"
+            for name, kind in tail
+        ),
         "        }",
         "        const _: () = {",
         "            use ::core::mem::{align_of, offset_of, size_of};",
@@ -4691,7 +4707,10 @@ def _render_aux_sidecar(data: dict) -> list[str]:
         "            assert!(size_of::<MoltAuxSidecar>() == layout.bytes);",
         "            assert!(offset_of!(MoltAuxSidecar, frame_record)",
         "                + $crate::FRAME_RECORD_HEADER_BYTES as usize",
-        "                == layout.bytes);",
+        "                == offset_of!(MoltAuxSidecar, class_edge));",
+        "            assert!(offset_of!(MoltAuxSidecar, class_edge) + size_of::<$word>() == layout.bytes);",
+        "            assert!(layout.bytes as i32 - offset_of!(MoltAuxSidecar, class_edge) as i32",
+        "                == $crate::INLINE_AUX_WORD_BYTES as i32);",
         *(
             f"            assert!(offset_of!(MoltAuxSidecar, {name}) == layout.{name});"
             for name, _ in tail
@@ -4716,7 +4735,6 @@ def render_rust_activation_layout(data: dict) -> str:
         len(sidecar) != len(set(sidecar))
         or set(sidecar)
         != {
-            "class_edge",
             "poll_fn",
             "state",
             "shape",

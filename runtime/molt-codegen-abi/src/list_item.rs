@@ -63,7 +63,7 @@ use crate::boxed_word::{
     BoxTag, generate_box_inline_int, generate_has_tag, generate_inline_int_fits,
     generate_lacks_tag, generate_unbox_inline_int,
 };
-use crate::frame_record::FrameBuilder;
+use crate::frame_record::{AttemptExit, FrameBuilder};
 use crate::word::WordComparison;
 use crate::{
     HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_ABI_VIEW,
@@ -75,7 +75,7 @@ use crate::{
 };
 
 /// The packed discriminator distinguishes inline class and state storage.
-const CLASS_LANE: u64 = (HeaderAuxKind::ClassInline.code() as u64) << HEADER_FLAGS_AUX_KIND_SHIFT;
+use crate::object_lifecycle::CLASS_LANE;
 const STATE_LANE: u64 = (HeaderAuxKind::StateInline.code() as u64) << HEADER_FLAGS_AUX_KIND_SHIFT;
 const HEADER_ADMISSION_MASK: u64 =
     HEADER_FLAG_HAS_ABI_VIEW as u64 | (HEADER_FLAGS_AUX_KIND_MASK & !(CLASS_LANE | STATE_LANE));
@@ -145,39 +145,13 @@ pub enum ItemContainers {
     ListsOrTuple,
 }
 
-/// A storage kind's admission: known by the container's proof, or tested.
-enum When<P> {
-    Always,
-    Never,
-    If(P),
-}
-
-fn when<B: FrameBuilder>(b: &mut B, condition: &When<B::Predicate>, body: impl FnOnce(&mut B)) {
-    match *condition {
-        When::Always => body(b),
-        When::Never => {}
-        When::If(predicate) => b.if_then(predicate, body),
-    }
-}
-
-/// An admitted element of an exact list or tuple: its slot and its storage
-/// kind.
-struct Element<W, P> {
-    slot: W,
-    /// The slot holds a boxed word (a generic list or a tuple).
-    boxed: When<P>,
-    /// The slot holds a compact list's raw inline int.
-    int: When<P>,
-}
-
-fn set_flag<B: FrameBuilder>(b: &mut B, flag: B::Local) {
-    let one = b.constant(1);
-    b.set(flag, one);
-}
-
-fn flag_is_set<B: FrameBuilder>(b: &mut B, flag: B::Local) -> B::Predicate {
-    let value = b.get(flag);
-    compare_immediate(b, WordComparison::NotEqual, value, 0)
+/// What an admitted element's slot holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    /// A boxed word: a generic list's or a tuple's item.
+    Boxed,
+    /// A compact int list's raw inline int.
+    RawInt,
 }
 
 /// A tuple's length and the address of its first item.
@@ -198,16 +172,90 @@ pub(crate) fn list_storage<B: TargetUsizeBuilder>(
     (len, data)
 }
 
-fn exact_sequence_header<B: FrameBuilder>(b: &mut B, sequence: B::Word) -> (B::Word, B::Word) {
-    let pointer = crate::boxed_word::generate_ptr_payload(b, sequence);
-    let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
+/// The header flags word of a heap object.
+///
+/// Requires: `object` carries the pointer tag.
+pub(crate) fn load_header_flags<B: FrameBuilder>(b: &mut B, object: B::Word) -> (B::Word, B::Word) {
+    let pointer = crate::boxed_word::generate_ptr_payload(b, object);
+    let flags = b.load_word(pointer, HEADER_FLAGS_OFFSET);
+    (pointer, flags)
+}
+
+/// Where a sequence fast path left: an exit of its `attempt`.
+#[derive(Clone, Copy)]
+pub enum SequenceMiss<W> {
+    /// The path proved nothing the miss can use.
+    Unproven,
+    /// The receiver is an object with a class edge: its header flags and
+    /// non-zero class bits, as `object_lifecycle::require_class_edge`
+    /// answers them.
+    ClassEdge { header: W, class: W },
+}
+
+impl<W: Copy> AttemptExit<W> for SequenceMiss<W> {
+    const ARITY: &'static [usize] = &[0, 2];
+    fn index(&self) -> usize {
+        match self {
+            Self::Unproven => 0,
+            Self::ClassEdge { .. } => 1,
+        }
+    }
+    fn word(&self, slot: usize) -> W {
+        match (self, slot) {
+            (Self::ClassEdge { header, .. }, 0) => *header,
+            (Self::ClassEdge { class, .. }, 1) => *class,
+            _ => unreachable!("a sequence miss carries the words its arity names"),
+        }
+    }
+    fn rebuild(index: usize, words: &[W]) -> Self {
+        match (index, words) {
+            (0, []) => Self::Unproven,
+            (1, &[header, class]) => Self::ClassEdge { header, class },
+            _ => unreachable!("a sequence miss is rebuilt from its own arity"),
+        }
+    }
+}
+
+/// An exit of a sequence fast path: [`SequenceMiss`], or `()` for a miss
+/// that uses no fact of the path.
+pub trait SequenceExit<W: Copy>: AttemptExit<W> {
+    const UNPROVEN: Self;
+    fn class_edge(header: W, class: W) -> Self;
+}
+
+impl<W: Copy> SequenceExit<W> for () {
+    const UNPROVEN: Self = ();
+    fn class_edge(_header: W, _class: W) -> Self {}
+}
+
+impl<W: Copy> SequenceExit<W> for SequenceMiss<W> {
+    const UNPROVEN: Self = Self::Unproven;
+    fn class_edge(header: W, class: W) -> Self {
+        Self::ClassEdge { header, class }
+    }
+}
+
+/// Inside an `attempt` whose exits are `E`: continue only when `sequence`'s
+/// header admits an exact builtin; answer its payload and header flags. A
+/// receiver with a class edge leaves by `E::class_edge`, so its miss reads
+/// neither word again.
+///
+/// Requires: `sequence` carries the pointer tag.
+fn exact_sequence_header<B: FrameBuilder, E: SequenceExit<B::Word>>(
+    b: &mut B,
+    sequence: B::Word,
+) -> (B::Word, B::Word) {
+    let (pointer, header) = load_header_flags(b, sequence);
     require_clear(b, header, HEADER_ADMISSION_MASK);
-    let class_lane = b.and(header, CLASS_LANE);
-    let may_carry_class = compare_immediate(b, WordComparison::NotEqual, class_lane, 0);
+    // The class lane is set for ClassInline and Sidecar, and both keep the
+    // class edge at the inline aux word's address: one load decides
+    // exactness whatever storage the allocator chose.
+    let may_carry_class = crate::object_lifecycle::generate_may_carry_class(b, header);
     b.if_then(may_carry_class, |b| {
-        require_clear(b, header, STATE_LANE);
         let class_word = crate::object_lifecycle::load_inline_aux_word(b, pointer, header);
-        require_clear(b, class_word, HEADER_CLASS_WORD_BITS_MASK);
+        let class = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
+        let exact = compare_immediate(b, WordComparison::Equal, class, 0);
+        b.leaving(E::class_edge(header, class), |b| b.require(exact));
     });
     (pointer, header)
 }
@@ -229,7 +277,7 @@ pub fn generate_list_length<B: TargetUsizeBuilder>(
         |b| {
             let is_ptr = generate_has_tag(b, list, BoxTag::Ptr);
             b.require(is_ptr);
-            let (pointer, _) = exact_sequence_header(b, list);
+            let (pointer, _) = exact_sequence_header::<B, ()>(b, list);
             let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
             let not_boxed =
                 compare_immediate(b, WordComparison::NotEqual, kind, u64::from(TYPE_ID_LIST));
@@ -253,120 +301,112 @@ pub fn generate_list_length<B: TargetUsizeBuilder>(
     b.get(result)
 }
 
-/// Every test of the fast path, inside an `attempt`; a failed test has
-/// branched to its cold path.
-fn generate_element<B: TargetUsizeBuilder>(
+/// Every test of the fast path, inside an `attempt` whose exits are `E`,
+/// then `body` with the admitted element's slot address and what it holds;
+/// a failed test has branched to its cold path. Each admitted kind runs its
+/// own `body`, so no later test re-derives the kind.
+fn with_element<B: TargetUsizeBuilder, E: SequenceExit<B::Word>>(
     b: &mut B,
     sequence: B::Word,
     index: B::Word,
     containers: ItemContainers,
-) -> Element<B::Word, B::Predicate> {
+    mut body: impl FnMut(&mut B, Slot, B::Word),
+) {
     let is_ptr = generate_has_tag(b, sequence, BoxTag::Ptr);
     b.require(is_ptr);
     let is_int = generate_has_tag(b, index, BoxTag::Int);
     b.require(is_int);
     let raw = generate_unbox_inline_int(b, index);
-    let (pointer, _) = exact_sequence_header(b, sequence);
+    let (pointer, _) = exact_sequence_header::<B, E>(b, sequence);
     let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
-    let kind_is = |b: &mut B, type_id: u32| {
-        compare_immediate(b, WordComparison::Equal, kind, u64::from(type_id))
+    let mut element = |b: &mut B, (len, data): (B::Word, B::Word), slot: Slot| {
+        let adjusted = b.local();
+        b.set(adjusted, raw);
+        let sign = b.shift_right_arithmetic(raw, 63);
+        let negative = compare_immediate(b, WordComparison::NotEqual, sign, 0);
+        b.if_then(negative, |b| {
+            let wrapped = b.add(raw, len);
+            b.set(adjusted, wrapped);
+        });
+        let position = b.get(adjusted);
+        let in_bounds = b.compare(WordComparison::UnsignedLessThan, position, len);
+        b.require(in_bounds);
+        let offset = b.shift_left(position, SEQUENCE_STORAGE_WORD_SHIFT);
+        let address = b.add(data, offset);
+        body(b, slot, address);
     };
     // Admit the kind before any storage load: only a list's payload word is a
-    // MoltVec pointer, and only a tuple keeps its items inline.
-    let (len, data, boxed, int) = match containers {
-        ItemContainers::Tuple => {
-            let is_tuple = kind_is(b, TYPE_ID_TUPLE);
-            b.require(is_tuple);
-            let (len, data) = tuple_storage(b, pointer);
-            (len, data, When::Always, When::Never)
-        }
-        ItemContainers::Lists | ItemContainers::ListsOrTuple => {
-            let is_list_word = kind_is(b, TYPE_ID_LIST);
-            let is_list_int = kind_is(b, TYPE_ID_LIST_INT);
-            let [boxed, admitted, len, data] = [(); 4].map(|()| b.local());
-            let zero = b.constant(0);
-            b.set(boxed, zero);
-            b.set(admitted, zero);
-            b.if_then(is_list_word, |b| set_flag(b, boxed));
-            let admit = |b: &mut B, (length, items): (B::Word, B::Word)| {
-                b.set(len, length);
-                b.set(data, items);
-                set_flag(b, admitted);
-            };
-            for list_kind in [is_list_word, is_list_int] {
-                b.if_then(list_kind, |b| {
-                    let storage = list_storage(b, pointer);
-                    admit(b, storage);
-                });
-            }
-            if containers == ItemContainers::ListsOrTuple {
-                let is_tuple = kind_is(b, TYPE_ID_TUPLE);
-                b.if_then(is_tuple, |b| {
-                    set_flag(b, boxed);
-                    let storage = tuple_storage(b, pointer);
-                    admit(b, storage);
-                });
-            }
-            let is_admitted = flag_is_set(b, admitted);
-            b.require(is_admitted);
-            let len = b.get(len);
-            let data = b.get(data);
-            let boxed = flag_is_set(b, boxed);
-            (len, data, When::If(boxed), When::If(is_list_int))
-        }
+    // MoltVec pointer, and only a tuple keeps its items inline. The stated
+    // order is the one origin main's LLVM build executed while it was
+    // implicit (molt-linux listings of dynlist and tsmall): list, tuple, then
+    // list_int.
+    let cases: &[u64] = match containers {
+        ItemContainers::Tuple => &[TYPE_ID_TUPLE as u64],
+        ItemContainers::Lists => &[TYPE_ID_LIST as u64, TYPE_ID_LIST_INT as u64],
+        ItemContainers::ListsOrTuple => &[
+            TYPE_ID_LIST as u64,
+            TYPE_ID_TUPLE as u64,
+            TYPE_ID_LIST_INT as u64,
+        ],
     };
-    let adjusted = b.local();
-    b.set(adjusted, raw);
-    let sign = b.shift_right_arithmetic(raw, 63);
-    let negative = compare_immediate(b, WordComparison::NotEqual, sign, 0);
-    b.if_then(negative, |b| {
-        let wrapped = b.add(raw, len);
-        b.set(adjusted, wrapped);
+    b.dispatch(kind, cases, |b, case| match cases[case] as u32 {
+        TYPE_ID_TUPLE => {
+            let storage = tuple_storage(b, pointer);
+            element(b, storage, Slot::Boxed);
+        }
+        TYPE_ID_LIST => {
+            let storage = list_storage(b, pointer);
+            element(b, storage, Slot::Boxed);
+        }
+        TYPE_ID_LIST_INT => {
+            let storage = list_storage(b, pointer);
+            element(b, storage, Slot::RawInt);
+        }
+        _ => unreachable!("a sequence case names a sequence kind"),
     });
-    let position = b.get(adjusted);
-    let in_bounds = b.compare(WordComparison::UnsignedLessThan, position, len);
-    b.require(in_bounds);
-    let offset = b.shift_left(position, SEQUENCE_STORAGE_WORD_SHIFT);
-    let slot = b.add(data, offset);
-    Element { slot, boxed, int }
 }
 
 /// `list[index]` or `tuple[index]` as an owned word: the element (retained when
 /// it is a boxed word), or what `cold` returns, the runtime entry that owns
 /// every other case and every error.
 ///
+/// `cold` receives the exit the fast path left by: `()` for a miss that
+/// uses none of its facts, or a [`SequenceMiss`]. A code generator runs it
+/// once per exit.
+///
 /// Requires: `sequence` and `index` are borrowed boxed words. Ensures: the
 /// result is owned by the caller; the fast path runs no Python code and
 /// changes only the element's refcount.
-pub fn generate_list_item_get<B: TargetUsizeBuilder>(
+pub fn generate_list_item_get<B: TargetUsizeBuilder, E: SequenceExit<B::Word>>(
     b: &mut B,
     sequence: B::Word,
     index: B::Word,
     containers: ItemContainers,
     locking: ListLocking,
-    cold: impl FnOnce(&mut B) -> B::Word,
+    mut cold: impl FnMut(&mut B, E) -> B::Word,
 ) -> B::Word {
     if locking == ListLocking::FreeThreaded {
-        return cold(b);
+        return cold(b, E::UNPROVEN);
     }
     let result = b.local();
-    b.attempt(
+    b.attempt_exits(
+        E::UNPROVEN,
         |b| {
-            let element = generate_element(b, sequence, index, containers);
-            when(b, &element.boxed, |b| {
-                let item = b.load_word(element.slot, 0);
-                b.retain(item);
-                b.set(result, item);
-            });
-            when(b, &element.int, |b| {
-                // A compact int list admits only inline ints.
-                let raw = b.load_word(element.slot, 0);
-                let item = generate_box_inline_int(b, raw);
+            with_element::<B, E>(b, sequence, index, containers, |b, slot, address| {
+                let word = b.load_word(address, 0);
+                let item = match slot {
+                    Slot::Boxed => {
+                        b.retain(word);
+                        word
+                    }
+                    // A compact int list admits only inline ints.
+                    Slot::RawInt => generate_box_inline_int(b, word),
+                };
                 b.set(result, item);
             });
         },
-        |b| {
-            let item = cold(b);
+        |b, exit| {
+            let item = cold(b, exit);
             b.set(result, item);
         },
     );
@@ -396,49 +436,39 @@ pub fn generate_list_item_set<B: TargetUsizeBuilder>(
     let result = b.local();
     b.attempt(
         |b| {
-            let element = generate_element(b, list, index, ItemContainers::Lists);
             // A compact int list stores only an inline int; any other value
             // converts the storage in the runtime.
             let is_inline = generate_has_tag(b, value, BoxTag::Int);
-            let stored = b.local();
-            let zero = b.constant(0);
-            b.set(stored, zero);
-            when(b, &element.boxed, |b| {
-                let old = b.load_word(element.slot, 0);
-                // A generic list keeps an exact count of its heap-pointer
-                // items (molt-runtime `TrackedVecBox::heap_edge_count`).
-                // The fast path admits only a store that keeps it: old and
-                // new both pointers, or both not. A store that changes the
-                // count takes `cold`, which maintains it.
-                let old_is_ptr = generate_has_tag(b, old, BoxTag::Ptr);
-                b.if_then(old_is_ptr, |b| {
-                    let value_is_ptr = generate_has_tag(b, value, BoxTag::Ptr);
-                    b.require(value_is_ptr);
-                });
-                let old_is_not_ptr = generate_lacks_tag(b, old, BoxTag::Ptr);
-                b.if_then(old_is_not_ptr, |b| {
-                    let value_is_not_ptr = generate_lacks_tag(b, value, BoxTag::Ptr);
-                    b.require(value_is_not_ptr);
-                });
-                b.retain(value);
-                b.store_word(element.slot, 0, value);
-                b.release(old);
-                let one = b.constant(1);
-                b.set(stored, one);
+            with_element::<B, ()>(b, list, index, ItemContainers::Lists, |b, slot, address| {
+                match slot {
+                    Slot::Boxed => {
+                        let old = b.load_word(address, 0);
+                        // A generic list keeps an exact count of its heap-pointer
+                        // items (molt-runtime `TrackedVecBox::heap_edge_count`).
+                        // The fast path admits only a store that keeps it: old and
+                        // new both pointers, or both not. A store that changes the
+                        // count takes `cold`, which maintains it.
+                        let old_is_ptr = generate_has_tag(b, old, BoxTag::Ptr);
+                        b.if_then(old_is_ptr, |b| {
+                            let value_is_ptr = generate_has_tag(b, value, BoxTag::Ptr);
+                            b.require(value_is_ptr);
+                        });
+                        let old_is_not_ptr = generate_lacks_tag(b, old, BoxTag::Ptr);
+                        b.if_then(old_is_not_ptr, |b| {
+                            let value_is_not_ptr = generate_lacks_tag(b, value, BoxTag::Ptr);
+                            b.require(value_is_not_ptr);
+                        });
+                        b.retain(value);
+                        b.store_word(address, 0, value);
+                        b.release(old);
+                    }
+                    Slot::RawInt => {
+                        b.require(is_inline);
+                        let raw = generate_unbox_inline_int(b, value);
+                        b.store_word(address, 0, raw);
+                    }
+                }
             });
-            let When::If(is_int) = element.int else {
-                unreachable!("a list store tests the compact int kind")
-            };
-            let int_store = b.both(is_int, is_inline);
-            b.if_then(int_store, |b| {
-                let raw = generate_unbox_inline_int(b, value);
-                b.store_word(element.slot, 0, raw);
-                let one = b.constant(1);
-                b.set(stored, one);
-            });
-            let flag = b.get(stored);
-            let done = compare_immediate(b, WordComparison::NotEqual, flag, 0);
-            b.require(done);
             b.set(result, success);
         },
         |b| {
@@ -490,7 +520,7 @@ pub fn generate_list_append<B: TargetUsizeBuilder>(
         |b| {
             let is_ptr = generate_has_tag(b, list, BoxTag::Ptr);
             b.require(is_ptr);
-            let (pointer, header) = exact_sequence_header(b, list);
+            let (pointer, header) = exact_sequence_header::<B, ()>(b, list);
             let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
             let is_list =
                 compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_LIST));

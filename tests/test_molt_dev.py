@@ -5232,6 +5232,102 @@ def _gate_runtime_fixture(molt_dev_gates, tmp_path, outcomes, *, output_dir):
     )
 
 
+def test_farm_gate_retires_only_after_its_last_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the nested slot and target paths that lost admission in 72ec9c1b."""
+    from dataclasses import replace
+    from molt.disk_capacity import (
+        require_build_capacity,
+        DiskCapacityError,
+        minimum_headroom_bytes,
+    )
+    from molt.storage_settings import HOST_STORAGE
+
+    slot = tmp_path.resolve() / "slot"
+    run = slot / "run"
+    run.mkdir(parents=True)
+    monkeypatch.setattr(Path, "is_mount", lambda path: path == slot)
+    tools = ("cargo",)
+    environment = GateEnvironment(
+        ProcessEnvironment(
+            {
+                "MOLT_EXT_ROOT": str(tmp_path),
+                "MOLT_RUN_WORKSPACE": str(run),
+                "CARGO_TARGET_DIR": str(run / "cargo"),
+            }
+        ),
+        None,
+        False,
+    )
+    producer, private, reader, final = [
+        SelectedGate(("cargo", name), tools, rules=(rule,))
+        for name, rule in (
+            ("build", "pair"),
+            ("check", "other"),
+            ("verify", "pair"),
+            ("last", "last"),
+        )
+    ]
+    outputs: list[Path] = []
+
+    def execute(
+        argv: str | tuple[str, ...],
+        repo: Path,
+        context: GateEnvironment,
+        cancelled: Callable[[], bool],
+        streams: tuple[Path, Path] | None,
+    ) -> molt_dev_gates.GateOutcome:
+        env = context.environment
+        target = Path(env["CARGO_TARGET_DIR"])
+        assert target.is_relative_to(run) and target != run / "cargo"
+        assert env["MOLT_DIFF_CARGO_TARGET_DIR"] == str(target)
+        target.mkdir(exist_ok=True)
+        artifact = target / "artifact"
+        if argv == producer.command:
+            growth = 9_129_959_424
+            required = growth + HOST_STORAGE.declared_write_reserve.bytes
+
+            def free(path: Path) -> int:
+                return required if path == target else minimum_headroom_bytes({})
+
+            receipt = require_build_capacity([target], env=env, measure_free_bytes=free)
+            assert {p.required_bytes for p in receipt.probes} == {
+                required,
+                minimum_headroom_bytes({}),
+            }
+            with pytest.raises(DiskCapacityError) as error:
+                require_build_capacity(
+                    [target],
+                    env=env,
+                    measure_free_bytes=lambda path: free(path) - int(path == target),
+                )
+            assert error.value.shortfall() is None
+            artifact.write_bytes(b"producer")
+        elif argv == private.command:
+            assert not artifact.exists() and outputs[0].exists()
+            artifact.write_bytes(b"private")
+        elif argv == reader.command:
+            assert artifact.read_bytes() == b"producer" and not outputs[1].exists()
+        else:
+            assert not any(path.exists() for path in outputs)
+        outputs.append(artifact)
+        return _gate_outcome(0, "", "")
+
+    runtime = replace(
+        _gate_runtime_fixture(molt_dev_gates, tmp_path, {}, output_dir=tmp_path),
+        environments={tools: environment},
+        observations={
+            producer: molt_dev_gates.GateObservation(1024, None, 9_129_959_424)
+        },
+        run_captured_gate=execute,
+    )
+    molt_dev_gates.run_selected_gates(
+        [producer, private, reader, final], runtime, [], host_limit=lambda: 1
+    )
+    assert len(outputs) == 4 and not any(run.iterdir())
+
+
 def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
     tmp_path: Path,
 ) -> None:

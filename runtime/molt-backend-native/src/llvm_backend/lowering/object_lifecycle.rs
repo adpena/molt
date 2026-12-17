@@ -165,56 +165,61 @@ impl<'ctx> LlvmBackend<'ctx> {
         let free = self.runtime_import(RuntimeFn::HeapFree);
         let cold_fn = self.runtime_import(RuntimeFn::DecRefObj);
         let release_fields = self.release_fields_helper();
-        self.site_helper_placed("__molt_release_terminal", 2, "noinline", |b, words| {
-            let &[bits] = words else {
-                unreachable!("the terminal-release helper's parameters")
-            };
-            let profile_enabled = self.load_thread_record_word(
-                b.words.builder,
-                ThreadRecordWord::ProfileEnabled,
-                "profile_enabled",
-            );
-            let words = self.lifecycle_words(b.words.builder, profile_enabled);
-            let terminal_release = self.load_thread_record_word(
-                b.words.builder,
-                ThreadRecordWord::TerminalRelease,
-                "terminal_release",
-            );
-            let admission = b.admission;
-            generate_release_terminal(
-                b,
-                bits,
-                admission,
-                words,
-                terminal_release,
-                ListLocking::BUILD,
-                RefcountStorage::for_build(molt_codegen_abi::MOLT_REFCOUNT_ATOMIC),
-                |b, object| {
-                    b.words
-                        .builder
-                        .build_execution_call(free, &[object.into()], "")
-                        .unwrap();
-                },
-                |b, pointer, fields| {
-                    let admission = b.admission;
-                    b.words
-                        .builder
-                        .build_execution_call(
-                            release_fields,
-                            &[pointer.into(), fields.into(), admission.into()],
-                            "",
-                        )
-                        .unwrap();
-                },
-                |b| {
-                    b.words
-                        .builder
-                        .build_execution_call(cold_fn, &[bits.into()], "")
-                        .unwrap();
-                },
-            );
-            b.constant(molt_codegen_abi::box_none_bits() as u64)
-        })
+        self.site_helper_placed(
+            crate::codegen_ssa::ProgramHelper::ReleaseTerminal.symbol(),
+            2,
+            "noinline",
+            |b, words| {
+                let &[bits] = words else {
+                    unreachable!("the terminal-release helper's parameters")
+                };
+                let profile_enabled = self.load_thread_record_word(
+                    b.words.builder,
+                    ThreadRecordWord::ProfileEnabled,
+                    "profile_enabled",
+                );
+                let words = self.lifecycle_words(b.words.builder, profile_enabled);
+                let terminal_release = self.load_thread_record_word(
+                    b.words.builder,
+                    ThreadRecordWord::TerminalRelease,
+                    "terminal_release",
+                );
+                let admission = b.admission;
+                generate_release_terminal(
+                    b,
+                    bits,
+                    admission,
+                    words,
+                    terminal_release,
+                    ListLocking::BUILD,
+                    RefcountStorage::for_build(molt_codegen_abi::MOLT_REFCOUNT_ATOMIC),
+                    |b, object| {
+                        b.words
+                            .builder
+                            .build_execution_call(free, &[object.into()], "")
+                            .unwrap();
+                    },
+                    |b, pointer, fields| {
+                        let admission = b.admission;
+                        b.words
+                            .builder
+                            .build_execution_call(
+                                release_fields,
+                                &[pointer.into(), fields.into(), admission.into()],
+                                "",
+                            )
+                            .unwrap();
+                    },
+                    |b| {
+                        b.words
+                            .builder
+                            .build_execution_call(cold_fn, &[bits.into()], "")
+                            .unwrap();
+                    },
+                );
+                b.constant(molt_codegen_abi::box_none_bits() as u64)
+            },
+        )
     }
 
     /// The field release: `(context, pointer, fields, admission) -> None`,
@@ -222,17 +227,22 @@ impl<'ctx> LlvmBackend<'ctx> {
     /// release; a last reference is `molt_dec_ref_obj`'s.
     pub(super) fn release_fields_helper(&self) -> FunctionValue<'ctx> {
         let dec_ref = self.runtime_import(RuntimeFn::DecRefObj);
-        self.site_helper_placed("__molt_release_fields", 3, "noinline", |b, words| {
-            let &[pointer, fields] = words else {
-                unreachable!("the field-release helper's parameters")
-            };
-            generate_release_fields(b, pointer, fields, |b, child| {
-                b.words
-                    .builder
-                    .build_execution_call(dec_ref, &[child.into()], "")
-                    .unwrap();
-            });
-            b.constant(molt_codegen_abi::box_none_bits() as u64)
-        })
+        self.site_helper_placed(
+            crate::codegen_ssa::ProgramHelper::ReleaseFields.symbol(),
+            3,
+            "noinline",
+            |b, words| {
+                let &[pointer, fields] = words else {
+                    unreachable!("the field-release helper's parameters")
+                };
+                generate_release_fields(b, pointer, fields, |b, child| {
+                    b.words
+                        .builder
+                        .build_execution_call(dec_ref, &[child.into()], "")
+                        .unwrap();
+                });
+                b.constant(molt_codegen_abi::box_none_bits() as u64)
+            },
+        )
     }
 }

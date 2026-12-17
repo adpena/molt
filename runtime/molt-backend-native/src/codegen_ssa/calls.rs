@@ -8,7 +8,7 @@ use molt_ir::runtime_fn_generated::{
     RuntimeBoxedAbi, RuntimeBoxedReturn, RuntimeCallForm, RuntimeFn, RuntimeReturnContract,
 };
 
-use super::builder::{CodegenBuilder, MachineKind, RichCompareOp, SiteBody};
+use super::builder::{CodegenBuilder, MachineKind, RichCompareOp, SiteBody, SiteRecord};
 use super::control;
 use super::custody::{CallTarget, Custody, RuntimeArg, release_call_inputs, spill_words};
 use super::function::{FunctionCx, ResultCustody};
@@ -902,12 +902,17 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 };
                 let thread = b.thread_record_word();
                 let admission = b.refcount_admission();
-                let mut site_words = vec![thread, record];
+                let mut site_words = vec![thread];
                 site_words.extend_from_slice(&words);
                 site_words.push(admission);
                 let args: Vec<B::Value> =
                     site_words.iter().map(|&word| b.word_value(word)).collect();
-                let result = b.site(SiteBody::MethodSiteCall { arguments, cold }, &args);
+                let body = SiteBody::MethodSiteCall {
+                    arguments,
+                    cold,
+                    record,
+                };
+                let result = b.site(body, &args);
                 b.set_name(result, "method_site_call");
                 b.expect_word(result)
             }
@@ -1070,7 +1075,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         &self,
         b: &mut B,
         site: molt_ir::tir::op_routing::MethodSiteId,
-    ) -> Option<B::Word> {
+    ) -> Option<SiteRecord> {
         let (name, lookup) = self
             .func
             .blocks()
@@ -1081,10 +1086,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         write_method_site_record_image(name.as_bytes(), lookup, &mut image);
         let symbol = format!("__molt_method_site_{}_{site}", self.func.name);
         let record = b.site_record(&symbol, &image);
-        let word = b.address_to_word(record);
-        let named = b.word_value(word);
-        b.set_name(named, "method_site_record");
-        Some(word)
+        Some(record)
     }
 
     /// CPython's LOAD_ATTR / LOAD_SUPER_ATTR in method form: a method site's
@@ -1141,8 +1143,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 return;
             };
             let admission = b.refcount_admission();
-            let words = [record, operands[0], self_out, admission].map(|word| b.word_value(word));
-            let callable = b.site(SiteBody::MethodSiteLoad, &words);
+            let words = [operands[0], self_out, admission].map(|word| b.word_value(word));
+            let callable = b.site(SiteBody::MethodSiteLoad { record }, &words);
             b.expect_word(callable)
         } else {
             let callee = b.runtime_callee(RuntimeFn::LoadSuperMethod);
