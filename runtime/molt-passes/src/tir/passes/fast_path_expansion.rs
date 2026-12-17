@@ -1979,7 +1979,11 @@ pub(crate) fn charge_static_calls(
 /// that raised would be a raise of the op. The proof may rest on facts the
 /// arm's own values no longer show (a float arm's `Mod` reads a converted
 /// divisor, not the nonzero constant that proved the op), so the arm reads it
-/// from the original rather than re-deriving it.
+/// from the original rather than re-deriving it. Precondition: every arm,
+/// with the conversions it inserts, computes the op on a subdomain of the
+/// op's operands. A mixed arm converts only an inline-int payload
+/// (|x| < 2**46), which `IntToFloat` represents exactly, so the conversion
+/// cannot raise the OverflowError Python's int-to-float conversion can.
 fn state_fast_arm_raise_proofs(func: &TirFunction, fast_ops: &mut [TirOp], original: &TirOp) {
     let source = original.exception_source_kind();
     let proven = original.has_proof(ProofKind::Nothrow);

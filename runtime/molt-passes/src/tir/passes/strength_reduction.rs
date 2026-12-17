@@ -9,7 +9,7 @@ use molt_ir::deterministic_hash::HashMap;
 use super::PassStats;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
-    StrengthReductionRule, opcode_operand_independent_result_tir_type,
+    ProofKind, StrengthReductionRule, opcode_operand_independent_result_tir_type,
     opcode_strength_reduction_rule_table,
 };
 use crate::tir::ops::{OpCode, TirOp};
@@ -116,6 +116,13 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             if let Some(mut rewrite) = rewrite {
                 rewrite.replacement.results = results;
                 rewrite.replacement.inherit_source_from(&old);
+                // The replacement computes the op's value on the op's own
+                // operand domain, so the op's no-throw proof is its proof:
+                // a check removed on that proof must not meet a new raise
+                // (HF-866).
+                if old.has_proof(ProofKind::Nothrow) {
+                    rewrite.replacement.mark_proof(ProofKind::Nothrow);
+                }
                 new_ops.append(&mut rewrite.prefix);
                 new_ops.push(rewrite.replacement);
             } else {
