@@ -309,6 +309,17 @@ pub trait FrameBuilder: RecordWordBuilder {
     /// Inside [`Self::attempt_exits`]'s `fast`: continue only when
     /// `condition` holds.
     fn require(&mut self, condition: Self::Predicate);
+    /// Inside [`Self::attempt_exits`]'s `fast`: leave by the exit in force,
+    /// whatever holds. The code that follows, up to the end of the enclosing
+    /// region, is unreachable: a code generator emits it in a block with no
+    /// predecessor, and an interpreter runs it with the attempt failed.
+    fn abandon(&mut self);
+    /// [`Self::abandon`] by `exit`: forward the words a cold path proved to
+    /// the attempt's own cold path for that exit, so two misses share one
+    /// continuation.
+    fn leave<E: AttemptExit<Self::Word>>(&mut self, exit: E) {
+        self.leaving(exit, |b| b.abandon());
+    }
     /// Inside [`Self::attempt_exits`]'s `fast`: run `arm(b, i)` for the
     /// first `i` with `value == cases[i]`, then continue; when no case
     /// matches, leave by the exit in force. `cases` is in the dispatch's

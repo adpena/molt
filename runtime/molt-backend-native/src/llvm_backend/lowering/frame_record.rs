@@ -215,10 +215,26 @@ impl<'ctx> LlvmFrameBuilder<'_, 'ctx> {
     fn leave_unless(&mut self, condition: IntValue<'ctx>, weights: Option<(u32, u32)>) {
         let here = self.words.builder.get_insert_block().unwrap();
         let next = self.block("frame_next");
+        let exit = self.exit_in_force(here);
+        let branch = self
+            .words
+            .builder
+            .build_conditional_branch(condition, next, exit)
+            .unwrap();
+        if let Some((taken, missed)) = weights {
+            self.weigh(branch, taken, missed);
+        }
+        self.words.builder.position_at_end(next);
+    }
+
+    /// The innermost attempt's block for the exit in force, made on first
+    /// use, with the exit's words added as phi inputs from `here`: the one
+    /// exit table `require` and `abandon` both branch through.
+    fn exit_in_force(&mut self, here: BasicBlock<'ctx>) -> BasicBlock<'ctx> {
         let attempt = self
             .attempts
             .last_mut()
-            .expect("require outside a frame attempt");
+            .expect("an exit outside a frame attempt");
         let (index, words) = attempt
             .in_force
             .last()
@@ -246,15 +262,7 @@ impl<'ctx> LlvmFrameBuilder<'_, 'ctx> {
         for (phi, word) in phis.iter().zip(words) {
             phi.add_incoming(&[(word, here)]);
         }
-        let branch = self
-            .words
-            .builder
-            .build_conditional_branch(condition, next, *block)
-            .unwrap();
-        if let Some((taken, missed)) = weights {
-            self.weigh(branch, taken, missed);
-        }
-        self.words.builder.position_at_end(next);
+        *block
     }
 
     /// Attach `!prof branch_weights` (taken, missed) to a conditional branch.
@@ -523,6 +531,14 @@ impl<'ctx> FrameBuilder for LlvmFrameBuilder<'_, 'ctx> {
     }
     fn require(&mut self, condition: Self::Predicate) {
         self.leave_unless(condition, None);
+    }
+    fn abandon(&mut self) {
+        let here = self.words.builder.get_insert_block().unwrap();
+        let exit = self.exit_in_force(here);
+        self.words.builder.build_unconditional_branch(exit).unwrap();
+        // No edge enters this block; LLVM deletes it with its code.
+        let dead = self.block("frame_dead");
+        self.words.builder.position_at_end(dead);
     }
     fn dispatch(
         &mut self,

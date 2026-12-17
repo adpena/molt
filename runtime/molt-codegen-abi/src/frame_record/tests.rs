@@ -217,6 +217,9 @@ impl FrameBuilder for Machine {
             self.exits.fail();
         }
     }
+    fn abandon(&mut self) {
+        self.exits.fail();
+    }
     fn dispatch(&mut self, value: u64, cases: &[u64], mut arm: impl FnMut(&mut Self, usize)) {
         if self.exits.failed() {
             return;

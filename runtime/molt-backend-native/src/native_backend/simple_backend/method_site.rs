@@ -108,6 +108,9 @@ impl molt_codegen_abi::frame_record::FrameBuilder for NativeMethodSiteBuilder<'_
     fn require(&mut self, condition: Value) {
         self.frames.require(condition)
     }
+    fn abandon(&mut self) {
+        self.frames.abandon()
+    }
     fn dispatch(&mut self, value: Value, cases: &[u64], arm: impl FnMut(&mut Self, usize)) {
         super::frame_record::native_dispatch(self, |b| &mut b.frames, value, cases, arm);
     }

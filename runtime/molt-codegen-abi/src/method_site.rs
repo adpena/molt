@@ -26,7 +26,7 @@
 //! guard order and the custody rules live here once.
 
 use crate::boxed_word::{BoxTag, generate_has_tag};
-use crate::frame_record::FrameBuilder;
+use crate::frame_record::{AttemptExit, FrameBuilder};
 use crate::thread_record::{
     generate_recursion_admits, generate_recursion_count, generate_recursion_release,
 };
@@ -476,24 +476,63 @@ pub fn generate_special_site_call<B: MethodSiteBuilder>(
     b.get(result)
 }
 
+/// Where an operator item site's miss goes: an exit of the site's attempt.
+#[derive(Clone, Copy)]
+enum ItemSiteMiss<W> {
+    /// The receiver has no class edge: the operation's generic read.
+    Generic,
+    /// The receiver has a class edge: its header flags and class bits, for
+    /// the site's one stub call.
+    Stub { header: W, class: W },
+}
+
+impl<W: Copy> AttemptExit<W> for ItemSiteMiss<W> {
+    const ARITY: &'static [usize] = &[0, 2];
+    fn index(&self) -> usize {
+        match self {
+            Self::Generic => 0,
+            Self::Stub { .. } => 1,
+        }
+    }
+    fn word(&self, slot: usize) -> W {
+        match (self, slot) {
+            (Self::Stub { header, .. }, 0) => *header,
+            (Self::Stub { class, .. }, 1) => *class,
+            _ => unreachable!("an item site miss carries the words its arity names"),
+        }
+    }
+    fn rebuild(index: usize, words: &[W]) -> Self {
+        match (index, words) {
+            (0, []) => Self::Generic,
+            (1, &[header, class]) => Self::Stub { header, class },
+            _ => unreachable!("an item site miss is rebuilt from its own arity"),
+        }
+    }
+}
+
 /// An item read `sequence[index]` at an operator site, owned. The list arm
-/// is the shared list item read, unchanged. Where it misses, it leaves by a
-/// typed exit (`list_item::SequenceMiss`), and the site makes one call:
+/// is the shared list item read, unchanged. Where it misses, the site makes
+/// one call, from one call site per kind:
 ///
 /// ```text
 ///   exact list or tuple, inline int    -> the shared list item read
-///   exit ClassEdge{header, class}      -> stub(record, header, class)
-///   exit Unproven:
-///     not an object                    -> generic(sequence, index)
-///     no class edge                    -> generic       ; no record word read
-///     a class edge                     -> stub(record, header, class)
+///   list arm exit ClassEdge{h, c}      -> Stub{h, c}   ; tests nothing again
+///   list arm exit Unproven:
+///     not an object                    -> Generic
+///     no class edge                    -> Generic      ; no record word read
+///     a class edge                     -> Stub{h, c}
+///   Generic                            -> generic(sequence, index)
+///   Stub{header, class}                -> stub(record, header, class)
 /// ```
 ///
-/// A receiver with a class edge and an inline int index leaves by
-/// `ClassEdge`, and its miss tests and reads nothing again. `Unproven`
-/// covers a non-object receiver, an index that is not an inline int, a
-/// header the list arm does not admit and a build with no list arm (free
-/// threading); its miss makes the edge test (`require_class_edge`).
+/// The list arm leaves by `ClassEdge` (`list_item::SequenceMiss`) for a
+/// receiver with a class edge and an inline int index. `Unproven` covers a
+/// non-object receiver, an index that is not an inline int, a header the
+/// list arm does not admit and a build with no list arm (free threading);
+/// its miss makes the edge test (`require_class_edge`). Both misses leave
+/// (`FrameBuilder::leave`) to the site's own exits, so the site holds one
+/// stub call and one generic call, as many as a site without the typed
+/// exit.
 ///
 /// `generic` is the operation's generic read (`molt_getitem_method(sequence,
 /// index)`). `stub`, given the record's address and the header flags and
@@ -518,38 +557,41 @@ pub fn generate_operator_item_get<B: MethodSiteBuilder + crate::list_item::Targe
     mut stub: impl FnMut(&mut B, B::Word, B::Word, B::Word) -> B::Word,
 ) -> B::Word {
     use crate::list_item::{SequenceMiss, generate_list_item_get, load_header_flags};
-    generate_list_item_get(
-        b,
-        sequence,
-        index,
-        containers,
-        locking,
-        |b, exit| match exit {
-            SequenceMiss::ClassEdge { header, class } => {
-                let record = b.record_address(record);
-                stub(b, record, header, class)
-            }
-            SequenceMiss::Unproven => {
-                let read = b.local();
-                b.attempt(
-                    |b| {
-                        let is_object = generate_has_tag(b, sequence, BoxTag::Ptr);
-                        b.require(is_object);
-                        let (pointer, header) = load_header_flags(b, sequence);
-                        let class = crate::object_lifecycle::require_class_edge(b, pointer, header);
-                        let record = b.record_address(record);
-                        let returned = stub(b, record, header, class);
-                        b.set(read, returned);
-                    },
-                    |b| {
-                        let returned = generic(b);
-                        b.set(read, returned);
-                    },
-                );
-                b.get(read)
-            }
+    let read = b.local();
+    b.attempt_exits(
+        ItemSiteMiss::Generic,
+        |b| {
+            let item =
+                generate_list_item_get(b, sequence, index, containers, locking, |b, exit| {
+                    let (header, class) = match exit {
+                        SequenceMiss::ClassEdge { header, class } => (header, class),
+                        SequenceMiss::Unproven => {
+                            let is_object = generate_has_tag(b, sequence, BoxTag::Ptr);
+                            b.require(is_object);
+                            let (pointer, header) = load_header_flags(b, sequence);
+                            let class =
+                                crate::object_lifecycle::require_class_edge(b, pointer, header);
+                            (header, class)
+                        }
+                    };
+                    b.leave(ItemSiteMiss::Stub { header, class });
+                    // Unreachable: `leave` ended this path.
+                    b.constant(0)
+                });
+            b.set(read, item);
         },
-    )
+        |b, exit| {
+            let returned = match exit {
+                ItemSiteMiss::Generic => generic(b),
+                ItemSiteMiss::Stub { header, class } => {
+                    let record = b.record_address(record);
+                    stub(b, record, header, class)
+                }
+            };
+            b.set(read, returned);
+        },
+    );
+    b.get(read)
 }
 
 /// The program's one operator item miss, for a receiver whose header

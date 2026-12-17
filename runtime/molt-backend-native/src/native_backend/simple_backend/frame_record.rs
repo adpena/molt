@@ -115,6 +115,10 @@ pub(crate) fn native_attempt_exits<'a, 'b, S, E: AttemptExit<Value>>(
     let attempt = frames(s).attempts.pop().expect("attempt closed twice");
     let done = frames(s).words.builder.create_block();
     frames(s).words.builder.ins().jump(done, &[]);
+    // Every block `slow` makes is cold, not only the exits: Cranelift lays
+    // out the rest in creation order, so an unmarked miss block would sit
+    // between the fast path and `done`.
+    let first_slow = frames(s).words.builder.func.dfg.num_blocks();
     // Every `require` of the fast path has branched to its exit by now.
     for (index, exit) in attempt.exits.into_iter().enumerate() {
         let Some(exit) = exit else { continue };
@@ -122,6 +126,10 @@ pub(crate) fn native_attempt_exits<'a, 'b, S, E: AttemptExit<Value>>(
         let words = frames(s).words.builder.block_params(exit).to_vec();
         slow(s, E::rebuild(index, &words));
         frames(s).words.builder.ins().jump(done, &[]);
+    }
+    let builder = &mut *frames(s).words.builder;
+    for block in first_slow..builder.func.dfg.num_blocks() {
+        builder.set_cold_block(Block::from_u32(block as u32));
     }
     frames(s).enter_block(done);
 }
@@ -164,6 +172,37 @@ impl NativeFrameBuilder<'_, '_> {
         // its predecessors exist.
         self.words.builder.switch_to_block(block);
         self.words.builder.seal_block(block);
+    }
+
+    /// The innermost attempt's block for the exit in force, made on first
+    /// use, and the words it receives: the one exit table `require` and
+    /// `abandon` both branch through.
+    fn exit_in_force(&mut self) -> (Block, Vec<BlockArg>) {
+        let attempt = self
+            .attempts
+            .last_mut()
+            .expect("an exit outside a frame attempt");
+        let (index, words) = attempt
+            .in_force
+            .last()
+            .expect("an attempt has an entry exit");
+        let index = *index;
+        let args: Vec<BlockArg> = words.iter().copied().map(BlockArg::Value).collect();
+        let exit = match attempt.exits[index] {
+            Some(exit) => exit,
+            None => {
+                let builder = &mut *self.words.builder;
+                let exit = builder.create_block();
+                builder.set_cold_block(exit);
+                for &word in words {
+                    let ty = builder.func.dfg.value_type(word);
+                    builder.append_block_param(exit, ty);
+                }
+                attempt.exits[index] = Some(exit);
+                exit
+            }
+        };
+        (exit, args)
     }
 
     pub(crate) fn open_exit_region<E: AttemptExit<Value>>(&mut self, exit: &E) {
@@ -259,36 +298,21 @@ impl FrameBuilder for NativeFrameBuilder<'_, '_> {
         result
     }
     fn require(&mut self, condition: Value) {
-        let attempt = self
-            .attempts
-            .last_mut()
-            .expect("require outside a frame attempt");
-        let (index, words) = attempt
-            .in_force
-            .last()
-            .expect("an attempt has an entry exit");
-        let index = *index;
-        let args: Vec<BlockArg> = words.iter().copied().map(BlockArg::Value).collect();
-        let exit = match attempt.exits[index] {
-            Some(exit) => exit,
-            None => {
-                let builder = &mut *self.words.builder;
-                let exit = builder.create_block();
-                builder.set_cold_block(exit);
-                for &word in words {
-                    let ty = builder.func.dfg.value_type(word);
-                    builder.append_block_param(exit, ty);
-                }
-                attempt.exits[index] = Some(exit);
-                exit
-            }
-        };
+        let (exit, args) = self.exit_in_force();
         let next = self.words.builder.create_block();
         self.words
             .builder
             .ins()
             .brif(condition, next, &[], exit, &args);
         self.enter_block(next);
+    }
+    fn abandon(&mut self) {
+        let (exit, args) = self.exit_in_force();
+        self.words.builder.ins().jump(exit, &args);
+        // No edge enters this block: code generation never reaches it.
+        let dead = self.words.builder.create_block();
+        self.words.builder.set_cold_block(dead);
+        self.enter_block(dead);
     }
     fn dispatch(&mut self, value: Value, cases: &[u64], arm: impl FnMut(&mut Self, usize)) {
         native_dispatch(self, |b| b, value, cases, arm);
