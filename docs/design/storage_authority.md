@@ -1461,6 +1461,17 @@ limits. A single publisher commits the descriptor last. Workspace owners keep
 their own execution evidence. The runtime selector admits a Cargo writer only
 on a miss. The outer farm reservation still accounts for a possible miss.
 
+**Farm admission (HF-1047, 2026-12-17).** Gate receipts measure free-space
+change across a whole slot, including overlapping gates. Use the largest
+matching sample once per slot, with 1.35 GB for an unseen writer. Match
+host, command and profile. A selector needs the same base and candidate
+to establish the same changed crates. Keep the existing 4 GiB scratch
+margin, the backing floor below, the slot writer reserve and distinct
+live peer leases. These samples estimate demand and can miss peaks.
+Each gate releases its private tree after guard closure. The stopped
+service releases its exact slot tree, including sealed fixture directories.
+Host-wide recovery is explicit and never runs on the next submission.
+
 **Interim floor.** Both images per guest are still sparse. The lease
 no longer reads or records whole-device growth. At 340b4c415b a single
 42,270,760,960 B delta cost two slots 84,541,521,920 B before headroom.

@@ -189,9 +189,16 @@ for f in "$grants"/*.grant; do
 done
 """
     )
-    out = cross_run.SSHTransport(host).shell_command(
-        script, timeout=REACHABILITY_TIMEOUT_S
-    )
+    transport = cross_run.SSHTransport(host)
+    for attempt in (1, 2):
+        try:
+            out = transport.shell_command(script, timeout=REACHABILITY_TIMEOUT_S)
+            break
+        except subprocess.TimeoutExpired as exc:
+            if attempt == 2:
+                raise RuntimeError(
+                    f"{host.name}: probe timed out after {attempt} tries"
+                ) from exc
     disk, cpus, load, memory, *activity = out.splitlines()
     free, used = map(int, disk.split())
     total, available = map(int, memory.split())
@@ -373,14 +380,15 @@ def wait_for_holder(
             sleep(limit.remaining(min(FARM_HOLDER_POLL_SECONDS, remaining)))
 
 
-def _farm_history(repo: Path, host: str) -> GateHistory:
+def _farm_history(repo: Path, host: str, commit: str) -> GateHistory:
     from molt.dx import artifact_root
     from tools.molt_dev_gates import recorded_gate_history
 
     return recorded_gate_history(
         (artifact_root(repo) / "evidence" / "trunk-loop").glob(
             f"*/{host}/landing/*/proof.heavy.json"
-        )
+        ),
+        commit=commit,
     )
 
 
@@ -393,13 +401,12 @@ def _observations(
     from tools.molt_dev_gates import (
         _local_command,
         backend_cargo_profile,
-        gate_cost_key,
     )
 
     return tuple(
         history.resources.get(
             (
-                gate_cost_key(_local_command(0, gate, "", repo=repo).argv),
+                "\0".join(_local_command(0, gate, "", repo=repo).argv),
                 backend_cargo_profile(gate, landing_mode(purpose)),
             )
         )
@@ -419,13 +426,20 @@ def place_run(
     )
     from tools.molt_dev_gates import _gate_work_demand
     from molt.dx import artifact_root
+    from tools.proof_plan import CargoTargetAccess
     from tools.trunk_loop import (
         FarmDemand,
+        exact_commit,
         WslShortfall,
         lima_slot_pool,
         require_wsl_headroom,
     )
 
+    commit = (
+        exact_commit("HEAD", repo)
+        if any(g.cargo_target_access is CargoTargetAccess.SHARED_CHILD for g in gates)
+        else ""
+    )
     demand = FarmDemand.from_gates(gates)
     scratch = scratch_budget_bytes({})
     build_floor = minimum_headroom_bytes({})
@@ -461,7 +475,7 @@ def place_run(
                 continue
             if gates and demand.builds:
                 observed = _observations(
-                    repo, gates, purpose, _farm_history(repo, host.name)
+                    repo, gates, purpose, _farm_history(repo, host.name, commit)
                 )
                 demand = FarmDemand.from_gates(
                     gates,
@@ -1078,7 +1092,7 @@ def _run_remote(
     # The farm keeps no run history, so this Mac orders the request from the
     # host's collected receipts: cheap gates first, within each rule's order.
     # The farm keeps the order it is sent (an unseen gate counts as 0 s).
-    history = _farm_history(repo, host) if gates else recorded_gate_history(())
+    history = _farm_history(repo, host, commit) if gates else recorded_gate_history(())
     costs = {
         gate: history.seconds.get(
             gate_cost_key(_local_command(0, gate, "", repo=repo).argv), 0.0
