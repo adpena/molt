@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::TargetMinor;
 use crate::closed_world::cfg::{self, Cfg};
+use crate::closed_world::resolved::Resolution;
 use crate::closed_world::scan::{self, CallableDeclaration, Declaration};
 use crate::closed_world::scope::{ScopeId, ScopeTree};
 use crate::closed_world::ssa::{self, Ssa};
@@ -44,6 +45,8 @@ pub struct ModuleTable {
     /// One entry per scope, indexed by `ScopeId`.
     pub graphs: Vec<ScopeTable>,
     pub names: LocalSymbols,
+    /// Where each name occurrence lives, indexed by `NodeId`.
+    pub resolution: Resolution,
     functions: Option<Arc<HashMap<NodeId, CallableDeclaration>>>,
     /// Per node, indexed by `NodeId`: the scope whose code evaluates it.
     owners: Vec<ScopeId>,
@@ -156,7 +159,8 @@ pub(super) fn module_table_with_scopes(
                 declaration: OnceLock::new(),
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let resolution = Resolution::build(tree, &scopes, &names, &graphs);
     let owners = owners(tree, &scopes);
     let mut star_import_origins: Vec<SourceKey> = tree
         .walk(Tree::ROOT)
@@ -169,6 +173,7 @@ pub(super) fn module_table_with_scopes(
         scopes,
         graphs,
         names,
+        resolution,
         functions,
         owners,
         star_import_origins,

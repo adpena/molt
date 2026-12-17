@@ -13,6 +13,7 @@ pub mod partitions;
 pub mod premise;
 pub mod program;
 pub mod regions;
+pub mod resolved;
 pub mod scan;
 pub mod scope;
 pub mod ssa;

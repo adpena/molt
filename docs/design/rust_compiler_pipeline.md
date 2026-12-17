@@ -2343,33 +2343,70 @@ second resolver.
      propagates; its acceptance reads the two numbers before and after.
    - Strings stay only for messages, reflection and source projection
      (`Tree::spelling`, the local table's own spelling column).
-2. **Resolution, once.** One pass fills `Tree::resolution:
-   Vec<Resolved>`, indexed by `NodeId`, for every name load. It runs after
-   the `ScopeTree` and the code layout (`code_name_layout`), because the
-   slots come from the layout:
-   - `Local(slot)`: the index in the owner's `co_varnames` order
-     (parameters first).
-   - `Cell(owner, slot)`: the defining scope (`ScopeTree::cell_owner`,
-     which follows `nonlocal`) and the index in that owner's cell layout
-     (a cell that is also a fast local folds into its variable index; the
-     other cells follow in name order).
-   - `Global(ModuleMember { module, symbol })`: the module is the tree's
-     own, assigned at join; the symbol is relocated.
-   - `Builtin(BuiltinCandidate)`, then `Unresolved`.
-   The layout depends on the target minor. A source revision is admitted
-   for one `TargetMinor` (`program.rs`, `ProgramSource`), and its scopes,
-   table, layout and resolution are lazy fields of that admitted object. A
-   tree reused under another minor is a different object, so a stale slot
-   cannot reach a consumer.
+2. **Resolution, once.** `ModuleTable.resolution` (`closed_world/resolved.rs`)
+   is a column indexed by `NodeId`. It is a projection of the module's
+   graphs: every read, write and delete event already carries the `Var`
+   that `cfg::var` resolved through the `ScopeTree`, and the column
+   classifies each event's var once. No consumer resolves a spelling again.
+   - `NotName`: no graph event names the node.
+   - `NotEvaluated`: a name node no code evaluates: a string annotation
+     (`from __future__ import annotations`), a type comment, or the target
+     of an annotation without a value. Every evaluated name has a storage,
+     so the column has no unresolved state.
+   - `Local { owner, name }` and `Cell { owner, name }`: the owner is the
+     code object that holds the slot (`ScopeTree::cell_owner` follows
+     `nonlocal`). The slot number is the name's index in that owner's
+     `code_name_layout`, which lowering already builds per lowered owner and
+     which covers the module code object too (`f0578f5d3d`). The column
+     does not store slots: on SQLGlot (185 modules, 8,638 scopes) the
+     layouts of every scope cost 9.0 ms against 61.6 ms for the tables, so
+     filling slots eagerly would add 15% to every table for a number only
+     lowering reads.
+   - `Global(name)`: the module's entry; a load that finds it unbound falls
+     through to the builtins.
+   - `ClassNamespace { class, name }`: a class body's load or store. A load
+     reads the class namespace, then the module's globals, then the
+     builtins; never an enclosing function's locals. A load in an
+     annotation scope inside a class body reads the same class first. A
+     class body's `global` declaration loads past the class namespace and
+     resolves to `Global`.
+   - `ClassCell { class, owner, name }`: a class body's load of a cell
+     (`LOAD_FROM_DICT_OR_DEREF`): the class namespace, then the cell.
+   - `Builtin(BuiltinCandidate { symbol, class })`: a load of a catalog
+     builtin spelling through `Global` or `ClassNamespace` storage. It
+     names at most three slots: the class namespace (`class`, when a class
+     body reads it), the module's entry and the `builtins` member. One
+     optional class suffices: a load reads only the innermost class
+     namespace, so the candidate needs no slot list.
+   Counts on SQLGlot and on the census program (113 modules):
+
+   | State | SQLGlot | Census |
+   |---|---:|---:|
+   | `Local` | 78,699 | 25,933 |
+   | `Cell` | 3,565 | 715 |
+   | `Global` | 24,575 | 12,033 |
+   | `ClassNamespace` | 10,242 | 1,826 |
+   | `ClassCell` | 84 | 34 |
+   | `Builtin` | 8,889 | 5,668 |
+   | `NotEvaluated` (string annotations, type comments, bare targets) | 13,155 (11,975, 1,043, 137) | 5,584 (5,210, 350, 24) |
+
+   The column costs 1.6 ms on SQLGlot (2.6% of the tables) and 0.6 ms on
+   the census program, and it calls no interner: `tree_intern` and
+   `build_join` are unchanged (144,851 and 1,389,551 on SQLGlot).
+   A source revision is admitted for one `TargetMinor` (`program.rs`,
+   `ProgramSource`), and its scopes, table and layout are lazy fields of
+   that admitted object. A tree reused under another minor is a different
+   object, so a stale slot cannot reach a consumer.
    The callee, an `isinstance` operand, a class base and an `except`
    clause read this one table. `namespace_summary::builtin_at`,
    `string_set::module_binds` and the string resolvers in
    `closed_world/scope.rs` are deleted.
-3. **A builtin is certified at closure, not assumed.** The tree's payload
-   is `BuiltinCandidate`: the symtable says `Scope::GlobalImplicit`, and
-   the candidate carries the builtin identity. It carries no premise
-   object. It names two slots, the module's own slot for the symbol and
-   the builtins module's slot, and their final writer sets decide it.
+3. **A builtin is certified at closure, not assumed.** The column's
+   payload is `BuiltinCandidate`: a load of a builtin spelling that can
+   fall through to the builtins, carrying the builtin identity. It carries
+   no premise object. It names its slots (the class namespace when a class
+   body reads it, the module's own slot and the builtins module's slot),
+   and their final writer sets decide it.
    - In the demand solve, a candidate load is a namespace read of
      `(module, symbol)` that falls through to `(builtins, symbol)`. Its
      value set always contains the builtin identity; a writer found later
@@ -2389,7 +2426,7 @@ second resolver.
      `foreign_writes` premise at the same place.
    Today's certificate (`builtin_bindings::lowering_fields`) already
    depends on `foreign_writes`, the names graph code outside the module
-   writes into it. That is a solve output, so a certificate in the tree
+   writes into it. That is a solve output, so a certificate in the column
    before the solve would be circular. A parameter named `set` resolves
    to `Local`.
 4. **No `&str` names in analyses.** These functions take `Symbol` or
