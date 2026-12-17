@@ -1220,7 +1220,7 @@ def test_a_proven_foreign_call_reads_the_cell_and_enters_its_target() -> None:
         # whatever body is running (HF-974).
         ("builtins", {}),
         # A module only an on-demand module imports runs on that edge too.
-        ("_sitebuiltins", {"builtins": frozenset({"builtins", "_sitebuiltins"})}),
+        ("builtins_support", {"builtins": frozenset({"builtins", "builtins_support"})}),
         # A runtime root an intrinsic imports by typed identity.
         ("copyreg", {}),
     ],

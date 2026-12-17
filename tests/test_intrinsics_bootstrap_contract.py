@@ -74,20 +74,13 @@ def test_builtins_facade_only_acquires_its_wrapper_dependencies(
     monkeypatch.setattr(builtins, "_molt_intrinsics", registry, raising=False)
     monkeypatch.setattr(builtins, "_molt_runtime", True, raising=False)
     monkeypatch.setitem(sys.modules, "_intrinsics", loader)
-    # Site helpers are a separate runtime-owned surface, outside this bootstrap
-    # dependency contract. Distinct provider values also exercise isolated
-    # interpreter startup, where CPython has not published site helpers.
-    site_names = ("help", "credits", "copyright", "license", "quit", "exit")
-    site_helpers = {name: object() for name in site_names}
-    monkeypatch.setitem(
-        sys.modules,
-        "_sitebuiltins",
-        types.SimpleNamespace(**site_helpers),
-    )
     path = STDLIB_INTRINSICS_PATH.parent / "builtins.py"
-    namespace = dict(vars(builtins))
+    namespace: dict[str, object] = {"__builtins__": builtins}
     exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), namespace)
-    assert all(namespace[name] is value for name, value in site_helpers.items())
+    # A program starts as CPython does under -I -S (owner, 2026-12-17): site
+    # publishes these helpers, so the builtins facade binds none of them.
+    site_names = ("help", "credits", "copyright", "license", "quit", "exit")
+    assert not any(name in namespace for name in site_names)
     assert {fn.__name__ for fn in marked} == {
         "compile",
         "input",
@@ -96,9 +89,7 @@ def test_builtins_facade_only_acquires_its_wrapper_dependencies(
         "exec",
     }
     # Runtime publication owns pow; the facade neither reacquires nor wraps it.
-    assert namespace["pow"] is builtins.pow
-    assert namespace["pow"](2, 5) == builtins.pow(2, 5)
-    assert namespace["pow"](2, 5, 7) == builtins.pow(2, 5, 7)
+    assert "pow" not in namespace
     assert "_molt_asyncgen_hooks_get" not in namespace
 
 

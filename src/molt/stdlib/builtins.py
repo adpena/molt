@@ -67,16 +67,6 @@ def breakpoint(*args: object, **kws: object) -> object:
 
 # Policy-deferred: dynamic execution (`eval`/`exec`/`compile`) remains intentionally unsupported for compiled binaries; `compile` currently provides parser-backed validation only and any broader execution support requires explicit capability-gated approval with utility/performance evidence.
 
-# CPython exposes these through site; Molt supplies its native site helpers.
-import _sitebuiltins as _sitebuiltins  # noqa: PLC0415,E402
-
-help = _sitebuiltins.help
-credits = _sitebuiltins.credits
-copyright = _sitebuiltins.copyright
-license = _sitebuiltins.license
-quit = _sitebuiltins.quit
-exit = _sitebuiltins.exit
-
 # Complete construction metadata before sealing the public builtin role.
 # Native callable metadata is readonly after finalization; initialization must
 # propagate its original failure instead of exposing a partially initialized API.

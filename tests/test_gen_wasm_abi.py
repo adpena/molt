@@ -3149,7 +3149,6 @@ def test_pure_profile_keeps_every_intrinsic_core_stdlib_modules_require() -> Non
         *_core_stdlib_module_names(),
         *_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES,
         "__future__",
-        "_sitebuiltins",
         "_intrinsics",
     }
     assert {"builtins", "sys", "_io", "importlib.machinery"} <= core_modules
