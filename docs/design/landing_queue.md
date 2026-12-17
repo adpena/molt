@@ -937,8 +937,8 @@ One runner owns main. Agents enqueue and continue.
   queue likewise admits only changes whose required checks passed, Zuul runs
   its check pipeline before its gate pipeline, and Chromium's commit queue and
   Google's TAP run a fast presubmit of affected targets. The budget cancels
-  what is still running, names every refused gate and queues the lane, as a
-  disk-capacity refusal of the try run does; the batch still runs every gate.
+  what is still running and names every unfinished gate. Both cancellation
+  and disk-capacity refusal block queue admission.
   The repair commit runs the installed hooks, takes only the lane's own diff
   and declared generator outputs, and is refused for a branch that a pending
   request pins. `--no-precheck` skips repairs and precheck.

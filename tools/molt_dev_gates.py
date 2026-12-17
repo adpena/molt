@@ -167,25 +167,29 @@ class GateOutcome:
         return None if peak is None else peak.rss_kb * 1024
 
 
-@dataclass(frozen=True, slots=True)
-class Passed:
-    status = "success"
+class GateVerdict(StrEnum):
+    """Terminal decision for one action. Only a pass satisfies a selection."""
 
+    PASSED = "success"
+    FAILED = "failure"
+    REFUSED = "refused"
+    UNREACHED = "unreached"
+    CANCELLED = "cancelled"
 
-@dataclass(frozen=True, slots=True)
-class Failed:
-    cause: str
-    status = "failure"
-
-    def __post_init__(self) -> None:
-        if not self.cause:
-            raise ValueError("a failed gate requires its cause")
-
-
-@dataclass(frozen=True, slots=True)
-class InfrastructureStopped:
-    cause: str
-    status = "failure"
+    @classmethod
+    def decide(cls, status: object, scope: object = None) -> GateVerdict:
+        """Admit the executor's wire status and scope together, failing closed."""
+        match status, scope:
+            case "cancelled", _:
+                return cls.CANCELLED
+            case "unreached", _:
+                return cls.UNREACHED
+            case "success", "none":
+                return cls.PASSED
+            case "failure", "partition":
+                return cls.FAILED
+            case _:
+                return cls.REFUSED
 
 
 def _classify_gate(
@@ -284,19 +288,16 @@ def _classify_gate(
                         f"changed-crate {result['admission']} admission stopped",
                     )
     cancelled = reason == "executor cancellation"
-    verdict_type: Passed | Failed | InfrastructureStopped
-    if scope == "global" or cancelled:
-        verdict_type = InfrastructureStopped(reason or "guard stopped")
-    elif guard.returncode:
-        verdict_type = Failed(reason or f"child exited {guard.returncode}")
-    else:
-        verdict_type = Passed()
     return {
-        "status": "cancelled" if cancelled else verdict_type.status,
+        "status": (
+            GateVerdict.CANCELLED
+            if cancelled
+            else GateVerdict.FAILED
+            if scope == "global" or guard.returncode
+            else GateVerdict.PASSED
+        ),
         "failure_scope": scope,
-        "failure_reason": reason
-        if isinstance(verdict_type, Passed)
-        else verdict_type.cause,
+        "failure_reason": reason,
         "cancellation_cleanup": (
             _guard_closure_failure(verdict, helpers) if cancelled else None
         ),
@@ -942,10 +943,9 @@ def gate_failure(
         else:
             names, first = failure_summary(f"{outcome.stdout}\n{outcome.stderr}")
             summary = "".join(f"{line}\n" for line in (*names, *first))
-    verdict = Failed(summary + kept or f"child exited {rc}\n")
     failure = GateFailure(
         f"gate failed (exit {rc}) after {elapsed:.1f} s: {shown}\n"
-        + verdict.cause
+        + (summary + kept or f"child exited {rc}\n")
         + gate_time_summary(gate_seconds)
         + "\n    Integration halts before push; fix the gate and re-run."
     )
@@ -2514,7 +2514,8 @@ def _run_serial_gate(
             )
     # A cancelled gate reached no outcome; as in an executor block, its time
     # is no gate's result.
-    if not collection and classified["status"] != "cancelled":
+    verdict = GateVerdict.decide(classified["status"], classified["failure_scope"])
+    if not collection and verdict is not GateVerdict.CANCELLED:
         gate_seconds.append((elapsed, shown))
         runtime.exit_codes[shown] = rc
     runtime.check_source()
@@ -2528,8 +2529,9 @@ def _run_serial_gate(
         )
     # A cancellation arriving after a closed success belongs to the next
     # gate. Record the completed command before reporting what remains.
-    if classified["status"] == "cancelled":
+    if verdict is GateVerdict.CANCELLED:
         _check_cancellation(runtime)
+        raise DriverError(f"unexpected cancellation: {shown}")
     if (
         outcome.guard_result.timed_out
         and outcome.guard_result.descendants_closed is True
@@ -2551,9 +2553,9 @@ def _run_serial_gate(
             (shown,),
             {ordinal: max(guard.violation.rss_kb * 1024, outcome.peak_rss_bytes or 0)},
         )
-    if classified["failure_scope"] == "global":
+    if verdict in (GateVerdict.REFUSED, GateVerdict.UNREACHED):
         raise DriverError(f"gate runner stopped: {classified['failure_reason']}")
-    if rc != 0:
+    if verdict is GateVerdict.FAILED:
         runtime.say(f"    gate: {shown}")
         sys.stderr.write(gate_failure_report(outcome, record))
         sys.stderr.flush()
@@ -3214,8 +3216,9 @@ def _run_executor_block(
         # that changed it reports the canonical clean-source refusal.
         if record.get("source_changed") is True:
             runtime.check_source()
-        if status == "failure" and outcome.returncode != 0:
-            if record.get("failure_scope") == "global":
+        verdict = GateVerdict.decide(status, record.get("failure_scope"))
+        if verdict in (GateVerdict.REFUSED, GateVerdict.FAILED):
+            if verdict is GateVerdict.REFUSED:
                 control_failures.append(f"at {shown}: {record.get('failure_reason')}")
                 guard = record.get("guard_outcome") or {}
                 if (
@@ -3230,7 +3233,7 @@ def _run_executor_block(
             else:
                 failed.append(shown)
             continue
-        if status != "success":
+        if verdict is not GateVerdict.PASSED:
             control_failures.append(
                 f"at {shown}: {record.get('failure_reason') or status}"
             )

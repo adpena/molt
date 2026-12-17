@@ -10210,7 +10210,7 @@ def test_land_try_run_failure_queues_nothing(
     assert "batch" not in counter.read_text(encoding="utf-8").split()
 
 
-def test_land_budget_refuses_unfinished_gates_by_name_and_still_queues(
+def test_land_budget_cancellation_names_unfinished_gates_and_blocks_queue(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
@@ -10227,7 +10227,7 @@ def test_land_budget_refuses_unfinished_gates_by_name_and_still_queues(
     counter = tmp_path / "gate-runs.txt"
     _publish_policy(work, _try_run_policy(counter, try_gate=slow))
     lane = work.parent / "lane-slow"
-    head = _lane(work, "slow", {"a.py": "a = 1\n"})
+    _lane(work, "slow", {"a.py": "a = 1\n"})
     monkeypatch.setattr(
         molt_dev_policy, "PRECHECK_BUDGET", molt_dev_policy.PrecheckBudget(1.0)
     )
@@ -10240,15 +10240,14 @@ def test_land_budget_refuses_unfinished_gates_by_name_and_still_queues(
     assert time.monotonic() - started < 90
     refusal = capsys.readouterr()
     shown = refusal.err + refusal.out
-    assert "precheck try run refused by budget: 1 s ran out" in shown
+    assert "precheck try run cancelled: 1 s ran out" in shown
     assert f"      {slow}" in shown
     # The budget names itself; it is no postsubmit preemption.
     assert "pending landing request" not in shown
     assert queue.pending(queue.queue_paths(lane)) == []
 
-    # The batch runs every selected gate, so a landing still queues.
-    assert _land_without_runner(drv, monkeypatch, lane) == EXIT_OK
-    assert [item.head for item in queue.pending(queue.queue_paths(lane))] == [head]
+    assert _land_without_runner(drv, monkeypatch, lane) == EXIT_FAIL
+    assert queue.pending(queue.queue_paths(lane)) == []
     assert counter.read_text(encoding="utf-8").split().count("static") == 2
 
 
@@ -10379,7 +10378,7 @@ def test_land_static_failure_stops_land_even_past_the_budget(
 
 
 @pytest.mark.parametrize("failure", ["capacity", "launch", "fault"])
-def test_land_names_a_disk_capacity_refusal_and_queues(
+def test_land_stops_on_disk_capacity_refusal(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
@@ -10398,7 +10397,7 @@ def test_land_names_a_disk_capacity_refusal_and_queues(
     )
     _publish_policy(work, policy)
     lane = work.parent / "lane-full-disk"
-    head = _lane(work, "full-disk", {"a.py": "a = 1\n"})
+    _lane(work, "full-disk", {"a.py": "a = 1\n"})
 
     def full(*_args: object, **_kwargs: object) -> None:
         if failure != "fault":
@@ -10440,13 +10439,13 @@ def test_land_names_a_disk_capacity_refusal_and_queues(
             _land_without_runner(drv, monkeypatch, lane)
         assert queue.pending(queue.queue_paths(lane)) == []
         return
-    assert _land_without_runner(drv, monkeypatch, lane) == EXIT_OK
+    assert _land_without_runner(drv, monkeypatch, lane) == EXIT_FAIL
 
     shown = "".join(capsys.readouterr())
-    assert "precheck try run refused by disk capacity" in shown
+    assert "precheck try run refused" in shown
     assert "below its build headroom" in shown
     assert counter.read_text(encoding="utf-8").split() == ["static"]
-    assert [item.head for item in queue.pending(queue.queue_paths(lane))] == [head]
+    assert queue.pending(queue.queue_paths(lane)) == []
 
 
 def test_land_repair_refuses_paths_outside_the_lane(
@@ -13020,6 +13019,7 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
     and the report; with no gate failed, the landing is not failed."""
     from tools.molt_dev_land_fast import _receipt_for
     from tools.molt_dev_policy import Deferred, PrecheckBudget
+    from tools.molt_dev_gates import GateVerdict
     from tools.molt_dev_precheck import GateRun, PrecheckResult, keep_going_report
     from tools.proof_plan import CellId
 
@@ -13032,7 +13032,7 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
         (GateRun("static", tmp_path, (ran,)),),
         deferred=(deferred,),
     )
-    assert not result.failed
+    assert result.verdict is GateVerdict.PASSED
     table, failed = keep_going_report(result)
     assert not failed
     assert "deferred | - | - | far-cell: echo far" in table

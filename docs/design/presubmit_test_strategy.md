@@ -705,6 +705,31 @@ registry root yielded an empty iterator and copying the namespace gate
 inputs took 0.97 s for a 0.31 s gate. Hidden subprocess file and environment
 reads remain outside this check. This is not a hermetic sandbox.
 
+#### Gate outcomes (HF-1311)
+
+One closed enum names the outcome of each selected action. The executor
+classifies the evidence once. Readers use that decision through publication.
+
+| Evidence at the boundary | Outcome | Effect |
+| --- | --- | --- |
+| Admission lacks an input, capacity or proof of closure | Refused(reason) | Stop and name the missing evidence |
+| The host cannot be reached | Unreached(host) | Report that observation once |
+| The owner stops work, including at the budget | Cancelled(by) | Preserve completed proofs and stop |
+| A closed command reports failure | Failed(evidence) | Keep its diagnostics and block |
+| A closed command succeeds for its admitted inputs | Passed(key) | Only this exact key may satisfy another selection |
+
+A cancellation request alone cannot erase a completed result. Unresolved
+cleanup blocks publication. Each outcome is terminal for that execution.
+A selection passes only with a pass for every required key. Missing evidence
+cannot excuse a gate. A lease begins unobserved.
+The starter acquires it before publishing the run. While held, only the
+starter can direct collection. Closing the handle releases it, including
+when the OS closes it on process death. The detached owner blocks on that
+release before reading the starter's final record. A missing lease proves
+nothing. The collector takes its own exclusive lease for any remaining work.
+The run owns remote retirement and reports its errors separately. A cleanup
+error cannot replace a test verdict. The queue admits no partial precheck.
+
 ### Implementation progress on 2026-12-14
 
 The first 62bbc7be56 farm sweep took 9,499.8 s on Linux arm64.

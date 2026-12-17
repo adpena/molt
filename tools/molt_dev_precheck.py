@@ -17,8 +17,7 @@ therefore does two things in the lane first.
    ``PRECHECK_BUDGET``. A failure stops ``land`` before it queues anything.
    The static gates run to their verdict without a deadline; the budget
    clock starts with the try run and refuses whatever has not finished when
-   it runs out, naming each refused gate, as a disk-capacity refusal does;
-   the batch still runs every selected gate.
+   it runs out. Cancellation and capacity refusal both stop admission.
 
 Chromium's commit queue and Google's TAP run a fast presubmit of the affected
 targets before the merge, as Zuul runs its check pipeline before its gate
@@ -53,6 +52,7 @@ from tools.molt_dev_policy import (
 from tools.molt_dev_gates import (
     CancelReason,
     GateCancellation,
+    GateVerdict,
     GateRuntime,
     TryRunClock,
     admit_selected_output_capacity,
@@ -290,18 +290,11 @@ def repair_landing(
     return repaired
 
 
-class RefusalReason(StrEnum):
-    """Why the try run left gates to the queue's batch."""
-
-    BUDGET = "budget"
-    DISK_CAPACITY = "disk capacity"
-
-
 @dataclass(frozen=True)
 class TryRunRefusal:
     """The try-run gates the precheck did not finish, and why."""
 
-    reason: RefusalReason
+    verdict: GateVerdict
     gates: tuple[SelectedGate, ...]
     detail: str
     # The refused gates as a landing executor record (tools/trunk_landing.py
@@ -350,18 +343,18 @@ class PrecheckResult:
     deferred: tuple[Deferred, ...] = ()
 
     @property
-    def complete(self) -> bool:
-        return self.refusal is None
-
-    @property
-    def failed(self) -> bool:
+    def verdict(self) -> GateVerdict:
+        if self.refusal is not None:
+            return self.refusal.verdict
         passed = set(self.passed)
-        return any(gate not in passed for run in self.runs for gate in run.gates)
+        if any(gate not in passed for run in self.runs for gate in run.gates):
+            return GateVerdict.FAILED
+        return GateVerdict.PASSED
 
     def report(self) -> str:
         assert self.refusal is not None
         return (
-            f"precheck try run refused by {self.refusal.reason.value}: "
+            f"precheck try run {self.refusal.verdict.value}: "
             f"{self.refusal.detail}; {len(self.passed)} gate(s) passed; it refused "
             f"{len(self.refusal.gates)} gate(s) that were still running or not yet "
             "started, and the queue's batch runs them:\n"
@@ -382,7 +375,7 @@ def merge_precheck(first: PrecheckResult, later: PrecheckResult) -> PrecheckResu
     return replace(
         first,
         passed=(*first.passed, *later.passed),
-        refusal=later.refusal,
+        refusal=first.refusal or later.refusal,
         runs=(*first.runs, *later.runs),
         seconds=(*first.seconds, *later.seconds),
         deferred=tuple(dict.fromkeys((*first.deferred, *later.deferred))),
@@ -774,7 +767,7 @@ def precheck_landing(
                 if not clock.expired():
                     raise
                 refusal = TryRunRefusal(
-                    RefusalReason.BUDGET,
+                    GateVerdict.CANCELLED,
                     tuple((*remote, *trial)),
                     f"{budget.seconds:g} s elapsed in farm try run: {exc}",
                 )
@@ -821,9 +814,7 @@ def precheck_landing(
     try:
         capacity = admit_selected_output_capacity(cargo_outputs, prepared.environments)
     except DiskCapacityError as exc:
-        return finish(
-            TryRunRefusal(RefusalReason.DISK_CAPACITY, tuple(trial), str(exc))
-        )
+        return finish(TryRunRefusal(GateVerdict.REFUSED, tuple(trial), str(exc)))
     tried_runtime = replace(
         runtime(
             "try-run",
@@ -841,7 +832,7 @@ def precheck_landing(
     except DiskCapacityError as exc:
         refused = tuple(gate for gate in trial if gate not in tried_runtime.passed)
         refusal = TryRunRefusal(
-            RefusalReason.DISK_CAPACITY,
+            GateVerdict.REFUSED,
             refused,
             str(exc),
             record=_write_refused_record(
@@ -857,9 +848,9 @@ def precheck_landing(
             raise
         refused = tuple(gate for gate in trial if gate not in tried_runtime.passed)
         # The deadline can pass after the last gate finished: nothing refused.
-        if refused:
+        if refused or cancellation.unresolved:
             refusal = TryRunRefusal(
-                RefusalReason.BUDGET,
+                GateVerdict.CANCELLED,
                 refused,
                 f"{budget.seconds:.0f} s ran out after {clock.elapsed():.0f} s of try run"
                 + "".join(

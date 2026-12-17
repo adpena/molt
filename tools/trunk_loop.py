@@ -234,7 +234,10 @@ def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None
     """
     for path, record in _backing_records(backing, runs, host):
         owner = record["run_id"]
-        if record["state"] == RunState.LAUNCHED and collector_alive(path) is False:
+        if (
+            record["state"] == RunState.LAUNCHED
+            and lease_state(path) is LeaseState.RELEASED
+        ):
             try:
                 collect(path, wait=False)
             except (WorkerVanished, OSError, RuntimeError, ValueError) as exc:
@@ -2190,7 +2193,7 @@ def collector_lease(
     """Hold one of the run's leases while this process acts on the run.
 
     The OS releases the lock when the holder exits by any path, SIGKILL
-    included, so a free lease proves its holder is gone (`collector_alive`).
+    included, so a free lease proves its holder is gone (`lease_state`).
     Two holders of one lease refuse each other.
     """
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
@@ -2204,19 +2207,23 @@ def collector_lease(
         _release_file_lock(handle)
 
 
-def collector_alive(record_path: Path, *, lease: str = COLLECTOR_LEASE) -> bool | None:
-    """Whether a live process holds the run's ``lease``; None for a run whose
-    holder predates the lease."""
+class LeaseState(StrEnum):
+    UNOBSERVED = "unobserved"
+    HELD = "held"
+    RELEASED = "released"
+
+
+def lease_state(record_path: Path, *, lease: str = COLLECTOR_LEASE) -> LeaseState:
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
     path = record_path.parent / lease
     if not path.exists():
-        return None
+        return LeaseState.UNOBSERVED
     handle = _try_acquire_file_lock(path, create=False)
     if handle is None:
-        return True
+        return LeaseState.HELD
     _release_file_lock(handle)
-    return False
+    return LeaseState.RELEASED
 
 
 def stop_farm_service(
@@ -3045,7 +3052,7 @@ def retire_remote_run(
         return RemoteRetirement.RETIRED
     try:
         status, detail = _retire_allocations(record_path, record, inventory=inventory)
-    except Exception as exc:  # noqa: BLE001 - recorded, retried by explicit recovery
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         status, detail = RemoteRetirement.FAILED, failure_text(exc)
     record["remote_retirement"] = {
         "status": status,
@@ -3071,7 +3078,13 @@ def _retire_allocations(
     # Retirement acts on the inventory's host. The record's host snapshot
     # need only name it and agree on custody paths; its other fields (such
     # as a gate purpose since retired) say nothing about what to remove.
-    snapshot = record["host"]
+    snapshot = record.get("host")
+    if (
+        not isinstance(snapshot, dict)
+        or not {"name", "os", "custody_root", "checkout", "remote_dir"}
+        <= snapshot.keys()
+    ):
+        return RemoteRetirement.FAILED, "missing host custody snapshot"
     hosts = (
         authorities().parse_inventory(_REPO_ROOT / "tools/cross_hosts.toml")
         if inventory is None
@@ -3260,11 +3273,11 @@ def retire_terminal_runs(
         if record.get("schema") != SCHEMA:
             continue
         state = record.get("state")
-        alive = None
+        ownership = LeaseState.UNOBSERVED
         if state in {RunState.LAUNCHED, RunState.PREPARING}:
             lease = COLLECTOR_LEASE if state == RunState.LAUNCHED else STARTER_LEASE
             try:
-                alive = collector_alive(record_path, lease=lease)
+                ownership = lease_state(record_path, lease=lease)
             except OSError as exc:
                 # A lease that cannot be probed (no flock on the volume) is
                 # unknown: leave the run open.
@@ -3278,14 +3291,14 @@ def retire_terminal_runs(
             launched = datetime.fromisoformat(record["launch_attempted_at"])
             ended = now > launched + ORPHANED_RUN_AGE
             try:
-                if alive is not True and ended:
+                if ownership is not LeaseState.HELD and ended:
                     collect(record_path, wait=False)
             except (WorkerVanished, OSError, RuntimeError, ValueError) as exc:
                 print(
                     f"trunk-loop: orphaned {record['run_id']}: {exc}", file=sys.stderr
                 )
             record = json.loads(record_path.read_text(encoding="utf-8"))
-        elif state == RunState.PREPARING and alive is False:
+        elif state == RunState.PREPARING and ownership is LeaseState.RELEASED:
             record = _after_starter(record_path, now)
         try:
             terminal = RunState(record["state"]) in _TERMINAL_RUN_STATES
@@ -3352,12 +3365,20 @@ def finish_collection(
     record_path: Path, inventory: tuple[cross_run.Host, ...] | None
 ) -> None:
     """Wait for the initiating process to release custody, then finish its work."""
-    while collector_alive(record_path, lease=STARTER_LEASE):
-        time.sleep(2)
+    from molt.file_locks import wait_for_writer_exit
+
+    wait_for_writer_exit(record_path.parent / STARTER_LEASE)
     record = _after_starter(record_path, datetime.now(UTC))
     if record["state"] not in _TERMINAL_RUN_STATES:
-        with contextlib.suppress(RunCancelled, WorkerVanished):
+        try:
             collect(record_path, inventory=inventory)
+        except (RunCancelled, WorkerVanished) as exc:
+            print(f"trunk-loop: {record_path}: {exc}", file=sys.stderr)
+            if RunState(json.loads(record_path.read_text())["state"]) not in (
+                RunState.CANCELLED,
+                RunState.VANISHED,
+            ):
+                raise
 
 
 def slot_cargo_target(custody_root: Path, slot: int) -> Path:

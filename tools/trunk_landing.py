@@ -33,7 +33,7 @@ bind_repository_imports(__file__)
 
 from tools.cross_run import FarmPurpose, Host, HostOS, parse_inventory  # noqa: E402
 from tools.driver_errors import CandidateFailure, DriverError, GateStopped  # noqa: E402
-from tools.molt_dev_gates import GateHistory, GateObservation  # noqa: E402
+from tools.molt_dev_gates import GateHistory, GateObservation, GateVerdict  # noqa: E402
 from tools.molt_dev_policy import (  # noqa: E402
     FAST_LANDING_BUDGET,
     GateConfig,
@@ -190,15 +190,7 @@ done
 """
     )
     transport = cross_run.SSHTransport(host)
-    for attempt in (1, 2):
-        try:
-            out = transport.shell_command(script, timeout=REACHABILITY_TIMEOUT_S)
-            break
-        except subprocess.TimeoutExpired as exc:
-            if attempt == 2:
-                raise RuntimeError(
-                    f"{host.name}: probe timed out after {attempt} tries"
-                ) from exc
+    out = transport.shell_command(script, timeout=REACHABILITY_TIMEOUT_S)
     disk, cpus, load, memory, *activity = out.splitlines()
     free, used = map(int, disk.split())
     total, available = map(int, memory.split())
@@ -462,7 +454,12 @@ def place_run(
                 ValueError,
                 subprocess.SubprocessError,
             ) as exc:
-                facts[host.name] = {"refused": str(exc)}
+                verdict = (
+                    GateVerdict.REFUSED
+                    if isinstance(exc, ValueError)
+                    else GateVerdict.UNREACHED
+                )
+                facts[host.name] = {verdict: str(exc)}
                 continue
             # Reclamation has its own command-free admission. A build cannot
             # count bytes that the collector has not actually returned.

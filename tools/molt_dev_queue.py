@@ -190,7 +190,7 @@ class PostsubmitHold:
             case PostsubmitCustody.GUARD:
                 return _postsubmit_custody_blocker(paths.postsubmit_sandbox) is None
             case PostsubmitCustody.FARM:
-                from tools.trunk_loop import RunState, collector_alive
+                from tools.trunk_loop import LeaseState, RunState, lease_state
 
                 record = json.loads(self.path.read_text(encoding="utf-8"))
                 return (
@@ -200,7 +200,7 @@ class PostsubmitHold:
                         RunState.COLLECTED,
                         RunState.VANISHED,
                     }
-                    and collector_alive(self.path) is False
+                    and lease_state(self.path) is LeaseState.RELEASED
                 )
         assert_never(self.kind)
 
@@ -747,7 +747,7 @@ def _probe_at(
     from molt.dx import RunContext, artifact_root, scratch_storage
     from molt.temporary_artifacts import scratch_roots
     from tools import harness_memory_guard
-    from tools.molt_dev_gates import GateOutcome, _classify_gate
+    from tools.molt_dev_gates import GateOutcome, GateVerdict, _classify_gate
     from tools.proof_plan import CargoTargetAccess
 
     sandbox._run(["switch", "--detach", "--quiet", commit])
@@ -793,10 +793,10 @@ def _probe_at(
             scratch_receipt is not None
             and not Path(str(scratch_receipt)).is_relative_to(scratch)
         )
-        or verdict["failure_scope"] == "global"
+        or GateVerdict.decide(verdict["status"], verdict["failure_scope"])
+        not in (GateVerdict.PASSED, GateVerdict.FAILED)
         or result.child_returncode != result.returncode
         or result.timed_out
-        or verdict["status"] == "cancelled"
     ):
         raise DriverError(f"unqualified culprit probe at {commit}: {probe}")
     return result
@@ -2308,8 +2308,8 @@ def cmd_land(args: argparse.Namespace) -> int:
             f"{git.short(head)} is already on {args.remote}/{args.branch}; checkout retained"
         )
         return EXIT_OK
-    precheck = None
     if not already_landed and not args.no_precheck:
+        from tools.molt_dev_gates import GateVerdict
         from tools.molt_dev_precheck import precheck_landing, repair_landing
 
         session_id = os.environ.get("MOLT_SESSION_ID", "devtool")
@@ -2330,6 +2330,9 @@ def cmd_land(args: argparse.Namespace) -> int:
             # The consumer gate ran these on this exact tree before commit.
             proven=proven_gates(repo, git.rev_parse(f"{head}^{{tree}}"), exact=True),
         )
+        if precheck.verdict is not GateVerdict.PASSED:
+            _fail(f"precheck incomplete for {git.short(head)}; nothing queued")
+            return EXIT_FAIL
     if args.static_only:
         _ok(
             f"{git.short(head)} is already on {args.remote}/{args.branch}; nothing to check"
@@ -2340,9 +2343,6 @@ def cmd_land(args: argparse.Namespace) -> int:
     if args.precheck_only:
         # A worker's handoff check: the same controller, selection and gate
         # environment as a landing, and no queue state or runner.
-        if precheck is not None and not precheck.complete:
-            _fail(f"precheck incomplete for {git.short(head)}; nothing queued")
-            return EXIT_FAIL
         _ok(
             f"{git.short(head)} is already on {args.remote}/{args.branch}; nothing to check"
             if already_landed

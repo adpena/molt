@@ -1035,14 +1035,14 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     collected: list[str] = []
     retired: list[str] = []
     leases = {
-        ("leased", trunk_loop.COLLECTOR_LEASE): True,
-        ("orphan", trunk_loop.COLLECTOR_LEASE): False,
-        ("attached", trunk_loop.COLLECTOR_LEASE): False,
-        ("postsubmit", trunk_loop.COLLECTOR_LEASE): False,
-        ("polled", trunk_loop.COLLECTOR_LEASE): False,
-        ("stillborn", trunk_loop.STARTER_LEASE): False,
-        ("starting", trunk_loop.STARTER_LEASE): True,
-        ("launching", trunk_loop.STARTER_LEASE): False,
+        ("leased", trunk_loop.COLLECTOR_LEASE): trunk_loop.LeaseState.HELD,
+        ("orphan", trunk_loop.COLLECTOR_LEASE): trunk_loop.LeaseState.RELEASED,
+        ("attached", trunk_loop.COLLECTOR_LEASE): trunk_loop.LeaseState.RELEASED,
+        ("postsubmit", trunk_loop.COLLECTOR_LEASE): trunk_loop.LeaseState.RELEASED,
+        ("polled", trunk_loop.COLLECTOR_LEASE): trunk_loop.LeaseState.RELEASED,
+        ("stillborn", trunk_loop.STARTER_LEASE): trunk_loop.LeaseState.RELEASED,
+        ("starting", trunk_loop.STARTER_LEASE): trunk_loop.LeaseState.HELD,
+        ("launching", trunk_loop.STARTER_LEASE): trunk_loop.LeaseState.RELEASED,
     }
 
     def collect(record_path: Path, *, wait: bool) -> int:
@@ -1066,9 +1066,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     monkeypatch.setattr(trunk_loop, "collect", collect)
     monkeypatch.setattr(
         trunk_loop,
-        "collector_alive",
+        "lease_state",
         lambda record_path, lease=trunk_loop.COLLECTOR_LEASE: leases.get(
-            (record_path.parent.name, lease)
+            (record_path.parent.name, lease), trunk_loop.LeaseState.UNOBSERVED
         ),
     )
     monkeypatch.setattr(trunk_loop, "retire_remote_run", retire)
@@ -1315,7 +1315,7 @@ def test_an_attached_farm_collector_acts_on_the_cancel_record(
     ) -> tuple[bool, None]:
         assert stage == "/owned/stage"
         assert wait_s > 0
-        assert trunk_loop.collector_alive(record_path) is True
+        assert trunk_loop.lease_state(record_path) is trunk_loop.LeaseState.HELD
         assert (
             trunk_loop.main(
                 ["cancel", "--record", str(record_path), "--reason", "operator request"]
@@ -1337,7 +1337,7 @@ def test_an_attached_farm_collector_acts_on_the_cancel_record(
         admit_already_closed: bool,
     ) -> str:
         assert admit_already_closed
-        assert trunk_loop.collector_alive(record_path) is True
+        assert trunk_loop.lease_state(record_path) is trunk_loop.LeaseState.HELD
         assert record["stage"] == "/owned/stage"
         if not reachable:
             raise OSError("farm unreachable")
@@ -1349,7 +1349,7 @@ def test_an_attached_farm_collector_acts_on_the_cancel_record(
     expected = trunk_loop.RunCancelled if reachable else OSError
     with pytest.raises(expected):
         trunk_loop.collect(record_path)
-    assert trunk_loop.collector_alive(record_path) is False
+    assert trunk_loop.lease_state(record_path) is trunk_loop.LeaseState.RELEASED
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if reachable:
         assert record["state"] == "cancelled"
@@ -1551,7 +1551,7 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
     refuses a second collector."""
     record = tmp_path / "run.json"
     record.write_text("{}", encoding="utf-8")
-    assert trunk_loop.collector_alive(record) is None
+    assert trunk_loop.lease_state(record) is trunk_loop.LeaseState.UNOBSERVED
     root = Path(trunk_loop.__file__).resolve().parents[1]
     holder = start_owned_test_process(
         [
@@ -1570,12 +1570,24 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
     )
     try:
         assert holder.stdout.readline().strip() == "held"
-        assert trunk_loop.collector_alive(record) is True
+        assert trunk_loop.lease_state(record) is trunk_loop.LeaseState.HELD
         with pytest.raises(RuntimeError, match="another process holds"):
             with trunk_loop.collector_lease(record):
                 pass
-        close_owned_test_process(holder)
-        assert trunk_loop.collector_alive(record) is False
+        from concurrent.futures import ThreadPoolExecutor
+
+        from molt.file_locks import wait_for_writer_exit
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            release = pool.submit(
+                wait_for_writer_exit, tmp_path / trunk_loop.COLLECTOR_LEASE
+            )
+            try:
+                assert not release.done()
+            finally:
+                close_owned_test_process(holder)
+            release.result()
+        assert trunk_loop.lease_state(record) is trunk_loop.LeaseState.RELEASED
         with trunk_loop.collector_lease(record):
             pass
     finally:

@@ -312,7 +312,7 @@ def _posix_handle_lock(fcntl: _FcntlFlock, *, shared: bool = False) -> _HandleLo
     )
 
 
-def _windows_shared_handle_lock() -> _HandleLock:
+def _windows_readers() -> tuple[_HandleLock, Callable[[int], None]]:
     """A real Windows reader lock on the same byte as exclusive CRT locks."""
     if sys.platform != "win32":
         raise RuntimeError("Windows shared locking requires a Windows host")
@@ -348,11 +348,10 @@ def _windows_shared_handle_lock() -> _HandleLock:
     ]
     kernel.UnlockFileEx.restype = wintypes.BOOL
 
-    def acquire(fd: int) -> None:
+    def acquire(fd: int, flags: int) -> None:
         overlap = Overlapped()
-        # FAIL_IMMEDIATELY; no EXCLUSIVE_LOCK flag admits concurrent readers.
         if not kernel.LockFileEx(
-            msvcrt.get_osfhandle(fd), 0x1, 0, 1, 0, ctypes.byref(overlap)
+            msvcrt.get_osfhandle(fd), flags, 0, 1, 0, ctypes.byref(overlap)
         ):
             raise ctypes.WinError(ctypes.get_last_error())
 
@@ -363,7 +362,11 @@ def _windows_shared_handle_lock() -> _HandleLock:
         ):
             raise ctypes.WinError(ctypes.get_last_error())
 
-    return _HandleLock(acquire_nonblocking=acquire, release=release)
+    return _HandleLock(lambda fd: acquire(fd, 1), release), lambda fd: acquire(fd, 0)
+
+
+def _windows_shared_handle_lock() -> _HandleLock:
+    return _windows_readers()[0]
 
 
 # Selected once at import. A test drives another host's path by building its
@@ -374,13 +377,26 @@ if os.name == "nt":
 
     _HOST_HANDLE_LOCK = _windows_handle_lock(msvcrt)
     _HOST_SHARED_HANDLE_LOCK_FACTORY = _windows_shared_handle_lock
+
+    def _wait_reader(fd: int) -> None:
+        _windows_readers()[1](fd)
+
 else:
     import fcntl
 
     _HOST_HANDLE_LOCK = _posix_handle_lock(fcntl)
 
+    def _wait_reader(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+
     def _HOST_SHARED_HANDLE_LOCK_FACTORY() -> _HandleLock:
         return _posix_handle_lock(fcntl, shared=True)
+
+
+def wait_for_writer_exit(path: Path) -> None:
+    """Observe a one-shot writer's release from a separate process."""
+    with _open_existing_file_lock_handle(path) as handle:
+        _wait_reader(handle.fileno())
 
 
 @typed_cache(maxsize=1)
