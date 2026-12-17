@@ -21,6 +21,8 @@ import time
 from typing import Any, BinaryIO, Callable, Collection, Mapping, cast, NamedTuple
 import uuid
 
+import msgspec
+
 from molt.backend_environment import (
     backend_process_environment,
     environment_keys,
@@ -37,6 +39,12 @@ from molt.backend_protocol import (
     validate_emission_scope,
 )
 from molt.cli.backend_ir_transport import BackendIrLease, BackendIrProgram
+from molt.backend_protocol_generated import (
+    CompileJobRequest,
+    CompileJobSource,
+    LeaseJobSource,
+    ProbeJobSource,
+)
 from molt.backend_executable_names import (
     DEFAULT_BACKEND_FEATURES as _DEFAULT_BACKEND_FEATURES,
     CodegenBackend,
@@ -1084,9 +1092,7 @@ def _backend_daemon_artifact_contract_error(
 
 def _backend_daemon_compile_request_bytes(
     *,
-    ir_path: Path | None,
-    probe_function_digests: str | None = None,
-    prepared_generation: int | None = None,
+    source: CompileJobSource,
     backend_output: Path,
     artifact_contract: BackendArtifactContract,
     cache_key: str | None,
@@ -1129,34 +1135,21 @@ def _backend_daemon_compile_request_bytes(
         stdlib_object_cache_key=stdlib_object_cache_key,
         artifact_contract=artifact_contract,
     )
-    job: dict[str, Any] = {
-        "id": "job0",
-        "target_triple": artifact_contract.target_triple,
-        "output": str(backend_output),
-        "cache_key": effective_cache_key,
-        "function_cache_key": effective_function_cache_key,
-        "skip_module_output_if_synced": skip_module_output_if_synced,
-        "skip_function_output_if_synced": skip_function_output_if_synced,
-    }
-    if artifact_contract.native_job_kind is not None:
-        job["native_output_kind"] = artifact_contract.native_job_kind.value
-    # A held generation already owns the admitted program on this connection.
-    if prepared_generation is not None:
-        if ir_path is not None or probe_function_digests is not None:
-            return None, "a prepared generation cannot carry a second IR source"
-        job["prepared_generation"] = prepared_generation
-    else:
-        if (ir_path is None) == (probe_function_digests is None):
-            return None, "a backend daemon job is either a digest probe or a lease"
-        if ir_path is None:
-            job["probe_cache_only"] = True
-            job["function_digests"] = probe_function_digests
-        else:
-            job["ir_path"] = str(ir_path)
-    jobs: list[dict[str, Any]] = [job]
+    native_kind = artifact_contract.native_job_kind
+    job = CompileJobRequest(
+        id="job0",
+        output=str(backend_output),
+        target_triple=artifact_contract.target_triple,
+        native_output_kind=None if native_kind is None else native_kind.value,
+        cache_key=effective_cache_key,
+        function_cache_key=effective_function_cache_key,
+        skip_module_output_if_synced=skip_module_output_if_synced,
+        skip_function_output_if_synced=skip_function_output_if_synced,
+        source=source,
+    )
     payload: dict[str, Any] = {
         "version": BACKEND_DAEMON_PROTOCOL_VERSION,
-        "jobs": jobs,
+        "jobs": [msgspec.to_builtins(job)],
     }
     if config_digest:
         payload["config_digest"] = config_digest
@@ -1838,8 +1831,11 @@ def _compile_with_backend_daemon(
     def request_bytes(*, ir_path: Path | None) -> tuple[bytes | None, str | None]:
         return _backend_daemon_compile_request_bytes(
             artifact_contract=artifact_contract,
-            ir_path=ir_path,
-            probe_function_digests=None if ir_path else program.digest_hex(),
+            source=(
+                LeaseJobSource(ir_path=str(ir_path))
+                if ir_path
+                else ProbeJobSource(function_digests=program.digest_hex())
+            ),
             backend_output=backend_output,
             cache_key=cache_key,
             function_cache_key=function_cache_key,

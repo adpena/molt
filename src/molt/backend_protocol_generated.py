@@ -1548,6 +1548,64 @@ class LinkPrepareResponse(
     stdlib_body_positions: tuple[int, ...]
 
 
+class LeaseJobSource(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    forbid_unknown_fields=True,
+    tag="lease",
+    tag_field="kind",
+):
+    """Compile the functions one content-addressed MessagePack lease names."""
+
+    ir_path: str
+
+
+class ProbeJobSource(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    forbid_unknown_fields=True,
+    tag="probe",
+    tag_field="kind",
+):
+    """Answer from the caches only; a miss reports the bodies the resident store lacks."""
+
+    # The program's function digests, concatenated hex.
+    function_digests: str
+
+
+class PreparedJobSource(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    forbid_unknown_fields=True,
+    tag="prepared",
+    tag_field="kind",
+):
+    """Compile the program a link_prepare generation on this connection already holds."""
+
+    generation: int
+
+
+class CompileJobRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One native compile job. A wasm32 program is a native job that names its target triple."""
+
+    id: str
+    output: str
+    target_triple: str | None
+    # `object` or `archive`; absent means object.
+    native_output_kind: str | None
+    # Empty disables the module cache tier.
+    cache_key: str
+    function_cache_key: str | None
+    skip_module_output_if_synced: bool
+    skip_function_output_if_synced: bool
+    source: CompileJobSource
+
+
 class LinkReleaseRequest(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -1564,3 +1622,7 @@ class StoredSourceBody(
     source_key: str
     size: int
     digest: str
+
+
+# Where a compile job's IR comes from: exactly one source.
+type CompileJobSource = LeaseJobSource | ProbeJobSource | PreparedJobSource

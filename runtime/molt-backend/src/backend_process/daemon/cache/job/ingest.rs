@@ -115,11 +115,9 @@ mod tests {
             .reserve_file("daemon-origin-substitution")
             .unwrap();
 
-        let mut job = crate::backend_process::protocol::DaemonJobRequest::from_json_value(
-            &serde_json::json!({"id":"capture", "native_output_kind":"object",
-                "output":output.to_string_lossy(), "cache_key":"captured-output", "probe_cache_only":true,
-                "function_digests":""}), "job"
-        ).unwrap();
+        let mut job = crate::backend_process::protocol::DaemonJobRequest::admit_json(
+            &serde_json::json!({"skip_module_output_if_synced": false, "skip_function_output_if_synced": false, "id":"capture", "native_output_kind":"object",
+                "output":output.to_string_lossy(), "cache_key":"captured-output", "source": {"kind": "probe", "function_digests": ""}})).unwrap();
         let keys = job.take_artifact_cache_keys(&Default::default());
         let key = keys.module.as_ref().unwrap();
         let positive_cache = DaemonCache::new(None);

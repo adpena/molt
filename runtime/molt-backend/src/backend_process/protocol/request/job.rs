@@ -1,6 +1,8 @@
-use molt_backend::json_boundary::{expect_object, optional_bool, optional_string, required_string};
 use molt_ir::backend_environment::BackendEnvironment;
-use serde_json::Value as JsonValue;
+
+use super::super::schema_generated::{
+    CompileJobRequest, CompileJobSource, LeaseJobSource, PreparedJobSource, ProbeJobSource,
+};
 
 use super::model::{
     DaemonArtifactCacheKeys, DaemonCacheContext, DaemonCacheKey, DaemonIrSource, DaemonJobRequest,
@@ -42,77 +44,48 @@ impl DaemonJobRequest {
         DaemonArtifactCacheKeys { module, function }
     }
 
-    pub(crate) fn from_json_value(value: &JsonValue, ctx: &str) -> Result<Self, String> {
-        let obj = expect_object(value, ctx)?;
-        if obj.contains_key("is_wasm") {
-            // Every job is native; a wasm32 program names its target triple.
-            return Err(format!(
-                "{ctx}.is_wasm is retired; a wasm32 job is a native job with target_triple"
-            ));
-        }
-        let native_output_kind = optional_string(obj, "native_output_kind", ctx)?;
-        let target = native_job_target(obj, native_output_kind.as_deref(), ctx)?;
-        if obj.contains_key("ir") {
-            return Err(format!(
-                "{ctx}.ir is retired; compile jobs require a MessagePack ir_path"
-            ));
-        }
-        let ir_path = optional_string(obj, "ir_path", ctx)?;
-        let probe = optional_bool(obj, "probe_cache_only", ctx)?.unwrap_or(false);
-        let function_digests = optional_string(obj, "function_digests", ctx)?;
-        let ir_source = if let Some(generation) = obj.get("prepared_generation") {
-            if probe || obj.contains_key("ir_path") || obj.contains_key("function_digests") {
-                return Err(format!(
-                    "{ctx} prepared generation cannot carry another IR source"
-                ));
+    /// Admit one schema job: parse its digests and its target once. The wire
+    /// type already holds exactly one IR source and refuses unknown fields.
+    pub(crate) fn admit(job: CompileJobRequest, ctx: &str) -> Result<Self, String> {
+        let target = native_job_target(job.target_triple, job.native_output_kind.as_deref(), ctx)?;
+        let ir_source = match job.source {
+            CompileJobSource::Lease(LeaseJobSource { ir_path }) if !ir_path.is_empty() => {
+                DaemonIrSource::Lease(ir_path)
             }
-            DaemonIrSource::Prepared(generation.as_u64().ok_or_else(|| {
-                format!("{ctx}.prepared_generation must be a non-negative integer")
-            })?)
-        } else {
-            match (probe, ir_path, function_digests) {
-                (true, None, Some(digests)) if !obj.contains_key("ir_path") => {
-                    DaemonIrSource::Probe(
-                        molt_ir::addressed_program::FunctionDigest::parse_concatenated_hex(
-                            &digests,
-                        )
-                        .map_err(|error| format!("{ctx}.function_digests: {error}"))?,
-                    )
-                }
-                (false, Some(path), None)
-                    if !path.is_empty() && !obj.contains_key("function_digests") =>
-                {
-                    DaemonIrSource::Lease(path)
-                }
-                (true, None, None) => {
-                    return Err(format!("{ctx} cache probe requires function_digests"));
-                }
-                (true, _, _) => return Err(format!("{ctx} cache probe must not contain ir_path")),
-                (false, Some(_), Some(_)) => {
-                    return Err(format!(
-                        "{ctx} compile names its functions in the ir_path lease, not function_digests"
-                    ));
-                }
-                (false, _, _) => return Err(format!("{ctx} compile requires a nonempty ir_path")),
+            CompileJobSource::Lease(_) => {
+                return Err(format!("{ctx} compile requires a nonempty ir_path"));
+            }
+            CompileJobSource::Probe(ProbeJobSource { function_digests }) => DaemonIrSource::Probe(
+                molt_ir::addressed_program::FunctionDigest::parse_concatenated_hex(
+                    &function_digests,
+                )
+                .map_err(|error| format!("{ctx}.function_digests: {error}"))?,
+            ),
+            CompileJobSource::Prepared(PreparedJobSource { generation }) => {
+                DaemonIrSource::Prepared(generation)
             }
         };
         Ok(Self {
-            id: required_string(obj, "id", ctx)?,
+            id: job.id,
             target,
-            output: required_string(obj, "output", ctx)?,
-            cache_key: required_string(obj, "cache_key", ctx)?,
-            function_cache_key: optional_string(obj, "function_cache_key", ctx)?,
-            skip_module_output_if_synced: optional_bool(obj, "skip_module_output_if_synced", ctx)?
-                .unwrap_or(false),
-            skip_function_output_if_synced: optional_bool(
-                obj,
-                "skip_function_output_if_synced",
-                ctx,
-            )?
-            .unwrap_or(false),
+            output: job.output,
+            cache_key: job.cache_key,
+            function_cache_key: job.function_cache_key,
+            skip_module_output_if_synced: job.skip_module_output_if_synced,
+            skip_function_output_if_synced: job.skip_function_output_if_synced,
             ir_source,
             config_namespace: None,
         })
+    }
+}
+
+#[cfg(test)]
+impl DaemonJobRequest {
+    /// Decode a test job through the schema type, as the daemon does.
+    pub(crate) fn admit_json(value: &serde_json::Value) -> Result<Self, String> {
+        use serde::Deserialize;
+        let job = CompileJobRequest::deserialize(value).map_err(|error| error.to_string())?;
+        Self::admit(job, "job")
     }
 }
 
@@ -124,17 +97,15 @@ fn nonempty_key(mut key: String) -> Option<String> {
     (!key.is_empty()).then_some(key)
 }
 
-type JsonObject = serde_json::Map<String, JsonValue>;
-
 #[cfg(feature = "native-backend")]
 fn native_job_target(
-    obj: &JsonObject,
+    target_triple: Option<String>,
     native_output_kind: Option<&str>,
-    ctx: &str,
+    _: &str,
 ) -> Result<DaemonJobTarget, String> {
     Ok(DaemonJobTarget::Native(
         crate::backend_process::NativeTargetOptions {
-            target_triple: optional_string(obj, "target_triple", ctx)?,
+            target_triple,
             output_kind: native_output_kind
                 .map(crate::backend_process::NativeArtifactKind::parse)
                 .transpose()?
@@ -145,7 +116,7 @@ fn native_job_target(
 
 #[cfg(not(feature = "native-backend"))]
 fn native_job_target(
-    _: &JsonObject,
+    _: Option<String>,
     _: Option<&str>,
     ctx: &str,
 ) -> Result<DaemonJobTarget, String> {

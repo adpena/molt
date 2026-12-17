@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from molt.backend_protocol_generated import LeaseJobSource, ProbeJobSource
 from molt._wasm_abi_generated import compiled_execution_symbol
 
 from molt.compilation_target import admit_target
@@ -61,8 +62,11 @@ def test_native_output_kind_is_explicit_in_full_and_probe_requests(
     )
     stdlib_key = "stdlib-key" if kind is NativeArtifactKind.ARCHIVE else None
     payload, error = backend_execution._backend_daemon_compile_request_bytes(
-        ir_path=None if probe else Path("backend-ir.msgpack"),
-        probe_function_digests=("ab" * 32) if probe else None,
+        source=(
+            ProbeJobSource(function_digests=("ab" * 32))
+            if probe
+            else LeaseJobSource(ir_path=str(Path("backend-ir.msgpack")))
+        ),
         backend_output=Path("arbitrary.filename"),
         artifact_contract=contract,
         cache_key="same-key",
@@ -83,9 +87,9 @@ def test_native_output_kind_is_explicit_in_full_and_probe_requests(
     request = json.loads(payload)
     assert request["version"] == BACKEND_DAEMON_PROTOCOL_VERSION
     job = request["jobs"][0]
-    assert ("probe_cache_only" in job) is probe
-    assert ("ir_path" in job) is not probe
-    assert job.get("function_digests") == (("ab" * 32) if probe else None)
+    assert (job["source"]["kind"] == "probe") is probe
+    assert (job["source"]["kind"] == "lease") is not probe
+    assert job["source"].get("function_digests") == (("ab" * 32) if probe else None)
     assert "ir" not in job
     assert job["native_output_kind"] == kind.value
     assert job["target_triple"] == contract.target_triple
@@ -107,8 +111,11 @@ def test_wasm_requests_are_native_object_jobs_for_a_wasm32_triple(
         target=admit_target(target), emit_mode="wasm"
     )
     payload, error = backend_execution._backend_daemon_compile_request_bytes(
-        ir_path=None if probe else Path("backend-ir.msgpack"),
-        probe_function_digests="" if probe else None,
+        source=(
+            ProbeJobSource(function_digests="")
+            if probe
+            else LeaseJobSource(ir_path=str(Path("backend-ir.msgpack")))
+        ),
         backend_output=Path("output.wasm"),
         artifact_contract=contract,
         cache_key="same-key",
@@ -139,9 +146,9 @@ def test_wasm_requests_are_native_object_jobs_for_a_wasm32_triple(
             base, artifact_contract=contract, stdlib_object_cache_key=None
         )
     assert not any(key.startswith("wasm_") for key in job)
-    assert ("probe_cache_only" in job) is probe
-    assert ("ir_path" in job) is not probe
-    assert job.get("function_digests") == ("" if probe else None)
+    assert (job["source"]["kind"] == "probe") is probe
+    assert (job["source"]["kind"] == "lease") is not probe
+    assert job["source"].get("function_digests") == ("" if probe else None)
     assert "ir" not in job
 
 
@@ -168,8 +175,8 @@ def test_daemon_probe_and_full_request_preserve_cache_setup_contract(
     def request(socket_path, payload, **kwargs):
         job = json.loads(payload)["jobs"][0]
         jobs.append(job)
-        if job.get("probe_cache_only"):
-            assert job["function_digests"] == ""
+        if job["source"]["kind"] == "probe":
+            assert job["source"]["function_digests"] == ""
             return {
                 "ok": True,
                 "jobs": [
@@ -181,7 +188,7 @@ def test_daemon_probe_and_full_request_preserve_cache_setup_contract(
                     }
                 ],
             }, None
-        lease = Path(job["ir_path"])
+        lease = Path(job["source"]["ir_path"])
         assert msgpack.unpackb(lease.read_bytes(), raw=False) == {
             "function_bodies": [],
             "function_digests": b"",
@@ -325,10 +332,12 @@ def test_daemon_client_ships_only_the_bodies_the_daemon_lacks(
 
     def request(socket_path, payload, **kwargs):
         job = json.loads(payload)["jobs"][0]
-        if job.get("probe_cache_only"):
-            assert job["function_digests"] == program.digest_hex()
+        if job["source"]["kind"] == "probe":
+            assert job["source"]["function_digests"] == program.digest_hex()
         else:
-            lease = msgpack.unpackb(Path(job["ir_path"]).read_bytes(), raw=False)
+            lease = msgpack.unpackb(
+                Path(job["source"]["ir_path"]).read_bytes(), raw=False
+            )
             assert lease["function_digests"] == bytes.fromhex(program.digest_hex())
             positions = [bodies.index(body) for body in lease["function_bodies"]]
             shipped.append(positions)
@@ -345,13 +354,13 @@ def test_daemon_client_ships_only_the_bodies_the_daemon_lacks(
             emitted = b"independent emitted bytes"
             (tmp_path / "output.wasm").write_bytes(emitted)
             consumed = (
-                Path(job["ir_path"]).read_bytes()
-                if "ir_path" in job
+                Path(job["source"]["ir_path"]).read_bytes()
+                if job["source"]["kind"] == "lease"
                 else b"original lease"
             )
             digests = (
                 msgpack.unpackb(consumed, raw=False)["function_digests"].hex()
-                if "ir_path" in job
+                if job["source"]["kind"] == "lease"
                 else ""
             )
             row["origin"] = {
@@ -732,7 +741,7 @@ def test_daemon_origin_is_checked_at_actual_output_consumer(
 
     def request(_socket, data, **_kwargs):
         job = json.loads(data)["jobs"][0]
-        if not cached and job.get("probe_cache_only"):
+        if not cached and (job["source"]["kind"] == "probe"):
             return {
                 "ok": True,
                 "jobs": [
@@ -744,7 +753,9 @@ def test_daemon_origin_is_checked_at_actual_output_consumer(
                     }
                 ],
             }, None
-        consumed = prior_input if cached else Path(job["ir_path"]).read_bytes()
+        consumed = (
+            prior_input if cached else Path(job["source"]["ir_path"]).read_bytes()
+        )
         output.write_bytes(b"independently emitted artifact")
         origin = {
             "schema": "molt.backend-emission-origin.v2",
@@ -755,7 +766,7 @@ def test_daemon_origin_is_checked_at_actual_output_consumer(
                 "function_digests": msgpack.unpackb(consumed, raw=False)[
                     "function_digests"
                 ].hex()
-                if "ir_path" in job
+                if job["source"]["kind"] == "lease"
                 else "",
             },
             "output": identity(output.read_bytes()),
@@ -911,7 +922,7 @@ def test_daemon_origin_native_workers_follow_actual_archive_members(
 
     def request(_socket, data, **_kwargs):
         job = json.loads(data)["jobs"][0]
-        if not cached and job.get("probe_cache_only"):
+        if not cached and (job["source"]["kind"] == "probe"):
             return {
                 "ok": True,
                 "jobs": [
@@ -924,7 +935,9 @@ def test_daemon_origin_native_workers_follow_actual_archive_members(
                 ],
             }, None
         consumed = (
-            b"original archive input" if cached else Path(job["ir_path"]).read_bytes()
+            b"original archive input"
+            if cached
+            else Path(job["source"]["ir_path"]).read_bytes()
         )
         # Independently frame two archive members, using the existing archive fixture.
         members = []
@@ -977,7 +990,7 @@ def test_daemon_origin_native_workers_follow_actual_archive_members(
                 "function_digests": msgpack.unpackb(consumed, raw=False)[
                     "function_digests"
                 ].hex()
-                if "ir_path" in job
+                if job["source"]["kind"] == "lease"
                 else "",
             },
             "output": identity(output.read_bytes()),

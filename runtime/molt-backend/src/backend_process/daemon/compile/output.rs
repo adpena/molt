@@ -40,16 +40,12 @@ mod tests {
     use std::sync::Arc;
 
     fn output_key(source: &str) -> Arc<DaemonCacheKey> {
-        let mut request = DaemonJobRequest::from_json_value(
-            &serde_json::json!({
+        let mut request = DaemonJobRequest::admit_json(
+            &serde_json::json!({"skip_module_output_if_synced": false, "skip_function_output_if_synced": false, 
                 "id": "job0",
                 "output": "unused",
                 "cache_key": source,
-                "probe_cache_only": true,
-                "function_digests": ""
-            }),
-            "job",
-        )
+                "source": {"kind": "probe", "function_digests": ""}}))
         .unwrap();
         let DaemonArtifactCacheKeys { module, .. } =
             request.take_artifact_cache_keys(&Default::default());

@@ -88,21 +88,17 @@ fn daemon_native_object_contract_is_checked_before_cached_or_probe_admission() {
         for warm in [false, true] {
             let cache = DaemonCache::new(None);
             let output = root.join(format!("object-{probe}-{warm}.o"));
-            let mut value = serde_json::json!({
+            let mut value = serde_json::json!({"skip_module_output_if_synced": false, "skip_function_output_if_synced": false,
                 "id": "invalid-object", "native_output_kind": "object",
-                "output": output.to_string_lossy(), "cache_key": "same", "probe_cache_only": probe
+                "output": output.to_string_lossy(), "cache_key": "same",
             });
-            if probe {
-                value["function_digests"] = "".into();
-            }
-            if !probe {
-                value["ir_path"] = root
-                    .join("absent-ir.msgpack")
-                    .to_string_lossy()
-                    .as_ref()
-                    .into();
-            }
-            let job = DaemonJobRequest::from_json_value(&value, "job").expect("parse job");
+            value["source"] = if probe {
+                serde_json::json!({"kind": "probe", "function_digests": ""})
+            } else {
+                serde_json::json!({"kind": "lease",
+                    "ir_path": root.join("absent-ir.msgpack").to_string_lossy()})
+            };
+            let job = DaemonJobRequest::admit_json(&value).expect("parse job");
             if warm {
                 seed_daemon_cache(&cache, &environment, &job.target, "same", b"cached object");
             }
@@ -143,14 +139,14 @@ fn daemon_cache_artifact_kinds_cannot_alias_even_for_equal_caller_keys() {
         ("archive", b"archive".as_slice()),
     ] {
         let output = root.join(kind);
-        let request = serde_json::json!({"id":kind, "native_output_kind":kind, "output":output.to_string_lossy(), "cache_key":"same", "function_cache_key":"same-functions", "probe_cache_only":true, "function_digests": ""});
-        let job = DaemonJobRequest::from_json_value(&request, "job").expect("parse job");
+        let request = serde_json::json!({"skip_module_output_if_synced": false, "skip_function_output_if_synced": false, "id":kind, "native_output_kind":kind, "output":output.to_string_lossy(), "cache_key":"same", "function_cache_key":"same-functions", "source": {"kind": "probe", "function_digests": ""}});
+        let job = DaemonJobRequest::admit_json(&request).expect("parse job");
         let miss = compile_single_job(&Default::default(), job, &cache);
         assert!(
             miss.missing_functions.is_some(),
             "other artifact kinds cannot satisfy this cache probe"
         );
-        let job = DaemonJobRequest::from_json_value(&request, "job").expect("parse replay job");
+        let job = DaemonJobRequest::admit_json(&request).expect("parse replay job");
         seed_daemon_cache(
             &cache,
             &Default::default(),
@@ -184,7 +180,10 @@ fn assert_compiled_cache_target_isolation(
         request["cache_key"] = if tier == "module" { "same" } else { "" }.into();
         request["function_cache_key"] = if tier == "function" { "same" } else { "" }.into();
         let lease = root.join(format!("{tier}-input.msgpack"));
-        request["ir_path"] = write_daemon_ir_fixture(
+        request["skip_module_output_if_synced"] = false.into();
+        request["skip_function_output_if_synced"] = false.into();
+        request["source"]["kind"] = "lease".into();
+        request["source"]["ir_path"] = write_daemon_ir_fixture(
             &lease,
             &serde_json::json!({
                 "functions": [{
@@ -196,7 +195,7 @@ fn assert_compiled_cache_target_isolation(
         )
         .into();
         let compile = |value: &serde_json::Value| {
-            let mut job = DaemonJobRequest::from_json_value(value, "job").expect("parse job");
+            let mut job = DaemonJobRequest::admit_json(value).expect("parse job");
             job.config_namespace = Some("same-config".to_string());
             compile_single_job(&Default::default(), job, &cache)
         };
@@ -209,9 +208,7 @@ fn assert_compiled_cache_target_isolation(
         let expected = std::fs::read(&original).expect("compiled output");
         assert!(!expected.is_empty());
         std::fs::remove_file(&lease).expect("retire producer lease");
-        request.as_object_mut().unwrap().remove("ir_path");
-        request["probe_cache_only"] = true.into();
-        request["function_digests"] = "".into();
+        request["source"] = serde_json::json!({"kind": "probe", "function_digests": ""});
         for (index, (field, value)) in alternatives.iter().enumerate() {
             let output = root.join(format!("{tier}-different-{index}"));
             let mut changed = request.clone();
@@ -721,14 +718,14 @@ fn daemon_diagnostics_bypass_warm_module_and_function_cache_entries() {
             ] {
                 let environment = cache_environment(settings);
                 let output = root.join(format!("{kind}-{tier}-{case}"));
-                let request = serde_json::json!({
+                let request = serde_json::json!({"skip_module_output_if_synced": false, "skip_function_output_if_synced": false,
                     "id": case,
                     "output": output.to_string_lossy(),
                     "cache_key": "module", "function_cache_key": "function",
-                    "probe_cache_only": true, "function_digests": "",
+                    "source": {"kind": "probe", "function_digests": ""},
                     "native_output_kind": kind,
                 });
-                let job = DaemonJobRequest::from_json_value(&request, "job").expect("parse probe");
+                let job = DaemonJobRequest::admit_json(&request).expect("parse probe");
                 seed_daemon_cache(&cache, &environment, &job.target, tier, b"cached output");
                 let result = compile_single_job(&environment, job, &cache);
                 assert!(result.ok, "{kind}/{tier}/{case}: {:?}", result.message);
@@ -770,13 +767,13 @@ fn concurrent_requests_for_one_artifact_compile_it_once() {
             "version": BACKEND_DAEMON_PROTOCOL_VERSION,
             "config_digest": "single-flight",
             "env": {},
-            "jobs": [{
+            "jobs": [{"skip_module_output_if_synced": false, "skip_function_output_if_synced": false,
                 "id": "job0",
                 "native_output_kind": "archive",
                 "output": output.to_string_lossy(),
                 "cache_key": "module",
                 "function_cache_key": "function",
-                "ir_path": write_daemon_ir_fixture(&output.with_extension("msgpack"), &serde_json::json!({
+                "source": {"kind": "lease", "ir_path": write_daemon_ir_fixture(&output.with_extension("msgpack"), &serde_json::json!({
                     "functions": [
                         {"return_abi": "void", "name": "molt_main", "params": [], "ops": [
                             {"kind": "call", "s_value": "helper"}, {"kind": "ret_void"}
@@ -784,8 +781,7 @@ fn concurrent_requests_for_one_artifact_compile_it_once() {
                         {"return_abi": "void", "name": "helper", "params": [], "ops": [{"kind": "ret_void"}]}
                     ],
                     "profile": null
-                }))
-            }]
+                }))}}]
         })
     };
     let cache = Arc::new(DaemonCache::new(None));
@@ -868,13 +864,11 @@ fn daemon_messagepack_lease_rejects_suffix_before_output_publication() {
         let mut bytes = frame.to_vec();
         bytes.extend_from_slice(suffix);
         std::fs::write(&lease, bytes).unwrap();
-        let job = DaemonJobRequest::from_json_value(
-            &serde_json::json!({
+        let job = DaemonJobRequest::admit_json(
+            &serde_json::json!({"skip_module_output_if_synced": false, "skip_function_output_if_synced": false, 
                 "id":"lease-frame", "output":output.to_str().unwrap(),
-                "cache_key":"", "ir_path":lease.to_str().unwrap(),
-            }),
-            "job",
-        )
+                "cache_key":"", "source": {"kind": "lease", "ir_path": lease.to_str().unwrap()},
+            }))
         .unwrap();
         let response = compile_single_job(&Default::default(), job, &DaemonCache::new(None));
         assert!(!response.ok && !response.cached && !response.output_written);
@@ -896,13 +890,11 @@ fn daemon_rejects_retired_json_lease_without_replacing_output() {
     let output = root.join("output.o");
     std::fs::write(&lease, b"{\"functions\":[]}").unwrap();
     std::fs::write(&output, b"previous output").unwrap();
-    let job = DaemonJobRequest::from_json_value(
-        &serde_json::json!({
+    let job = DaemonJobRequest::admit_json(
+        &serde_json::json!({"skip_module_output_if_synced": false, "skip_function_output_if_synced": false, 
             "id":"retired-json", "output":output.to_str().unwrap(),
-            "cache_key":"", "ir_path":lease.to_str().unwrap(),
-        }),
-        "job",
-    )
+            "cache_key":"", "source": {"kind": "lease", "ir_path": lease.to_str().unwrap()},
+        }))
     .unwrap();
     let response = compile_single_job(&Default::default(), job, &DaemonCache::new(None));
     assert!(!response.ok && !response.cached && !response.output_written);
@@ -921,25 +913,26 @@ fn content_addressed_request(
     key: &str,
     lease: Option<&dyn Fn(usize) -> bool>,
 ) -> DaemonRequest {
-    let mut job = serde_json::json!({
+    let mut job = serde_json::json!({"skip_module_output_if_synced": false, "skip_function_output_if_synced": false,
         "id": key, "native_output_kind": "archive",
         "output": output.to_string_lossy(), "cache_key": key,
     });
     match lease {
         None => {
-            job["probe_cache_only"] = true.into();
-            job["function_digests"] = molt_ir::addressed_program::lease_function_digests(document)
-                .unwrap()
-                .iter()
-                .map(ToString::to_string)
-                .collect::<String>()
-                .into();
+            job["source"]["kind"] = "probe".into();
+            job["source"]["function_digests"] =
+                molt_ir::addressed_program::lease_function_digests(document)
+                    .unwrap()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<String>()
+                    .into();
         }
         Some(ship) => {
             let path = output.with_extension(format!("{key}.msgpack"));
             let bytes = molt_ir::addressed_program::encode_lease(document, ship).unwrap();
             std::fs::write(&path, bytes).unwrap();
-            job["ir_path"] = path.to_string_lossy().as_ref().into();
+            job["source"] = serde_json::json!({"kind": "lease", "ir_path": path.to_string_lossy()});
         }
     }
     let request = serde_json::json!({

@@ -17,6 +17,7 @@ structural test keeps the family closed for every module under ``src/molt``.
 
 from __future__ import annotations
 
+from molt.backend_protocol_generated import LeaseJobSource
 from molt.compilation_target import admit_target, target_name
 
 import ast
@@ -323,7 +324,7 @@ def test_daemon_requests_carry_the_selection_not_the_process_environment(
     from tests.cli.native_link_test_support import transport_codegen_binding
 
     payload, error = backend_execution._backend_daemon_compile_request_bytes(
-        ir_path=Path("backend-ir.msgpack"),
+        source=LeaseJobSource(ir_path=str(Path("backend-ir.msgpack"))),
         backend_output=Path("out.wasm"),
         artifact_contract=resolve_backend_artifact_contract(
             target=admit_target("wasm"), emit_mode="wasm"

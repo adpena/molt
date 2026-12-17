@@ -43,13 +43,13 @@ fn daemon_request_with_env_preserves_user_entry_archive() {
             "MOLT_RUNTIME_CALLABLE_SYMBOLS": runtime_symbols.to_string_lossy(),
             "MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256": runtime_digest,
         },
-        "jobs": [{
+        "jobs": [{"skip_module_output_if_synced": false, "skip_function_output_if_synced": false,
             "id": "job0",
             "native_output_kind": "archive",
             "output": output.to_string_lossy(),
             "cache_key": "module",
             "function_cache_key": "function",
-            "ir_path": write_daemon_ir_fixture(&tmp_dir.join("input.msgpack"), &serde_json::json!({
+            "source": {"kind": "lease", "ir_path": write_daemon_ir_fixture(&tmp_dir.join("input.msgpack"), &serde_json::json!({
                 "functions": [
                     {"return_abi": "void", "name": "molt_main", "params": [], "ops": [{"kind": "call", "s_value": "demo__module"}]},
                     {"return_abi": "void", "name": "demo__module", "module": "demo", "params": [], "ops": [{"kind": "call_internal", "s_value": "molt_init_sys"}, {"kind": "ret_void"}]},
@@ -58,8 +58,7 @@ fn daemon_request_with_env_preserves_user_entry_archive() {
                     {"return_abi": "void", "name": "molt_init_sys", "module": "sys", "params": [], "ops": [{"kind": "ret_void"}]}
                 ],
                 "profile": null
-            }))
-        }]
+            }))}}]
     });
 
     let request = DaemonRequest::from_json_bytes(
@@ -251,12 +250,8 @@ fn daemon_request_with_env_preserves_user_entry_archive() {
 
     // Probe-only reuse serves the application from daemon memory while the
     // entry it links is present, and leaves the entry unchanged.
-    request_json["jobs"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("ir_path");
-    request_json["jobs"][0]["probe_cache_only"] = true.into();
-    request_json["jobs"][0]["function_digests"] = "".into();
+    request_json["jobs"][0]["source"] =
+        serde_json::json!({"kind": "probe", "function_digests": ""});
     let destination = tmp_dir.join("probed.a");
     request_json["jobs"][0]["output"] = destination.to_string_lossy().as_ref().into();
     let hit = run_request(&request_json, &cache);
@@ -456,7 +451,7 @@ fn concurrent_builds_of_one_shared_stdlib_entry_compile_it_once() {
                 "MOLT_RUNTIME_CALLABLE_SYMBOLS": runtime_symbols.to_string_lossy(),
                 "MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256": runtime_digest,
             },
-            "jobs": [{
+            "jobs": [{"skip_module_output_if_synced": false, "skip_function_output_if_synced": false,
                 "id": format!("job{index}"),
                 "native_output_kind": "archive",
                 "output": tmp_dir.join(format!("app-{index}.a")).to_string_lossy(),
@@ -464,7 +459,7 @@ fn concurrent_builds_of_one_shared_stdlib_entry_compile_it_once() {
                 // application and prepares the shared stdlib entry.
                 "cache_key": format!("module-{index}"),
                 "function_cache_key": format!("function-{index}"),
-                "ir_path": write_daemon_ir_fixture(&tmp_dir.join(format!("input-{index}.msgpack")), &serde_json::json!({
+                "source": {"kind": "lease", "ir_path": write_daemon_ir_fixture(&tmp_dir.join(format!("input-{index}.msgpack")), &serde_json::json!({
                     "functions": [
                         {"return_abi": "void", "name": "molt_main", "params": [], "ops": [{"kind": "call", "s_value": "demo__module"}]},
                         {"return_abi": "void", "name": "demo__module", "module": "demo", "params": [], "ops": [{"kind": "call_internal", "s_value": "molt_init_sys"}, {"kind": "ret_void"}]},
@@ -473,8 +468,7 @@ fn concurrent_builds_of_one_shared_stdlib_entry_compile_it_once() {
                         {"return_abi": "void", "name": "molt_init_sys", "module": "sys", "params": [], "ops": [{"kind": "ret_void"}]}
                     ],
                     "profile": null
-                }))
-            }]
+                }))}}]
         })
     };
     let cache = Arc::new(DaemonCache::new(None));

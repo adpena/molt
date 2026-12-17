@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from molt.backend_protocol_generated import LeaseJobSource, ProbeJobSource
 from molt._wasm_abi_generated import compiled_execution_symbol
 
 from molt.compilation_target import admit_target
@@ -746,8 +747,11 @@ def test_callable_dispatch_and_all_cache_tiers_are_operation_owned(
 
     for probe in (True, False):
         payload, error = backend_execution._backend_daemon_compile_request_bytes(
-            ir_path=None if probe else Path("backend-ir.msgpack"),
-            probe_function_digests="" if probe else None,
+            source=(
+                ProbeJobSource(function_digests="")
+                if probe
+                else LeaseJobSource(ir_path=str(Path("backend-ir.msgpack")))
+            ),
             backend_output=tmp_path / "out.a",
             artifact_contract=resolve_backend_artifact_contract(
                 target=admit_target("native"), emit_mode="bin"
@@ -850,7 +854,7 @@ def test_absent_binding_cannot_inherit_ambient_callable_inputs(tmp_path, monkeyp
     monkeypatch.setenv("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256", "b" * 64)
     assert backend_execution._backend_codegen_env_digest(is_wasm=False) == baseline
     payload, error = backend_execution._backend_daemon_compile_request_bytes(
-        ir_path=Path("backend-ir.msgpack"),
+        source=LeaseJobSource(ir_path=str(Path("backend-ir.msgpack"))),
         backend_output=tmp_path / "probe.o",
         artifact_contract=resolve_backend_artifact_contract(
             target=admit_target("native"), emit_mode="obj"

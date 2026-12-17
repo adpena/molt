@@ -20,38 +20,12 @@ fn read_daemon_request_bytes_rejects_oversized_request() {
     );
 }
 
-#[cfg(feature = "native-backend")]
-#[test]
-fn daemon_request_parse_applies_boolean_defaults() {
-    let frame = serde_json::to_vec(&serde_json::json!({
-        "version": BACKEND_DAEMON_PROTOCOL_VERSION,
-        "jobs": [{
-            "id": "job0", "output": "/tmp/out.o",
-            "cache_key": "module", "ir_path": "/tmp/molt-ir.msgpack",
-        }],
-    }))
-    .unwrap();
-    let request =
-        DaemonRequest::from_json_bytes(&Default::default(), &frame).expect("request parse");
-    let job = request.jobs.expect("job list").pop().expect("job");
-    assert_eq!(
-        job.target,
-        DaemonJobTarget::Native(NativeTargetOptions::default())
-    );
-    assert!(!job.skip_module_output_if_synced);
-    assert!(!job.skip_function_output_if_synced);
-    assert_eq!(
-        job.ir_source,
-        DaemonIrSource::Lease("/tmp/molt-ir.msgpack".to_owned())
-    );
-}
-
 #[test]
 fn daemon_request_parse_accepts_a_probe_without_ir_custody() {
     let frame = serde_json::to_vec(&serde_json::json!({
         "version": BACKEND_DAEMON_PROTOCOL_VERSION,
-        "jobs": [{
-            "id": "probe", "output": "unused", "cache_key": "module", "probe_cache_only": true, "function_digests": "",
+        "jobs": [{"skip_module_output_if_synced": false, "skip_function_output_if_synced": false, 
+            "id": "probe", "output": "unused", "cache_key": "module", "source": {"kind": "probe", "function_digests": ""},
         }],
     }))
     .unwrap();
@@ -103,8 +77,8 @@ fn daemon_response_payload_omits_false_optional_fields() {
 fn daemon_control_requires_a_complete_request_frame() {
     let frame = serde_json::to_vec(&serde_json::json!({
         "version": BACKEND_DAEMON_PROTOCOL_VERSION,
-        "jobs": [{
-            "id": "frame", "output": "unused", "cache_key": "frame", "ir_path": "unopened.msgpack",
+        "jobs": [{"skip_module_output_if_synced": false, "skip_function_output_if_synced": false, 
+            "id": "frame", "output": "unused", "cache_key": "frame", "source": {"kind": "lease", "ir_path": "unopened.msgpack"},
         }],
     }))
     .unwrap();

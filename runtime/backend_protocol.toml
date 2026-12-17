@@ -7,14 +7,17 @@
 # One request or response is one JSON line; the daemon socket and the stdio
 # child (`molt-backend --stdio`) carry the same lines (backend_compile_daemon.md).
 #
-# Field types: bool, u8, u32, u64, str, a declared struct or enum name, `T?`
-# (absent is null) and `[T]` (an array). Enum variants are snake_case wire
-# spellings. Every struct refuses unknown fields on both sides.
+# Field types: bool, u8, u32, u64, str, a declared struct, enum or union name,
+# `T?` (absent is null) and `[T]` (an array). Enum variants are snake_case wire
+# spellings. A union is a closed choice of structs; its `kind` field names the
+# variant, and each struct belongs to one union. Every struct refuses unknown
+# fields on both sides.
 #
-# The compile request and response envelopes (`jobs`, `health`, ...) are still
-# hand-written on both sides; HF-994 migrates them here.
+# The compile request and response envelopes (`health`, the request's
+# operation, ...) are still hand-written on both sides; HF-994 migrates them
+# here. A compile job is already a schema type (`CompileJobRequest`).
 
-version = 50
+version = 51
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -1387,6 +1390,51 @@ fields = [
   { name = "runtime_symbols", type = "[str]" },
   { name = "compiled_call_issue", type = "str?" },
   { name = "stdlib_body_positions", type = "[u32]" },
+]
+
+[[struct]]
+name = "LeaseJobSource"
+doc = "Compile the functions one content-addressed MessagePack lease names."
+fields = [
+  { name = "ir_path", type = "str" },
+]
+
+[[struct]]
+name = "ProbeJobSource"
+doc = "Answer from the caches only; a miss reports the bodies the resident store lacks."
+fields = [
+  { name = "function_digests", type = "str", doc = "The program's function digests, concatenated hex." },
+]
+
+[[struct]]
+name = "PreparedJobSource"
+doc = "Compile the program a link_prepare generation on this connection already holds."
+fields = [
+  { name = "generation", type = "u64" },
+]
+
+[[union]]
+name = "CompileJobSource"
+doc = "Where a compile job's IR comes from: exactly one source."
+variants = [
+  { name = "lease", struct = "LeaseJobSource" },
+  { name = "probe", struct = "ProbeJobSource" },
+  { name = "prepared", struct = "PreparedJobSource" },
+]
+
+[[struct]]
+name = "CompileJobRequest"
+doc = "One native compile job. A wasm32 program is a native job that names its target triple."
+fields = [
+  { name = "id", type = "str" },
+  { name = "output", type = "str" },
+  { name = "target_triple", type = "str?" },
+  { name = "native_output_kind", type = "str?", doc = "`object` or `archive`; absent means object." },
+  { name = "cache_key", type = "str", doc = "Empty disables the module cache tier." },
+  { name = "function_cache_key", type = "str?" },
+  { name = "skip_module_output_if_synced", type = "bool" },
+  { name = "skip_function_output_if_synced", type = "bool" },
+  { name = "source", type = "CompileJobSource" },
 ]
 
 [[struct]]

@@ -2,10 +2,8 @@ use super::model::{DaemonArtifactCacheKeys, DaemonIrSource, DaemonJobRequest};
 use std::sync::Arc;
 
 fn job(module: &str, function: Option<&str>) -> DaemonJobRequest {
-    DaemonJobRequest::from_json_value(
-        &serde_json::json!({"id":"job", "output":"unused", "cache_key":module, "function_cache_key":function, "probe_cache_only":true, "function_digests": ""}),
-        "job",
-    )
+    DaemonJobRequest::admit_json(
+        &serde_json::json!({"skip_module_output_if_synced": false, "skip_function_output_if_synced": false, "id":"job", "output":"unused", "cache_key":module, "function_cache_key":function, "source": {"kind": "probe", "function_digests": ""}}))
     .expect("valid job")
 }
 
@@ -94,8 +92,8 @@ fn namespace_is_structural_and_transport_fields_do_not_change_identity() {
 #[cfg(feature = "native-backend")]
 #[test]
 fn native_target_and_output_kind_both_scope_identity() {
-    let base = serde_json::json!({"id":"job", "output":"unused", "cache_key":"same", "probe_cache_only":true, "function_digests": ""});
-    let expected = DaemonJobRequest::from_json_value(&base, "job")
+    let base = serde_json::json!({"skip_module_output_if_synced": false, "skip_function_output_if_synced": false, "id":"job", "output":"unused", "cache_key":"same", "source": {"kind": "probe", "function_digests": ""}});
+    let expected = DaemonJobRequest::admit_json(&base)
         .unwrap()
         .take_artifact_cache_keys(&Default::default());
     for (field, value) in [
@@ -106,7 +104,7 @@ fn native_target_and_output_kind_both_scope_identity() {
         changed[field] = value.into();
         assert_ne!(
             expected,
-            DaemonJobRequest::from_json_value(&changed, "job")
+            DaemonJobRequest::admit_json(&changed)
                 .unwrap()
                 .take_artifact_cache_keys(&Default::default()),
             "{field}"

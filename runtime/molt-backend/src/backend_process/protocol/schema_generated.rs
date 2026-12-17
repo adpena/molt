@@ -1520,6 +1520,45 @@ pub(crate) struct LinkPrepareResponse {
     pub(crate) stdlib_body_positions: Vec<u32>,
 }
 
+/// Compile the functions one content-addressed MessagePack lease names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LeaseJobSource {
+    pub(crate) ir_path: String,
+}
+
+/// Answer from the caches only; a miss reports the bodies the resident store lacks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProbeJobSource {
+    /// The program's function digests, concatenated hex.
+    pub(crate) function_digests: String,
+}
+
+/// Compile the program a link_prepare generation on this connection already holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PreparedJobSource {
+    pub(crate) generation: u64,
+}
+
+/// One native compile job. A wasm32 program is a native job that names its target triple.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CompileJobRequest {
+    pub(crate) id: String,
+    pub(crate) output: String,
+    pub(crate) target_triple: Option<String>,
+    /// `object` or `archive`; absent means object.
+    pub(crate) native_output_kind: Option<String>,
+    /// Empty disables the module cache tier.
+    pub(crate) cache_key: String,
+    pub(crate) function_cache_key: Option<String>,
+    pub(crate) skip_module_output_if_synced: bool,
+    pub(crate) skip_function_output_if_synced: bool,
+    pub(crate) source: CompileJobSource,
+}
+
 /// Discard a held program after a failed or already satisfied build.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1534,4 +1573,13 @@ pub(crate) struct StoredSourceBody {
     pub(crate) source_key: String,
     pub(crate) size: u64,
     pub(crate) digest: String,
+}
+
+/// Where a compile job's IR comes from: exactly one source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum CompileJobSource {
+    Lease(LeaseJobSource),
+    Probe(ProbeJobSource),
+    Prepared(PreparedJobSource),
 }

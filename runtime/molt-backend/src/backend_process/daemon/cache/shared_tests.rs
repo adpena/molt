@@ -12,10 +12,8 @@ fn key_for(
     source: &str,
     environment: &molt_backend::backend_environment::BackendEnvironment,
 ) -> Arc<DaemonCacheKey> {
-    let mut job = DaemonJobRequest::from_json_value(
-        &serde_json::json!({"id":"flight", "output":"unused", "cache_key":source, "probe_cache_only":true, "function_digests": ""}),
-        "job",
-    )
+    let mut job = DaemonJobRequest::admit_json(
+        &serde_json::json!({"skip_module_output_if_synced": false, "skip_function_output_if_synced": false, "id":"flight", "output":"unused", "cache_key":source, "source": {"kind": "probe", "function_digests": ""}}))
     .expect("job");
     job.take_artifact_cache_keys(environment)
         .module
@@ -210,11 +208,9 @@ fn flights_for_different_keys_do_not_block_each_other() {
 fn same_source_different_target_has_independent_flight_state() {
     let cache = DaemonCache::new(None);
     let first = key("same");
-    let mut changed = DaemonJobRequest::from_json_value(
-        &serde_json::json!({"id":"flight", "output":"unused", "cache_key":"same", "probe_cache_only":true, "function_digests": "",
-            "wasm_data_base":4096, "target_triple":"aarch64-unknown-linux-gnu"}),
-        "job",
-    )
+    let mut changed = DaemonJobRequest::admit_json(
+        &serde_json::json!({"skip_module_output_if_synced": false, "skip_function_output_if_synced": false, "id":"flight", "output":"unused", "cache_key":"same", "source": {"kind": "probe", "function_digests": ""},
+            "target_triple":"aarch64-unknown-linux-gnu"}))
     .expect("changed target");
     let changed = changed
         .take_artifact_cache_keys(&Default::default())

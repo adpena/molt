@@ -259,13 +259,13 @@ fn daemon_batch_compile_keeps_user_module_chunk_stub_defined() {
             "MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256": runtime_digest,
             "MOLT_BACKEND_BATCH_SIZE": "1",
         },
-        "jobs": [{
+        "jobs": [{"skip_module_output_if_synced": false, "skip_function_output_if_synced": false,
             "id": "job0",
             "native_output_kind": "archive",
             "output": output.to_string_lossy(),
             "cache_key": "",
             "function_cache_key": "",
-            "ir_path": write_daemon_ir_fixture(&tmp_dir.join("batch-input.msgpack"), &serde_json::json!({
+            "source": {"kind": "lease", "ir_path": write_daemon_ir_fixture(&tmp_dir.join("batch-input.msgpack"), &serde_json::json!({
                 "functions": [
                     {"return_abi": "void", "name": "molt_main", "params": [], "ops": [
                         {"kind": "call", "s_value": "molt_init_demo"},
@@ -287,8 +287,7 @@ fn daemon_batch_compile_keeps_user_module_chunk_stub_defined() {
                     {"return_abi": "void", "name": "molt_init_sys", "module": "sys", "params": [], "ops": [{"kind": "ret_void"}]}
                 ],
                 "profile": null
-            }))
-        }]
+            }))}}]
     });
 
     let request = DaemonRequest::from_json_bytes(

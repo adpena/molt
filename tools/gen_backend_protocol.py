@@ -126,6 +126,20 @@ class Enum:
     variants: tuple[str, ...]
 
 
+# Every union names its variant in this field, on both sides.
+UNION_TAG = "kind"
+
+
+@dataclass(frozen=True, slots=True)
+class Union:
+    """A closed choice between structs, tagged on the wire by ``kind``."""
+
+    name: str
+    doc: str
+    # (snake_case wire spelling, struct name) per variant.
+    variants: tuple[tuple[str, str], ...]
+
+
 type ConstantType = Literal["u32", "i64", "str"]
 
 
@@ -144,6 +158,7 @@ class Schema:
     structs: tuple[Struct, ...]
     encoding: Encoding = "json"
     constants: tuple[Constant, ...] = ()
+    unions: tuple[Union, ...] = ()
     # SHA-256 of the TOML bytes: the MessagePack record binds it.
     digest: str = ""
 
@@ -236,7 +251,34 @@ def load_schema(
         constants.append(
             Constant(name, _string(row.get("doc"), f"{name}.doc"), kind, value)
         )
-    names = [item.name for item in (*enums, *structs)]
+    unions: list[Union] = []
+    struct_names = {struct.name: struct for struct in structs}
+    claimed: set[str] = set()
+    for row in data.get("union", []):
+        name = _string(row.get("name"), "union.name")
+        if encoding != "json":
+            raise SchemaError(f"union {name}: unions are JSON-only")
+        variants = []
+        for raw in row.get("variants", []):
+            spelling = _string(raw.get("name"), f"{name}.variant.name")
+            struct_name = _string(raw.get("struct"), f"{name}.{spelling}.struct")
+            struct = struct_names.get(struct_name)
+            if not _VARIANT.fullmatch(spelling) or struct is None:
+                raise SchemaError(f"union {name}: {spelling} names no struct")
+            if struct_name in claimed or any(
+                field.name == UNION_TAG for field in struct.fields
+            ):
+                raise SchemaError(
+                    f"union {name}: {struct_name} is in another union or has a {UNION_TAG} field"
+                )
+            claimed.add(struct_name)
+            variants.append((spelling, struct_name))
+        if len(variants) < 2 or len({v for v, _ in variants}) != len(variants):
+            raise SchemaError(f"union {name}: needs two or more unique variants")
+        unions.append(
+            Union(name, _string(row.get("doc"), f"{name}.doc"), tuple(variants))
+        )
+    names = [item.name for item in (*enums, *structs, *unions)]
     if len(set(names)) != len(names) or not all(_TYPE_NAME.fullmatch(n) for n in names):
         raise SchemaError("type names must be unique CamelCase names")
     known = set(names) | scalars
@@ -252,6 +294,7 @@ def load_schema(
         tuple(structs),
         encoding,
         tuple(constants),
+        tuple(unions),
         hashlib.sha256(
             b"".join([source_bytes, *(authority for _, authority in imported)])
         ).hexdigest(),
@@ -312,6 +355,19 @@ def render_rust(schema: Schema) -> str:
             lines += _doc_lines(field.doc, "    ///")
             lines.append(f"    pub(crate) {field.name}: {_rust_type(field.type)},")
         lines += ["}", ""]
+    for union in schema.unions:
+        lines += _doc_lines(union.doc, "///")
+        lines += [
+            "#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]",
+            f'#[serde(tag = "{UNION_TAG}", rename_all = "snake_case")]',
+            f"pub(crate) enum {union.name} {{",
+            *(
+                f"    {_camel(spelling)}({struct}),"
+                for spelling, struct in union.variants
+            ),
+            "}",
+            "",
+        ]
     return "\n".join(lines)
 
 
@@ -334,10 +390,20 @@ def render_python(schema: Schema) -> str:
             f"type {enum.name} = Literal[{variants}]",
             "",
         ]
+    tags = {
+        struct: spelling
+        for union in schema.unions
+        for spelling, struct in union.variants
+    }
     for struct in schema.structs:
+        tag = (
+            f', tag="{tags[struct.name]}", tag_field="{UNION_TAG}"'
+            if struct.name in tags
+            else ""
+        )
         lines += [
             "",
-            f"class {struct.name}(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):",
+            f"class {struct.name}(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True{tag}):",
             f'    """{struct.doc}"""',
             "",
         ]
@@ -345,6 +411,9 @@ def render_python(schema: Schema) -> str:
             lines += _doc_lines(field.doc, "    #")
             lines.append(f"    {field.name}: {_python_type(field.type)}")
         lines.append("")
+    for union in schema.unions:
+        members = " | ".join(struct for _, struct in union.variants)
+        lines += [*_doc_lines(union.doc, "#"), f"type {union.name} = {members}", ""]
     return "\n".join(lines)
 
 

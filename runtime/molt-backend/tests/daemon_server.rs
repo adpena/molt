@@ -283,14 +283,13 @@ fn native_compile_request(
         "version": PROTOCOL_VERSION,
         "config_digest": "daemon-server-test",
         "env": env,
-        "jobs": [{
+        "jobs": [{"skip_module_output_if_synced": false, "skip_function_output_if_synced": false,
             "id": key,
             "native_output_kind": "archive",
             "output": output.to_string_lossy(),
             "cache_key": key,
             "function_cache_key": format!("{key}-functions"),
-            "ir_path": lease.to_string_lossy()
-        }]
+            "source": {"kind": "lease", "ir_path": lease.to_string_lossy()}}]
     })
 }
 
@@ -404,12 +403,8 @@ fn daemon_origin_tracks_production_workers_and_original_cache_entry() {
         }
         // These cache probes carry no IR. The original compiler processes have
         // exited for batched jobs; a serving daemon must not replace their origin.
-        request["jobs"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("ir_path");
-        request["jobs"][0]["probe_cache_only"] = true.into();
-        request["jobs"][0]["function_digests"] = expected.into();
+        request["jobs"][0]["source"] =
+            serde_json::json!({"kind": "probe", "function_digests": expected});
         for tier in ["module", "function"] {
             let replay = daemon.dir.join(format!("{key}-{tier}.artifact"));
             request["jobs"][0]["output"] = replay.to_string_lossy().as_ref().into();
@@ -430,7 +425,7 @@ fn daemon_origin_tracks_production_workers_and_original_cache_entry() {
             assert_eq!(synced["jobs"][0]["output_written"], false);
             assert_eq!(synced["jobs"][0]["origin"], origin);
             assert!(!replay.exists());
-            request["jobs"][0].as_object_mut().unwrap().remove(&flag);
+            request["jobs"][0][&flag] = false.into();
         }
     }
 }
@@ -441,7 +436,7 @@ fn held_link_generation_compiles_without_reopening_program_lease() {
     let mut client = daemon.connect();
     let output = daemon.dir.join("prepared.a");
     let mut job_request = native_compile_request(&output, "prepared", serde_json::json!({}));
-    let lease = job_request["jobs"][0]["ir_path"]
+    let lease = job_request["jobs"][0]["source"]["ir_path"]
         .as_str()
         .expect("IR lease in request")
         .to_owned();
@@ -464,10 +459,8 @@ fn held_link_generation_compiles_without_reopening_program_lease() {
     assert_eq!(report["runtime_symbols"], serde_json::json!([]));
     assert_eq!(report["compiled_call_issue"], serde_json::Value::Null);
 
-    let job = job_request["jobs"][0].as_object_mut().unwrap();
-    job.remove("ir_path")
-        .expect("discard path from commit request");
-    job.insert("prepared_generation".into(), generation.into());
+    job_request["jobs"][0]["source"] =
+        serde_json::json!({"kind": "prepared", "generation": generation});
     std::fs::remove_file(&lease).expect("commit cannot reopen the lease");
 
     let foreign = daemon.connect().request(job_request.clone());
@@ -499,7 +492,7 @@ fn stdio_held_link_generation_compiles_without_reopening_program_lease() {
     std::fs::create_dir_all(&dir).expect("create hosted test directory");
     let output = dir.join("stdio.a");
     let mut job_request = native_compile_request(&output, "stdio", serde_json::json!({}));
-    let lease = job_request["jobs"][0]["ir_path"]
+    let lease = job_request["jobs"][0]["source"]["ir_path"]
         .as_str()
         .expect("IR lease in request")
         .to_owned();
@@ -533,10 +526,8 @@ fn stdio_held_link_generation_compiles_without_reopening_program_lease() {
     let generation = prepared["link_prepare"]["generation"]
         .as_u64()
         .expect("complete prepared generation");
-    let job = job_request["jobs"][0].as_object_mut().unwrap();
-    job.remove("ir_path")
-        .expect("discard path from commit request");
-    job.insert("prepared_generation".into(), generation.into());
+    job_request["jobs"][0]["source"] =
+        serde_json::json!({"kind": "prepared", "generation": generation});
     std::fs::remove_file(&lease).expect("commit cannot reopen the lease");
 
     let submitted = request(job_request.clone());

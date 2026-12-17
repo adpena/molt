@@ -28,6 +28,7 @@ from molt.cli import backend_binary as _backend_binary
 from molt.cli import backend_cache_setup as _backend_cache_setup
 from molt.cli import factgraph as _factgraph
 from molt.cli.function_references import FunctionReferenceIndex
+from molt.backend_protocol_generated import PreparedJobSource
 from molt.cli.link_preparation import HeldBackendProgram
 from molt.cli.syntax_facts import SyntaxFactsError
 from molt.cli.backend_artifact_contract import (
@@ -1024,8 +1025,7 @@ def _execute_backend_compile(
                     command="build",
                 )
             request, error = _backend_daemon_compile_request_bytes(
-                ir_path=None,
-                prepared_generation=linked.generation,
+                source=PreparedJobSource(generation=linked.generation),
                 backend_output=backend_output,
                 artifact_contract=cache_setup.artifact_contract,
                 cache_key=cache_key,

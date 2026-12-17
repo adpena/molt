@@ -5,6 +5,7 @@ from tests.cli.frontend_test_support import prepare_entry_analysis
 from tests.build_record_launcher import reported_launch_products
 from tests.application_entry_support import fixture_application_entries
 
+from molt.backend_protocol_generated import LeaseJobSource, ProbeJobSource
 from molt.compiler_analysis.python_function_kind import FunctionKind
 
 from tests.source_declaration_support import module_function
@@ -20295,8 +20296,8 @@ def test_execute_backend_compile_defers_full_daemon_request_encode_until_probe_m
     def fake_request_bytes(**kwargs: object) -> tuple[bytes | None, str | None]:
         request_encode_calls.append(
             (
-                kwargs["ir_path"] is None,
-                kwargs["ir_path"] is not None,
+                isinstance(kwargs["source"], ProbeJobSource),
+                isinstance(kwargs["source"], LeaseJobSource),
             )
         )
         return (
@@ -20420,8 +20421,8 @@ def test_execute_backend_compile_keeps_probe_path_across_daemon_restart(
     def fake_request_bytes(**kwargs: object) -> tuple[bytes | None, str | None]:
         request_encode_calls.append(
             (
-                kwargs["ir_path"] is None,
-                kwargs["ir_path"] is not None,
+                isinstance(kwargs["source"], ProbeJobSource),
+                isinstance(kwargs["source"], LeaseJobSource),
             )
         )
         return (
@@ -21015,7 +21016,7 @@ def test_backend_daemon_compile_request_partition_env_obeys_artifact_contract(
         monkeypatch.setenv(key, "stale-ambient-value")
     monkeypatch.setenv("MOLT_ENTRY_MODULE", "ambient.entry")
     request_bytes, error = BACKEND_EXECUTION._backend_daemon_compile_request_bytes(
-        ir_path=Path("backend-ir.msgpack"),
+        source=LeaseJobSource(ir_path=str(Path("backend-ir.msgpack"))),
         backend_output=backend_output,
         artifact_contract=resolve_backend_artifact_contract(
             target=admit_target("native"), emit_mode=emit_mode
@@ -21075,7 +21076,7 @@ def test_backend_daemon_compile_request_can_use_path_backed_ir_lease(
     )
 
     request_bytes, error = BACKEND_EXECUTION._backend_daemon_compile_request_bytes(
-        ir_path=ir_path,
+        source=LeaseJobSource(ir_path=str(ir_path)),
         backend_output=backend_output,
         artifact_contract=resolve_backend_artifact_contract(
             target=admit_target("native"), emit_mode="obj"
@@ -21094,7 +21095,7 @@ def test_backend_daemon_compile_request_can_use_path_backed_ir_lease(
     assert error is None
     assert request_bytes is not None
     job = json.loads(request_bytes)["jobs"][0]
-    assert job["ir_path"] == str(ir_path)
+    assert job["source"]["ir_path"] == str(ir_path)
     assert "ir" not in job
 
 
@@ -21104,8 +21105,11 @@ def test_backend_daemon_compile_request_selects_exact_compile_or_probe_state(
     probe: bool,
 ) -> None:
     request_bytes, error = BACKEND_EXECUTION._backend_daemon_compile_request_bytes(
-        ir_path=None if probe else tmp_path / "backend-ir.msgpack",
-        probe_function_digests=("cd" * 32) if probe else None,
+        source=(
+            ProbeJobSource(function_digests=("cd" * 32))
+            if probe
+            else LeaseJobSource(ir_path=str(tmp_path / "backend-ir.msgpack"))
+        ),
         backend_output=tmp_path / "output.o",
         artifact_contract=resolve_backend_artifact_contract(
             target=admit_target("native"), emit_mode="obj"
@@ -21127,13 +21131,13 @@ def test_backend_daemon_compile_request_selects_exact_compile_or_probe_state(
     assert payload["version"] == BACKEND_DAEMON_PROTOCOL_VERSION
     job = payload["jobs"][0]
     assert "ir" not in job
-    assert ("ir_path" in job) is not probe
-    assert ("probe_cache_only" in job) is probe
+    assert (job["source"]["kind"] == "lease") is not probe
+    assert (job["source"]["kind"] == "probe") is probe
     if probe:
-        assert job["probe_cache_only"] is True
-        assert job["function_digests"] == "cd" * 32
+        assert job["source"]["kind"] == "probe"
+        assert job["source"]["function_digests"] == "cd" * 32
     else:
-        assert job["ir_path"] == str(tmp_path / "backend-ir.msgpack")
+        assert job["source"]["ir_path"] == str(tmp_path / "backend-ir.msgpack")
         assert "function_digests" not in job
 
 
@@ -21145,7 +21149,7 @@ def test_backend_daemon_compile_request_includes_batch_op_budget_env(
     monkeypatch.setenv("MOLT_BACKEND_BATCH_OP_BUDGET", "16384")
 
     request_bytes, error = BACKEND_EXECUTION._backend_daemon_compile_request_bytes(
-        ir_path=Path("backend-ir.msgpack"),
+        source=LeaseJobSource(ir_path=str(Path("backend-ir.msgpack"))),
         backend_output=backend_output,
         artifact_contract=resolve_backend_artifact_contract(
             target=admit_target("native"), emit_mode="bin"
@@ -21183,7 +21187,7 @@ def test_backend_daemon_compile_request_includes_resource_env_without_codegen_di
     monkeypatch.setenv("RAYON_NUM_THREADS", "2")
 
     request_bytes, error = BACKEND_EXECUTION._backend_daemon_compile_request_bytes(
-        ir_path=Path("backend-ir.msgpack"),
+        source=LeaseJobSource(ir_path=str(Path("backend-ir.msgpack"))),
         backend_output=backend_output,
         artifact_contract=resolve_backend_artifact_contract(
             target=admit_target("native"), emit_mode="obj"
@@ -21811,8 +21815,8 @@ def _daemon_fixture_origin(data: bytes, output: Path) -> dict[str, object]:
     """Independent byte oracle at the actual transport boundary."""
     job = json.loads(data)["jobs"][0]
     consumed = (
-        Path(job["ir_path"]).read_bytes()
-        if "ir_path" in job
+        Path(job["source"]["ir_path"]).read_bytes()
+        if job["source"]["kind"] == "lease"
         else b"prior consumed fixture"
     )
 
@@ -21828,7 +21832,7 @@ def _daemon_fixture_origin(data: bytes, output: Path) -> dict[str, object]:
             "function_digests": msgpack.unpackb(consumed, raw=False)[
                 "function_digests"
             ].hex()
-            if "ir_path" in job
+            if job["source"]["kind"] == "lease"
             else "",
         },
         "output": identity(output.read_bytes()),
@@ -21978,7 +21982,7 @@ def test_compile_with_backend_daemon_accepts_response_without_health(
     ) -> tuple[dict[str, object], None]:
         del socket_path, timeout, daemon_identity, project_root
         captured_payload.update(json.loads(data))
-        if captured_payload["jobs"][0].get("probe_cache_only"):
+        if captured_payload["jobs"][0]["source"]["kind"] == "probe":
             return {
                 "ok": True,
                 "jobs": [
@@ -22194,9 +22198,9 @@ def test_compile_with_backend_daemon_lazily_encodes_full_request_once(
         job = payload["jobs"][0]
         assert "ir" not in job
         assert job["cache_key"] == job["function_cache_key"] == ""
-        if job.get("probe_cache_only"):
+        if job["source"]["kind"] == "probe":
             # The probe names the (empty) program; nothing is resident.
-            assert job["function_digests"] == ""
+            assert job["source"]["function_digests"] == ""
             return (
                 {
                     "ok": True,
@@ -22218,7 +22222,7 @@ def test_compile_with_backend_daemon_lazily_encodes_full_request_once(
                 target=admit_target("native"), emit_mode="bin"
             ).target_triple
         )
-        lease = Path(job["ir_path"])
+        lease = Path(job["source"]["ir_path"])
         assert msgpack.unpackb(lease.read_bytes(), raw=False) == {
             "function_bodies": [],
             "function_digests": b"",
@@ -22344,7 +22348,7 @@ def test_compile_with_backend_daemon_probes_cache_without_ir_on_hit(
 
     assert result.ok is True
     assert len(seen_payloads) == 1
-    assert seen_payloads[0]["jobs"][0]["probe_cache_only"] is True
+    assert seen_payloads[0]["jobs"][0]["source"]["kind"] == "probe"
     assert "ir" not in seen_payloads[0]["jobs"][0]
 
 
@@ -22407,7 +22411,7 @@ def test_compile_with_backend_daemon_retries_with_ir_after_probe_miss(
             else:
                 job = cast(dict[str, object], payload["jobs"][0])
                 assert "ir" not in job
-                ir_path = Path(cast(str, job["ir_path"]))
+                ir_path = Path(cast(str, job["source"]["ir_path"]))
                 lease = msgpack.unpackb(ir_path.read_bytes(), raw=False)
                 assert [msgpack.unpackb(body) for body in lease["function_bodies"]] == [
                     {"name": "heavy"}
@@ -22471,8 +22475,8 @@ def test_compile_with_backend_daemon_retries_with_ir_after_probe_miss(
         payload["jobs"][0]["native_output_kind"] == "archive"
         for payload in seen_payloads
     )
-    assert seen_payloads[0]["jobs"][0]["probe_cache_only"] is True
-    assert seen_payloads[0]["jobs"][0]["function_digests"] == (
+    assert seen_payloads[0]["jobs"][0]["source"]["kind"] == "probe"
+    assert seen_payloads[0]["jobs"][0]["source"]["function_digests"] == (
         CACHE_KEYS.function_records.function_body_digest(
             msgpack.packb({"name": "heavy"})
         ).hex()
@@ -22487,7 +22491,7 @@ def test_compile_with_backend_daemon_retries_with_ir_after_probe_miss(
     )
     second_job = cast(dict[str, object], seen_payloads[1]["jobs"][0])
     assert "ir" not in second_job
-    assert Path(cast(str, second_job["ir_path"])) == ir_lease_paths[0]
+    assert Path(cast(str, second_job["source"]["ir_path"])) == ir_lease_paths[0]
     assert seen_payloads[1]["env"]["MOLT_STDLIB_OBJ"] == str(stdlib_object_path)
     assert seen_payloads[1]["env"]["MOLT_STDLIB_CACHE_KEY"] == "stdlib-cache-key"
     assert seen_payloads[1]["env"]["MOLT_STDLIB_CACHE_MANIFEST"] == stdlib_manifest
@@ -22527,7 +22531,7 @@ def test_compile_with_backend_daemon_probes_when_the_shared_stdlib_archive_is_mi
             '{"cache_key":"stdlib-cache-key"}'
         )
         assert payload["env"]["MOLT_STDLIB_MODULES"] == '["sys"]'
-        if job.get("probe_cache_only"):
+        if job["source"]["kind"] == "probe":
             return (
                 {
                     "ok": True,
@@ -22542,7 +22546,7 @@ def test_compile_with_backend_daemon_probes_when_the_shared_stdlib_archive_is_mi
                 },
                 None,
             )
-        lease = msgpack.unpackb(Path(job["ir_path"]).read_bytes(), raw=False)
+        lease = msgpack.unpackb(Path(job["source"]["ir_path"]).read_bytes(), raw=False)
         assert [msgpack.unpackb(body) for body in lease["function_bodies"]] == [
             {"name": "heavy"}
         ]
@@ -22584,11 +22588,13 @@ def test_compile_with_backend_daemon_probes_when_the_shared_stdlib_archive_is_mi
     )
 
     assert result.ok is True, result.error
-    assert [bool(p["jobs"][0].get("probe_cache_only")) for p in seen_payloads] == [
+    assert [
+        bool((p["jobs"][0]["source"]["kind"] == "probe")) for p in seen_payloads
+    ] == [
         True,
         False,
     ]
-    ir_path = Path(cast(str, seen_payloads[1]["jobs"][0]["ir_path"]))
+    ir_path = Path(cast(str, seen_payloads[1]["jobs"][0]["source"]["ir_path"]))
     assert not ir_path.exists()
 
 
@@ -22606,8 +22612,8 @@ def test_compile_with_backend_daemon_defers_full_encode_until_probe_miss(
     ) -> tuple[bytes | None, str | None]:
         calls.append(
             (
-                kwargs["ir_path"] is None,
-                kwargs["ir_path"] is not None,
+                isinstance(kwargs["source"], ProbeJobSource),
+                isinstance(kwargs["source"], LeaseJobSource),
             )
         )
         return original(**kwargs)
@@ -22630,7 +22636,7 @@ def test_compile_with_backend_daemon_defers_full_encode_until_probe_miss(
 
         def sendall(self, data: bytes) -> None:
             payload = json.loads(data)
-            if payload["jobs"][0].get("probe_cache_only"):
+            if payload["jobs"][0]["source"]["kind"] == "probe":
                 backend_output.write_bytes(b"\x7fELF")
                 response = {
                     "ok": True,

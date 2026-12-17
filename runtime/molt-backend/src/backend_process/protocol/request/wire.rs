@@ -4,8 +4,10 @@ use serde_json::Value as JsonValue;
 
 use std::sync::Arc;
 
+use super::super::schema_generated::CompileJobRequest;
 use super::env::daemon_request_environment;
 use super::model::{DaemonJobRequest, DaemonRequest};
+use serde::Deserialize;
 
 impl DaemonRequest {
     pub(crate) fn from_json_bytes(
@@ -94,20 +96,14 @@ fn daemon_request_version(obj: &serde_json::Map<String, JsonValue>) -> Result<Op
 fn daemon_request_jobs(
     obj: &serde_json::Map<String, JsonValue>,
 ) -> Result<Option<Vec<DaemonJobRequest>>, String> {
-    match obj.get("jobs") {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(value) => {
-            let array = value
-                .as_array()
-                .ok_or_else(|| "request.jobs must be an array".to_string())?;
-            let mut out = Vec::with_capacity(array.len());
-            for (idx, item) in array.iter().enumerate() {
-                out.push(DaemonJobRequest::from_json_value(
-                    item,
-                    &format!("request.jobs[{idx}]"),
-                )?);
-            }
-            Ok(Some(out))
-        }
-    }
+    let Some(value) = obj.get("jobs").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let jobs = Vec::<CompileJobRequest>::deserialize(value)
+        .map_err(|error| format!("request.jobs: {error}"))?;
+    jobs.into_iter()
+        .enumerate()
+        .map(|(idx, job)| DaemonJobRequest::admit(job, &format!("request.jobs[{idx}]")))
+        .collect::<Result<_, _>>()
+        .map(Some)
 }

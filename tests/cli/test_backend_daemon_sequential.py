@@ -144,8 +144,9 @@ class TestDaemonSequentialRequests:
                     "id": "probe0",
                     "output": "/tmp/molt-test-probe.o",
                     "cache_key": "non-existent-key-" + str(time.time()),
-                    "probe_cache_only": True,
-                    "function_digests": "ab" * 32,
+                    "skip_module_output_if_synced": False,
+                    "skip_function_output_if_synced": False,
+                    "source": {"kind": "probe", "function_digests": "ab" * 32},
                 }
             ],
         }
@@ -177,8 +178,9 @@ class TestDaemonSequentialRequests:
                         "id": f"probe{i}",
                         "output": f"/tmp/molt-test-probe-{i}.o",
                         "cache_key": f"non-existent-key-{i}-{time.time()}",
-                        "probe_cache_only": True,
-                        "function_digests": "",
+                        "skip_module_output_if_synced": False,
+                        "skip_function_output_if_synced": False,
+                        "source": {"kind": "probe", "function_digests": ""},
                     }
                 ],
             }
@@ -266,8 +268,9 @@ class TestDaemonSequentialRequests:
                     "id": "probe-close",
                     "output": "/tmp/molt-test-probe-close.o",
                     "cache_key": f"non-existent-{time.time()}",
-                    "probe_cache_only": True,
-                    "function_digests": "ab" * 32,
+                    "skip_module_output_if_synced": False,
+                    "skip_function_output_if_synced": False,
+                    "source": {"kind": "probe", "function_digests": "ab" * 32},
                 }
             ],
         }
