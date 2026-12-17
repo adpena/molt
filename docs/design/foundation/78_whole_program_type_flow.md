@@ -1207,6 +1207,23 @@ takes the generic entry.
     miss: molt_item_site_miss(record, receiver, key), one state step, then the read
 ```
 
+**How the site leaves the list arm.** The shared list read leaves by a typed exit
+(`list_item::SequenceMiss`): `ClassEdge { header, class }` when its own class-word test
+found an edge, `Unproven` otherwise. The exit carries the words the read proved as block
+arguments, so the cold code reads neither again. The item site wraps the read in an outer
+`attempt_exits` with two exits of its own (`Generic`, `Stub { header, class }`). On
+`Unproven`, the site runs the edge test. On either edge, it calls `FrameBuilder::leave`
+with `Stub`. `leave` is an unconditional `require`: both backends lower it from the same
+exit table as `require` (Cranelift `exit_in_force`, LLVM `exit_in_force`), and the code
+after it sits in a block that no edge enters. So the site has one stub call, as base had.
+Every block that an attempt's slow arm creates is cold, so Cranelift places it after the
+hot continuation. A first form called the stub once per exit. Measured (molt-linux, Ir
+per item, LLVM / Cranelift): that form cost +10.9 on the Cranelift startup read and +3.1
+on an unrelated list-append loop. The CLIF differed only in the second stub block. With
+`leave`, against the commit before the typed exit: startup 1061.4 / 1266.4 (equal), the
+append loop 169.0 / 237.1 (-1.8 on Cranelift), and the Sequence mixin 4858.0 / 5175.7
+(-16.0 / -11.8).
+
 **Why the miss is out of line.** A loop's register pressure is set by what is live across
 every call the loop can reach, executed or not. Base's miss is one call with two inputs.
 An inline miss (record load, class compare, depth save and restore, the special call, the
