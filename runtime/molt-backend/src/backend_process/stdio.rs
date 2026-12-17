@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(second["names"]["needs_body_publication"], true);
 
         // Only the settled callable response owns body refusals. Source
-        // keys use CPython names and refused nodes use the wire enum.
+        // keys use CPython names.
         let store = tempfile::tempdir().unwrap();
         let publication = request(json!({
             "program_revision": {
@@ -383,7 +383,8 @@ mod tests {
                             "module": "sample", "symbol": "pyinit.sample",
                             "function_prefix": "py.sample.", "filename": "sample.py",
                             "mode": "imported", "global_layout": [],
-                            "import_hook": "canonical", "frame_locals": "stable"
+                            "import_hook": "canonical", "frame_locals": "stable",
+                            "own_namespace_deletes": []
                         }
                     }]
                 }
@@ -398,8 +399,10 @@ mod tests {
         assert_eq!(rows[0]["cause"], "execution_kind");
         assert_eq!(rows[0].get("node"), Some(&serde_json::Value::Null));
         assert_eq!(rows[1]["owner"]["kind"], "FunctionDef");
-        assert_eq!(rows[1]["cause"], "expression", "{publication}");
-        assert_eq!(rows[1]["node"], "yield");
+        // A generator is not a synchronous body, so it refuses at its
+        // declaration before any node is read.
+        assert_eq!(rows[1]["cause"], "execution_kind", "{publication}");
+        assert_eq!(rows[1].get("node"), Some(&serde_json::Value::Null));
     }
 
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
@@ -621,7 +624,8 @@ mod tests {
                     "mode": "imported",
                     "global_layout": [],
                     "import_hook": "observe_frame",
-                    "frame_locals": "may_write"
+                    "frame_locals": "may_write",
+                    "own_namespace_deletes": []
                 }
             }]
         });
