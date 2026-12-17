@@ -11,12 +11,3 @@ pub(super) fn invalid_ir(context: &str, err: impl std::fmt::Display) -> io::Erro
         format!("invalid {context}: {err}"),
     )
 }
-
-/// Check the same reader used by the decoder, including any buffered suffix.
-#[cfg(feature = "cbor")]
-pub(super) fn require_eof(reader: &mut impl io::Read, context: &str) -> io::Result<()> {
-    if !molt_ir::ir::ir_frame_at_eof(reader)? {
-        return Err(invalid_ir(context, "trailing bytes after the IR value"));
-    }
-    Ok(())
-}

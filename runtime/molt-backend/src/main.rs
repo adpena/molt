@@ -68,8 +68,6 @@ fn main() -> io::Result<()> {
             let features: &[&str] = &[
                 #[cfg(feature = "native-backend")]
                 "native-backend",
-                #[cfg(feature = "cbor")]
-                "cbor",
             ];
             println!("molt-backend features: {}", features.join(", "));
             Ok(())
@@ -157,13 +155,10 @@ fn compile_ir_document(
             read_captured_mixed_msgpack(request.ir_file_path, |_| Ok(Vec::new()))?;
         (document, Some(input))
     } else {
-        (
-            read_backend_ir_document(request.ir_format, request.ir_file_path)?,
-            None,
-        )
+        (read_backend_ir_document(request.ir_file_path)?, None)
     };
     #[cfg(not(feature = "native-backend"))]
-    let document = read_backend_ir_document(request.ir_format, request.ir_file_path)?;
+    let document = read_backend_ir_document(request.ir_file_path)?;
     let document = request.target.admit_document(document)?;
 
     if let Some((fact_graph, target_info)) = fact_graph {

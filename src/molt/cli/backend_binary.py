@@ -1135,14 +1135,9 @@ def _admit_backend_binary(
             identity: StableRegularFileIdentity | None = None,
         ) -> _BackendBinaryEnsureResult:
             stage_start = time.perf_counter()
-            probe_ir: bytes | None = json.dumps(
-                {
-                    "functions": [],
-                    "module": "__probe__",
-                    "entry": "main",
-                    "metadata": {"target": probe_target, "deterministic": True},
-                }
-            ).encode()
+            from molt.cli.backend_ir_transport import empty_program_lease
+
+            probe_ir: bytes | None = empty_program_lease()
             # Only a compiler probe writes an output file. The facts tool reads
             # its module from stdin, and the JIT runner writes nothing.
             probe_path: Path | None = None

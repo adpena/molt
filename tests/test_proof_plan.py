@@ -1292,9 +1292,8 @@ def test_compiler_runtime_partition_preserves_disjoint_test_and_tool_ownership()
         "native_extern_linkage",
         "wasm_link_facts_cli",
         "host_diagnostics",
-        # molt-backend's cbor target and the cpython-abi loader target
-        # (HF-565), whose features this cell already enables.
-        "cbor_round_trip",
+        # The cpython-abi loader target (HF-565), whose feature this cell
+        # already enables.
         "cext_integration",
     }
     for command in (core, complement):
@@ -1689,19 +1688,16 @@ def test_llvm_proofs_select_implementation_libtests_and_driver_link_consumer() -
     assert linkage[linkage.index("--test") + 1] == "llvm_generated_object_linkage"
 
 
-def test_ir_input_receivers_run_with_enabled_and_disabled_cbor() -> None:
+def test_ir_input_receivers_share_the_daemon_test_image() -> None:
     compiler = next(
         row for row in PLAN.commands if row.id == "rust.test.compiler-authorities"
     )
     assert "--bins" in compiler.argv
-    features = compiler.argv[compiler.argv.index("--features") + 1].split(",")
-    assert "molt-backend/cbor" in features
 
     local = next(rule for rule in PLAN.local_rules if rule["name"] == "backend-native")
     tests = [shlex.split(gate) for gate in local["gates"] if "cargo test " in gate]
     assert tests
     assert all("--bins" in argv for argv in tests)
-    assert all("cbor" not in argv[argv.index("--features") + 1] for argv in tests)
     enabled = next(
         rule for rule in PLAN.local_rules if rule["name"] == "backend-ir-framing"
     )
@@ -1709,7 +1705,6 @@ def test_ir_input_receivers_run_with_enabled_and_disabled_cbor() -> None:
     for gate in enabled["gates"]:
         argv = shlex.split(gate)
         assert argv[argv.index("--bin") + 1] == "molt-backend"
-        assert "molt-backend/cbor" in argv[argv.index("--features") + 1].split(",")
         assert "backend_process::input::tests" in argv
         daemon = next(
             rule for rule in PLAN.local_rules if rule["name"] == "backend-daemon-cache"

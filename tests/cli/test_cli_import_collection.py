@@ -454,7 +454,6 @@ def _install_fake_backend_compile(
             assert backend_input is None or isinstance(backend_input, bytes)
             backend_inputs.append(backend_input)
         if backend_ir_files is not None:
-            assert cmd[cmd.index("--ir-format") + 1] == "msgpack"
             assert "--ir-file" in cmd
             backend_ir_files.append(Path(cmd[cmd.index("--ir-file") + 1]))
         env = cast(dict[str, str] | None, kwargs.get("env"))
@@ -19834,7 +19833,6 @@ def test_native_backend_compile_routes_stdlib_object_env(
                 target=admit_target("native"), emit_mode="bin"
             ).target_triple
         )
-        assert cmd[cmd.index("--ir-format") + 1] == "msgpack"
         assert "--ir-file" in cmd
         assert kwargs.get("input") is None
         output_path = Path(cmd[cmd.index("--output") + 1])

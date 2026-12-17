@@ -151,3 +151,15 @@ class BackendIrProgram:
                 handle.write(digests)
             else:
                 handle.write(encode(value))
+
+
+def empty_program_lease() -> bytes:
+    """The complete lease of a program with no functions, from the same writer
+    the CLI uses for every program."""
+    from io import BytesIO
+
+    from molt.cli.cache_keys import FunctionDigests
+
+    lease = BytesIO()
+    BackendIrProgram({"functions": []}, FunctionDigests()).write(lease)
+    return lease.getvalue()

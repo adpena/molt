@@ -42,7 +42,6 @@ def test_factgraph_source_fence_preserves_previous_publication(
     stages: list[Path] = []
 
     def backend(command, **kwargs):
-        assert command[command.index("--ir-format") + 1] == "msgpack"
         lease = Path(command[command.index("--ir-file") + 1])
         assert msgpack.unpackb(lease.read_bytes(), raw=False) == {
             "function_bodies": [],
@@ -241,8 +240,6 @@ def test_execute_backend_fact_graph_uses_target_prefix_and_ir_lease(
         "wasm32-wasip1",
         "--native-output-kind",
         "object",
-        "--ir-format",
-        "msgpack",
         "--ir-file",
         str(ir_file),
         "--fact-graph-output",

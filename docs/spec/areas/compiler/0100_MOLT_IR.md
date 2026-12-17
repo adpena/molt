@@ -323,7 +323,7 @@ Coverage status and planned additions are tracked in `docs/spec/areas/compat/sur
   TIR and after final rewrites, but preserves its straight-line-only admission.
   Both stubs and chunks carry the typed `FunctionIR.codegen_partition` fact,
   defaulting to false. This is a restrict-only optimization boundary, not a
-  Python-frame capability: it survives JSON/NDJSON, extern reconstruction,
+  Python-frame capability: it survives JSON and MessagePack transport, extern reconstruction,
   function-contract hashing, and TIR artifact transport. Shared inline
   eligibility refuses these functions even when optimization makes them tiny;
   LLVM also emits its real `noinline` attribute.

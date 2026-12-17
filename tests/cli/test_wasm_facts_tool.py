@@ -12,6 +12,7 @@ import pytest
 
 from molt.cli import backend_binary, cache_fingerprints, compiler_identity
 from molt.cli import wasm_facts_tool
+from molt.cli.backend_ir_transport import empty_program_lease
 from molt.cli.rust_cpu_policy import RustCpuPolicy
 from molt.host_tool_products import HostToolProduct
 from molt.cli.cargo_environment_inputs import CargoEnvironmentInputs
@@ -103,7 +104,7 @@ def source_tool(tmp_path, monkeypatch):
             assert Path(command[0]).name.startswith("molt-wasm-facts.host_tool")
         else:
             assert command[1] == "--output"
-            assert json.loads(input)["metadata"]["target"] == "native"
+            assert input == empty_program_lease()
         state.probes.append(tuple(command))
         if state.probe_timeout:
             raise subprocess.TimeoutExpired(

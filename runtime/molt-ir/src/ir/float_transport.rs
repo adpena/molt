@@ -111,13 +111,7 @@ mod tests {
             let json = serde_json::to_string(&ir).unwrap();
             let manual = BackendIrDocument::from_json_str(&json).unwrap();
             let typed: BackendIrDocument = serde_json::from_str(&json).unwrap();
-            let mut function = serde_json::to_value(&ir.functions[0]).unwrap();
-            function["kind"] = serde_json::json!("function");
-            let ndjson = format!(
-                "{{\"kind\":\"ir_stream_start\"}}\n{function}\n{{\"kind\":\"ir_stream_end\"}}\n"
-            );
-            let streamed = BackendIrDocument::from_ndjson_reader(ndjson.as_bytes()).unwrap();
-            for document in [manual, typed, streamed] {
+            for document in [manual, typed] {
                 let actual = document.ir.functions[0].ops[0].cold().f_value.unwrap();
                 if value.is_nan() {
                     assert!(actual.is_nan()); // JSON names NaN, not its binary payload.

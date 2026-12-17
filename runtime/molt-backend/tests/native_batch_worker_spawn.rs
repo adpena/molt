@@ -13,6 +13,15 @@ mod cargo_test_artifacts {
     ));
 }
 
+/// Write `program` (the diagnostic JSON form) as the complete MessagePack lease
+/// the CLI sends, the backend's only program input.
+fn write_lease(path: &Path, program: &str) {
+    let document =
+        serde_json::from_str::<molt_ir::ir::BackendIrDocument>(program).expect("test program");
+    let lease = molt_ir::addressed_program::encode_complete_lease(&document).expect("encode lease");
+    std::fs::write(path, lease).expect("write test lease");
+}
+
 fn assert_linked_program_slots(application: &Path, stdlib: &Path, expected: u64) {
     let artifacts = cargo_test_artifacts::CargoTestArtifacts::new("shared-object-slot-binding")
         .expect("retain linked observer under actual Cargo image custody");
@@ -153,9 +162,9 @@ fn main() {{
 fn native_batch_worker_spawn_path_compiles_materialized_batches() {
     let tmp = cargo_test_artifacts::CargoTestArtifacts::new("native-batch-worker-application")
         .expect("retain native worker proof inputs and outputs under Cargo custody");
-    let ir_path = tmp.path().join("two_live_functions.json");
+    let ir_path = tmp.path().join("two_live_functions.msgpack");
     let output_path = tmp.path().join("out.a");
-    std::fs::write(
+    write_lease(
         &ir_path,
         r#"{
   "functions": [
@@ -186,8 +195,7 @@ fn native_batch_worker_spawn_path_compiles_materialized_batches() {
   "profile": null
 }
 "#,
-    )
-    .expect("write native batch worker test IR");
+    );
 
     let runtime_symbols = tmp.path().join("runtime_callable_symbols.txt");
     let runtime_digest = calling_program::write_symbols(&runtime_symbols, &[]);
@@ -307,7 +315,7 @@ fn object_key_basis(stderr: &str) -> Option<&str> {
 fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     let tmp = cargo_test_artifacts::CargoTestArtifacts::new("native-batch-worker-stdlib")
         .expect("retain native worker proof inputs and outputs under Cargo custody");
-    let ir_path = tmp.path().join("stdlib_split.json");
+    let ir_path = tmp.path().join("stdlib_split.msgpack");
     let output_path = tmp.path().join("out.a");
     let initial_key = "a".repeat(64);
     let other_key = "b".repeat(64);
@@ -332,9 +340,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
             RuntimeFn::ExceptionFrameOrigin.symbol(),
         ],
     );
-    std::fs::write(
-        &ir_path,
-        r#"{
+    let program = r#"{
   "code_slots": {"molt_init_sys": 0},
   "module_registry": {
     "schema": 2, "registry_digest": "fixture", "blob": [0],
@@ -436,9 +442,8 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
   ],
   "profile": null
 }
-"#,
-    )
-    .expect("write stdlib split native batch worker test IR");
+"#;
+    write_lease(&ir_path, program);
 
     let manifest = |cache_key: &str, opt_level: &str, provenance: &str| {
         serde_json::json!({
@@ -777,8 +782,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     // Adding an application body and module shifts both dense assignments.
     // Unchanged stdlib objects must reuse their exact bytes and observe the
     // new frame ID and boxed module ID through the final program's bindings.
-    let original_input = std::fs::read(&ir_path).unwrap();
-    let mut shifted: serde_json::Value = serde_json::from_slice(&original_input).unwrap();
+    let mut shifted: serde_json::Value = serde_json::from_str(program).unwrap();
     shifted["code_slots"] = serde_json::json!({"app_extra": 0, "molt_init_sys": 1});
     shifted["module_registry"]["rows"] = serde_json::json!([
         {"name": "added", "init_symbol": null},
@@ -798,7 +802,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
             "name": "app_extra", "return_abi": "void", "params": [],
             "ops": [{"kind": "ret_void"}]
         }));
-    std::fs::write(&ir_path, serde_json::to_vec(&shifted).unwrap()).unwrap();
+    write_lease(&ir_path, &shifted.to_string());
     // Without its content generation the shifted program restores both
     // constituents, which proves their identity directly.
     std::fs::remove_dir_all(&content_store).unwrap();
@@ -822,7 +826,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     );
     assert_linked_program_slots(&output_path, &stdlib_path, 0);
     assert_linked_program_slots(&shifted_output_path, &shifted_stdlib_path, 1);
-    std::fs::write(&ir_path, original_input).unwrap();
+    write_lease(&ir_path, program);
 
     // This switch was absent from the old CLI digest. Keep the same manifest
     // variant to prove that the actual inherited worker input invalidates reuse.
@@ -865,12 +869,12 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
 fn native_batch_worker_spawn_failure_preserves_replay_artifacts() {
     let tmp = cargo_test_artifacts::CargoTestArtifacts::new("native-batch-worker-replay")
         .expect("retain native worker proof inputs and outputs under Cargo custody");
-    let ir_path = tmp.path().join("failing_batch.json");
+    let ir_path = tmp.path().join("failing_batch.msgpack");
     let output_path = tmp.path().join("out.a");
     let debug_artifact_dir = tmp.path().join("debug-artifacts");
     // The job itself must decode on replay. Its task declares zero payload
     // bytes and supplies one word, so compilation fails inside the worker.
-    std::fs::write(
+    write_lease(
         &ir_path,
         r#"{
   "functions": [
@@ -901,8 +905,7 @@ fn native_batch_worker_spawn_failure_preserves_replay_artifacts() {
   "profile": null
 }
 "#,
-    )
-    .expect("write failing native batch worker test IR");
+    );
     // The build admits a callable input from a path it later removes. The
     // digest comes from `shasum -a 256`, not from the loader under test.
     let runtime_symbols = b"molt_main\nmolt_async_sleep_poll\nmolt_raise_recursion_error\n";

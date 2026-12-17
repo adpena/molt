@@ -12,7 +12,7 @@ pub(super) fn decode(reader: &mut impl io::Read) -> io::Result<molt_backend::Bac
         .map_err(|err| invalid_ir("msgpack IR", err))
 }
 
-pub(super) fn read_msgpack_backend_ir_document(
+pub(crate) fn read_backend_ir_document(
     ir_file_path: Option<&str>,
 ) -> io::Result<molt_backend::BackendIrDocument> {
     if let Some(ir_path) = ir_file_path {

@@ -7771,8 +7771,6 @@
         "--test",
         "host_diagnostics",
         "--test",
-        "cbor_round_trip",
-        "--test",
         "cext_integration",
         "-p",
         "regalloc2@0.15.2",
@@ -7806,7 +7804,7 @@
         "molt-wasm-host",
         "--no-default-features",
         "--features",
-        "molt-backend/native-backend,molt-backend/cbor,molt-wasm-facts/host-tool,molt-lang-cpython-abi/extension-loader",
+        "molt-backend/native-backend,molt-wasm-facts/host-tool,molt-lang-cpython-abi/extension-loader",
         "--",
         "--include-ignored",
         "--skip",
@@ -9961,12 +9959,12 @@
       "local.apparatus-hooks.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_hooks_session_digest.py tests/tools/test_hooks_fail_open.py tests/tools/test_check_gate_flips.py",
       "local.apparatus-learning-protection.0": "python tools/apparatus_agent_safety.py --check",
       "local.apparatus-learning-protection.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_apparatus_agent_safety.py tests/tools/test_memory_graph.py",
-      "local.backend-daemon-cache.0": "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
-      "local.backend-daemon-cache.1": "cargo test --locked --no-fail-fast --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --test daemon_server --test native_batch_worker_spawn -- --test-threads=1",
+      "local.backend-daemon-cache.0": "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
+      "local.backend-daemon-cache.1": "cargo test --locked --no-fail-fast --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --test daemon_server --test native_batch_worker_spawn -- --test-threads=1",
       "local.backend-daemon-custody.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_backend_daemon_custody.py tests/test_backend_daemon_argv.py tests/test_backend_daemon_suite_custody.py tests/test_molt_diff_daemon_pruning.py tests/test_bench_individual_tool.py",
       "local.backend-environment-contract.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/cli/test_backend_environment_contract.py tests/cli/test_llvm_wasi_tools.py tests/cli/test_cli_shared_stdlib_cache.py tests/cli/test_cli_runtime_callable_symbols_authority.py tests/cli/test_native_codegen_identity.py tests/cli/test_cli_backend_prewarm.py",
       "local.backend-environment-contract.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 -k 'backend_codegen or backend_daemon or backend_cache_setup or backend_setup or backend_compile or backend_pipeline or backend_dispatch or codegen_selection or fingerprint_env' tests/cli/test_cli_import_collection.py",
-      "local.backend-ir-framing.0": "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
+      "local.backend-ir-framing.0": "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
       "local.backend-llvm.0": "cargo test --locked --profile release-fast -p molt-backend-native -p molt-backend --features molt-backend/native-backend,molt-backend/llvm --lib --test ir_contract_validation --no-fail-fast",
       "local.backend-native.0": "cargo test --locked --profile release-fast -p molt-backend -p molt-backend-native -p molt-artifact-publish --features molt-backend/native-backend --lib --bins --no-fail-fast",
       "local.backend-protocol-schema-authority.0": "cargo test --locked --profile dev-fast -p molt-discovery --features filesystem --lib",
@@ -10078,7 +10076,7 @@
       "local.source-extension-package-sets.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 -m 'not slow' tests/cli/test_source_build_environment_probe.py",
       "local.source-extension-proof-policy.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/cli/test_source_extension_link_inputs.py tests/tools/test_source_extension_proof_family.py tests/tools/test_target_derived_toolchains.py tests/tools/test_python_custody_bootstrap.py tests/tools/test_scientific_stack_versions.py",
       "local.source-extension-proof-policy.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 -k 'proof_queue_pact_witness or proof_queue_rejects_scipy or proof_queue_requires_explicit_scipy or rejects_expected_extension_identity_drift' tests/tools/test_proof_queue.py",
-      "local.source-graph-filesystem-publication.0": "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend --no-fail-fast -- owner_scans::program::filesystem::tests",
+      "local.source-graph-filesystem-publication.0": "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend --no-fail-fast -- owner_scans::program::filesystem::tests",
       "local.stdlib-intrinsic-contracts.0": "python tools/check_stdlib_intrinsics.py --critical-allowlist",
       "local.stringprep-leaf.0": "cargo check --locked --manifest-path Cargo.toml -p molt-runtime-stringprep --lib",
       "local.structural-baseline-validation.0": "python tools/structural_audit.py --check",
@@ -10591,7 +10589,7 @@
         "commit": true,
         "description": "Exercise the hosted source graph's resolver, SDK custody and reached namespace publication.",
         "gates": [
-          "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend --no-fail-fast -- owner_scans::program::filesystem::tests"
+          "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend --no-fail-fast -- owner_scans::program::filesystem::tests"
         ],
         "globs": [
           "runtime/molt-backend/src/backend_process/owner_scans/program/filesystem.rs",
@@ -12955,8 +12953,8 @@
         ],
         "description": "Exercise daemon identity, worker processes and shared-stdlib reuse on one compiler-authorities feature graph.",
         "gates": [
-          "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
-          "cargo test --locked --no-fail-fast --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --test daemon_server --test native_batch_worker_spawn -- --test-threads=1"
+          "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
+          "cargo test --locked --no-fail-fast --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --test daemon_server --test native_batch_worker_spawn -- --test-threads=1"
         ],
         "globs": [
           "runtime/molt-backend/Cargo.toml",
@@ -12986,15 +12984,14 @@
         "command_ids": [
           "local.backend-ir-framing.0"
         ],
-        "description": "Share the daemon correctness binary for input framing; the native binary family also proves disabled-feature refusal.",
+        "description": "Share the daemon correctness binary for lease input framing.",
         "gates": [
-          "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1"
+          "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1"
         ],
         "globs": [
           "runtime/molt-backend/Cargo.toml",
           "runtime/molt-backend/src/backend_process/input/**/*.rs",
-          "runtime/molt-ir/src/ir.rs",
-          "runtime/molt-ir/src/ir/ndjson*.rs"
+          "runtime/molt-ir/src/ir.rs"
         ],
         "modes": [
           "postsubmit"

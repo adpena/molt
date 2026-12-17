@@ -1,15 +1,12 @@
 use super::*;
 use crate::backend_process::io_limits::RequestBoundedRead;
+use std::io;
 use std::io::{BufReader, Cursor};
 
-// Literal wire bytes, independent of Molt's encoders: the empty program. JSON
-// and CBOR carry a `functions` array; the MessagePack lease carries an empty
-// body array and an empty `bin` digest list (protocol 4).
-const JSON: &[u8] = br#"{"functions":[]}"#;
+// Literal wire bytes, independent of Molt's encoders: the empty program. The
+// MessagePack lease carries an empty body array and an empty `bin` digest list
+// (protocol 4).
 const MSGPACK: &[u8] = b"\x82\xaffunction_bodies\x90\xb0function_digests\xc4\x00";
-#[cfg(feature = "cbor")]
-const CBOR: &[u8] = b"\xa1\x69functions\x80";
-const NDJSON: &[u8] = b"{\"kind\":\"ir_stream_start\"}\n{\"kind\":\"ir_stream_end\"}";
 
 struct InputFile(std::path::PathBuf);
 impl InputFile {
@@ -34,43 +31,24 @@ impl Drop for InputFile {
 }
 
 #[test]
-fn file_receivers_reject_a_second_frame_and_accept_one_complete_frame() {
-    for (format, bytes) in [
-        (IrFormat::Json, JSON),
-        (IrFormat::MessagePack, MSGPACK),
-        (IrFormat::Ndjson, NDJSON),
-        #[cfg(feature = "cbor")]
-        (IrFormat::Cbor, CBOR),
-    ] {
-        let valid = InputFile::new(bytes);
-        assert!(
-            read_backend_ir_document(format, Some(valid.path()))
-                .unwrap()
-                .ir
-                .functions
-                .is_empty()
-        );
-        let mut repeated = bytes.to_vec();
-        if format == IrFormat::Ndjson {
-            repeated.push(b'\n');
-        }
-        repeated.extend_from_slice(bytes);
-        let invalid = InputFile::new(&repeated);
-        assert_eq!(
-            read_backend_ir_document(format, Some(invalid.path()))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData,
-            "{format:?}"
-        );
-        let mut truncated = bytes.to_vec();
-        truncated.pop();
-        let invalid = InputFile::new(&truncated);
-        assert!(
-            read_backend_ir_document(format, Some(invalid.path())).is_err(),
-            "{format:?}"
-        );
-    }
+fn file_receiver_rejects_a_second_frame_and_accepts_one_complete_frame() {
+    let valid = InputFile::new(MSGPACK);
+    assert!(
+        read_backend_ir_document(Some(valid.path()))
+            .unwrap()
+            .ir
+            .functions
+            .is_empty()
+    );
+    let invalid = InputFile::new(&MSGPACK.repeat(2));
+    assert_eq!(
+        read_backend_ir_document(Some(invalid.path()))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    let invalid = InputFile::new(&MSGPACK[..MSGPACK.len() - 1]);
+    assert!(read_backend_ir_document(Some(invalid.path())).is_err());
 }
 
 fn registry_header_lease(key: &str, registry: &serde_json::Value) -> Vec<u8> {
@@ -159,70 +137,25 @@ fn addressed_registry_admission_precedes_function_body_input() {
 }
 
 #[test]
-fn json_whitespace_is_not_a_second_frame() {
-    let mut bytes = JSON.to_vec();
-    bytes.extend_from_slice(b" \n\t\r");
-    let input = InputFile::new(&bytes);
-    assert!(read_backend_ir_document(IrFormat::Json, Some(input.path())).is_ok());
-}
-
-#[test]
-fn unknown_explicit_format_is_rejected_before_opening_input() {
-    for format in ["", "JSON", "unknown"] {
-        let error = IrFormat::parse(format).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-        assert!(error.to_string().contains("unknown IR format"));
-    }
-}
-
-#[cfg(not(feature = "cbor"))]
-#[test]
-fn disabled_cbor_is_rejected_before_opening_input() {
-    let error = read_backend_ir_document(
-        IrFormat::Cbor,
-        Some("missing-input-that-must-not-be-opened"),
-    )
-    .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-    assert!(error.to_string().contains("'cbor' feature"));
-}
-
-#[test]
 fn binary_eof_checks_observe_buffered_suffixes_and_input_limit() {
-    for format in [
-        IrFormat::MessagePack,
-        #[cfg(feature = "cbor")]
-        IrFormat::Cbor,
-    ] {
-        let bytes = match format {
-            IrFormat::MessagePack => MSGPACK,
-            #[cfg(feature = "cbor")]
-            IrFormat::Cbor => CBOR,
-            _ => unreachable!(),
-        };
-        for capacity in [1, 8, 1 << 20] {
-            for suffix in [None, Some(0), Some(b' '), Some(0xc1)] {
-                let mut input = bytes.to_vec();
-                if let Some(byte) = suffix {
-                    input.push(byte);
-                }
-                for limit in [bytes.len(), bytes.len() + 1] {
-                    let bounded = RequestBoundedRead::new(Cursor::new(&input), limit, "test frame");
-                    let mut reader = BufReader::with_capacity(capacity, bounded);
-                    let result = match format {
-                        IrFormat::MessagePack => msgpack::decode(&mut reader),
-                        #[cfg(feature = "cbor")]
-                        IrFormat::Cbor => cbor::decode(&mut reader),
-                        _ => unreachable!(),
-                    };
-                    assert_eq!(
-                        result.is_ok(),
-                        suffix.is_none(),
-                        "{format:?}, capacity={capacity}, limit={limit}, suffix={suffix:?}"
-                    );
-                    if suffix.is_some() && limit == bytes.len() {
-                        assert!(result.unwrap_err().to_string().contains("byte limit"));
-                    }
+    let bytes = MSGPACK;
+    for capacity in [1, 8, 1 << 20] {
+        for suffix in [None, Some(0), Some(b' '), Some(0xc1)] {
+            let mut input = bytes.to_vec();
+            if let Some(byte) = suffix {
+                input.push(byte);
+            }
+            for limit in [bytes.len(), bytes.len() + 1] {
+                let bounded = RequestBoundedRead::new(Cursor::new(&input), limit, "test frame");
+                let mut reader = BufReader::with_capacity(capacity, bounded);
+                let result = msgpack::decode(&mut reader);
+                assert_eq!(
+                    result.is_ok(),
+                    suffix.is_none(),
+                    "capacity={capacity}, limit={limit}, suffix={suffix:?}"
+                );
+                if suffix.is_some() && limit == bytes.len() {
+                    assert!(result.unwrap_err().to_string().contains("byte limit"));
                 }
             }
         }
@@ -255,39 +188,23 @@ fn binary_decoders_handle_short_reads_and_do_not_mask_eof_errors() {
             Ok(0)
         }
     }
-    for format in [
-        IrFormat::MessagePack,
-        #[cfg(feature = "cbor")]
-        IrFormat::Cbor,
-    ] {
-        let bytes = match format {
-            IrFormat::MessagePack => MSGPACK,
-            #[cfg(feature = "cbor")]
-            IrFormat::Cbor => CBOR,
-            _ => unreachable!(),
-        };
-        for fail in [false, true] {
-            let mut reader = BufReader::new(TailReader {
-                bytes: Cursor::new(bytes),
-                interrupted: true,
-                fail,
-            });
-            let result = match format {
-                IrFormat::MessagePack => msgpack::decode(&mut reader),
-                #[cfg(feature = "cbor")]
-                IrFormat::Cbor => cbor::decode(&mut reader),
-                _ => unreachable!(),
-            };
-            if fail {
-                assert!(
-                    result
-                        .unwrap_err()
-                        .to_string()
-                        .contains("independent EOF failure")
-                );
-            } else {
-                assert!(result.unwrap().ir.functions.is_empty());
-            }
+    let bytes = MSGPACK;
+    for fail in [false, true] {
+        let mut reader = BufReader::new(TailReader {
+            bytes: Cursor::new(bytes),
+            interrupted: true,
+            fail,
+        });
+        let result = msgpack::decode(&mut reader);
+        if fail {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("independent EOF failure")
+            );
+        } else {
+            assert!(result.unwrap().ir.functions.is_empty());
         }
     }
 }
@@ -299,18 +216,7 @@ fn ir_file_receivers_reject_directories_before_decoding() {
         .debug_artifacts()
         .reserve_directory("ir-directory-test")
         .expect("unique directory fixture");
-    for format in [
-        IrFormat::Json,
-        IrFormat::MessagePack,
-        IrFormat::Ndjson,
-        #[cfg(feature = "cbor")]
-        IrFormat::Cbor,
-    ] {
-        assert!(
-            read_backend_ir_document(format, Some(path.to_str().unwrap())).is_err(),
-            "{format:?}"
-        );
-    }
+    assert!(read_backend_ir_document(Some(path.to_str().unwrap())).is_err());
     std::fs::remove_dir(path).unwrap();
 }
 
@@ -323,37 +229,15 @@ fn ir_file_receivers_reject_no_writer_fifos_before_reading() {
     std::fs::remove_file(&input.0).unwrap();
     let name = CString::new(input.0.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    for format in [
-        IrFormat::Json,
-        IrFormat::MessagePack,
-        IrFormat::Ndjson,
-        #[cfg(feature = "cbor")]
-        IrFormat::Cbor,
-    ] {
-        let error = read_backend_ir_document(format, Some(input.path())).unwrap_err();
-        assert!(
-            error.to_string().contains("regular file"),
-            "{format:?}: {error}"
-        );
-    }
+    let error = read_backend_ir_document(Some(input.path())).unwrap_err();
+    assert!(error.to_string().contains("regular file"), "{error}");
 }
 
 #[cfg(windows)]
 #[test]
 fn ir_file_receivers_reject_character_devices_before_reading() {
-    for format in [
-        IrFormat::Json,
-        IrFormat::MessagePack,
-        IrFormat::Ndjson,
-        #[cfg(feature = "cbor")]
-        IrFormat::Cbor,
-    ] {
-        let error = read_backend_ir_document(format, Some("NUL")).unwrap_err();
-        assert!(
-            error.to_string().contains("regular disk file"),
-            "{format:?}: {error}"
-        );
-    }
+    let error = read_backend_ir_document(Some("NUL")).unwrap_err();
+    assert!(error.to_string().contains("regular disk file"), "{error}");
 }
 
 #[test]
@@ -385,7 +269,7 @@ fn messagepack_file_receiver_preserves_literal_float_payload_bits() {
             molt_ir::addressed_program::FunctionDigest::of_body(&body).as_bytes(),
         );
         let input = InputFile::new(&bytes);
-        let document = read_backend_ir_document(IrFormat::MessagePack, Some(input.path())).unwrap();
+        let document = read_backend_ir_document(Some(input.path())).unwrap();
         assert_eq!(
             document.ir.functions[0].ops[0]
                 .cold()

@@ -45,12 +45,10 @@ registry and all control-flow references. It does not renumber labels or saved
 states for display: emitted IR must remain replayable, and diagnostic formatting
 must not change the program being inspected.
 
-Every input is exactly one complete frame. The backend accepts the explicit
-codec names `json`, `msgpack`, `cbor` (when enabled), and `ndjson`; an unknown
-explicit codec is an input error, not JSON selection. JSON accepts trailing JSON
-whitespace and rejects any second value or other suffix. MessagePack and CBOR
-require immediate EOF after the decoded value, including for buffered stdin.
-Malformed input returns an error before target admission or emission.
+Every input is exactly one complete frame. The backend has one program input,
+the MessagePack lease below; it takes no format selector. The lease requires
+immediate EOF after the decoded value, including for buffered stdin. Malformed
+input returns an error before target admission or emission.
 
 Compiler-owned leases use content-addressed MessagePack for daemon, one-shot,
 factgraph and JIT-image dispatch (`runtime/molt-ir/src/addressed_program.rs`):
@@ -60,10 +58,9 @@ one map with the header fields `code_slots`, `module_catalog` or `module_registr
 shipped body in the `molt.function-body.msgpack.v1\0` domain below; a body can
 only fill the slot its own bytes name. One-shot receivers require every body.
 The backend daemon fills the rest from its resident store and names the
-positions it lacks (`docs/design/backend_compile_daemon.md`). JSON, CBOR and
-NDJSON inputs keep their `functions` array, and JSON exports
-retain JSON. All file receivers share regular-file admission and EOF
-validation. File sizes are not bounded by the stdin ceiling. The daemon protocol
+positions it lacks (`docs/design/backend_compile_daemon.md`). Diagnostic JSON
+exports (`--emit-ir`) keep their `functions` array; the backend does not read
+them. File receivers share regular-file admission and EOF validation. File sizes are not bounded by the stdin ceiling. The daemon protocol
 keeps its small control frame in JSON and admits only a cache probe that names
 the program's digests (`function_digests`, hex) without an IR path, or a
 compile with a nonempty MessagePack `ir_path`; inline `ir` is rejected,
@@ -83,20 +80,19 @@ A header that carries both forms is invalid. The initializer roots come from
 the relocation targets. The compiler checks that those targets match the
 symbolic initializer rows, including when it reads a packed record.
 
-The boundary follows [Serde JSON's whole-reader EOF contract](https://docs.rs/serde_json/1.0.151/serde_json/fn.from_reader.html).
-The binary value decoders require an explicit EOF check on their retained reader;
-a successful value decode alone does not admit the entire input. NDJSON uses
-one framing state machine with its existing function/program semantic checks.
+The lease decoder requires an explicit EOF check on its retained reader; a
+successful value decode alone does not admit the entire input.
 This preserves the compiler admission separation described in
 [architecture convergence](../../../design/foundation/77_architecture_convergence.md),
 including [Cranelift's explicit IR invariants](https://github.com/bytecodealliance/wasmtime/blob/main/cranelift/docs/ir.md).
 [LLVM bitcode's block lengths and END_BLOCK records](https://llvm.org/docs/BitCodeFormat.html)
 provide a framing analogy: structural completion is explicit and separate from
-the meaning of an IR record. They do not define Molt's JSON or NDJSON policy.
+the meaning of an IR record. They do not define Molt's framing policy.
 
-### Batch JSON
+### JSON form
 
-Single JSON object containing all functions:
+The diagnostic JSON form (`--emit-ir`, and the test constructors
+`SimpleIR::from_json_str`) is a single object containing all functions:
 
 ```json
 {
@@ -105,28 +101,6 @@ Single JSON object containing all functions:
   "code_slots": { "module_function": 0 }
 }
 ```
-
-### NDJSON Streaming
-
-One JSON object per line. `BackendIrDocument` admits the complete batch or
-stream, including program metadata; `SimpleIR` carries its function stream.
-
-```
-{"kind":"ir_stream_start","profile":null,"code_slots":{"module_function":0}}
-{"kind":"function","name":"molt_main","params":[],"return_abi":"void","ops":[...]}
-{"kind":"function","name":"helper","params":["a"],"return_abi":"value","ops":[...]}
-{"kind":"ir_stream_end"}
-```
-
-The first nonblank record must be `ir_stream_start`, followed by zero or more
-body records and exactly one `ir_stream_end`. EOF is mandatory after the end
-record; a final newline is optional. Blank lines (after trimming whitespace)
-are allowed before, within, and after the frame. Every nonblank record must be
-a JSON object with a string `kind`. Unknown body kinds are ignored for forward
-compatibility; they cannot replace either envelope marker or follow the end.
-Repeated starts, missing markers, and any nonblank suffix are rejected. Both
-`SimpleIR` and `BackendIrDocument` use this framing authority while retaining
-their distinct function-stream and complete-program validation.
 
 ---
 
@@ -477,8 +451,8 @@ must not turn invalid transport into a successful structural check.
 ## OpIR
 
 All fields except `kind` are optional; absent fields deserialize to `None` or
-their declared default. The typed Rust `OpIR` owns field decoding for JSON,
-NDJSON and MessagePack. Unknown operation fields are rejected, including the
+their declared default. The typed Rust `OpIR` owns field decoding for JSON
+and MessagePack. Unknown operation fields are rejected, including the
 retired `effect_proof`, `ic_index` and nested `metadata` carriers. Frontend-only
 annotations must be consumed before backend transport, not silently ignored there.
 
@@ -523,8 +497,7 @@ in typed IR over introducing additional transport-only hint fields.
 ### Validation Constraints
 
 The backend enforces the representation and shape constraints in this section
-while constructing `SimpleIR` from JSON, NDJSON, and serde-backed binary
-formats. The stricter internal validator also checks value-use ordering where
+while constructing `SimpleIR` from JSON and serde-backed MessagePack. The stricter internal validator also checks value-use ordering where
 the legacy transport surface has already been normalized into SSA values.
 
 Runtime semantic admission composes the generated operation requirements with

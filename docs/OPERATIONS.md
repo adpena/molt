@@ -885,12 +885,11 @@ claims; exhaustive typing rejects classes without placement/retention policy.
   and `MOLT_BIN`).
 - **One-shot backend stdin limit**: non-daemon backend IR reads from stdin are
   bounded by `MOLT_BACKEND_STDIN_REQUEST_LIMIT_BYTES` and default to the same
-  512 MiB ceiling as daemon requests. Msgpack and NDJSON stdin paths stream
-  through the limit; JSON and CBOR stdin paths reject oversized input before
-  deserialization rather than buffering unbounded request bodies.
+  512 MiB ceiling as daemon requests. The MessagePack lease streams through
+  the limit.
 - **Backend IR lease custody**: CLI backend dispatch writes request IR as a
   content-addressed MessagePack lease under `tmp/backend-ir-leases/` and passes
-  `ir_path` or `--ir-format msgpack --ir-file` to daemon and one-shot backends,
+  `ir_path` or `--ir-file` to daemon and one-shot backends,
   including factgraph. A one-shot lease ships every function body; a daemon
   lease ships only the bodies the daemon's probe named as missing (HF-516,
   `docs/design/backend_compile_daemon.md`). The writer reuses the sorted

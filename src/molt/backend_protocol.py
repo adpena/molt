@@ -16,8 +16,6 @@ BACKEND_DAEMON_PROTOCOL_VERSION = int(
 if not 0 < BACKEND_DAEMON_PROTOCOL_VERSION < 1 << 32:
     raise ValueError("backend daemon protocol version must fit a positive u32")
 
-BACKEND_IR_LEASE_FORMAT: Literal["msgpack"] = "msgpack"
-
 
 def _content(value: object, label: str) -> tuple[str, int]:
     if (

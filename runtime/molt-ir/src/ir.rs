@@ -18,7 +18,6 @@ use serde_json::Value as JsonValue;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod float_transport;
-mod ndjson;
 pub mod registry_catalog;
 
 /// Check the same reader used by the decoder, including its buffered suffix.
@@ -31,9 +30,6 @@ pub fn ir_frame_at_eof(reader: &mut impl std::io::Read) -> std::io::Result<bool>
         }
     }
 }
-
-#[cfg(test)]
-mod ndjson_tests;
 
 #[derive(Debug, Default, Clone, Deserialize, serde::Serialize)]
 #[serde(default)]
@@ -589,63 +585,6 @@ impl BackendIrDocument {
                 "ir.module_registry",
             )?),
         };
-        validate_module_slots(module_registry.as_ref(), &ir.functions)
-            .map_err(|error| error.to_string())?;
-        Ok(Self {
-            ir,
-            module_registry,
-            code_slots,
-        })
-    }
-
-    pub fn from_ndjson_reader<R: std::io::BufRead>(reader: R) -> Result<Self, String> {
-        Self::from_ndjson_reader_with_registry::<registry_catalog::NoRegistryPacker, R>(reader)
-    }
-
-    pub fn from_ndjson_reader_with_registry<P, R>(reader: R) -> Result<Self, String>
-    where
-        P: registry_catalog::RegistryCatalogPacker,
-        R: std::io::BufRead,
-    {
-        let mut functions = Vec::new();
-        let mut profile = None;
-        let mut module_registry = None;
-        let mut code_slots = crate::code_slots::CodeSlotBindings::default();
-        ndjson::read_frame(reader, |value| {
-            match value.get("kind").and_then(|v| v.as_str()) {
-                Some("ir_stream_start") => {
-                    if let Some(bindings) = value.get("code_slots") {
-                        code_slots = serde_json::from_value(bindings.clone())
-                            .map_err(|error| format!("stream.code_slots: {error}"))?;
-                    }
-                    if let Some(p) = value.get("profile")
-                        && !p.is_null()
-                    {
-                        profile = Some(PgoProfileIR::from_json_value(p, "stream.profile")?);
-                    }
-                    let packed = value.get("module_registry").filter(|row| !row.is_null());
-                    let catalog = value.get("module_catalog").filter(|row| !row.is_null());
-                    let packed = packed
-                        .map(|row| ModuleRegistryIR::from_json_value(row, "stream.module_registry"))
-                        .transpose()?;
-                    let catalog = catalog
-                        .map(registry_catalog::ReadCatalog::<P>::deserialize)
-                        .transpose()
-                        .map_err(|error| format!("stream.module_catalog: {error}"))?;
-                    module_registry = registry_catalog::admit_single_registry(packed, catalog)
-                        .map_err(|error| error.to_string())?;
-                }
-                Some("function") => {
-                    functions.push(FunctionIR::from_json_value(value, "stream.function")?);
-                }
-                _ => {} // Ignore unknown body kinds for forward compatibility.
-            }
-            Ok(())
-        })?;
-        let ir = SimpleIR::new_validated(functions, profile)?;
-        code_slots
-            .validate_functions(&ir.functions)
-            .map_err(|error| error.to_string())?;
         validate_module_slots(module_registry.as_ref(), &ir.functions)
             .map_err(|error| error.to_string())?;
         Ok(Self {
@@ -1794,28 +1733,6 @@ impl SimpleIR {
         Self::new_validated(functions, profile)
     }
 
-    pub fn from_ndjson_reader<R: std::io::BufRead>(reader: R) -> Result<Self, String> {
-        let mut functions = Vec::new();
-        let mut profile = None;
-        ndjson::read_frame(reader, |value| {
-            match value.get("kind").and_then(|v| v.as_str()) {
-                Some("ir_stream_start") => {
-                    if let Some(p) = value.get("profile")
-                        && !p.is_null()
-                    {
-                        profile = Some(PgoProfileIR::from_json_value(p, "stream.profile")?);
-                    }
-                }
-                Some("function") => {
-                    functions.push(FunctionIR::from_json_value(value, "stream.function")?);
-                }
-                _ => {} // Ignore unknown body kinds for forward compatibility.
-            }
-            Ok(())
-        })?;
-        Self::new_validated(functions, profile)
-    }
-
     fn new_validated(
         functions: Vec<FunctionIR>,
         profile: Option<PgoProfileIR>,
@@ -2551,23 +2468,10 @@ mod json_parse_tests {
         let parse = |document: &serde_json::Value| {
             let json = document.to_string();
             let binary = rmp_serde::to_vec_named(document).unwrap();
-            let mut stream = serde_json::json!({
-                "kind": "ir_stream_start", "code_slots": document["code_slots"],
-                "module_registry": document["module_registry"]
-            })
-            .to_string();
-            for function in document["functions"].as_array().unwrap() {
-                let mut function = function.clone();
-                function["kind"] = serde_json::json!("function");
-                stream.push('\n');
-                stream.push_str(&function.to_string());
-            }
-            stream.push_str("\n{\"kind\":\"ir_stream_end\"}\n");
             [
                 BackendIrDocument::from_json_str(&json),
                 serde_json::from_str::<BackendIrDocument>(&json).map_err(|e| e.to_string()),
                 rmp_serde::from_slice::<BackendIrDocument>(&binary).map_err(|e| e.to_string()),
-                BackendIrDocument::from_ndjson_reader(stream.as_bytes()),
             ]
         };
         let mut document = serde_json::json!({
@@ -2751,11 +2655,6 @@ mod json_parse_tests {
                 let document = serde_json::json!({"functions": [function.clone()]});
                 let json = document.to_string();
                 let binary = rmp_serde::to_vec_named(&document).unwrap();
-                let mut streamed = function;
-                streamed["kind"] = serde_json::json!("function");
-                let ndjson = format!(
-                    "{{\"kind\":\"ir_stream_start\"}}\n{streamed}\n{{\"kind\":\"ir_stream_end\"}}\n"
-                );
                 let errors = [
                     SimpleIR::from_json_str(&json).unwrap_err(),
                     serde_json::from_str::<SimpleIR>(&json)
@@ -2764,7 +2663,6 @@ mod json_parse_tests {
                     rmp_serde::from_slice::<SimpleIR>(&binary)
                         .unwrap_err()
                         .to_string(),
-                    SimpleIR::from_ndjson_reader(ndjson.as_bytes()).unwrap_err(),
                     BackendIrDocument::from_json_str(&json).unwrap_err(),
                     serde_json::from_str::<BackendIrDocument>(&json)
                         .unwrap_err()
@@ -2772,7 +2670,6 @@ mod json_parse_tests {
                     rmp_serde::from_slice::<BackendIrDocument>(&binary)
                         .unwrap_err()
                         .to_string(),
-                    BackendIrDocument::from_ndjson_reader(ndjson.as_bytes()).unwrap_err(),
                 ];
                 for error in errors {
                     assert!(error.contains("unknown variant"), "{error}");
@@ -4515,21 +4412,6 @@ mod json_parse_tests {
     }
 
     #[test]
-    fn ndjson_reader_parses_stream() {
-        let input = r#"{"kind":"ir_stream_start","profile":null}
-{"return_abi": "void", "kind":"function","name":"molt_main","params":[],"ops":[{"kind":"ret_void"}]}
-{"return_abi": "value", "kind":"function","name":"helper","params":["a"],"ops":[{"kind":"ret","args":["a"]}]}
-{"kind":"ir_stream_end"}
-"#;
-        let reader = std::io::BufReader::new(input.as_bytes());
-        let ir = SimpleIR::from_ndjson_reader(reader).expect("ndjson parse");
-        assert_eq!(ir.functions.len(), 2);
-        assert_eq!(ir.functions[0].name, "molt_main");
-        assert_eq!(ir.functions[1].name, "helper");
-        assert!(ir.profile.is_none());
-    }
-
-    #[test]
     fn extern_identity_is_preserved_across_every_json_transport_boundary() {
         let json = r#"{
             "functions": [{"return_abi": "void",
@@ -4539,90 +4421,26 @@ mod json_parse_tests {
                 "is_extern": true
             }]
         }"#;
-        let ndjson = r#"{"kind":"ir_stream_start","profile":null}
-{"return_abi": "void", "kind":"function","name":"external","params":[],"ops":[],"is_extern":true}
-{"kind":"ir_stream_end"}
-"#;
 
         let simple_manual = SimpleIR::from_json_str(json).expect("manual SimpleIR JSON");
         let simple_serde =
             serde_json::from_str::<SimpleIR>(json).expect("serde SimpleIR JSON boundary");
-        let simple_ndjson =
-            SimpleIR::from_ndjson_reader(std::io::BufReader::new(ndjson.as_bytes()))
-                .expect("SimpleIR NDJSON boundary");
         let document_manual =
             super::BackendIrDocument::from_json_str(json).expect("manual BackendIrDocument JSON");
         let document_serde = serde_json::from_str::<super::BackendIrDocument>(json)
             .expect("serde BackendIrDocument JSON boundary");
-        let document_ndjson = super::BackendIrDocument::from_ndjson_reader(
-            std::io::BufReader::new(ndjson.as_bytes()),
-        )
-        .expect("BackendIrDocument NDJSON boundary");
 
         for function in [
             &simple_manual.functions[0],
             &simple_serde.functions[0],
-            &simple_ndjson.functions[0],
             &document_manual.ir.functions[0],
             &document_serde.ir.functions[0],
-            &document_ndjson.ir.functions[0],
         ] {
             assert!(function.is_extern);
             assert!(!function.extern_signature().unwrap().returns_value);
         }
     }
 
-    #[test]
-    fn ndjson_reader_parses_profile() {
-        let input = r#"{"kind":"ir_stream_start","profile":{"version":"v1","hot_functions":["f"]}}
-{"return_abi": "void", "kind":"function","name":"f","params":[],"ops":[{"kind":"ret_void"}]}
-{"kind":"ir_stream_end"}
-"#;
-        let reader = std::io::BufReader::new(input.as_bytes());
-        let ir = SimpleIR::from_ndjson_reader(reader).expect("ndjson parse");
-        assert_eq!(ir.functions.len(), 1);
-        let profile = ir.profile.expect("profile");
-        assert_eq!(profile.version.as_deref(), Some("v1"));
-        assert_eq!(profile.hot_functions, vec!["f"]);
-    }
-
-    #[test]
-    fn ndjson_reader_skips_blank_lines_and_unknown_kinds() {
-        let input = r#"{"kind":"ir_stream_start","profile":null}
-
-{"kind":"unknown_future_thing","data":123}
-{"return_abi": "void", "kind":"function","name":"main","params":[],"ops":[{"kind":"ret_void"}]}
-{"kind":"ir_stream_end"}
-"#;
-        let reader = std::io::BufReader::new(input.as_bytes());
-        let ir = SimpleIR::from_ndjson_reader(reader).expect("ndjson parse");
-        assert_eq!(ir.functions.len(), 1);
-    }
-
-    #[test]
-    fn ndjson_reader_handles_empty_stream() {
-        let input = r#"{"kind":"ir_stream_start","profile":null}
-{"kind":"ir_stream_end"}
-"#;
-        let reader = std::io::BufReader::new(input.as_bytes());
-        let ir = SimpleIR::from_ndjson_reader(reader).expect("ndjson parse");
-        assert_eq!(ir.functions.len(), 0);
-        assert!(ir.profile.is_none());
-    }
-
-    #[test]
-    fn ndjson_reader_rejects_contract_violations() {
-        let input = r#"{"kind":"ir_stream_start","profile":null}
-{"return_abi": "void", "kind":"function","name":"__main__","params":["x"],"param_types":["int","bool"],"ops":[{"kind":"ret_void"}]}
-{"kind":"ir_stream_end"}
-"#;
-        let reader = std::io::BufReader::new(input.as_bytes());
-        let err =
-            SimpleIR::from_ndjson_reader(reader).expect_err("NDJSON boundary should validate");
-
-        assert!(err.contains("invalid SimpleIR contract"));
-        assert!(err.contains("has 1 params but 2 param_types"));
-    }
     #[test]
     fn function_flags_survive_all_transports_and_change_contract() {
         for (partitioned, exposed) in [(false, false), (true, false), (false, true)] {
@@ -4645,26 +4463,15 @@ mod json_parse_tests {
                 profile: None,
             })
             .unwrap();
-            let mut record = serde_json::to_value(&function).unwrap();
-            record["kind"] = serde_json::json!("function");
-            let ndjson = format!(
-                "{{\"kind\":\"ir_stream_start\"}}\n{}\n{{\"kind\":\"ir_stream_end\"}}\n",
-                record,
-            );
             let manual = SimpleIR::from_json_str(&json).unwrap();
             let serde: SimpleIR = serde_json::from_str(&json).unwrap();
-            let stream = SimpleIR::from_ndjson_reader(ndjson.as_bytes()).unwrap();
             let document_manual = super::BackendIrDocument::from_json_str(&json).unwrap();
             let document_serde: super::BackendIrDocument = serde_json::from_str(&json).unwrap();
-            let document_stream =
-                super::BackendIrDocument::from_ndjson_reader(ndjson.as_bytes()).unwrap();
             for restored in [
                 &manual.functions[0],
                 &serde.functions[0],
-                &stream.functions[0],
                 &document_manual.ir.functions[0],
                 &document_serde.ir.functions[0],
-                &document_stream.ir.functions[0],
             ] {
                 assert_eq!(restored.codegen_partition, partitioned);
                 assert_eq!(restored.frame_locals_exposed, exposed);
@@ -4711,21 +4518,13 @@ mod json_parse_tests {
             json.contains(r#""parameter_custody":["borrowed","transferred"]"#),
             "{json}"
         );
-        let mut record = serde_json::to_value(&function).unwrap();
-        record["kind"] = serde_json::json!("function");
-        let ndjson = format!(
-            "{{\"kind\":\"ir_stream_start\"}}\n{}\n{{\"kind\":\"ir_stream_end\"}}\n",
-            record,
-        );
         let manual = SimpleIR::from_json_str(&json).unwrap();
         let serde: SimpleIR = serde_json::from_str(&json).unwrap();
-        let stream = SimpleIR::from_ndjson_reader(ndjson.as_bytes()).unwrap();
         let binary: SimpleIR =
             rmp_serde::from_slice(&rmp_serde::to_vec_named(&ir).unwrap()).unwrap();
         for restored in [
             &manual.functions[0],
             &serde.functions[0],
-            &stream.functions[0],
             &binary.functions[0],
         ] {
             assert_eq!(restored.parameter_custody, function.parameter_custody);

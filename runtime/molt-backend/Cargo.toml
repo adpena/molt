@@ -36,7 +36,6 @@ ar_archive_writer = { version = "0.5.2", optional = true }
 memmap2 = { version = "0.9", optional = true }
 rmp = "0.8"
 rmp-serde = "1"
-ciborium = { version = "0.2", optional = true }
 
 [dev-dependencies]
 object = { version = "0.40", default-features = false, features = ["read", "write", "std"] }
@@ -78,7 +77,6 @@ native-backend = [
     "molt-backend-native/native-backend",
     "filesystem-discovery",
 ]
-cbor = ["dep:ciborium"]
 
 [[test]]
 name = "daemon_server"
@@ -111,10 +109,6 @@ required-features = ["native-backend"]
 [[test]]
 name = "llvm_generated_object_linkage"
 required-features = ["llvm"]
-
-[[test]]
-name = "cbor_round_trip"
-required-features = ["cbor"]
 
 [lints]
 workspace = true

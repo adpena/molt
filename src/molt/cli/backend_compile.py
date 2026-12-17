@@ -24,7 +24,6 @@ from molt.backend_environment import (
 )
 from molt.backend_daemon_custody import BackendDaemonSlotDigest
 from molt.backend_executable_names import CodegenBackend
-from molt.backend_protocol import BACKEND_IR_LEASE_FORMAT
 from molt.cli import backend_binary as _backend_binary
 from molt.cli import backend_cache_setup as _backend_cache_setup
 from molt.cli import factgraph as _factgraph
@@ -1284,14 +1283,7 @@ def _execute_backend_compile(
                     json_output,
                     command="build",
                 )
-            cmd_with_output.extend(
-                [
-                    "--ir-format",
-                    BACKEND_IR_LEASE_FORMAT,
-                    "--ir-file",
-                    str(ir_lease.path),
-                ]
-            )
+            cmd_with_output.extend(["--ir-file", str(ir_lease.path)])
             try:
                 backend_process = _run_subprocess_captured_to_tempfiles(
                     cmd_with_output,

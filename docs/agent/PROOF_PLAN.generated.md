@@ -441,7 +441,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `structural-ir-verifier` | 6 | 0 |
 | `wasm-facts-host-tool` | 7 | 2 |
 | `backend-daemon-cache` | 12 | 2 |
-| `backend-ir-framing` | 4 | 1 |
+| `backend-ir-framing` | 3 | 1 |
 | `maintained-regalloc-moves` | 1 | 1 |
 | `native-object-emission` | 5 | 1 |
 | `maintained-zlib-counters` | 13 | 2 |

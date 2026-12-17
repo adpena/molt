@@ -2690,7 +2690,6 @@ name = "molt-backend"
 version = "0.1.0"
 dependencies = [
  "ar_archive_writer",
- "ciborium",
  "libc",
  "memmap2",
  "molt-artifact-publish",

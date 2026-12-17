@@ -3911,9 +3911,7 @@ dependencies = []
 # Its Criterion dev dependency builds alloca target C even for libtests.
 # The host binary socket/error ABI laws execute in this same --bins graph.
 # A standalone build or platform --lib producer does not execute that consumer.
-# molt-backend's cbor targets run here, where the feature is already on;
-# default-truth builds default features and skips them (HF-565).
-argv = ["cargo", "test", "--locked", "--timings", "--profile", "dev-fast", "--config", "profile.dev-fast.package.cranelift-codegen.opt-level=0", "--no-fail-fast", "--lib", "--bins", "--test", "generated_artifact_custody", "--test", "ir_contract_validation", "--test", "generated_object_abi_link", "--test", "native_artifact_facts", "--test", "native_batch_worker_spawn", "--test", "daemon_server", "--test", "integration", "--test", "basic", "--test", "native_extern_linkage", "--test", "wasm_link_facts_cli", "--test", "host_diagnostics", "--test", "cbor_round_trip", "--test", "cext_integration", "-p", "regalloc2@0.15.2", "-p", "object@0.40.0", "-p", "cranelift-object@0.137.4", "-p", "molt-artifact-publish", "-p", "molt-host-process", "-p", "molt-wasm-facts", "-p", "molt-codegen-abi", "-p", "molt-build-record", "-p", "molt-lang-obj-model", "-p", "molt-lang-cpython-abi", "-p", "molt-ir", "-p", "molt-tir", "-p", "molt-backend", "-p", "molt-backend-native", "-p", "molt-wasm-host", "--no-default-features", "--features", "molt-backend/native-backend,molt-backend/cbor,molt-wasm-facts/host-tool,molt-lang-cpython-abi/extension-loader", "--", "--include-ignored", "--skip", "arith_codegen_golden_capture", "--nocapture", "--test-threads=1", "--skip", "read::coff::coff_extended_relocations", "--skip", "read::elf::get_buildid_bad_elf", "--skip", "read::elf::get_buildid_less_bad_elf", "--skip", "read::elf::zero_sized_section_works", "--skip", "read::macho::test_macho_entry_point", "--skip", "read::macho::test_go_macho", "--skip", "read::macho::test_macho_load_command_offset"]
+argv = ["cargo", "test", "--locked", "--timings", "--profile", "dev-fast", "--config", "profile.dev-fast.package.cranelift-codegen.opt-level=0", "--no-fail-fast", "--lib", "--bins", "--test", "generated_artifact_custody", "--test", "ir_contract_validation", "--test", "generated_object_abi_link", "--test", "native_artifact_facts", "--test", "native_batch_worker_spawn", "--test", "daemon_server", "--test", "integration", "--test", "basic", "--test", "native_extern_linkage", "--test", "wasm_link_facts_cli", "--test", "host_diagnostics", "--test", "cext_integration", "-p", "regalloc2@0.15.2", "-p", "object@0.40.0", "-p", "cranelift-object@0.137.4", "-p", "molt-artifact-publish", "-p", "molt-host-process", "-p", "molt-wasm-facts", "-p", "molt-codegen-abi", "-p", "molt-build-record", "-p", "molt-lang-obj-model", "-p", "molt-lang-cpython-abi", "-p", "molt-ir", "-p", "molt-tir", "-p", "molt-backend", "-p", "molt-backend-native", "-p", "molt-wasm-host", "--no-default-features", "--features", "molt-backend/native-backend,molt-wasm-facts/host-tool,molt-lang-cpython-abi/extension-loader", "--", "--include-ignored", "--skip", "arith_codegen_golden_capture", "--nocapture", "--test-threads=1", "--skip", "read::coff::coff_extended_relocations", "--skip", "read::elf::get_buildid_bad_elf", "--skip", "read::elf::get_buildid_less_bad_elf", "--skip", "read::elf::zero_sized_section_works", "--skip", "read::macho::test_macho_entry_point", "--skip", "read::macho::test_go_macho", "--skip", "read::macho::test_macho_load_command_offset"]
 toolchains = ["rustc", "cargo", "node", "wasm-ld"]
 
 [[command]]
@@ -4722,7 +4720,7 @@ globs = [
   "runtime/molt-discovery/src/namespace_graph.rs",
 ]
 gates = [
-  "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend --no-fail-fast -- owner_scans::program::filesystem::tests",
+  "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend --no-fail-fast -- owner_scans::program::filesystem::tests",
 ]
 
 [[rule]]
@@ -6579,14 +6577,14 @@ globs = [
   "runtime/molt-backend/tests/native_batch_worker_spawn.rs",
 ]
 gates = [
-  "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
-  "cargo test --locked --no-fail-fast --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --test daemon_server --test native_batch_worker_spawn -- --test-threads=1",
+  "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
+  "cargo test --locked --no-fail-fast --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --test daemon_server --test native_batch_worker_spawn -- --test-threads=1",
 ]
 
 [[rule]]
 name = "backend-ir-framing"
 toolchains = ["python", "rustc", "cargo"]
-description = "Share the daemon correctness binary for input framing; the native binary family also proves disabled-feature refusal."
+description = "Share the daemon correctness binary for lease input framing."
 # Gate yield moves it to postsubmit (0 catches in 17 runs, 73 s per run; docs/design/
 # presubmit_test_strategy.md, "Yield drives policy").
 modes = ["postsubmit"]
@@ -6594,12 +6592,11 @@ globs = [
   "runtime/molt-backend/Cargo.toml",
   "runtime/molt-backend/src/backend_process/input/**/*.rs",
   "runtime/molt-ir/src/ir.rs",
-  "runtime/molt-ir/src/ir/ndjson*.rs",
 ]
 gates = [
   # Identical to the daemon unit command: one selected gate and one host
   # package/feature/profile image, with libtest OR-ing the owning filters.
-  "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
+  "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
 ]
 
 # --- Shared native/Wasmtime allocator move authority ---------------------

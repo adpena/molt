@@ -219,8 +219,8 @@ and shared `validate_simple_ir_op_shapes` boundary enforce this distinction.
 Frontend serialization validates all input kinds before optimization can discard
 them, rejects registered operations without a serializer, and validates emitted
 wire kinds. SimpleIR admission validates every function body before target
-selection, pruning, or lowering, through the shared contract used by JSON,
-NDJSON, MessagePack, and binary document readers. Direct SSA lifting receives the
+selection, pruning, or lowering, through the shared contract used by the MessagePack lease and the JSON
+test constructors. Direct SSA lifting receives the
 closed kind type while allowing the internal private vocabulary.
 Unregistered operations report the kind and function instead of
 being dropped or acquiring the preserved `Copy` carrier. Registered preserved

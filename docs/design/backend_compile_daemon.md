@@ -381,8 +381,7 @@ The lease is one MessagePack map with sorted keys: the header fields
 `function_bodies` (an array of `bin`, each the exact bytes of one body). The
 receiver hashes each shipped body. A body whose digest is not in the program
 list, a repeated digest, or a listed digest with neither a shipped body nor a
-resident copy is an error. JSON, CBOR and NDJSON inputs are distinct public
-interfaces and keep their `functions` array.
+resident copy is an error. The lease is the backend's only program input.
 
 ```text
 CLI                                   daemon

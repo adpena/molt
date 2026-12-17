@@ -134,7 +134,6 @@ def execute_backend_fact_graph(
 
     from molt import file_publication
     from molt.artifact_publication import discard_staged_output
-    from molt.backend_protocol import BACKEND_IR_LEASE_FORMAT
 
     try:
         destination = file_publication.canonical_file_leaf(
@@ -163,8 +162,6 @@ def execute_backend_fact_graph(
             )
         cmd.extend(
             [
-                "--ir-format",
-                BACKEND_IR_LEASE_FORMAT,
                 "--ir-file",
                 str(ir_file_path),
                 "--fact-graph-output",

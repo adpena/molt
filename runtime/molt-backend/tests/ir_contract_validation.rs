@@ -125,18 +125,12 @@ fn generated_operation_shapes_agree_across_all_transport_boundaries() {
             }
             let valid = invalid_field.is_none();
             let encoded = serde_json::to_string(&ir).unwrap();
-            let mut function = serde_json::to_value(&ir.functions[0]).unwrap();
-            function["kind"] = "function".into();
-            let ndjson = format!(
-                "{{\"kind\":\"ir_stream_start\"}}\n{function}\n{{\"kind\":\"ir_stream_end\"}}\n"
-            );
             let results = [
                 validate_simple_ir(&ir),
                 SimpleIR::from_json_str(&encoded).map(|_| ()),
                 serde_json::from_str::<SimpleIR>(&encoded)
                     .map(|_| ())
                     .map_err(|error| error.to_string()),
-                SimpleIR::from_ndjson_reader(std::io::Cursor::new(ndjson.as_bytes())).map(|_| ()),
             ];
             for result in results {
                 assert_eq!(result.is_ok(), valid, "{}: {result:?}", shape.kind);
@@ -158,7 +152,7 @@ fn generated_operation_shapes_agree_across_all_transport_boundaries() {
 
 #[test]
 fn alias_transport_requires_one_operand() {
-    // The independent operation contract must survive JSON and streamed input.
+    // The independent operation contract must survive JSON input.
     for kind in [
         molt_ir::OpKind::Copy,
         molt_ir::OpKind::IdentityAlias,
@@ -189,16 +183,9 @@ fn alias_transport_requires_one_operand() {
                     };
                     let valid = count + usize::from(var.is_some()) == 1;
                     let encoded = serde_json::to_string(&ir).unwrap();
-                    let mut streamed = serde_json::to_value(&ir.functions[0]).unwrap();
-                    streamed["kind"] = "function".into();
-                    let ndjson = format!(
-                        "{{\"kind\":\"ir_stream_start\"}}\n{streamed}\n{{\"kind\":\"ir_stream_end\"}}\n"
-                    );
                     for result in [
                         validate_simple_ir(&ir),
                         SimpleIR::from_json_str(&encoded).map(|_| ()),
-                        SimpleIR::from_ndjson_reader(std::io::Cursor::new(ndjson.as_bytes()))
-                            .map(|_| ()),
                     ] {
                         assert_eq!(
                             result.is_ok(),
@@ -260,18 +247,12 @@ fn representation_conversions_require_one_operand_independent_of_result_use() {
                 "function `representation_shape` op#0: [family=representation_conversion] `{kind}` {violation}"
             );
             let encoded = serde_json::to_string(&ir).unwrap();
-            let mut function = serde_json::to_value(&ir.functions[0]).unwrap();
-            function["kind"] = "function".into();
-            let ndjson = format!(
-                "{{\"kind\":\"ir_stream_start\"}}\n{function}\n{{\"kind\":\"ir_stream_end\"}}\n"
-            );
             for result in [
                 validate_simple_ir(&ir),
                 SimpleIR::from_json_str(&encoded).map(|_| ()),
                 serde_json::from_str::<SimpleIR>(&encoded)
                     .map(|_| ())
                     .map_err(|error| error.to_string()),
-                SimpleIR::from_ndjson_reader(std::io::Cursor::new(ndjson.as_bytes())).map(|_| ()),
             ] {
                 let error = result.expect_err("malformed conversion must fail wire admission");
                 assert!(error.contains(&expected), "{error}");
@@ -433,17 +414,11 @@ fn retired_operations_are_rejected_at_every_wire_decoder() {
         // each real decoder with the same formerly admitted wire payloads.
         let wire = serde_json::json!({"functions": [{"name": "retired_operation", "return_abi": "void", "params": params, "ops": [{"kind": kind, "args": params, "out": "result"}, {"kind": "ret_void"}]}]});
         let encoded = wire.to_string();
-        let mut function = wire["functions"][0].clone();
-        function["kind"] = "function".into();
-        let ndjson = format!(
-            "{{\"kind\":\"ir_stream_start\"}}\n{function}\n{{\"kind\":\"ir_stream_end\"}}\n"
-        );
         for result in [
             SimpleIR::from_json_str(&encoded).map(|_| ()),
             serde_json::from_str::<SimpleIR>(&encoded)
                 .map(|_| ())
                 .map_err(|error| error.to_string()),
-            SimpleIR::from_ndjson_reader(std::io::Cursor::new(ndjson.as_bytes())).map(|_| ()),
         ] {
             let error = result.expect_err("retired spellings must fail decode");
             assert!(error.contains(kind) && error.contains("unknown"), "{error}");

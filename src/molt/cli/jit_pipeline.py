@@ -225,8 +225,6 @@ def _run_jit_pipeline(
                         str(setup.backend_bin),
                         "--ir-file",
                         str(lease.path),
-                        "--ir-format",
-                        "msgpack",
                         "--native-output-kind",
                         "archive",
                         "--target-triple",

@@ -19,7 +19,6 @@ enum BackendOption {
     Target,
     Output,
     IrFile,
-    IrFormat,
     FactGraphOutput,
     FactGraphFunction,
     TargetTriple,
@@ -41,7 +40,6 @@ impl BackendOption {
         Self::Target,
         Self::Output,
         Self::IrFile,
-        Self::IrFormat,
         Self::FactGraphOutput,
         Self::FactGraphFunction,
         Self::TargetTriple,
@@ -63,7 +61,6 @@ impl BackendOption {
             Self::Target => "--target",
             Self::Output => "--output",
             Self::IrFile => "--ir-file",
-            Self::IrFormat => "--ir-format",
             Self::FactGraphOutput => "--fact-graph-output",
             Self::FactGraphFunction => "--fact-graph-function",
             Self::TargetTriple => "--target-triple",
@@ -292,24 +289,19 @@ fn compile_args<'a>(supplied: &SuppliedOptions<'a>) -> io::Result<BackendCompile
             "--emission-scope requires --capture-origin for one-shot compilation",
         ));
     }
-    if capture_origin.is_some()
-        && (fact_graph.is_some()
-            || target_name != "native"
-            || supplied.get(BackendOption::IrFormat) != Some("msgpack"))
-    {
+    if capture_origin.is_some() && (fact_graph.is_some() || target_name != "native") {
         return Err(invalid(
-            "origin capture requires a native MessagePack compilation without fact-graph emission",
+            "origin capture requires a native compilation without fact-graph emission",
         ));
     }
     let prepare_jit = supplied.get(BackendOption::PrepareJit);
     if prepare_jit.is_some()
         && (capture_origin.is_some()
             || fact_graph.is_some()
-            || !supplied.has(BackendOption::Output)
-            || supplied.get(BackendOption::IrFormat) != Some("msgpack"))
+            || !supplied.has(BackendOption::Output))
     {
         return Err(invalid(
-            "--prepare-jit-application requires --output and MessagePack IR without origin or fact-graph emission",
+            "--prepare-jit-application requires --output without origin or fact-graph emission",
         ));
     }
     Ok(BackendCompileArgs {
@@ -319,9 +311,6 @@ fn compile_args<'a>(supplied: &SuppliedOptions<'a>) -> io::Result<BackendCompile
         target,
         output_path: supplied.get(BackendOption::Output),
         ir_file_path: supplied.get(BackendOption::IrFile),
-        ir_format: crate::backend_process::input::IrFormat::parse(
-            supplied.get(BackendOption::IrFormat).unwrap_or("json"),
-        )?,
         fact_graph,
     })
 }
@@ -476,7 +465,7 @@ mod tests {
             "--output",
             "build/app.a",
             "--ir-file",
-            "build/app.ir.json",
+            "build/app.ir.msgpack",
         ];
         with_parsed(&args, |parsed| {
             assert_eq!(
@@ -487,8 +476,7 @@ mod tests {
                         output_kind: crate::backend_process::NativeArtifactKind::Archive,
                     }),
                     output_path: Some("build/app.a"),
-                    ir_file_path: Some("build/app.ir.json"),
-                    ir_format: crate::backend_process::input::IrFormat::Json,
+                    ir_file_path: Some("build/app.ir.msgpack"),
                     prepare_jit: None,
                     fact_graph: None,
                     capture_origin: None,
