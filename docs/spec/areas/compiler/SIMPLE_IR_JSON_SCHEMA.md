@@ -91,8 +91,9 @@ the meaning of an IR record. They do not define Molt's framing policy.
 
 ### JSON form
 
-The diagnostic JSON form (`--emit-ir`, and the test constructors
-`SimpleIR::from_json_str`) is a single object containing all functions:
+The diagnostic JSON form (`--emit-ir`, and test fixtures decoded with
+`serde_json::from_str::<SimpleIR>`) is a single object containing all functions.
+The serde derive on `SimpleIR` and `BackendIrDocument` is the only JSON decoder:
 
 ```json
 {

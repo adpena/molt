@@ -971,7 +971,7 @@ fn the_function_store_ships_each_body_once_and_asks_again_after_eviction() {
         if extra_op {
             main_ops.insert(0, serde_json::json!({"kind": "nop"}));
         }
-        molt_ir::ir::BackendIrDocument::from_json_value(&serde_json::json!({
+        <molt_ir::ir::BackendIrDocument as serde::Deserialize>::deserialize(&serde_json::json!({
             "functions": [
                 {"return_abi": "void", "name": "molt_main", "params": [], "ops": main_ops},
                 {"return_abi": "void", "name": "helper", "params": [], "ops": [{"kind": "ret_void"}]}

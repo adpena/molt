@@ -142,7 +142,7 @@ mod tests {
     use crate::tir::target_info::TargetInfo;
 
     fn source() -> TirFunction {
-        let program = molt_ir::ir::SimpleIR::from_json_str(r#"{"functions":[{
+        let program = serde_json::from_str::<molt_ir::ir::SimpleIR>(r#"{"functions":[{
             "name":"raise_value", "execution_context":"inherited", "params":["arg"], "return_abi":"value", "ops":[
             {"kind":"try_start","value":5},
             {"kind":"exception_new_builtin_one","args":["arg"],"out":"e","value":32},

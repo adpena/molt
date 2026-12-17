@@ -809,7 +809,7 @@ fn capture_budget_removes_call_and_local_allocation_only_for_noncapturing_formal
 /// exceptional exit (label 9).
 fn try_caller(callee: &str, in_try: bool) -> TirFunction {
     let label = if in_try { 5 } else { 9 };
-    let program = molt_ir::ir::SimpleIR::from_json_str(&format!(
+    let program = serde_json::from_str::<molt_ir::ir::SimpleIR>(&format!(
         r#"{{"functions":[{{
         "name":"caller", "execution_context":"inherited", "params":["x"], "return_abi":"value", "ops":[
         {{"kind":"try_start","value":5}},
@@ -834,7 +834,7 @@ fn simple_callee(name: &str, raises: bool) -> TirFunction {
     } else {
         r#"{"kind":"ret","args":["p"]}"#
     };
-    let program = molt_ir::ir::SimpleIR::from_json_str(&format!(
+    let program = serde_json::from_str::<molt_ir::ir::SimpleIR>(&format!(
         r#"{{"functions":[{{"name":"{name}", "execution_context":"inherited", "params":["p"], "return_abi":"value", "ops":[{tail}]}}]}}"#
     ))
     .unwrap();

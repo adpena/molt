@@ -1,4 +1,4 @@
-//! Fuzz target: feed arbitrary byte sequences to `SimpleIR::from_json_str`.
+//! Fuzz target: feed arbitrary byte sequences to the serde `SimpleIR` decoder.
 //!
 //! This exercises the JSON parser and the IR deserialization layer. The target
 //! must never panic — malformed input should produce `Err`, not a crash.
@@ -14,5 +14,5 @@ fuzz_target!(|data: &[u8]| {
     };
 
     // Must not panic regardless of input.
-    let _ = SimpleIR::from_json_str(input);
+    let _ = serde_json::from_str::<SimpleIR>(input);
 });

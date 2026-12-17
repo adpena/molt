@@ -520,6 +520,7 @@ dependencies = [
  "libfuzzer-sys",
  "molt-backend",
  "molt-lang-obj-model",
+ "serde_json",
 ]
 
 [[package]]

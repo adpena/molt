@@ -81,7 +81,7 @@ mod tests {
                 "name": "f", "params": [], "return_abi": "void",
                 "ops": [{"kind": "callargs_new", "out": "builder", "s_value": wire}]
             }]});
-            let admitted = crate::SimpleIR::from_json_value(&ir).unwrap();
+            let admitted = <crate::SimpleIR as serde::Deserialize>::deserialize(&ir).unwrap();
             assert_eq!(
                 admitted.functions[0].ops[0].call_argument_form().unwrap(),
                 expected
@@ -92,8 +92,9 @@ mod tests {
             "ops": [{"kind": "callargs_new", "out": "builder", "s_value": "typo"}]
         }]});
         assert!(
-            crate::SimpleIR::from_json_value(&invalid)
+            <crate::SimpleIR as serde::Deserialize>::deserialize(&invalid)
                 .unwrap_err()
+                .to_string()
                 .contains("unknown call form")
         );
     }

@@ -109,15 +109,12 @@ mod tests {
                 profile: None,
             };
             let json = serde_json::to_string(&ir).unwrap();
-            let manual = BackendIrDocument::from_json_str(&json).unwrap();
-            let typed: BackendIrDocument = serde_json::from_str(&json).unwrap();
-            for document in [manual, typed] {
-                let actual = document.ir.functions[0].ops[0].cold().f_value.unwrap();
-                if value.is_nan() {
-                    assert!(actual.is_nan()); // JSON names NaN, not its binary payload.
-                } else {
-                    assert_eq!(actual.to_bits(), value.to_bits(), "{json}");
-                }
+            let document: BackendIrDocument = serde_json::from_str(&json).unwrap();
+            let actual = document.ir.functions[0].ops[0].cold().f_value.unwrap();
+            if value.is_nan() {
+                assert!(actual.is_nan()); // JSON names NaN, not its binary payload.
+            } else {
+                assert_eq!(actual.to_bits(), value.to_bits(), "{json}");
             }
         }
     }

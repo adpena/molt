@@ -1,7 +1,7 @@
 //! Fuzz target: exercise IR validation with arbitrary JSON and structured IR.
 //!
 //! This tests two paths:
-//! 1. `SimpleIR::from_json_str` followed by `validate_simple_ir` — the JSON
+//! 1. The serde `SimpleIR` decoder followed by `validate_simple_ir` — the JSON
 //!    deserialization + validation pipeline must never panic.
 //! 2. Directly constructed IR with edge-case field combinations — tests that
 //!    the validator catches all invalid states without panicking.
@@ -160,13 +160,14 @@ fuzz_target!(|input: ValidationInput| {
     match input {
         ValidationInput::RawJson(json) => {
             // Parse + validate — must not panic.
-            if let Ok(ir) = SimpleIR::from_json_str(&json) {
+            if let Ok(ir) = serde_json::from_str::<SimpleIR>(&json) {
                 let _ = validate_simple_ir(&ir);
             }
         }
         ValidationInput::UnknownWireKind { spelling, json } => {
-            let error = SimpleIR::from_json_str(&json)
-                .expect_err("unknown wire spelling must be rejected during decode");
+            let error = serde_json::from_str::<SimpleIR>(&json)
+                .expect_err("unknown wire spelling must be rejected during decode")
+                .to_string();
             assert!(
                 error.contains(spelling),
                 "decoder must name {spelling}: {error}"

@@ -263,7 +263,7 @@ fn native_compile_request(
         .create_new(true)
         .open(&lease)
         .expect("create compile IR lease");
-    let document = molt_ir::ir::BackendIrDocument::from_json_value(&serde_json::json!({
+    let document = <molt_ir::ir::BackendIrDocument as serde::Deserialize>::deserialize(&serde_json::json!({
         "functions": [
             {"return_abi": "void", "name": "molt_main", "params": [], "ops": [
                 {"kind": "call", "s_value": "helper"}, {"kind": "ret_void"}

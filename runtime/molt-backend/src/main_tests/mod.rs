@@ -57,7 +57,7 @@ static ENV_TEST_MUTEX: Mutex<()> = Mutex::new(());
 /// lease that ships every body, inside the caller's artifact root and lifetime.
 #[cfg(molt_backend_daemon)]
 fn write_daemon_ir_fixture(path: &std::path::Path, ir: &impl serde::Serialize) -> String {
-    let document = molt_ir::ir::BackendIrDocument::from_json_value(
+    let document = <molt_ir::ir::BackendIrDocument as serde::Deserialize>::deserialize(
         &serde_json::to_value(ir).expect("fixture IR is JSON"),
     )
     .expect("fixture IR is a valid backend document");

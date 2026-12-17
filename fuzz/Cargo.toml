@@ -14,6 +14,7 @@ libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 molt-backend = { path = "../runtime/molt-backend", default-features = false }
 molt-obj-model = { package = "molt-lang-obj-model", path = "../runtime/molt-obj-model" }
+serde_json = "1"
 
 # Prevent this from being discovered as a normal workspace member;
 # cargo-fuzz manages the build independently.

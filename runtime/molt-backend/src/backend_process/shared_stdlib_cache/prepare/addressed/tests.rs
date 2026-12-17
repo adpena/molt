@@ -20,7 +20,7 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
     use molt_ir::tir::ops::OpCode;
     use molt_python_identity::{IdentityMask, PythonIdentity};
 
-    let source = SimpleIR::from_json_str(
+    let source = serde_json::from_str::<SimpleIR>(
         r#"{"functions":[{"name":"mixed","module":"app","return_abi":"value",
             "params":["m","xs","x"],"ops":[
             {"kind":"const_str","s_value":"len","out":"len_name"},

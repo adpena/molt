@@ -16,7 +16,7 @@ rustup toolchain install "$RUST_NIGHTLY" --profile minimal
 
 | Target              | What it tests                                           |
 |---------------------|---------------------------------------------------------|
-| `fuzz_ir_parse`     | JSON deserialization of SimpleIR (`from_json_str`)      |
+| `fuzz_ir_parse`     | JSON deserialization of SimpleIR (serde decoder)        |
 | `fuzz_wasm_compile` | Full WASM compilation pipeline from arbitrary IR        |
 | `fuzz_nan_boxing`   | NaN-boxing encode/decode roundtrip invariants           |
 | `fuzz_ir_passes`    | Every SimpleIR pipeline pass, dead ops, dead functions  |

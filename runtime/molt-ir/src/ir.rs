@@ -1,10 +1,6 @@
 use serde::{Deserialize, Deserializer};
 
 use crate::ir_schema;
-use crate::json_boundary::{
-    expect_object, optional_bool, optional_bytes, optional_i64, optional_string,
-    optional_string_list, required_field, required_string, required_string_list,
-};
 use crate::tir::cfg::CFG;
 use crate::tir::op_kinds_generated::{
     SimpleIrCallTargetRole, SimpleIrRuntimeRequirementBits, SimpleIrRuntimeRequirements,
@@ -14,7 +10,6 @@ use crate::tir::op_kinds_generated::{
 use crate::tir::simple_def_use::{
     SimpleIrReadField, visit_simple_ir_defined_names, visit_simple_ir_reads,
 };
-use serde_json::Value as JsonValue;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod float_transport;
@@ -371,46 +366,6 @@ impl ModuleRegistryIR {
         self.rows_with_ids()
             .filter_map(|(id, row)| Some((id, row.init_symbol.as_deref()?)))
     }
-
-    fn from_json_value(value: &JsonValue, ctx: &str) -> Result<Self, String> {
-        let obj = expect_object(value, ctx)?;
-        let schema =
-            optional_i64(obj, "schema", ctx)?.ok_or_else(|| format!("{ctx}.schema is required"))?;
-        let schema = u32::try_from(schema).map_err(|_| format!("{ctx}.schema is out of range"))?;
-        let registry_digest = optional_string(obj, "registry_digest", ctx)?
-            .ok_or_else(|| format!("{ctx}.registry_digest is required"))?;
-        let blob =
-            optional_bytes(obj, "blob", ctx)?.ok_or_else(|| format!("{ctx}.blob is required"))?;
-        let relocs_value = required_field(obj, "relocs", ctx)?;
-        let reloc_values = relocs_value
-            .as_array()
-            .ok_or_else(|| format!("{ctx}.relocs must be an array"))?;
-        let mut relocs = Vec::with_capacity(reloc_values.len());
-        for (idx, entry) in reloc_values.iter().enumerate() {
-            let pair = entry
-                .as_array()
-                .filter(|pair| pair.len() == 2)
-                .ok_or_else(|| format!("{ctx}.relocs[{idx}] must be [offset, symbol]"))?;
-            let offset = pair[0]
-                .as_u64()
-                .ok_or_else(|| format!("{ctx}.relocs[{idx}][0] must be an offset"))?;
-            let symbol = pair[1]
-                .as_str()
-                .ok_or_else(|| format!("{ctx}.relocs[{idx}][1] must be a symbol"))?;
-            relocs.push((offset, symbol.to_string()));
-        }
-        let rows = serde_json::from_value(required_field(obj, "rows", ctx)?.clone())
-            .map_err(|error| format!("{ctx}.rows: {error}"))?;
-        let registry = Self {
-            schema,
-            registry_digest,
-            blob,
-            relocs,
-            rows,
-            partition_release_scan: None,
-        };
-        Ok(registry)
-    }
 }
 
 /// Full-program admission shared by transports and direct backend entrypoints.
@@ -552,46 +507,6 @@ impl BackendIrDocument {
     pub fn from_msgpack_bytes(bytes: &[u8]) -> Result<Self, String> {
         crate::addressed_program::AddressedProgram::from_msgpack_bytes(bytes)?
             .into_complete_document()
-    }
-
-    pub fn from_json_str(input: &str) -> Result<Self, String> {
-        let value: JsonValue =
-            serde_json::from_str(input).map_err(|err| format!("invalid IR JSON: {err}"))?;
-        Self::from_json_value(&value)
-    }
-
-    pub fn from_json_value(value: &JsonValue) -> Result<Self, String> {
-        let ir = SimpleIR::from_json_value(value)?;
-        let obj = expect_object(value, "ir")?;
-        let code_slots: crate::code_slots::CodeSlotBindings = obj
-            .get("code_slots")
-            .map(|value| serde_json::from_value(value.clone()))
-            .transpose()
-            .map_err(|error| format!("ir.code_slots: {error}"))?
-            .unwrap_or_default();
-        code_slots
-            .validate_functions(&ir.functions)
-            .map_err(|error| error.to_string())?;
-        if obj
-            .get("module_catalog")
-            .is_some_and(|value| !value.is_null())
-        {
-            return Err("logical module registry requires admission by the compiler".into());
-        }
-        let module_registry = match obj.get("module_registry") {
-            None | Some(JsonValue::Null) => None,
-            Some(registry_value) => Some(ModuleRegistryIR::from_json_value(
-                registry_value,
-                "ir.module_registry",
-            )?),
-        };
-        validate_module_slots(module_registry.as_ref(), &ir.functions)
-            .map_err(|error| error.to_string())?;
-        Ok(Self {
-            ir,
-            module_registry,
-            code_slots,
-        })
     }
 }
 
@@ -757,6 +672,17 @@ impl CodeTemperature {
     }
 }
 
+fn deserialize_module_owner<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    match Option::<String>::deserialize(deserializer)? {
+        Some(module) if module.is_empty() => Err(serde::de::Error::custom(
+            "function module must be a non-empty string",
+        )),
+        module => Ok(module),
+    }
+}
+
 #[derive(Debug, Default, Deserialize, Clone, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FunctionIR {
@@ -764,7 +690,12 @@ pub struct FunctionIR {
     /// The Python module whose source owns this function, set by the frontend
     /// that produced it; `None` marks a program entry. Ownership is read here:
     /// a symbol is never parsed back into its module (`molt.compiled_symbols`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// An empty name would be a third state, so every transport rejects it.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_module_owner",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub module: Option<String>,
     /// Required on the wire; optimization must never re-infer this from ops.
     pub return_abi: FunctionReturnAbi,
@@ -1693,46 +1624,7 @@ impl OpIR {
     }
 }
 
-impl PgoProfileIR {
-    fn from_json_value(value: &JsonValue, ctx: &str) -> Result<Self, String> {
-        let obj = expect_object(value, ctx)?;
-        Ok(Self {
-            version: optional_string(obj, "version", ctx)?,
-            hash: optional_string(obj, "hash", ctx)?,
-            hot_functions: optional_string_list(obj, "hot_functions", ctx)?.unwrap_or_default(),
-        })
-    }
-}
-
 impl SimpleIR {
-    pub fn from_json_str(input: &str) -> Result<Self, String> {
-        let value: JsonValue =
-            serde_json::from_str(input).map_err(|err| format!("invalid IR JSON: {err}"))?;
-        Self::from_json_value(&value)
-    }
-
-    pub fn from_json_value(value: &JsonValue) -> Result<Self, String> {
-        let obj = expect_object(value, "ir")?;
-        let functions_value = required_field(obj, "functions", "ir")?;
-        let function_values = functions_value
-            .as_array()
-            .ok_or_else(|| "ir.functions must be an array".to_string())?;
-        let mut functions = Vec::with_capacity(function_values.len());
-        for (idx, function_value) in function_values.iter().enumerate() {
-            functions.push(FunctionIR::from_json_value(
-                function_value,
-                &format!("ir.functions[{idx}]"),
-            )?);
-        }
-        let profile = match obj.get("profile") {
-            None | Some(JsonValue::Null) => None,
-            Some(profile_value) => {
-                Some(PgoProfileIR::from_json_value(profile_value, "ir.profile")?)
-            }
-        };
-        Self::new_validated(functions, profile)
-    }
-
     fn new_validated(
         functions: Vec<FunctionIR>,
         profile: Option<PgoProfileIR>,
@@ -1814,75 +1706,6 @@ impl<'de> Deserialize<'de> for SimpleIR {
     }
 }
 
-impl FunctionIR {
-    fn from_json_value(value: &JsonValue, ctx: &str) -> Result<Self, String> {
-        let obj = expect_object(value, ctx)?;
-        let ops_value = required_field(obj, "ops", ctx)?;
-        let op_values = ops_value
-            .as_array()
-            .ok_or_else(|| format!("{ctx}.ops must be an array"))?;
-        let mut ops = Vec::with_capacity(op_values.len());
-        for (idx, op_value) in op_values.iter().enumerate() {
-            ops.push(OpIR::from_json_value(
-                op_value,
-                &format!("{ctx}.ops[{idx}]"),
-            )?);
-        }
-        Ok(Self {
-            name: required_string(obj, "name", ctx)?,
-            module: match obj.get("module") {
-                None | Some(JsonValue::Null) => None,
-                Some(JsonValue::String(module)) if !module.is_empty() => Some(module.clone()),
-                Some(_) => return Err(format!("{ctx}.module must be a non-empty string")),
-            },
-            return_abi: match required_string(obj, "return_abi", ctx)?.as_str() {
-                "void" => FunctionReturnAbi::Void,
-                "value" => FunctionReturnAbi::Value,
-                value => return Err(format!("{ctx}.return_abi has invalid ABI `{value}`")),
-            },
-            params: required_string_list(obj, "params", ctx)?,
-            ops,
-            param_types: optional_string_list(obj, "param_types", ctx)?,
-            source_file: obj
-                .get("source_file")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string()),
-            is_extern: optional_bool(obj, "is_extern", ctx)?.unwrap_or(false),
-            codegen_partition: optional_bool(obj, "codegen_partition", ctx)?.unwrap_or(false),
-            frame_locals_exposed: optional_bool(obj, "frame_locals_exposed", ctx)?.unwrap_or(false),
-            entries_resolved: optional_bool(obj, "entries_resolved", ctx)?.unwrap_or(false),
-            code_temperature: match obj.get("code_temperature") {
-                None | Some(JsonValue::Null) => CodeTemperature::Hot,
-                Some(value) => CodeTemperature::deserialize(value)
-                    .map_err(|error| format!("{ctx}.code_temperature: {error}"))?,
-            },
-            execution_kind: match obj.get("execution_kind") {
-                None | Some(JsonValue::Null) => ExecutionKind::Python,
-                Some(value) => ExecutionKind::deserialize(value)
-                    .map_err(|error| format!("{ctx}.execution_kind: {error}"))?,
-            },
-            parameter_custody: match obj.get("parameter_custody") {
-                None | Some(JsonValue::Null) => Vec::new(),
-                Some(custody) => Vec::<ParameterCustody>::deserialize(custody)
-                    .map_err(|error| format!("{ctx}.parameter_custody: {error}"))?,
-            },
-            execution_context: obj
-                .get("execution_context")
-                .and_then(|value| value.as_str())
-                .map(|value| match value {
-                    "none" => Ok(ExecutionContextPolicy::None),
-                    "local" => Ok(ExecutionContextPolicy::Local),
-                    "inherited" => Ok(ExecutionContextPolicy::Inherited),
-                    _ => Err(format!(
-                        "{ctx}.execution_context has invalid policy `{value}`"
-                    )),
-                })
-                .transpose()?
-                .unwrap_or_default(),
-        })
-    }
-}
-
 impl OpIR {
     /// Whether this operation services the canonical asynchronous-work
     /// boundary, either through the established CheckException wire alias or
@@ -1895,12 +1718,6 @@ impl OpIR {
     /// a poll, or the `async_work_pending` test.
     pub fn reads_pending_work_word(&self) -> bool {
         self.is_async_work_poll() || self.kind == crate::OpKind::AsyncWorkPending
-    }
-
-    fn from_json_value(value: &JsonValue, ctx: &str) -> Result<Self, String> {
-        // Borrow the JSON input; the same typed field authority decodes binary
-        // transport without a lossy JSON intermediate or a mirrored wire struct.
-        Self::deserialize(value).map_err(|error| format!("{ctx}: {error}"))
     }
 }
 
@@ -2250,10 +2067,30 @@ mod json_parse_tests {
     use super::{BackendIrDocument, FunctionIR, OpIR, SimpleIR, write_function_ir_contract};
 
     #[test]
+    fn empty_module_owner_is_rejected_on_every_transport() {
+        let function = |module: &str| {
+            serde_json::json!({"name": "f", "module": module, "return_abi": "void",
+                "params": [], "ops": [{"kind": "ret_void"}]})
+        };
+        for (module, valid) in [("", false), ("app", true)] {
+            let value = function(module);
+            let binary = rmp_serde::to_vec_named(&value).unwrap();
+            let json = serde_json::from_value::<FunctionIR>(value).map(|f| f.module);
+            let msgpack = rmp_serde::from_slice::<FunctionIR>(&binary).map(|f| f.module);
+            if valid {
+                assert_eq!(json.unwrap().as_deref(), Some(module));
+                assert_eq!(msgpack.unwrap().as_deref(), Some(module));
+            } else {
+                assert!(json.unwrap_err().to_string().contains("non-empty"));
+                assert!(msgpack.unwrap_err().to_string().contains("non-empty"));
+            }
+        }
+    }
+
+    #[test]
     fn return_abi_is_required_and_survives_empty_bodies_and_extern_projection() {
         let missing = serde_json::json!({"name": "missing_abi", "params": [], "ops": []});
         assert!(serde_json::from_value::<FunctionIR>(missing.clone()).is_err());
-        assert!(FunctionIR::from_json_value(&missing, "function").is_err());
         let missing_msgpack = rmp_serde::to_vec_named(&missing).unwrap();
         assert!(rmp_serde::from_slice::<FunctionIR>(&missing_msgpack).is_err());
 
@@ -2427,8 +2264,8 @@ mod json_parse_tests {
     }
 
     #[test]
-    fn simple_ir_from_json_str_applies_optional_defaults() {
-        let ir = SimpleIR::from_json_str(
+    fn simple_ir_json_applies_optional_defaults() {
+        let ir = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -2448,7 +2285,7 @@ mod json_parse_tests {
     }
 
     #[test]
-    fn simple_ir_from_json_str_rejects_retired_scalar_hints() {
+    fn simple_ir_json_rejects_retired_scalar_hints() {
         // fast_int / fast_float were frontend transport hints that no backend
         // read; scalar facts live on typed SSA values. A producer that still
         // emits them fails closed instead of being silently ignored.
@@ -2457,8 +2294,9 @@ mod json_parse_tests {
                 r#"{{"functions": [{{"return_abi": "void", "name": "__main__",
                     "params": [], "ops": [{{"kind": "ret_void", "{field}": true}}]}}]}}"#
             );
-            let error =
-                SimpleIR::from_json_str(&document).expect_err("retired scalar hint must not parse");
+            let error = serde_json::from_str::<SimpleIR>(&document)
+                .expect_err("retired scalar hint must not parse")
+                .to_string();
             assert!(error.to_string().contains(field), "{field}: {error}");
         }
     }
@@ -2469,7 +2307,6 @@ mod json_parse_tests {
             let json = document.to_string();
             let binary = rmp_serde::to_vec_named(document).unwrap();
             [
-                BackendIrDocument::from_json_str(&json),
                 serde_json::from_str::<BackendIrDocument>(&json).map_err(|e| e.to_string()),
                 rmp_serde::from_slice::<BackendIrDocument>(&binary).map_err(|e| e.to_string()),
             ]
@@ -2656,14 +2493,12 @@ mod json_parse_tests {
                 let json = document.to_string();
                 let binary = rmp_serde::to_vec_named(&document).unwrap();
                 let errors = [
-                    SimpleIR::from_json_str(&json).unwrap_err(),
                     serde_json::from_str::<SimpleIR>(&json)
                         .unwrap_err()
                         .to_string(),
                     rmp_serde::from_slice::<SimpleIR>(&binary)
                         .unwrap_err()
                         .to_string(),
-                    BackendIrDocument::from_json_str(&json).unwrap_err(),
                     serde_json::from_str::<BackendIrDocument>(&json)
                         .unwrap_err()
                         .to_string(),
@@ -2821,8 +2656,6 @@ mod json_parse_tests {
             let document = serde_json::json!({"functions": [{"return_abi": "void",
                 "name": "wire", "params": [], "ops": [op]
             }]});
-            let manual = super::BackendIrDocument::from_json_value(&document).unwrap_err();
-            assert!(manual.contains(&expected), "{manual}");
             let typed =
                 serde_json::from_value::<super::BackendIrDocument>(document.clone()).unwrap_err();
             assert!(typed.to_string().contains(&expected));
@@ -2834,7 +2667,7 @@ mod json_parse_tests {
 
     #[test]
     fn simple_ir_parses_typed_callable_task_constructor_facts() {
-        let ir = SimpleIR::from_json_str(
+        let ir = serde_json::from_str::<SimpleIR>(
             r#"{"functions":[{"return_abi": "value", "name":"f","params":[],"ops":[{"kind":"func_new","s_value":"worker_poll","value":0,"out":"callable","task_kind":"async_generator","task_closure_size":48},{"kind":"ret","args":["callable"]}]},{"return_abi": "void", "name":"worker_poll","params":[],"ops":[{"kind":"ret_void"}]}]}"#,
         )
         .expect("typed callable task metadata must parse");
@@ -2858,7 +2691,8 @@ mod json_parse_tests {
             let source = format!(
                 r#"{{"functions":[{{"return_abi":"void","name":"f","params":[],"ops":[{{"kind":"func_new","s_value":"poll","value":{arity},"out":"f","task_kind":"{kind}","task_closure_size":64,"task_vararg_slot":1{extra}}},{{"kind":"ret_void"}}]}},{{"return_abi":"void","name":"poll","params":[],"ops":[{{"kind":"ret_void"}}]}}]}}"#
             );
-            let result = SimpleIR::from_json_str(&source);
+            let result =
+                serde_json::from_str::<SimpleIR>(&source).map_err(|error| error.to_string());
             if valid {
                 assert_eq!(
                     result.unwrap().functions[0].ops[0].cold().task_vararg_slot,
@@ -2881,8 +2715,9 @@ mod json_parse_tests {
             let source = format!(
                 r#"{{"functions":[{{"return_abi": "void", "name":"f","params":[],"ops":[{{"kind":"func_new","s_value":"worker_poll","value":0,{fields}}},{{"kind":"ret_void"}}]}},{{"return_abi": "void", "name":"worker_poll","params":[],"ops":[{{"kind":"ret_void"}}]}}]}}"#
             );
-            let error = SimpleIR::from_json_str(&source)
-                .expect_err("malformed callable task metadata must be rejected");
+            let error = serde_json::from_str::<SimpleIR>(&source)
+                .expect_err("malformed callable task metadata must be rejected")
+                .to_string();
             assert!(
                 error.contains("task_kind") || error.contains("task_closure_size"),
                 "unexpected diagnostic: {error}"
@@ -2899,8 +2734,9 @@ mod json_parse_tests {
             let source = format!(
                 r#"{{"functions":[{{"return_abi": "void", "name":"f","params":[],"ops":[{{"kind":"{kind}"}},{{"kind":"ret_void"}}]}}]}}"#
             );
-            let error = SimpleIR::from_json_str(&source)
-                .expect_err("retired field initialization spelling must fail closed");
+            let error = serde_json::from_str::<SimpleIR>(&source)
+                .expect_err("retired field initialization spelling must fail closed")
+                .to_string();
             assert!(
                 error.contains("unknown variant") && error.contains(kind),
                 "{error}"
@@ -2911,7 +2747,7 @@ mod json_parse_tests {
 
     #[test]
     fn simple_ir_async_work_marker_is_typed_and_observer_scoped() {
-        let ir = SimpleIR::from_json_str(
+        let ir = serde_json::from_str::<SimpleIR>(
             r#"{"functions":[{"return_abi": "void", "name":"f","params":[],"ops":[{"kind":"exception_finally_pending_observer","async_work_poll":true,"out":"pending"},{"kind":"ret_void"}]}]}"#,
         )
         .expect("finally observer may carry the async-work marker");
@@ -2923,16 +2759,16 @@ mod json_parse_tests {
             crate::OpKind::ExceptionFinallyPendingObserver
         );
 
-        let error = SimpleIR::from_json_str(
+        let error = serde_json::from_str::<SimpleIR>(
             r#"{"functions":[{"return_abi": "void", "name":"f","params":[],"ops":[{"kind":"const_none","async_work_poll":true,"out":"value"},{"kind":"ret_void"}]}]}"#,
         )
-        .expect_err("unrelated operations must reject the async-work marker");
+        .expect_err("unrelated operations must reject the async-work marker").to_string();
         assert!(error.contains("op `const_none` cannot carry async_work_poll"));
     }
 
     #[test]
     fn execution_context_validation_uses_typed_call_roles_not_string_collisions() {
-        let ir = SimpleIR::from_json_str(
+        let ir = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -3330,7 +3166,7 @@ mod json_parse_tests {
 
     #[test]
     fn execution_context_validation_rejects_threading_from_a_frameless_caller() {
-        let err = SimpleIR::from_json_str(
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -3350,7 +3186,7 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("a frameless caller has no execution context to thread");
+        .expect_err("a frameless caller has no execution context to thread").to_string();
 
         assert!(
             err.contains(
@@ -3362,7 +3198,7 @@ mod json_parse_tests {
 
     #[test]
     fn execution_context_validation_rejects_first_class_inherited_function_escape() {
-        let err = SimpleIR::from_json_str(
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -3382,7 +3218,8 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("inherited execution contexts require a direct threaded call edge");
+        .expect_err("inherited execution contexts require a direct threaded call edge")
+        .to_string();
 
         assert!(
             err.contains("cannot escape as an indirect callable"),
@@ -3392,7 +3229,7 @@ mod json_parse_tests {
 
     #[test]
     fn execution_context_validation_rejects_ambiguous_call_metadata() {
-        let err = SimpleIR::from_json_str(
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -3413,7 +3250,7 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("only canonical direct-local calls may thread an execution context");
+        .expect_err("only canonical direct-local calls may thread an execution context").to_string();
 
         assert!(
             err.contains("execution-context call metadata requires call_internal, found `call`"),
@@ -3424,9 +3261,9 @@ mod json_parse_tests {
     #[test]
     fn execution_context_policy_validates_the_complete_generated_frame_op_family() {
         let parse = |policy: &str, return_abi: &str, ops: &str| {
-            SimpleIR::from_json_str(&format!(
+            serde_json::from_str::<SimpleIR>(&format!(
                 r#"{{"functions":[{{"return_abi":"{return_abi}","name":"frame_policy","params":["locals"],"execution_context":"{policy}","ops":[{ops}]}}]}}"#
-            ))
+            )).map_err(|error| error.to_string())
         };
         let enter = r#"{"kind":"trace_enter_slot","s_value":"frame_policy"}"#;
         let line = r#"{"kind":"line","value":2}"#;
@@ -3538,9 +3375,9 @@ mod json_parse_tests {
     #[test]
     fn direct_runtime_frame_symbols_require_owned_or_inherited_execution_context() {
         let parse = |policy: &str, ops: &str| {
-            SimpleIR::from_json_str(&format!(
+            serde_json::from_str::<SimpleIR>(&format!(
                 r#"{{"functions":[{{"return_abi": "void", "name":"frame_call","params":[],"execution_context":"{policy}","ops":[{ops}]}}]}}"#
-            ))
+            )).map_err(|error| error.to_string())
         };
         let enter = r#"{"kind":"trace_enter_slot","s_value":"frame_call"}"#;
         let exit = r#"{"kind":"trace_exit"}"#;
@@ -3660,9 +3497,9 @@ mod json_parse_tests {
     #[test]
     fn threaded_inherited_calls_require_frame_entry_dominance() {
         let parse = |ops: &str| {
-            SimpleIR::from_json_str(&format!(
+            serde_json::from_str::<SimpleIR>(&format!(
                 r#"{{"functions":[{{"return_abi": "void", "name":"caller","params":[],"execution_context":"local","ops":[{ops}]}},{{"return_abi": "void", "name":"chunk","params":[],"execution_context":"inherited","ops":[{{"kind":"ret_void"}}]}}]}}"#
-            ))
+            )).map_err(|error| error.to_string())
         };
         let call = r#"{"kind":"call_internal","s_value":"chunk","passes_execution_context":true}"#;
         let enter = r#"{"kind":"trace_enter_slot","s_value":"caller"}"#;
@@ -3710,7 +3547,7 @@ mod json_parse_tests {
             SimpleIrRuntimeRequirements,
         };
         let parse = |op: serde_json::Value| {
-            SimpleIR::from_json_value(&serde_json::json!({
+            <SimpleIR as serde::Deserialize>::deserialize(&serde_json::json!({
                 "functions": [{"return_abi": "void",
                     "name": "acquire",
                     "params": ["name", "callee"],
@@ -3765,8 +3602,8 @@ mod json_parse_tests {
     }
 
     #[test]
-    fn simple_ir_from_json_str_parses_profile_without_hot_functions() {
-        let ir = SimpleIR::from_json_str(
+    fn simple_ir_json_parses_profile_without_hot_functions() {
+        let ir = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -3788,8 +3625,8 @@ mod json_parse_tests {
     }
 
     #[test]
-    fn simple_ir_from_json_str_rejects_contract_violations() {
-        let err = SimpleIR::from_json_str(
+    fn simple_ir_json_rejects_contract_violations() {
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -3808,7 +3645,8 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("contract-invalid JSON should fail at parse boundary");
+        .expect_err("contract-invalid JSON should fail at parse boundary")
+        .to_string();
 
         assert!(err.contains("invalid SimpleIR contract"));
         assert!(err.contains("unsupported container_type `list_int`"));
@@ -3816,7 +3654,7 @@ mod json_parse_tests {
 
     #[test]
     fn method_site_is_typed_kind_scoped_and_survives_the_tir_round_trip() {
-        let accepted = SimpleIR::from_json_str(
+        let accepted = serde_json::from_str::<SimpleIR>(
             r#"{"functions":[{"return_abi": "void", "name":"f","params":["o"],"ops":[{"kind":"load_method","args":["o"],"s_value":"m","var":"c","out":"s","method_site":2},{"kind":"call_loaded_method","args":["c","s"],"argument_custody":["transferred","transferred"],"out":"r","method_site":2},{"kind":"ret_void"}]}]}"#,
         )
         .expect("a method site's load and call parse");
@@ -3835,16 +3673,16 @@ mod json_parse_tests {
         assert_eq!(tir.method_site(), Some(site));
         tir.set_method_site(None);
         assert_eq!(tir.method_site(), None);
-        let wrong_op = SimpleIR::from_json_str(
+        let wrong_op = serde_json::from_str::<SimpleIR>(
             r#"{"functions":[{"return_abi": "void", "name":"f","params":[],"ops":[{"kind":"const_none","method_site":0,"out":"value"}]}]}"#,
         )
-        .expect_err("a method site must not leak onto other op families");
+        .expect_err("a method site must not leak onto other op families").to_string();
         assert!(wrong_op.contains("cannot carry method_site"), "{wrong_op}");
     }
 
     #[test]
     fn global_slot_is_typed_kind_scoped_and_survives_the_tir_round_trip() {
-        let accepted = SimpleIR::from_json_str(
+        let accepted = serde_json::from_str::<SimpleIR>(
             r#"{"functions":[{"return_abi": "void", "name":"f","params":["m","n"],"ops":[{"kind":"module_get_global","args":["m","n"],"out":"v","global_slot":{"module":"demo","index":3}},{"kind":"ret_void"}]}]}"#,
         )
         .expect("a slotted read parses");
@@ -3874,12 +3712,12 @@ mod json_parse_tests {
         tir.set_global_slot(None);
         assert_eq!(tir.global_slot(), None);
 
-        let wrong_op = SimpleIR::from_json_str(
+        let wrong_op = serde_json::from_str::<SimpleIR>(
             r#"{"functions":[{"return_abi": "void", "name":"f","params":[],"ops":[{"kind":"const_none","global_slot":{"module":"demo","index":0},"out":"value"}]}]}"#,
         )
-        .expect_err("a global slot must not leak onto other op families");
+        .expect_err("a global slot must not leak onto other op families").to_string();
         assert!(wrong_op.contains("cannot carry global_slot"), "{wrong_op}");
-        let malformed = SimpleIR::from_json_str(
+        let malformed = serde_json::from_str::<SimpleIR>(
             r#"{"functions":[{"return_abi": "void", "name":"f","params":["m","n"],"ops":[{"kind":"module_get_global","args":["m","n"],"out":"v","global_slot":{"module":"demo"}}]}]}"#,
         );
         assert!(malformed.is_err(), "a slot without an index is rejected");
@@ -3896,7 +3734,7 @@ mod json_parse_tests {
                     "ops": [runtime_requirement_op(*kind, all_bits)]
                 }, candidate_initializer_declaration()]
             });
-            let accepted = SimpleIR::from_json_value(&source)
+            let accepted = <SimpleIR as serde::Deserialize>::deserialize(&source)
                 .unwrap_or_else(|error| panic!("generated carrier {kind} must parse: {error}"));
             assert_eq!(
                 accepted.functions[0].ops[0].runtime_requirement_bits,
@@ -3904,10 +3742,10 @@ mod json_parse_tests {
             );
         }
 
-        let wrong_op = SimpleIR::from_json_str(
+        let wrong_op = serde_json::from_str::<SimpleIR>(
             r#"{"functions":[{"return_abi": "void", "name":"f","params":[],"ops":[{"kind":"const_none","runtime_requirement_bits":1,"out":"value"}]}]}"#,
         )
-        .expect_err("requirement bits must not leak onto unrelated op families");
+        .expect_err("requirement bits must not leak onto unrelated op families").to_string();
         assert!(wrong_op.contains("cannot carry runtime_requirement_bits"));
 
         for bit in 0..SimpleIrRuntimeRequirementBits::BITS {
@@ -3915,7 +3753,8 @@ mod json_parse_tests {
             let source = format!(
                 r#"{{"functions":[{{"return_abi": "void", "name":"f","params":[],"ops":[{{"kind":"module_get_attr","runtime_requirement_bits":{bits},"out":"value"}}]}}]}}"#,
             );
-            let parsed = SimpleIR::from_json_str(&source);
+            let parsed =
+                serde_json::from_str::<SimpleIR>(&source).map_err(|error| error.to_string());
             if all_bits & bits != 0 {
                 let accepted = parsed.expect("every generated requirement bit must parse");
                 assert_eq!(accepted.functions[0].ops[0].runtime_requirement_bits, bits);
@@ -3935,8 +3774,9 @@ mod json_parse_tests {
             let source = format!(
                 r#"{{"functions":[{{"return_abi": "void", "name":"f","params":[],"ops":[{{"kind":"module_get_attr","runtime_requirement_bits":{invalid},"out":"value"}}]}}]}}"#,
             );
-            let error = SimpleIR::from_json_str(&source)
-                .expect_err("signed or oversized requirement storage must fail at parsing");
+            let error = serde_json::from_str::<SimpleIR>(&source)
+                .expect_err("signed or oversized requirement storage must fail at parsing")
+                .to_string();
             assert!(
                 error.contains("invalid value") && error.contains("expected u32"),
                 "{error}"
@@ -3957,7 +3797,7 @@ mod json_parse_tests {
         let entry = RuntimeFn::Getframe;
         for kind in crate::tir::op_kinds_generated::SIMPLEIR_RUNTIME_SYMBOL_CARRIER_KINDS {
             let source = sample(*kind, entry.symbol());
-            let accepted = SimpleIR::from_json_str(&source).unwrap_or_else(|error| {
+            let accepted = serde_json::from_str::<SimpleIR>(&source).unwrap_or_else(|error| {
                 panic!("generated symbol carrier {kind} must parse: {error}")
             });
             assert_eq!(
@@ -3965,19 +3805,23 @@ mod json_parse_tests {
                 Some(entry)
             );
         }
-        let wrong_op = SimpleIR::from_json_str(&sample(crate::OpKind::ConstNone, entry.symbol()))
-            .expect_err("runtime symbols must not leak onto unrelated op families");
+        let wrong_op =
+            serde_json::from_str::<SimpleIR>(&sample(crate::OpKind::ConstNone, entry.symbol()))
+                .expect_err("runtime symbols must not leak onto unrelated op families")
+                .to_string();
         assert!(wrong_op.contains("cannot carry runtime_symbol"));
 
         let missing = format!("{}_missing", entry.symbol());
-        let unknown = SimpleIR::from_json_str(&sample(crate::OpKind::ModuleGetAttr, &missing))
-            .expect_err("qualified acquisitions require a registered runtime entry");
+        let unknown =
+            serde_json::from_str::<SimpleIR>(&sample(crate::OpKind::ModuleGetAttr, &missing))
+                .expect_err("qualified acquisitions require a registered runtime entry")
+                .to_string();
         assert!(unknown.contains(&format!("unknown runtime entry `{missing}`")));
     }
 
     #[test]
     fn simple_ir_return_family_accepts_only_canonical_args_carriers() {
-        SimpleIR::from_json_str(
+        serde_json::from_str::<SimpleIR>(
             r#"{"functions":[{"return_abi": "value", "name":"f","params":["value"],"ops":[{"kind":"ret","args":["value"]}]}]}"#,
         )
         .expect("ret args carrier must validate");
@@ -3986,8 +3830,9 @@ mod json_parse_tests {
             r#"{"functions":[{"return_abi": "value", "name":"f","params":[],"ops":[{"kind":"ret"}]}]}"#,
             r#"{"functions":[{"return_abi": "void", "name":"f","params":["value"],"ops":[{"kind":"ret_void","args":["value"]}]}]}"#,
         ] {
-            let error = SimpleIR::from_json_str(invalid)
-                .expect_err("noncanonical return carrier must fail at the schema boundary");
+            let error = serde_json::from_str::<SimpleIR>(invalid)
+                .expect_err("noncanonical return carrier must fail at the schema boundary")
+                .to_string();
             assert!(
                 error.contains("return") || error.contains("ret_void"),
                 "{error}"
@@ -3996,8 +3841,8 @@ mod json_parse_tests {
     }
 
     #[test]
-    fn simple_ir_from_json_str_accepts_builtin_name_with_name_operand() {
-        let ir = SimpleIR::from_json_str(
+    fn simple_ir_json_accepts_builtin_name_with_name_operand() {
+        let ir = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4026,8 +3871,8 @@ mod json_parse_tests {
     }
 
     #[test]
-    fn simple_ir_from_json_str_rejects_builtin_name_without_name_operand() {
-        let err = SimpleIR::from_json_str(
+    fn simple_ir_json_rejects_builtin_name_without_name_operand() {
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4046,14 +3891,15 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("builtin_name must not silently fall back to the raw constructor");
+        .expect_err("builtin_name must not silently fall back to the raw constructor")
+        .to_string();
 
         assert!(err.contains("builtin_name requires exactly one name operand"));
     }
 
     #[test]
-    fn simple_ir_from_json_str_rejects_builtin_name_operand_without_metadata() {
-        let err = SimpleIR::from_json_str(
+    fn simple_ir_json_rejects_builtin_name_operand_without_metadata() {
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4073,14 +3919,15 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("name operand must not become hidden constructor authority");
+        .expect_err("name operand must not become hidden constructor authority")
+        .to_string();
 
         assert!(err.contains("name operand requires builtin_name metadata"));
     }
 
     #[test]
-    fn simple_ir_from_json_str_accepts_native_callable_invoke_ffi_metadata() {
-        let ir = SimpleIR::from_json_str(
+    fn simple_ir_json_accepts_native_callable_invoke_ffi_metadata() {
+        let ir = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4123,8 +3970,8 @@ mod json_parse_tests {
     }
 
     #[test]
-    fn simple_ir_from_json_str_rejects_native_callable_metadata_on_non_invoke_ffi() {
-        let err = SimpleIR::from_json_str(
+    fn simple_ir_json_rejects_native_callable_metadata_on_non_invoke_ffi() {
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4145,15 +3992,16 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("native callable metadata belongs only on invoke_ffi");
+        .expect_err("native callable metadata belongs only on invoke_ffi")
+        .to_string();
 
         assert!(err.contains("op `call` cannot carry native callable export metadata"));
     }
 
     #[test]
-    fn simple_ir_from_json_str_rejects_unknown_native_callable_binding() {
+    fn simple_ir_json_rejects_unknown_native_callable_binding() {
         // The typed field decodes the token once; no later stage re-parses it.
-        let err = SimpleIR::from_json_str(
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4173,14 +4021,15 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("an unknown binding token fails the decode");
+        .expect_err("an unknown binding token fails the decode")
+        .to_string();
 
         assert!(err.contains("unknown variant `dynamic`"), "{err}");
     }
 
     #[test]
-    fn simple_ir_from_json_str_rejects_unknown_native_callable_abi() {
-        let err = SimpleIR::from_json_str(
+    fn simple_ir_json_rejects_unknown_native_callable_abi() {
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4201,7 +4050,7 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("an unknown ABI token fails the decode");
+        .expect_err("an unknown ABI token fails the decode").to_string();
 
         assert!(
             err.contains("unknown variant `molt.forward_f33_v1`"),
@@ -4210,8 +4059,8 @@ mod json_parse_tests {
     }
 
     #[test]
-    fn simple_ir_from_json_str_rejects_direct_symbol_without_native_symbol() {
-        let err = SimpleIR::from_json_str(
+    fn simple_ir_json_rejects_direct_symbol_without_native_symbol() {
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4231,14 +4080,15 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("direct_symbol callable exports require a native symbol");
+        .expect_err("direct_symbol callable exports require a native symbol")
+        .to_string();
 
         assert!(err.contains("direct_symbol requires native_callable_symbol"));
     }
 
     #[test]
-    fn simple_ir_from_json_str_rejects_module_attr_direct_symbol_abi() {
-        let err = SimpleIR::from_json_str(
+    fn simple_ir_json_rejects_module_attr_direct_symbol_abi() {
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4258,14 +4108,15 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("module_attr cannot carry pointer/typed direct-symbol ABIs");
+        .expect_err("module_attr cannot carry pointer/typed direct-symbol ABIs")
+        .to_string();
 
         assert!(err.contains("uses module_attr direct-symbol ABI `molt.forward_f32_v1`"));
     }
 
     #[test]
-    fn simple_ir_from_json_str_rejects_native_callable_fixed_arity_drift() {
-        let err = SimpleIR::from_json_str(
+    fn simple_ir_json_rejects_native_callable_fixed_arity_drift() {
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4286,14 +4137,14 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("fixed native-callable arity must fail at the SimpleIR boundary");
+        .expect_err("fixed native-callable arity must fail at the SimpleIR boundary").to_string();
 
         assert!(err.contains("with ABI `molt.forward_f32_v1` has 2 argument(s), expected 1"));
     }
 
     #[test]
-    fn simple_ir_from_json_str_counts_module_attr_receiver_outside_payload_arity() {
-        let accepted = SimpleIR::from_json_str(
+    fn simple_ir_json_counts_module_attr_receiver_outside_payload_arity() {
+        let accepted = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4318,7 +4169,7 @@ mod json_parse_tests {
             "module receiver plus one payload must validate"
         );
 
-        let err = SimpleIR::from_json_str(
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4338,13 +4189,14 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("module_attr receiver participates in transport arity");
+        .expect_err("module_attr receiver participates in transport arity")
+        .to_string();
         assert!(err.contains("with ABI `molt.object_callargs_v1` has 1 argument(s), expected 2"));
     }
 
     #[test]
-    fn simple_ir_from_json_str_requires_explicit_pyinit_name_payload() {
-        let err = SimpleIR::from_json_str(
+    fn simple_ir_json_requires_explicit_pyinit_name_payload() {
+        let err = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4364,14 +4216,14 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("native callable transport must carry the module-name payload");
+        .expect_err("native callable transport must carry the module-name payload").to_string();
 
         assert!(err.contains("requires an args payload"));
     }
 
     #[test]
-    fn simple_ir_from_json_str_accepts_legacy_var_names_at_transport_boundary() {
-        let ir = SimpleIR::from_json_str(
+    fn simple_ir_json_accepts_legacy_var_names_at_transport_boundary() {
+        let ir = serde_json::from_str::<SimpleIR>(
             r#"{
                 "functions": [
                     {"return_abi": "void",
@@ -4422,20 +4274,12 @@ mod json_parse_tests {
             }]
         }"#;
 
-        let simple_manual = SimpleIR::from_json_str(json).expect("manual SimpleIR JSON");
         let simple_serde =
             serde_json::from_str::<SimpleIR>(json).expect("serde SimpleIR JSON boundary");
-        let document_manual =
-            super::BackendIrDocument::from_json_str(json).expect("manual BackendIrDocument JSON");
         let document_serde = serde_json::from_str::<super::BackendIrDocument>(json)
             .expect("serde BackendIrDocument JSON boundary");
 
-        for function in [
-            &simple_manual.functions[0],
-            &simple_serde.functions[0],
-            &document_manual.ir.functions[0],
-            &document_serde.ir.functions[0],
-        ] {
+        for function in [&simple_serde.functions[0], &document_serde.ir.functions[0]] {
             assert!(function.is_extern);
             assert!(!function.extern_signature().unwrap().returns_value);
         }
@@ -4463,16 +4307,9 @@ mod json_parse_tests {
                 profile: None,
             })
             .unwrap();
-            let manual = SimpleIR::from_json_str(&json).unwrap();
             let serde: SimpleIR = serde_json::from_str(&json).unwrap();
-            let document_manual = super::BackendIrDocument::from_json_str(&json).unwrap();
             let document_serde: super::BackendIrDocument = serde_json::from_str(&json).unwrap();
-            for restored in [
-                &manual.functions[0],
-                &serde.functions[0],
-                &document_manual.ir.functions[0],
-                &document_serde.ir.functions[0],
-            ] {
+            for restored in [&serde.functions[0], &document_serde.ir.functions[0]] {
                 assert_eq!(restored.codegen_partition, partitioned);
                 assert_eq!(restored.frame_locals_exposed, exposed);
                 assert_eq!(contract_bytes(restored), contract_bytes(&function));
@@ -4487,7 +4324,7 @@ mod json_parse_tests {
             opposite.frame_locals_exposed = !exposed;
             assert_ne!(contract_bytes(&function), contract_bytes(&opposite));
         }
-        let defaulted = SimpleIR::from_json_str(
+        let defaulted = serde_json::from_str::<SimpleIR>(
             r#"{"functions":[{"return_abi": "void", "name":"plain","params":[],"ops":[{"kind":"ret_void"}]}]}"#,
         )
         .unwrap();
@@ -4518,15 +4355,10 @@ mod json_parse_tests {
             json.contains(r#""parameter_custody":["borrowed","transferred"]"#),
             "{json}"
         );
-        let manual = SimpleIR::from_json_str(&json).unwrap();
         let serde: SimpleIR = serde_json::from_str(&json).unwrap();
         let binary: SimpleIR =
             rmp_serde::from_slice(&rmp_serde::to_vec_named(&ir).unwrap()).unwrap();
-        for restored in [
-            &manual.functions[0],
-            &serde.functions[0],
-            &binary.functions[0],
-        ] {
+        for restored in [&serde.functions[0], &binary.functions[0]] {
             assert_eq!(restored.parameter_custody, function.parameter_custody);
             assert_eq!(contract_bytes(restored), contract_bytes(&function));
             assert_eq!(

@@ -5,7 +5,7 @@ use crate::ir::ModuleRegistryRowIR;
 /// One body of module `app`: `len`, `print` and `list` loads, a load whose
 /// name variable is defined twice, and a read of another module's slot.
 fn body() -> FunctionIR {
-    let mut ir = SimpleIR::from_json_str(
+    let mut ir = serde_json::from_str::<SimpleIR>(
         r#"{"functions":[{"return_abi": "void", "name":"f","module":"app","params":["m"],"ops":[
             {"kind":"const_str","s_value":"len","out":"a"},
             {"kind":"module_get_global","args":["m","a"],"out":"v1"},

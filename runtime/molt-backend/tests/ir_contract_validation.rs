@@ -127,7 +127,6 @@ fn generated_operation_shapes_agree_across_all_transport_boundaries() {
             let encoded = serde_json::to_string(&ir).unwrap();
             let results = [
                 validate_simple_ir(&ir),
-                SimpleIR::from_json_str(&encoded).map(|_| ()),
                 serde_json::from_str::<SimpleIR>(&encoded)
                     .map(|_| ())
                     .map_err(|error| error.to_string()),
@@ -185,7 +184,9 @@ fn alias_transport_requires_one_operand() {
                     let encoded = serde_json::to_string(&ir).unwrap();
                     for result in [
                         validate_simple_ir(&ir),
-                        SimpleIR::from_json_str(&encoded).map(|_| ()),
+                        serde_json::from_str::<SimpleIR>(&encoded)
+                            .map_err(|error| error.to_string())
+                            .map(|_| ()),
                     ] {
                         assert_eq!(
                             result.is_ok(),
@@ -249,7 +250,6 @@ fn representation_conversions_require_one_operand_independent_of_result_use() {
             let encoded = serde_json::to_string(&ir).unwrap();
             for result in [
                 validate_simple_ir(&ir),
-                SimpleIR::from_json_str(&encoded).map(|_| ()),
                 serde_json::from_str::<SimpleIR>(&encoded)
                     .map(|_| ())
                     .map_err(|error| error.to_string()),
@@ -369,9 +369,10 @@ fn external_programs_reject_unknown_kinds_before_preprocessing() {
         for out in [None, Some("unused_result")] {
             // Decode precedes optimization even for an unreachable resultless op.
             let wire = serde_json::json!({"functions": [{"name": "external_input", "return_abi": "void", "params": [], "ops": [{"kind": "ret_void"}, {"kind": kind, "out": out}]}]});
-            let error = SimpleIR::from_json_str(&wire.to_string()).unwrap_err();
+            let error = serde_json::from_str::<SimpleIR>(&wire.to_string())
+                .unwrap_err()
+                .to_string();
             assert!(error.contains(kind), "{error}");
-            assert!(error.contains("ops[1]"), "{error}");
         }
     }
 }
@@ -410,19 +411,13 @@ fn retired_operations_are_rejected_at_every_wire_decoder() {
         ("list_repeat_range", 4),
     ] {
         let params: Vec<String> = (0..operands).map(|index| format!("arg{index}")).collect();
-        // Retired kinds are deliberately unconstructible as typed IR. Exercise
-        // each real decoder with the same formerly admitted wire payloads.
+        // Retired kinds are deliberately unconstructible as typed IR. Decode
+        // the formerly admitted wire payload.
         let wire = serde_json::json!({"functions": [{"name": "retired_operation", "return_abi": "void", "params": params, "ops": [{"kind": kind, "args": params, "out": "result"}, {"kind": "ret_void"}]}]});
-        let encoded = wire.to_string();
-        for result in [
-            SimpleIR::from_json_str(&encoded).map(|_| ()),
-            serde_json::from_str::<SimpleIR>(&encoded)
-                .map(|_| ())
-                .map_err(|error| error.to_string()),
-        ] {
-            let error = result.expect_err("retired spellings must fail decode");
-            assert!(error.contains(kind) && error.contains("unknown"), "{error}");
-        }
+        let error = serde_json::from_str::<SimpleIR>(&wire.to_string())
+            .expect_err("retired spellings must fail decode")
+            .to_string();
+        assert!(error.contains(kind) && error.contains("unknown"), "{error}");
     }
 }
 
@@ -435,7 +430,7 @@ fn bytearray_fill_range_preserves_four_operands_without_an_owned_result() {
         let mut ir = operation_shape_fixture(shape, 4, None);
         ir.functions[0].ops[0].out = out;
         assert!(validate_simple_ir(&ir).is_ok());
-        assert!(SimpleIR::from_json_str(&serde_json::to_string(&ir).unwrap()).is_ok());
+        assert!(serde_json::from_str::<SimpleIR>(&serde_json::to_string(&ir).unwrap()).is_ok());
     }
 }
 
@@ -443,8 +438,9 @@ fn bytearray_fill_range_preserves_four_operands_without_an_owned_result() {
 fn validate_simple_ir_rejects_retired_frame_allocation_before_lowering() {
     for payload in [None, Some(-1), Some(16), Some(i64::MAX)] {
         let wire = serde_json::json!({"functions": [{"name": "retired_frame_escape", "return_abi": "value", "params": ["class"], "ops": [{"kind": "object_new_bound_stack", "args": ["class"], "value": payload, "out": "object"}]}]});
-        let error = SimpleIR::from_json_str(&wire.to_string())
-            .expect_err("retired allocation has no wire kind");
+        let error = serde_json::from_str::<SimpleIR>(&wire.to_string())
+            .expect_err("retired allocation has no wire kind")
+            .to_string();
         assert!(error.contains("object_new_bound_stack"), "{error}");
     }
 }
