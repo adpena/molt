@@ -681,6 +681,30 @@ files.
 
 ## Approved landing design (owner 2026-12-08)
 
+### Gate keys across landing stages (HF-623, 2026-12-17)
+
+The approved keyed action applies at commit, precheck, batch and postsubmit.
+The commit hook checks the prospective tree. That check authorizes the
+commit only. A gate pass belongs to its admitted execution cell, command,
+effective profile, tools, environment and input objects. The backend
+prebuild and Cargo product groups supply mutable files. Their producer in
+`molt_dev_gates` owns availability. A pass alone cannot deliver those files.
+The queue owns postsubmit selection and verdicts, including data readers.
+
+Select tests once through `DependencyGraph.direct_readers`. On 8ee20c6f
+over b02b705db the early consumer pass spent 276 s treating imported data
+as script execution. The graph selected two importers. Postsubmit selected
+all 13 potential readers, including test_molt_dev in the Linux repository
+tests. Selection establishes coverage obligations only.
+
+Resolve source scope at the gate's existing read boundary. A missing
+declaration must name the input and stop admission. Directory identities
+cover dynamic traversals. Diff readers need both sides and history readers
+need the actual log range. A sparse copy failed this test. Omitting a
+registry root yielded an empty iterator and copying the namespace gate
+inputs took 0.97 s for a 0.31 s gate. Hidden subprocess file and environment
+reads remain outside this check. This is not a hermetic sandbox.
+
 ### Implementation progress on 2026-12-14
 
 The first 62bbc7be56 farm sweep took 9,499.8 s on Linux arm64.
