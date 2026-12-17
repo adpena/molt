@@ -2312,28 +2312,86 @@ second resolver.
 
 #### Structure
 
-1. **Symbols.** Tree lowering interns every identifier once into
-   `Symbol(u32)`. The catalog generator pre-seeds the interner with every
-   catalogued spelling: builtin names, the member names of each catalog
-   column, and the names the language fixes. Each one is a generated
-   constant (`sym::POP`, `sym::SUPER`, `sym::DUNDER_ALL`). Program names
-   follow them. `Node::Name` and `Node::Attribute` store `Symbol`. Strings
-   stay only for messages and reflection (`Tree::spelling`).
-2. **Resolution, once.** One pass after the symtable fills
-   `Tree::resolution: Vec<Resolved>`, indexed by `NodeId`, for every name
-   load. `Resolved` is `Local(slot)`, `Cell`, `Global(ModuleMember)`,
-   `Builtin(CertifiedBuiltin)` or `Unresolved`. The callee, an `isinstance`
-   operand, a class base and an `except` clause read this one table.
-   `namespace_summary::builtin_at`, `string_set::module_binds` and the
-   string resolvers in `closed_world/scope.rs` are deleted.
-3. **One constructor for a builtin.** `CertifiedBuiltin` has a private field.
-   Its only constructor, `resolution::certify(scope, certificate, symbol)`,
-   takes the symtable `Scope` and the module row's builtin certificate (the
-   `IdentityMask` that `AddressedProgram` stamps as `builtin_load`). It
-   returns `Some` only for `Scope::GlobalImplicit` with the identity
-   certified. Other modules can match `Resolved::Builtin(builtin)` and call
-   `builtin.identity()`; rustc rejects any other construction, tests
-   included. A parameter named `set` resolves to `Local`.
+1. **Symbols, in two typed domains.** A tree is built per source and stays
+   resident by source digest across revisions. A single program-wide
+   interner would make the tree's numbers depend on interning order, so a
+   resident tree could not be reused in the next build. Two types carry the
+   two domains, and rustc refuses to compare them:
+   - `LocalSymbol(u32)`, one table per module. The table exists today:
+     `ModuleTable.names` (`cfg::Names`), filled by `module_table_with_scopes`
+     while it builds each scope's CFG, and immutable afterwards. That is
+     the boundary where every identifier, attribute and keyword selector of
+     the module is interned, once per occurrence. It becomes `LocalSymbol`
+     instead of `Id<Box<str>>`.
+   - `Symbol(u32)`, one domain per build. The catalog generator pre-seeds
+     `[0, K)` with every catalogued spelling: builtin names, the member
+     names of each catalog column, and the names the language fixes. Each
+     is a generated constant (`sym::POP`, `sym::SUPER`,
+     `sym::DUNDER_ALL`), the same number in every build. It replaces the
+     demand solve's `Name::Protocol(DemandProtocol)`. Program spellings
+     take ids from `K` in the build's join order. A change of `K` or of a
+     catalog spelling changes the compiler fingerprint, which invalidates
+     resident trees.
+   - The one conversion is the relocation. When a module joins a build,
+     the program interner maps the module's local table once: a
+     `Vec<Symbol>` indexed by `LocalSymbol`, one hash per distinct
+     spelling. Every later consumer converts by one array load. A
+     catalogued spelling relocates to its constant.
+   - Counters: `tree_intern` counts local interning calls and `build_join`
+     counts program interner calls. Both appear in the build diagnostics.
+     The demand solve holds no interner, so both stay unchanged while it
+     propagates; its acceptance reads the two numbers before and after.
+   - Strings stay only for messages, reflection and source projection
+     (`Tree::spelling`, the local table's own spelling column).
+2. **Resolution, once.** One pass fills `Tree::resolution:
+   Vec<Resolved>`, indexed by `NodeId`, for every name load. It runs after
+   the `ScopeTree` and the code layout (`code_name_layout`), because the
+   slots come from the layout:
+   - `Local(slot)`: the index in the owner's `co_varnames` order
+     (parameters first).
+   - `Cell(owner, slot)`: the defining scope (`ScopeTree::cell_owner`,
+     which follows `nonlocal`) and the index in that owner's cell layout
+     (a cell that is also a fast local folds into its variable index; the
+     other cells follow in name order).
+   - `Global(ModuleMember { module, symbol })`: the module is the tree's
+     own, assigned at join; the symbol is relocated.
+   - `Builtin(BuiltinCandidate)`, then `Unresolved`.
+   The layout depends on the target minor. A source revision is admitted
+   for one `TargetMinor` (`program.rs`, `ProgramSource`), and its scopes,
+   table, layout and resolution are lazy fields of that admitted object. A
+   tree reused under another minor is a different object, so a stale slot
+   cannot reach a consumer.
+   The callee, an `isinstance` operand, a class base and an `except`
+   clause read this one table. `namespace_summary::builtin_at`,
+   `string_set::module_binds` and the string resolvers in
+   `closed_world/scope.rs` are deleted.
+3. **A builtin is certified at closure, not assumed.** The tree's payload
+   is `BuiltinCandidate`: the symtable says `Scope::GlobalImplicit`, and
+   the candidate carries the builtin identity. It carries no premise
+   object. It names two slots, the module's own slot for the symbol and
+   the builtins module's slot, and their final writer sets decide it.
+   - In the demand solve, a candidate load is a namespace read of
+     `(module, symbol)` that falls through to `(builtins, symbol)`. Its
+     value set always contains the builtin identity; a writer found later
+     adds its stored values. Nothing is withdrawn, so no negative premise
+     feeds reach.
+   - A solve consumer that wants precision from a builtin (a call to
+     `len` bound to its row) may use the candidate's identity as one
+     member of the callee set during the solve. It may not assume it is
+     the only member.
+   - "This load is only the builtin" is the negative fact: no writer into
+     either slot. The closing traversal certifies it:
+     `certify(candidate, final writer sets) -> Option<CertifiedBuiltin>`.
+     `CertifiedBuiltin` has a private field and `certify` is its only
+     constructor; rustc rejects any other construction, tests included.
+     Lowering reads only `CertifiedBuiltin`.
+   - Until the constraint-graph solve lands, `certify` takes today's
+     `foreign_writes` premise at the same place.
+   Today's certificate (`builtin_bindings::lowering_fields`) already
+   depends on `foreign_writes`, the names graph code outside the module
+   writes into it. That is a solve output, so a certificate in the tree
+   before the solve would be circular. A parameter named `set` resolves
+   to `Local`.
 4. **No `&str` names in analyses.** These functions take `Symbol` or
    `Resolved` instead of a name string: in `namespace_summary`,
    `builtin_at` (deleted), `scope_binds`, `mapping_read`, `exposes_writer`,
@@ -2435,9 +2493,12 @@ with no catalog row: callee 515 (exception classes 197, `int` 69, `bool` 45,
 
 #### Compile cost (owner: "1000x")
 
-- Per identifier occurrence: one interner hash at tree lowering. It
-  replaces the repeated hashes and comparisons in the symtable, the scope
+- Per identifier occurrence: one local interner hash when the module
+  table is built. It replaces the repeated hashes and comparisons in the symtable, the scope
   resolvers, `builtin_identity` and each `matches!`.
+- Per distinct spelling per module: one program interner hash when the
+  module joins a build. Per occurrence after that: one array load
+  through the relocation.
 - Per name or attribute node: one 8-byte `Resolved`, written once.
 - Per call site: one load from `resolution`, one index into `ClassRow` or
   `MemberRow`, and one `physical_arguments` check. No string hash and no
@@ -2466,9 +2527,10 @@ route because the CLI enables the daemon only for `os.name == "posix"`
 
 Each slice is one commit with the eight-program table.
 
-1. The interner and `Symbol` in the tree, with generated `sym::` constants.
-   Kind 3 sites migrate. No behaviour change.
-2. Soundness: the `Resolved` table and `certify`. Kind 1 sites and
+1. `LocalSymbol` and `Symbol`, the relocation, generated `sym::`
+   constants in place of `DemandProtocol`, and the `tree_intern` and
+   `build_join` counters. Kind 3 sites migrate. No behaviour change.
+2. Soundness: the `Resolved` table, `BuiltinCandidate` and `certify`. Kind 1 sites and
    `string_set` migrate. `builtin_at`, `module_binds` and the string
    resolvers in `scope.rs` are deleted. Acceptance: `certify` is the only
    constructor of `CertifiedBuiltin`. The `string_set` producer probe is
