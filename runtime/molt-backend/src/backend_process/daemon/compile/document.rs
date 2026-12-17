@@ -200,7 +200,25 @@ mod tests {
             code_slots: Default::default(),
         };
         let wire_digest = lease_function_digests(&wire_document).unwrap()[0];
-        let mut mixed = b"\x83\xaacode_slots\x82\xafpyinit.provider\x00\xb0py.provider.read\x01\xaffunction_bodies\x90\xb0function_digests\xc4\x60".to_vec();
+        // The lease header owns program-wide metadata, as a real build's
+        // lease does: held fragments may not carry the module registry.
+        let mut mixed = vec![0x84];
+        rmp_serde::encode::write_named(&mut mixed, "module_catalog").unwrap();
+        rmp_serde::encode::write_named(
+            &mut mixed,
+            &serde_json::json!({
+                "schema": 8,
+                "registry_digest": "b".repeat(64),
+                "roots_fingerprint": 1,
+                "manifest_fingerprint": 2,
+                "catalog_rows": [[
+                    "provider", "pyinit.provider", null, null, 0, 4, null,
+                    "provider.py", [], [], null
+                ]]
+            }),
+        )
+        .unwrap();
+        mixed.extend_from_slice(b"\xaacode_slots\x82\xafpyinit.provider\x00\xb0py.provider.read\x01\xaffunction_bodies\x90\xb0function_digests\xc4\x60");
         mixed.extend_from_slice(held.as_bytes());
         mixed.extend_from_slice(declared.as_bytes());
         mixed.extend_from_slice(wire_digest.as_bytes());
