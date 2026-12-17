@@ -2778,29 +2778,33 @@ pub(crate) unsafe fn object_class_bits(ptr: *mut u8) -> u64 {
     unsafe { object_class_bits_from_word(object_class_word(ptr)) }
 }
 
+/// Whether the object's class edge is exactly the builtin class `pick`
+/// names. An unset edge is the builtin default.
 #[inline]
-pub(crate) unsafe fn object_is_exact_builtin_dict(_py: &PyToken<'_>, ptr: *mut u8) -> bool {
-    if unsafe { object_type_id(ptr) } != TYPE_ID_DICT {
-        return false;
-    }
+pub(crate) unsafe fn object_class_is_builtin(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    pick: fn(&crate::builtins::classes::BuiltinClasses) -> u64,
+) -> bool {
     let class_bits = unsafe { object_class_bits(ptr) };
     class_bits == 0
-        || builtin_classes_if_initialized(_py).is_some_and(|builtins| class_bits == builtins.dict)
+        || builtin_classes_if_initialized(py).is_some_and(|builtins| class_bits == pick(builtins))
+}
+
+#[inline]
+pub(crate) unsafe fn object_is_exact_builtin_dict(py: &PyToken<'_>, ptr: *mut u8) -> bool {
+    (unsafe { object_type_id(ptr) }) == TYPE_ID_DICT
+        && unsafe { object_class_is_builtin(py, ptr, |builtins| builtins.dict) }
 }
 
 /// `type(obj) is list`, for any of the list storage representations: no
 /// subclass, so no override of an item protocol.
 #[inline]
-pub(crate) unsafe fn object_is_exact_builtin_list(_py: &PyToken<'_>, ptr: *mut u8) -> bool {
-    if !matches!(
+pub(crate) unsafe fn object_is_exact_builtin_list(py: &PyToken<'_>, ptr: *mut u8) -> bool {
+    matches!(
         unsafe { object_type_id(ptr) },
         TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL
-    ) {
-        return false;
-    }
-    let class_bits = unsafe { object_class_bits(ptr) };
-    class_bits == 0
-        || builtin_classes_if_initialized(_py).is_some_and(|builtins| class_bits == builtins.list)
+    ) && unsafe { object_class_is_builtin(py, ptr, |builtins| builtins.list) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

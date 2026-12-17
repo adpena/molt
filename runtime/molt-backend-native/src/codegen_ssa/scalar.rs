@@ -173,6 +173,10 @@ pub(crate) mod tests {
     const SLOT_BASE: u64 = 0x10_0000;
     /// Where the stand-in byte constants live, 1 MiB apart.
     const BYTES_BASE: u64 = 0x100_0000_0000;
+    /// The address of the model's byte object `index`: each owns 1 MiB.
+    fn byte_object_address(index: usize) -> Value {
+        Value::Address(BYTES_BASE + ((index as u64) << 20))
+    }
     /// The contents of entry storage no store has written.
     const UNINITIALIZED: u64 = 0xdead_beef;
 
@@ -412,10 +416,14 @@ pub(crate) mod tests {
         }
         fn bytes_constant(&mut self, bytes: &[u8], _prefix: &str, _suffix: &str) -> Value {
             self.bytes.push(bytes.to_vec());
-            Value::Address(BYTES_BASE + ((self.bytes.len() as u64 - 1) << 20))
+            byte_object_address(self.bytes.len() - 1)
         }
-        fn site_record(&mut self, _symbol: &str, image: &[u8]) -> Value {
-            self.bytes_constant(image, "", "")
+        fn site_record(&mut self, _symbol: &str, image: &[u8]) -> crate::codegen_ssa::SiteRecord {
+            self.bytes.push(image.to_vec());
+            crate::codegen_ssa::SiteRecord::new(self.bytes.len() as u32 - 1)
+        }
+        fn site_record_address(&mut self, record: crate::codegen_ssa::SiteRecord) -> Value {
+            byte_object_address(record.index() as usize)
         }
         fn program_slot(&mut self, kind: molt_ir::code_slots::ProgramSlotKind, owner: &str) -> u64 {
             program_slot_word(&molt_ir::code_slots::program_slot_symbol(kind, owner))
@@ -481,9 +489,7 @@ pub(crate) mod tests {
                 SiteBody::ItemGet { cold, .. } => self
                     .run_runtime(cold, &words[..2])
                     .expect("an item read's miss answers a word"),
-                SiteBody::IterStep => self
-                    .run_runtime(RuntimeFn::IterNextUnboxed, &words[..2])
-                    .expect("an iterator step's miss answers a word"),
+                SiteBody::IterStep => NONE_WORD,
                 SiteBody::TeeNext => self
                     .run_runtime(RuntimeFn::NextBuiltin, &words[..2])
                     .expect("a tee step's miss answers a word"),
@@ -504,7 +510,10 @@ pub(crate) mod tests {
                 SiteBody::BuiltinFieldGet { .. } => {
                     panic!("the model has no exceptions for {body:?}")
                 }
-                SiteBody::MethodSiteLoad | SiteBody::MethodSiteCall { .. } => {
+                SiteBody::MethodSiteLoad { .. }
+                | SiteBody::MethodSiteCall { .. }
+                | SiteBody::OperatorItemGet { .. }
+                | SiteBody::OperatorItemMiss => {
                     panic!("the model has no method sites")
                 }
                 SiteBody::ClosureLoad | SiteBody::ClosureStore => {

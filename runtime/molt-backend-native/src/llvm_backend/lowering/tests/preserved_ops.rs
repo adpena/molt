@@ -1445,7 +1445,7 @@ fn lower_preserved_len_uses_tir_tuple_fact() {
     backend.runtime_callable_symbols.insert(RuntimeFn::LenTuple);
     let mut func = TirFunction::new(
         "len_typed_tuple".into(),
-        vec![TirType::Tuple(vec![TirType::DynBox, TirType::DynBox])],
+        vec![TirType::Tuple(Some(vec![TirType::DynBox, TirType::DynBox]))],
         TirType::DynBox,
         molt_ir::FunctionReturnAbi::Value,
     );

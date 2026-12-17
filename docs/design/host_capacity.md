@@ -584,11 +584,10 @@ Choose the lexicographic minimum in this order.
 2. A CPU and enough memory for the largest one-worker phase beside existing
    grants and the host reserve.
 3. An available target without a writer queue, then a free integration lock
-   for precheck and landing, then fewer queued and held writers. Only the
-   live flock establishes occupancy. The holder file supplies its label.
-   A target-free job ignores writer contention but still requests the locks
-   its work class takes. On 2026-12-15 precheck `500219f3` needed no target
-   and queued behind `a623dc7c` while the other integration lock was free.
+   for publication, then fewer queued and held writers. Only the live
+   flock establishes occupancy. A precheck shares development capacity
+   at try-run priority. Precheck `8d6e2c1b` held the integration lock
+   ahead of landing `3880a713` for over 600 seconds.
 4. Lower maximum of projected CPU and memory shares, then lower CPU share,
    then inventory name in lexical order. Use thousandths of usable capacity.
    CPU adds the requested workers to the greater of load and live grants.

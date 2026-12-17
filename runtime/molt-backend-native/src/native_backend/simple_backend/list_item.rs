@@ -9,6 +9,7 @@ use molt_codegen_abi::list_item::{
     generate_list_item_set, generate_list_length,
 };
 use molt_codegen_abi::tee_step::generate_tee_next;
+use molt_codegen_abi::word::WordBuilder;
 
 fn list_item_builder<'a, 'b>(
     builder: &'a mut FunctionBuilder<'b>,
@@ -17,8 +18,7 @@ fn list_item_builder<'a, 'b>(
     NativeFrameBuilder {
         words: NativeWords { builder },
         sites,
-        slow_blocks: Vec::new(),
-
+        attempts: Vec::new(),
         tasks: None,
     }
 }
@@ -43,7 +43,7 @@ pub(crate) fn emit_list_item_get(
     sequence: Value,
     index: Value,
     containers: ItemContainers,
-    cold: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
+    mut cold: impl FnMut(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
     let mut b = list_item_builder(builder, sites);
     generate_list_item_get(
@@ -52,22 +52,21 @@ pub(crate) fn emit_list_item_get(
         index,
         containers,
         ListLocking::BUILD,
-        |b| cold(&mut *b.words.builder),
+        |b, ()| cold(&mut *b.words.builder),
     )
 }
 
-/// One step of an unproven sequence iterator: the shared step, whose miss
-/// calls `cold` (`molt_iter_next_unboxed`).
+/// The inline arm of an unproven sequence iterator's step: the shared step,
+/// answering False after a step and None on a miss, which calls nothing.
 pub(crate) fn emit_iter_step(
     builder: &mut FunctionBuilder<'_>,
     sites: NativeFrameSites,
     iterator: Value,
     out: Value,
-    cold: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
     let mut b = list_item_builder(builder, sites);
     generate_iter_step(&mut b, iterator, out, ListLocking::BUILD, |b| {
-        cold(&mut *b.words.builder)
+        b.constant(molt_codegen_abi::box_none_bits() as u64)
     })
 }
 

@@ -539,7 +539,16 @@ def test_generated_ledger_merge_uses_the_merged_source_tree(
 
 @pytest.mark.parametrize(
     ("current_version", "incoming_version", "conflict", "expected"),
-    [(8, 8, False, 9), (7, 8, False, 8), (7, 7, False, 7), (8, 8, True, None)],
+    [
+        (8, 8, False, 9),
+        (7, 8, False, 8),
+        (7, 7, False, 7),
+        (6, 7, False, 8),
+        (8, 6, False, 9),
+        (6, 5, False, 8),
+        (8, 8, True, None),
+        (6, 7, True, None),
+    ],
 )
 def test_methodology_lock_follows_merged_authored_sources(
     tmp_path: Path,

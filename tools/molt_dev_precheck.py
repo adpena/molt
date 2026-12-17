@@ -1,29 +1,8 @@
-"""Repair a landing, then try it in its lane before the queue takes it.
+"""Repair a lane and check its static gates before queue admission.
 
-The queue's runner replays queued lanes onto main and runs each batch's gates
-once; one failing lane holds the runner for its whole gate run. ``land``
-therefore does two things in the lane first.
-
-1. **Repair.** The lane's own proof plan declares the mechanical repairs its
-   read-only gates ask for (``repair``: encoding pins and formatting).
-   ``repair_landing`` applies them against the merge base and commits what
-   they change as one commit. Repairs have no deadline: they sit outside the
-   try-run budget. Generators are not a repair (``tools/generators.py check``
-   runs at postsubmit).
-2. **Precheck.** ``precheck_landing`` runs the static gates (toolchains within
-   ``PRECHECK_TOOLCHAINS``, not a pytest session) and the try run: the
-   dependency graph's test cohorts (changed tests and their direct readers) and
-   the gates of ``precheck = true`` rules (changed-crate Clippy), within
-   ``PRECHECK_BUDGET``. A failure stops ``land`` before it queues anything.
-   The static gates run to their verdict without a deadline; the budget
-   clock starts with the try run and refuses whatever has not finished when
-   it runs out, naming each refused gate, as a disk-capacity refusal does;
-   the batch still runs every selected gate.
-
-Chromium's commit queue and Google's TAP run a fast presubmit of the affected
-targets before the merge, as Zuul runs its check pipeline before its gate
-pipeline. Other Cargo builds, compiled programs and the rules' curated pytest
-cohorts stay with the batch.
+Explicit handoff and fast landing also run the selected try gates. Their
+budget begins after repair and static checks. The queue executes the merged
+selection in the batch, without a speculative try run on the lane.
 """
 
 from __future__ import annotations
@@ -53,6 +32,7 @@ from tools.molt_dev_policy import (
 from tools.molt_dev_gates import (
     CancelReason,
     GateCancellation,
+    GateVerdict,
     GateRuntime,
     TryRunClock,
     admit_selected_output_capacity,
@@ -290,18 +270,11 @@ def repair_landing(
     return repaired
 
 
-class RefusalReason(StrEnum):
-    """Why the try run left gates to the queue's batch."""
-
-    BUDGET = "budget"
-    DISK_CAPACITY = "disk capacity"
-
-
 @dataclass(frozen=True)
 class TryRunRefusal:
     """The try-run gates the precheck did not finish, and why."""
 
-    reason: RefusalReason
+    verdict: GateVerdict
     gates: tuple[SelectedGate, ...]
     detail: str
     # The refused gates as a landing executor record (tools/trunk_landing.py
@@ -350,18 +323,18 @@ class PrecheckResult:
     deferred: tuple[Deferred, ...] = ()
 
     @property
-    def complete(self) -> bool:
-        return self.refusal is None
-
-    @property
-    def failed(self) -> bool:
+    def verdict(self) -> GateVerdict:
+        if self.refusal is not None:
+            return self.refusal.verdict
         passed = set(self.passed)
-        return any(gate not in passed for run in self.runs for gate in run.gates)
+        if any(gate not in passed for run in self.runs for gate in run.gates):
+            return GateVerdict.FAILED
+        return GateVerdict.PASSED
 
     def report(self) -> str:
         assert self.refusal is not None
         return (
-            f"precheck try run refused by {self.refusal.reason.value}: "
+            f"precheck try run {self.refusal.verdict.value}: "
             f"{self.refusal.detail}; {len(self.passed)} gate(s) passed; it refused "
             f"{len(self.refusal.gates)} gate(s) that were still running or not yet "
             "started, and the queue's batch runs them:\n"
@@ -382,7 +355,7 @@ def merge_precheck(first: PrecheckResult, later: PrecheckResult) -> PrecheckResu
     return replace(
         first,
         passed=(*first.passed, *later.passed),
-        refusal=later.refusal,
+        refusal=first.refusal or later.refusal,
         runs=(*first.runs, *later.runs),
         seconds=(*first.seconds, *later.seconds),
         deferred=tuple(dict.fromkeys((*first.deferred, *later.deferred))),
@@ -705,22 +678,30 @@ def precheck_landing(
         else []
     )
 
-    def seconds() -> tuple[tuple[str, float], ...]:
-        return tuple((shown, elapsed) for elapsed, shown in gate_seconds)
-
-    if not trial:
+    def finish(refusal: TryRunRefusal | None = None) -> PrecheckResult:
         _say(gate_time_summary(gate_seconds))
-        return PrecheckResult(
+        result = PrecheckResult(
             passed,
-            None,
+            refusal,
             budget,
             tuple(runs),
-            seconds(),
+            tuple((shown, elapsed) for elapsed, shown in gate_seconds),
             outside_precheck=outside_precheck,
             carried=carried,
             postsubmit_only=postsubmit_only,
             deferred=tuple(prepared.deferred),
         )
+        if refusal is not None:
+            _warn(result.report())
+        return result
+
+    if not trial:
+        return finish()
+    clock = TryRunClock(
+        f"landing try run ({git.short(head)})",
+        budget.seconds,
+        bound_admission=red_landing,
+    )
     if farm_host:
         # The farm host runs every try-run gate its OS can admit on the exact
         # commit and returns its gate logs in the same layout. A gate bound only
@@ -728,7 +709,12 @@ def precheck_landing(
         # an execution platform routes each action (Bazel). Merge, receipt and
         # push stay here (docs/design/trunk_loop.md, "Opt-in remote landing
         # gates").
-        from tools.trunk_landing import run_remote, run_remote_keep_going
+        from tools.trunk_landing import (
+            RemoteGateSuperseded,
+            RunLimit,
+            run_remote,
+            run_remote_keep_going,
+        )
 
         farm_foreign = config.foreign_cells(farm_host)
         remote = [gate for gate in trial if config.runs_on(gate, farm_foreign)]
@@ -744,13 +730,28 @@ def precheck_landing(
         if remote:
             drv._assert_integration_source(git, head)
             runner = run_remote_keep_going if keep_going else run_remote
-            farm = runner(
-                repo,
-                head,
-                remote,
-                config=config,
-                purpose=FarmPurpose.PRECHECK,
-            )
+            try:
+                farm = runner(
+                    repo,
+                    head,
+                    remote,
+                    config=config,
+                    purpose=FarmPurpose.PRECHECK,
+                    limit=RunLimit(upstream_advanced, clock),
+                )
+            except RemoteGateSuperseded as exc:
+                # The collector has proved service closure. An incomplete
+                # remote block confers no passes on the landing.
+                if upstream_advanced():
+                    raise GateCancellation(CancelReason.UPSTREAM_ADVANCED) from exc
+                if not clock.expired():
+                    raise
+                refusal = TryRunRefusal(
+                    GateVerdict.CANCELLED,
+                    tuple((*remote, *trial)),
+                    f"{budget.seconds:g} s elapsed in farm try run: {exc}",
+                )
+                return finish(refusal)
             gate_seconds.extend(farm.seconds)
             ran = tuple(
                 remote[index]
@@ -787,41 +788,13 @@ def precheck_landing(
                 + ", ".join(display(gate.command) for gate in trial)
             )
         else:
-            _say(gate_time_summary(gate_seconds))
-            return PrecheckResult(
-                passed,
-                None,
-                budget,
-                tuple(runs),
-                seconds(),
-                outside_precheck=outside_precheck,
-                carried=carried,
-                postsubmit_only=postsubmit_only,
-                deferred=tuple(prepared.deferred),
-            )
+            return finish()
     # Only the capacity verdict is a refusal; any other fault stays a fault.
     cargo_outputs = config.cargo_outputs(prepared.environments, trial)
     try:
         capacity = admit_selected_output_capacity(cargo_outputs, prepared.environments)
     except DiskCapacityError as exc:
-        result = PrecheckResult(
-            passed,
-            TryRunRefusal(RefusalReason.DISK_CAPACITY, tuple(trial), str(exc)),
-            budget,
-            tuple(runs),
-            seconds(),
-            outside_precheck=outside_precheck,
-            carried=carried,
-            postsubmit_only=postsubmit_only,
-            deferred=tuple(prepared.deferred),
-        )
-        _warn(result.report())
-        return result
-    clock = TryRunClock(
-        f"landing try run ({git.short(head)})",
-        budget.seconds,
-        bound_admission=red_landing,
-    )
+        return finish(TryRunRefusal(GateVerdict.REFUSED, tuple(trial), str(exc)))
     tried_runtime = replace(
         runtime(
             "try-run",
@@ -839,7 +812,7 @@ def precheck_landing(
     except DiskCapacityError as exc:
         refused = tuple(gate for gate in trial if gate not in tried_runtime.passed)
         refusal = TryRunRefusal(
-            RefusalReason.DISK_CAPACITY,
+            GateVerdict.REFUSED,
             refused,
             str(exc),
             record=_write_refused_record(
@@ -855,9 +828,9 @@ def precheck_landing(
             raise
         refused = tuple(gate for gate in trial if gate not in tried_runtime.passed)
         # The deadline can pass after the last gate finished: nothing refused.
-        if refused:
+        if refused or cancellation.unresolved:
             refusal = TryRunRefusal(
-                RefusalReason.BUDGET,
+                GateVerdict.CANCELLED,
                 refused,
                 f"{budget.seconds:.0f} s ran out after {clock.elapsed():.0f} s of try run"
                 + "".join(
@@ -868,7 +841,6 @@ def precheck_landing(
                     git, repo, head, refused, tried_runtime.output_dir, config=config
                 ),
             )
-    _say(gate_time_summary(gate_seconds))
     runs.append(
         GateRun(
             "try-run",
@@ -878,17 +850,5 @@ def precheck_landing(
             tried_runtime.exit_codes,
         )
     )
-    result = PrecheckResult(
-        (*passed, *tried_runtime.passed),
-        refusal,
-        budget,
-        tuple(runs),
-        seconds(),
-        outside_precheck=outside_precheck,
-        carried=carried,
-        postsubmit_only=postsubmit_only,
-        deferred=tuple(prepared.deferred),
-    )
-    if refusal is not None:
-        _warn(result.report())
-    return result
+    passed = (*passed, *tried_runtime.passed)
+    return finish(refusal)

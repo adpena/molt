@@ -24,7 +24,8 @@ pub(crate) fn literal_cell<B: CodegenBuilder>(
     bytes: &[u8],
 ) -> B::Value {
     let symbol = molt_ir::code_slots::literal_cell_symbol(kind as u64, bytes);
-    b.site_record(&symbol, &[0; 8])
+    let record = b.site_record(&symbol, &[0; 8]);
+    b.site_record_address(record)
 }
 
 /// Read the provider's literal cell only when its body is emitted here.

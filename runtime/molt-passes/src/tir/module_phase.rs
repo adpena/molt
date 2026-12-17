@@ -543,8 +543,16 @@ pub(super) fn run_module_observed(
     if environment.enabled(BackendEnv::MOLT_INLINE_STATS) {
         eprintln!(
             "[Tier-B] module '{}': generator fusion elided {} frame(s), spliced {} yield site(s)",
-            module.name, fusion_stats.frames_elided, fusion_stats.yield_sites_spliced,
+            module.name,
+            fusion_stats.fused_polls.len(),
+            fusion_stats.yield_sites_spliced,
         );
+        for (poll, consumer) in &fusion_stats.fused_polls {
+            eprintln!(
+                "[Tier-B] module '{}': poll {poll} fused into {consumer}",
+                module.name
+            );
+        }
         for (poll, refusal) in &fusion_stats.refused_polls {
             eprintln!(
                 "[Tier-B] module '{}': poll {poll} not fused: {refusal}",

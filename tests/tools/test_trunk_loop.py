@@ -605,6 +605,17 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     request = {"gates": gate_records([SelectedGate(("python", "-V"), ("python",))])}
     demand = trunk_loop.FarmDemand.selected(["landing"], request)
     assert not demand.builds
+    tests = [
+        SelectedGate(("cargo", "test", "-p", name), ("cargo",))
+        for name in ("one", "two")
+    ]
+    producer = SelectedGate(("cargo", "build"), ("cargo",))
+    mixed = {
+        "gates": gate_records([producer, *tests]),
+        "gate_resources": [{"build_growth_bytes": size} for size in (30, 70, 40)],
+    }
+    # One slot reports the same concurrent writes in overlapping gate windows.
+    assert trunk_loop.FarmDemand.selected(["landing"], mixed).backing_bytes(host) == 70
     assert 0 < demand.backing_bytes(host) < 25 * 1024**3
     light = trunk_loop._acquire_worker_slot(
         tmp_path,
@@ -694,10 +705,11 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     _release_file_lock(third.lock)
 
 
+@pytest.mark.parametrize("proactive", [True, False])
 def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proactive: bool
 ) -> None:
-    from molt import cache_eviction
+    from molt import cache_eviction, disk_capacity, dx
     from molt.default_paths import shared_stdlib_cache_entry
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
@@ -728,12 +740,41 @@ def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing
     handle = _try_acquire_file_lock(held_lock)
     assert handle is not None
     try:
-        trunk_loop.collect_farm_targets(
-            host,
-            required_free_bytes=1 << 20,
-            measure_free=lambda _: 0 if expired.exists() else 1 << 30,
-            environ={"MOLT_CACHE": str(cache)},
-        )
+        env = {"MOLT_CACHE": str(cache)}
+        if proactive:
+            # d25c2d7611 admitted above the ordinary watermark, then
+            # exhausted the next child's floor during the same run.
+            free = 46_317_842_432
+            target = tmp_path / "target"
+            monkeypatch.setattr(
+                disk_capacity,
+                "_darwin_important_usage_bytes",
+                lambda _: free if expired.exists() else 64 << 30,
+            )
+            monkeypatch.setattr(
+                dx, "canonical_toolchain_root", lambda *_a, **_k: tmp_path
+            )
+            monkeypatch.setattr(
+                disk_capacity,
+                "_default_measure_free_bytes",
+                lambda _: free if expired.exists() else 64 << 30,
+            )
+            with monkeypatch.context() as blocked:
+                blocked.setattr(
+                    trunk_loop, "collect_farm_targets", lambda *a, **k: None
+                )
+                with pytest.raises(disk_capacity.DiskCapacityError):
+                    trunk_loop.require_worker_capacity(
+                        host, tmp_path, tmp_path, target, env
+                    )
+            trunk_loop.require_worker_capacity(host, tmp_path, tmp_path, target, env)
+        else:
+            trunk_loop.collect_farm_targets(
+                host,
+                required_free_bytes=1 << 20,
+                measure_free=lambda _: 0 if expired.exists() else 1 << 30,
+                environ=env,
+            )
     finally:
         _release_file_lock(handle)
     assert old.is_dir() and used.is_dir()
@@ -994,14 +1035,14 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     collected: list[str] = []
     retired: list[str] = []
     leases = {
-        ("leased", trunk_loop.COLLECTOR_LEASE): True,
-        ("orphan", trunk_loop.COLLECTOR_LEASE): False,
-        ("attached", trunk_loop.COLLECTOR_LEASE): False,
-        ("postsubmit", trunk_loop.COLLECTOR_LEASE): False,
-        ("polled", trunk_loop.COLLECTOR_LEASE): False,
-        ("stillborn", trunk_loop.STARTER_LEASE): False,
-        ("starting", trunk_loop.STARTER_LEASE): True,
-        ("launching", trunk_loop.STARTER_LEASE): False,
+        ("leased", trunk_loop.COLLECTOR_LEASE): trunk_loop.LeaseState.HELD,
+        ("orphan", trunk_loop.COLLECTOR_LEASE): trunk_loop.LeaseState.RELEASED,
+        ("attached", trunk_loop.COLLECTOR_LEASE): trunk_loop.LeaseState.RELEASED,
+        ("postsubmit", trunk_loop.COLLECTOR_LEASE): trunk_loop.LeaseState.RELEASED,
+        ("polled", trunk_loop.COLLECTOR_LEASE): trunk_loop.LeaseState.RELEASED,
+        ("stillborn", trunk_loop.STARTER_LEASE): trunk_loop.LeaseState.RELEASED,
+        ("starting", trunk_loop.STARTER_LEASE): trunk_loop.LeaseState.HELD,
+        ("launching", trunk_loop.STARTER_LEASE): trunk_loop.LeaseState.RELEASED,
     }
 
     def collect(record_path: Path, *, wait: bool) -> int:
@@ -1025,9 +1066,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     monkeypatch.setattr(trunk_loop, "collect", collect)
     monkeypatch.setattr(
         trunk_loop,
-        "collector_alive",
+        "lease_state",
         lambda record_path, lease=trunk_loop.COLLECTOR_LEASE: leases.get(
-            (record_path.parent.name, lease)
+            (record_path.parent.name, lease), trunk_loop.LeaseState.UNOBSERVED
         ),
     )
     monkeypatch.setattr(trunk_loop, "retire_remote_run", retire)
@@ -1051,7 +1092,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
 
 
 def test_a_waiting_collector_survives_an_unreachable_host(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A failed observation says nothing about a detached run. 2026-12-08: one
     dropped SSH read cancelled a landing 18 minutes into its farm gates."""
@@ -1065,14 +1108,27 @@ def test_a_waiting_collector_survives_an_unreachable_host(
             raise cross_run.HostUnreachable("fixture: Read from remote host")
         return None, {"commit": "other", "run_id": "r"}
 
-    host = SimpleNamespace(os=cross_run.HostOS.MACOS)
+    host = SimpleNamespace(name="selected-host", os=cross_run.HostOS.MACOS)
     monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda record: (host, None))
     monkeypatch.setattr(trunk_loop, "observe", observe)
     monkeypatch.setattr(trunk_loop, "UNREACHABLE_POLL_S", 0)
     record = {"run_id": "r", "commit": "c", "worker": None}
+    record_path = tmp_path / "run.json"
+    trunk_loop.write_json(record_path, record)
     with pytest.raises(trunk_loop.ResultRefused, match="does not bind this run"):
-        trunk_loop._collect_live(Path("unused"), record, wait=True)
+        trunk_loop._collect_live(record_path, record, wait=True)
+    assert "selected-host" in capsys.readouterr().out
     assert len(calls) == 2
+
+    def lose_record(*_args: object, **_kwargs: object) -> tuple[None, None]:
+        record_path.unlink()
+        return None, None
+
+    monkeypatch.setattr(trunk_loop, "observe", lose_record)
+    with pytest.raises(
+        trunk_loop.WorkerVanished, match="selected-host.*record disappeared"
+    ):
+        trunk_loop._collect_live(record_path, record, wait=True)
 
 
 def test_cancel_closes_a_run_whose_finished_result_is_refused(
@@ -1259,7 +1315,7 @@ def test_an_attached_farm_collector_acts_on_the_cancel_record(
     ) -> tuple[bool, None]:
         assert stage == "/owned/stage"
         assert wait_s > 0
-        assert trunk_loop.collector_alive(record_path) is True
+        assert trunk_loop.lease_state(record_path) is trunk_loop.LeaseState.HELD
         assert (
             trunk_loop.main(
                 ["cancel", "--record", str(record_path), "--reason", "operator request"]
@@ -1281,7 +1337,7 @@ def test_an_attached_farm_collector_acts_on_the_cancel_record(
         admit_already_closed: bool,
     ) -> str:
         assert admit_already_closed
-        assert trunk_loop.collector_alive(record_path) is True
+        assert trunk_loop.lease_state(record_path) is trunk_loop.LeaseState.HELD
         assert record["stage"] == "/owned/stage"
         if not reachable:
             raise OSError("farm unreachable")
@@ -1293,7 +1349,7 @@ def test_an_attached_farm_collector_acts_on_the_cancel_record(
     expected = trunk_loop.RunCancelled if reachable else OSError
     with pytest.raises(expected):
         trunk_loop.collect(record_path)
-    assert trunk_loop.collector_alive(record_path) is False
+    assert trunk_loop.lease_state(record_path) is trunk_loop.LeaseState.RELEASED
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if reachable:
         assert record["state"] == "cancelled"
@@ -1495,7 +1551,7 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
     refuses a second collector."""
     record = tmp_path / "run.json"
     record.write_text("{}", encoding="utf-8")
-    assert trunk_loop.collector_alive(record) is None
+    assert trunk_loop.lease_state(record) is trunk_loop.LeaseState.UNOBSERVED
     root = Path(trunk_loop.__file__).resolve().parents[1]
     holder = start_owned_test_process(
         [
@@ -1514,12 +1570,24 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
     )
     try:
         assert holder.stdout.readline().strip() == "held"
-        assert trunk_loop.collector_alive(record) is True
+        assert trunk_loop.lease_state(record) is trunk_loop.LeaseState.HELD
         with pytest.raises(RuntimeError, match="another process holds"):
             with trunk_loop.collector_lease(record):
                 pass
-        close_owned_test_process(holder)
-        assert trunk_loop.collector_alive(record) is False
+        from concurrent.futures import ThreadPoolExecutor
+
+        from molt.file_locks import wait_for_writer_exit
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            release = pool.submit(
+                wait_for_writer_exit, tmp_path / trunk_loop.COLLECTOR_LEASE
+            )
+            try:
+                assert not release.done()
+            finally:
+                close_owned_test_process(holder)
+            release.result()
+        assert trunk_loop.lease_state(record) is trunk_loop.LeaseState.RELEASED
         with trunk_loop.collector_lease(record):
             pass
     finally:

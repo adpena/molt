@@ -3686,6 +3686,16 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
+      "audience": "internal",
+      "default": "",
+      "kind": "path",
+      "name": "MOLT_FARM_RUN_RECORD",
+      "output_neutral": false,
+      "owner": "tools/trunk_loop.py",
+      "summary": "The staged run record binds the subject checkout and its submitter-selected base for nested consumer gates. It retires with the farm stage.",
+      "values": []
+    },
+    {
       "audience": "developer",
       "default": "",
       "kind": "string",
@@ -3763,6 +3773,16 @@ _REGISTRY_JSON = r"""{
       "output_neutral": false,
       "owner": "src/molt/cli/build_inputs.py",
       "summary": "Enables frontend phase timing output in molt build when non-empty; 1, true, yes or all report every phase, a number reports only phases slower than that many seconds, and other values report every phase.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
+      "kind": "int",
+      "name": "MOLT_GATE_BUILD_BYTES",
+      "output_neutral": true,
+      "owner": "src/molt/disk_capacity.py",
+      "summary": "Estimated Cargo growth for one farm gate on its mounted slot, in bytes. Nested builds share the gate estimate.",
       "values": []
     },
     {

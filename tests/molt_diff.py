@@ -485,7 +485,7 @@ class _AdmissionDeadline:
     def admits(self) -> bool:
         return self.cutoff is None or time.monotonic() < self.cutoff
 
-    def new_budget(self, *, build_only: bool = False) -> compat_backends.ItemBudget:
+    def new_budget(self, build_only: bool = False) -> compat_backends.ItemBudget:
         return compat_backends.ItemBudget.start(
             self.policy,
             ("native",) if build_only else self.targets,
@@ -1692,6 +1692,7 @@ def _diff_worker(
     target_python: str | TargetPythonVersion | None = None,
     item_budget: compat_backends.ItemBudget | None = None,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
+    build_only: bool = False,
 ) -> dict[str, object]:
     _install_worker_orphan_guard()
     started = time.monotonic()
@@ -1701,6 +1702,7 @@ def _diff_worker(
         record = diff_test(
             file_path,
             python_exe,
+            build_only=build_only,
             build_profile=build_profile,
             targets=targets,
             target_python=target_python,
@@ -1831,6 +1833,7 @@ def _diff_run_single(
     *,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
     tir_reference: compat_backends.TirCorpus | None = None,
+    build_only: bool = False,
 ) -> dict[str, object]:
     started = time.monotonic()
     buffer_out = io.StringIO()
@@ -1841,6 +1844,7 @@ def _diff_run_single(
         record = diff_test(
             file_path,
             python_exe,
+            build_only=build_only,
             build_profile=build_profile,
             targets=targets,
             target_python=target_python,
@@ -4072,6 +4076,7 @@ def diff_test(
     item_budget: compat_backends.ItemBudget | None = None,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
     tir_reference: compat_backends.TirCorpus | None = None,
+    build_only: bool = False,
 ) -> dict[str, object]:
     """Run one differential test across `targets` and return its outcome record.
 
@@ -4126,6 +4131,33 @@ def diff_test(
     def _impl() -> None:
         nonlocal python_exe
         item_budget.check()
+        if build_only:
+            context = _backend_execution_context(
+                file_path,
+                python_exe,
+                build_profile,
+                target_python,
+                budget=item_budget,
+                compiler_frontend=compiler_frontend,
+            )
+            result = run_molt_build_only(
+                file_path, build_profile, execution_context=context
+            )
+            record["guard_signal"] = result.guard_signal
+            passed = (
+                result.returncode == 0
+                and not result.build_failed
+                and not result.timed_out
+                and result.guard_signal is None
+                and result.infrastructure_failure is None
+                and result.resource_failure is None
+            )
+            record["raw_status"] = record["resolved_status"] = (
+                "pass" if passed else "fail"
+            )
+            if not passed:
+                print(f"[BUILD FAIL] {file_path}: {result.stderr} {result.detail}")
+            return
         python_exe = _resolve_python_command(python_exe, budget=item_budget)
         meta = test_policy.parse_metadata(file_path)
         expect_molt_fail = meta.expect_molt_fail
@@ -4477,7 +4509,9 @@ def diff_test(
     finally:
         try:
             record["duration_s"] = round(time.monotonic() - started, 6)
-            _record_diff_result(record)
+            # Only executed comparisons can supply a keyed differential witness.
+            if not build_only:
+                _record_diff_result(record)
         except BaseException as recording_error:
             if primary is None:
                 raise
@@ -4496,9 +4530,10 @@ def _parallel_diff_results(
     target_python: TargetPythonVersion,
     *,
     jobs: int,
+    builds: frozenset[Path] = frozenset(),
     fail_fast: bool,
     trip_outcome: Callable[[], compat_backends.BackendResult | None] | None = None,
-    new_budget: Callable[[], compat_backends.ItemBudget],
+    new_budget: Callable[[bool], compat_backends.ItemBudget],
     admits: Callable[[], bool] = lambda: True,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
 ) -> Iterator[dict[str, object]]:
@@ -4517,6 +4552,7 @@ def _parallel_diff_results(
             file_path = next(remaining, None)
             if file_path is None:
                 break
+            build_only = file_path in builds
             future = executor.submit(
                 _diff_worker,
                 str(file_path),
@@ -4524,8 +4560,9 @@ def _parallel_diff_results(
                 build_profile,
                 targets,
                 target_python,
-                new_budget(),
+                new_budget(build_only),
                 compiler_frontend,
+                build_only,
             )
             pending[future] = str(file_path)
         if not pending:
@@ -4568,6 +4605,7 @@ def run_diff(
     targets: tuple[str, ...] = ("native",),
     target_python: str | None = None,
     jobs: int | None = None,
+    build_only: Path | None = None,
     log_dir: Path | None = None,
     log_file: Path | None = None,
     log_aggregate: Path | None = None,
@@ -4653,6 +4691,20 @@ def run_diff(
     test_files = list(
         test_policy.collect_test_files(selected_targets, pattern=_diff_glob())
     )
+    builds: frozenset[Path] = frozenset()
+    if build_only is not None:
+        if targets != ("native",) or tir_policy is not None or warm_cache:
+            raise ValueError(
+                "--build-only requires native without TIR or cache warming"
+            )
+        builds = frozenset(
+            test_policy.collect_test_files((build_only,), pattern="**/*.py")
+        )
+        if not builds or not builds.isdisjoint(test_files):
+            raise ValueError(
+                "build-only selection must be nonempty and separate from comparisons"
+            )
+        test_files.extend(sorted(builds))
     if tir_sample:
         test_files = _judge_sample(test_files)
     if jobs is None:
@@ -4812,7 +4864,8 @@ def run_diff(
                             build_profile,
                             targets,
                             compiler_target_python,
-                            admission.new_budget(),
+                            admission.new_budget(build_only=file_path in builds),
+                            build_only=file_path in builds,
                             tir_reference=tir_reference,
                             compiler_frontend=compiler_frontend,
                         )
@@ -4902,6 +4955,7 @@ def run_diff(
                             targets,
                             compiler_target_python,
                             jobs=jobs,
+                            builds=builds,
                             fail_fast=fail_fast,
                             trip_outcome=suite_trip_outcome,
                             admits=admits,
@@ -5101,6 +5155,7 @@ def run_diff(
                 {
                     "path": test_policy.normalize_repo_relative(path),
                     "status": status,
+                    **({"build_only": True} if Path(path) in builds else {}),
                     "duration_s": duration_by_path[path],
                     **({"tir": tir_by_path[path]} if path in tir_by_path else {}),
                     **(
@@ -5251,6 +5306,11 @@ if __name__ == "__main__":
         "file",
         nargs="*",
         help="Python file(s) or directory(ies) to test",
+    )
+    parser.add_argument(
+        "--build-only",
+        type=Path,
+        help="Also build every Python program under this path without running or comparing it.",
     )
     parser.add_argument(
         "--files-from",
@@ -5487,7 +5547,7 @@ if __name__ == "__main__":
             )
         except ValueError as exc:
             parser.error(str(exc))
-    if target_paths:
+    if target_paths or args.build_only is not None:
         targets = [Path(path) for path in target_paths]
         try:
             summary = run_diff(
@@ -5495,6 +5555,7 @@ if __name__ == "__main__":
                 python_exe,
                 build_profile=build_profile,
                 targets=backend_targets,
+                build_only=args.build_only,
                 tir_policy=tir_policy,
                 tir_sample=args.tir_sample,
                 target_python=args.molt_target_python,

@@ -42,10 +42,8 @@ pub(crate) mod value_table;
 pub(crate) mod walk;
 
 pub(crate) use builder::{
-    CheckedBinary, CodegenBuilder, FloatBinary, HelperBody, IntBinary, MachineKind,
-    RecursionCharge, RichCompareOp, SiteBody,
+    CheckedBinary, CodegenBuilder, FloatBinary, HelperBody, IntBinary, MachineKind, ProgramHelper,
+    RecursionCharge, RichCompareOp, SiteBody, SiteRecord,
 };
-pub(crate) use object::{
-    RELEASE_FIELDS_HELPER, RELEASE_TERMINAL_HELPER, ReleaseFieldsBody, ReleaseTerminalBody,
-};
+pub(crate) use object::{OperatorItemMissBody, ReleaseFieldsBody, ReleaseTerminalBody};
 pub(crate) use value_table::HeldCarrier;

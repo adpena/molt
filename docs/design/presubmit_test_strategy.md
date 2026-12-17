@@ -16,8 +16,8 @@ takeover, 2026-11-07).
 | Differential programs against CPython | ~0 | ~0% |
 
 The full receipt history: 1,382 gates, 235 gate-hours, 274 candidate failures, 6 flakes.
-The differential corpus (1,061 basic, 2,099 stdlib, 19 proof-generated programs) runs only in
-the nightly family (`nightly.differential.aggregate`, 16 shards). About 40% of presubmit tests
+At that measurement the differential corpus (1,061 basic, 2,099 stdlib, 19 proof-generated
+programs) ran only in the nightly family (`nightly.differential.aggregate`, 16 shards). About 40% of presubmit tests
 our own apparatus; one WASM test costs 131 s and 6.53 GB, most of it JIT-compiling an 89 MB
 linked module that a 30-line program pulls in.
 
@@ -222,7 +222,11 @@ wall time and gate-hours before and after from the yield table.
    narrow the rule globs that match `tools/proof_plan.py` and `tools/molt_dev.py`.
 7. Yield (was E). Key records per test and per phase (try run vs batch), attribute failures
    per test (not per `--maxfail=1` cohort), and exempt gates that also run before commit.
-8. Postsubmit owner of the full corpus: the nightly family plus bisection.
+8. Farm post-submit owns the full native corpus through `native-differential-corpus`
+   (572d4aadb3). The earlier green tree 46aa4d0cf4 never ran this gate.
+   A resolved failure fails the command even if the same program failed earlier.
+   The [keyed reader](foundation/25_op_kind_registry.md) protects prior passes
+   at landing. Only a passing selection advances [last green](landing_queue.md).
 
 ## Test result cache (owner approval 2026-11-30)
 
@@ -528,6 +532,23 @@ the build records show a single writer per identity across workers. Measure dist
 builds from those records and elapsed time from receipts. Overlapping fixture waits
 are not additive.
 
+#### Compiler request lifetime
+
+On Lima, CPython 3.15.2 run `57c1b067`
+traced 27,674 unreachable objects after `async_generator_finalization.py`.
+The local `AssignCollector` class in `frontend/lowering/analysis_collect_static.py`
+owns an MRO tuple containing the class. Its initializer captures `outer`,
+keeping the `SimpleTIRGenerator` and its operations and values alive. Separately,
+`compiler_analysis/python_imports.py` creates a recursive `flow_statements`
+closure whose cell points back to the function and retains import states.
+Both graphs expire when the worker finishes writing the response, including
+an error response. This is why e8a7223f31 collects at that boundary. Removing
+either edge alone would leave the other graph. Replay `779d3505` finished
+79 programs with a 5,712,101,376-byte tree peak, 78 passes and 1 oracle failure.
+The Rust front end can borrow visitor inputs and pass state to recursive
+functions explicitly. Drop the request graph on return and remove the
+collection with the Python worker.
+
 ### 2. One schedule for the set
 
 Landing adc37cd733 had a 2,805 s wall, a 909 s gate sum and a 244 s longest gate. On two
@@ -659,6 +680,71 @@ files.
 6. **Batching (section 5):** about 15% fewer runs at today's failure rate.
 
 ## Approved landing design (owner 2026-12-08)
+
+### Gate keys across landing stages (HF-623, 2026-12-17)
+
+The approved keyed action applies at commit, precheck, batch and postsubmit.
+The commit hook checks the prospective tree. That check authorizes the
+commit only. A gate pass belongs to its admitted execution cell, command,
+effective profile, tools, environment and input objects. The backend
+prebuild and Cargo product groups supply mutable files. Their producer in
+`molt_dev_gates` owns availability. A pass alone cannot deliver those files.
+The queue owns postsubmit selection and verdicts, including data readers.
+
+Select tests once through `DependencyGraph.direct_readers`. On 8ee20c6f
+over b02b705db the early consumer pass spent 276 s treating imported data
+as script execution. The graph selected two importers. Postsubmit selected
+all 13 potential readers, including test_molt_dev in the Linux repository
+tests. Selection establishes coverage obligations only.
+
+Resolve source scope at the gate's existing read boundary. A missing
+declaration must name the input and stop admission. Directory identities
+cover dynamic traversals. Diff readers need both sides and history readers
+need the actual log range. A sparse copy failed this test. Omitting a
+registry root yielded an empty iterator and copying the namespace gate
+inputs took 0.97 s for a 0.31 s gate. Hidden subprocess file and environment
+reads remain outside this check. This is not a hermetic sandbox.
+
+#### Gate outcomes (HF-1311)
+
+One closed enum names the outcome of each selected action. The executor
+classifies the evidence once. Readers use that decision through publication.
+
+| Evidence at the boundary | Outcome | Effect |
+| --- | --- | --- |
+| Admission lacks an input, capacity or proof of closure | Refused(reason) | Stop and name the missing evidence |
+| The host cannot be reached | Unreached(host) | Report that observation once |
+| The executor omits work after a stop | Skipped | Leave that obligation unsatisfied |
+| The owner stops work, including at the budget | Cancelled(by) | Preserve completed proofs and stop |
+| A closed command reports failure | Failed(evidence) | Keep its diagnostics and block |
+| A closed command succeeds for its admitted inputs | Passed(key) | Only this exact key may satisfy another selection |
+
+A cancellation request alone cannot erase a completed result. Unresolved
+cleanup blocks publication. Each outcome is terminal for that execution.
+A selection passes only with a pass for every required key. Missing evidence
+cannot excuse a gate. A lease begins unobserved.
+The starter acquires it before publishing the run. While held, only the
+starter can direct collection. Closing the handle releases it, including
+when the OS closes it on process death. The detached owner blocks on that
+release before reading the starter's final record. A missing lease proves
+nothing. The collector takes its own exclusive lease for any remaining work.
+The run owns remote retirement and reports its errors separately. A cleanup
+error cannot replace a test verdict. The queue admits no partial precheck.
+
+#### Admitting gate declarations (HF-1310, pending)
+
+Land the pinned controller reader before changing the plan. Resolve each
+command's declaration from its plan row or the selector's data contract.
+A rule name, scheduling class or unknown pytest node supplies no scope.
+Refuse the command and name the missing input before lookup. Never execute
+candidate code to obtain a declaration. Use Git identities for files and
+traversed directories, both sides for a diff, and the actual log range for
+history. A pass needs the same admitted tools, effective profile, execution
+cell, environment and command at every stage. Check each selected key at
+the hook, including remote executions in their own cell. Keep the last two
+distinct passes per normalized command in the result writer. An absent
+pass cannot authorize a commit. Product consumers still require the actual
+outputs. File and environment reads inside opaque children remain unverified.
 
 ### Implementation progress on 2026-12-14
 

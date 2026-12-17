@@ -2287,6 +2287,14 @@ owner = "runtime/molt-worker/src/main.rs"
 summary = "Simulated database latency in milliseconds the molt-worker fake database waits per request; parsed as an unsigned integer, invalid values use 0, and bench/scripts/run_demo_bench.py records the value in its artifact."
 
 [[variable]]
+name = "MOLT_FARM_RUN_RECORD"
+audience = "internal"
+kind = "path"
+default = ""
+owner = "tools/trunk_loop.py"
+summary = "The staged run record binds the subject checkout and its submitter-selected base for nested consumer gates. It retires with the farm stage."
+
+[[variable]]
 name = "MOLT_FM_CMD"
 audience = "developer"
 kind = "string"
@@ -2349,6 +2357,15 @@ kind = "string"
 default = ""
 owner = "src/molt/cli/build_inputs.py"
 summary = "Enables frontend phase timing output in molt build when non-empty; 1, true, yes or all report every phase, a number reports only phases slower than that many seconds, and other values report every phase."
+
+[[variable]]
+name = "MOLT_GATE_BUILD_BYTES"
+output_neutral = true
+audience = "internal"
+kind = "int"
+default = ""
+owner = "src/molt/disk_capacity.py"
+summary = "Estimated Cargo growth for one farm gate on its mounted slot, in bytes. Nested builds share the gate estimate."
 
 [[variable]]
 name = "MOLT_GIT_GUARD_OVERRIDE"

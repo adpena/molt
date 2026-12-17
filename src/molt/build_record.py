@@ -344,25 +344,28 @@ def enter_build() -> bool:
 
 
 def report_python_startup() -> None:
-    """Bind the interpreter's import roots and declarative environment setup.
-
-    CPython processes site files before the CLI can install its input sink.
-    An executable site file can read inputs or produce effects outside that
-    sink, so a build using one cannot publish a launcher record.
-    """
+    """Bind startup search inputs and require evidence for executed hooks."""
     if not input_report.active():
         return
     import locale
     import site
-    from importlib.machinery import all_suffixes
+    from importlib.machinery import PathFinder, all_suffixes
 
-    from molt import __file__ as molt_package
+    from molt.pytest_memory_guard_bootstrap import SiteObservation
 
-    installed_customization = (
-        None
-        if molt_package is None
-        else Path(molt_package).parent.parent / "sitecustomize.py"
-    )
+    hook = sys.modules.get("sitecustomize")
+    startup_state = getattr(hook, "startup", None)
+    if not isinstance(
+        startup_state, SiteObservation
+    ) or startup_state.origin != getattr(hook, "__file__", None):
+        startup_state = None
+    roots = dict.fromkeys(sys.path)
+    if startup_state is not None:
+        input_report.report_file(startup_state.origin, startup_state.digest)
+        roots.update(dict.fromkeys(startup_state.initial_path))
+        roots.update(dict.fromkeys(startup_state.final_path))
+        if tuple(sys.path) != startup_state.final_path:
+            input_report.refuse("unobserved Python startup path change")
 
     executable = Path(sys.executable)
     for parent in (executable.parent, executable.parent.parent):
@@ -371,38 +374,23 @@ def report_python_startup() -> None:
         if observed is not None and observed[0]:
             input_report.report_file(configuration)
 
-    for name in sys.path:
+    for name in roots:
         root = Path(name or os.getcwd())
         observed = input_report.report_probe(root)
         if observed is None or not observed[0]:
             continue
         if stat.S_ISDIR(observed[1]):
             input_report.report_directory(root)
-            # site logs ordinary customization import failures and continues,
-            # removing the failed module from sys.modules. Presence must be
-            # observed independently of whether its import completed.
+            # A shadowed candidate is a lookup, never evidence of execution.
             for module in ("sitecustomize", "usercustomize"):
                 for suffix in all_suffixes():
-                    for candidate in (
-                        root / f"{module}{suffix}",
-                        root / module / f"__init__{suffix}",
-                    ):
-                        customization = input_report.report_probe(candidate)
-                        if customization is None or not customization[0]:
-                            continue
-                        input_report.report_file(candidate)
-                        if (
-                            installed_customization is None
-                            or Path(customization[0])
-                            != installed_customization.resolve()
-                        ):
-                            input_report.refuse(
-                                f"external Python startup customization: {candidate}"
-                            )
+                    input_report.report_probe(root / f"{module}{suffix}")
+                    input_report.report_probe(root / module / f"__init__{suffix}")
         elif stat.S_ISREG(observed[1]):
             input_report.report_file(root)
             input_report.refuse(f"Python startup import archive: {root}")
 
+    declarations: dict[Path, bytes] = {}
     site_roots = site.getsitepackages()
     if site.ENABLE_USER_SITE:
         site_roots.append(site.getusersitepackages())
@@ -430,9 +418,7 @@ def report_python_startup() -> None:
                     text = content.decode(locale.getencoding())
                 for line in text.splitlines():
                     if line.startswith(("import ", "import\t")):
-                        input_report.refuse(
-                            f"executable Python startup file: {startup}"
-                        )
+                        declarations[startup] = content
                         break
                     if line.strip() and not line.startswith("#"):
                         input_report.report_probe(root / line.rstrip())
@@ -441,17 +427,27 @@ def report_python_startup() -> None:
                 f"Python startup inputs under {root} could not be read: {error}"
             )
 
-    customization = sys.modules.get("sitecustomize")
-    if customization is not None:
-        origin = getattr(customization, "__file__", None)
-        if (
-            installed_customization is None
-            or origin is None
-            or Path(origin).resolve() != installed_customization.resolve()
+    if declarations:
+        from molt.python_external_custody import report_executable_declarations
+
+        report_executable_declarations(declarations)
+
+    for name in ("sitecustomize", "usercustomize"):
+        loaded = sys.modules.get(name)
+        if loaded is not None:
+            if startup_state is None or loaded is not hook or name != "sitecustomize":
+                input_report.refuse(f"unobserved Python startup customization: {name}")
+        elif not sys.flags.no_site and (
+            name == "sitecustomize" or site.ENABLE_USER_SITE
         ):
-            input_report.refuse("external Python sitecustomize executed")
-    if "usercustomize" in sys.modules:
-        input_report.refuse("Python usercustomize executed")
+            # site discards a module whose import raised. A resolvable winner
+            # without a completed import has no bound effects.
+            spec = PathFinder.find_spec(name)
+            if spec is not None and spec.origin:
+                input_report.report_file(spec.origin)
+                input_report.refuse(
+                    f"external Python startup customization: {spec.origin}"
+                )
 
 
 def records_root(state_root: Path) -> Path:

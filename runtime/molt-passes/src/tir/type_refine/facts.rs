@@ -45,7 +45,9 @@ pub(super) fn contains_bottom_type(ty: &TirType) -> bool {
         | TirType::Box(inner)
         | TirType::Ptr(inner) => contains_bottom_type(inner),
         TirType::Dict(key, value) => contains_bottom_type(key) || contains_bottom_type(value),
-        TirType::Tuple(items) | TirType::Union(items) => items.iter().any(contains_bottom_type),
+        TirType::Tuple(Some(items)) | TirType::Union(items) => {
+            items.iter().any(contains_bottom_type)
+        }
         _ => false,
     }
 }

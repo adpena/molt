@@ -1295,7 +1295,9 @@ def test_delayed_worker_spends_dispatch_budget_before_any_case_side_effect(monke
             jobs=1,
             fail_fast=False,
             trip_outcome=lambda: None,
-            new_budget=lambda: backends.ItemBudget.start(policy, ("native",)),
+            new_budget=lambda only: backends.ItemBudget.start(
+                policy, ("native",), cpython=not only, build_only=only
+            ),
         )
     )
     assert len(result) == 1 and result[0]["status"] == "fail"
@@ -1743,7 +1745,7 @@ def test_run_selects_one_compiler_frontend_before_any_case(suite, monkeypatch, j
     original_submit = molt_diff.concurrent.futures.ProcessPoolExecutor.submit
 
     def submit(self, worker, path, *args):
-        received.append(args[-1])
+        received.append(args[-2])
         return original_submit(self, worker, path, *args)
 
     monkeypatch.setattr(molt_diff, "_select_compiler_frontend", select)

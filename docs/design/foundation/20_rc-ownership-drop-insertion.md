@@ -579,13 +579,15 @@ The executing side owns the rest of the contract:
 
 ### 1.7 A removed frame's exit (HF-1204)
 
-A rewrite that removes a generator frame (an inlined `any()`, `all()` or
-`sum()` over a generator expression) still owes that frame's clear at each
-of its exits. One builder states it, `_emit_removed_frame_exit` in the
-Python front's ownership lowering; every rewrite that removes a generator
-frame calls it at every exit.
+A rewrite that removes a generator frame still owes that frame's clear at
+each of its exits. The only such rewrite is TIR generator fusion
+(`spliced_frames.md`); the Python front no longer removes a frame (HF-1234:
+`any()`, `all()` and `sum()` step the real generator). An unfused generator
+clears through the runtime's frame clear. A fused one must release its
+promoted slots in the order below at every exit; `frame_teardown_reverse_order.py`
+and `genexpr_exception_exit_teardown.py` check both forms.
 
-The rule. At an exit the builder takes three lists: the frame's slots in
+The rule. At an exit the clear takes three lists: the frame's slots in
 slot order (`.0`, then the target bindings), the references on its
 evaluation stack at that exit, and the references the exit pops before the
 frame clears. CPython drops the popped references, then clears the stack
@@ -632,7 +634,7 @@ reaches a fused exit. A counted `range` sum has no observable frame (its
 items are ints and the range has no finalizer).
 
 On targets 3.13 and 3.14 the short-circuit rows print a, b although the
-builder releases the item before the iterator (HF-1206).
+front's former builder released the item before the iterator (HF-1206).
 
 #### A removed frame's exception exit
 
@@ -647,38 +649,30 @@ The rule, for every rewrite that removes or elides a frame: either the
 raised exception owns the removed frame's references until it is dropped,
 or the rewrite is refused unless an exception cannot leave the region, or
 no reference the frame holds at a raising point can run Python code when
-released. Molt takes the second branch everywhere today.
+released.
 
-- The TIR inliner already takes it. Its observable splice refuses a callee
-  whose frame state is live at a callback point, and a raise is one
-  (target 3.15 and 3.13, native, all match CPython, 0 sites inlined):
-  locals made in the callee, refused at `CallClassCandidate` (molt-linux
-  `20261215T092349Z-f606f480`); locals popped from a list argument, refused
-  at `LoadMethod` (`20261215T093635Z-55298963`); locals that are only
-  parameters, refused at `ExceptionPrepareRaise`, the raise itself
-  (`20261215T094243Z-a940a8ee`).
-- The Python front's reductions (`any()`, `all()`, `sum()`; no other
-  reducer removes a generator frame) take it in one admission function,
-  `_comprehension_frame_can_fuse`, through
-  `_removed_frame_exception_exit_refusal`. The front has no no-raise facts
-  (they are TIR facts), so it proves the other condition: the binding
-  analysis's iteration fact for the comprehension shows that releasing the
-  iterable (`release_effects`) and releasing an item the target binds
-  (`element_result.release_may_call`) run no code. A missing fact refuses.
-  A refusal keeps the real generator frame and names the site and reason
-  in the build's frontend fallback diagnostics
-  (`closed_world_binding_fallbacks`, `MOLT_BUILD_DIAGNOSTICS`).
-- `range`, `str`, `bytes` and `bytearray` iterables are admitted: their
-  items are reference-free. A tuple or list of user objects is refused.
-- `sum()` was green on its raise section by accident: it inlined only exact
-  int elements, and that section's element was a call. An exact int element
-  that raises (`len(x.name)` on a finalizable `x`) took the inline form with
-  `x` live at the raise; the rule now refuses it (section
-  `sum-raise-exact-int`).
+Molt takes the first branch, in one place: TIR splices with frame states
+(`spliced_frames.md`, HF-893). On a cold exception edge the splice links a
+frame record per spliced level and binds the level's locals; the capture
+puts the records in the traceback, and a captured record takes its bindings
+over. The traceback then owns them until the handler drops the exception, as
+CPython's frame does, and the hot path pays nothing.
 
-The first branch (the exception owns the removed frame's state) and moving
-the admission to TIR, where no-raise facts would admit more sites, are
-later work under their own row (HF-1234).
+- No front rewrite removes a frame. The Python front lowers `any()`, `all()`
+  and `sum()` over a generator expression as a consumer loop over the real
+  generator (`_emit_reducer_loop`); generator fusion splices the generator
+  into that loop with its frame states (HF-1234). `sum()` over a list
+  comprehension builds the list first, as CPython does. An earlier front
+  inline removed the generator frame with no frame state: it released the
+  frame's values on the exception edge, before the handler, and dropped the
+  `<genexpr>` traceback entry (HF-1204).
+- The TIR inliner's observable splice refuses a callee whose frame state is
+  live at a callback point, and a raise is one (target 3.15 and 3.13,
+  native, all match CPython, 0 sites inlined): locals made in the callee,
+  refused at `CallClassCandidate` (molt-linux `20261215T092349Z-f606f480`);
+  locals popped from a list argument, refused at `LoadMethod`
+  (`20261215T093635Z-55298963`); locals that are only parameters, refused at
+  `ExceptionPrepareRaise`, the raise itself (`20261215T094243Z-a940a8ee`).
 
 ---
 

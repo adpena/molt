@@ -31,6 +31,7 @@ from .schema import (
     _RUNTIME_ARGUMENT_RULES,
     _METHOD_LOOKUP_RULES,
     _METHOD_PAIR_USES,
+    _OPERATOR_SITE_METHODS,
     _CHECKED_INT_LOOP_RULES,
     _CLASSIFIER_SETS,
     _COUNTED_LOOP_COMPARISON_ROLES,
@@ -983,6 +984,13 @@ def load_table(table_path: Path = TABLE) -> dict:
         seen_opcodes,
         _METHOD_PAIR_USES,
         "method pair use",
+    )
+    _validate_opcode_rule_rows(
+        data,
+        "operator_site_methods",
+        seen_opcodes,
+        _OPERATOR_SITE_METHODS,
+        "operator site method",
     )
     _validate_exception_region_nesting_roles(data, seen_opcodes)
     _validate_pass_delta_opcode_facts(data)

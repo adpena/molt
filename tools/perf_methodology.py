@@ -139,15 +139,14 @@ def merged_version(
     baseline: Methodology, current: Methodology, incoming: Methodology
 ) -> int:
     """Preserve explicit compatibility decisions on both sides of a merge."""
-    version = max(current.version, incoming.version)
-    if (
-        min(current.version, incoming.version) > baseline.version
-        and current.locked_sha256 != incoming.locked_sha256
+    low, high = sorted((current.version, incoming.version))
+    # A rollback changes compatibility too. Never assign the combined
+    # sources a comparison class already occupied by any of the inputs.
+    if low < baseline.version or (
+        low > baseline.version and current.locked_sha256 != incoming.locked_sha256
     ):
-        # Both sides declared an incompatible change starting at the same
-        # baseline. Neither side's version denotes the combined contract.
-        version += 1
-    return version
+        return max(baseline.version, high) + 1
+    return high
 
 
 def render_lock(text: str, *, version: int, digest: str) -> str:

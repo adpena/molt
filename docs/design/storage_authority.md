@@ -716,9 +716,20 @@ the storage settings are streamlined, standardized and typed.
    on three triggers:
    - an admission shortfall: reclaim, measure again, then admit, or refuse
      and name the record that blocked. A farm run decides once, when its
-     worker takes the slot (`trunk_loop.require_worker_capacity`): below
-     the reclaim target the host's collector runs, below the floor the full
-     collector runs before the floor admits or refuses. When the collector
+     worker takes the slot (`trunk_loop.require_worker_capacity`). Charge
+     declared build growth and scratch to the slot and protect the child
+     floor plus outstanding slot commitments on the backing volume. On
+     shortfall collect under reader locks and remeasure before gate one.
+     Farm scratch and Cargo targets end at guard closure. Commands sharing
+     a rule's mutable target keep it through the last reader, including retries.
+     The backend publishes its host tool separately. Budget overlapping targets
+     using each gate's maximum recorded growth on that host, including closed
+     failed builds, or 1,350,000,000 bytes for an unseen gate. These intervals
+     can include concurrent writes. Nested Cargo children charge the same gate
+     estimate plus the declared write reserve inside the slot. Run 72ec9c1b
+     lost that boundary one directory below the run and charged the backing
+     floor against 26,681,253,888 free slot bytes during gate 33.
+     When the collector
      still falls short and no other slot is building, it empties the kache
      store and the compile cache with every slot lock held (owner rule,
      2026-12-10). Farm gates run rustc directly (HF-1028), so a farm kache
@@ -1450,6 +1461,17 @@ limits. A single publisher commits the descriptor last. Workspace owners keep
 their own execution evidence. The runtime selector admits a Cargo writer only
 on a miss. The outer farm reservation still accounts for a possible miss.
 
+**Farm admission (HF-1047, 2026-12-17).** Gate receipts measure free-space
+change across a whole slot, including overlapping gates. Use the largest
+matching sample once per slot, with 1.35 GB for an unseen writer. Match
+host, command and profile. A selector needs the same base and candidate
+to establish the same changed crates. Keep the existing 4 GiB scratch
+margin, the backing floor below, the slot writer reserve and distinct
+live peer leases. These samples estimate demand and can miss peaks.
+Each gate releases its private tree after guard closure. The stopped
+service releases its exact slot tree, including sealed fixture directories.
+Host-wide recovery is explicit and never runs on the next submission.
+
 **Interim floor.** Both images per guest are still sparse. The lease
 no longer reads or records whole-device growth. At 340b4c415b a single
 42,270,760,960 B delta cost two slots 84,541,521,920 B before headroom.
@@ -1558,6 +1580,13 @@ The writer checks the encoded bytes against the reader's 16 MiB bound before
 launch, update or reconciliation. An oversized update leaves the prior record
 intact. A 64,555-generation closure that blocked post-submit on 38a93059f7
 produced a 17,668,352-byte marker. Replaying its update took 798,766 bytes.
+
+On December 16 the archived original still blocked a new guard after PID
+reuse (HF-479). For an oversized retired record, a family scan may spend
+up to two marker extents on one stable, exact JSON decode to identify the
+publisher by filename, token, PID and birth. Only a proven different birth
+can exclude it. The size error stays, and the body grants no closure or
+retirement authority. Live markers retain the original bound.
 
 
 ### Cargo output classes (2026-12-15, S2, HF-1047)

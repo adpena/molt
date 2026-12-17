@@ -564,8 +564,12 @@ def test_worker_capacity_admits_the_stage_checkout_and_tool_volume(
         )
         # The Windows drive's room credits the WSL image's own slack.
         assert (kwargs["measure_free_bytes"] is not None) is wsl
-        if wsl:
-            assert disk_capacity.minimum_headroom_bytes(kwargs["env"]) == 40 * 1024**3
+        assert kwargs["committed_bytes"] == (
+            40 << 30
+        ) + disk_capacity.scratch_budget_bytes({})
+        assert disk_capacity.minimum_headroom_bytes(
+            kwargs["env"]
+        ) == disk_capacity.minimum_headroom_bytes({})
         raise RuntimeError("physical capacity refused")
 
     monkeypatch.setattr(disk_capacity, "build_capacity_shortfall", capacity)

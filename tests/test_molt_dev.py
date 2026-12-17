@@ -1117,7 +1117,7 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         *,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
-        superseded: Callable[[], bool] | None = None,
+        limit: trunk_landing.RunLimit,
     ) -> trunk_landing.RemoteRun:
         assert local_started.wait(3)
         sent.append((commit, [gate.command for gate in gates], purpose))
@@ -4321,8 +4321,8 @@ def test_postsubmit_continuation_preserves_real_cancelled_streams(
     assert {gate.command[-1] for gate in runtime.passed} == {"green-1", "green-2"}
     assert (tmp_path / "green-1.count").read_text(encoding="utf-8") == "1"
     assert (tmp_path / "green-2.count").read_text(encoding="utf-8") == "1"
-    assert (tmp_path / "red-1.count").read_text(encoding="utf-8") == "2"
-    assert (tmp_path / "red-2.count").read_text(encoding="utf-8") == "3"
+    assert (tmp_path / "red-1.count").read_text(encoding="utf-8") == "1"
+    assert (tmp_path / "red-2.count").read_text(encoding="utf-8") == "2"
     paths = [path for _name, path in launches]
     assert len(paths) == len(set(paths))
     assert all(path.is_file() and path.read_text(encoding="utf-8") for path in paths)
@@ -4724,10 +4724,9 @@ def test_development_gate_groups_release_their_host_share(
         ]
 
 
-@pytest.mark.parametrize("second_rc", [0, 3])
-def test_heavy_gates_rerun_once_one_at_a_time_after_a_failure(drv, tmp_path, second_rc):
-    # A heavy gate that fails beside others and passes alone failed on load or
-    # a flake, not on the candidate; a gate that fails twice is the candidate's.
+def test_incomplete_heavy_gate_preserves_the_first_failure(
+    drv: ModuleType, tmp_path: Path
+) -> None:
     attempts: dict[str, int] = {}
     said: list[str] = []
 
@@ -4740,7 +4739,7 @@ def test_heavy_gates_rerun_once_one_at_a_time_after_a_failure(drv, tmp_path, sec
         for path in streams:
             path.open("x").close()
         if key == "tests/test_gate_1.py":
-            return _gate_outcome(3 if attempts[key] == 1 else second_rc, "", "", None)
+            return _gate_outcome(3, "", "", None)
         return _gate_outcome(0, "", "", None)
 
     class Progress:
@@ -4776,30 +4775,12 @@ def test_heavy_gates_rerun_once_one_at_a_time_after_a_failure(drv, tmp_path, sec
         )
         for index in (1, 2)
     ]
-    if second_rc == 0:
+    with pytest.raises(GateFailure, match="gate failed .*exit 3"):
         molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 1)
-        assert any(line.startswith("    retry passed:") for line in said)
-        assert {gate.command[-1] for gate in runtime.passed} == {
-            "tests/test_gate_1.py",
-            "tests/test_gate_2.py",
-        }
-        # The receipt reads the passing run's log, not the failed attempt's.
-        retried = runtime.passed_logs[molt_dev_gates.display(gates[0].command)]
-        assert retried.parent == runtime.output_dir / "heavy-retry"
-        assert runtime.passed_logs[molt_dev_gates.display(gates[1].command)].parent in {
-            runtime.output_dir,
-            runtime.output_dir / "heavy-rest",
-        }
-    else:
-        with pytest.raises(GateFailure) as exc:
-            molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 1)
-        assert "gate failed (exit 3)" in str(exc.value)
-        assert any("first attempt" in note for note in exc.value.__notes__)
-    # The failing gate ran exactly twice; never a third time.
-    assert attempts["tests/test_gate_1.py"] == 2
+    assert attempts["tests/test_gate_1.py"] == 1
 
 
-@pytest.mark.parametrize("second_rc", [0, 1])
+@pytest.mark.parametrize("second_rc", [0, 1, None])
 @pytest.mark.parametrize(
     "gate_command",
     [
@@ -4810,7 +4791,7 @@ def test_heavy_gates_rerun_once_one_at_a_time_after_a_failure(drv, tmp_path, sec
     ],
 )
 def test_a_failed_crate_test_gate_reruns_only_its_failed_tests(
-    drv: ModuleType, tmp_path: Path, second_rc: int, gate_command: str
+    drv: ModuleType, tmp_path: Path, second_rc: int | None, gate_command: str
 ) -> None:
     # 2026-11-15: a whole rerun of changed-crate-tests spent 808.2 s to fail
     # the same two tests again. A run whose last line names its failed tests
@@ -4845,7 +4826,11 @@ def test_a_failed_crate_test_gate_reruns_only_its_failed_tests(
     ) -> object:
         assert streams is not None
         launched.append(command)
+        if second_rc is None:
+            record.pop("failed_tests")
+            record["unverified"] = ["cell did not complete"]
         if RERUN_OPTION in command:
+            assert second_rc is not None
             log = command.split(RERUN_OPTION, 1)[1].strip()
             assert Path(log) == tmp_path / "receipt.d/run/gate-001.stdout.log"
             streams[0].write_text("rerun\n", encoding="utf-8")
@@ -4875,6 +4860,9 @@ def test_a_failed_crate_test_gate_reruns_only_its_failed_tests(
     else:
         with pytest.raises(GateFailure) as exc:
             molt_dev_gates.run_selected_gates([gate], runtime, [], host_limit=lambda: 1)
+        if second_rc is None:
+            assert launched == [gate_command]
+            return
         assert any("first attempt" in note for note in exc.value.__notes__)
     # The first run, then only the failed-test rerun: never the whole gate.
     assert len(launched) == 2
@@ -5242,6 +5230,102 @@ def _gate_runtime_fixture(molt_dev_gates, tmp_path, outcomes, *, output_dir):
         say=lambda message: None,
         ok=lambda message: None,
     )
+
+
+def test_farm_gate_retires_only_after_its_last_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the nested slot and target paths that lost admission in 72ec9c1b."""
+    from dataclasses import replace
+    from molt.disk_capacity import (
+        require_build_capacity,
+        DiskCapacityError,
+        minimum_headroom_bytes,
+    )
+    from molt.storage_settings import HOST_STORAGE
+
+    slot = tmp_path.resolve() / "slot"
+    run = slot / "run"
+    run.mkdir(parents=True)
+    monkeypatch.setattr(Path, "is_mount", lambda path: path == slot)
+    tools = ("cargo",)
+    environment = GateEnvironment(
+        ProcessEnvironment(
+            {
+                "MOLT_EXT_ROOT": str(tmp_path),
+                "MOLT_RUN_WORKSPACE": str(run),
+                "CARGO_TARGET_DIR": str(run / "cargo"),
+            }
+        ),
+        None,
+        False,
+    )
+    producer, private, reader, final = [
+        SelectedGate(("cargo", name), tools, rules=(rule,))
+        for name, rule in (
+            ("build", "pair"),
+            ("check", "other"),
+            ("verify", "pair"),
+            ("last", "last"),
+        )
+    ]
+    outputs: list[Path] = []
+
+    def execute(
+        argv: str | tuple[str, ...],
+        repo: Path,
+        context: GateEnvironment,
+        cancelled: Callable[[], bool],
+        streams: tuple[Path, Path] | None,
+    ) -> molt_dev_gates.GateOutcome:
+        env = context.environment
+        target = Path(env["CARGO_TARGET_DIR"])
+        assert target.is_relative_to(run) and target != run / "cargo"
+        assert env["MOLT_DIFF_CARGO_TARGET_DIR"] == str(target)
+        target.mkdir(exist_ok=True)
+        artifact = target / "artifact"
+        if argv == producer.command:
+            growth = 9_129_959_424
+            required = growth + HOST_STORAGE.declared_write_reserve.bytes
+
+            def free(path: Path) -> int:
+                return required if path == target else minimum_headroom_bytes({})
+
+            receipt = require_build_capacity([target], env=env, measure_free_bytes=free)
+            assert {p.required_bytes for p in receipt.probes} == {
+                required,
+                minimum_headroom_bytes({}),
+            }
+            with pytest.raises(DiskCapacityError) as error:
+                require_build_capacity(
+                    [target],
+                    env=env,
+                    measure_free_bytes=lambda path: free(path) - int(path == target),
+                )
+            assert error.value.shortfall() is None
+            artifact.write_bytes(b"producer")
+        elif argv == private.command:
+            assert not artifact.exists() and outputs[0].exists()
+            artifact.write_bytes(b"private")
+        elif argv == reader.command:
+            assert artifact.read_bytes() == b"producer" and not outputs[1].exists()
+        else:
+            assert not any(path.exists() for path in outputs)
+        outputs.append(artifact)
+        return _gate_outcome(0, "", "")
+
+    runtime = replace(
+        _gate_runtime_fixture(molt_dev_gates, tmp_path, {}, output_dir=tmp_path),
+        environments={tools: environment},
+        observations={
+            producer: molt_dev_gates.GateObservation(1024, None, 9_129_959_424)
+        },
+        run_captured_gate=execute,
+    )
+    molt_dev_gates.run_selected_gates(
+        [producer, private, reader, final], runtime, [], host_limit=lambda: 1
+    )
+    assert len(outputs) == 4 and not any(run.iterdir())
 
 
 def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
@@ -8543,6 +8627,7 @@ def test_queue_preserves_source_merges_and_resolves_their_citations(
     _assert_no_patch_diff_work(commands)
 
 
+@pytest.mark.slow
 def test_queue_bisects_a_failed_batch_and_lands_the_rest(
     drv, origin_and_clone, tmp_path, capsys, monkeypatch
 ):
@@ -9586,7 +9671,9 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
         *,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
+        limit: trunk_landing.RunLimit,
     ) -> trunk_landing.RemoteRun:
+        assert not limit.stopped()
         assert commit == _git(lane, "rev-parse", "HEAD").stdout.strip()
         sent.extend(display(gate.command) for gate in gates)
         (logs / "gate-001.stdout.log").write_text("ok\n", encoding="utf-8")
@@ -10106,9 +10193,12 @@ def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_ba
         args.func(args)
 
 
-def test_land_try_run_failure_queues_nothing(
-    drv, origin_and_clone, tmp_path, monkeypatch
-):
+def test_try_failure_blocks_handoff_and_fails_queued_batch(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from tools import molt_dev_queue as queue
 
     _, work = origin_and_clone
@@ -10118,13 +10208,19 @@ def test_land_try_run_failure_queues_nothing(
     _lane(work, "try-broken", {"broken.txt": "the try run refuses this\n"})
 
     with pytest.raises(CandidateFailure, match="test ! -e broken.txt"):
-        _land_without_runner(drv, monkeypatch, lane)
+        _land_without_runner(drv, monkeypatch, lane, "--precheck-only")
 
-    assert queue.pending(queue.queue_paths(lane)) == []
-    assert "batch" not in counter.read_text(encoding="utf-8").split()
+    paths = queue.queue_paths(lane)
+    assert queue.pending(paths) == []
+    assert _land_without_runner(drv, monkeypatch, lane) == EXIT_OK
+    requests = queue.pending(paths)
+    assert len(requests) == 1
+    _run_queue(drv, work)
+    assert _statuses(paths, requests) == ["failed"]
+    assert "broken.txt" not in _origin_tree(work)
 
 
-def test_land_budget_refuses_unfinished_gates_by_name_and_still_queues(
+def test_handoff_budget_cancellation_names_unfinished_gates(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
@@ -10141,7 +10237,7 @@ def test_land_budget_refuses_unfinished_gates_by_name_and_still_queues(
     counter = tmp_path / "gate-runs.txt"
     _publish_policy(work, _try_run_policy(counter, try_gate=slow))
     lane = work.parent / "lane-slow"
-    head = _lane(work, "slow", {"a.py": "a = 1\n"})
+    _lane(work, "slow", {"a.py": "a = 1\n"})
     monkeypatch.setattr(
         molt_dev_policy, "PRECHECK_BUDGET", molt_dev_policy.PrecheckBudget(1.0)
     )
@@ -10154,16 +10250,13 @@ def test_land_budget_refuses_unfinished_gates_by_name_and_still_queues(
     assert time.monotonic() - started < 90
     refusal = capsys.readouterr()
     shown = refusal.err + refusal.out
-    assert "precheck try run refused by budget: 1 s ran out" in shown
+    assert "precheck try run cancelled: 1 s ran out" in shown
     assert f"      {slow}" in shown
     # The budget names itself; it is no postsubmit preemption.
     assert "pending landing request" not in shown
     assert queue.pending(queue.queue_paths(lane)) == []
 
-    # The batch runs every selected gate, so a landing still queues.
-    assert _land_without_runner(drv, monkeypatch, lane) == EXIT_OK
-    assert [item.head for item in queue.pending(queue.queue_paths(lane))] == [head]
-    assert counter.read_text(encoding="utf-8").split().count("static") == 2
+    assert counter.read_text(encoding="utf-8").split() == ["static"]
 
 
 def test_land_budget_refusal_writes_a_record_the_landing_executor_reruns(
@@ -10293,7 +10386,7 @@ def test_land_static_failure_stops_land_even_past_the_budget(
 
 
 @pytest.mark.parametrize("failure", ["capacity", "launch", "fault"])
-def test_land_names_a_disk_capacity_refusal_and_queues(
+def test_land_stops_on_disk_capacity_refusal(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
@@ -10312,7 +10405,7 @@ def test_land_names_a_disk_capacity_refusal_and_queues(
     )
     _publish_policy(work, policy)
     lane = work.parent / "lane-full-disk"
-    head = _lane(work, "full-disk", {"a.py": "a = 1\n"})
+    _lane(work, "full-disk", {"a.py": "a = 1\n"})
 
     def full(*_args: object, **_kwargs: object) -> None:
         if failure != "fault":
@@ -10351,16 +10444,16 @@ def test_land_names_a_disk_capacity_refusal_and_queues(
     if failure == "fault":
         # Only the capacity verdict is a refusal; another fault stays a fault.
         with pytest.raises(OSError, match="controller fault"):
-            _land_without_runner(drv, monkeypatch, lane)
+            _land_without_runner(drv, monkeypatch, lane, "--precheck-only")
         assert queue.pending(queue.queue_paths(lane)) == []
         return
-    assert _land_without_runner(drv, monkeypatch, lane) == EXIT_OK
+    assert _land_without_runner(drv, monkeypatch, lane, "--precheck-only") == EXIT_FAIL
 
     shown = "".join(capsys.readouterr())
-    assert "precheck try run refused by disk capacity" in shown
+    assert "precheck try run refused" in shown
     assert "below its build headroom" in shown
     assert counter.read_text(encoding="utf-8").split() == ["static"]
-    assert [item.head for item in queue.pending(queue.queue_paths(lane))] == [head]
+    assert queue.pending(queue.queue_paths(lane)) == []
 
 
 def test_land_repair_refuses_paths_outside_the_lane(
@@ -12241,11 +12334,17 @@ def test_farm_exec_observes_changed_external_script_at_same_path(
         keep_going=False,
         purpose=trunk_landing.FarmPurpose.EXEC,
     )
+    from molt.disk_capacity import BatchReservation
+
     for code in (0, 1):
         script.write_text(f"raise SystemExit({code})", encoding="utf-8")
         output = tmp_path / f"output-{code}"
         output.mkdir()
-        rc = trunk_landing.execute({"landing": request, "checkout": str(work)}, output)
+        rc = trunk_landing.execute(
+            {"landing": request, "checkout": str(work)},
+            output,
+            reservation=BatchReservation(24 << 30),
+        )
         receipt = json.loads((output / "receipt.json").read_bytes())
         assert rc == code
         assert receipt["status"] == ("failure" if code else "success"), receipt
@@ -12336,10 +12435,8 @@ def test_remote_landing_executes_selected_gates_without_publishing(
     half = limit // 2
     command = _integration_python(
         "import os, sys; "
-        "sys.stdout.buffer.write(b'a' * 131072 + b'x' * 400000 + b'b' * 131072); "
+        "sys.stdout.buffer.write(b'a' * 131072 + b'\\ntest failed_case ... FAILED\\nassertion left == right failed\\n' + b'x' * 400000 + b'b' * 131072); "
         "sys.stderr.buffer.write(b'c' * 131072 + b'y' * 500000 + b'd' * 131072); "
-        f"assert os.stat({str(stdout)!r}).st_size <= {limit}; "
-        f"assert os.stat({str(stderr)!r}).st_size <= {limit}; "
         f"raise SystemExit({exitcode})"
     )
     policy = "always = " + json.dumps([command]) + "\n"
@@ -12369,15 +12466,25 @@ def test_remote_landing_executes_selected_gates_without_publishing(
     receipt = json.loads((output / "receipt.json").read_text(encoding="utf-8"))
     assert rc == (0 if exitcode == 0 else 1), receipt
     assert receipt["status"] == ("success" if exitcode == 0 else "failure"), receipt
-    assert stdout.read_bytes() == b"a" * half + b"b" * half
-    assert stderr.read_bytes() == b"c" * half + b"d" * half
+    assert (
+        stdout.read_bytes()
+        == b"a" * half
+        + b"\ntest failed_case ... FAILED\nassertion left == right failed\n"
+        + b"x" * 400000
+        + b"b" * half
+    )
+    if exitcode:
+        assert "test failed_case ... FAILED" in receipt["error"]
+        assert "assertion left == right failed" in receipt["error"]
+        assert str(stdout) in receipt["error"]
+    assert stderr.read_bytes() == b"c" * half + b"y" * 500000 + b"d" * half
     lines = (output / "gate-events.jsonl").read_bytes().splitlines(keepends=True)
     assert all(len(line) <= 256 for line in lines)
     start, end = map(json.loads, lines)
     assert start == {"event": "gate_started", "gate": ordinal, "dir": ".", "attempt": 1}
     assert end["event"] == "gate_finished"
     assert end["gate"] == start["gate"] and end["attempt"] == start["attempt"]
-    assert end["rc"] == exitcode and end["dropped"] == [400000, 500000]
+    assert end["rc"] == exitcode and end["dropped"] in (None, [0, 0])
     if exitcode and not keep_going:
         with pytest.raises(CandidateFailure, match="remote landing gate failed"):
             trunk_landing.admit_result(receipt, request, config=_gate_config())
@@ -12669,6 +12776,20 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
     )
     assert placed == ("molt-linux", {})
     assert slept == [trunk_landing.FARM_HOLDER_POLL_SECONDS] * 2
+    from tools.molt_dev_gates import TryRunClock
+
+    limit = trunk_landing.RunLimit(budget=TryRunClock("trial", 3, clock=lambda: now[0]))
+    outcomes[:] = [trunk_landing.FarmHeld("held")]
+    with pytest.raises(trunk_landing.RemoteGateSuperseded):
+        trunk_landing.place_when_free(
+            tmp_path,
+            FarmPurpose.PRECHECK,
+            [],
+            limit=limit,
+            clock=lambda: now[0],
+            sleep=sleep,
+        )
+    assert slept.pop() == 3
     outcomes[:] = [DriverError("no room")]
     with pytest.raises(DriverError, match="no room"):
         trunk_landing.place_when_free(tmp_path, FarmPurpose.EXEC, [], sleep=sleep)
@@ -12712,13 +12833,13 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     def pick(gate: SelectedGate) -> str:
         return trunk_landing.place_run(tmp_path, FarmPurpose.EXEC, [gate])[0]
 
-    # A target-free precheck still needs the same exclusive lock as a landing.
+    # Only the publisher needs the integration lock.
     states["a"] = replace(room, integration_holder="farm landing busy")
     states["b"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.EXEC,))
-    for purpose in (FarmPurpose.PRECHECK, FarmPurpose.LANDING):
+    for purpose, expected in ((FarmPurpose.PRECHECK, "a"), (FarmPurpose.LANDING, "b")):
         selected, report = trunk_landing.place_run(tmp_path, purpose, [python])
-        assert selected == "b"
-        assert report["candidates"]["a"]["wait_integration"]
+        assert selected == expected
+        assert report["candidates"]["a"]["wait_integration"] == (expected == "b")
     assert pick(python) == "a"
     states["a"] = states["b"] = room
     assert pick(cargo) == "a"
@@ -12750,7 +12871,7 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     states["b"] = replace(room, busy_slots=(0,), queued=1)
     assert pick(cargo) == "b"
     assert pick(python) == "a"
-    states["a"] = replace(room, free_bytes=floor + scratch)
+    states["a"] = replace(room, free_bytes=floor + scratch + (20 << 30))
     assert pick(cargo) == "a"
     states["b"] = room
     states["a"] = replace(room, free_bytes=10 << 30)
@@ -12906,6 +13027,7 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
     and the report; with no gate failed, the landing is not failed."""
     from tools.molt_dev_land_fast import _receipt_for
     from tools.molt_dev_policy import Deferred, PrecheckBudget
+    from tools.molt_dev_gates import GateVerdict
     from tools.molt_dev_precheck import GateRun, PrecheckResult, keep_going_report
     from tools.proof_plan import CellId
 
@@ -12918,7 +13040,7 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
         (GateRun("static", tmp_path, (ran,)),),
         deferred=(deferred,),
     )
-    assert not result.failed
+    assert result.verdict is GateVerdict.PASSED
     table, failed = keep_going_report(result)
     assert not failed
     assert "deferred | - | - | far-cell: echo far" in table
@@ -14263,14 +14385,9 @@ def test_integrate_capacity_observes_interval_without_campaign_guarantee(
 
     monkeypatch.setattr(drv, "run_captured_gate", _captured_gate(gate))
     if gate_rc:
-        from molt.disk_capacity import DiskCapacityError
-
-        with pytest.raises(
-            DriverError, match="gate output capacity refused"
-        ) as refused:
+        # A second launch would hit disk admission and hide the original failure.
+        with pytest.raises(GateFailure, match="gate failed .*exit 19"):
             drv.cmd_integrate(_integrate_ns(drv, repo=str(work), no_push=True))
-        assert isinstance(refused.value.__cause__, DiskCapacityError)
-        assert "exit 19" in refused.value.__cause__.__notes__[0]
     else:
         assert drv.cmd_integrate(_integrate_ns(drv, repo=str(work), no_push=True)) == 0
     assert ran == ["echo non-cargo-prefix", "echo opaque-cargo-wrapper"]
@@ -18400,7 +18517,6 @@ def test_a_farm_stop_distinguishes_unresolved_custody_from_a_closed_worker(
             [],
             config=_gate_config(),
             purpose=trunk_landing.FarmPurpose.POSTSUBMIT,
-            superseded=lambda: stop == "superseded",
         )
     assert attempts == ([record] if stop == "superseded" else [])
     assert record.read_text(encoding="utf-8") == original

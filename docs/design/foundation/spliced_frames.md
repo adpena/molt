@@ -154,6 +154,22 @@ allocate a result. Frame publication must precede generic operand conversion, an
 must complete before the original Origin check in the shared continuation (4.2). A bracket
 that crosses the operation's exception edge requires its original linked state.
 
+An unboxed iterator step in a loop takes the same placement. The bracket protects one
+observable: a Python `__next__` (a class's `tp_iternext`, or a generator) that runs during the
+step and reads frames, through `sys._getframe`, an `f_back` walk, or the traceback of an
+exception the step raises, which shows the spliced `<genexpr>` entry. That `__next__` is the
+writer. The runtime's sequence iterators over a list, tuple or unit range run no Python. The
+late stage (`fast_path_expansion::expand_iter_steps`) splits the step into `SequenceIterStep`,
+whose inline arm steps those iterators (`molt_codegen_abi::iter_step`), and a miss arm that
+holds the runtime step, its bracket and its own Origin check. The representation test that
+chooses the arm is the one every unproven loop already pays; no second guard and no loop
+versioning exist. A step whose iterable is proven never reaches the stage: `iter_devirt` and
+`range_devirt` make it an index loop with no check. A boxed `IterNext` has no inline arm, so
+its bracket runs on every iteration and fusion refuses the splice (`RepeatedIteratorFrame`).
+A free-threaded runtime emits only the miss (`iter_step` G5), so there every step pays the
+bracket. The passes cannot refuse that case until the target plan carries the concurrency mode
+(HF-1260); today no product cell builds free-threaded.
+
 When a hot observer bracket survives, restore the caller and inlining statistics before
 trying a reduced set of call sites. A retry must remove at least one admitted site and
 leave at least one site to try. With a fixed observable-site mask this permits at most one
@@ -315,9 +331,10 @@ The iterator proof follows an exact integer subscript into a tuple built by
 the program when every reachable element is a native range with immediate
 integer bounds. The subscript still runs and observes its own exceptions. The
 successful iterator guard and the range proof allow the step to run without
-publishing a frame. If the optimized splice still needs a frame bracket
-around an iterator step in a natural loop, fusion leaves the existing
-activation in place. This avoids publishing that frame on every step.
+publishing a frame. If the optimized splice still needs a frame bracket on
+every iteration of an iterator step in a natural loop (a step with no inline
+arm, 4.4), fusion leaves the existing activation in place. This avoids
+publishing that frame on every step.
 
 Out-of-band observers (`sys._current_frames`, faulthandler from another thread) see the last
 surviving publication. call_anatomy.md states that boundary for every frame (M2.1, its last

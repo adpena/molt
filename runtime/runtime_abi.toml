@@ -1507,6 +1507,9 @@ tags = [
 
 # The entry is a native code address or a wasm table index. The writable
 # prefix before registered owns the class, function and right-aligned defaults.
+# The class word also holds the record's state (design 78 5.13): empty_class
+# before any fill, generic_class after an item site met a second class.
+# Neither sentinel is a class pointer, and generic_class is terminal.
 # Name length and lookup are immutable, followed by the UTF-8 name bytes.
 [method_site_storage]
 fields = [
@@ -1515,7 +1518,8 @@ fields = [
 ]
 max_defaults = 2
 empty_class = 1
-lookups = { ordinary = 0, enter = 1, exit = 2, aenter = 3, aexit = 4 }
+generic_class = 3
+lookups = { ordinary = 0, enter = 1, exit = 2, getitem = 3, aenter = 4, aexit = 5 }
 
 [allocator_layout]
 # Class zero denotes object storage whose extent is carried outside the table.
@@ -1603,9 +1607,11 @@ spliced_home_key_spaces = { code_slot = 0, stateful_offset = 1 }
 
 [activation_layout]
 # The optional auxiliary prefix carries state and strong frame edges; raw
-# record words follow it. The runtime allocates and retires the tail.
+# record words follow it. The runtime allocates and retires the tail. The class
+# edge is the last word, at the inline aux word's address, so one load reads
+# the class edge of every aux kind that can carry one.
 sidecar_words = [
-  "class_edge", "poll_fn", "state", "shape", "frame_globals", "frame_builtins",
+  "poll_fn", "state", "shape", "frame_globals", "frame_builtins",
   "frame_code", "frame_awaited", "frame_locals_phase", "frame_bindings",
   "frame_exceptions",
 ]
@@ -1614,6 +1620,7 @@ sidecar_tail = [
   { name = "raised_exception", storage = "target_pointer" },
   { name = "frame_function", storage = "boxed_word" },
   { name = "frame_record", storage = "frame_record" },
+  { name = "class_edge", storage = "aux_word" },
 ]
 generator_words = ["send", "throw", "state", "name", "yield_from", "qualname"]
 generator_edges = ["send", "throw", "name", "yield_from", "qualname"]
@@ -1729,8 +1736,8 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-revision = 82
-fingerprint = "2a787bcc8c356d87"
+revision = 87
+fingerprint = "f9f496c108ba626a"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -3586,6 +3593,15 @@ type = 4
 # the out word as its last action (molt_codegen_abi::method_site).
 [[import]]
 name = "method_site_load"
+return_contract = "owned_object"
+type = 4
+
+# An item-read site's miss, CPython's BINARY_SUBSCR after its __getitem__
+# specialization missed: (site record address, receiver, key). It fills the
+# record when the receiver's type holds a plain __getitem__ function
+# (molt_codegen_abi::method_site::generate_special_site_call).
+[[import]]
+name = "item_site_miss"
 return_contract = "owned_object"
 type = 4
 

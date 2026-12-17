@@ -221,6 +221,13 @@ any secondary closure failure. A child's ordinary exit 130 or 143 does not imply
 operator cancellation. Direct serial measurement consumers use the same signal
 boundary; explicit suite and proof-owner stop protocols retain their own authority.
 
+A directory entry can retire before a scanner opens it. On a failed capture
+of a listed active marker, accept retirement only when the exact PID and token
+identify a terminal record in the retired directory and the active entry is
+now absent. All other read failures retain custody. A family scan reads that
+retired generation once in its history pass. Healthy active reads need no
+history lookup. HF-729 exercises both scans at this publication boundary.
+
 A stopped inline guard may have published another child generation during signal
 grace. Closing its original process group or old marker does not close that later
 child. Final POSIX scratch closure reads active and retired marker generations for

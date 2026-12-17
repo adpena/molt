@@ -614,7 +614,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
         repair_landing,
     )
     from tools.molt_dev_change_ids import resolve_change_references
-    from tools.molt_dev_gates import CancelReason, GateCancellation
+    from tools.molt_dev_gates import CancelReason, GateCancellation, GateVerdict
 
     repo = Path(args.repo).resolve()
     git = drv.Git(repo)
@@ -808,10 +808,12 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 # A report, never a landing: no receipt, no push.
                 table, failed = keep_going_report(precheck)
                 _say(table)
-                if not precheck.complete:
-                    _warn(precheck.report())
-                return EXIT_FAIL if failed or not precheck.complete else EXIT_OK
-            if not precheck.complete:
+                return (
+                    EXIT_FAIL
+                    if failed or precheck.verdict is not GateVerdict.PASSED
+                    else EXIT_OK
+                )
+            if precheck.verdict not in (GateVerdict.PASSED, GateVerdict.FAILED):
                 return progress.stop(
                     StopReason.INCOMPLETE,
                     f"land --fast pushes only a complete run; {git.short(head)} is not landed",
@@ -825,7 +827,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             verdict = main_red_verdict(queue_paths(repo))
             red = () if verdict is None else verdict.failures
             missing = red_failures_left(git, head, red, precheck.passed)
-            if missing and not precheck.failed:
+            if missing and precheck.verdict is GateVerdict.PASSED:
                 late = red_failure_gates(
                     missing,
                     landing_gate_config(git, repo, head)[1],
@@ -844,12 +846,12 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     continue
                 precheck = merge_precheck(precheck, caught_up)
                 missing = red_failures_left(git, head, red, precheck.passed)
-                if not precheck.complete:
+                if precheck.verdict not in (GateVerdict.PASSED, GateVerdict.FAILED):
                     return progress.stop(
                         StopReason.INCOMPLETE,
                         f"land --fast pushes only a complete run; {git.short(head)} is not landed",
                     )
-            if (red_run or red) and precheck.failed:
+            if precheck.verdict is GateVerdict.FAILED:
                 table, _ = keep_going_report(precheck)
                 drv._assert_integration_source(git, head)
                 failed_receipt = _receipt_for(
@@ -954,17 +956,20 @@ def _retire_landed(
     if not lane.startswith("lane/"):
         sweep(lane)
         return
-    from tools.molt_dev_lanes import retire_landed_lane
+    from tools.molt_dev_lanes import _main_checkout, _worktrees, retire_landed_lane
+
+    main = _main_checkout(_worktrees(drv.Git(repo)))
 
     slug = lane.removeprefix("lane/")
     kept = retire_landed_lane(
-        repo,
+        main,
         slug=slug,
         remote=args.remote,
         branch=args.branch,
         tip=tip,
         worktree=repo,
     )
+    repo = main
     sweep(None)
     if kept is None:
         _ok(f"retired {lane}")

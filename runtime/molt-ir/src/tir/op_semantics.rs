@@ -147,7 +147,7 @@ pub fn container_constructor_result_type(kind: crate::OpKind) -> Option<TirType>
         crate::OpKind::SetNew | crate::OpKind::FrozensetNew => Some(TirType::Set(dynbox())),
         // Tuple builders. The element types/arity are not needed for container
         // dispatch, so an unknown-arity tuple is the canonical "is a tuple" fact.
-        crate::OpKind::TupleNew | crate::OpKind::TupleFromList => Some(TirType::Tuple(Vec::new())),
+        crate::OpKind::TupleNew | crate::OpKind::TupleFromList => Some(TirType::Tuple(None)),
         _ => None,
     }
 }

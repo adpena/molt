@@ -92,6 +92,10 @@ static SIGNALS_TRIPPED: AtomicBool = AtomicBool::new(false);
 pub(crate) struct SignalRuntimeState {
     pending_work: std::sync::Arc<crate::state::pending_work::PendingWork>,
     handlers: [AtomicU64; MAX_SIGNAL],
+    // Only timer selectors accepted by this kernel can enter the set.
+    // alarm and setitimer(ITIMER_REAL) replace the same process timer.
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    timers: Mutex<std::collections::BTreeSet<libc::c_int>>,
     wakeup_fd: AtomicI32,
     pending: [AtomicU64; MAX_SIGNAL],
     /// Parker of the event loop parked on the registered main thread, for
@@ -115,6 +119,8 @@ impl SignalRuntimeState {
         Self {
             pending_work,
             handlers: std::array::from_fn(|slot| AtomicU64::new(initial_handler_bits(slot))),
+            #[cfg(all(unix, not(target_arch = "wasm32")))]
+            timers: Mutex::default(),
             wakeup_fd: AtomicI32::new(-1),
             pending: std::array::from_fn(|_| AtomicU64::new(0)),
             #[cfg(not(target_arch = "wasm32"))]
@@ -283,12 +289,16 @@ fn require_active_signal_runtime(py: &PyToken<'_>) -> Result<(), u64> {
     if active_signal_runtime(py) {
         Ok(())
     } else {
-        Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::RuntimeError,
-            "signals are owned by the main interpreter",
-        ))
+        Err(inactive_signal_runtime_error(py))
     }
+}
+
+fn inactive_signal_runtime_error(py: &PyToken<'_>) -> u64 {
+    raise_exception::<u64>(
+        py,
+        BuiltinExc::RuntimeError,
+        "signals are owned by the main interpreter",
+    )
 }
 
 fn signal_runtime_state_deactivate(signal: &SignalRuntimeState) -> bool {
@@ -441,6 +451,25 @@ fn install_os_handler(_signum: i32, _handler_bits: u64) -> Result<(), std::io::E
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn reset_os_handlers_for_teardown(signal: &SignalRuntimeState) {
     let _guard = SIGACTION_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    // A stopped guest need not reach its finally blocks. Close its
+    // timers before restoring default dispositions. Leave unclaimed
+    // process timers alone, including timers explicitly disarmed earlier.
+    let mut timers = signal.timers.lock().unwrap_or_else(|p| p.into_inner());
+    let zero = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let disarm = libc::itimerval {
+        it_interval: zero,
+        it_value: zero,
+    };
+    for &which in timers.iter() {
+        // SAFETY: the kernel accepted this selector, and disarm lives
+        // through the synchronous call. No previous value is requested.
+        let result = unsafe { libc::setitimer(which, &disarm, std::ptr::null_mut()) };
+        assert_eq!(result, 0, "cannot retire interval timer {which}");
+    }
+    timers.clear();
     let nsig = effective_nsig().min(MAX_SIGNAL as i64);
     for signum in 1..nsig {
         if signal.handler_bits(signum as i32) != HANDLER_SIG_DFL {
@@ -1066,7 +1095,12 @@ pub(crate) fn molt_signal_alarm_attached_body(_py: &crate::PyToken<'_>, seconds_
         #[cfg(all(unix, not(target_arch = "wasm32")))]
         {
             let secs = to_i64(obj_from_bits(seconds_bits)).unwrap_or(0).max(0) as u32;
-            let prev = unsafe { libc::alarm(secs) };
+            let prev = match replace_timer(_py, libc::ITIMER_REAL, secs != 0, || {
+                Ok(unsafe { libc::alarm(secs) })
+            }) {
+                Ok(value) => value,
+                Err(err) => return err,
+            };
             int_bits_from_i64(_py, prev as i64)
         }
         #[cfg(any(not(unix), target_arch = "wasm32"))]
@@ -1160,10 +1194,44 @@ fn itimer_tuple(py: &PyToken<'_>, timer: &libc::itimerval) -> u64 {
 
 /// CPython `PyErr_SetFromErrno(itimer_error)` after a failed timer call.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-fn raise_itimer_error(py: &PyToken<'_>) -> u64 {
-    let errno = raw_errno::get();
+fn raise_itimer_error(py: &PyToken<'_>, errno: libc::c_int) -> u64 {
     let class_bits = exception_class_bits(py, BuiltinExc::SignalItimerError);
     raise_errno_with_class::<u64>(py, class_bits, errno)
+}
+
+/// Serialize the OS change with its ownership update. Argument conversion
+/// may run Python before this point. Recheck the active owner under the
+/// teardown lock and never construct a Python error while holding it.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn replace_timer<T>(
+    py: &PyToken<'_>,
+    which: libc::c_int,
+    armed: bool,
+    change: impl FnOnce() -> Result<T, libc::c_int>,
+) -> Result<T, u64> {
+    let mut timers = runtime_state(py)
+        .signal
+        .timers
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if !active_signal_runtime(py) {
+        drop(timers);
+        return Err(inactive_signal_runtime_error(py));
+    }
+    match change() {
+        Ok(previous) => {
+            if armed {
+                timers.insert(which);
+            } else {
+                timers.remove(&which);
+            }
+            Ok(previous)
+        }
+        Err(errno) => {
+            drop(timers);
+            Err(raise_itimer_error(py, errno))
+        }
+    }
 }
 
 pub(crate) fn molt_signal_setitimer_attached_body(
@@ -1200,12 +1268,18 @@ pub(crate) fn molt_signal_setitimer_attached_body(
                 it_interval,
                 it_value,
             };
-            let mut old = std::mem::MaybeUninit::<libc::itimerval>::uninit();
-            // The OS checks `which`, as CPython leaves it to.
-            if unsafe { libc::setitimer(which, &new, old.as_mut_ptr()) } != 0 {
-                return raise_itimer_error(_py);
+            let armed = it_value.tv_sec != 0 || it_value.tv_usec != 0;
+            match replace_timer(_py, which, armed, || {
+                let mut old = std::mem::MaybeUninit::<libc::itimerval>::uninit();
+                // The OS checks the selector and initializes old on success.
+                if unsafe { libc::setitimer(which, &new, old.as_mut_ptr()) } != 0 {
+                    return Err(raw_errno::get());
+                }
+                Ok(unsafe { old.assume_init() })
+            }) {
+                Ok(old) => itimer_tuple(_py, &old),
+                Err(err) => err,
             }
-            itimer_tuple(_py, unsafe { old.assume_init_ref() })
         }
         #[cfg(any(not(unix), target_arch = "wasm32"))]
         {
@@ -1237,7 +1311,7 @@ pub(crate) fn molt_signal_getitimer_attached_body(
             };
             let mut current = std::mem::MaybeUninit::<libc::itimerval>::uninit();
             if unsafe { libc::getitimer(which, current.as_mut_ptr()) } != 0 {
-                return raise_itimer_error(_py);
+                return raise_itimer_error(_py, raw_errno::get());
             }
             itimer_tuple(_py, unsafe { current.assume_init_ref() })
         }
@@ -2304,6 +2378,28 @@ mod delivery_tests {
                     molt_c_signal_handler as *const () as libc::sighandler_t
                 );
 
+                // An interrupted guest may never run its own timer cleanup.
+                // Ask the kernel about both APIs, independently of our records.
+                fn armed(which: libc::c_int) -> bool {
+                    let mut timer = std::mem::MaybeUninit::uninit();
+                    // SAFETY: getitimer initializes this value on success.
+                    assert_eq!(unsafe { libc::getitimer(which, timer.as_mut_ptr()) }, 0);
+                    let value = unsafe { timer.assume_init() }.it_value;
+                    value.tv_sec != 0 || value.tv_usec != 0
+                }
+                assert!(!armed(libc::ITIMER_REAL));
+                assert!(!armed(libc::ITIMER_VIRTUAL));
+                let seconds = int_bits_from_i64(py, 3600);
+                let prior = molt_signal_alarm_attached_body(py, seconds);
+                assert_eq!(obj_from_bits(prior).as_int(), Some(0));
+                let previous = molt_signal_setitimer_attached_body(
+                    py,
+                    int_bits_from_i64(py, libc::ITIMER_VIRTUAL as i64),
+                    seconds,
+                    seconds,
+                );
+                assert!(!exception_pending(py));
+                dec_ref_bits(py, previous);
                 let mut isolate = Box::new(crate::state::runtime_state::RuntimeState::new());
                 signal_record_delivery_for_test(py, libc::SIGINT);
                 {
@@ -2341,7 +2437,11 @@ mod delivery_tests {
                 assert!(signal_tripped());
                 assert!(primary.signal.pending_for_test(libc::SIGINT));
 
+                assert!(armed(libc::ITIMER_REAL));
+                assert!(armed(libc::ITIMER_VIRTUAL));
                 assert!(signal_clear_state(py, primary));
+                assert!(!armed(libc::ITIMER_REAL));
+                assert!(!armed(libc::ITIMER_VIRTUAL));
                 assert!(ACTIVE_SIGNAL_STATE.load(Ordering::SeqCst).is_null());
                 assert_eq!(sigint_action().sa_sigaction, libc::SIG_DFL);
                 assert!(!signal_tripped());

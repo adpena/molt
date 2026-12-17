@@ -1425,8 +1425,8 @@ fn container_constructor_types_survive_retained_binding_snapshots() {
             molt_ir::OpKind::FrozensetNew,
             TirType::Set(Box::new(TirType::DynBox)),
         ),
-        (molt_ir::OpKind::TupleNew, TirType::Tuple(vec![])),
-        (molt_ir::OpKind::TupleFromList, TirType::Tuple(vec![])),
+        (molt_ir::OpKind::TupleNew, TirType::Tuple(None)),
+        (molt_ir::OpKind::TupleFromList, TirType::Tuple(None)),
     ] {
         let mut func = single_block_func(
             vec![

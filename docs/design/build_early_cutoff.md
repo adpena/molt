@@ -791,12 +791,14 @@ bootstrap admission and before starting the final compiler:
 - A keyed record miss execs the selected compiler Python with
   `MOLT_BUILD_RECORD_HANDOFF`: the key, the record path and the miss.
   `molt.cli.__main__` takes it before Molt starts a child. Python's own site
-  hooks run earlier; external executable startup customizations refuse recording,
-  including files whose imports raised and left no module in `sys.modules`. The
+  hooks run earlier. The hook reports its source digest and search paths before
+  and after setup. The request binds argv and environment, and the executed
+  module ledger binds the guard and its imports. The guard must leave the process unchanged. An unobserved import or
+  a failed selected hook refuses recording. Shadowed files are probes only. The
   launcher supplies the handoff only to the final compiler process. Python
   records the first configuration lookup and the resulting build in one ledger
   which refuses conflicting observations.
-  The scope binds Python's startup paths and declarative site files. Executable
+  The scope binds Python's startup paths and declarative site files. Unreviewed executable
   startup extensions and import archives require a full build because they
   can execute before recording begins. Admission refusals run the ordinary
   compiler without a record handoff. `--verbose` reports the reason for a

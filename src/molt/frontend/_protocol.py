@@ -397,16 +397,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.GeneratorExp,
     ) -> PythonCellStoragePlan: ...
 
-    def _can_inline_any_all_genexpr(self, node: ast.GeneratorExp) -> bool: ...
-
-    def _can_inline_simple_comp(
-        self, generators: list[ast.comprehension], exprs: Sequence[ast.AST]
-    ) -> bool: ...
-
-    def _can_inline_sum_genexpr(
-        self, node: ast.GeneratorExp | ast.ListComp
-    ) -> bool: ...
-
     def _capture_class_import_state(self) -> dict[str, object]: ...
 
     def _capture_condition_bindings(
@@ -590,14 +580,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _collect_global_rebinds(self, node: ast.AST) -> set[str]: ...
 
-    def _collect_inline_comp_lambda_free_vars(
-        self, exprs: Sequence[ast.AST], ifs: Sequence[ast.AST]
-    ) -> set[str]: ...
-
-    def _collect_inline_comp_walrus_names(
-        self, exprs: Sequence[ast.AST], ifs: Sequence[ast.AST]
-    ) -> list[str]: ...
-
     def _collect_loop_guard_candidates(
         self, body: list[ast.stmt]
     ) -> dict[str, ClassId]: ...
@@ -653,10 +635,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _comprehension_binds_homes(self) -> bool: ...
 
-    def _comprehension_frame_can_fuse(
-        self, node: ast.GeneratorExp | ast.ListComp | ast.SetComp | ast.DictComp
-    ) -> bool: ...
-
     @contextmanager
     def _comprehension_scope(
         self, node: ast.ListComp | ast.SetComp | ast.DictComp
@@ -681,10 +659,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _copy_container_hints_for_name_load(
         self, var_name: str, ssa_name: str
     ) -> None: ...
-
-    def _counted_range_args_for_genexpr(
-        self, iter_node: ast.expr
-    ) -> tuple[MoltValue, MoltValue, MoltValue, int | None] | None: ...
 
     def _create_class_annotation_namespace(self, scope: _ClassNsScope) -> None: ...
 
@@ -1516,22 +1490,13 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, receiver: MoltValue, args: list[ast.expr]
     ) -> tuple[MoltValue, list[MoltValue]]: ...
 
-    def _emit_relative_import_error(self, kind: str | None) -> None: ...
-
-    def _emit_removed_frame_exit(
+    def _emit_reducer_loop(
         self,
-        *,
-        outer: MoltValue,
-        target_slots: Sequence[str],
-        stack: Sequence[MoltValue] = ...,
-        popped: Sequence[MoltValue] = ...,
+        argument: ast.GeneratorExp | ast.ListComp,
+        step: Callable[[MoltValue], None],
     ) -> None: ...
 
-    def _emit_removed_frame_slot_bind(self, slot: str, value: MoltValue) -> None: ...
-
-    def _emit_removed_frame_slot_load(self, slot: str) -> MoltValue: ...
-
-    def _emit_removed_frame_slot_open(self, slot: str) -> None: ...
+    def _emit_relative_import_error(self, kind: str | None) -> None: ...
 
     def _emit_repr_from_obj(self, value: MoltValue) -> MoltValue: ...
 
@@ -1783,35 +1748,12 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         false_values: tuple[MoltValue, ...],
     ) -> tuple[MoltValue, ...]: ...
 
-    def _finish_counted_range_sum_genexpr(
-        self,
-        genexpr: ast.GeneratorExp | ast.ListComp,
-        target_name: str,
-        user_target_names: list[str],
-        counted_range: tuple[MoltValue, MoltValue, MoltValue, int | None],
-        saved_locals: dict[str, MoltValue | None],
-        saved_boxed: dict[str, MoltValue | None],
-        saved_boxed_hints: dict[str, TypeHint | None],
-        outer_comp_shadow_locals: set[str],
-    ) -> MoltValue: ...
-
     def _finish_module_provenance_flow(
         self,
         paths: list[dict[str, frozenset[str]]],
         *,
         normal_paths: Sequence[dict[str, frozenset[str]]] = ...,
     ) -> None: ...
-
-    def _finish_sum_genexpr_accumulator(
-        self,
-        body_ops: list[MoltOp],
-        *,
-        acc_slot: str,
-        user_target_names: list[str],
-        saved_boxed: dict[str, MoltValue | None],
-        saved_boxed_hints: dict[str, TypeHint | None],
-        outer_comp_shadow_locals: set[str],
-    ) -> MoltValue: ...
 
     def _flush_deferred_module_attrs(self, names: set[str] | None = ...) -> None: ...
 
@@ -1905,10 +1847,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _inline_simple_comp_exprs(
         self, node: ast.ListComp | ast.SetComp | ast.DictComp
     ) -> list[ast.expr]: ...
-
-    def _inline_simple_comp_target(
-        self, comp: ast.comprehension, temp_prefix: str
-    ) -> tuple[str, list[str] | None]: ...
 
     def _instance_attr_mutated(self, class_id: ClassId, attr: str) -> bool: ...
 
@@ -2302,6 +2240,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         has_closure: bool,
     ) -> None: ...
 
+    def _reducer_steps_generator(self, node: ast.GeneratorExp) -> bool: ...
+
     def _register_code_symbol(self, symbol: str) -> int: ...
 
     def _register_source_callable(
@@ -2317,10 +2257,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _remember_bytearray_len_hint(
         self, value: MoltValue, length: int | None
     ) -> None: ...
-
-    def _removed_frame_exception_exit_refusal(
-        self, comp: ast.comprehension
-    ) -> str | None: ...
 
     def _replace_app_callable_binding(
         self,

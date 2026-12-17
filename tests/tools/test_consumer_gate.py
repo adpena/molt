@@ -217,6 +217,17 @@ def test_full_structural_ratchet_keeps_its_presubmit_scope(path: str) -> None:
     )
 
 
+def test_named_run_refuses_empty_selection(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for path, why in (
+        ("lib.py", "no uncommitted change"),
+        ("lib.py other.py", "path does not exist"),
+    ):
+        assert consumer_gate.main(["run", "--root", str(repo), "--", path]) == 1
+        assert why in capsys.readouterr().err
+
+
 def test_worktree_snapshot_reads_the_symlink_blob(repo: Path) -> None:
     from tools.test_dependency_graph import RepositoryTree, build_graph
 
@@ -543,7 +554,7 @@ def test_a_committed_deletion_names_a_path_the_tree_already_lacks(repo: Path) ->
 def test_run_against_a_base_gates_a_committed_stack(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Measured from HEAD, committed work is no change and runs nothing; a
+    """Measured from HEAD, committed work must be refused; a
     stack names the main it lands on and runs the tests its commits reach."""
     seen = _graph(monkeypatch, ("tests/test_lib.py",))
     main = _git(repo, "rev-parse", "HEAD").strip()
@@ -551,9 +562,9 @@ def test_run_against_a_base_gates_a_committed_stack(
     _commit(repo, "change lib")
 
     assert (
-        consumer_gate.run(repo, ["lib.py"], pytest_args=["-p", "no:cacheprovider"]) == 0
+        consumer_gate.run(repo, ["lib.py"], pytest_args=["-p", "no:cacheprovider"]) == 1
     )
-    assert seen == [[]]
+    assert seen == []
     assert (
         consumer_gate.run(
             repo, ["lib.py"], pytest_args=["-p", "no:cacheprovider"], base=main
@@ -567,6 +578,20 @@ def test_run_against_a_base_gates_a_committed_stack(
         ).read_text(encoding="utf-8")
     )
     assert receipt["base"] == main and receipt["importers"] == ["tests/test_lib.py"]
+
+    record = repo / ".git" / "run.json"
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    record.write_text(
+        json.dumps(dict(checkout=str(repo), commit=head, base_commit=main)),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MOLT_FARM_RUN_RECORD", str(record))
+    assert consumer_gate.run(repo, ["lib.py"], pytest_args=None, base=head) == 1
+    assert (
+        consumer_gate.run(repo, ["lib.py"], pytest_args=None, base="origin/main") == 1
+    )
+    assert consumer_gate._consumer_base(repo, "HEAD") == main
+    assert consumer_gate._consumer_base(repo, main) == main
 
 
 def test_a_failing_static_gate_blocks_the_receipt_before_any_test(repo, monkeypatch):

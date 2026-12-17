@@ -272,7 +272,8 @@ pub fn print_type(ty: &TirType) -> String {
         TirType::List(inner) => format!("list<{}>", print_type(inner)),
         TirType::Dict(k, v) => format!("dict<{}, {}>", print_type(k), print_type(v)),
         TirType::Set(inner) => format!("set<{}>", print_type(inner)),
-        TirType::Tuple(elems) => {
+        TirType::Tuple(None) => "tuple<...>".to_string(),
+        TirType::Tuple(Some(elems)) => {
             let inner = elems.iter().map(print_type).collect::<Vec<_>>().join(", ");
             format!("tuple<{}>", inner)
         }

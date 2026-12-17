@@ -352,7 +352,7 @@ ASYNC_PROGRAMS = _async_programs()
 #   * ``_collect_target_names`` — unpacking / star targets;
 #   * ``_collect_pattern_capture_names`` — structural-pattern captures;
 #     (both feed the co_varnames tuple via ``_collect_assigned_names_ordered``)
-#   * ``_collect_namedexpr_names`` / ``_collect_inline_comp_walrus_names`` —
+#   * ``_collect_namedexpr_names`` —
 #     comprehension walrus (:=) targets, synced to the enclosing scope with
 #     per-name INDEX / module-attr-set ops.
 # The names are pinned so a regression in any one is attributable.

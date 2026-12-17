@@ -262,6 +262,8 @@ primitive_operator_effect_cases = [
 #   - method_lookup_rules - the lookup each method load performs (ordinary,
 #                  or zero-argument super() with the __class__ cell first);
 #                  exact_receiver_fields.rs owns the exact-receiver selection.
+#   - operator_site_methods - the special method an operator calls on its
+#                  receiver's type; method_sites.rs numbers the site.
 #   - module_concurrency_marker_source_roles - opcode-role facts consumed by
 #                  module_slot_promotion.rs when scanning for threading
 #                  reachability; the pass owns string policy and attr values.
@@ -1442,6 +1444,12 @@ method_lookup_rules = [
     { opcode = "LoadSuperMethod", rule = "zero_argument_super" },
 ]
 
+# The special method an operator calls on operand 0's type: a method-site
+# record serves the call (design 78 section 5.13).
+operator_site_methods = [
+    { opcode = "Index", rule = "get_item" },
+]
+
 # The consumers of a method load's (callable, self_or_null) pair. `pair`:
 # operands 0 and 1 are the pair. `self_word`: operand 1 is its self_or_null
 # word alone. No other op may observe a self_or_null word (HF-1043).
@@ -1611,6 +1619,7 @@ final_tir_opcodes = [
     "NativeSymbolAddr",
     "CallNative",
     "GlobalSlotBase",
+    "SequenceIterStep",
 ]
 
 # These checked accesses read the packed backing, including on a guard
@@ -2692,6 +2701,11 @@ source_operand = 0
 
 [[result_validity]]
 opcode = "IterNextUnboxed"
+result = 0
+validity = "conditional_valid_only_on_edge"
+
+[[result_validity]]
+opcode = "SequenceIterStep"
 result = 0
 validity = "conditional_valid_only_on_edge"
 
@@ -4269,6 +4283,25 @@ operand_independent_result_types = ["operand", "bool"]
 may_throw = true
 allocation_failure = "sized"
 side_effecting = false
+purity = "impure"
+result_arity = "two"
+operand_ownership = "all_borrowed"
+result_absorbs_operands = false
+
+# The inline arm of an unproven sequence iterator's step (late TIR,
+# fast_path_expansion): results [item, hit]. On hit the iterator advanced and
+# item is owned; on a miss nothing changed and item is unset. It runs no
+# Python and raises nothing: the miss arm holds the runtime step
+# (`IterNextUnboxed`), its check and any frame bracket (spliced_frames.md 4.4).
+[[opcode]]
+name = "SequenceIterStep"
+integer_operand_use = "never"
+may_call_python = false
+operand_arity = 1
+operand_independent_result_types = ["dynbox", "bool"]
+may_throw = false
+allocation_failure = "none"
+side_effecting = true
 purity = "impure"
 result_arity = "two"
 operand_ownership = "all_borrowed"
@@ -7521,7 +7554,7 @@ witness = "python_entry_count_unchanged"
 [[proof]]
 name = "ExactResult"
 attr = "exact_result_proof"
-claim = "The result has this exact scalar family or class."
+claim = "The result has this exact scalar family, class, or builtin container class (never a subclass)."
 witness = "result_type_matches"
 
 [[proof]]

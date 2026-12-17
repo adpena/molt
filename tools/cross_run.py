@@ -356,11 +356,8 @@ class FarmPurpose(StrEnum):
     """Why a farm run exists; the host schedules it by this, and the
     inventory routes it (``Host.gate_purposes``).
 
-    Every farm run held the host's exclusive integration slot, so three
-    worker slots ran one run at a time, and a queued landing held a worker
-    slot while it waited (2026-12-07). Only the integrator's landing and a
-    worker's precheck of one take the integration slot; post-submit and lane
-    work run as development work beside it, within the host's memory budget.
+    Only publication holds the integration slot. A precheck takes a
+    priority try-run share, just as it does on the submitting host.
     """
 
     LANDING = "landing"
@@ -377,7 +374,7 @@ class FarmPurpose(StrEnum):
 
         return {
             FarmPurpose.LANDING: HostWorkClass.INTEGRATION,
-            FarmPurpose.PRECHECK: HostWorkClass.INTEGRATION,
+            FarmPurpose.PRECHECK: HostWorkClass.TRY_RUN,
             FarmPurpose.POSTSUBMIT: HostWorkClass.POSTSUBMIT,
             FarmPurpose.EXEC: HostWorkClass.DEVELOPMENT,
             FarmPurpose.MEASUREMENT: HostWorkClass.MEASUREMENT,
@@ -390,7 +387,7 @@ class FarmPurpose(StrEnum):
     @property
     def integration(self) -> bool:
         """Whether the run holds the host's integration slot."""
-        return self in (FarmPurpose.LANDING, FarmPurpose.PRECHECK)
+        return self is FarmPurpose.LANDING
 
 
 @dataclasses.dataclass

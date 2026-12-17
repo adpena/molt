@@ -1031,6 +1031,467 @@ kind; or runtime function and arity), and the pass reads those attributes.
 Then `prove_init_once_calls` goes. Harvested 2026-12-12 from branch
 `slice/known-callees`.
 
+### 5.12 Slot facts, slice 1: a module cell carries its writers' join (design 2026-12-16)
+
+**Finding (HF-1294).** A loop at module level runs 10 to 23 times slower per item than the
+same loop in a function. On the list loop the module form costs 1,606.2 instructions per
+item and the function form 71.6 (p7, LLVM release, molt-linux). The cell reads and writes
+are not the cost: they are inline (section 4.5a) and the namespace runtime calls cost under
+5 per item. The cost is the lost fact. The loop reads `xs` from a cell with no value fact,
+so it takes the generic iterator step (HF-1297): 980 for the step and its pair, 109 for the
+truth test of the pair and 205 for its references.
+
+**The rule.** Section 3.3 already states it: module globals are abstract cells, and a
+cell's type is the join of every store the program makes to it. Instance fields have this
+fact today (`type_flow/fields.rs`, `FieldFact`). Module cells do not. The same rule later
+covers class attributes and special methods (section 3.8) and instance attributes on
+receivers that are not exact. All four are one slot rule: a slot whose writers the closed
+world names carries the join of those writers' facts.
+
+**Producer.** It runs in Rust type flow over the whole program, in the module phase
+(section 3.1). It does not run in the Python front, which is deleted at the cutover.
+
+- The key is the slot's typed identity, `GlobalSlotRef` on the TIR op: module and cell
+  index. It is never the `CONST_STR` name operand. The name stays only for the cold by-name
+  path and the `NameError` message.
+- `CellFact(M, k)` is the join, over every op stamped with cell `M:k`, of the exact type of
+  the stored value. A `ModuleSetAttr` or `StaticCellSet` contributes its value's type.
+- The solve is optimistic, as for return types. `r = r + x` reads the cell it writes, so
+  the fact starts at bottom and grows to the fixpoint.
+- A cell is closed when every writer of it is an op stamped with it. A foreign `M.x = v`
+  today is a runtime call (HF-845), and `del` is too. A cell with such a writer is not
+  closed, and its fact is `DynBox`.
+- The type-flow report names the writer that refused a fact (call_anatomy 4.5a).
+
+**Consumer.** A `GlobalSlotGet` or `StaticCellLoad` of a closed cell carries the cell fact
+as its exact result proof, as a field read does (`exact_result_proof`). Every consumer
+reads it there. When the approved fact framework lands, the fact moves into its one
+per-value record. That framework has no design page yet: its only record is the owner's
+approval of 2026-12-14 (one lattice interface per fact kind, one sparse solver, one record
+per value). This slice adds no second record and no private fixpoint. It extends the
+type-flow join that `FieldFact` already uses.
+
+The first consumer is the sequence iterator step (call_anatomy 4.5a, "Sequence iterator
+steps"). `for x in xs` over a cell whose fact is `List(int)` steps inline. The second
+consumer is the integer add: `r += x` with both cells `int` takes the inline integer path.
+
+**What each front end must emit.**
+
+- Python front, today, the smallest change: `stamp_global_slots`
+  (`src/molt/cli/frontend_integration.py`) already stamps each read and store of an
+  eligible module's cells. It needs one more bit on each stamp: `closed`. The bit is false
+  when the cell's name is in the premise's `foreign_writes` or has a `del`. The rest is
+  already emitted.
+- Rust front: it emits the same `GlobalSlotRef` stamps with the `closed` bit. It names the
+  module by its typed `ModuleId`, not by a `TirNameId`. It needs the cell-eligibility facts
+  C1 to C6 (call_anatomy 4.5a), produced in Rust from its own whole-program import and
+  reflection facts. `molt.cli.static_module_cells` is their Python authority today.
+
+**What it deletes.**
+
+- Slice 1 deletes the Python front's flow-insensitive module type hint:
+  `_module_attr_type_hints` (`attribute_access.py` store and read,
+  `generator_state.py` init, `_protocol_attrs.py` field). Those lines hand the last
+  lexically seen store's type to every later read, which makes them a second fact
+  authority for the same cells.
+- Slice 2 deletes the whole-module deferral gate. Slice 1 leaves the cell write per
+  iteration. Slice 2 gives cells the frame-home rule (call_anatomy 4.7,
+  `frame_home_placement`): the body keeps the value in SSA and writes the cell only where a
+  reader can run. That replaces `_module_can_defer_attrs`, `defer_module_attrs`,
+  `_flush_deferred_module_attrs`, the loop-carried `module_global_mutations` path
+  (`loop_lowering.py`, `local_bindings.py`) and the chunking switch that turns deferral off
+  (`statement_scope.py`). The gate refuses a whole module for any def, class, lambda or
+  comprehension. That is a syntactic shape, not a fact.
+
+**Order (coordinator ruling 2026-12-16).** Two steps come before any slot client.
+
+1. Exact container proofs (HF-1141 part 1). The consumer above needs `List(int)`, and a
+   cell or field fact can carry only what `exact_result_proof` can name. Before this step
+   it names scalars, `str`, `None` and class instances, so a slot that holds a list has
+   no fact to carry. The step adds the outer kinds `List`, `Tuple`, `Dict` and `Set` to
+   the proof, to the exact solver (builders produce them; joins keep the outer kind) and
+   to `exact_field_type`. The kind claims that the class is exactly the builtin, never a
+   subclass, and claims nothing about contents or storage. It pays twice: a field fact
+   makes `self._items` an exact list inside `Ints.__getitem__`, and a cell fact needs it
+   for `xs`. The element type stays a later fact.
+2. The special-method and instance-attribute slot client comes first (section 5.13), and
+   module cells come second, as the next client of the same writer-set rule. The evidence
+   is static: module-level loops are 38 of 1,113 in `src/molt/stdlib` (3.4%) and 3 of 160
+   in the 86 census programs (1.9%), and the mixin profile puts 4,236 of 8,984
+   instructions per item on one special-method call. The executed split was not
+   measured: the PC sampler runs on macOS arm64 and Linux x86-64 only, and the census run
+   landed on aarch64. The p7 kernel measured a module loop by accident of where we ran it;
+   it does not choose.
+
+**Measurement.** The p7 kernel at module level, LLVM and Cranelift release, callgrind
+instructions per item ((Ir at 220,000 - Ir at 20,000) / 200,000), with output equal to
+CPython:
+
+- Slice 1 must remove the generic step, its truth test and the pair's references (about
+  1,300 of the 1,606) and leave the cell writes.
+- Slice 2 must bring the loop to the function form's 71.6, or name the observable that
+  pays for each remaining instruction.
+- A distinct case checks the guard. A module whose cell has a foreign writer keeps
+  `DynBox` and its present cost, and its report names the writer.
+
+### 5.13 Slot facts, slice 2: special methods and instance attributes (design 2026-12-16)
+
+**Finding (HF-1294).** `Sequence.count` over `class Ints(Sequence)` costs 8,984
+instructions per item (p4c, LLVM release, function form). `Sequence.__iter__` runs
+`v = self[i]` per item, and `Ints.__getitem__` runs `self._items[i]`. Neither site knows
+the receiver's class: the stdlib body is compiled once, for every `Sequence`. So the
+subscript looks up `__getitem__`, binds it to a new bound method, makes a generic call and
+frees the bound method. Then the field read goes through the attribute IC. The three groups
+this slice targets: attribute lookup and bind 2,371, call dispatch 957, allocation and gc
+908 (`allocate_bound_method`, `gc_untrack`, `alloc_bound_method_obj`).
+
+**Today, per family** (unproven site, receiver of a user class; molt-runtime at 70782ff7f2):
+
+| Family | Runtime path | Lookup cache | Bound method per call | Site record |
+| --- | --- | --- | --- | --- |
+| subscript `x[k]` | `index_impl`: `lookup_special_method` then `call_callable1` | global type cache | yes | no |
+| `len(x)` | `len_impl`: `lookup_special_method` then `call_callable0` | global type cache | yes | no |
+| `iter(x)` | `iter_impl`: `lookup_special_method` then `call_callable0` | global type cache | yes | no |
+| `next(x)` | `special_iteration_step`: `invoke_special_method` | global type cache | no | no |
+| `k in x` | `molt_contains`: `lookup_special_method` then `call_callable1` | global type cache | yes | no |
+| binary ops | `call_current_dunder`: raw lookup then `descriptor_special_call1` | global type cache | no | no |
+| call `x(...)` | call-bind IC: instance `__call__` as a plain function, arity 1 to 5 | runtime site IC, global epoch | no | runtime only |
+| `with x` | method-site record, `MethodSiteLookup::Special` | per-site record | no | yes, inline |
+
+The global type cache (`builtins/attr/class_cache.rs`) has 256 slots keyed by class, layout
+version, global type epoch and name. It saves the MRO walk only. Every row except `with`
+still enters the runtime on each call, and four rows allocate a bound method.
+
+**The mechanism exists.** The method-site record (`molt-codegen-abi/src/method_site.rs`;
+call_anatomy 4.5, "Methods") is CPython's `LOAD_ATTR_METHOD_WITH_VALUES` and
+`CALL_PY_EXACT_ARGS`. Its inline load guards the header shape, the class word and the
+class layout version. On a hit it calls the record's entry with `self` and the arguments,
+and no bound method exists. `with` already uses it through
+`MethodSiteLookup::Special(SpecialMethod)`. This slice adds no new site kind. It makes the
+implicit operators clients of that record. CPython 3.12 does the same for subscript
+(`BINARY_SUBSCR_GETITEM`: a type-version guard, the cached function, a pushed frame).
+
+**Producer.** The generated `operator_site_methods` table in `op_kinds.toml` names the
+special method each operator calls on its receiver's type (`Index` calls `__getitem__`).
+`method_sites.rs` numbers each such op as a site. The walker emits the site when the
+receiver's refined type names no builtin kind and the read is the generic protocol read
+(`molt_getitem_method`). The record's lookup is `MethodSiteLookup::Operator(OperatorMethod)`,
+a type-only lookup beside `Special(SpecialMethod)`, which stays the `with` pair: neither
+path carries an arm the other cannot reach. `runtime_abi.toml` owns the lookup words
+(`getitem = 3`). The record image carries the name, so the hit path reads no name.
+
+**Guard and its named writer.** The class word guards receiver polymorphism: the type-flow
+report names the classes that reach the site. The layout version guards writes to a class
+namespace (`C.__getitem__ = f`, `__class__` assignment, a `__bases__` write). Type flow
+names each such writer in the program, so the report states why the version check stays.
+The record fills only when the class's special method is a plain Python function that
+`CALL_PY_EXACT_ARGS` admits. Any other value (a `staticmethod`, a callable instance, a
+builtin slot wrapper, a descriptor with `__get__`) leaves the record empty, and the site
+takes the generic entry.
+
+**Consumer.** The emitted site, per op:
+
+```text
+  exact list or tuple, inline int  -> the shared list item read, byte for byte the read
+                                      a site-free item read emits
+  where that read misses:
+    receiver is not an object      -> molt_getitem_method(receiver, key)
+    no inline class edge           -> molt_getitem_method(receiver, key)
+                                      (no record word read, no record address made)
+    an inline class edge           -> __molt_operator_item_miss(record, receiver,
+                                      header, class, key), one call
+  in __molt_operator_item_miss, one function per program:
+    record in the generic state    -> molt_getitem_method(receiver, key)
+    hit:  shape, class word and layout version equal the record's; the record holds an
+          admitted entry -> entry(context, receiver, args..)  (no lookup, no bound method)
+    miss: molt_item_site_miss(record, receiver, key), one state step, then the read
+```
+
+**How the site leaves the list arm.** The shared list read leaves by a typed exit
+(`list_item::SequenceMiss`): `ClassEdge { header, class }` when its own class-word test
+found an edge, `Unproven` otherwise. The exit carries the words the read proved as block
+arguments, so the cold code reads neither again. The item site wraps the read in an outer
+`attempt_exits` with two exits of its own (`Generic`, `Stub { header, class }`). On
+`Unproven`, the site runs the edge test. On either edge, it calls `FrameBuilder::leave`
+with `Stub`. `leave` is an unconditional `require`: both backends lower it from the same
+exit table as `require` (Cranelift `exit_in_force`, LLVM `exit_in_force`), and the code
+after it sits in a block that no edge enters. So the site has one stub call, as base had.
+Every block that an attempt's slow arm creates is cold, so Cranelift places it after the
+hot continuation. A first form called the stub once per exit. Measured (molt-linux, Ir
+per item, LLVM / Cranelift): that form cost +10.9 on the Cranelift startup read and +3.1
+on an unrelated list-append loop. The CLIF differed only in the second stub block. With
+`leave`, against the commit before the typed exit: startup 1061.4 / 1266.4 (equal), the
+append loop 169.0 / 237.1 (-1.8 on Cranelift), and the Sequence mixin 4858.0 / 5175.7
+(-16.0 / -11.8).
+
+**Why the miss is out of line.** A loop's register pressure is set by what is live across
+every call the loop can reach, executed or not. Base's miss is one call with two inputs.
+An inline miss (record load, class compare, depth save and restore, the special call, the
+miss handler) adds values and call sites to the loop's interference graph although it never
+runs for a list. Measured (molt-linux, callgrind Ir per item, (Ir at 220,000 - Ir at
+20,000) / 200,000, list loop `r += c[i]` over a list the compiler cannot see, base
+1314e7535a): with the miss inline, Cranelift went from 238.2 to 252.2. Making the record's
+address in the miss instead of before the list arm did not move it (252.2): the spills came
+from the inline miss, not from one operand. With the miss as one call to one program helper
+(`generate_operator_item_miss`, `ProgramHelper::OperatorItemMiss`), the list loop is 237.2
+on Cranelift and 130.3 on LLVM, against base 238.2 and 130.2. The site passes the header
+flags and class bits its edge test read, so the helper reads neither again. The helper's
+LLVM body is 115 instructions per class-edge read: its own frame (15), the record checks
+(15), entry admission (5), the dispatch on the entry's argument form (6), the recursion
+depth check, count and release (10), the callee's function handoff (3), ownership of the
+function, receiver and key (51) and the call with its moves (10). The callee's entry does
+not count the depth or load the thread again. A tail call to the held entry would remove the frame, but the caller still
+restores the handoff, the depth and the callable after the call (the ledger's caller-side
+epilogue row). On the Sequence mixin count the outlined form costs +25.0 (LLVM) and +25.9
+(Cranelift) per item over the inline form, against -4,117 over base.
+
+**Which receivers the record sees.** The site calls the helper only for a receiver with a
+class edge: an auxiliary kind in the class lane (ClassInline or Sidecar, which both keep
+the edge at the inline aux word's address, HF-1300) with a class word set
+(`object_lifecycle::require_class_edge`, which the field slot's missing-class check
+shares). A receiver the record can never hold takes the generic read and never reads or
+moves the record: an exact builtin (`dict`, `str`, `range`), including an exact tuple too
+large for a size class, whose sidecar class word is zero. The runtime fills a record only
+for a ClassInline receiver, so a sidecar receiver with a class reaches the helper and
+moves the record to `Generic`. A first test took the class lane alone and read no class
+word; a 220,000-item tuple then reached the helper on every read (+14 Ir per item on a loop that alternates a tuple and
+a dict). The test costs a shift, a compare and a branch on a builtin's miss, plus a header
+reload where the list arm's header read does not reach the miss (+4.0 Ir per item on the
+startup read, LLVM) or one more stack reload in the loop (+6.1 on a dict read, LLVM). A first design filled the record with the builtin
+type's own subscript entry. Measured on the farm, that hit removed at most 12 instructions
+per read (the `molt_index` wrapper and its type switch) and its guard cost about 23, so the
+builtin entry was deleted with the record's type id word (ABI revision 85).
+
+**The record's states** (`molt_codegen_abi::method_site::MethodSiteState`, read from the
+class word; `runtime_abi.toml` owns both sentinels):
+
+```text
+  Empty                                     -> Mono(receiver class, entry)
+  Mono(C), receiver of C, C's layout changed -> Mono(C, re-resolved entry)
+  Mono(C), a receiver of any other class    -> Generic
+  a receiver whose entry no record holds    -> Generic
+  Generic                                   terminal
+```
+
+The entry is the compiled entry of the plain `__getitem__` function the receiver's class
+holds. Any other receiver with a class edge (a foreign object, an immutable builtin class,
+a `staticmethod` or callable `__getitem__`, a header with a side-car class edge) moves the
+site to `Generic`. A site that reads a `dict` and a user class keeps `Mono` for the class.
+
+The machine has no counter and no heuristic. A site that sees one class keeps its entry.
+A site that sees a second class pays one miss and then the generic read plus one compare
+for the rest of the run. Neither a flip-flop nor a class seen once at start-up pays the
+miss per call. A bounded polymorphic state between `Mono` and `Generic` needs a census of
+sites that see exactly 2 to 4 classes; without that count it is not built.
+
+**Census (2026-12-16): no polymorphic state.** Every subscript load `a[k]` in the program
+and in every pinned CPython 3.15.2 Lib module imported from source was rewritten to record
+`type(a)`, and the programs ran under CPython 3.15.2. A class counts for the record only
+when it reaches the record, that is when the list and tuple arms do not serve it, and only
+when its header carries a class edge (a class outside `builtins`):
+
+| Corpus | Loads | Reach the record | Sites with 1 class | Sites with 2 to 4 | Loads off the dominant class |
+| --- | --- | --- | --- | --- | --- |
+| `tests/benchmarks`, 68 programs | 3,024,431 | 745,637 (24.7%) | 19 | 0 | 0 |
+| `tests/differential` stdlib, basic and pyperformance, 3,463 programs | 711,124 | 371,422 (52.2%) | 2,263 | 8 | 23 (0.003%) |
+
+The census counted an exact `dict` with the classes; the record no longer sees it, so the
+counts are an upper bound.
+
+The 2-to-4 sites are tests that feed one site several mapping classes on purpose
+(`string.Template` lookups, `copy` memos, this section's own differential). A polymorphic
+state would serve 23 loads in 711,124. The count is not material, so `Generic` stays the
+second state.
+
+The census did not count Django, SQLGlot, Jinja2 or tinygrad. None is installed for
+CPython 3.15.2 on this host, and installing them would add packages outside the project
+environment, which needs owner approval. Four benchmarks did not run under CPython because
+they call Molt intrinsics, and `html5lib` and `sqlglot` benchmarks need those packages.
+
+`molt_codegen_abi::method_site::generate_operator_item_get` composes the list item read,
+the class-edge test, the state check and `generate_special_site_call`, so both native
+backends and the LLVM wasm32 target emit the same body and select only instructions. The miss is not `molt_method_site_load`.
+
+**Instance attributes, second consumer.** Inside `Ints.__getitem__`, `self` is an `Ints`
+or a subclass. The closed world names every class in that family. When each class in the
+family stores `_items` at the same field offset, and no writer installs a data descriptor,
+`__getattribute__` or `__getattr__` that covers `_items`, the load is a fixed-offset field
+read with no guard (call_anatomy 4.5a). That is a proven site, not a cache. The rule is
+section 5.12's: a slot whose writers the closed world names carries their join. When any
+condition fails, the site keeps the attribute IC, and the report names the class or writer
+that refused it.
+
+**What it deletes.**
+
+- Per item at a hit: the special-method lookup, the bound-method allocation and its free,
+  the generic call dispatch, and the `_items` IC call.
+- In source: the ABI generator's second copy of the lookup order. The lookup words in
+  `runtime_abi.toml` now order the generated constants. The shared call body splits into
+  its admission and its dispatch, which the method call and the operator site share. The
+  generic entries stay: they are the miss path and serve every other site.
+
+**Measurement.** The p4c mixin kernel (`Ints(Sequence)`, `count`), callgrind instructions
+per item ((Ir at 220,000 - Ir at 20,000) / 200,000), LLVM and Cranelift release, with output
+equal to CPython:
+
+- `allocate_bound_method` and `molt_index` execute 0 times per item on the hit path
+  (call census).
+- The three groups (4,236 of 8,984) fall by the lookup, bind, allocation and dispatch they
+  contain. The frame and exception-scope entry (1,081) stays, because the callee's frame
+  is observable in a traceback. A remaining instruction names its observable or is a defect.
+- Builtin receivers do not regress: `bench_sum_list` and a `list` subscript loop stay
+  within noise.
+- Distinct case: one differential rebinds `Ints.__getitem__` after the site has hit, and
+  installs a `staticmethod` and a callable instance as `__getitem__`. Each takes the miss
+  path with CPython's result. `subscription_protocol_authority.py` already covers instance
+  attributes, which a special lookup never reads, and a broken descriptor.
+
+**Order.** Subscript first, because the mixin pays on it. `len`, `iter` and `contains`
+follow as rows in the same table. `next` and binary ops already avoid the bound method, so
+they come last and are measured before they move.
+
+### 5.14 Slot facts: the writers of a class's special method (design 2026-12-16)
+
+**The fact.** `SpecialWriters(F, m)`: for a class family `F` (a class and its subclasses in
+the closed world) and an operator method `m` (`OperatorMethod`), the set of ops that can
+write `m` into the namespace of a class in `F`, or `__class__` on an instance of one. It
+is slot fact (A) of section 5.12 for a class-attribute slot. The lattice has three
+points: `None` (no writer outside the class bodies), `Known(ops)` (a finite set of
+attributed ops) and `Open(op)` (an op whose target or name the program does not name).
+The join is set union, and `Open` absorbs everything.
+
+**Consumers.** First, the diagnostic view: under `MOLT_INLINE_STATS=1` the type-flow
+report prints one `[type-flow-guard]` line per operator method
+(`type_flow/writers.rs`). It names the writer ops that keep
+the layout-version check, or the op that opened the set. Second, the proven tier
+(not built in this slice): `None` on a closed family lets an operator site whose receiver
+is proven in `F` drop the layout-version check. The record is shaped for it now: keyed by
+`(ClassId, OperatorMethod)`, with the op identity of each writer.
+
+**Keys are typed.** The method is the generated `OperatorSiteMethod` enum and the class is
+`ClassId`. The op_kinds schema spells each method's name once
+(`OperatorSiteMethod::special_name`). The site record's image and this fact both read
+that name, so `molt-codegen-abi` holds no second spelling. Each body looks the name up in
+its interner once, and each store is matched by `TirNameId`.
+
+The openers come from one authority, the Python callback sites of
+`call_sites::visit_sites`, which the call graph also reads. A callback site whose target
+is not a body of the module opens the set. The report names one of three reasons:
+
+- a store or delete whose name is computed: `setattr` or `delattr`, or a name that is not
+  constant, lowered to `SetAttrName` or `DelAttrName`;
+- a native call;
+- any other callback with no proven body: an unproven call, a dynamic builtin, an implicit
+  special-method dispatch or a truth test. Each can reach a callable stored on a class.
+  That includes `setattr` itself (`__setitem__ = setattr` makes `c[k] = v` a computed
+  store), `type.__setattr__` and a metaclass `__setattr__` or `__delattr__`.
+
+The first version listed four call opcodes by hand. It missed the implicit dispatches, and
+the structural audit flagged the list. A callback site whose target is a compiled body
+opens nothing. That body is folded too, so its writes count where they occur. The
+class-creation hooks fall under these rules:
+
+- `__set_name__` runs on each descriptor with the owner class. A write it makes is an op
+  in its compiled body, so it is covered; native code there is a native call.
+- `__init_subclass__` runs with the new class. Its writes are ops in its body, so it is
+  covered.
+- A class decorator receives the built class. Its writes are ops in its body, so it is
+  covered. When it returns another object, the name binds that object, and the decorated
+  class's family keeps its own writers.
+
+A class-dict write through `vars(C)` or `C.__dict__` is not a writer: CPython returns a
+read-only `mappingproxy`, and the write raises `TypeError`.
+
+**Attribution.** No proof names a class object today: `TirType::Class` and the exact
+proof's `Class` mean an instance. So a constant-name store of `m` on any receiver
+contributes to every family. That is sound and coarse. Precision comes from one new exact
+kind, `ClassObject(ClassId)`, on the existing exact proof. Its producer is the class
+statement's result, and module cells carry it once section 5.12 slice 1 lands. With it,
+`Base.__getitem__ = f` contributes only to the family of `Base`. A `__class__` store
+contributes to the families of both the old class and the new class.
+
+The coarse result is acceptable for this slice only because nothing reads `None` yet: the
+guarded operator site keeps its layout-version check whatever this fact says. The report
+counts how many families are open and why. Those counts on `html5_document` and a
+dataclasses program are the measured case for `ClassObject(ClassId)`. That proof is the
+next slice of this fact. It comes after the container proof (HF-1141 part 1) lands, and
+module cells carry it (section 5.12).
+
+**Mechanism.** It is a fold over the program's ops, beside `FieldFacts::solve`
+(`type_flow/fields.rs`), in the same module phase. It is not a fixpoint: a writer set
+depends on no other writer set, only on the receiver proofs that the exact solver already
+computes. The approved fact framework (one lattice interface, one sparse solver, one record
+per value) has no code yet. When it lands, this fact becomes one of its lattice
+instances, and this fold becomes its transfer function. No second solver exists before
+then.
+
+**One authority.** This is the same fact as the Python front's `definition_exposed`,
+`mutated_classes` and `custom_metaclass` (`src/molt/frontend/class_model.py`,
+`analysis_collect_static.py`), at a finer key. The front answers per class, for every
+name; this answers per class family and method. Until the front is deleted, both exist.
+The Rust fact must agree with the front on the differential corpus: Rust never reports
+`None` for a family that the front marks exposed or mutated. The families are exactly
+the classes the front stamps closed (`ExactMembers`), so every family the report shows as
+known or open is a class where the two disagree. The report gives that count and names
+the first class.
+The front's three fields are deleted with the front (section 5.12, "What each front end
+must emit"); they are not ported.
+
+**What it deletes.** In this slice, the second spelling of each operator method's name
+(`OperatorMethod::name` in `molt-codegen-abi`). The proven tier deletes the layout-version
+load and compare at every proven operator site. The class-object proof, when added,
+replaces the front's `_class_mutation_targets` receiver resolution.
+
+### 5.15 Fact-loss inventory (first version, 2026-12-16)
+
+**Owner rule, 2026-12-16:** "It should not be losing facts or IR. It should be fully
+leveraging all." This section lists every place where the compiler has a fact and a
+later stage does not use it. Each row is one mechanism, with all of its sites. A row
+names the fix mechanism only; no row is a fix. "Measured" means a run produced the
+number. "Read-only" means the row comes from reading the code at b47fa4140b. Rows are
+ranked by executed cost where we have it, then by static site count.
+
+| # | Fact | Producer | Boundary where it is lost | What the consumer does instead | Evidence | Mechanism that carries it | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | The value a slot holds: a module cell, a class attribute, a special method, or an instance attribute on a receiver that is not exact | Every writer of the slot. Type flow joins them only for exact instance fields (`type_flow/fields.rs`) | `StaticCellLoad`, `GlobalSlotGet` and class-attribute loads produce `DynBox` | Generic iterator step, generic binary op, `lookup_special_method` + `descriptor_bind` + `call_callableN` | Module list loop 1,606.2 Ir/item against 71.6 in a function (p7). Mixin 8,984 Ir/item, 4,236 of them on one special-method call (p4c). 38 of 1,113 stdlib loops and 3 of 160 census loops are module-level | The slot writer-set rule (sections 5.12 to 5.14) on the fact framework | Measured |
+| 2 | One loop consumes the generator object | Generator fusion's recognizer (`generator_fusion/recognize.rs:70`, `PollRefusal`) | Recognition refuses the poll | It allocates the generator and polls it once per item | r1 census at e9c4cb1e9e: 596 refused polls, 20 fused. No GetIter 418, repeated iterator frame 60, boxed IterNext 42, try/except handler 36, missing async-work observation 16, AllocTask 10, cell prologue 6. These are static site counts | A consumer that is not a `for` loop (`any`, `all`, `sum`, `list(...)`) gets a consumer loop; that is the held front slice 3d280385b6. The other classes each need their own fact (handler-region and observation facts) | Measured (static) |
+| 3 | No writer outside the class bodies changes the method | The class stamp's closed bit; section 5.14 `SpecialWriters` | The method-site guard does not read either one | Each call checks the class word and the layout version | Mixin: attribute lookup and bind 2,371 Ir/item, call dispatch 957 (p4c) | The proven tier: an empty writer set on a closed family drops the version check (section 5.14) | Measured (cost); read-only (cause) |
+| 4 | Exact container kind of an argument | `ExactResult` proof, which now covers List, Tuple, Dict and Set (HF-1141 part 1) | `ArgKind::of` maps every container to `Dyn` (`type_flow/sites.rs:262-287`). `ArgKind::meet` maps any two different kinds to `Dyn` | The callee clone takes the generic path for each container parameter | Read-only. No site count yet | Add the container kinds to `ArgKind`, from the same lattice as `ExactResult` (HF-1141 part 2) | Read-only |
+| 5 | The callee's result type, at a call to a body that cannot be specialized | Type flow's context solve | `decide` takes the callee's return type only when the callee is specializable or its result is not used. Otherwise it uses the caller's own result fact (`type_flow/mod.rs:433-441`) | The result stays as wide as the caller's local fact | Read-only | One return summary per body, read at every call site, cloned or not | Read-only |
+| 6 | The callee cannot raise, runs no callback, allocates nothing, and does not retain an argument | The callee's body; `FunctionSummary` (`no_alloc`, `noncapturing_parameters`) | `CallFacts::no_throw` comes from the operation's contract, never from the callee. The precise table is built only for FactGraph: "Ordinary code generation does not build these tables" (`call_facts.rs:3-6`, `:17-21`) | A pending-exception check after every compiled call; reference counts kept around the call | Read-only | Bottom-up callee summaries written onto the call op as `Nothrow` and `CallbackFree` proofs, through the one solver | Read-only |
+| 7 | Type at a join of more than three types, or of two different classes | Each incoming value's exact type | `TirType::meet` widens a union of more than 3 members to `DynBox` and keeps no common base (`types.rs:83-165`). Union order is by `Debug` text | Generic ops after the join | Read-only | A class-family lattice element (the common closed base) and a bounded union that keeps the outer kind | Read-only |
+| 8 | Per-attribute writers of a class; layout facts from the Python front | `definition_exposed`, `mutated_classes`, `custom_metaclass` (front) | They reach TIR as one closed bit on the class stamp. A name hint is never class identity (D6, `types.rs:212-221`), which is correct | Whole-class decisions; per-slot facts are re-derived in Rust (section 5.14) | Read-only | The Rust front emits typed slot stamps. The front's fields are deleted at the cutover (section 5.12) | Read-only |
+| 9 | Releasing an instance runs no finalizer, when a field holds a builtin container or a union | `ExactResult` container proofs; field facts | `release_observability.rs:294-303`: any field type other than a quiet class or a scalar is `HoldsInexactValue` | The DecRef keeps the observable release path | Read-only | A quiet-class rule over container kinds. A builtin container is quiet when its element fact is quiet, and the element fact is a later fact (section 5.12, step 1) | Read-only |
+| 10 | The proofs on a TIR op, after the optimizer | Every pass that marks a proof | `finalize_simple_ir_drops_with_tir_custody` re-lifts SimpleIR to TIR when a body is missing from custody (`drop_phase.rs:1413-1434`). `OpIR` has no field for `ExactResult`, `ExactResultRange`, `InlineInt`, `Nothrow`, `CallbackFree`, `I64Exact` or `ReleaseUnobservable`. It keeps `type_hint` text, `bce_safe` and `stable_instance_class` (`op_fields_generated.rs:12-36`) | The re-lifted body starts again from hints | Read-only. When a body misses custody is not counted | Final TIR is the only carrier to the backends; delete the SimpleIR carrier and the re-lift | Read-only |
+| 11 | Whether a proof holds, in the checked build | Every proof | The witness checks `ExactResult` only for Bool, None and F64 (`proof_witness.rs:189-200`). `no_overflow`, `release_unobservable` and `index_in_bounds` are "pending" (`op_kinds.toml` `[[proof_witness]]`) | A false proof of a class, str, big int or container kind, a no-overflow claim, a release claim or a bounds claim goes unchecked | Read-only | Class-word witnesses (the same load the method-site guard makes) and length-word witnesses | Read-only |
+| 12 | A method load's callee, at a receiver that is exact | `exact_receiver_fields` (`Refusal`: 13 kinds, `exact_receiver_fields.rs:58`) | The load is refused (`NotPublished`, `NoCellStorage`, `PairShared`, `StampBeforePublication`, ...) | Runtime method lookup and bind | Read-only. The per-site report exists (`MOLT_INLINE_STATS`); counts were not collected | One count per refusal kind in the census; then a mechanism per leading kind | Read-only |
+| 13 | A field's type | `FieldFacts::solve` (`FieldRefusal`: 13 kinds, `type_flow/fields.rs:57`) | The field load stays `DynBox` | Generic ops on the loaded value | Read-only. Counts not collected | The same as row 12 | Read-only |
+| 14 | SSA values across a module chunk boundary | Megafunction split (`SplitRefusal`, `megafunction_split.rs:514-525`) and the front's chunking switch, which turns module deferral off (`statement_scope.py`) | Values cross a chunk as cell writes and reads | A cell write per iteration and a cell read with no fact (row 1) | r1 placed 6 of its lost fusion sites in module-level chunks | Cells as frame homes (section 5.12, slice 2) and row 1's facts across chunks | Read-only |
+
+**Refusal families not yet walked by count.** Each pass already names its refusals in a
+typed enum, so each enum is one row's site list. The count is still to come:
+`FrameStateRefusal` (21 kinds, `call_facts/model.rs:91`), `EscapeRefusal` (23,
+`partial_escape/mod.rs:224`), `checked_int_loops::Refusal` (8), `poll_strip_mining::Refusal`
+(15), `tuple_unroll::Refusal` (10), `pair_unpack::Refusal` (6),
+`local_raise_transfer::Refusal` (9), `KeywordRefusal` (9), `captured::Refusal` (5),
+`LoopFactRefusal` (3), `CheckedResultRefusal` (3) and `RepairRefusal` (5). Next step: one
+census run prints each enum's count per program, with no new tool, through the existing
+reports. Each family whose count ranks gets its own row.
+
+**Walked with no loss found.** TIR serialization in the pipeline cache: no op or function
+fact is `serde(skip)`, so a cached body keeps its proofs (`pipeline_cache.rs:1245`).
+
+**Not walked yet.**
+- LLVM against Cranelift: which proofs each backend reads. Outside the checked-build
+  witness, the shared walker tests only `I64Exact` by proof kind (`codegen_ssa/numeric.rs:87`).
+  Other facts may reach it through op flags or value types; that path is not traced.
+- The WASM target.
+- Runtime entries beyond method sites that re-check a proven kind (for example
+  `molt_index` at a proven list).
+- Module-level type-flow outcomes on a cache hit (`class_fields`, clones).
+- The frontend's emitted hints, by count (`Any` and empty hints).
+- Async and generator state machines past fusion (`FrameStateRefusal`).
+
 ## 6. Expected effect, stated as removed runtime calls
 
 The measure is runtime calls executed per iteration in a sampled profile (AGENTS.md, closed

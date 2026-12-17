@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
 
 # The thresholds and their overrides: molt.storage_settings.
+GATE_BUILD_BYTES_ENV = "MOLT_GATE_BUILD_BYTES"
 DISK_GUARD_HIGH_WATER_ENV = "MOLT_DISK_GUARD_HIGH_WATER_GB"
 DISK_GUARD_TARGET_ENV = "MOLT_DISK_GUARD_TARGET_GB"
 SCRATCH_BUDGET_ENV = "MOLT_SCRATCH_BUDGET_GB"
@@ -92,18 +93,29 @@ class DiskCapacityProbe:
 
 
 @dataclass(frozen=True, slots=True)
+class BatchReservation:
+    """Private bytes committed for the lifetime of a farm worker lease."""
+
+    bytes: int
+
+    def __post_init__(self) -> None:
+        if self.bytes <= 0:
+            raise ValueError("farm reservation must be positive")
+
+
+@dataclass(frozen=True, slots=True)
 class DiskCapacityReceipt:
     """Successful admission with a base requirement and per-path observations."""
 
     required_bytes: int
     probes: tuple[DiskCapacityProbe, ...]
 
-    def below_reclaim_target(self, path: Path, env: Mapping[str, str]) -> bool:
+    def below_reclaim_target(self, path: Path, target_bytes: int) -> bool:
         """Use the admitted volume observation without another disk probe."""
         return any(
             probe.requested_path == path
             and probe.available_bytes is not None
-            and probe.available_bytes < reclaim_target_bytes(env)
+            and probe.available_bytes < target_bytes
             for probe in self.probes
         )
 
@@ -507,12 +519,16 @@ def _capacity_roots(
     artifact = artifact_root.expanduser().resolve()
     hot = hot_state(artifact)
     workspace = run_workspace(env)
-    if workspace is not None and not (
-        workspace.parent.is_relative_to(artifact)
-        and workspace.parent.is_mount()
-        and workspace.parent != artifact
-    ):
-        workspace = None
+    # A gate owns a child of the run directory. Resolve the run boundary
+    # at the mounted slot so a reader can also use a sibling's target.
+    while workspace is not None:
+        parent = workspace.parent
+        if parent == artifact or not parent.is_relative_to(artifact):
+            workspace = None
+        elif parent.is_mount():
+            break
+        else:
+            workspace = parent
     return CapacityRoots(
         artifact,
         None if hot is None else replace(hot, root=hot.root.resolve()),
@@ -640,6 +656,7 @@ def build_capacity_shortfall(
     artifact_root: Path | None = None,
     measure_free_bytes: FreeSpaceMeasurement | None = None,
     committed_bytes: int = 0,
+    backing_commitment_bytes: int = 0,
     growth_bytes: int | None = None,
 ) -> DiskCapacityReceipt | DiskCapacityError:
     """The one build-capacity predicate: the receipt, or the rejection.
@@ -650,15 +667,25 @@ def build_capacity_shortfall(
     """
     write = HOST_STORAGE.declared_write_reserve.bytes + (growth_bytes or 0)
     charge = minimum_headroom_bytes(env) if growth_bytes is None else write
+    roots = _capacity_roots(env, artifact_root)
+    if roots.workspace is not None:
+        view = os.environ if env is None else env
+        estimate = view.get(GATE_BUILD_BYTES_ENV)
+        if estimate is not None:
+            if not estimate.isdecimal() or not 0 < int(estimate) <= MAX_SUPPORTED_BYTES:
+                raise ValueError(f"invalid {GATE_BUILD_BYTES_ENV}")
+            # The gate owns the whole build, including nested Cargo profiles.
+            # Keep the independent backing and peer charges on the host.
+            write = HOST_STORAGE.declared_write_reserve.bytes + int(estimate)
     try:
         return _require_capacity(
             paths,
-            required_bytes=charge + committed_bytes,
+            required_bytes=charge + committed_bytes + backing_commitment_bytes,
             purpose="build",
             workspace_bytes=write + committed_bytes,
             remedy=_BUILD_REMEDY,
             measure_free_bytes=measure_free_bytes,
-            roots=_capacity_roots(env, artifact_root),
+            roots=roots,
         )
     except DiskCapacityError as error:
         return error

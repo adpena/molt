@@ -169,7 +169,11 @@ This is the main pass. Structure:
 //! Generator fusion pass — TIR coroutine-frame elision.
 //! ...
 
-pub struct FusionStats { pub frames_elided: usize, pub yield_sites_spliced: usize }
+pub struct FusionStats {
+    pub fused_polls: Vec<(String, String)>, // (poll, consumer), one per elided frame
+    pub yield_sites_spliced: usize,
+    // ...
+}
 
 /// A recognized fusion candidate within a caller function.
 struct FusionCandidate {
@@ -338,16 +342,16 @@ No legacy is deleted until the replacement is verified. No dual paths are introd
 ### Rust unit tests (in `generator_fusion.rs` `#[cfg(test)]` section)
 
 **Test 1: `simple_generator_no_yield_not_fused`**
-A TirModule with a poll function that contains zero `StateYield` ops. `run_generator_fusion` returns `frames_elided=0`. The caller is unchanged.
+A TirModule with a poll function that contains zero `StateYield` ops. `run_generator_fusion` returns no `fused_polls`. The caller is unchanged.
 
 **Test 2: `single_yield_single_consumer_fused`**
 Hand-build a minimal TirModule:
 - Caller: `alloc_val = AllocTask("gen_poll", size=8)` → `iter_val = GetIter(alloc_val)` → loop header with `IterNextUnboxed(iter_val) → (elem, done)` → `CondBranch(done, exit, body)`
 - `gen_poll`: entry → init slot 0 → `StateYield(pair_0, next_state=1)` → Return; resume_1 → `StateYield(pair_1, next_state=2)` → Return; state_2 → Return exhausted
-- After fusion: `frames_elided=1`, no `AllocTask` op in caller, no `GetIter`, no `IterNextUnboxed`. Caller has a `Switch` on `state_phi`. `verify_function` passes.
+- After fusion: one `fused_polls` entry, no `AllocTask` op in caller, no `GetIter`, no `IterNextUnboxed`. Caller has a `Switch` on `state_phi`. `verify_function` passes.
 
 **Test 3: `generator_with_escaping_frame_not_fused`**
-Caller stores `alloc_val` into a list before the `GetIter`. `run_generator_fusion` bails (`frames_elided=0`).
+Caller stores `alloc_val` into a list before the `GetIter`. `run_generator_fusion` bails (no `fused_polls`).
 
 **Test 4: `recursive_poll_not_fused`**
 `gen_poll` has a `Call` back to itself. `is_poll_fusable` returns false.

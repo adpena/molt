@@ -232,7 +232,15 @@ The host reserve and live free-memory check still apply. Release the grant
 at each batch boundary so a waiting build can acquire capacity that later
 gates do not need.
 
-**Native corpus (2026-12-15).** Give the batch its own grant. The existing
+**Native corpus (2026-12-16).** The full corpus is a separate keyed action.
+The trunk verdict keeps changed-program comparisons and the selected smoke
+tests. Split out the full run before scheduling their backend producers.
+Its command still fails on any resolved failure. Compare published program
+outcomes with the previous measured commit. A newly lost pass stops the line
+and identifies the intervening commits. Existing failures stay red in the
+ledger. A partial result cannot replace a completed measurement.
+
+Give the batch its own grant. The existing
 process pool distributes the files across at most the granted CPUs. Each
 worker closes its compiler before exit. The differential scheduler may
 reduce concurrency for memory or disk pressure. A replay alone requests
@@ -516,19 +524,14 @@ The driver creates, provisions and retires each lane.
   selected root; otherwise selection keeps path order. Protected registrations
   reserve their numbers. This preserves a selected checkout's artifact namespace
   without weakening provisioning or build identity checks, and starting a lane
-  still consumes an active WIP position. Detach is the availability commit
-  point: a new lane may claim the slot while the old lane finishes deleting its
-  refs and closing its record, with no further checkout mutation by retirement.
+  still consumes an active WIP position.
+  An active coordination record reserves its path through retirement. Reuse
+  of a detached checkout requires evidence that no process works inside it.
+  Start reports independent admission failures together.
   `lane retire <slug>` requires landing or supersession evidence (§4a).
-  It deletes the branches, detaches the
-  clean slot at main and closes the record; the slot keeps its checkout state
-  for the next lane (HF-491). A long-lived monorepo checkout and Bazel's
-  per-workspace output base keep build state the same way: the build keys it
-  by checkout path (Cargo fingerprints and sccache keys hold absolute paths),
-  so a fresh path per lane rebuilt everything cold. `tools/drift_harvest.py`
-  counts a free slot as neither live nor prunable. A lane recorded before
-  slots existed keeps the old retirement: its worktree and checkout state
-  (HF-313) are removed. `lane list` shows each
+  It removes the clean worktree and its checkout state (HF-313), deletes
+  the branches and closes the record. A dirty checkout or a caller inside
+  it blocks retirement. `lane list` shows each
   lane's state. The queue automatically retires each managed lane it lands,
   including requests already represented on main. Enrollment transfers a clean,
   exact tip/path under its existing coordination record; the owner stops editing.
@@ -919,26 +922,27 @@ One runner owns main. Agents enqueue and continue.
 - **Design.** `molt_dev.py land` checks the lane, runs its precheck, and
   writes one request under `<git-common-dir>/molt/landing-queue/`, then
   returns. It first applies the lane plan's `repair` steps and commits what
-  they change, so a stale projection never reaches a gate. The precheck then
-  runs, in the lane, the selected gates that only read the candidate's files
-  (`SelectedGate.static`: toolchains within `PRECHECK_TOOLCHAINS`, not a
-  pytest session) and the try run (`SelectedGate.try_run`: the dependency
-  graph's presubmit cohorts and the gates of `precheck = true` rules, such as
-  changed-crate Clippy; `tools/molt_dev_precheck.py`) within
-  `PRECHECK_BUDGET` (the static gates run to their verdict outside it; the
-  budget clock starts with the try run; repairs are unbounded and outside the
-  try-run budget), so a lint, format, generator, policy or direct-reader
-  test failure costs that lane alone instead of a batch run; GitHub's merge
-  queue likewise admits only changes whose required checks passed, Zuul runs
-  its check pipeline before its gate pipeline, and Chromium's commit queue and
-  Google's TAP run a fast presubmit of affected targets. The budget cancels
-  what is still running, names every refused gate and queues the lane, as a
-  disk-capacity refusal of the try run does; the batch still runs every gate.
+  they change. Queue admission checks the static gates. The consumer gate
+  gives early feedback on changed tests, direct readers and reached Cargo
+  cells. The batch owns the remaining tests and checks on the merged tree.
+  A failure first visible there costs a failed batch and bisection for a
+  multi-lane batch. A failing singleton needs a repair and a fresh request.
+
+  On 8ee20c6f the consumer executed 22 gates, precheck reused 22, the try
+  run executed one (1.3 gate-seconds), and the batch executed two. Removing
+  that speculative execution would take 25 executions to 24. On 8389857fe6
+  the consumer executed 38 plus 17 for relocking, precheck executed 27,
+  and the batch executed 82. The try run selected 33 gates and was stopped
+  after 600 seconds. Its completed count is unknown. Neither run blocked
+  submission or exposed a failure. The second had at least 164 executions
+  outside the try run. These are historical counts, not timing forecasts.
+
   The repair commit runs the installed hooks, takes only the lane's own diff
   and declared generator outputs, and is refused for a branch that a pending
   request pins. `--no-precheck` skips repairs and precheck.
-  `--precheck-only` runs it and stops: nothing is queued and no runner
-  starts, so a worker proves its handoff on the landing path itself.
+  `--precheck-only` adds the try run for a worker handoff. Its budget
+  starts after static checks. A capacity refusal or cancellation stops
+  the handoff. It queues nothing and starts no runner.
   `--static-only` repairs and runs only the static gates, the cheap
   deterministic tier (rustc's `x.py test tidy`, Chromium's upload
   presubmit). `--fast` is the integrator's push (section 9). `land`
@@ -1051,8 +1055,12 @@ For the performance methodology lock, the resolver first merges the authored
 TOML scope with Git. The hash is recomputed after the affected generators run,
 so it locks the exact merged sources and their regenerated projections. If both
 parents independently changed compatibility and recorded different hashes, the
-merged methodology receives a new version. An unresolved authored conflict
-leaves the merge pending.
+merged methodology receives a new version. A parent that restores an older
+version also changes compatibility. Choose one above the base and both
+parents so a rollback cannot reuse a historical comparison class. On
+1f52b8dad1 the base was v231 and the two parents recorded v230 and v231.
+The former refusal left a second 17-gate run (37 seconds) to record v232.
+An unresolved authored conflict still leaves the merge pending.
 
 Any source conflict leaves the merge and its index unchanged. An excluded
 generator conflict names its producer and manifest reason. Generator errors

@@ -48,7 +48,7 @@ struct Machine {
     words: HashMap<u64, u64>,
     locals: Vec<u64>,
     events: Vec<Event>,
-    bailed: bool,
+    exits: crate::frame_record::InterpretedExits,
 }
 
 impl Machine {
@@ -59,7 +59,7 @@ impl Machine {
             words: HashMap::new(),
             locals: Vec::new(),
             events: Vec::new(),
-            bailed: false,
+            exits: Default::default(),
         };
         machine.write_header(HeaderAuxKind::ClassInline);
         // The class word carries an ownership tag in its low bits.
@@ -119,7 +119,7 @@ impl Machine {
 
     fn load(&mut self, receiver: u64) -> u64 {
         self.write(SELF_OUT, 0, 0);
-        generate_method_site_load(self, RECORD, receiver, SELF_OUT, |b| {
+        generate_method_site_load(self, RECORD, receiver, SELF_OUT, |b, _| {
             b.events.push(Event::Cold);
             b.write(SELF_OUT, 0, crate::loaded_method_null_bits() as u64);
             COLD
@@ -169,14 +169,14 @@ impl WordBuilder for Machine {
 
 impl crate::thread_record::RecordWordBuilder for Machine {
     fn load_word(&mut self, address: u64, offset: i32) -> u64 {
-        if self.bailed {
+        if self.exits.failed() {
             0
         } else {
             self.read(address, offset)
         }
     }
     fn store_word(&mut self, address: u64, offset: i32, value: u64) {
-        if !self.bailed {
+        if !self.exits.failed() {
             self.write(address, offset, value);
         }
     }
@@ -193,7 +193,7 @@ impl FrameBuilder for Machine {
         self.locals.len() - 1
     }
     fn set(&mut self, local: usize, value: u64) {
-        if !self.bailed {
+        if !self.exits.failed() {
             self.locals[local] = value;
         }
     }
@@ -201,7 +201,7 @@ impl FrameBuilder for Machine {
         self.locals[local]
     }
     fn load_header_u32(&mut self, pointer: u64, offset: i32) -> u64 {
-        if self.bailed {
+        if self.exits.failed() {
             return 0;
         }
         u64::from(self.read(pointer, offset) as u32)
@@ -210,12 +210,12 @@ impl FrameBuilder for Machine {
         left.wrapping_add(right)
     }
     fn retain(&mut self, bits: u64) {
-        if !self.bailed {
+        if !self.exits.failed() {
             self.events.push(Event::Retain(bits));
         }
     }
     fn release(&mut self, bits: u64) {
-        if !self.bailed {
+        if !self.exits.failed() {
             self.events.push(Event::Release(bits));
         }
     }
@@ -225,20 +225,47 @@ impl FrameBuilder for Machine {
     fn exit_slow(&mut self, _base: u64) {
         unreachable!("a method site links no frame")
     }
-    fn attempt(&mut self, fast: impl FnOnce(&mut Self), slow: impl FnOnce(&mut Self)) {
-        assert!(!self.bailed, "an attempt nested in a failed fast path");
+    fn attempt_exits<E: crate::frame_record::AttemptExit<u64>>(
+        &mut self,
+        entry: E,
+        fast: impl FnOnce(&mut Self),
+        mut slow: impl FnMut(&mut Self, E),
+    ) {
+        self.exits.open(&entry);
         fast(self);
-        if std::mem::take(&mut self.bailed) {
-            slow(self);
+        if let Some(exit) = self.exits.close::<E>() {
+            slow(self, exit);
         }
+    }
+    fn leaving<E: crate::frame_record::AttemptExit<u64>, R>(
+        &mut self,
+        exit: E,
+        region: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.exits.enter(&exit);
+        let result = region(self);
+        self.exits.leave();
+        result
     }
     fn require(&mut self, condition: bool) {
         if !condition {
-            self.bailed = true;
+            self.exits.fail();
+        }
+    }
+    fn abandon(&mut self) {
+        self.exits.fail();
+    }
+    fn dispatch(&mut self, value: u64, cases: &[u64], mut arm: impl FnMut(&mut Self, usize)) {
+        if self.exits.failed() {
+            return;
+        }
+        match cases.iter().position(|&case| case == value) {
+            Some(index) => arm(self, index),
+            None => self.exits.fail(),
         }
     }
     fn if_then(&mut self, condition: bool, then: impl FnOnce(&mut Self)) {
-        if condition && !self.bailed {
+        if condition && !self.exits.failed() {
             then(self);
         }
     }
@@ -248,8 +275,12 @@ impl FrameBuilder for Machine {
 }
 
 impl MethodSiteBuilder for Machine {
+    type Record = u64;
+    fn record_address(&mut self, record: u64) -> u64 {
+        record
+    }
     fn call_entry(&mut self, entry: u64, self_word: u64, args: &[u64], defaults: &[u64]) -> u64 {
-        if self.bailed {
+        if self.exits.failed() {
             return 0;
         }
         let handoff = self.read(THREAD, THREAD_RECORD_PENDING_INVOCATION_OFFSET);

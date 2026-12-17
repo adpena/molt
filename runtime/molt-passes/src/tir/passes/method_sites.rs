@@ -12,6 +12,11 @@
 //! both ops through the shared `molt_codegen_abi::method_site` generators
 //! against that record. A call whose pair comes from elsewhere (a
 //! zero-argument `super()` load) keeps the runtime call.
+//!
+//! An operator that calls a special method on its receiver's type (`Index`
+//! calls `__getitem__`, design 78 section 5.13) is one op that loads and
+//! calls, so it gets its own index. The walker decides whether its receiver
+//! needs the record; an unused index emits nothing.
 
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::tir::op_routing::MethodSiteId;
@@ -20,7 +25,10 @@ use super::PassStats;
 use crate::tir::function::TirFunction;
 use crate::tir::ops::OpCode;
 use crate::tir::values::ValueId;
-use molt_ir::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
+use molt_ir::tir::op_kinds_generated::{
+    MethodLookupRule, OperatorSiteMethod, opcode_method_lookup_rule_table,
+    opcode_operator_site_method_table,
+};
 
 /// The loads a method site serves: ordinary lookup, and the type-only
 /// lookup of a special method (the site's record carries which).
@@ -29,6 +37,11 @@ fn is_site_load(opcode: OpCode) -> bool {
         opcode_method_lookup_rule_table(opcode),
         MethodLookupRule::Own | MethodLookupRule::Special
     )
+}
+
+/// An operator whose special-method call a site record serves.
+fn is_operator_site(opcode: OpCode) -> bool {
+    opcode_operator_site_method_table(opcode) != OperatorSiteMethod::None
 }
 
 /// Number `func`'s method sites. Requires: the module phase is done and
@@ -40,10 +53,9 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     // emitted code, are the same in every process.
     let mut block_ids: Vec<_> = func.block_ids().collect();
     block_ids.sort_unstable();
-    let numbered = func
-        .blocks()
-        .flat_map(|block| &block.ops)
-        .any(|op| is_site_load(op.opcode) && op.method_site().is_some());
+    let numbered = func.blocks().flat_map(|block| &block.ops).any(|op| {
+        (is_site_load(op.opcode) || is_operator_site(op.opcode)) && op.method_site().is_some()
+    });
     if numbered {
         return stats;
     }
@@ -55,6 +67,10 @@ pub fn run(func: &mut TirFunction) -> PassStats {
                 let site = MethodSiteId::from_index(next);
                 op.set_method_site(Some(site));
                 pairs.insert((op.results[0], op.results[1]), site);
+                next += 1;
+                stats.values_changed += 1;
+            } else if is_operator_site(op.opcode) {
+                op.set_method_site(Some(MethodSiteId::from_index(next)));
                 next += 1;
                 stats.values_changed += 1;
             }

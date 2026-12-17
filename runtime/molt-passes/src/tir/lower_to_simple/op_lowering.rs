@@ -387,6 +387,7 @@ fn lower_op(
         | OpCode::LoadPackedBuffer2d
         | OpCode::StorePackedBuffer2d
         | OpCode::ProbeInlineField
+        | OpCode::SequenceIterStep
         | OpCode::FrameEntryAdmits
         | OpCode::FrameRegionAdmits
         | OpCode::StringLiteralCellReady
