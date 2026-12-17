@@ -2418,6 +2418,32 @@ HF-1189 (2026-12-17) proves it: the own-namespace effect table admits the statem
 program proves `globals` is the builtin, and both initializer emitters lower the admitted list
 (`docs/design/verified_namespace_premises.md`, "Own-namespace effect table").
 
+**What the swallower rule protects, and the facts that would narrow it (design, 2026-12-17).**
+The rule protects one event: a body that fails, a handler that swallows the failure, and a later
+import that runs the body again over the cells the first run already wrote. The event needs the
+module absent from `sys.modules` when the second import starts. A module that is fully initialized
+before a swallowing site can first run is a `sys.modules` hit at that site, and the site cannot
+re-run it. Measured on the with-argparse program at the HF-1189 tip: 50 of 53 modules lose cells;
+44 lose them only to this rule. All 44 cite the computed `__import__` in
+`encodings.search_function` (line 100, under `except ImportError`); 2 also cite `import pwd` in
+`os.path.expanduser` (`os:713`). Two facts free disjoint sets:
+- **Prefix fact.** The key at `encodings:100` is `"encodings." + name`. Its reach is the import
+  closure of the `encodings` package, not every module. The rule ignores the prefix today, so it
+  taints the entry module and `argparse`. With every import at any depth of all 52 `encodings`
+  submodules plus `pwd` as an over-approximation, 13 of the 44 fall outside that closure
+  (`_frozen_importlib`, `argparse`, five `importlib` modules, `json`, `marshal`, the entry
+  module, `shutil`, `textwrap`, `zipimport`). The fact is a string-set prefix, the same mechanism
+  as finite key sets.
+- **Order fact.** A site inside a function runs only after the function becomes callable.
+  `search_function` escapes only through `codecs.register` at line 162, and `expanduser` exists
+  only after `os` finishes. A module in the unconditional top-level import closure of `encodings`
+  or `os` therefore initializes before either site can run. That frees 8 more (`__future__`,
+  `_abc`, `_collections_abc`, `_sitebuiltins`, `abc`, `encodings.aliases`, `os`, `types`). The
+  namespace graph's foreign readers decide whether the function escapes earlier.
+Together they free 21 of the 44. The other 23 are imported both by the program after `encodings`
+and inside the `encodings` closure. They need a dynamic ordering fact: initialized before the
+first codec lookup that misses the codec cache. No static fact proves that today.
+
 **Third consumer: init-dominated cell reads (lane initonce, HF-846, 2026-11-14).** A read of an
 `InitOnce` cell `M.n` in `M`'s own code that runs only after `n`'s one store is one load:
 `StaticCellLoad`, no operands, no unbound test, no retain. Integration decides it
