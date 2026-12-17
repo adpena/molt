@@ -178,6 +178,13 @@ fn run_planned(
     // the normalized op stream so their op indices remain exact.
     let aliases = crate::tir::passes::alias_analysis::build_alias_union_find(func);
     let ownership_root_facts = OwnershipRootFacts::compute(func, &aliases);
+    // A binding view holds no reference, so no release placed below can keep
+    // one alive past its slot's next write. Refuse the body that reads one.
+    if let Some(read) =
+        crate::tir::passes::ownership_lattice_min::expired_binding_view_read(func, &aliases)
+    {
+        panic!("DropInsertion: {}", read.describe(func));
+    }
     let raw_scalars = compute_raw_scalars(func);
     let drop_eligibility = DropEligibility::new(&aliases, &ownership_root_facts, &raw_scalars);
     let canon = |v: ValueId| -> ValueId { drop_eligibility.root(v) };

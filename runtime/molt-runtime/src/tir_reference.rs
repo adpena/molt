@@ -1270,6 +1270,9 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
             _ => return Err("invalid frame write operands".into()),
         };
         self.frames[depth].publications.remove(&address);
+        // Storing a take's result back into its own home revives the views the
+        // take saved. `molt-passes` `ownership_lattice_min::view_lifetime`
+        // checks the same rule statically on every body.
         if let [
             Object(
                 _,

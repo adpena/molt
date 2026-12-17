@@ -51,8 +51,10 @@ use super::alias_analysis::{
 use super::escape_analysis::finalizer_alloc_roots;
 
 mod replacement;
+mod view_lifetime;
 
 pub(crate) use replacement::{Replacements, owned_alias};
+pub(crate) use view_lifetime::expired_binding_view_read;
 
 pub(crate) fn original_kind(op: &TirOp) -> Option<molt_ir::OpKind> {
     op.origin
