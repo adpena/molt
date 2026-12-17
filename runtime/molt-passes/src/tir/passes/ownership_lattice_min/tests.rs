@@ -1695,3 +1695,64 @@ fn static_cell_views_are_retained_at_each_escape() {
         "nothing releases the cell's object: {released:?}"
     );
 }
+
+/// `two(x, (x := new))`: the first operand reads `x` before the walrus
+/// rewrites its home. `retain` keeps the `binding_alias` owner the frontend
+/// takes; without it the call reads a view the write released.
+fn walrus_call(retain: bool) -> TirFunction {
+    let first = if retain { "kept" } else { "old" };
+    let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
+        "return_abi": "void", "name": "window", "execution_context": "local",
+        "params": ["f", "a", "b"], "param_types": ["Any", "Any", "Any"], "ops": [
+            {"kind":"frame_home_store","value":0,"args":["a"],"out":"old"},
+            {"kind":"binding_alias","args":["old"],"out":"kept"},
+            {"kind":"frame_home_store","value":0,"args":["b"],"out":"new"},
+            {"kind":"call_indirect","args":["f", first, "new"],"out":"r"},
+            {"kind":"ret_void"}
+        ]
+    }))
+    .unwrap();
+    crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir)
+}
+
+#[test]
+fn view_read_after_its_slot_is_rewritten_is_refused() {
+    let func = walrus_call(false);
+    let aliases = build_alias_union_find(&func);
+    let read = expired_binding_view_read(&func, &aliases).expect("the stale view read");
+    assert_eq!(read.slots, [0]);
+
+    let func = walrus_call(true);
+    let aliases = build_alias_union_find(&func);
+    assert_eq!(expired_binding_view_read(&func, &aliases), None);
+}
+
+/// A take of the cell home, then a store of `restored` back into it, then a
+/// read of the cell view taken before the take (PEP 709 comprehension shape).
+fn take_restore(restored: &str) -> TirFunction {
+    let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
+        "return_abi": "void", "name": "forest", "execution_context": "local",
+        "params": ["f", "outer", "inner"], "param_types": ["Any", "Any", "Any"], "ops": [
+            {"kind":"frame_home_cell","value":0,"args":["outer"],"out":"view"},
+            {"kind":"frame_home_take","value":0,"out":"saved"},
+            {"kind":"frame_home_cell","value":0,"args":["inner"],"out":"comprehension"},
+            {"kind":"frame_home_cell","value":0,"args":[restored],"out":"back"},
+            {"kind":"call_indirect","args":["f", "view"],"out":"r"},
+            {"kind":"ret_void"}
+        ]
+    }))
+    .unwrap();
+    crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir)
+}
+
+#[test]
+fn restoring_the_taken_value_revives_only_the_views_of_that_take() {
+    let func = take_restore("saved");
+    let aliases = build_alias_union_find(&func);
+    assert_eq!(expired_binding_view_read(&func, &aliases), None);
+
+    let func = take_restore("inner");
+    let aliases = build_alias_union_find(&func);
+    let read = expired_binding_view_read(&func, &aliases).expect("a different cell");
+    assert_eq!(read.slots, [0]);
+}

@@ -246,7 +246,7 @@ def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None
 
 # One marker per run whose host allocations are not yet retired, under
 # <artifact root>/evidence/trunk-loop/open-runs/<host>/<run id>. A run's
-# creation writes it and its retirement deletes it, so a start reads only
+# creation writes it and its retirement deletes it, so explicit recovery reads only
 # open runs: the record glob cost 0.95 s over 1,748 molt-linux records
 # (2026-12-14) and Linux starts skipped it, so collected exec runs whose
 # collector died kept 13 GB of stages there.
@@ -1148,13 +1148,18 @@ def slot_retirement(host: cross_run.Host, stage: str) -> str:
         return ":"
     marker = shlex.quote(str(PurePosixPath(stage) / "worker-slot.json"))
     cases = " ".join(
-        f"{i}) rm -rf --one-file-system -- {shlex.quote(str(slot_workspace(host, i, stage)))} ;;"
+        f"{i}) tree={shlex.quote(str(slot_workspace(host, i, stage)))} ;;"
         for i in range(host.max_workers)
     )
-    return (
-        f"if test -f {marker}; then case $(cat {marker}) in "
-        f"{cases} null) ;; *) exit 1 ;; esac; fi"
-    )
+    # Unlink needs permissions on the parent, never on a potentially
+    # shared hardlink. Repair only the stopped service's exact tree on error.
+    return f"""if test -f {marker}; then
+case $(cat {marker}) in {cases} null) tree= ;; *) exit 1 ;; esac
+if test -n "$tree" && ! rm -rf --one-file-system -- "$tree" 2>/dev/null; then
+  find "$tree" -xdev -type d ! -perm -700 -exec chmod u+rwx -- {{}} ';'
+  rm -rf --one-file-system -- "$tree"
+fi
+fi"""
 
 
 def linux_worker_service(
@@ -1696,30 +1701,23 @@ class FarmDemand:
         cls, gates: Sequence[SelectedGate], sizes: Sequence[int | None] | None = None
     ) -> FarmDemand:
         from tools.proof_plan import CargoTargetAccess
-        from tools.molt_dev_gates import (
-            LOCAL_CARGO_GATES,
-            cargo_product_groups,
-            gate_build_bytes,
-        )
+        from tools.molt_dev_gates import gate_build_bytes
 
         if not gates:
             return cls(CargoTargetAccess.SHARED)
-        # Shared chains can be live between launches. Independent targets
-        # end at guard closure. The executor overlaps at most LOCAL_CARGO_GATES
-        # compiler commands, plus pytest sessions in their own resource class.
         if sizes is not None and len(gates) != len(sizes):
             raise ValueError("growth observations differ from gate selection")
-        retained = 0
-        independent: list[int] = []
-        for group in cargo_product_groups(gates):
-            size = sum(
-                gate_build_bytes(sizes[i] if sizes is not None else None) for i in group
-            )
-            if len(group) > 1 or gates[next(iter(group))].pytest:
-                retained += size
-            else:
-                independent.append(size)
-        peak = retained + sum(sorted(independent, reverse=True)[:LOCAL_CARGO_GATES])
+        # Each sample is a delta of the entire slot, including concurrent
+        # writers. Charge that filesystem once. Guard closure retires each
+        # private workspace, and nested writes still face live admission.
+        peak = max(
+            (
+                gate_build_bytes(sizes[i] if sizes is not None else None)
+                for i, gate in enumerate(gates)
+                if gate.cargo_target_access is not CargoTargetAccess.NONE
+            ),
+            default=0,
+        )
         return cls(
             CargoTargetAccess.union([gate.cargo_target_access for gate in gates]),
             build_bytes=peak,
@@ -1778,11 +1776,6 @@ def start(
     host = selected_host(
         args.inventory, args.host, args.cell, landing=landing is not None
     )
-    # Every start retires the host's open terminal runs: a collector that
-    # died after collection left its run open. Gate requests leave
-    # live-state runs to their collectors. A launched run past the deadline
-    # its launch recorded is polled by any start.
-    retire_terminal_runs(host.name, repo=repo, orphans=landing is None)
     subject = exact_commit(args.commit, repo)
     controller = exact_commit("HEAD", repo)
     # The controller must be committed: copying dirty source would make the
@@ -1945,7 +1938,7 @@ def start(
         # From here a worker may exist, so a dead starter no longer abandons.
         # Its end is set now: the service deadline bounds the worker, so a
         # run still launched ORPHANED_RUN_AGE after this stamp is ended by
-        # the next start.
+        # explicit host recovery.
         launched = datetime.now(UTC)
         record["launch_attempted_at"] = launched.isoformat()
         write_json(record_path, record)
@@ -3019,7 +3012,7 @@ class RemoteRetirement(StrEnum):
 
     RETIRED = "retired"  # stage, worktrees and proof roots removed
     DEFERRED = "deferred"  # the run may still use its allocations
-    FAILED = "failed"  # an allocation refused removal; retried by the next sweep
+    FAILED = "failed"  # an allocation refused removal; retried by explicit recovery
 
 
 _TERMINAL_RUN_STATES: Final = frozenset(
@@ -3037,7 +3030,7 @@ def retire_remote_run(
     """Remove a terminal run's remote stage, worktrees and proof roots.
 
     The local record and evidence are complete before this runs; a failure is
-    recorded and retried by the next sweep, never raised into a landing.
+    recorded and retried by explicit recovery, never raised into a landing.
     Allocation paths must match the owned allocation rule and the request's
     admitted host. A standalone recovery without that snapshot validates its
     destructive retirement against the current local inventory.
@@ -3052,7 +3045,7 @@ def retire_remote_run(
         return RemoteRetirement.RETIRED
     try:
         status, detail = _retire_allocations(record_path, record, inventory=inventory)
-    except Exception as exc:  # noqa: BLE001 - recorded, retried by the next sweep
+    except Exception as exc:  # noqa: BLE001 - recorded, retried by explicit recovery
         status, detail = RemoteRetirement.FAILED, failure_text(exc)
     record["remote_retirement"] = {
         "status": status,
@@ -3241,18 +3234,12 @@ def retire_terminal_runs(
     repo: Path = _REPO_ROOT,
     inventory: tuple[cross_run.Host, ...] | None = None,
     now: datetime | None = None,
-    orphans: bool = True,
 ) -> dict[str, RemoteRetirement]:
     """The owned retry: retire every open terminal run of ``host_name``.
 
-    Only open runs are read (``OPEN_RUNS``). ``orphans`` also resolves
-    live-state runs whose owner is gone; gate requests leave those to their
-    collectors. Losing the caller never cancels a proof. The detached owner
-    collects the immutable result. ORPHANED_RUN_AGE after launch, any start
-    polls a launched run once without waiting. A preparing run whose
-    starter lease is free and that never tried a launch lost its starter
-    before any worker could exist: the sweep abandons it. Every terminal
-    state retires below.
+    Only explicit host recovery reads OPEN_RUNS. Leave live owners alone.
+    Collect launched orphans past their service deadline and abandon a
+    never-launched preparation only after its starter lease has closed.
     """
     from molt.dx import artifact_root
 
@@ -3280,7 +3267,7 @@ def retire_terminal_runs(
                 alive = collector_alive(record_path, lease=lease)
             except OSError as exc:
                 # A lease that cannot be probed (no flock on the volume) is
-                # unknown: leave the run open rather than fail every start.
+                # unknown: leave the run open.
                 print(
                     f"trunk-loop: {record_path}: cannot probe {lease} ({exc}); "
                     "left open",
@@ -3298,7 +3285,7 @@ def retire_terminal_runs(
                     f"trunk-loop: orphaned {record['run_id']}: {exc}", file=sys.stderr
                 )
             record = json.loads(record_path.read_text(encoding="utf-8"))
-        elif orphans and state == RunState.PREPARING and alive is False:
+        elif state == RunState.PREPARING and alive is False:
             record = _after_starter(record_path, now)
         try:
             terminal = RunState(record["state"]) in _TERMINAL_RUN_STATES
@@ -3986,7 +3973,7 @@ def require_worker_capacity(
                 _release_file_lock(handle)
 
     def batch_capacity() -> DiskCapacityReceipt | DiskCapacityError:
-        return build_capacity_shortfall(
+        result = build_capacity_shortfall(
             paths,
             env=env,
             artifact_root=root,
@@ -3994,6 +3981,23 @@ def require_worker_capacity(
             committed_bytes=growth,
             backing_commitment_bytes=peers,
         )
+        if isinstance(result, DiskCapacityError):
+            terms = dict(
+                slot_growth=growth - scratch_budget_bytes(env),
+                scratch=scratch_budget_bytes(env),
+            )
+            if any(
+                p.required_bytes >= minimum_headroom_bytes(env) + growth + peers
+                for p in result.rejected
+            ):
+                terms.update(host_floor=minimum_headroom_bytes(env), peers=peers)
+            return DiskCapacityError(
+                f"dominant={max(terms, key=terms.__getitem__)} {terms}: {result.message}",
+                result.diagnostic,
+                rejected=result.rejected,
+                roots=result.roots,
+            )
+        return result
 
     admission = batch_capacity()
     goal = max(reclaim_target_bytes(env), minimum_headroom_bytes(env) + growth + peers)

@@ -654,7 +654,14 @@ class GateWorkspace:
 
     def retire(self) -> None:
         if self.closed and not self.retired:
-            shutil.rmtree(self.path)
+            from molt.file_deletion import delete_path
+
+            try:
+                shutil.rmtree(self.path)
+            except PermissionError:
+                removed, error = delete_path(self.path, owning_root=self.path.parent)
+                if not removed:
+                    raise OSError(f"cannot retire {self.path}: {error}") from None
             self.retired = True
 
     def __exit__(
@@ -1322,7 +1329,9 @@ class GateHistory:
     resources: dict[tuple[str, LandingBackendCargoProfile | None], GateObservation]
 
 
-def recorded_gate_history(candidates: Iterable[Path]) -> GateHistory:
+def recorded_gate_history(
+    candidates: Iterable[Path], *, commit: str = ""
+) -> GateHistory:
     """Keep passing durations and measured demand, including closed failed builds."""
     seconds: dict[str, float] = {}
     resources: dict[tuple[str, LandingBackendCargoProfile | None], GateObservation] = {}
@@ -1363,6 +1372,9 @@ def recorded_gate_history(candidates: Iterable[Path]) -> GateHistory:
                 continue
             # A child CPU second is one core for one second. Keep the highest
             # observed utilization across the same bounded history as peak RSS.
+            # A selector's base and candidate determine the changed packages.
+            # Normalize commits for timing only. Never borrow another diff's growth.
+            key = "\0".join(record["argv"])
             previous = resources.get((key, profile))
             cpu = record.get("child_cpu_seconds")
             wall = record.get("duration_seconds")
@@ -1376,6 +1388,8 @@ def recorded_gate_history(candidates: Iterable[Path]) -> GateHistory:
             ):
                 cpus = max(cpus or 1, math.ceil(cpu / wall))
             growth = record.get("build_growth_bytes")
+            if _COMMIT_ID.search(key) and commit not in path.parts:
+                growth = None
             prior = previous.build_growth_bytes if previous else None
             resources[key, profile] = GateObservation(
                 max(peak, previous.peak_bytes) if previous else peak,
