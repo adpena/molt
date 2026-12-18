@@ -161,6 +161,7 @@ private def response (args : Json) : Except String Json := do
     | "math.fsum_reduction" => args.getObjValAs? (List Json) "inputs" >>= FsumReduction.outputs
     | "math.sumprod_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= SumProdLifecycle.outputs
     | "statistics.fmean_weighted_custody" => args.getObjValAs? (List Json) "inputs" >>= FMeanCustody.outputs
+    | "statistics.fmean_unweighted_custody" => args.getObjValAs? (List Json) "inputs" >>= FMeanCustody.Unweighted.outputs
     | "math.dist_custody" => args.getObjValAs? (List Json) "inputs" >>= DistCustody.outputs
     | "tuple.failure_custody" => args.getObjValAs? (List Json) "inputs" >>= TupleFailureCustody.outputs
     | "math.prod_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= ProductLifecycle.outputs

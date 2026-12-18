@@ -114,6 +114,7 @@ def main() -> None:
                          "check_python_math_prod.py",
                          "check_python_math_sumprod.py",
                          "check_python_fmean_weighted_custody.py",
+                         "check_python_fmean_unweighted_custody.py",
                          "check_python_math_dist.py",
                          "check_python_tuple_failure_custody.py",
                          "check_python_math_fsum.py",

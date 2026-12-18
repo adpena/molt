@@ -3250,7 +3250,7 @@ nonfinite reset, and precedence over a pending mixed-infinity error.
 This does not qualify arbitrary intermediate overflow, floating-point
 status flags, finalizer order, or compiled parity.
 
-## Weighted mean stage custody
+## Mean stage custody
 
 `statistics.fmean_weighted_custody` checks the wrapper supplied by the
 pinned CPython library on current main. The weighted path retains a list
@@ -3266,8 +3266,17 @@ division can return its object unchanged. The Lean model covers stage
 order and selected exception classes, not object identity or exact
 numeric results. Existing `math.sumprod_lifecycle` and
 `math.fsum_reduction` remain independent arithmetic and iterator
-observations. Unweighted paths, real Molt guest callback traces, and
-compiled parity are not claimed by this check.
+observations.
+
+`statistics.fmean_unweighted_custody` checks a one-item synthetic provider
+and the prior length decision. In 3.12 and 3.13 the unsized branch hands a
+lazy iterator to the reducer outside the caught length error's handler.
+In 3.14 and 3.15 acquisition occurs before the reducer, inside the handler.
+An acquisition or reduction fault therefore has a different observable
+order or exception context in the two groups. A successful length of zero
+does not bypass callbacks or hide an error during reduction. This model
+does not certify arbitrary iterator counts, floating point arithmetic,
+nested exception state, or any actual Molt guest.
 
 ## Pairwise products with observable effects
 
