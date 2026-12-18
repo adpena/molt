@@ -187,6 +187,7 @@ tests/differential/stdlib/cmath_isclose_before_norm.py
 tests/differential/stdlib/cmath_log_boundary.py
 tests/differential/stdlib/cmath_log_nonfinite_route.py
 tests/differential/stdlib/cmath_rect_nonfinite.py
+tests/differential/stdlib/complex_radius_overflow.py
 tests/differential/stdlib/cmd_basic.py
 tests/differential/stdlib/code_basic.py
 tests/differential/stdlib/code_replace_execution_policy.py

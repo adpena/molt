@@ -572,6 +572,7 @@ stdlib:
       - tests/differential/stdlib/cmath_log_boundary.py
       - tests/differential/stdlib/cmath_log_nonfinite_route.py
       - tests/differential/stdlib/cmath_rect_nonfinite.py
+      - tests/differential/stdlib/complex_radius_overflow.py
       - tests/differential/stdlib/stdlib_import_smoke_core_a.py
   cmd:
     tests:

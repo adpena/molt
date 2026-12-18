@@ -3702,3 +3702,23 @@ finite trigonometry and infinite-radius sign extraction. The latter carries
 the radius sign but does not predict the backend's trigonometry. This is the
 observed quiet-word contract in pinned CPython, not NaN payload/sign,
 signaling inputs, public coercion, runtime boxing or compiled guest evidence.
+
+### Checked complex radius
+
+Complex absolute value and the radius component of `cmath.polar` share the
+[post-conversion radius policy](lean/MoltPython/Spec/ComplexRadius.lean).
+An infinite input dominates a NaN input. Only a finite-input norm result
+can trigger overflow, and the two consumers preserve their own error text.
+The model validates quiet binary64 inputs and the shape of a supplied
+finite-kernel result; it does not specify portable norm rounding or
+`atan2`. A host-scoped differential checker supplies GNU/Linux x86-64
+glibc 2.41 `hypot` results and compares each consumer with CPython.
+This is not a proof of the kernel, boxing, the public Python converters, or
+either Molt guest target. The standalone `math.hypot` needs its own model.
+
+The portable aggregate checker does not run this host-specific replay.
+On the stated host profile, after building `python_spec`, run:
+
+```sh
+python3 -B formal/tests/check_python_complex_radius_boundary.py formal/lean/.lake/build/bin/python_spec
+```

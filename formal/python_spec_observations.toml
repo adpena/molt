@@ -2910,3 +2910,15 @@ description = "Quiet binary64 rectangle conversion: exact special components, si
 model = "formal/lean/MoltPython/Spec/ComplexRect.lean"
 checker = "formal/tests/check_python_cmath_rect_boundary.py"
 next = "Replay the same witness through the runtime boundary and native and Wasm guests; connect real converters separately."
+
+[[fixtures]]
+path = "tests/differential/stdlib/complex_radius_overflow.py"
+sha256 = "1ef93dc895249bbfc5df2e58660e301f99b3f693573187ac81413b9de4b9839f"
+
+[[fixtures.observations]]
+id = "complex.checked-radius-post-conversion"
+reference_operation = "cmath.complex_radius_boundary"
+description = "Shared abs and polar radius policy after quiet binary64 conversion; finite norm results supplied by the measured host kernel."
+model = "formal/lean/MoltPython/Spec/ComplexRadius.lean"
+checker = "formal/tests/check_python_complex_radius_boundary.py"
+next = "Bind native/Wasm guest dispatch and boxing; separately verify portable radius rounding and polar phase."
