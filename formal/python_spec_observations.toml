@@ -2874,3 +2874,15 @@ description = "Post-conversion negative tolerance, exact equality and unequal in
 model = "formal/lean/MoltPython/Spec/ComplexCloseness.lean"
 checker = "formal/tests/check_python_cmath_isclose_before_norm.py"
 next = "Verify real argument conversion, host norm choice and compiled native and Wasm outputs separately."
+
+[[fixtures]]
+path = "tests/differential/stdlib/cmath_log_boundary.py"
+sha256 = "52ca43f34ff47f9b95406406bf9a413271f00adca11eae6aac6411f4eeb153d6"
+
+[[fixtures.observations]]
+id = "cmath.log-conversion-and-status-boundary"
+reference_operation = "cmath.log_boundary"
+description = "Conversion attempts, opaque conversion errors and final numeric status after the optional-base path; no floating-point value claim."
+model = "formal/lean/MoltPython/Spec/ComplexLog.lean"
+checker = "formal/tests/check_python_cmath_log_boundary.py"
+next = "Exercise the shared conversion and numeric-status implementation in real native and Wasm guests."

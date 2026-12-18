@@ -569,6 +569,7 @@ stdlib:
   cmath:
     tests:
       - tests/differential/stdlib/cmath_isclose_before_norm.py
+      - tests/differential/stdlib/cmath_log_boundary.py
       - tests/differential/stdlib/stdlib_import_smoke_core_a.py
   cmd:
     tests:

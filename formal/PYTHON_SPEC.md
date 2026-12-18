@@ -3668,3 +3668,18 @@ this boundary separately from the modeled result. See
 [CPython's branch order](https://github.com/python/cpython/blob/v3.15.2/Modules/cmathmodule.c#L1115).
 The executable model does not claim argument conversion, platform norm bits,
 floating-point status, or native or Wasm guest agreement.
+
+### Complex logarithm call control
+
+[ComplexLog.lean](lean/MoltPython/Spec/ComplexLog.lean) composes already
+classified numeric-kernel outputs and conversion attempts for `cmath.log`.
+Omission projects the numerator log status. An explicitly supplied base may
+fail conversion even when the numerator has a pending domain status. When the
+base converts, its log replaces that status; division sets domain on an all-zero
+**computed** log pair, not by testing the original base object or an intermediate
+arithmetic denominator. Opaque conversion error payloads are forwarded. Range
+is retained as a status class, not claimed reachable from the witnessed
+logarithm/quotient kernels. The observer projects error class and attempts;
+it does not prove interpreter callbacks, discarded arithmetic execution,
+quotient bits or compiled Molt parity. The differential fixture separately
+witnesses CPython callback effects and exception identity.
