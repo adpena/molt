@@ -5,6 +5,7 @@ import MoltPython.Spec.HeapReplaceCustody
 import MoltPython.Spec.FloatFrexp
 import MoltPython.Spec.FloatSignClass
 import MoltPython.Spec.ComplexCloseness
+import MoltPython.Spec.AnnotationCachePublication
 import MoltPython.Spec.ComplexLog
 import MoltPython.Spec.ComplexRect
 import MoltPython.Spec.ComplexRadius
@@ -359,6 +360,7 @@ private def response (args : Json) : Except String Json := do
     | "math.sign_class_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatSignClass.outputs
     | "cmath.isclose_before_norm" => args.getObjValAs? (List Json) "inputs" >>= ComplexCloseness.outputs
     | "cmath.isclose_admission" => args.getObjValAs? (List Json) "inputs" >>= ComplexCloseness.Admission.outputs
+    | "annotation.cache_publication" => args.getObjValAs? (List Json) "inputs" >>= AnnotationCachePublication.outputs
     | "cmath.log_boundary" => args.getObjValAs? (List Json) "inputs" >>= ComplexLog.outputs
     | "cmath.log_nonfinite_route" => args.getObjValAs? (List Json) "inputs" >>= ComplexLog.Nonfinite.outputs
     | "cmath.rect_boundary" => args.getObjValAs? (List Json) "inputs" >>= ComplexRect.outputs

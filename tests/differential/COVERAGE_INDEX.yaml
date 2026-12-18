@@ -70,6 +70,7 @@ core:
     "649":
       tests:
         - tests/differential/basic/pep649_lazy_annotations.py
+        - tests/differential/basic/annotation_cache_publication.py
     "695":
       tests:
         - tests/differential/basic/pep695_type_params_syntax.py

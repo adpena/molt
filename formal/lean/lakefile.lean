@@ -99,6 +99,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.BinaryExpandTabs,
              `MoltPython.Spec.BytearrayExtend,
              `MoltPython.Spec.CombinatorialSelection,
+             `MoltPython.Spec.AnnotationCachePublication,
              `MoltPython.Spec.FloatFrexp, `MoltPython.Spec.FloatSignClass, `MoltPython.Spec.ComplexCloseness, `MoltPython.Spec.ComplexLog, `MoltPython.Spec.ComplexRect, `MoltPython.Spec.ComplexRadius,
              `MoltPython.Spec.NormIntegerLattice, `MoltPython.Spec.FloatUlp, `MoltPython.Spec.FloatNextAfter, `MoltPython.Spec.FloatFmod, `MoltPython.Spec.ModfBits,
              `MoltPython.Spec.FloatIntCompare,

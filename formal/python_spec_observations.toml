@@ -2934,3 +2934,15 @@ description = "Shared abs and polar radius policy after quiet binary64 conversio
 model = "formal/lean/MoltPython/Spec/ComplexRadius.lean"
 checker = "formal/tests/check_python_complex_radius_boundary.py"
 next = "Bind native/Wasm guest dispatch and boxing; separately verify portable radius rounding and polar phase."
+
+[[fixtures]]
+path = "tests/differential/basic/annotation_cache_publication.py"
+sha256 = "30e5113f306032c4aad02b3662104cd8e075efb044898d2f0c011df6c8f2dfda"
+
+[[fixtures.observations]]
+id = "annotation.reentrant-cache-publication"
+reference_operation = "annotation.cache_publication"
+description = "Publish a successful annotation callback result over the mutable cache, or preserve live cache and exact error on failure."
+model = "formal/lean/MoltPython/Spec/AnnotationCachePublication.lean"
+checker = "formal/tests/check_python_annotation_cache_publication.py"
+next = "Replay the function, class, and module boundary in native and Wasm guests for Python 3.14 and newer."

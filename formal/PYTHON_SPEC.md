@@ -3739,3 +3739,14 @@ On the stated host profile, after building `python_spec`, run:
 ```sh
 python3 -B formal/tests/check_python_complex_radius_boundary.py formal/lean/.lake/build/bin/python_spec
 ```
+
+### Deferred annotation cache publication
+
+The [annotation publication model](lean/MoltPython/Spec/AnnotationCachePublication.lean)
+takes the live state after a reentrant annotation callback, not the state at lookup.
+A returned dictionary becomes the cache without undoing changes to the evaluator.
+A callback exception or invalid result does not publish a cache and retains the live
+mutations. The [reference witness](../tests/differential/basic/annotation_cache_publication.py)
+checks identity, retry, and callback order on function, class, and module owners
+with CPython 3.14 and 3.15. Older Python versions do not have this protocol.
+This does not prove production runtime, compiled guest correspondence, or concurrency.
