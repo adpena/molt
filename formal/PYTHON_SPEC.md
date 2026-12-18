@@ -3614,3 +3614,18 @@ See the [CPython implementation](https://github.com/python/cpython/blob/v3.15.2/
 and the [differential fixture](../tests/differential/stdlib/heapq_pushpop_truth_release.py).
 This models the shown finalizer and callback order, not general sift
 comparisons or compiled Molt conformance.
+
+## Integer lattice controls for norm rounding
+
+[NormIntegerLattice.lean](lean/MoltPython/Spec/NormIntegerLattice.lean)
+proves exact integer inequalities around the matching adjacent-float midpoint
+and Newton crossing threshold for guarded integer squared norms. In uniformly
+spaced binades, after scaling by the square of the float spacing, the
+candidate radicand is at least one integer unit from the crossing threshold
+in the direction implied by its position relative to the midpoint. An odd
+numerator also excludes an exact fractional midpoint tie. The upper-side
+result requires a positive significand below `2^53` and at least 54
+denominator bits. These lemmas do not prove the floating residual evaluation,
+binade-boundary handling or rounding correspondence of either backend, and
+do not authorize a runtime fast path. The existing `math.dist_custody`
+model continues to own the separate operand and callback observations.
