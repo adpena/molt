@@ -6,6 +6,7 @@ import MoltPython.Spec.FloatFrexp
 import MoltPython.Spec.FloatUlp
 import MoltPython.Spec.FloatNextAfter
 import MoltPython.Spec.FloatFmod
+import MoltPython.Spec.ModfBits
 import MoltPython.Spec.MathRemainder
 import MoltPython.Spec.FsumReduction
 import MoltPython.Spec.CombinatorialSelection
@@ -353,6 +354,7 @@ private def response (args : Json) : Except String Json := do
     | "math.ulp_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatUlp.outputs
     | "math.nextafter_steps_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatNextAfter.outputs
     | "math.fmod_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatFmod.outputs
+    | "math.modf_binary64" => args.getObjValAs? (List Json) "inputs" >>= ModfBits.outputs
     | "math.gcd_lcm_exact_ints" => args.getObjValAs? (List Json) "inputs" >>= GcdLcm.outputs
     | "math.gcd_lcm_index_protocol" => args.getObjValAs? (List Json) "inputs" >>= GcdLcm.indexOutputs
     | "math.remainder" => args.getObjValAs? (List Json) "inputs" >>= MathRemainder.outputs

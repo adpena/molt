@@ -3250,6 +3250,19 @@ nonfinite reset, and precedence over a pending mixed-infinity error.
 This does not qualify arbitrary intermediate overflow, floating-point
 status flags, finalizer order, or compiled parity.
 
+## Binary64 fractional and integral parts
+
+`math.modf_binary64` starts after float conversion and delegates encoding
+to the exact remainder model's shared binary64 magnitude functions. For
+finite inputs it decomposes scaled magnitude into a whole-unit quotient
+and remainder. It proves reconstruction in scaled units, a remainder
+below one, and signed-zero results for zero whole or fractional parts.
+Infinity pairs with the input's signed zero. The pinned CPython host
+references preserve both quiet and signaling NaN input words in both
+results, which the checker compares as bytes rather than float equality.
+It does not qualify floating-point status flags, custom conversions, other
+hosts, or NaN transport in compiled Molt guests.
+
 ## Mean stage custody
 
 `statistics.fmean_weighted_custody` checks the wrapper supplied by the

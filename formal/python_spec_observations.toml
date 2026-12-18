@@ -2838,3 +2838,15 @@ description = "Successful min-heap sibling comparison releases the result and op
 model = "formal/lean/MoltPython/Spec/HeapReplaceCustody.lean"
 checker = "formal/tests/check_python_heapq_replace_retirement.py"
 next = "Verify actual native and Wasm guests; failing truth conversion and max-heap export are independent."
+
+[[fixtures]]
+path = "tests/differential/stdlib/math_modf.py"
+sha256 = "05b57e7097faf8186fac56dea075b52db2c2e43607860b74ad77897102ee65da"
+
+[[fixtures.observations]]
+id = "math.modf-finite-positive-pair"
+reference_operation = "math.modf_binary64"
+description = "Basic positive fractional and integral outputs; bitwise zero and NaN cases are separate reference vectors."
+model = "formal/lean/MoltPython/Spec/ModfBits.lean"
+checker = "formal/tests/check_python_math_modf_binary64.py"
+next = "Run the canonical modf signed-zero and payload witnesses on real native and Wasm guests."
