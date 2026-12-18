@@ -89,4 +89,54 @@ theorem oneUnitAboveLowerNewtonThreshold (r k total : Nat)
   rw [h] at above
   omega
 
+
+/-- Four times the square of the upper midpoint on a uniform positive grid.
+    The grid unit may be subnormal; this definition has no floating arithmetic. -/
+def upperSquaredMidpoint4 (r spacing : Nat) : Nat :=
+  ((2*r+1)*spacing)*((2*r+1)*spacing)
+
+/-- Lower midpoint for a nonzero grid index. At zero this saturates to zero;
+    the open-cell predicate is only intended for nonzero rounded results. -/
+def lowerSquaredMidpoint4 (r spacing : Nat) : Nat :=
+  ((2*r-1)*spacing)*((2*r-1)*spacing)
+
+def openSquaredMidpointCell (total r spacing : Nat) : Prop :=
+  lowerSquaredMidpoint4 r spacing < 4*total ∧
+  4*total < upperSquaredMidpoint4 r spacing
+
+/-- Same-spacing open rounding cells cannot both contain one radicand.
+    Boundary equality and adjacent binades require separate side conditions. -/
+theorem openCellIndexUnique (total x y spacing : Nat)
+    (hx : openSquaredMidpointCell total x spacing)
+    (hy : openSquaredMidpointCell total y spacing) : x = y := by
+  have orderedImpossible (lo hi : Nat) (h : lo < hi)
+      (hl : openSquaredMidpointCell total lo spacing)
+      (hh : openSquaredMidpointCell total hi spacing) : False := by
+    have units : 2*lo+1 ≤ 2*hi-1 := by omega
+    have scaled := Nat.mul_le_mul_right spacing units
+    have separated : upperSquaredMidpoint4 lo spacing ≤ lowerSquaredMidpoint4 hi spacing :=
+      Nat.mul_le_mul scaled scaled
+    exact Nat.not_lt_of_ge (Nat.le_trans separated (Nat.le_of_lt hh.1)) hl.2
+  rcases Nat.lt_trichotomy x y with h | h | h
+  · exact (orderedImpossible x y h hx hy).elim
+  · exact h
+  · exact (orderedImpossible y x h hy hx).elim
+
+/-- Both input significands and the lower output are in the same binary64
+    binade, with common factor 2^(-72). Exact integer arithmetic selects
+    the lower result; CPython cmath's host norm may choose its successor.
+    The certificate is not a platform choice or a proof of libm parity. -/
+theorem complexClosenessOneUlpWitness :
+    openSquaredMidpointCell
+      (6347119028860191^2 + 5604397135849028^2) 8467301058946228 1 := by
+  unfold openSquaredMidpointCell
+  decide
+
+theorem complexClosenessSuccNotInCell :
+    ¬ openSquaredMidpointCell
+      (6347119028860191^2 + 5604397135849028^2) (8467301058946228+1) 1 := by
+  intro h
+  have equal := openCellIndexUnique _ _ _ _ complexClosenessOneUlpWitness h
+  omega
+
 end MoltPython.Spec.NormIntegerLattice

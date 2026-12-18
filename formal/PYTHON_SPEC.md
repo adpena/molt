@@ -3630,6 +3630,20 @@ binade-boundary handling or rounding correspondence of either backend, and
 do not authorize a runtime fast path. The existing `math.dist_custody`
 model continues to own the separate operand and callback observations.
 
+The same module proves uniqueness of a strict squared-midpoint cell at fixed
+spacing. The complex closeness witness has input binary64 words
+`3eb68cabcf0ff51f` and `3eb3e92b64766644`. Its exact magnitude rounds to
+`3ebe14f727d324b4`; the proof rejects the next value's open cell.
+On the pinned Linux x86-64 host, CPython 3.12.16, 3.13.18, 3.14.10 and
+3.15.2 report a complex magnitude one ULP higher. At the lower magnitude
+as the absolute tolerance and zero relative tolerance, `cmath.isclose`
+returns false on that host, despite the exact rounding result. Do not
+substitute the correctly rounded norm for Python's host complex magnitude
+without specifying this compatibility choice. See
+[CPython's complex magnitude](https://github.com/python/cpython/blob/v3.15.2/Objects/complexobject.c#L347).
+These observations do not establish portability across libc implementations
+or either compiled Molt target.
+
 ## Binary64 sign and classification
 
 [FloatSignClass.lean](lean/MoltPython/Spec/FloatSignClass.lean) uses the
