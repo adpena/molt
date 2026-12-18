@@ -1,4 +1,5 @@
 import MoltPython.Spec.SumLifecycle
+import MoltPython.Spec.Lockstep
 
 /-! Pairwise pull order and generic Python numeric custody for math.sumprod.
     Exact integer rows model mathematical products and additions, not CPython's
@@ -17,16 +18,42 @@ inductive RightPull where
   | integer (value : Int)
   | raises
 
-def paired (total : Int) : List LeftPull → List RightPull → List String × String
-  | .raises :: _, _ => (["next:p"], "LeftPullError")
-  | _, .raises :: _ => (["next:p", "next:q"], "RightPullError")
-  | [], [] => (["next:p", "next:q"], toString total)
-  | [], _ :: _ | _ :: _, [] => (["next:p", "next:q"], "UnequalLengths")
-  | .multiplyError :: _, _ :: _ => (["next:p", "next:q", "mul"], "MultiplyError")
-  | .additionError :: _, _ :: _ => (["next:p", "next:q", "mul", "add"], "AdditionError")
-  | .integer x :: left, .integer y :: right =>
-    let (rest, result) := paired (total + x * y) left right
-    ("next:p" :: "next:q" :: rest, result)
+private inductive PairOperand where
+  | left (value : LeftPull)
+  | right (value : Int)
+
+private abbrev Streams := List LeftPull × List RightPull
+
+private def pullOperand : Lockstep.Take Streams Bool String PairOperand String :=
+  fun (left, right) fromRight =>
+    if fromRight then
+      match right with
+      | [] => ((left, []), "next:q", .end none)
+      | .raises :: tail => ((left, tail), "next:q", .failure "RightPullError")
+      | .integer value :: tail => ((left, tail), "next:q", .item (.right value))
+    else
+      match left with
+      | [] => (([], right), "next:p", .end none)
+      | .raises :: tail => ((tail, right), "next:p", .failure "LeftPullError")
+      | value :: tail => ((tail, right), "next:p", .item (.left value))
+
+private def pairedFuel : Nat → Int → Streams → List String × String
+  | 0, _, _ => ([], "UnreachableFuelExhaustion")
+  | fuel+1, total, streams =>
+    let round := Lockstep.round pullOperand (fun _ => true) streams 0 [false, true]
+    match round.outcome with
+    | .fault error => (round.events, error)
+    | .stopped _ => (round.events, toString total)
+    | .shorter _ | .longer _ => (round.events, "UnequalLengths")
+    | .row [.left .multiplyError, .right _] => (round.events ++ ["mul"], "MultiplyError")
+    | .row [.left .additionError, .right _] => (round.events ++ ["mul", "add"], "AdditionError")
+    | .row [.left (.integer x), .right y] =>
+      let (rest, result) := pairedFuel fuel (total + x * y) round.state
+      (round.events ++ rest, result)
+    | .row _ => (round.events, "UnreachablePairShape")
+
+def paired (total : Int) (left : List LeftPull) (right : List RightPull) : List String × String :=
+  pairedFuel (left.length + 1) total (left, right)
 
 def enter (streams : List LeftPull × List RightPull) : Entry → Entry → List String × String
   | .raises, _ => (["iter:p"], "LeftIteratorError")

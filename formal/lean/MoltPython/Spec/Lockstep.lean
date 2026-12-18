@@ -57,4 +57,46 @@ def round {σ ι event α ε : Type} (take : Take σ ι event α ε)
         | other => other
       ⟨later.state, observed :: later.events, outcome⟩
 
+
+private theorem probe_ne_row {σ ι event α ε : Type}
+    (take : Take σ ι event α ε) (state : σ) (position : Nat)
+    (routes : List ι) (items : List α) :
+    (probe take state position routes).outcome ≠ .row items := by
+  induction routes generalizing state position with
+  | nil => simp [probe]
+  | cons source rest ih =>
+    rcases h : take state source with ⟨after, e, observed⟩
+    cases observed <;> simp [probe, h]
+    exact ih after (position + 1)
+
+/-- A successful lockstep round produces exactly one value per route, even
+    when routes alias the same evolving state. Strict probing cannot create rows. -/
+theorem row_length_eq_routes {σ ι event α ε : Type}
+    (take : Take σ ι event α ε) (strictAfter : event → Bool)
+    (state : σ) (position : Nat) (routes : List ι) (items : List α) :
+    (round take strictAfter state position routes).outcome = .row items →
+      items.length = routes.length := by
+  induction routes generalizing state position items with
+  | nil => simp [round]
+  | cons source rest ih =>
+    rcases h : take state source with ⟨after, event, observed⟩
+    cases observed with
+    | failure err => simp [round, h]
+    | «end» ended =>
+        by_cases hs : strictAfter event
+        · by_cases hp : position == 0
+          · simp [round, h, hs, hp, probe_ne_row]
+          · simp [round, h, hs, hp]
+        · simp [round, h, hs]
+    | item x =>
+        cases hr : (round take strictAfter after (position + 1) rest).outcome with
+        | row tail =>
+          intro eq
+          have same : x :: tail = items := by simpa [round, h, hr] using eq
+          rw [← same, List.length_cons, List.length_cons, ih after (position + 1) tail hr]
+        | stopped why => simp [round, h, hr]
+        | fault fault => simp [round, h, hr]
+        | shorter prior => simp [round, h, hr]
+        | longer prior => simp [round, h, hr]
+
 end MoltPython.Spec.Lockstep
