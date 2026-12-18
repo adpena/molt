@@ -38,6 +38,7 @@ import MoltPython.Spec.FormatDispatch
 import MoltPython.Spec.SumLifecycle
 import MoltPython.Spec.ProductLifecycle
 import MoltPython.Spec.SumProdLifecycle
+import MoltPython.Spec.FMeanCustody
 import MoltPython.Spec.DistCustody
 import MoltPython.Spec.TupleFailureCustody
 import MoltPython.Spec.SumCompensated
@@ -159,6 +160,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.format_dispatch" => args.getObjValAs? (List Json) "inputs" >>= FormatDispatch.outputs
     | "math.fsum_reduction" => args.getObjValAs? (List Json) "inputs" >>= FsumReduction.outputs
     | "math.sumprod_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= SumProdLifecycle.outputs
+    | "statistics.fmean_weighted_custody" => args.getObjValAs? (List Json) "inputs" >>= FMeanCustody.outputs
     | "math.dist_custody" => args.getObjValAs? (List Json) "inputs" >>= DistCustody.outputs
     | "tuple.failure_custody" => args.getObjValAs? (List Json) "inputs" >>= TupleFailureCustody.outputs
     | "math.prod_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= ProductLifecycle.outputs

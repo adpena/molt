@@ -3250,6 +3250,25 @@ nonfinite reset, and precedence over a pending mixed-infinity error.
 This does not qualify arbitrary intermediate overflow, floating-point
 status flags, finalizer order, or compiled parity.
 
+## Weighted mean stage custody
+
+`statistics.fmean_weighted_custody` checks the wrapper supplied by the
+pinned CPython library on current main. The weighted path retains a list
+or tuple, or materializes other weights before calling the numerator
+provider. It remaps numerator ValueError (including subclasses), but
+not materialization, denominator, or division failures. It checks for
+zero denominator only after the numerator succeeds.
+
+The oracle supplies controlled stage outcomes by temporarily replacing
+`statistics.sumprod` and `statistics.fsum` inside its CPython process,
+checks that both providers see the same prepared list, and checks that
+division can return its object unchanged. The Lean model covers stage
+order and selected exception classes, not object identity or exact
+numeric results. Existing `math.sumprod_lifecycle` and
+`math.fsum_reduction` remain independent arithmetic and iterator
+observations. Unweighted paths, real Molt guest callback traces, and
+compiled parity are not claimed by this check.
+
 ## Pairwise products with observable effects
 
 `math.sumprod_lifecycle` checks both iterator acquisitions, ordered
