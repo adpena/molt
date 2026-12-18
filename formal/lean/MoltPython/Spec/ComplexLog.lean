@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MoltPython.Spec.FloatSignClass
 
 set_option autoImplicit false
 
@@ -129,5 +130,68 @@ private def probe (input : Json) : Except String Json := do
 
 def outputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM probe
+
+namespace Nonfinite
+open FloatSignClass (classify)
+open FloatFmod (magnitude signOffset infMagnitude)
+
+inductive Route where
+  | finite
+  | nanPair
+  | infiniteNaN
+  | infiniteAngle (piQuarters : Nat) (negative : Bool)
+  deriving DecidableEq, Repr
+
+private def select (x y : Nat) : Route :=
+  match classify x, classify y with
+  | .finite, .finite => .finite
+  | .infinity, .nan | .nan, .infinity => .infiniteNaN
+  | .nan, _ | _, .nan => .nanPair
+  | .finite, .infinity => .infiniteAngle 2 (signOffset y ≠ 0)
+  | .infinity, .finite => .infiniteAngle (if signOffset x = 0 then 0 else 4) (signOffset y ≠ 0)
+  | .infinity, .infinity => .infiniteAngle (if signOffset x = 0 then 1 else 3) (signOffset y ≠ 0)
+
+theorem finiteInputsDelegate (x y : Nat)
+    (hx : classify x = .finite) (hy : classify y = .finite) :
+    select x y = .finite := by
+  simp [select,hx,hy]
+
+theorem positiveInfiniteRealUsesImaginarySign (x y : Nat)
+    (hx : classify x = .infinity) (hs : signOffset x = 0) (hy : classify y = .finite) :
+    select x y = .infiniteAngle 0 (signOffset y ≠ 0) := by
+  simp [select,hx,hs,hy]
+
+theorem infinityDoesNotLoseRadiusToNaN (x y : Nat)
+    (h : (classify x = .infinity ∧ classify y = .nan) ∨
+         (classify x = .nan ∧ classify y = .infinity)) :
+    select x y = .infiniteNaN := by
+  rcases h with h | h
+  · simp [select,h.1,h.2]
+  · simp [select,h.1,h.2]
+
+private def render : Route → String
+  | .finite => "finite"
+  | .nanPair => "nan,nan"
+  | .infiniteNaN => "inf,nan"
+  | .infiniteAngle q neg => s!"inf,{if neg then "-" else "+"}{q}"
+
+
+private def requireQuietBinary64 (word : Nat) : Except String Nat :=
+  if word ≥ 2^64 then
+    .error "expected binary64 word"
+  else if infMagnitude < magnitude word && magnitude word < infMagnitude + 2^51 then
+    .error "signaling NaN is outside the log special-value observation"
+  else
+    pure word
+
+private def probeSpecial (row : Json) : Except String Json := do
+  let x ← row.getObjValAs? Nat "re" >>= requireQuietBinary64
+  let y ← row.getObjValAs? Nat "im" >>= requireQuietBinary64
+  return toJson (render (select x y))
+
+def outputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM probeSpecial
+
+end Nonfinite
 
 end MoltPython.Spec.ComplexLog

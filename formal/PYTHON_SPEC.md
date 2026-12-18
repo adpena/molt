@@ -3683,3 +3683,11 @@ logarithm/quotient kernels. The observer projects error class and attempts;
 it does not prove interpreter callbacks, discarded arithmetic execution,
 quotient bits or compiled Molt parity. The differential fixture separately
 witnesses CPython callback effects and exception identity.
+
+The same module observes the nonfinite input route for `cmath.log`. It consumes
+two quiet binary64 words and uses the shared floating-point classifications.
+Finite pairs defer to the math kernel. Nonfinite pairs describe the log
+radius and the signed phase in multiples of π/4, preserving signed zero;
+NaN sign, payload and signaling inputs are outside the observation. This
+does not change the existing runtime path or select a portable finite
+rounding policy.

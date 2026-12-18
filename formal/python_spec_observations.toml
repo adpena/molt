@@ -2886,3 +2886,15 @@ description = "Conversion attempts, opaque conversion errors and final numeric s
 model = "formal/lean/MoltPython/Spec/ComplexLog.lean"
 checker = "formal/tests/check_python_cmath_log_boundary.py"
 next = "Exercise the shared conversion and numeric-status implementation in real native and Wasm guests."
+
+[[fixtures]]
+path = "tests/differential/stdlib/cmath_log_nonfinite_route.py"
+sha256 = "109954953d5e01fbcd75b31ebbeb8681b80d1b35f34417de1e4f154764be6ca2"
+
+[[fixtures.observations]]
+id = "cmath.log-quiet-nonfinite-route"
+reference_operation = "cmath.log_nonfinite_route"
+description = "Quiet binary64 special log routes, including signed angles and infinity/NaN combinations; finite pairs defer to the host math path."
+model = "formal/lean/MoltPython/Spec/ComplexLog.lean"
+checker = "formal/tests/check_python_cmath_log_nonfinite.py"
+next = "Validate numerical finite paths with the appropriate backend, then test published native and Wasm guests."

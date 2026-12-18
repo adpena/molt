@@ -357,6 +357,7 @@ private def response (args : Json) : Except String Json := do
     | "math.sign_class_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatSignClass.outputs
     | "cmath.isclose_before_norm" => args.getObjValAs? (List Json) "inputs" >>= ComplexCloseness.outputs
     | "cmath.log_boundary" => args.getObjValAs? (List Json) "inputs" >>= ComplexLog.outputs
+    | "cmath.log_nonfinite_route" => args.getObjValAs? (List Json) "inputs" >>= ComplexLog.Nonfinite.outputs
     | "math.ulp_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatUlp.outputs
     | "math.nextafter_steps_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatNextAfter.outputs
     | "math.fmod_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatFmod.outputs
