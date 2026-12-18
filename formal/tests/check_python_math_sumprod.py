@@ -220,6 +220,22 @@ def main():
     admission = ("ok", "raises", "invalid")
     rows = [dict(minor=sys.version_info.minor, p_entry=pe, q_entry=qe, p=list(p), q=list(q))
             for pe, qe, p, q in product(admission, admission, LEFT, RIGHT)]
+    # Exercise the model's maximum admitted stream length and final strict
+    # probe, with real pulls on both sides and the same ordinary entry path.
+    dozen = ["small"] * 12
+    almost = dozen[:-1]
+    boundary_pairs = [
+        (dozen, dozen),
+        (dozen, almost),
+        (almost, dozen),
+        (dozen, almost + ["pull-error"]),
+        (almost, almost + ["pull-error"]),
+        (almost + ["pull-error"], dozen),
+        (almost + ["multiply-error"], dozen),
+        (almost + ["addition-error"], dozen),
+    ]
+    rows.extend(dict(minor=sys.version_info.minor, p_entry="ok", q_entry="ok", p=p, q=q)
+                for p, q in boundary_pairs)
     slots = [dict(minor=sys.version_info.minor, scenario="slot-snapshot", mode=mode, map_side=side)
              for mode, side in product(("native", "python", "during-acquisition"), ("left", "right"))]
     rows.extend(slots)
@@ -264,7 +280,7 @@ def main():
     spec = script.parents[1] / "lean/MoltPython/Spec"
     record_reference_pass(checker, OP, rows, expected, actual, [script,
         script.with_name("conformance_evidence.py"), spec / "Main.lean",
-        spec / "SumProdLifecycle.lean", spec / "SumLifecycle.lean"])
+        spec / "SumProdLifecycle.lean", spec / "SumLifecycle.lean", spec / "Lockstep.lean"])
     print(f"{len(rows)} sumprod lifecycle cases matched CPython {sys.version.split()[0]}; {len(invalid)} controls rejected")
 
 if __name__ == "__main__":

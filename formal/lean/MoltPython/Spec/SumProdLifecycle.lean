@@ -55,6 +55,55 @@ private def pairedFuel : Nat → Int → Streams → List String × String
 def paired (total : Int) (left : List LeftPull) (right : List RightPull) : List String × String :=
   pairedFuel (left.length + 1) total (left, right)
 
+/-- Every successful numeric round consumes one left pull; neither errors nor
+    the final strict exhaustion probe recurse. The observation is independent
+    of surplus fuel, including the order and number of callbacks. -/
+private theorem pairedFuel_agrees (left : List LeftPull) (right : List RightPull)
+    (total : Int) (f g : Nat) (hf : left.length < f) (hg : left.length < g) :
+    pairedFuel f total (left, right) = pairedFuel g total (left, right) := by
+  induction left generalizing right total f g with
+  | nil =>
+    cases f with
+    | zero => omega
+    | succ f =>
+      cases g with
+      | zero => omega
+      | succ g =>
+        cases right with
+        | nil => rfl
+        | cons b bs => cases b <;> rfl
+  | cons a as ih =>
+    cases f with
+    | zero => omega
+    | succ f =>
+      cases g with
+      | zero => omega
+      | succ g =>
+        cases a with
+        | raises => rfl
+        | multiplyError =>
+          cases right with
+          | nil => rfl
+          | cons b bs => cases b <;> rfl
+        | additionError =>
+          cases right with
+          | nil => rfl
+          | cons b bs => cases b <;> rfl
+        | integer x =>
+          cases right with
+          | nil => rfl
+          | cons b bs =>
+            cases b with
+            | raises => rfl
+            | integer y =>
+              have rest := ih bs (total + x * y) f g
+                (by simpa using hf) (by simpa using hg)
+              change (let r := pairedFuel f (total + x*y) (as, bs)
+                      (["next:p", "next:q"] ++ r.1, r.2)) =
+                     (let r := pairedFuel g (total + x*y) (as, bs)
+                      (["next:p", "next:q"] ++ r.1, r.2))
+              rw [rest]
+
 def enter (streams : List LeftPull × List RightPull) : Entry → Entry → List String × String
   | .raises, _ => (["iter:p"], "LeftIteratorError")
   | .invalidIterator, _ => (["iter:p"], "TypeError")
