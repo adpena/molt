@@ -3281,15 +3281,21 @@ numeric results. Existing `math.sumprod_lifecycle` and
 `math.fsum_reduction` remain independent arithmetic and iterator
 observations.
 
-`statistics.fmean_unweighted_custody` checks a one-item synthetic provider
-and the prior length decision. In 3.12 and 3.13 the unsized branch hands a
-lazy iterator to the reducer outside the caught length error's handler.
+`statistics.fmean_unweighted_custody` checks the prior length decision and
+consumption of up to 64 values using a synthetic reducer. For sized input,
+the divisor is the reported length, even when the yield count disagrees.
+For unsized input, it is the number of values consumed. In 3.12 and 3.13
+the unsized branch hands a lazy iterator to the reducer outside the caught
+length error's handler.
 In 3.14 and 3.15 acquisition occurs before the reducer, inside the handler.
 An acquisition or reduction fault therefore has a different observable
 order or exception context in the two groups. A successful length of zero
-does not bypass callbacks or hide an error during reduction. This model
-does not certify arbitrary iterator counts, floating point arithmetic,
-nested exception state, or any actual Molt guest.
+does not bypass callbacks or hide an error during reduction.
+Sized inputs to the extended JSON observation must fit a signed 64-bit length.
+Supplying `yield_count` opts into the explicit `divisor` result. Older one-item
+requests without that field retain their original input and output shape.
+The observation does not certify arbitrary iterator behavior, floating-point
+arithmetic, nested exception state, or any actual Molt guest.
 
 ## Pairwise products with observable effects
 

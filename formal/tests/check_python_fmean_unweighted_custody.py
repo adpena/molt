@@ -1,4 +1,4 @@
-"""Check one-item unweighted fmean stage order and length exception context."""
+"""Check unweighted fmean demand, length custody and exception context."""
 import itertools
 import json
 from pathlib import Path
@@ -11,7 +11,7 @@ from conformance_evidence import compare_rows, read_reply, record_reference_pass
 
 OP = "statistics.fmean_unweighted_custody"
 
-def observe(length, open_, pull, reduction):
+def observe(length, open_, pull, reduction, yield_count):
     events = []
     class NoSize(TypeError):
         pass
@@ -41,8 +41,8 @@ def observe(length, open_, pull, reduction):
 
         def __next__(self):
             events.append("next")
-            if events.count("next") == 1:
-                return 4
+            if events.count("next") <= yield_count:
+                return 2
             if pull == "broken":
                 raise Broken("pull failed")
             raise StopIteration
@@ -51,7 +51,11 @@ def observe(length, open_, pull, reduction):
         events.append("fsum")
         if reduction == "broken":
             raise Broken("fsum failed")
-        return float(sum(x for x in iterable))
+        for _ in iterable:
+            pass
+        # A nonzero sentinel makes the selected divisor observable even
+        # when the iterable yielded nothing. fsum arithmetic is not modeled.
+        return 12.0
 
     original = statistics.fsum
     statistics.fsum = fsum
@@ -68,7 +72,7 @@ def observe(length, open_, pull, reduction):
 
 def projected(case):
     events, result, description, context = observe(
-        case["length"], case["iterator"], case["pull"], case["reduction"],
+        case["length"], case["iterator"], case["pull"], case["reduction"], case["yield_count"],
     )
     errors = {
         "len failed": "len:error",
@@ -77,14 +81,18 @@ def projected(case):
         "fsum failed": "reduction:error",
     }
     assert context in (None, "NoSize"), context
+    divisor = None
     if description is None:
         outcome = "ok"
+        divisor = round(12.0 / float.fromhex(result))
+        assert (12.0 / divisor).hex() == result
     elif result == "StatisticsError" and description == "fmean requires at least one data point":
         outcome = "empty"
     else:
         assert result == "Broken", result
         outcome = errors[description]
-    return dict(trace=events, outcome=outcome, retains_len_error_context=context == "NoSize")
+    return dict(trace=events, outcome=outcome, retains_len_error_context=context == "NoSize",
+                divisor=divisor)
 
 
 def main():
@@ -94,9 +102,9 @@ def main():
     faults = ("ok", "broken")
     cases = [
         dict(minor=sys.version_info.minor, length=length, iterator=iterator,
-             pull=pull, reduction=reduction)
-        for length, iterator, pull, reduction in itertools.product(
-            ("0", "3", "unsized", "broken"), faults, faults, faults,
+             pull=pull, reduction=reduction, yield_count=count)
+        for length, iterator, pull, reduction, count in itertools.product(
+            ("0", "1", "3", "unsized", "broken"), faults, faults, faults, (0, 1, 2, 7, 64),
         )
     ]
     expected = [projected(case) for case in cases]
@@ -111,8 +119,22 @@ def main():
 
         observed = read_reply(checker, OP, replay(cases), len(cases))
         compare_rows(checker, OP, cases, expected, observed)
-        controls = (("minor", 16), ("length", "42"), ("iterator", "lazy"),
-                    ("pull", False), ("reduction", "value"))
+        legacy_cases = [{k: v for k, v in row.items() if k != "yield_count"}
+                        for row in cases if row["yield_count"] == 1 and row["length"] != "1"]
+        legacy_expected = [{k: v for k, v in projected({**row, "yield_count": 1}).items()
+                            if k != "divisor"} for row in legacy_cases]
+        compare_rows(checker, OP, legacy_cases, legacy_expected,
+                     read_reply(checker, OP, replay(legacy_cases), len(legacy_cases)))
+        legacy_bad = {**legacy_cases[0], "length": "42"}
+        legacy_failure = replay([legacy_bad])
+        require_equal(checker, OP, legacy_bad, 2, legacy_failure.returncode, kind="protocol_error")
+        require_equal(checker, OP, legacy_bad, "", legacy_failure.stdout, kind="protocol_output")
+        require_equal(checker, OP, legacy_bad, True, "unmodeled length" in legacy_failure.stderr,
+                      kind="legacy_protocol_diagnostic")
+        controls = (("minor", 16), ("length", "-1"), ("length", "03"),
+                    ("length", str(2**63)), ("iterator", "lazy"), ("pull", False),
+                    ("reduction", "value"), ("yield_count", -1), ("yield_count", 65),
+                    ("yield_count", None))
         for key, bad in controls:
             one = {**cases[0], key: bad}
             result = replay([one])
@@ -127,7 +149,7 @@ def main():
          spec / "Main.lean", spec / "FMeanCustody.lean"],
     )
     print(f"{len(cases)} unweighted fmean cases matched CPython {sys.version.split()[0]}; "
-          f"{len(controls)} controls rejected")
+          f"{len(legacy_cases)} legacy rows preserved; {len(controls)+1} controls rejected")
 
 
 if __name__ == "__main__":
