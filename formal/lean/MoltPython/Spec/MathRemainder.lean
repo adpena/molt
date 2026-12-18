@@ -9,11 +9,16 @@ open Lean
 private inductive Input where
   | finite (coefficient : Int) (negativeZero : Bool)
   | infinity
-  | nan
+  | nan (quietBits : Option Nat)
 
 private def decode (row : Json) : Except String Input := do
   let kind ← row.getObjValAs? String "kind"
-  if kind == "nan" then return .nan
+  if kind == "nan" then return .nan none
+  if kind == "qnan" then
+    let bits ← row.getObjValAs? Nat "bits"
+    if bits ≥ 2^64 || bits / 2^52 % 2048 != 2047 || bits % 2^52 < 2^51 then
+      throw "expected a quiet binary64 NaN"
+    return .nan (some bits)
   if kind == "inf" || kind == "-inf" then return .infinity
   if kind == "-zero" then return .finite 0 true
   unless kind == "finite" do throw "unknown remainder input kind"
@@ -43,8 +48,13 @@ private def finiteOutput (n : Int) (negative : Bool) : Json :=
 
 private def domain : Json := toJson ["error", "ValueError"]
 
+private def nanOutput : Option Nat → Json
+  | none => toJson ["nan"]
+  | some bits => Json.arr #[toJson "qnan", toJson bits]
+
 private def observe : Input → Input → Json
-  | .nan, _ | _, .nan => toJson ["nan"]
+  | .nan bits, _ => nanOutput bits
+  | _, .nan bits => nanOutput bits
   | .infinity, _ => domain
   | .finite x neg, .infinity => finiteOutput x (neg || x < 0)
   | .finite x neg, .finite y _ =>
@@ -52,6 +62,16 @@ private def observe : Input → Input → Json
     match intDivMod x magnitude with
     | .error _ => domain
     | .ok (q, r) => finiteOutput (center q r magnitude) (neg || x < 0)
+
+private theorem x_nan_has_priority (bits : Option Nat) (y : Input) :
+    observe (.nan bits) y = nanOutput bits := by
+  cases y <;> rfl
+
+private theorem finite_dividend_propagates_y_nan (n : Int) (sign : Bool) (bits : Option Nat) :
+    observe (.finite n sign) (.nan bits) = nanOutput bits := rfl
+
+private theorem infinite_dividend_propagates_y_nan (bits : Option Nat) :
+    observe .infinity (.nan bits) = nanOutput bits := rfl
 
 private def probe (row : Json) : Except String Json := do
   let exponent ← row.getObjValAs? Int "exp"

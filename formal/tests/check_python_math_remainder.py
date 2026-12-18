@@ -3,6 +3,7 @@ import itertools
 import json
 import math
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,8 @@ def observe(row):
         kind = value["kind"]
         if kind == "finite":
             return math.ldexp(float(value["n"]), exp)
+        if kind == "qnan":
+            return struct.unpack(">d", value["bits"].to_bytes(8, "big"))[0]
         if kind == "-zero":
             return -0.0
         return float(kind)
@@ -28,6 +31,9 @@ def observe(row):
     except ValueError:
         return ["error", "ValueError"]
     if math.isnan(result):
+        selected = row["x"] if math.isnan(as_float(row["x"])) else row["y"]
+        if selected["kind"] == "qnan":
+            return ["qnan", int.from_bytes(struct.pack(">d", result), "big")]
         return ["nan"]
     if result == 0.0:
         return ["zero", "neg" if math.copysign(1.0, result) < 0 else "pos"]
@@ -42,6 +48,14 @@ def main():
     checker = Path(sys.argv[1]).resolve(strict=True)
     numbers = [{"kind": "finite", "n": n} for n in range(-16, 17)]
     numbers += [{"kind": k} for k in ("nan", "inf", "-inf", "-zero")]
+    numbers += [
+        {"kind": "qnan", "bits": bits}
+        for bits in (
+            0x7FF8000000000000, 0xFFF8000000000000,
+            0x7FF8000000000123, 0xFFF8000000000042,
+            0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
+        )
+    ]
     rows = [dict(exp=e, x=x, y=y) for e, x, y in itertools.product(
         (-16, 0, 16), numbers, numbers,
     )]
@@ -55,8 +69,17 @@ def main():
         reply = read_reply(checker, OP, run(rows), len(rows))
         expected = [observe(row) for row in rows]
         compare_rows(checker, OP, rows, expected, reply)
-        for patch in ({"exp": 17}, {"x": {"kind": "finite", "n": 65}},
-                      {"y": {"kind": "unknown"}}):
+        malformed = [
+            {"exp": 17}, {"x": {"kind": "finite", "n": 65}},
+            {"y": {"kind": "unknown"}},
+            {"x": {"kind": "qnan", "bits": 0x7FF0000000000000}},
+            {"x": {"kind": "qnan", "bits": 0x3FF8000000000000}},
+            {"y": {"kind": "qnan", "bits": 0xFFF0000000000042}},
+            {"y": {"kind": "qnan", "bits": 2**64}},
+            {"x": {"kind": "qnan", "bits": 0x7FFFFFFFFFFFFFFF},
+             "y": {"kind": "qnan", "bits": 0xFFF0000000000000}},
+        ]
+        for patch in malformed:
             invalid = dict(rows[0], **patch)
             require_equal(checker, OP, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
@@ -67,7 +90,7 @@ def main():
         specs / "MathRemainder.lean", specs / "IntDivMod.lean",
     ])
     print(f"{len(rows)} math.remainder traces matched CPython {sys.version.split()[0]}; "
-          "3 malformed inputs rejected")
+          f"{len(malformed)} malformed inputs rejected")
 
 
 if __name__ == "__main__":
