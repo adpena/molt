@@ -3629,3 +3629,13 @@ denominator bits. These lemmas do not prove the floating residual evaluation,
 binade-boundary handling or rounding correspondence of either backend, and
 do not authorize a runtime fast path. The existing `math.dist_custody`
 model continues to own the separate operand and callback observations.
+
+## Binary64 sign and classification
+
+[FloatSignClass.lean](lean/MoltPython/Spec/FloatSignClass.lean) uses the
+same magnitude and sign decomposition as the finite residue model. It checks
+`math.fabs`, `math.copysign`, `math.isfinite`, `math.isinf` and `math.isnan`
+after input conversion, and proves that sign donation preserves the magnitude
+and classification while setting the donor's sign. Exact quiet NaN words are
+observed on the pinned reference host. Signaling NaNs, operand callback order,
+floating point status, and Molt native and Wasm transport are separate.

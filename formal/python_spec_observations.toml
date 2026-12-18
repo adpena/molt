@@ -2302,6 +2302,18 @@ checker = "formal/tests/check_python_int_bit_measures.py"
 next = "Run the exact fixture on native and Wasm. Receiver admission and Python/C ABI correspondence are separate."
 
 [[fixtures]]
+path = "tests/differential/stdlib/math_sign_class_binary64.py"
+sha256 = "fa6fb87be71447532ecefa31a29f965d5d9dfef0d5c155b9ac0b752cc1c45543"
+
+[[fixtures.observations]]
+id = "math.binary64-sign-and-class"
+reference_operation = "math.sign_class_binary64"
+description = "Observe binary64 magnitude, sign donation, and finite, infinite or NaN classification after conversion."
+model = "formal/lean/MoltPython/Spec/FloatSignClass.lean"
+checker = "formal/tests/check_python_math_sign_class_binary64.py"
+next = "Verify native and Wasm tag and bridge behavior and test operand conversion separately."
+
+[[fixtures]]
 path = "tests/differential/stdlib/math_frexp_binary64.py"
 sha256 = "c254ddc5c842f44ac6c0376783f0f93815788221f90e789aa5e93fe8644a2f38"
 
