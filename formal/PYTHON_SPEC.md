@@ -3653,3 +3653,18 @@ after input conversion, and proves that sign donation preserves the magnitude
 and classification while setting the donor's sign. Exact quiet NaN words are
 observed on the pinned reference host. Signaling NaNs, operand callback order,
 floating point status, and Molt native and Wasm transport are separate.
+
+## Complex closeness before evaluating a norm
+
+[ComplexCloseness.lean](lean/MoltPython/Spec/ComplexCloseness.lean) checks
+`cmath.isclose` after conversion to six binary64 words. A negative ordered
+tolerance wins before component equality, and component equality wins before
+an unequal-infinity rejection. Signed zeros compare equal; NaN tolerances are
+not negative. Every other request remains a norm calculation, not a fixed
+result. In particular, a NaN component and an overflowing finite-component
+subtraction can produce an infinite complex magnitude: with infinite absolute
+tolerance that call can return true. The four pinned CPython references check
+this boundary separately from the modeled result. See
+[CPython's branch order](https://github.com/python/cpython/blob/v3.15.2/Modules/cmathmodule.c#L1115).
+The executable model does not claim argument conversion, platform norm bits,
+floating-point status, or native or Wasm guest agreement.

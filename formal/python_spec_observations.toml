@@ -2862,3 +2862,15 @@ description = "Basic positive fractional and integral outputs; bitwise zero and 
 model = "formal/lean/MoltPython/Spec/ModfBits.lean"
 checker = "formal/tests/check_python_math_modf_binary64.py"
 next = "Run the canonical modf signed-zero and payload witnesses on real native and Wasm guests."
+
+[[fixtures]]
+path = "tests/differential/stdlib/cmath_isclose_before_norm.py"
+sha256 = "cde261cb38d54719efbf516cd1d5486122431b875b5587429472cbda7b727ce9"
+
+[[fixtures.observations]]
+id = "cmath.isclose-before-host-norm"
+reference_operation = "cmath.isclose_before_norm"
+description = "Post-conversion negative tolerance, exact equality and unequal infinity precedence; remaining cases defer to the platform norm."
+model = "formal/lean/MoltPython/Spec/ComplexCloseness.lean"
+checker = "formal/tests/check_python_cmath_isclose_before_norm.py"
+next = "Verify real argument conversion, host norm choice and compiled native and Wasm outputs separately."
