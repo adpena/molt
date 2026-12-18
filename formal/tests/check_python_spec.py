@@ -45,6 +45,7 @@ def main() -> None:
                          "check_python_binary_padding.py",
                          "check_python_repeated_raise.py",
                          "check_python_list_spec.py", "check_python_cell_spec.py",
+                          "check_python_code_mask.py",
                          "check_python_list_sort_custody.py",
                          "check_python_list_slice_heap.py",
                          "check_python_list_clear_publication.py",

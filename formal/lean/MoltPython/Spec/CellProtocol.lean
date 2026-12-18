@@ -140,4 +140,28 @@ private def matchCaptureProbe (row : Lean.Json) : Except String Lean.Json := do
 def matchCaptureOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM matchCaptureProbe
 
+-- This wire operation observes the warning-as-error boundary. The caller has
+-- already supplied an ordinary function, compatible free-variable arity and a
+-- successful audit outcome. No code object is executed.
+private def functionCodeMaskProbe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "python_minor"
+  if minor < 12 || minor > 15 then throw "unsupported Python minor"
+  let oldFlags ← row.getObjValAs? Nat "old_flags"
+  let newFlags ← row.getObjValAs? Nat "new_flags"
+  if oldFlags > 2147483647 || newFlags > 2147483647 then
+    throw "code flags outside reference wire range"
+  let previous : FunctionClosure.CodeRef := ⟨0, 0, .fromFlags oldFlags⟩
+  let proposed : FunctionClosure.CodeRef := ⟨1, 0, .fromFlags newFlags⟩
+  let original : FunctionClosure.FunctionState := ⟨previous, none, 0, none, none⟩
+  let out : Except (FunctionClosure.ReplacementError Unit) FunctionClosure.FunctionState :=
+    FunctionClosure.replaceCode (minor ≥ 13) original (some proposed) (.ok ()) (.error ())
+  match out with
+  | .ok published => return Json.mkObj [("published", toJson (published.code.id == proposed.id))]
+  | .error (.warningError ()) =>
+    return Json.mkObj [("published", toJson false), ("raise", toJson "DeprecationWarning")]
+  | _ => throw "unexpected code replacement outcome for this schema"
+
+def functionCodeMaskOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM functionCodeMaskProbe
+
 end MoltPython.Spec

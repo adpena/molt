@@ -242,6 +242,7 @@ private def response (args : Json) : Except String Json := do
     | "control.handled_activation" => args.getObjValAs? (List (List Json)) "inputs" >>= handledActivationOutputs
     | "state.exact_list" => args.getObjValAs? (List (List Json)) "inputs" >>= listStoreOutputs
     | "state.closure_cell" => args.getObjValAs? (List (List Json)) "inputs" >>= cellStoreOutputs
+    | "state.function_code_mask" => args.getObjValAs? (List Json) "inputs" >>= functionCodeMaskOutputs
     | "call.bind" => args.getObjValAs? (List Json) "inputs" >>= callBindingOutputs
     | "call.captured_defaults" => args.getObjValAs? (List Json) "inputs" >>= capturedDefaultsOutputs
     | "call.expand_keywords" => args.getObjValAs? (List Json) "inputs" >>= keywordExpansionOutputs
