@@ -6,6 +6,7 @@ import MoltPython.Spec.FloatFrexp
 import MoltPython.Spec.FloatSignClass
 import MoltPython.Spec.ComplexCloseness
 import MoltPython.Spec.ComplexLog
+import MoltPython.Spec.ComplexRect
 import MoltPython.Spec.FloatUlp
 import MoltPython.Spec.FloatNextAfter
 import MoltPython.Spec.FloatFmod
@@ -358,6 +359,7 @@ private def response (args : Json) : Except String Json := do
     | "cmath.isclose_before_norm" => args.getObjValAs? (List Json) "inputs" >>= ComplexCloseness.outputs
     | "cmath.log_boundary" => args.getObjValAs? (List Json) "inputs" >>= ComplexLog.outputs
     | "cmath.log_nonfinite_route" => args.getObjValAs? (List Json) "inputs" >>= ComplexLog.Nonfinite.outputs
+    | "cmath.rect_boundary" => args.getObjValAs? (List Json) "inputs" >>= ComplexRect.outputs
     | "math.ulp_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatUlp.outputs
     | "math.nextafter_steps_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatNextAfter.outputs
     | "math.fmod_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatFmod.outputs

@@ -2898,3 +2898,15 @@ description = "Quiet binary64 special log routes, including signed angles and in
 model = "formal/lean/MoltPython/Spec/ComplexLog.lean"
 checker = "formal/tests/check_python_cmath_log_nonfinite.py"
 next = "Validate numerical finite paths with the appropriate backend, then test published native and Wasm guests."
+
+[[fixtures]]
+path = "tests/differential/stdlib/cmath_rect_nonfinite.py"
+sha256 = "2d6ff6de51129d677fc384ce3ad53ad14bbd1f071866ff7880e99af3fc11c776"
+
+[[fixtures.observations]]
+id = "cmath.rect-quiet-binary64-boundary"
+reference_operation = "cmath.rect_boundary"
+description = "Quiet binary64 rectangle conversion: exact special components, signed zero and domain error; host trigonometry is deferred."
+model = "formal/lean/MoltPython/Spec/ComplexRect.lean"
+checker = "formal/tests/check_python_cmath_rect_boundary.py"
+next = "Replay the same witness through the runtime boundary and native and Wasm guests; connect real converters separately."

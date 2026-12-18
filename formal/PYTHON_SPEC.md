@@ -3691,3 +3691,14 @@ radius and the signed phase in multiples of π/4, preserving signed zero;
 NaN sign, payload and signaling inputs are outside the observation. This
 does not change the existing runtime path or select a portable finite
 rounding policy.
+
+### Complex rectangular conversion
+
+The [rectangular conversion model](lean/MoltPython/Spec/ComplexRect.lean)
+uses the same binary64 classification as the logarithm model. After
+admission it distinguishes an infinite-angle domain error from valid NaN
+components, preserves exact signed-zero outputs, and separately defers
+finite trigonometry and infinite-radius sign extraction. The latter carries
+the radius sign but does not predict the backend's trigonometry. This is the
+observed quiet-word contract in pinned CPython, not NaN payload/sign,
+signaling inputs, public coercion, runtime boxing or compiled guest evidence.
