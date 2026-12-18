@@ -2876,6 +2876,18 @@ checker = "formal/tests/check_python_cmath_isclose_before_norm.py"
 next = "Verify real argument conversion, host norm choice and compiled native and Wasm outputs separately."
 
 [[fixtures]]
+path = "tests/differential/stdlib/cmath_isclose_admission.py"
+sha256 = "5dc8389cbb911bd2df6156f59e65f090aa8bf8a6131d27f99e91d519e9f53050"
+
+[[fixtures.observations]]
+id = "cmath.isclose-argument-admission"
+reference_operation = "cmath.isclose_admission"
+description = "Ordered complex operands and supplied tolerance conversion, early opaque error identity, and continuation to the existing pre-norm model."
+model = "formal/lean/MoltPython/Spec/ComplexCloseness.lean"
+checker = "formal/tests/check_python_cmath_isclose_admission.py"
+next = "Bind the production numeric conversion bridge and tolerance arguments; verify compiled native and Wasm execution."
+
+[[fixtures]]
 path = "tests/differential/stdlib/cmath_log_boundary.py"
 sha256 = "52ca43f34ff47f9b95406406bf9a413271f00adca11eae6aac6411f4eeb153d6"
 

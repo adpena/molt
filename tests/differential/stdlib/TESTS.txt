@@ -183,6 +183,7 @@ tests/differential/stdlib/builtins_on_demand_init.py
 tests/differential/stdlib/bz2_basic.py
 tests/differential/stdlib/cached_runtime_class_mutability.py
 tests/differential/stdlib/cmath_basic.py
+tests/differential/stdlib/cmath_isclose_admission.py
 tests/differential/stdlib/cmath_isclose_before_norm.py
 tests/differential/stdlib/cmath_log_boundary.py
 tests/differential/stdlib/cmath_log_nonfinite_route.py

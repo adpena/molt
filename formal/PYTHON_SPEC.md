@@ -3675,6 +3675,17 @@ this boundary separately from the modeled result. See
 The executable model does not claim argument conversion, platform norm bits,
 floating-point status, or native or Wasm guest agreement.
 
+The associated `cmath.isclose_admission` observation records operand
+conversion in `a`, `b` order, then converts supplied `rel_tol` and
+`abs_tol` in that order even when keyword insertion order differs. A
+raised conversion preserves the opaque error token and prevents any
+later conversion or numeric check. Omitted tolerances use the binary64
+defaults without callbacks. Successful conversion joins the existing
+pre-norm model above. The regression also checks that plain text is not
+a complex number argument, but a text subclass with `__complex__` can
+be accepted. The observation does not implement special-method dispatch
+or certify rounding, callback implementation, or either Molt target.
+
 ### Complex logarithm call control
 
 [ComplexLog.lean](lean/MoltPython/Spec/ComplexLog.lean) composes already

@@ -47,6 +47,12 @@ def main():
             result = run([bad])
             require_equal(checker, OPERATION, bad, 2, result.returncode, kind="protocol_error")
             require_equal(checker, OPERATION, bad, "", result.stdout, kind="protocol_output")
+        bad = dict(z, ar=0x7ff0000000000001, br=1 << 64)
+        result = run([bad])
+        require_equal(checker, OPERATION, bad, 2, result.returncode, kind="protocol_error")
+        require_equal(checker, OPERATION, bad, "", result.stdout, kind="protocol_output")
+        require_equal(checker, OPERATION, bad, True, "expected binary64 words" in result.stderr,
+                      kind="legacy_diagnostic_precedence")
     record_reference_pass(
         checker, OPERATION, rows, expected, actual,
         [script, script.with_name("conformance_evidence.py"), fixture, model / "Main.lean",
