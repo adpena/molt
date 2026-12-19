@@ -601,72 +601,11 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
 /// `key = KEY_BASE | (fmix64(fnv1a64(name)) >> 24)`, passed with its target
 /// to `molt_func_new_builtin(key, target, trampoline, arity)`. The word is the
 /// key of that constructor's own name, so a change to the hash or the base
-/// changes it; the revision that binds it also binds the key-with-target call.
+/// changes the generated-object fingerprint.
 pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new_builtin");
 
-/// Ratchet binding every hardcoded generated-code header fact. A layout/offset
-/// change fails compilation until this value and both link symbols are bumped.
-/// Revision 2 also binds the execution contract: native flags are always
-/// atomic, while the refcount word is selected by concurrency mode. Revision 3
-/// binds the frame-binding homes and the function-object entry custody that
-/// generated code addresses. The value continues
-/// revision 2's FNV-1a state over that one appended word. Revision 4 removes
-/// signed pointer reconstruction: all 48 payload bits form an unsigned user
-/// address, including bit 47 on AArch64. Revision 5 binds the generator poll
-/// protocol: a body returns its yielded or returned value with no
-/// `(value, done)` tuple and reports completion through
-/// `GENERATOR_RESUME_RETURNED`, one appended word. Old generated code cannot
-/// link to it. Revision 6 binds the thread-record prefix offsets and pending-work
-/// word width. A compiler reading the work-word pointer must never link to an
-/// older runtime whose recursion-depth field occupied that offset. Revision 7
-/// had two independent bindings on parallel lanes, and neither may link here:
-/// the count-word custody encoding, owner bound, inline window and custody
-/// flags (`molt_generated_object_abi_69bab6cda2adac1b_*_v7`), and the
-/// code-location word immediately before every lent frame-home base
-/// (`molt_generated_object_abi_16b12518d4094b67_*_v7`). Revision 8 (main) binds
-/// both. Lane HF-198's revisions 8 and 9 bound the generated attached-context
-/// schema, hidden machine argument and permanent context header, and corrected
-/// raw buffer-close/native-completion classification. Revision 10 joins main's
-/// revision 8 with lane HF-198's revision 9; every older binding fails link
-/// admission. Revision 12 binds the tag-boundary float test (runtime spec 2.1.1,
-/// HF-833). Revision 11 bound the attached-context schema without the WASM
-/// table-base setter: runtime callables are keys, so no host publishes a
-/// table base (HF-699 E2). Revision 13 binds `molt_run_program_entry` as a
-/// boundary entry: the launch passes it the context, so the attached-context
-/// schema no longer lists it (program stack, call_anatomy 4.2). Revision 14 binds
-/// `HEADER_FLAG_HAS_INSTANCE_DICT`, which compiled field reads and stores test
-/// (`field_slot`), one appended word. Revision 15 binds the runtime callable
-/// key scheme (`RUNTIME_CALLABLE_KEY_SCHEME`, HF-881), one appended word: a
-/// runtime callable's identity is its catalog key, and compiled `builtin_func`
-/// passes the key with its target, so an older object that passes a code
-/// address as identity, or three constructor arguments, cannot link.
-/// Revision 16 binds the packed Buffer2D header and storage words.
-/// Revision 17 retires Wasm's eager intrinsic manifest from the shared ABI.
-/// Revision 18 binds Buffer2D's direct cell pointer and its distinct packed tag.
-/// Revision 19 binds the exception depth and baseline of the thread record.
-/// Revision 20 binds the active stack's virtual lexical entry admission.
-/// Revision 21 binds the checked build's Python entry count word, which
-/// moves the virtual exception depth from 128 to 136. Revision 22 binds the
-/// remainder of the sequence layout and its shared word width. Revision 23
-/// binds the range and iterator layouts for both pointer widths. Revision 24
-/// binds the boxed Buffer2D tag and both Buffer2D extents. Revision 25 binds
-/// the class payload, including its optional reference tail. Revision 26
-/// binds method-site records and their lookup discriminants. Revision 27
-/// binds the exception prefix, layout tags and typed member positions.
-/// Revision 28 binds the allocation bins and the packed lifecycle plan.
-/// Revision 29 binds GC membership geometry and the head encoding.
-/// Revision 81 binds every object-header bit position, including the
-/// refcount-custody flags that no other word names, one appended word.
-/// Revision 82 binds the `__getitem__` method-site lookup discriminant.
-/// Revision 83 binds the method-site record's receiver type id word, which
-/// names a builtin class with no class edge.
-/// Revision 84 binds the generic method-site state, a terminal class word.
-/// Revision 85 removes the type id word: no record names a builtin type.
-/// Revision 86 moves the sidecar's class edge to its last field, the
-/// inline aux word's address, so every class-lane header keeps its edge
-/// at one address.
-/// Revision 87 binds the async context manager lookup tags in method-site
-/// records.
+// The manifest projects the computed fingerprint into literal link symbols.
+// A change to any ABI word must reach both sides of the link before they build.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",
@@ -1667,15 +1606,16 @@ mod tests {
     }
 
     #[test]
-    fn generated_object_link_symbols_embed_fingerprint_and_revision() {
-        let fingerprint = std::format!("{:016x}", GENERATED_OBJECT_ABI_FINGERPRINT);
-        let revision = std::format!("_v{GENERATED_OBJECT_ABI_REVISION}");
-        for symbol in [
-            GENERATED_OBJECT_ABI_GIL_SYMBOL,
-            GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
+    fn generated_object_link_symbols_bind_the_facts_and_mode() {
+        let fingerprint = GENERATED_OBJECT_ABI_FACTS.fingerprint();
+        for (mode, symbol) in [
+            ("gil", GENERATED_OBJECT_ABI_GIL_SYMBOL),
+            ("free_threaded", GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL),
         ] {
-            assert!(symbol.contains(&fingerprint), "{symbol}");
-            assert!(symbol.ends_with(&revision), "{symbol}");
+            assert_eq!(
+                symbol,
+                std::format!("molt_generated_object_abi_{fingerprint:016x}_{mode}")
+            );
         }
     }
 

@@ -195,7 +195,7 @@ def _record_path(main: Path, slug: str) -> Path:
     return task_dir(main, lane_task(slug)) / "coordination.json"
 
 
-def _record_status(main: Path, slug: str) -> str | None:
+def _coordination_record(main: Path, slug: str) -> dict[str, Any] | None:
     path = _record_path(main, slug)
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -203,22 +203,38 @@ def _record_status(main: Path, slug: str) -> str | None:
         return None
     except (OSError, ValueError) as exc:
         raise DriverError(f"coordination record {path} is unreadable: {exc}") from exc
-    return str(payload.get("status") or "") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        raise DriverError(f"coordination record {path} is invalid")
+    return payload
+
+
+def _holds_starting_tip(record: Mapping[str, Any], tip: str) -> bool:
+    """A live claim owns its starting commit until the lane publishes work.
+
+    An old commit can be the start of a brand new lease. Its presence on
+    main proves nothing about the lane. Missing base evidence cannot prove
+    the lane advanced either.
+    """
+    from tools.coordination_records import ACTIVE_STATUSES
+
+    lane = record.get("lane")
+    return (
+        record.get("status") in ACTIVE_STATUSES
+        and isinstance(lane, dict)
+        and (not lane.get("base_commit") or lane["base_commit"] == tip)
+    )
 
 
 def _managed_record(main: Path, slug: str) -> dict[str, Any]:
     path = _record_path(main, slug)
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    record = _coordination_record(main, slug)
+    if record is None:
         raise DriverError(
-            f"managed lane custody unavailable at {path}: {exc}. "
+            f"managed lane custody unavailable at {path}. "
             f"For committed work use lane dispatch {slug} --adopt OWNER with the dispatch rows."
-        ) from exc
-    if (
-        not isinstance(record, dict)
-        or record.get("task") != lane_task(slug)
-        or not isinstance(record.get("lane"), dict)
+        )
+    if record.get("task") != lane_task(slug) or not isinstance(
+        record.get("lane"), dict
     ):
         raise DriverError(f"managed lane custody is invalid at {path}")
     return record
@@ -1059,7 +1075,7 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
     # Start and re-admission share one claim boundary: two readers cannot both
     # observe spare capacity and then publish conflicting family claims.
     with _lane_slug_lock(repo, slug), _lane_slots_lock(repo):
-        status = _record_status(main, slug)
+        status = (_coordination_record(main, slug) or {}).get("status")
         adopt = getattr(args, "adopt", None)
         if status not in coordination_records.ACTIVE_STATUSES and (
             adopt is None or _record_path(main, slug).exists()
@@ -1139,7 +1155,7 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
     # start's worktree or branch, and no retirement removes a lane that is
     # still provisioning (reviews v4 and v5).
     with _lane_slug_lock(repo, slug), _lane_slots_lock(repo):
-        status = _record_status(main, slug)
+        status = (_coordination_record(main, slug) or {}).get("status")
         if _ref_sha(git, f"refs/heads/{branch}") is not None:
             if status in coordination_records.ACTIVE_STATUSES:
                 refusals.append(
@@ -1448,8 +1464,12 @@ def _retire_lane(
         _verify_retirement_absence(git, branch, recorded_worktree, args.remote)
         _complete_retirement(main, slug, receipt)
         return EXIT_OK
-    if expected_tip is not None and tip != expected_tip:
-        raise DriverError(f"{branch} advanced after enrollment; reconcile its tip")
+    if expected_tip is not None:
+        if tip != expected_tip:
+            raise DriverError(f"{branch} advanced after enrollment; reconcile its tip")
+        # Recheck under the slug lock. A new lease can reuse the same ref.
+        if _holds_starting_tip(record, tip):
+            raise DriverError(f"{branch} still holds its starting commit")
     worktree = _lane_worktree(worktrees, branch)
     if worktree is not None:
         validate_lane_handoff(git, branch, worktree, tip, ignore_globs=ignore_globs)
@@ -1632,14 +1652,22 @@ def reconcile_lanes(repo: Path, *, remote: str, branch: str, now: float) -> list
             continue
         slug = lane_ref.removeprefix(LANE_BRANCH_PREFIX)
         tip = _ref_sha(git, f"refs/heads/{lane_ref}")
-        interrupted = tip is None and isinstance(
-            record.payload.get("lane_retirement"), dict
-        )
-        if not interrupted:
-            if tip is None:
+        if tip is None:
+            intent = record.payload.get("lane_retirement")
+            if not isinstance(intent, dict) or not isinstance(intent.get("tip"), str):
                 needs_owner.append(
                     f"{record.path}: running record with no {lane_ref} branch"
                 )
+                continue
+            tip = intent["tip"]
+        else:
+            if _holds_starting_tip(record.payload, tip):
+                idle_hours = (now - record.path.stat().st_mtime) / 3600
+                if idle_hours > IDLE_LANE_HOURS:
+                    needs_owner.append(
+                        f"{lane_ref} at its starting commit, registration idle "
+                        f"{idle_hours:.0f} h; close it or name its live owner"
+                    )
                 continue
             committed = int(git._run(["log", "-1", "--format=%ct", tip]).stdout)
             if committed >= now - RECONCILE_FRESH_HOURS * 3600:
@@ -1652,24 +1680,20 @@ def reconcile_lanes(repo: Path, *, remote: str, branch: str, now: float) -> list
                         "or carry it into a change that lands"
                     )
                 continue
-        retire = driver.build_parser().parse_args(
-            [
-                "lane",
-                "retire",
-                slug,
-                "--repo",
-                str(repo),
-                "--remote",
-                remote,
-                "--branch",
-                branch,
-            ]
+        worktree = lane.get("worktree")
+        if not isinstance(worktree, str) or not worktree:
+            needs_owner.append(f"{lane_ref} has no recorded checkout")
+            continue
+        reason = retire_landed_lane(
+            repo,
+            slug=slug,
+            remote=remote,
+            branch=branch,
+            tip=tip,
+            worktree=Path(worktree),
         )
-        try:
-            if cmd_lane_retire(retire) != EXIT_OK:
-                raise DriverError("lane retire refused; see its output above")
-        except (DriverError, OSError) as exc:
-            needs_owner.append(f"{lane_ref} landed but kept: {exc}")
+        if reason is not None:
+            needs_owner.append(f"{lane_ref} landed but kept: {reason}")
     rows = drift_harvest.classify(RECONCILE_FRESH_HOURS, now, root=repo)
     if any(row.state is drift_harvest.WorktreeState.SUPERSEDED for row in rows):
         drift_harvest.prune(repo, rows)
@@ -1739,7 +1763,11 @@ def lane_state(
     counts = git._run(["rev-list", "--left-right", "--count", f"{upstream}...{tip}"])
     behind, ahead = (int(part) for part in counts.stdout.split())
     base = git._run(["merge-base", upstream, tip], check=False)
-    landed = landing_representation(git, tip, upstream).landed
+    record = _coordination_record(main, slug)
+    landed = (
+        not (record and _holds_starting_tip(record, tip))
+        and landing_representation(git, tip, upstream).landed
+    )
     dirty = inputs = None
     if worktree is not None and worktree.is_dir():
         dirty = _dirty_paths(driver.Git(worktree), ignore_globs)
@@ -1755,7 +1783,7 @@ def lane_state(
         worktree=None if worktree is None else str(worktree),
         dirty=dirty,
         inputs=inputs,
-        record_status=_record_status(main, slug),
+        record_status=record.get("status") if record else None,
     )
 
 
