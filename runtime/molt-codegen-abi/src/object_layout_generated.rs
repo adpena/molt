@@ -7403,12 +7403,11 @@ const _: () = {
 };
 
 pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xf9f496c108ba626a;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 87;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_f9f496c108ba626a_", $mode, "_v87")
+        concat!("molt_generated_object_abi_f9f496c108ba626a_", $mode)
     };
 }

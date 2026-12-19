@@ -380,23 +380,22 @@ def render_rust_traceback_payload(data: dict) -> str:
 
 def render_rust_object_identity(data: dict) -> str:
     identity = data["generated_object_identity"]
-    revision = identity["revision"]
+    if not isinstance(identity, dict) or identity.keys() != {"fingerprint"}:
+        raise WasmAbiManifestError(
+            "expected only generated_object_identity.fingerprint"
+        )
     fingerprint = identity["fingerprint"]
-    if (
-        type(revision) is not int
-        or not 1 <= revision <= 0xFFFF_FFFF
-        or not isinstance(fingerprint, str)
-        or not re.fullmatch(r"[a-f0-9]{16}", fingerprint)
+    if not isinstance(fingerprint, str) or not re.fullmatch(
+        r"[a-f0-9]{16}", fingerprint
     ):
         raise WasmAbiManifestError("invalid generated_object_identity")
     return (
-        f"pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x{fingerprint};\n"
-        f"pub const GENERATED_OBJECT_ABI_REVISION: u32 = {revision};\n\n"
+        f"pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x{fingerprint};\n\n"
         "/// Name the link witness shared by compiled code and its runtime.\n"
         "#[macro_export]\n"
         "macro_rules! generated_object_abi_link_symbol {\n"
         "    ($mode:literal) => {\n"
-        f'        concat!("molt_generated_object_abi_{fingerprint}_", $mode, "_v{revision}")\n'
+        f'        concat!("molt_generated_object_abi_{fingerprint}_", $mode)\n'
         "    };\n"
         "}\n"
     )
