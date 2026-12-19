@@ -1494,11 +1494,21 @@ mod tests {
     #[test]
     fn leaving_a_module_handler_clears_the_exception_on_its_own_module() {
         let initializer = script(concat!(
-            "for item in items:\n",
-            "    try:\n        check(item)\n",
-            "    except ValueError as problem:\n        break\n",
+            "try:\n",
+            "    for item in items:\n",
+            "        try:\n            check(item)\n",
+            "        except ValueError as problem:\n            break\n",
+            "except BaseException:\n    raise\n",
         ))
         .unwrap();
+        // A failing name store must unwind through the dispatch guard before
+        // entering the enclosing handler with its own match reference.
+        let lifted = molt_passes::tir::lower_from_simple::lower_to_tir(
+            &Default::default(),
+            &initializer.function,
+        );
+        let facts = molt_passes::tir::exception_regions::compute_exception_region_facts(&lifted);
+        assert!(facts.diagnostics.is_empty(), "{:?}", facts.diagnostics);
         let ops = &initializer.function.ops;
         let mut clears = 0;
         for (index, op) in ops.iter().enumerate() {

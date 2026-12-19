@@ -668,9 +668,11 @@ impl<'t> Emitter<'t> {
                 );
                 self.begin_if(matches, Some(at));
             }
-            self.emit_label(OpKind::TryEnd, failed, pos);
             let next = self.homes.clone();
+            // Binding can raise through the dispatch guard. Only a completed
+            // store gives the suite responsibility for clearing the name.
             let bound = self.bind_handler(name.as_deref(), error.clone(), at)?;
+            self.emit_label(OpKind::TryEnd, failed, pos);
             let cleanup = self.label();
             self.start_protected(cleanup, pos);
             self.exception_label = cleanup;
