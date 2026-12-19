@@ -8,6 +8,7 @@ import pytest
 
 from tests.namespace_summary_test_support import seeded_admission
 
+from molt.cli.module_graph import _upstream_lib
 from molt.cli.module_import_scanner import _complete_import_scan
 from molt.compiler_analysis.python_import_scan import (
     SourceImportPurpose,
@@ -280,35 +281,35 @@ def test_graph_projection_does_not_hide_nondeferrable_statement_errors() -> None
         )
 
 
-def test_file_loader_owns_its_lazy_importlib_util_dependency() -> None:
-    stdlib = Path(__file__).resolve().parents[2] / "src" / "molt" / "stdlib"
-    owner = stdlib / "importlib" / "machinery.py"
+def test_file_loader_defers_its_resource_reader_dependency() -> None:
+    stdlib = _upstream_lib(_DEFAULT_TARGET_PYTHON_VERSION).lib
+    owner = stdlib / "importlib" / "_bootstrap_external.py"
     tree_source = owner.read_text(encoding="utf-8")
     tree = ast.parse(tree_source)
 
     available = _collect_imports_for_graph(
         tree,
-        "importlib.machinery",
+        "importlib._bootstrap_external",
         purpose=SourceImportPurpose.INVENTORY,
         ast_digest_admission=seeded_admission(
-            tree_source, tree, module_name="importlib.machinery"
+            tree_source, tree, module_name="importlib._bootstrap_external"
         ),
     )
     initialization = _collect_imports_for_graph(
         tree,
-        "importlib.machinery",
+        "importlib._bootstrap_external",
         import_scan_mode="module_init",
         ast_digest_admission=seeded_admission(
-            tree_source, tree, module_name="importlib.machinery"
+            tree_source, tree, module_name="importlib._bootstrap_external"
         ),
     )
-    assert "importlib.util" in available.imports
-    assert "importlib.util" not in initialization.imports
+    assert "importlib.readers" in available.imports
+    assert "importlib.readers" not in initialization.imports
     assert not available.requires_runtime_package_anchor
 
 
 def test_real_asyncio_graph_projection_retains_static_and_relative_discovery() -> None:
-    stdlib = Path(__file__).resolve().parents[2] / "src" / "molt" / "stdlib"
+    stdlib = _upstream_lib(_DEFAULT_TARGET_PYTHON_VERSION).lib
     owner = stdlib / "asyncio" / "__init__.py"
     tree_source = owner.read_text(encoding="utf-8")
     tree = ast.parse(tree_source)
@@ -327,9 +328,22 @@ def test_real_asyncio_graph_projection_retains_static_and_relative_discovery() -
     assert projection.requires_runtime_package_anchor
     assert "ssl" not in projection.imports
     assert "asyncio.exceptions" in projection.dynamic_relative_import_candidates
-    assert "asyncio.sslproto" in projection.dynamic_relative_import_candidates
+    assert "asyncio.base_events" in projection.imports
+    assert "asyncio.coroutines" in projection.dynamic_relative_import_candidates
     assert "asyncio.exceptions" not in projection.imports
 
+    # The pinned initializer uses star imports. After the first star, an
+    # export can change __package__ even without a foreign namespace writer.
+    # Compare the same edges under explicit bindings and a sealed namespace.
+    tree_source = (
+        "import sys\n"
+        "from . import base_events, exceptions, sslproto\n"
+        "if sys.platform == 'win32':\n"
+        "    from . import windows_events\n"
+        "else:\n"
+        "    from . import unix_events\n"
+    )
+    tree = ast.parse(tree_source)
     sealed = _collect_imports_for_graph(
         tree,
         "asyncio",
@@ -344,7 +358,12 @@ def test_real_asyncio_graph_projection_retains_static_and_relative_discovery() -
     )
     assert not sealed.requires_runtime_package_anchor
     assert not sealed.dynamic_relative_import_candidates
-    assert {"asyncio.exceptions", "asyncio.sslproto"} <= set(sealed.imports)
+    assert {
+        "asyncio.exceptions",
+        "asyncio.base_events",
+        "asyncio.sslproto",
+        "asyncio.unix_events",
+    } <= set(sealed.imports)
     assert "asyncio.windows_events" not in sealed.imports
 
     provider = owner.with_name("sslproto.py")

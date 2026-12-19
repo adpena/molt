@@ -1671,23 +1671,54 @@ def enqueue(
     worktree: Path,
     branch: str | None,
 ) -> LandingRequest:
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    request = LandingRequest(
-        id=f"{stamp}-{head[:12]}",
-        head=head,
-        worktree=str(worktree),
-        branch=branch,
-        enqueued_at=_now(),
-    )
-    _write_json(
-        paths.requests / f"{request.id}.json",
-        {"schema": REQUEST_SCHEMA, **asdict(request)},
-    )
-    return request
+    # Only producers serialize. A runner can keep serving earlier requests
+    # while an enqueue assigns the next position and publishes it atomically.
+    drv = _driver()
+    try:
+        lock = drv._acquire_file_lock(
+            paths.root / "enqueue.lock",
+            timeout_s=RUNNER_LOCK_WAIT_S,
+            timeout_message="another landing is still publishing its request",
+        )
+    except FileLockTimeout as exc:
+        raise DriverError(str(exc)) from exc
+    try:
+        now = datetime.now(UTC)
+        request = LandingRequest(
+            id=_next_request_id(paths, head, now),
+            head=head,
+            worktree=str(worktree),
+            branch=branch,
+            enqueued_at=now.isoformat(),
+        )
+        _write_json(
+            paths.requests / f"{request.id}.json",
+            {"schema": REQUEST_SCHEMA, **asdict(request)},
+        )
+        return request
+    finally:
+        drv._release_file_lock(lock)
+
+
+def _next_request_id(paths: QueuePaths, head: str, now: datetime) -> str:
+    """Advance past the live tail even when UTC repeats or moves backwards."""
+    stamp_format = "%Y%m%dT%H%M%S%fZ"
+    tail = max(paths.requests.glob("*.json"), default=None)
+    tick = timedelta(microseconds=1)
+    if tail is not None:
+        stamp, _, _ = tail.stem.partition("-")
+        if stamp >= now.strftime(stamp_format):
+            now = datetime.strptime(stamp, stamp_format).replace(tzinfo=UTC) + tick
+    # A repeated submission after closure must not inherit a retained result.
+    while True:
+        request_id = f"{now.strftime(stamp_format)}-{head[:12]}"
+        if not (paths.results / f"{request_id}.json").exists():
+            return request_id
+        now += tick
 
 
 def pending(paths: QueuePaths) -> list[LandingRequest]:
-    """Requests in queue order; the id starts with its UTC enqueue time.
+    """Requests in queue order by their producer-assigned stamps.
 
     A request with a result is closed even while its request file remains:
     ``record_result`` publishes the result before it removes the request, so
@@ -2308,7 +2339,11 @@ def cmd_land(args: argparse.Namespace) -> int:
         return EXIT_OK
     if not already_landed and not args.no_precheck:
         from tools.molt_dev_gates import GateVerdict
-        from tools.molt_dev_precheck import precheck_landing, repair_landing
+        from tools.molt_dev_precheck import (
+            PrecheckMode,
+            precheck_landing,
+            repair_landing,
+        )
 
         session_id = os.environ.get("MOLT_SESSION_ID", "devtool")
         # The repair commit is the lane's new tip; the precheck and the
@@ -2324,7 +2359,7 @@ def cmd_land(args: argparse.Namespace) -> int:
             head=head,
             upstream=upstream,
             session_id=session_id,
-            static_only=not args.precheck_only,
+            request=PrecheckMode.CHECK if args.precheck_only else PrecheckMode.ENROLL,
             # The consumer gate ran these on this exact tree before commit.
             proven=proven_gates(repo, git.rev_parse(f"{head}^{{tree}}"), exact=True),
         )

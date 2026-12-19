@@ -1707,6 +1707,10 @@ def test_reconcile_retires_lanes_that_landed_by_another_route(family: Path) -> N
     _commit_file(elsewhere, "elsewhere.txt", "landed\n", "landed elsewhere")
     _git(elsewhere, "push", "-q", "origin", "HEAD:main")
     held = _start(family, "held")
+    _commit_file(held, "published.txt", "published\n", "also landed elsewhere")
+    _git(held, "push", "-q", "origin", "HEAD:main")
+    starting = _start(family, "starting")
+    base = _record(family, "starting")["lane"]["base_commit"]
     (held / "notes.txt").write_text("unsaved\n", encoding="utf-8")
     unlanded = _start(family, "unlanded")
     _commit_file(unlanded, "unlanded.txt", "wip\n", "unlanded work")
@@ -1719,6 +1723,22 @@ def test_reconcile_retires_lanes_that_landed_by_another_route(family: Path) -> N
     assert _record(family, "elsewhere")["status"] == "running"
 
     needs = reconcile(time.time() + 3 * 86400)
+    # A clean checkout can still be in use before its first commit.
+    assert starting.is_dir()
+    assert _ref(main, "refs/heads/lane/starting") == base
+    assert _record(family, "starting")["status"] == "running"
+    # A stale automatic handoff may have the same path and tip as the
+    # new claim. The locked retirement must check the claim again.
+    assert lanes.retire_landed_lane(
+        main,
+        slug="starting",
+        remote="origin",
+        branch="main",
+        tip=base,
+        worktree=starting,
+    )
+    assert starting.is_dir()
+    assert "lane_retirement" not in _record(family, "starting")
     assert _record(family, "elsewhere")["status"] == "landed"
     assert _ref(main, "refs/heads/lane/elsewhere") is None
     _assert_removed(main, elsewhere)
@@ -1789,6 +1809,7 @@ def test_lane_list_reports_each_lane(
     open_lane = _start(family, "open")
     _commit_file(open_lane, "open.txt", "open\n", "open work")
     (open_lane / "scratch.txt").write_text("scratch\n", encoding="utf-8")
+    _start(family, "starting")
     done = _start(family, "done")
     _commit_file(done, "done.txt", "done\n", "done work")
     _git(done, "push", "-q", "origin", "HEAD:main")
@@ -1797,7 +1818,9 @@ def test_lane_list_reports_each_lane(
     assert lanes.cmd_lane_list(_args(family, json=True)) == 0
     payload = json.loads(capsys.readouterr().out)
     by_slug = {lane["slug"]: lane for lane in payload["lanes"]}
-    assert set(by_slug) == {"open", "done"}
+    assert set(by_slug) == {"open", "starting", "done"}
+    assert not by_slug["starting"]["landed"]
+    assert by_slug["starting"]["record_status"] == "running"
     assert by_slug["open"]["ahead"] == 1 and by_slug["open"]["behind"] == 1
     assert not by_slug["open"]["landed"]
     assert by_slug["open"]["dirty"] == ["?? scratch.txt"]

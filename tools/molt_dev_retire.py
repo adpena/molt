@@ -269,11 +269,11 @@ def _retire_merged_lane(git: Git, name: str, tip: str, upstream_ref: str) -> str
     if main is None:
         return "no main worktree"
     try:
-        lane = lanes._managed_record(main, slug)["lane"]
+        record = lanes._managed_record(main, slug)
     except DriverError:
         return "no lane record; `lane retire` names the hand removal"
-    if lane.get("base_commit") == tip:
-        return None  # a lane with no commits yet is starting, not landed
+    if lanes._holds_starting_tip(record, tip):
+        return None
     remote, _, branch = upstream_ref.partition("/")
     return lanes.retire_landed_lane(
         main,
@@ -281,7 +281,7 @@ def _retire_merged_lane(git: Git, name: str, tip: str, upstream_ref: str) -> str
         remote=remote,
         branch=branch,
         tip=tip,
-        worktree=Path(str(lane.get("worktree", ""))),
+        worktree=Path(str(record["lane"].get("worktree", ""))),
     )
 
 

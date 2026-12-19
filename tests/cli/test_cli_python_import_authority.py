@@ -100,20 +100,6 @@ def test_python_import_semantics_have_one_source_authority() -> None:
             assert definition not in inspect.getsource(consumer)
 
 
-def test_pep695_type_parameter_factory_is_closed_and_fails_unknown_kinds() -> None:
-    typing_path = Path(python_imports.__file__).parents[1] / "stdlib" / "typing.py"
-    source = typing_path.read_text(encoding="utf-8")
-    assert 'if kind == "TypeVar":' in source
-    assert 'if kind == "ParamSpec":' in source
-    assert 'if kind == "TypeVarTuple":' in source
-    assert "unsupported PEP 695 type parameter kind" in source
-    assert "Type parameter defaults require target Python 3.13+" in Path(
-        module_import_scanner.__file__
-    ).parents[1].joinpath("frontend", "lowering", "type_annotations.py").read_text(
-        encoding="utf-8"
-    )
-
-
 def _contexts_for(
     source: str,
     *,
