@@ -111,6 +111,7 @@ QUINT_MODELS: list[tuple[str, str, int]] = [
     ("molt_exception_handling.qnt", "Inv", 15),
     ("molt_farm_admission.qnt", "Inv", 20),
     ("molt_gc_safety.qnt", "Inv", 20),
+    ("molt_landing_admission.qnt", "Inv", 12),
     ("molt_nanbox_object_model.qnt", "Inv", 20),
     ("molt_nanbox_operations.qnt", "Inv", 15),
     ("molt_refcount_protocol.qnt", "Inv", 20),

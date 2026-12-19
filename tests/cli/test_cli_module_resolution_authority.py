@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from pathlib import Path
 
 import molt.cli as cli
+from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 from molt.cli import module_graph
 from molt.cli import module_resolution
 from molt.cli import python_import_topology as topology
@@ -73,9 +74,9 @@ def test_stdlib_root_path_is_package_local_not_cwd(
 
     assert stdlib_root.name == "stdlib"
     assert stdlib_root.parent.name == "molt"
-    assert (stdlib_root / "importlib" / "__init__.py").exists()
-    assert module_resolution._resolve_module_path("importlib", [stdlib_root]) == (
-        stdlib_root / "importlib" / "__init__.py"
+    assert (stdlib_root / "_asyncio.py").is_file()
+    assert module_resolution._resolve_module_path("_asyncio", [stdlib_root]) == (
+        stdlib_root / "_asyncio.py"
     )
     assert not stdlib_root.is_relative_to(tmp_path)
 
@@ -126,8 +127,8 @@ def _cpython_origin(module: str, roots: list[Path]) -> str | None:
 def test_file_backed_stdlib_imports_follow_application_search_order(
     tmp_path: Path,
 ) -> None:
-    stdlib = module_resolution._stdlib_root_path()
-    roots = [tmp_path, stdlib]
+    stdlib = module_graph._upstream_lib(_DEFAULT_TARGET_PYTHON_VERSION).lib
+    roots = [tmp_path, module_resolution._stdlib_root_path(), stdlib]
     for name in ("fractions", "annotationlib"):
         (tmp_path / f"{name}.py").write_text(
             "origin = 'application'\n", encoding="utf-8"

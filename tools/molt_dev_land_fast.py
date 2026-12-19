@@ -607,6 +607,8 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
     from tools.molt_dev_lanes import validate_lane_handoff
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
     from tools.molt_dev_precheck import (
+        PrecheckMode,
+        Replay,
         keep_going_report,
         merge_main,
         merge_precheck,
@@ -642,7 +644,6 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
     from tools.molt_dev_queue import (
         follow_main,
         main_health_report,
-        main_red_failures,
         main_red_verdict,
         queue_paths,
         record_red_repair,
@@ -703,13 +704,16 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
         receipt = landing_receipt.read_receipt(common_dir, tree=tree, base=base)
         # Reusing a receipt implies main was not red: nothing to discharge.
         verdict = None
-        red_run = main_health_report(queue_paths(repo)) is not None
-        keep_going = args.keep_going or red_run
+        if args.keep_going:
+            mode = PrecheckMode.DIAGNOSE
+        elif main_red_verdict(queue_paths(repo)) is not None:
+            mode = PrecheckMode.REPAIR
+        else:
+            mode = PrecheckMode.LAND
         if (
             receipt is not None
             and head in receipt["commits"]
-            and not keep_going
-            and not main_red_failures(queue_paths(repo))
+            and mode is PrecheckMode.LAND
             and all(
                 gate.get("backend_profile") != LandingBackendCargoProfile.RELEASE
                 for gate in receipt["gates"]
@@ -751,9 +755,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     [list[SelectedGate]], tuple[list[SelectedGate], list[dict]]
                 ]
                 | None = None,
-                keep_going: bool = False,
-                stop_the_line: bool = False,
-                run_only: tuple[SelectedGate, ...] | None = None,
+                request: PrecheckMode | Replay,
             ) -> PrecheckResult | None:
                 """The precheck of ``head``, stopped at once when main moves
                 (the push would refuse it): None, and the next attempt tests
@@ -777,9 +779,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                             budget=FAST_LANDING_BUDGET,
                             upstream_advanced=advanced.is_set,
                             carry_prior=carry_prior,
-                            keep_going=keep_going,
-                            stop_the_line=stop_the_line,
-                            run_only=run_only,
+                            request=request,
                         )
                 except GateCancellation as exc:
                     if (
@@ -797,14 +797,13 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
 
             progress.stage = FastStage.PRECHECK
             precheck = gates_on_base(
-                carry_prior=None if keep_going else carry_proven,
-                keep_going=keep_going,
-                stop_the_line=not args.keep_going,
+                request=mode,
+                carry_prior=carry_proven if mode is PrecheckMode.LAND else None,
             )
             if precheck is None:
                 head = git.head_sha()
                 continue
-            if args.keep_going:
+            if mode is PrecheckMode.DIAGNOSE:
                 # A report, never a landing: no receipt, no push.
                 table, failed = keep_going_report(precheck)
                 _say(table)
@@ -838,9 +837,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     f"main's post-submit turned red during the gates; running its "
                     f"{len(missing)} new failure(s) on {git.short(head)}"
                 )
-                caught_up = gates_on_base(
-                    run_only=tuple(late), keep_going=True, stop_the_line=True
-                )
+                caught_up = gates_on_base(request=Replay(tuple(late)))
                 if caught_up is None:
                     head = git.head_sha()
                     continue
