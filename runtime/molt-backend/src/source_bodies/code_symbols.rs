@@ -4,6 +4,7 @@
 
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scan::FunctionKind;
+use molt_discovery::closed_world::scope::{ScopeId, ScopeKind};
 use molt_discovery::{Node, NodeId, SourceKey, Tree};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -122,14 +123,14 @@ pub fn reserve_code_symbols(
             _ => (),
         }
     }
-    for scope in source
-        .lexical_scopes()
-        .nested_scopes(molt_discovery::closed_world::scope::ScopeId::MODULE)
-    {
+    for scope in source.lexical_scopes().nested_scopes(ScopeId::MODULE) {
+        // A deferred evaluator and the expression it evaluates can share
+        // an anchor. Only the callable scope owns the definition slot.
         let site = scope.node;
         if matches!(
-            tree.node(site),
-            Node::Lambda { .. } | Node::GeneratorExp { .. }
+            (scope.kind, tree.node(site)),
+            (ScopeKind::Function, Node::Lambda { .. })
+                | (ScopeKind::Comprehension, Node::GeneratorExp { .. })
         ) {
             let kind = source.callable_kind(site)?;
             add(
