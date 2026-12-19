@@ -10934,15 +10934,35 @@ def _code_order(requests) -> dict:
 def test_queue_plan_survives_between_runners_and_drops_closed_requests(
     tmp_path, monkeypatch
 ):
+    from datetime import UTC, datetime, timedelta, tzinfo
+    from typing import Self
+
     from tools import molt_dev_queue as queue
 
     paths = queue.QueuePaths(
         tmp_path / "landing-queue", tmp_path / "sandbox", tmp_path / "data/evidence"
     )
-    requests = [
-        queue.enqueue(paths, head=f"{index:040x}", worktree=tmp_path, branch=None)
-        for index in range(1, 6)
-    ]
+    # The ARM guest stepped UTC backwards between two publications. Equal
+    # readings also must not overwrite requests with a shared head prefix.
+    first = datetime(2026, 12, 19, 22, 15, 52, 734644, tzinfo=UTC)
+    earlier = first - timedelta(milliseconds=153)
+
+    class GuestClock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls.fromtimestamp(wall.timestamp(), tz)
+
+    requests = []
+    with monkeypatch.context() as clock:
+        clock.setattr(queue, "datetime", GuestClock)
+        for index, wall in enumerate([first, earlier, earlier, earlier, first], 1):
+            requests.append(
+                queue.enqueue(
+                    paths, head=f"{index:040x}", worktree=tmp_path, branch=None
+                )
+            )
+    assert len({request.id for request in requests}) == len(requests)
+    assert datetime.fromisoformat(requests[1].enqueued_at) == earlier
     order = _code_order(requests)
     batch = queue.next_batch(paths, queue.pending(paths), order=order)
     assert batch == requests
@@ -10969,6 +10989,14 @@ def test_queue_plan_survives_between_runners_and_drops_closed_requests(
     )
     assert queue.next_batch(paths, queue.pending(paths), order=order) == []
     assert not paths.plan.exists()
+    # Re-submit the first head at its original time after every request closed.
+    with monkeypatch.context() as clock:
+        clock.setattr(queue, "datetime", GuestClock)
+        retry = queue.enqueue(
+            paths, head=requests[0].head, worktree=tmp_path, branch=None
+        )
+    assert retry.id not in order
+    assert queue.pending(paths) == [retry]
 
 
 def test_queue_takes_all_requests_in_ledger_order(tmp_path: Path) -> None:
