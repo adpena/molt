@@ -13,8 +13,11 @@
 //!   (`<hash>.poison`) makes every later read miss and every later write fail.
 //! - `get` verifies the envelope. Torn or corrupt files are crash residue; they
 //!   are retired and read as misses.
-//! - Scheduled retention owns managed cache capacity. Each active consumer
-//!   holds a nonblocking shared namespace lease and leaves sweeps to the pruner.
+//! - The writer owns managed cache capacity. Each active consumer holds a
+//!   nonblocking shared namespace lease. One root budget covers every managed
+//!   namespace: a writer reserves from the root ledger before it stages an
+//!   artifact, and that reservation ends idle and least recently used
+//!   namespaces nobody holds ([`ledger`]). Nothing sweeps.
 //!
 //! This is the design of Go's build cache (`cmd/go/internal/cache`: unlocked
 //! reads and writes, checksum-verified reads, `trim.txt`-gated trimming,
@@ -39,7 +42,7 @@ use sha2::{Digest, Sha256};
 
 use crate::resident_cache::ResidentCache;
 
-const BACKEND_CACHE_NAMESPACE_VERSION: &str = "molt-backend-tir-cache-v8-lock-free-content-store";
+const BACKEND_CACHE_NAMESPACE_VERSION: &str = "molt-backend-tir-cache-v9-ledger-bounded-root";
 #[derive(serde::Deserialize)]
 struct BackendCacheLayout {
     directory: String,
@@ -51,7 +54,6 @@ struct BackendCacheLayout {
 
 // Immutable package metadata. Lazy initialization parses only the embedded
 // distribution table and never consults a build, process setting, or file.
-// The installed retention reader consumes the same versioned wire layout.
 static MANAGED_LAYOUT: LazyLock<BackendCacheLayout> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
         "../../../../src/molt/backend_cache_layout.json"
@@ -115,10 +117,16 @@ pub struct CompilationCache {
     resident: ResidentCache<Arc<str>, ResidentEntry>,
     artifact_header: Vec<u8>,
 
-    /// Maximum ordinary artifacts a trim leaves on disk.
+    /// Maximum ordinary artifacts on disk: of the whole managed root for a
+    /// managed namespace, of this directory for an explicit cache's trim.
     max_entries: usize,
-    /// Maximum bytes a trim leaves on disk; larger envelopes stay memory-only.
+    /// Maximum bytes on disk, with the same scope; larger envelopes stay
+    /// memory-only.
     max_persistent_bytes: u64,
+    /// The unspent part of this consumer's root ledger reservations.
+    reserved: ledger::Quota,
+    /// Why the root ledger refused a reservation; later writes stay in memory.
+    refused: Option<String>,
     telemetry: CompilationCacheTelemetry,
 }
 
@@ -269,6 +277,7 @@ pub struct CompilationCacheTelemetry {
     pub nondeterminism_quarantines: u64,
     pub trims: u64,
     pub evicted_entries: u64,
+    pub evicted_namespaces: u64,
     pub evicted_persistent_bytes: u64,
     pub temp_files_retired: u64,
 }
@@ -363,8 +372,12 @@ impl CompilationCache {
         environment: &BackendEnvironment,
         product: &BackendProductContext,
         root: Option<PathBuf>,
-        identity: CompilationCacheKey,
+        mut identity: CompilationCacheKey,
     ) -> Option<Self> {
+        identity.field(
+            b"backend-cache-namespace",
+            BACKEND_CACHE_NAMESPACE_VERSION.as_bytes(),
+        );
         let root = root.or_else(|| backend_cache_root(environment, product))?;
         Some(Self::open_managed(
             environment,
@@ -420,12 +433,14 @@ impl CompilationCache {
             artifact_header: Vec::new(),
             max_entries,
             max_persistent_bytes,
+            reserved: ledger::Quota::default(),
+            refused: None,
             telemetry: CompilationCacheTelemetry::default(),
         }
     }
 
     /// Hold the namespace's existing trim lock for this cache consumer's lifetime.
-    /// Readers and publishers share it. A scheduled exclusive trim is a cache miss.
+    /// Readers and publishers share it. An exclusive eviction is a cache miss.
     /// Only the process that created the namespace may publish its disposition.
     fn activate_managed(&mut self, create: bool) -> std::io::Result<()> {
         let (active, product) = match &mut self.disposition {
@@ -438,6 +453,7 @@ impl CompilationCache {
                 .as_ref()
                 .is_some_and(|product| !product.still_current())
         {
+            self.return_grant();
             self.disposition = NamespaceDisposition::Revoked;
             return Err(revoked_product());
         }
@@ -458,31 +474,85 @@ impl CompilationCache {
         require_direct_directory(layout)?;
         match require_direct_directory(&self.cache_dir) {
             Err(error) if create && error.kind() == std::io::ErrorKind::NotFound => {
-                publish_managed_namespace(&mut self.staging, layout, &self.cache_dir)?;
+                ledger::insert(
+                    layout,
+                    &self.cache_dir,
+                    self.max_entries,
+                    &mut self.staging,
+                    unix_seconds(SystemTime::now()),
+                )?;
             }
             result => result?,
         }
-        let tag_path = self.cache_dir.join(CACHEDIR_TAG_FILE);
-        let lock_path = self.cache_dir.join(CACHE_TRIM_LOCK_FILE);
+        // Pin the name until its shared lease is held. Otherwise a waiter
+        // could lock a deleted inode after eviction and use its replacement.
+        let binding = ledger::bind(layout)?;
+        require_direct_directory(&self.cache_dir)?;
         require_direct_directory(&self.functions_dir)?;
-        let (lock, _) = open_regular_member(&lock_path, MemberAccess::Update)?;
+        let (lock, _) = open_regular_member(
+            &self.cache_dir.join(CACHE_TRIM_LOCK_FILE),
+            MemberAccess::Update,
+        )?;
         lock.try_lock_shared().map_err(std::io::Error::from)?;
-        let (mut tag, tag_metadata) = open_regular_member(&tag_path, MemberAccess::Update)?;
-        let expected = MANAGED_LAYOUT.tag.as_bytes();
-        let mut bytes = vec![0; expected.len()];
-        if tag_metadata.len() != expected.len() as u64
-            || tag.read_exact(&mut bytes).is_err()
-            || bytes != expected
-        {
-            return Err(std::io::Error::other("unowned backend cache namespace"));
-        }
-        let now = SystemTime::now();
-        if !matches!(now.duration_since(tag_metadata.modified()?), Ok(age) if age < CACHE_RECENCY_INTERVAL)
-        {
-            tag.set_modified(now)?;
-        }
+        require_managed_tag(&self.cache_dir)?;
+        drop(binding);
+        ledger::renew(
+            layout,
+            namespace_name(&self.cache_dir),
+            unix_seconds(SystemTime::now()),
+        )?;
         *active = Some(lock);
         Ok(())
+    }
+
+    /// Reserve one artifact's bytes from the root ledger: `Ok(true)` when
+    /// the artifact may go to disk. An explicit cache answers to its caller's
+    /// trim instead. The first refusal fails the write with the ledger's
+    /// diagnostic; later artifacts of this consumer stay in memory.
+    fn reserve_managed(&mut self, envelope_bytes: u64) -> Result<bool, CompilationCacheWriteError> {
+        let NamespaceDisposition::Managed { .. } = self.disposition else {
+            return Ok(true);
+        };
+        if self.refused.is_some() {
+            return Ok(false);
+        }
+        let need = ledger::Quota {
+            bytes: envelope_bytes,
+            entries: 1,
+        };
+        if need.bytes <= self.reserved.bytes && need.entries <= self.reserved.entries {
+            return Ok(true);
+        }
+        let need = need.minus(self.reserved);
+        let budget = ledger::Quota {
+            bytes: self.max_persistent_bytes,
+            entries: self.max_entries as u64,
+        };
+        let layout = self
+            .cache_dir
+            .parent()
+            .expect("managed namespace has a layout");
+        let now = unix_seconds(SystemTime::now());
+        match ledger::reserve(layout, namespace_name(&self.cache_dir), need, budget, now) {
+            Ok((grant, evicted)) => {
+                self.reserved = self.reserved.plus(grant);
+                self.telemetry.evicted_namespaces = self
+                    .telemetry
+                    .evicted_namespaces
+                    .saturating_add(evicted.namespaces);
+                self.telemetry.evicted_persistent_bytes = self
+                    .telemetry
+                    .evicted_persistent_bytes
+                    .saturating_add(evicted.quota.bytes);
+                Ok(true)
+            }
+            Err(refusal) => {
+                self.refused = Some(refusal.clone());
+                Err(CompilationCacheWriteError::Unavailable(format!(
+                    "{refusal}; this build keeps later artifacts in memory"
+                )))
+            }
+        }
     }
 
     /// Return the verified payload cached under `content_hash`, if any.
@@ -754,6 +824,15 @@ impl CompilationCache {
             );
             return Ok(());
         }
+        let to_disk = self.reserve_managed(envelope_bytes);
+        if !matches!(to_disk, Ok(true)) {
+            self.store_memory_data(
+                content_hash,
+                CachedArtifact::from_published_payload(artifact.to_vec()),
+                ResidentBacking::MemoryOnly(artifact_path),
+            );
+            return to_disk.map(|_| ());
+        }
         let envelope = encode_cache_envelope(content_hash, CacheEnvelopeKind::Artifact, artifact);
         let temp = write_unique_temp_file(
             &mut self.staging,
@@ -822,6 +901,10 @@ impl CompilationCache {
                         }
                         return Err(self.quarantined(content_hash, poison_path));
                     }
+                    self.reserved = self.reserved.minus(ledger::Quota {
+                        bytes: (cache_artifact_header_bytes() + artifact.len()) as u64,
+                        entries: 1,
+                    });
                     self.telemetry.writes = self.telemetry.writes.saturating_add(1);
                     return Ok(());
                 }
@@ -931,7 +1014,7 @@ impl CompilationCache {
     /// Trim an explicitly placed cache on its caller's maintenance path.
     pub fn trim(&mut self) -> Result<(), String> {
         if !matches!(self.disposition, NamespaceDisposition::Explicit) {
-            return Err("managed cache capacity belongs to scheduled retention".into());
+            return Err("managed capacity belongs to the root ledger".into());
         }
         let now = SystemTime::now();
         std::fs::create_dir_all(&self.cache_dir).map_err(|error| {
@@ -1290,6 +1373,27 @@ fn publish_managed_namespace(
         }
         result => result,
     }
+}
+
+fn namespace_name(directory: &Path) -> &str {
+    directory
+        .file_name()
+        .and_then(OsStr::to_str)
+        .expect("managed namespace has a hex name")
+}
+
+fn require_managed_tag(directory: &Path) -> std::io::Result<()> {
+    let (mut tag, metadata) =
+        open_regular_member(&directory.join(CACHEDIR_TAG_FILE), MemberAccess::Read)?;
+    let expected = MANAGED_LAYOUT.tag.as_bytes();
+    let mut bytes = vec![0; expected.len()];
+    if metadata.len() != expected.len() as u64
+        || tag.read_exact(&mut bytes).is_err()
+        || bytes != expected
+    {
+        return Err(std::io::Error::other("unowned backend cache namespace"));
+    }
+    Ok(())
 }
 
 fn require_direct_directory(path: &Path) -> std::io::Result<()> {
@@ -1860,9 +1964,37 @@ fn total_memory_bytes() -> Option<usize> {
     None
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+impl Drop for CompilationCache {
+    fn drop(&mut self) {
+        self.return_grant();
+    }
+}
 
+impl CompilationCache {
+    /// Return the unspent reservation so the root ledger charges only bytes
+    /// this consumer published.
+    fn return_grant(&mut self) {
+        if self.reserved == ledger::Quota::default() {
+            return;
+        }
+        let unused = std::mem::take(&mut self.reserved);
+        if let Some(layout) = self.cache_dir.parent()
+            && let Err(error) = ledger::settle(layout, namespace_name(&self.cache_dir), unused)
+        {
+            eprintln!(
+                "MOLT_CACHE: cannot settle {} in the backend-tir ledger: {error}",
+                self.cache_dir.display()
+            );
+        }
+    }
+}
+
+fn unix_seconds(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+mod ledger;
 #[cfg(test)]
 mod tests;

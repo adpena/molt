@@ -1418,7 +1418,7 @@ fn capacity_trim_preserves_foreign_bytes_at_an_artifact_name() {
 }
 
 #[test]
-fn backend_startup_never_sweeps_cache_namespaces() {
+fn the_ledger_ends_only_unheld_namespaces_under_its_own_root() {
     let root = tmp_cache_dir();
     let mut managed = CompilationCache::open_backend_namespace_under(
         &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
@@ -1428,11 +1428,15 @@ fn backend_startup_never_sweeps_cache_namespaces() {
     let old = UNIX_EPOCH + Duration::from_secs(1_000_000);
     let hash = fixture_hash("sibling", b"namespace");
     let key = fixture_hash("body", b"source");
-    // The formerly swept preimage and a positively identified managed
-    // sibling both remain byte-for-byte intact even when every stamp is old.
+    // The formerly swept preimage outside the managed root stays intact. A
+    // managed sibling that predates the ledger belongs to an earlier
+    // namespace version: the ledger's birth ends it.
     let legacy = root.join(&hash);
     let current = root.join(&MANAGED_LAYOUT.directory).join(&hash);
-    for sibling in [&legacy, &current] {
+    let explicit = root
+        .join(&MANAGED_LAYOUT.directory)
+        .join(fixture_hash("explicit", b"namespace"));
+    for sibling in [&legacy, &current, &explicit] {
         let mut writer = CompilationCache::open(&Default::default(), sibling.clone());
         writer.put(&key, b"other producer").unwrap();
         writer.trim().unwrap();
@@ -1450,14 +1454,103 @@ fn backend_startup_never_sweeps_cache_namespaces() {
         managed.get(&key).as_deref(),
         Some(b"current producer".as_slice())
     );
-    for sibling in [&legacy, &current] {
-        assert_eq!(
-            CompilationCache::open(&Default::default(), sibling.clone())
-                .get(&key)
-                .as_deref(),
-            Some(b"other producer".as_slice())
-        );
-    }
+    assert_eq!(
+        CompilationCache::open(&Default::default(), legacy.clone())
+            .get(&key)
+            .as_deref(),
+        Some(b"other producer".as_slice())
+    );
+    assert!(!current.exists());
+    assert_eq!(
+        CompilationCache::open(&Default::default(), explicit)
+            .get(&key)
+            .as_deref(),
+        Some(b"other producer".as_slice())
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+fn shared_namespace(root: &Path, label: &[u8], budget_bytes: u64) -> CompilationCache {
+    let mut identity = CompilationCacheKey::new(b"molt-test-shared-namespace");
+    identity.field(b"label", label);
+    let mut cache = CompilationCache::open_shared_backend_namespace(
+        &Default::default(),
+        &Default::default(),
+        Some(root.to_path_buf()),
+        identity,
+    )
+    .expect("explicit root");
+    cache.max_persistent_bytes = budget_bytes;
+    cache
+}
+
+/// Every new backend image opens a new namespace; before the ledger nothing
+/// ended the old ones (molt-linux grew from 15 GB to 37 GB in one day).
+#[test]
+fn a_new_namespace_ends_the_least_recently_used_idle_one() {
+    let root = tmp_cache_dir();
+    let budget = 2 * (cache_artifact_header_bytes() as u64 + 6);
+    let key = fixture_hash("key", b"body");
+    let seed = |label: &[u8]| {
+        let mut cache = shared_namespace(&root, label, budget);
+        cache.put(&key, b"active").unwrap();
+        cache.cache_dir.clone()
+    };
+    let first = seed(b"first image");
+    let second = seed(b"second image");
+    assert!(
+        first.exists() && second.exists(),
+        "unspent grants must return at close"
+    );
+    let layout = first.parent().unwrap();
+    let now = unix_seconds(SystemTime::now());
+    // Renew at controlled times so a name sort cannot stand in for LRU.
+    let (cold, hot) = if first < second {
+        (&second, &first)
+    } else {
+        (&first, &second)
+    };
+    ledger::renew(layout, namespace_name(hot), now + 7200).unwrap();
+    let mut third = shared_namespace(&root, b"third image", budget);
+    third.put(&key, b"third").unwrap();
+    assert!(hot.exists());
+    assert!(!cold.exists());
+    assert_eq!(third.stats().telemetry.evicted_namespaces, 1);
+    assert_eq!(third.get(&key).as_deref(), Some(b"third".as_slice()));
+    // Idle retirement also runs with spare capacity. A lease still wins.
+    let later = shared_namespace(&root, b"later image", budget * 2);
+    ledger::insert(
+        layout,
+        &later.cache_dir,
+        later.max_entries,
+        &mut CacheStaging::default(),
+        now + 7201 + ledger::IDLE.as_secs(),
+    )
+    .unwrap();
+    assert!(!hot.exists());
+    assert!(third.cache_dir.exists());
+    drop(third);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_held_namespace_is_never_the_victim() {
+    let root = tmp_cache_dir();
+    let budget = cache_artifact_header_bytes() as u64 + 6;
+    let key = fixture_hash("key", b"body");
+    let mut live = shared_namespace(&root, b"live build", budget);
+    live.put(&key, b"live").unwrap();
+    let mut next = shared_namespace(&root, b"next build", budget);
+    let Err(CompilationCacheWriteError::Unavailable(diagnostic)) = next.put(&key, b"next") else {
+        panic!("a full root with only live namespaces refuses the write");
+    };
+    assert!(diagnostic.contains("is full"), "{diagnostic}");
+    // Later artifacts stay in memory without another refusal.
+    let other = fixture_hash("key", b"other");
+    next.put(&other, b"memory").unwrap();
+    assert_eq!(next.get(&other).as_deref(), Some(b"memory".as_slice()));
+    assert_eq!(live.get(&key).as_deref(), Some(b"live".as_slice()));
+    assert!(!next.functions_dir.join(format!("{other}.bin")).exists());
     std::fs::remove_dir_all(&root).unwrap();
 }
 
@@ -1518,6 +1611,7 @@ fn simultaneous_first_writers_share_one_complete_namespace() {
     assert_eq!(
         std::fs::read_dir(reader.cache_dir.parent().unwrap())
             .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_dir())
             .count(),
         1
     );
@@ -1573,7 +1667,7 @@ fn managed_activation_does_not_recreate_or_follow_replaced_lock() {
 }
 
 #[test]
-fn idle_namespace_reactivation_obeys_the_collector_lock() {
+fn namespace_reactivation_obeys_the_eviction_lock() {
     let root = tmp_cache_dir();
     let key = fixture_hash("key", b"body");
     let mut writer = CompilationCache::open_backend_namespace_under(
@@ -1582,9 +1676,6 @@ fn idle_namespace_reactivation_obeys_the_collector_lock() {
         root.clone(),
     );
     writer.put(&key, b"value").unwrap();
-    let tag = writer.cache_dir.join(CACHEDIR_TAG_FILE);
-    let old = SystemTime::now() - 7 * Duration::from_secs(86400);
-    set_mtime(&tag, old);
     let (lock, _) = open_regular_member(
         &writer.cache_dir.join(CACHE_TRIM_LOCK_FILE),
         MemberAccess::Update,
@@ -1604,7 +1695,6 @@ fn idle_namespace_reactivation_obeys_the_collector_lock() {
     assert!(reader.get(&key).is_none());
     drop(lock);
     assert_eq!(reader.get(&key).as_deref(), Some(b"value".as_slice()));
-    assert!(tag.metadata().unwrap().modified().unwrap() > old);
     drop(reader);
     std::fs::remove_dir_all(&root).unwrap();
 }
