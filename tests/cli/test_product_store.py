@@ -11,6 +11,7 @@ import time
 import pytest
 
 from molt.cli import product_store as products
+from molt.cli.product_kinds import product_kind
 from molt.cli.cargo_environment_inputs import CargoEnvironmentInputs
 from molt.dx import PRODUCT_STORE_DIRNAME, product_store_dir
 from molt.process_environment import ProcessEnvironment
@@ -75,7 +76,7 @@ def test_a_plain_clone_keeps_its_store_in_its_own_target(
 
 def test_store_kinds_are_closed_and_identities_are_digests(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown product kind"):
-        products.ProductStore.of("runtime", tmp_path, {})  # type: ignore[arg-type]
+        product_kind("runtime")
     store = products.ProductStore(tmp_path / "store")
     for bad in ("", "../escape", "A" * 64, "a" * 63):
         with pytest.raises(ValueError, match="SHA-256"):
@@ -148,6 +149,168 @@ def test_retention_evicts_only_entries_no_build_used_for_the_window(
     assert _ledger(store)["allocated"] == {used: size, recent: 0}
     assert store.evict(used)
     assert _ledger(store)["allocated"] == {recent: 0}
+
+
+def test_publishers_share_one_budget_and_never_reclaim_a_live_builder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pressure from a different kind must see both protected and cold bytes."""
+    from molt.cli import generation_store
+
+    clock = _Clock(1_000_000.0)
+    monkeypatch.setattr(generation_store, "time", clock)
+    root = tmp_path / products.LAYOUT_VERSION
+    native = products.ProductStore(root / "native-runtime")
+    tool = products.ProductStore(root / "host-tool")
+    other = products.ProductStore(
+        tmp_path / "run" / products.LAYOUT_VERSION / "host-tool"
+    )
+    key = _digest("a")
+    active = _digest("b")
+
+    def publish(store: products.ProductStore, name: str) -> int:
+        with store.single_flight(name):
+            image = store.entry(name) / "image"
+            image.write_bytes(os.urandom(8192))
+            store.retain(name)
+            return products._entry_bytes(store.entry(name))
+
+    size = publish(other, key)
+    assert size > 0
+    monkeypatch.setattr(products, "PRODUCT_STORE_MAX_BYTES", size)
+    with native.single_flight(active):
+        (native.entry(active) / "part").write_bytes(b"building")
+        assert publish(native, key) == size
+        assert publish(tool, key) == size
+        # Every published byte is protected. Leave the excess until a
+        # publication has a safe victim, even if both kinds use one digest.
+        assert native.entry(key).is_dir()
+        assert tool.entry(key).is_dir()
+        peer_ledger = native.root / ".product-store.json"
+        stamp = peer_ledger.stat()
+        clock.now += products.PRODUCT_STORE_RENEWAL_SECONDS
+        assert native.record_use(key)  # Last instant of the lock-free window.
+        clock.now += 1
+        tool.retain(key)
+        assert native.entry(key).is_dir()
+        assert peer_ledger.stat().st_ino == stamp.st_ino
+        assert active not in _ledger(native)["allocated"]
+        clock.now += products.PRODUCT_STORE_RENEWAL_SECONDS
+        tool.retain(key)
+        assert native.entry(active).is_dir()
+        assert not native.entry(key).exists()
+        assert key not in _ledger(native)["last_used"]
+        assert key not in _ledger(native).get("allocated", {})
+        assert tool.entry(key).is_dir()
+        assert other.entry(key).is_dir()
+
+
+def test_concurrent_publishers_evict_the_oldest_across_kinds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from molt.cli import generation_store
+
+    clock = _Clock(1_000_000.0)
+    monkeypatch.setattr(generation_store, "time", clock)
+    root = tmp_path / products.LAYOUT_VERSION
+    native = products.ProductStore(root / "native-runtime")
+    tool = products.ProductStore(root / "host-tool")
+    old, new = _digest("a"), _digest("b")
+    payload = os.urandom(8192)
+    for store in (native, tool):
+        with store.single_flight(old):
+            (store.entry(old) / "image").write_bytes(payload)
+            store.retain(old)
+        clock.now += 1
+    clock.now += 3 * products.PRODUCT_STORE_RENEWAL_SECONDS
+    charge = products._entry_bytes(native.entry(old))
+    assert charge > 0
+    monkeypatch.setattr(products, "PRODUCT_STORE_MAX_BYTES", 3 * charge)
+    ready = threading.Barrier(2)
+
+    def publish(store: products.ProductStore) -> None:
+        with store.single_flight(new):
+            (store.entry(new) / "image").write_bytes(payload)
+            ready.wait(timeout=_HANG_BOUND_S)
+            store.retain(new)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        list(executor.map(publish, (native, tool), timeout=_HANG_BOUND_S))
+    assert not native.entry(old).exists()
+    assert _ledger(native)["allocated"] == {new: charge}
+    assert (tool.entry(old) / "image").read_bytes() == payload
+    assert _ledger(tool)["allocated"] == {old: charge, new: charge}
+    for store in (native, tool):
+        assert (store.entry(new) / "image").read_bytes() == payload
+
+
+@pytest.mark.parametrize("damaged", [None, b"{", b'{"schema":"unknown"}'])
+def test_a_lost_ledger_restores_cold_siblings_before_the_next_renewal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: bytes | None
+) -> None:
+    from molt.cli import generation_store
+
+    clock = _Clock(1_000_000.0)
+    monkeypatch.setattr(generation_store, "time", clock)
+    root = tmp_path / products.LAYOUT_VERSION
+    native = products.ProductStore(root / "native-runtime")
+    tool = products.ProductStore(root / "host-tool")
+    first, second = _digest("a"), _digest("b")
+    for key in (first, second):
+        native.entry(key).mkdir(parents=True)
+        (native.entry(key) / "image").write_bytes(os.urandom(8192))
+    if damaged is not None:
+        (native.root / ".product-store.json").write_bytes(damaged)
+    assert native.record_use(first)
+    tool.entry(first).mkdir(parents=True)
+    monkeypatch.setattr(products, "PRODUCT_STORE_MAX_BYTES", 1)
+    tool.retain(first)
+    assert _ledger(native)["allocated"] == {
+        key: products._entry_bytes(native.entry(key)) for key in (first, second)
+    }
+    clock.now += 2 * products.PRODUCT_STORE_RENEWAL_SECONDS + 1
+    tool.retain(first)
+    assert not native.entry(first).exists()
+    assert not native.entry(second).exists()
+
+
+def test_peer_retries_an_interrupted_removal_under_the_victims_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt.cli import generation_store
+    from molt.file_locks import _try_acquire_file_lock
+
+    clock = _Clock(1_000_000.0)
+    monkeypatch.setattr(generation_store, "time", clock)
+    root = tmp_path / products.LAYOUT_VERSION
+    native = products.ProductStore(root / "native-runtime")
+    tool = products.ProductStore(root / "host-tool")
+    key = _digest("a")
+    native.entry(key).mkdir(parents=True)
+    (native.entry(key) / "image").write_bytes(os.urandom(8192))
+    native.retain(key)
+    clock.now += products.PRODUCT_STORE_IDLE_SECONDS + 1
+    tool.entry(key).mkdir(parents=True)
+    pending: list[Path] = []
+    remove = products.delete_path
+
+    def refuse_once(path: Path) -> tuple[bool, str]:
+        assert _try_acquire_file_lock(native.root / ".product-store.lock") is None
+        if not pending:
+            pending.append(path)
+            return False, "busy"
+        return remove(path)
+
+    monkeypatch.setattr(products, "delete_path", refuse_once)
+    tool.retain(key)
+    assert not native.entry(key).exists()
+    assert (pending[0] / "image").is_file()
+    assert _ledger(native)["allocated"][key] > 0
+    tool.retain(key)
+    assert not pending[0].exists()
+    assert key not in _ledger(native)["last_used"]
 
 
 def test_an_entry_a_builder_holds_is_renewed_while_it_holds_its_lock(
@@ -234,7 +397,7 @@ def test_eviction_moves_an_entry_aside_before_deleting_it(
     )
     products._remove_entry(entry)
     assert not entry.exists()
-    assert len(seen) == 1 and seen[0].name.startswith(".evicted-" + "a" * 64)
+    assert seen == [tmp_path / ".evicted-current"]
     assert seen[0].parent == tmp_path and seen[0].is_dir()
     assert os.path.exists(seen[0] / "variant")
 

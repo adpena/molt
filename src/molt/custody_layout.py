@@ -517,8 +517,8 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "artifact",
                 "product-store",
                 ("products",),
-                # Per product kind. Bounds what one store keeps beyond the
-                # last hour's builds (product_store.retain enforces it).
+                # One retention target for all kinds in a product store.
+                # Active builders and recent readers can keep it over budget.
                 Regenerable(5 * 86400.0, 16 * gib),
                 admission="build-headroom",
             )
