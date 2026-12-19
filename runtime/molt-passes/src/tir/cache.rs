@@ -120,12 +120,12 @@ pub struct CompilationCache {
     /// Maximum ordinary artifacts on disk: of the whole managed root for a
     /// managed namespace, of this directory for an explicit cache's trim.
     max_entries: usize,
-    /// Maximum bytes on disk, with the same scope; larger envelopes stay
-    /// memory-only.
+    /// Maximum bytes on disk, with the same scope. Only explicit caches
+    /// may keep larger envelopes in their bounded resident store.
     max_persistent_bytes: u64,
     /// The unspent part of this consumer's root ledger reservations.
     reserved: ledger::Quota,
-    /// Why the root ledger refused a reservation; later writes stay in memory.
+    /// A refused consumer retains only the diagnostic until close.
     refused: Option<String>,
     telemetry: CompilationCacheTelemetry,
 }
@@ -505,23 +505,21 @@ impl CompilationCache {
         Ok(())
     }
 
-    /// Reserve one artifact's bytes from the root ledger: `Ok(true)` when
-    /// the artifact may go to disk. An explicit cache answers to its caller's
-    /// trim instead. The first refusal fails the write with the ledger's
-    /// diagnostic; later artifacts of this consumer stay in memory.
-    fn reserve_managed(&mut self, envelope_bytes: u64) -> Result<bool, CompilationCacheWriteError> {
+    /// A refused reservation fails before copying or staging the payload.
+    /// Report the same failure for later writes without retrying a full root.
+    fn reserve_managed(&mut self, envelope_bytes: u64) -> Result<(), CompilationCacheWriteError> {
         let NamespaceDisposition::Managed { .. } = self.disposition else {
-            return Ok(true);
+            return Ok(());
         };
-        if self.refused.is_some() {
-            return Ok(false);
+        if let Some(refusal) = &self.refused {
+            return Err(CompilationCacheWriteError::Unavailable(refusal.clone()));
         }
         let need = ledger::Quota {
             bytes: envelope_bytes,
             entries: 1,
         };
         if need.bytes <= self.reserved.bytes && need.entries <= self.reserved.entries {
-            return Ok(true);
+            return Ok(());
         }
         let need = need.minus(self.reserved);
         let budget = ledger::Quota {
@@ -544,13 +542,11 @@ impl CompilationCache {
                     .telemetry
                     .evicted_persistent_bytes
                     .saturating_add(evicted.quota.bytes);
-                Ok(true)
+                Ok(())
             }
             Err(refusal) => {
                 self.refused = Some(refusal.clone());
-                Err(CompilationCacheWriteError::Unavailable(format!(
-                    "{refusal}; this build keeps later artifacts in memory"
-                )))
+                Err(CompilationCacheWriteError::Unavailable(refusal))
             }
         }
     }
@@ -817,6 +813,12 @@ impl CompilationCache {
                     "cache {content_hash} has a conflicting disk identity without a verified payload"
                 )));
             }
+            if matches!(self.disposition, NamespaceDisposition::Managed { .. }) {
+                return Err(CompilationCacheWriteError::Unavailable(format!(
+                    "backend-tir artifact requires {envelope_bytes} bytes, exceeding the {}-byte root budget",
+                    self.max_persistent_bytes
+                )));
+            }
             self.store_memory_data(
                 content_hash,
                 CachedArtifact::from_published_payload(artifact.to_vec()),
@@ -824,15 +826,7 @@ impl CompilationCache {
             );
             return Ok(());
         }
-        let to_disk = self.reserve_managed(envelope_bytes);
-        if !matches!(to_disk, Ok(true)) {
-            self.store_memory_data(
-                content_hash,
-                CachedArtifact::from_published_payload(artifact.to_vec()),
-                ResidentBacking::MemoryOnly(artifact_path),
-            );
-            return to_disk.map(|_| ());
-        }
+        self.reserve_managed(envelope_bytes)?;
         let envelope = encode_cache_envelope(content_hash, CacheEnvelopeKind::Artifact, artifact);
         let temp = write_unique_temp_file(
             &mut self.staging,

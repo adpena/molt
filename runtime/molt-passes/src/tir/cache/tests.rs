@@ -1535,23 +1535,38 @@ fn a_new_namespace_ends_the_least_recently_used_idle_one() {
 
 #[test]
 fn a_held_namespace_is_never_the_victim() {
-    let root = tmp_cache_dir();
-    let budget = cache_artifact_header_bytes() as u64 + 6;
-    let key = fixture_hash("key", b"body");
-    let mut live = shared_namespace(&root, b"live build", budget);
-    live.put(&key, b"live").unwrap();
-    let mut next = shared_namespace(&root, b"next build", budget);
-    let Err(CompilationCacheWriteError::Unavailable(diagnostic)) = next.put(&key, b"next") else {
-        panic!("a full root with only live namespaces refuses the write");
-    };
-    assert!(diagnostic.contains("is full"), "{diagnostic}");
-    // Later artifacts stay in memory without another refusal.
-    let other = fixture_hash("key", b"other");
-    next.put(&other, b"memory").unwrap();
-    assert_eq!(next.get(&other).as_deref(), Some(b"memory".as_slice()));
-    assert_eq!(live.get(&key).as_deref(), Some(b"live".as_slice()));
-    assert!(!next.functions_dir.join(format!("{other}.bin")).exists());
-    std::fs::remove_dir_all(&root).unwrap();
+    let envelope = cache_artifact_header_bytes() as u64 + 6;
+    for (budget, entries) in [(envelope, 100), (4 * envelope, 2)] {
+        let root = tmp_cache_dir();
+        let key = fixture_hash("key", b"body");
+        let mut live = shared_namespace(&root, b"live build", budget);
+        live.max_entries = entries;
+        live.put(&key, b"live").unwrap();
+        let mut next = shared_namespace(&root, b"next build", budget);
+        next.max_entries = entries;
+        for label in [b"first", b"later"] {
+            let rejected = fixture_hash("key", label);
+            let Err(CompilationCacheWriteError::Unavailable(diagnostic)) =
+                next.put(&rejected, label)
+            else {
+                panic!("a full root with only live namespaces refuses every write");
+            };
+            assert!(diagnostic.contains("is full"), "{diagnostic}");
+            assert!(next.get(&rejected).is_none());
+            assert_eq!(next.stats().resident_bytes, 0);
+        }
+        assert!(next.put(&key, &[0; 1024]).is_err());
+        assert_eq!(next.stats().resident_entries, 0);
+        assert_eq!(std::fs::read_dir(&next.functions_dir).unwrap().count(), 0);
+        assert_eq!(live.get(&key).as_deref(), Some(b"live".as_slice()));
+        drop((live, next));
+        // The refusal expires with its consumer.
+        let mut reopened = shared_namespace(&root, b"next build", budget);
+        reopened.max_entries = entries;
+        reopened.put(&key, b"fits").unwrap();
+        drop(reopened);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
 
 #[test]

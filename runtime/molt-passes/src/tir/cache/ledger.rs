@@ -9,8 +9,8 @@
 //! first ends namespaces idle past [`IDLE`], then the least recently used
 //! until the grant fits. A namespace a live consumer holds (its trim lock is
 //! held shared) is never a victim. When only held namespaces remain, the
-//! reservation fails with a diagnostic and the writer keeps the artifact in
-//! memory. Eviction marks the row, renames the namespace aside and removes
+//! reservation fails with a diagnostic before copying the artifact.
+//! Eviction marks the row, renames the namespace aside and removes
 //! it, so an interrupted eviction finishes at the next reservation. Renewal
 //! inside [`RENEWAL`] reads the ledger without an exclusive lock or write.
 //! This is `molt.cli.generation_store`'s ledger, enforced at the writer.
