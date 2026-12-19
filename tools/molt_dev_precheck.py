@@ -463,6 +463,34 @@ def _farm_wait(repo: Path, gates: Sequence[SelectedGate]) -> str | None:
     return None
 
 
+class PrecheckMode(StrEnum):
+    """The caller's one admission decision for this attempt."""
+
+    ENROLL = "enroll"
+    CHECK = "check"
+    DIAGNOSE = "diagnose"
+    LAND = "land"
+    REPAIR = "repair"
+
+    @property
+    def collect_all(self) -> bool:
+        return self in (PrecheckMode.DIAGNOSE, PrecheckMode.REPAIR)
+
+    def selects(self, gate: SelectedGate) -> bool:
+        return gate.static if self is PrecheckMode.ENROLL else gate.precheck
+
+
+@dataclass(frozen=True, slots=True)
+class Replay:
+    """Only the obligations a verdict added during the attempt."""
+
+    gates: tuple[SelectedGate, ...]
+
+    def __post_init__(self) -> None:
+        if not self.gates:
+            raise ValueError("a replay needs an uncovered obligation")
+
+
 def precheck_landing(
     git,
     repo: Path,
@@ -471,51 +499,29 @@ def precheck_landing(
     upstream: str,
     session_id: str,
     budget: PrecheckBudget | None = None,
-    static_only: bool = False,
+    request: PrecheckMode | Replay,
     carry_prior: (
         Callable[[list[SelectedGate]], tuple[list[SelectedGate], list[dict]]] | None
     ) = None,
     proven: Callable[[SelectedGate], bool] | None = None,
     upstream_advanced: Callable[[], bool] = lambda: False,
-    keep_going: bool = False,
-    stop_the_line: bool = False,
-    run_only: tuple[SelectedGate, ...] | None = None,
 ) -> PrecheckResult:
     """Run ``head``'s static gates, then its try run within ``budget``.
 
     When ``upstream_advanced`` turns true, the running gates stop and
     ``GateCancellation(UPSTREAM_ADVANCED)`` propagates (``land --fast``).
 
-    ``static_only`` stops after the static gates. ``land --fast`` passes
-    ``FAST_LANDING_BUDGET`` and pushes only a complete result. ``carry_prior``
-    returns the gates to execute and the earlier passing records admitted for
-    reuse. Static gates always run unless ``proven`` accepts them:
-    ``proven`` names the gates the consumer gate's receipt already ran on
-    this exact tree, static or try-run, and the precheck skips them.
+    Enrollment checks statics. The ordinary selector already promotes
+    every outstanding main failure and its prerequisites into precheck.
+    Repair collects those results within the landing budget. Deferred
+    gates remain with postsubmit. A later verdict can add a targeted
+    replay before publication on this same tree.
 
-    ``stop_the_line`` (``land --fast``) refuses before any gate when main's
-    post-submit is red and this tree's runnable gates leave a failure unrun:
-    a failed gate this host cannot run, or a test no runnable gate names.
-    ``run_only`` runs those gates instead of the selection, under the same
-    policy and environment: ``land --fast`` runs the failures a red verdict
-    added during its gates this way, on the same tree.
-
-    ``keep_going`` (``land --fast --keep-going``) runs every selected gate
-    here: pytest cohorts without ``--maxfail=1``, no result cache, no
-    isolate-and-retry, and a failure returns instead of raising; the gates
-    that did not pass are the run's gates missing from ``passed``.
-
-    The gates, their toolchains and their environment come from the same
-    authorities ``integrate`` uses (``select_landing_gates``, ``prepare``,
-    ``gate_environment``); only the selection differs. A red fast landing
-    bounds each static gate with its try-run budget so independent static
-    gates can finish after a closed timeout. The budget clock starts with the
-    try run. A failing gate
-    raises ``GateFailure`` and nothing is queued. For a red landing, host
-    admission consumes the try-run budget. A budget or disk-capacity refusal
-    names the gates it left to the batch. ``budget`` defaults to the policy's
-    ``PRECHECK_BUDGET``.
+    Only diagnostics collect failures locally without publication. A
+    moved base cancels every publishing attempt. The caller admits a
+    complete passing run only after reconciling the latest verdict.
     """
+    mode = PrecheckMode.REPAIR if isinstance(request, Replay) else request
     drv = _driver()
     from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
     from tools.cross_run import FarmPurpose
@@ -523,7 +529,7 @@ def precheck_landing(
 
     farm_host = (
         None
-        if static_only or (keep_going and not stop_the_line)
+        if mode in (PrecheckMode.ENROLL, PrecheckMode.DIAGNOSE)
         else farm_platform(repo, FarmPurpose.PRECHECK)
     )
     budget = budget or molt_dev_policy.PRECHECK_BUDGET
@@ -538,26 +544,21 @@ def precheck_landing(
         base,
         extra=[],
         recent_failures=recent,
-        fail_fast=not keep_going,
+        fail_fast=not mode.collect_all,
         execution_os=farm_host,
     )
     # The same selection object that chose the gates (GateConfig memoizes it).
     postsubmit_only = molt_dev_policy.left_to_postsubmit(
         config.graph_selection(touched, recent_failures=recent), gates
     )
-    red_landing = keep_going and stop_the_line
-    selected = [
-        gate
-        for gate in gates
-        if (gate.precheck or red_landing) and (gate.static or not static_only)
-    ]
+    selected = [gate for gate in gates if mode.selects(gate)]
     outside_precheck = tuple(gate for gate in gates if gate not in selected)
-    if run_only is not None:
+    if isinstance(request, Replay):
         from tools.landing_receipt import LandingBackendCargoProfile
 
         profile = LandingBackendCargoProfile.RELEASE
         selected = molt_dev_policy.with_backend_prebuild(
-            [gate.bind_backend_profile(profile) for gate in run_only],
+            [gate.bind_backend_profile(profile) for gate in request.gates],
             config=config,
             profile=profile,
         )
@@ -579,7 +580,7 @@ def precheck_landing(
     _step(
         f"static gates in the lane ({len(selected)} of {len(gates)} selected gate(s); "
         "no try run)"
-        if static_only
+        if mode is PrecheckMode.ENROLL
         else f"precheck in the lane ({len(selected)} of {len(gates)} selected gate(s), "
         f"{tried} of them the try run within {budget.seconds:.0f} s)"
     )
@@ -604,19 +605,6 @@ def precheck_landing(
         ),
     )
     runnable = prepared.runnable()
-    if stop_the_line and not keep_going:
-        from tools.molt_dev_queue import main_red_failures
-
-        left = molt_dev_policy.red_failures_left(
-            git, head, main_red_failures(queue_paths(repo)), [*runnable, *skipped]
-        )
-        if left:
-            raise CandidateFailure(
-                f"main's post-submit is red and this host cannot run {len(left)} "
-                "of its failure(s) on this landing: "
-                + ", ".join(failure.name for failure in left)
-                + ". Land a fix or a revert where they run; no gate ran."
-            )
     static = [gate for gate in runnable if gate.static]
     trial = [gate for gate in runnable if not gate.static]
     from molt.dx import RunContext
@@ -649,10 +637,10 @@ def precheck_landing(
                 gate_runtime,
                 gate_seconds,
                 host_limit=lambda: concurrent_gate_limit(),
-                keep_going=keep_going,
+                keep_going=mode.collect_all,
             )
         except CandidateFailure as failure:
-            if not keep_going or (
+            if not mode.collect_all or (
                 isinstance(failure, GateFailure) and not failure.clean_closure
             ):
                 raise
@@ -665,9 +653,9 @@ def precheck_landing(
             capacity_requirements={},
             cancelled=upstream_advanced,
             cancel_reason=CancelReason.UPSTREAM_ADVANCED,
-            gate_timeout=budget.seconds if red_landing else None,
+            gate_timeout=budget.seconds if mode is PrecheckMode.REPAIR else None,
         ),
-        retry_failures=not keep_going,
+        retry_failures=not mode.collect_all,
     )
     if static:
         run(static, checked)
@@ -700,7 +688,7 @@ def precheck_landing(
     clock = TryRunClock(
         f"landing try run ({git.short(head)})",
         budget.seconds,
-        bound_admission=red_landing,
+        bound_admission=mode is PrecheckMode.REPAIR,
     )
     if farm_host:
         # The farm host runs every try-run gate its OS can admit on the exact
@@ -729,7 +717,7 @@ def precheck_landing(
         trial = [gate for gate in trial if gate not in remote]
         if remote:
             drv._assert_integration_source(git, head)
-            runner = run_remote_keep_going if keep_going else run_remote
+            runner = run_remote_keep_going if mode.collect_all else run_remote
             try:
                 farm = runner(
                     repo,
@@ -804,7 +792,7 @@ def precheck_landing(
             cancel_reason=CancelReason.PRECHECK_BUDGET,
         ),
         try_run=clock,
-        retry_failures=not keep_going,
+        retry_failures=not mode.collect_all,
     )
     refusal = None
     try:

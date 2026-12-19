@@ -63,20 +63,11 @@ owns the current work and evidence.
   performance of the resulting programs.
   See [build early cutoff](docs/design/build_early_cutoff.md) and
   [performance measurement](tools/PERF_AUTHORITY.md#finding-the-limiter).
-- **Make builds disposable.** Budget each physical volume before admitting
-  overlapping runs. Prefer hosts that sustain the floor through scratch
-  growth. Preserve active landing headroom before placing another worker,
-  then compare projected CPU and memory shares. Keep reusable
-  outputs in bounded, content-addressed
-  stores. Release each run's workspace and test outputs after its last
-  reader closes, including recovery after interruption. Use replaced compiler
-  partitions first even before a shortfall. Stop exhaustive unit lookup
-  at the admission floor. Qualify restored
-  builds against warm and cold runs before retiring warm farm targets.
-  See the [storage design](docs/design/storage_authority.md#disposable-builders-no-resident-state-on-a-farm-host-2026-12-11)
-  and HF-1047 and HF-1113–1115 in the findings ledger. Keep shared Cargo
-  gates and their [session scratch](docs/design/host_capacity.md#storage)
-  within the same capacity plan.
+- **Qualify [disposable builders](docs/design/storage_authority.md#disposable-builders-no-resident-state-on-a-farm-host-2026-12-11).**
+  Compare restored, warm and cold runs for heavy compiler builds and a full
+  landing before retiring warm farm targets. Include overlapping builds,
+  shared Cargo gates and [session scratch](docs/design/host_capacity.md#storage)
+  in the same admission decision (HF-1047, HF-1113–1115).
 - **Exercise the real release path early.** Drive one representative standalone
   native workload and one Wasm workload through the installed compiler, runtime
   selection, link/publication, execution and authenticated evidence receiver.
@@ -132,12 +123,7 @@ buffer kernels, behind the gate in
 - Farm jobs carry the planner's resource and target effects into placement.
   Respect live leases across controller changes and bound overtaking in
   both queues. Close a recorded refusal so the next repair can run.
-  Share owned build stores and retire each builder's private
-  state with its run.
-  Extend the [matched restore measurement](docs/design/storage_authority.md#disposable-builders)
-  to heavy compiler builds and the full landing budget. Recheck disk room
-  for overlapping builds when the next numbered slot opens.
-
+  Recheck disk room when the next numbered slot opens.
 - No import-system redesign lands unless the `test_importlib` cell and the
   import finding tests stay green.
 - A correctness or performance claim names its exact cell: Python version,

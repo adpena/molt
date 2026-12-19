@@ -136,31 +136,22 @@ def test_filename_literal_is_not_an_intrinsic_dependency(tmp_path: Path) -> None
     )
 
 
-def test_real_importlib_intrinsic_evidence_resolves_machinery_utility_dependency() -> (
-    None
-):
-    stdlib = Path(__file__).resolve().parents[1] / "src" / "molt" / "stdlib"
-    graph = {
-        "importlib": stdlib / "importlib" / "__init__.py",
-        "importlib.util": stdlib / "importlib" / "util.py",
-        "importlib.machinery": stdlib / "importlib" / "machinery.py",
-    }
+def test_real_importlib_evidence_tracks_the_deferred_reader_dependency() -> None:
+    from tools.check_stdlib_intrinsics import provider_paths
+
+    target = _DEFAULT_TARGET_PYTHON_VERSION
+    paths = provider_paths(target)
+    loader = "importlib._bootstrap_external"
+    graph = {name: paths[name] for name in ("importlib", "importlib.readers", loader)}
     evidence = stdlib_module_import_evidence(
-        "importlib.machinery",
-        graph["importlib.machinery"],
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
+        loader, graph[loader], target_python=target
     )
-    assert "importlib.util" in evidence.proven_modules
+    assert "importlib.readers" in evidence.proven_modules
     assert not evidence.unresolved_sites
-    classification = classify_stdlib_module_statuses(
-        graph, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-    )
+    classification = classify_stdlib_module_statuses(graph, target_python=target)
+    assert classification.statuses == dict.fromkeys(graph, STATUS_PYTHON_COMPILED)
     assert all(
-        status == STATUS_INTRINSIC for status in classification.statuses.values()
-    )
-    assert all(
-        site["module"] != "importlib.machinery"
-        for site in classification.unresolved_imports_payload()
+        site["module"] != loader for site in classification.unresolved_imports_payload()
     )
 
 
@@ -311,9 +302,11 @@ def test_private_provider_cannot_bypass_pure_facade_all_owner_proof(
 
 
 def test_real_io_abc_wrapper_keeps_python_implementation_ownership() -> None:
-    stdlib = Path(__file__).resolve().parents[1] / "src" / "molt" / "stdlib"
+    from tools.check_stdlib_intrinsics import provider_paths
+
+    paths = provider_paths(_DEFAULT_TARGET_PYTHON_VERSION)
     classification = classify_stdlib_module_statuses(
-        {name: stdlib / f"{name}.py" for name in ("io", "_io", "abc")},
+        {name: paths[name] for name in ("io", "_io", "abc")},
         target_python=_DEFAULT_TARGET_PYTHON_VERSION,
     )
 

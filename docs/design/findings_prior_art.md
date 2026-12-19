@@ -249,10 +249,15 @@ that a running cell exposes (HF-63, HF-66, HF-186, HF-484), and lint-mask debt
 
 ## D. Verdict truth (executable ledger)
 
-**Problem.** Expected failures live in calibrated snapshots and prose. A
-build-time refusal cannot be pinned (HF-563), regressions stay invisible
-(HF-295, HF-215), and infrastructure failures count as compiler failures
-(HF-388, HF-422).
+**Problem.** Which observation can change the verdict? A finding names
+the expected phase and observable. The [test strategy](presubmit_test_strategy.md)
+owns how the oracle captures that observation, including build refusals
+(HF-563) and stderr (V1-03, V1-04). A missing observation leaves the proof
+owed. The [landing queue](landing_queue.md) owns attribution to an exact
+revision and permission to publish (HF-422, HF-655, HF-810, HF-1127).
+The [ledger](../agent/V1_HANDOFF_FINDINGS.md#family-dependency-order-2026-10-29)
+owns the finding identity, class and prerequisites. A test expectation cannot
+change any of them.
 
 **Prior art.**
 - *LLVM lit.* [F] `XFAIL:` sits in the test file. An expected failure that
@@ -282,7 +287,7 @@ build-time refusal cannot be pinned (HF-563), regressions stay invisible
 stdout digest); build failure (phase and diagnostic code); unsupported cell;
 infrastructure. XPASS fails the lane. Each expected failure names its ledger
 row. Replace dated snapshots with a retag tool that records the commit and the
-interpreter. Only infrastructure outcomes retry.
+interpreter. The [landing queue](landing_queue.md) owns retry policy.
 
 **Refuse.** [I] Retry-until-pass for compiler outcomes: it hides races. An
 expected failure as a closure: the ledger forbids waivers.
@@ -1081,14 +1086,15 @@ and daemon admission (HF-225).
 
 ## R. Development state ownership and reconciliation
 
-**Problem.** Custody records guess ownership: four process-liveness probes,
-two wrong on Windows (HF-379); tests that write into the checkout (HF-387,
-HF-550); private scratch roots (HF-370); Windows-only harness failures
-(HF-169, HF-544, HF-551). Nothing reconciles declared state after a crash or
-reboot: storage, provisioning and placement each repair themselves, or wait for
-a person (HF-582, HF-583, HF-602). [I] The model is a declared-state
-reconciler that runs again on every start, as Terraform's plan and apply and
-Kubernetes controllers do; records it keeps use F's durable identity.
+**Problem.** Who can release the resource after interruption? Follow
+the [run](state_machines.md) from admission to collection (HF-1099).
+A [process generation](memory_guard_custody_sampling.md) can outlive its
+observer (V1-12, HF-379). A [lane](landing_queue.md) can outlive its
+checkout lease (HF-630, HF-675, HF-1104). A [stored product](storage_authority.md)
+can outlive its writer while a reader holds it (HF-1113, HF-1114).
+Reconcile each lease against its own end condition on restart. A missing
+sample, an empty slot or a dead writer alone proves none of those releases.
+Use family F's durable identity across restarts.
 
 **Prior art.**
 - *Process identity.* [F] Linux `pidfd_open` returns a descriptor bound to one
@@ -1125,14 +1131,16 @@ Record which probe interrupts the child.
 
 ## S. Landing pipeline and self-build cost
 
-**Problem.** CI repeats work: one proof command at a time (HF-190, HF-27),
-181 test binaries that each link the workspace (HF-22), a target directory
-per checkout (HF-10), and a runtime crate too large for small runners (HF-68).
-The merge gate tries to be complete and serial: end-to-end, property and
-cross-OS work runs before every landing instead of on a continuous farm after
-it (HF-600), and stale queue requests ride in later batches (HF-603). [I] Rust's
-bors tests the exact merge commit, and LLVM keeps its merge-time suite small
-and runs the heavy suites on post-commit builders.
+**Problem.** Which work must this candidate run? The
+[test strategy](presubmit_test_strategy.md) owns selection and reuse
+(HF-633, HF-1123, HF-1124). For each miss, bind the
+[execution environment](one_environment.md) and reserve
+[host capacity](host_capacity.md) once (HF-623, HF-1102).
+[Cargo inputs](cargo_input_authority.md) determine which binaries can be
+shared across shards. Repeating a link per test binary (HF-22) and
+serializing independent jobs (HF-27, HF-190) waste the same reservation.
+Family R owns release of that reservation. Family D decides what the
+collected results establish.
 
 **Prior art.**
 - *cargo-nextest.* [F] `cargo nextest archive` builds test binaries once;
