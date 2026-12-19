@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from molt.checkout_state import scratch_state_root
 from types import SimpleNamespace
@@ -1061,6 +1062,9 @@ def test_run_batch_compile_build_preserves_selected_request_context(
     monkeypatch, tmp_path: Path, stdlib_profile: str | None
 ) -> None:
     module = _load_diff_module()
+    monkeypatch.setattr(
+        module.compat_backends, "time", SimpleNamespace(monotonic=lambda: 0.0)
+    )
     seen_params: list[dict[str, object]] = []
     seen_environments = []
     starts = []
@@ -1117,7 +1121,10 @@ def test_run_batch_compile_build_preserves_selected_request_context(
     )
 
     assert result == module.compat_backends.BackendResult("ok", "", 0)
-    assert starts == [(environment, 8.0, budget, context)]
+    # The transport gets the build deadline even for an unbounded parent.
+    cap = budget.policy.phase("native", "build")
+    assert cap is not None
+    assert starts == [(environment, 8.0, replace(budget, deadline=cap), context)]
     assert len(seen_params) == 1
     assert seen_params[0]["python_version"] == "3.14"
     assert seen_environments == [environment]
@@ -1344,7 +1351,8 @@ def test_run_molt_preserves_selected_batch_failure_without_subprocess_fallback(
     )
 
     if failure_at == "deadline":
-        assert result == deadline
+        assert "tests/differential/basic/arith.py" in result.detail
+        assert replace(result, detail=deadline.detail) == deadline
         assert metric_statuses == ["build_timeout"]
     else:
         assert result.build_failed and result.returncode == 127
@@ -2503,12 +2511,13 @@ def test_batch_startup_and_request_share_one_item_budget(
     class Client:
         def request(self, op, *, params, env_overrides, timeout):
             calls.append((op, timeout))
-            clock.now = 10.0
+            clock.now = 6.0
             raise TimeoutError("batch request exhausted its admitted deadline")
 
     def start(env, *, execution_context, request_timeout, budget):
         calls.append(("startup", request_timeout))
-        clock.now = 10.0 if exhaust_at == "startup" else 9.0
+        # The item has ten seconds, but the build owns only six of them.
+        clock.now = 6.0 if exhaust_at == "startup" else 5.0
         return Client(), None
 
     monkeypatch.setattr(module, "_batch_compile_server_client", start)

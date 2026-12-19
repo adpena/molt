@@ -444,8 +444,21 @@ class TimeoutPolicy:
 
         run = positive("MOLT_DIFF_TIMEOUT")
         build = positive("MOLT_DIFF_BUILD_TIMEOUT")
-        if build is None and run is not None:
-            build = max(run * 2.0, 300.0)
+        if build is None:
+            # Use the same build allowance as scheduled differential comparisons
+            # without imposing a new deadline on local guest or oracle runs.
+            seed = run
+            if seed is None:
+                from tools.nightly_sharding import SHARD_ITEM_TIMEOUTS_S
+
+                seed = SHARD_ITEM_TIMEOUTS_S["differential"]
+                if seed is None or seed <= 0:
+                    raise ValueError(
+                        "differential builds require a positive item timeout"
+                    )
+            build = max(seed * 2.0, 300.0)
+            if not math.isfinite(build):
+                raise ValueError("MOLT_DIFF_TIMEOUT overflows the native build timeout")
         phases = [("native", build, run)]
         # The JIT run budget includes local machine-code emission and relocation.
         for backend, default_build, default_run in (

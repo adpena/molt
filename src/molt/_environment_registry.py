@@ -2873,7 +2873,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_DIFF_BUILD_TIMEOUT",
       "output_neutral": false,
       "owner": "tools/compat/backends.py",
-      "summary": "Seconds allowed for one differential test's Molt build; a positive number is used as given, otherwise the limit is twice MOLT_DIFF_TIMEOUT with a 300-second floor, and there is no build limit when MOLT_DIFF_TIMEOUT is also unset.",
+      "summary": "Seconds allowed for one native differential build. A positive finite value overrides the default of twice MOLT_DIFF_TIMEOUT with a 300-second floor. Without a valid run timeout, the same rule uses the scheduled differential item timeout for every build profile.",
       "values": []
     },
     {
