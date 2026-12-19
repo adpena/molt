@@ -4486,6 +4486,22 @@ def test_nightly_contains_correctness_jobs() -> None:
     assert "tools/cpython_regrtest.py" not in nightly_text
     assert nightly_text.count("tools/nightly_sharding.py run-shard") == 3
     assert nightly_text.count("tools/nightly_runtime_bundle.py verify-extract") == 3
+    # Both sides of the native bundle transfer resolve the linker. Each
+    # runner needs its own SDK before it can pack or admit the runtime.
+    for job, definition in yaml.safe_load(nightly_text)["jobs"].items():
+        steps = definition.get("steps", [])
+        for index, step in enumerate(steps):
+            command = step.get("run", "")
+            if (
+                "--run-family nightly_shard_prepare" in command
+                or "tools/nightly_runtime_bundle.py verify-extract" in command
+            ):
+                assert any(
+                    previous.get("uses") == "./.github/actions/setup-llvm"
+                    and "if" not in previous
+                    and previous.get("with", {}).get("profile", "full") == "full"
+                    for previous in steps[:index]
+                ), job
     assert nightly_text.count('MOLT_STDLIB_PROFILE: "full"') == 3
     assert nightly_text.count('MOLT_DIFF_STDLIB_PROFILE: "full"') == 1
     assert "max-parallel: 8" in nightly_text

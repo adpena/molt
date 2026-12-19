@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 
 import pytest
 
 from tests.namespace_summary_test_support import seeded_admission
+from tools.check_stdlib_intrinsics import provider_paths
 
 from molt.compiler_analysis.python_import_scan import (
     SourceImportPurpose,
@@ -20,18 +20,16 @@ from molt.target_python import (
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
-ROOT = Path(__file__).resolve().parents[2]
-
 
 @pytest.mark.parametrize("version", SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS)
 @pytest.mark.parametrize("module", ["io", "_io"])
 def test_core_io_has_no_extension_or_compiler_dependency(
     version: str, module: str
 ) -> None:
-    path = ROOT / "src/molt/stdlib" / f"{module}.py"
+    target_python = _parse_target_python_version(version)
+    path = provider_paths(target_python)[module]
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source)
-    target_python = _parse_target_python_version(version)
     # Full scans also cover deferred bodies and conservative reentrant branches.
     projection = _collect_imports_for_graph(
         tree,

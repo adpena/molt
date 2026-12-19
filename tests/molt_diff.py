@@ -2501,11 +2501,9 @@ def _run_batch_compile_build(
     request_timeout: float,
     budget: compat_backends.ItemBudget,
 ) -> compat_backends.BackendResult:
-    build_cap = budget.policy.phase(backend, "build")
-    if build_cap is not None:
-        request_timeout = (
-            build_cap if request_timeout is None else min(request_timeout, build_cap)
-        )
+    # Startup and the request spend one build allowance, even when the
+    # enclosing item has no deadline or still has guest time left.
+    budget = budget.for_backend(backend, build_only=True)
     admission = compat_backends.suite_trip_outcome(
         harness_outcomes.read_suite_trip(env)
     )
@@ -2957,7 +2955,7 @@ def _run_molt_owned(
         execution_context.batch_build is not None
         or _diff_batch_compile_server_enabled()
     )
-    batch_request_timeout = _diff_batch_compile_server_request_timeout(build_timeout)
+    build_started = time.monotonic()
     if batch_requested:
         # The compiler caches its temp root on the first request. Both its
         # process and per-request overrides must outlive the guest output leaf.
@@ -2977,7 +2975,9 @@ def _run_molt_owned(
                 target_python=execution_context.target_python,
                 no_cache=no_cache,
                 rebuild=rebuild,
-                request_timeout=batch_request_timeout,
+                request_timeout=_diff_batch_compile_server_request_timeout(
+                    build_timeout
+                ),
                 budget=budget,
             )
         except Exception as exc:
@@ -2992,19 +2992,14 @@ def _run_molt_owned(
             )
             return compat_backends.BackendResult(None, message, 127, build_failed=True)
         else:
-            if (
-                batch_result.timed_out
-                or batch_result.infrastructure_failure is not None
-            ):
+            if batch_result.infrastructure_failure is not None:
                 _record_rss_metrics(
                     file_path,
                     build_metrics=None,
                     run_metrics=None,
                     build_rc=batch_result.returncode,
                     run_rc=None,
-                    status="build_infrastructure_error"
-                    if batch_result.infrastructure_failure is not None
-                    else "build_timeout",
+                    status="build_infrastructure_error",
                 )
                 return batch_result
             build_rc = batch_result.returncode
@@ -3066,18 +3061,21 @@ def _run_molt_owned(
             )
         build_rc = build_res.returncode
         build_outcome = compat_backends.BackendResult.from_process(build_res)
-        if build_outcome.timed_out:
-            _record_rss_metrics(
-                file_path,
-                build_metrics=build_metrics,
-                run_metrics=None,
-                build_rc=build_rc,
-                run_rc=None,
-                status="build_timeout",
-            )
-            return build_outcome.as_build_failure(
-                detail="build timed out", fallback="build timed out"
-            )
+    if build_outcome.timed_out:
+        elapsed = harness_outcomes.elapsed_text(time.monotonic() - build_started)
+        message = f"build timed out after {elapsed} for {file_path}"
+        _record_rss_metrics(
+            file_path,
+            build_metrics=build_metrics,
+            run_metrics=None,
+            build_rc=build_rc,
+            run_rc=None,
+            status="build_timeout",
+        )
+        return build_outcome.as_build_failure(
+            detail="\n".join(filter(None, (build_outcome.detail, message))),
+            fallback=message,
+        )
     exceeded, detail = _rss_exceeded(build_metrics, rss_limit_kb)
     if exceeded:
         message = f"Build RSS limit exceeded: {detail}"
@@ -4155,7 +4153,10 @@ def diff_test(
             record["raw_status"] = record["resolved_status"] = (
                 "pass" if passed else "fail"
             )
-            if not passed:
+            if result.timed_out:
+                record["reason_tag"] = "timeout"
+                print(f"[BUILD TIMEOUT] {file_path}: {result.detail} {result.stderr}")
+            elif not passed:
                 print(f"[BUILD FAIL] {file_path}: {result.stderr} {result.detail}")
             return
         python_exe = _resolve_python_command(python_exe, budget=item_budget)
@@ -4298,7 +4299,7 @@ def diff_test(
         def _verdict(outcome: compat_backends.BackendResult) -> tuple[bool, str]:
             """(ok, detail) for one backend vs CPython under the one law."""
             if outcome.timed_out:
-                return False, "backend timed out"
+                return False, outcome.detail or "backend timed out"
             if cpython.build_failed and not outcome.build_failed:
                 return False, "Molt accepted source CPython rejected at compilation"
             if not cpython.build_failed and (

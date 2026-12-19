@@ -160,97 +160,36 @@ fn split_backend_runtime_generated_object_abi_fails_closed_in_both_directions() 
 }
 
 #[test]
-fn incompatible_pointer_record_refcount_and_context_revisions_cannot_link() {
+fn incompatible_generated_object_fingerprints_cannot_link() {
     let artifacts = cargo_test_artifacts::CargoTestArtifacts::new("pointer-abi-link")
         .expect("create pointer ABI link-contract outputs within Cargo image custody");
-    for (mode, old_symbol, new_symbol) in [
-        (
-            "gil_intrinsic_manifest_v16",
-            "molt_generated_object_abi_51206194566f5b22_gil_v16",
-            GENERATED_OBJECT_ABI_GIL_SYMBOL,
-        ),
-        (
-            "free_intrinsic_manifest_v16",
-            "molt_generated_object_abi_51206194566f5b22_free_threaded_v16",
-            GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
-        ),
-        (
-            "gil_context_v7",
-            "molt_generated_object_abi_69bab6cda2adac1b_gil_v7",
-            GENERATED_OBJECT_ABI_GIL_SYMBOL,
-        ),
-        (
-            "free_context_v7",
-            "molt_generated_object_abi_69bab6cda2adac1b_free_threaded_v7",
-            GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
-        ),
-        (
-            "gil",
-            "molt_generated_object_abi_bf06a9269171acab_gil_v3",
-            GENERATED_OBJECT_ABI_GIL_SYMBOL,
-        ),
-        (
-            "free",
-            "molt_generated_object_abi_bf06a9269171acab_free_threaded_v3",
-            GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
-        ),
-        (
-            "gil_refcount_v7",
-            "molt_generated_object_abi_69bab6cda2adac1b_gil_v7",
-            GENERATED_OBJECT_ABI_GIL_SYMBOL,
-        ),
-        (
-            "free_refcount_v7",
-            "molt_generated_object_abi_69bab6cda2adac1b_free_threaded_v7",
-            GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
-        ),
-        (
-            "gil_frame_location_v7",
-            "molt_generated_object_abi_16b12518d4094b67_gil_v7",
-            GENERATED_OBJECT_ABI_GIL_SYMBOL,
-        ),
-        (
-            "free_frame_location_v7",
-            "molt_generated_object_abi_16b12518d4094b67_free_threaded_v7",
-            GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
-        ),
-        (
-            "gil_refcount_v6",
-            "molt_generated_object_abi_edf88c8f320447e7_gil_v6",
-            GENERATED_OBJECT_ABI_GIL_SYMBOL,
-        ),
-        (
-            "free_refcount_v6",
-            "molt_generated_object_abi_edf88c8f320447e7_free_threaded_v6",
-            GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
-        ),
-        (
-            "gil_record_v5",
-            "molt_generated_object_abi_cc3e3a1cd01ab8fb_gil_v5",
-            GENERATED_OBJECT_ABI_GIL_SYMBOL,
-        ),
-        (
-            "free_record_v5",
-            "molt_generated_object_abi_cc3e3a1cd01ab8fb_free_threaded_v5",
-            GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
-        ),
+    // A one-bit change with the same mode must fail in both directions.
+    // Also reject the last suffixed witness, even with identical layout facts.
+    let stale = molt_codegen_abi::GENERATED_OBJECT_ABI_FACTS.fingerprint() ^ 1;
+    for (mode, new_symbol) in [
+        ("gil", GENERATED_OBJECT_ABI_GIL_SYMBOL),
+        ("free_threaded", GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL),
     ] {
-        for (direction, expected, actual) in [
-            ("old_new", old_symbol, new_symbol),
-            ("new_old", new_symbol, old_symbol),
-        ] {
-            let label = format!("{mode}_{direction}");
-            let backend = compile_backend(&artifacts, &label, expected);
-            let result = link_runtime(&artifacts, &label, &backend, actual);
-            assert!(
-                !result.status.success(),
-                "{label} must reject mixed generated-code contracts"
-            );
-            assert!(
-                String::from_utf8_lossy(&result.stderr).contains(expected),
-                "{label} must fail on missing ABI witness {expected}: {}",
-                String::from_utf8_lossy(&result.stderr)
-            );
+        let changed = format!("molt_generated_object_abi_{stale:016x}_{mode}");
+        let legacy = format!("molt_generated_object_abi_f9f496c108ba626a_{mode}_v87");
+        for (kind, old_symbol) in [("changed", changed.as_str()), ("legacy", legacy.as_str())] {
+            for (direction, expected, actual) in [
+                ("old_new", old_symbol, new_symbol),
+                ("new_old", new_symbol, old_symbol),
+            ] {
+                let label = format!("{mode}_{kind}_{direction}");
+                let backend = compile_backend(&artifacts, &label, expected);
+                let result = link_runtime(&artifacts, &label, &backend, actual);
+                assert!(
+                    !result.status.success(),
+                    "{label} must reject mixed generated-code contracts"
+                );
+                assert!(
+                    String::from_utf8_lossy(&result.stderr).contains(expected),
+                    "{label} must fail on missing ABI witness {expected}: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
         }
     }
 }

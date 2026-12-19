@@ -1736,7 +1736,6 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-revision = 87
 fingerprint = "f9f496c108ba626a"
 
 [namespace_storage]

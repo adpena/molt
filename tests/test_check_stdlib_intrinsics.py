@@ -997,26 +997,6 @@ def test_policy_gate_rejects_executable_python_body(
     assert "### Compiled pure-Python modules\n- `not_reserved_mod`" in text
 
 
-def test_real_stdlib_source_inventory_keeps_named_customization_queries():
-    module = check_stdlib_intrinsics
-    classification, audits = module._stdlib_module_audits(
-        module._DEFAULT_TARGET_PYTHON_VERSION
-    )
-    assert {row.module for row in audits} >= {"_pyio", "_pylong", "getopt", "site"}
-    names = {"sitecustomize", "usercustomize"}
-    sites = [
-        site
-        for site in classification.import_evidence["site"].sites
-        if site.request is not None and site.request.name in names
-    ]
-    assert {site.request.name for site in sites} == names
-    assert all(
-        site.owner_plan.modules == (site.request.name,) and not site.unresolved
-        for site in sites
-    )
-    assert not names.intersection(classification.statuses)
-
-
 def test_bootstrap_strict_closure_allows_intrinsic_partial_root(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -1820,6 +1800,37 @@ def _source_inventory_fixture(tmp_path, sources):
         paths, target_python=check_stdlib_intrinsics._DEFAULT_TARGET_PYTHON_VERSION
     )
     return classification
+
+
+def test_source_inventory_keeps_named_queries_across_possible_import_redirects(
+    tmp_path: Path,
+) -> None:
+    # HF-876. A registry writer may replace importlib, but the canonical
+    # functions can still run. Neither query proves the target is installed.
+    classification = _source_inventory_fixture(
+        tmp_path,
+        {
+            "writer": "import sys\nif enabled:\n    sys.modules['importlib'] = replacement\n",
+            "consumer": (
+                "import importlib.util\n"
+                "import importlib\n"
+                "importlib.util.find_spec('optional_plugin')\n"
+                "importlib.import_module('startup_hook')\n"
+            ),
+        },
+    )
+    names = {"optional_plugin", "startup_hook"}
+    sites = [
+        site
+        for site in classification.import_evidence["consumer"].sites
+        if site.request is not None and site.request.name in names
+    ]
+    assert {site.request.name for site in sites} == names
+    assert all(
+        site.owner_plan.modules == (site.request.name,) and not site.unresolved
+        for site in sites
+    )
+    assert not names.intersection(classification.statuses)
 
 
 def _inventory_owners(classification):
