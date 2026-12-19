@@ -319,13 +319,47 @@ Before 2026-12-07 a failed non-pytest
 gate left `failing_tests: []`: 3 of 11 RED runs (two Cargo cells) stopped no
 landing and gave the culprit search nothing to probe.
 
+### Admission for fast landings (HF-1030)
+
+On 2026-12-19 the pinned controller at `551220213b` planned a repair of
+the one recorded retirement failure. Its dry run deferred the stdlib
+audit. Its actual run on `5e37e16043` admitted all 44 gates, including
+22 in the timed trial. Changing the health flag had promoted every
+postsubmit gate. A repair that passes its entire presubmit and fixes
+the recorded failure could be refused by an unrelated deferred gate.
+
+The route selects one request before execution. Static enrollment runs
+static checks. A precheck runs the ordinary presubmit. A diagnostic
+collects results without publication. A fast landing takes the ordinary
+presubmit and adds the live failures of the latest decisive verdict.
+A repair collects all their outcomes under the landing clock. A late
+verdict triggers a replay of just the newly uncovered obligations on
+the same candidate. If main moves, selection starts again on the new
+base. Dry run and execution must agree on what remains for postsubmit.
+
+The publication rule requires a complete green result over that set.
+A refusal, a missing result or an unresolved child leaves the work owed.
+A historical verdict can require a rerun. It cannot prove that today's
+base failed. For example, the verdict at `35df91a05f` and main at
+`551220213b` name different trees. The existing postsubmit writer owns
+the failure set and discharges it only after confirmed publication.
+
+`formal/quint/molt_landing_admission.qnt` models the decision boundary.
+Progress here means that, given completed passing presubmit and repair
+work on a stable base, deferred work alone cannot block publication.
+The selection model treats a deferred audit as an ordinary obligation
+as soon as main reports it red. The same gate cannot remain deferred
+once selected for replay. The controller on this branch requires a
+complete green run. The strict reduction transition belongs to the
+candidate's verdict model, which has coverage and failure identities.
+
 Health reporting keeps the most recent decisive verdict. Cancelled and
 inconclusive attempts stay visible in the receipt list while an earlier red
 continues to select its failures for a repair landing: its failing tests as
 one try-run pytest gate, and each failed gate as itself. `land --fast` pushes
 on a red main only when its precheck passed every failed gate and every
-still-present failing test. It refuses
-before any gate when this host cannot run one of them. A verdict that turns
+still-present failing test. An unavailable obligation stays open and
+blocks publication even if every runnable gate passed. A verdict that turns
 red while the gates run adds failures: `land --fast` then runs only those, on
 the same tree, and pushes or refuses. On 2026-12-07 a landing had passed 13
 gates in 2,177 s when a post-submit turned red; it was refused for one test

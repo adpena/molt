@@ -7914,6 +7914,26 @@ def test_queue_refuses_an_unresolved_primary_checkout(tmp_path, drv, monkeypatch
         queue.queue_paths(tmp_path)
 
 
+def _record_red_gate(work: Path, gate: SelectedGate) -> None:
+    from tools import molt_dev_queue as queue
+
+    evidence = queue.queue_paths(work).evidence
+    evidence.mkdir(parents=True, exist_ok=True)
+    commit = _remote_main(work)
+    (evidence / f"{commit}.postsubmit-result.json").write_text(
+        json.dumps(
+            {
+                "schema": queue.POSTSUBMIT_SCHEMA,
+                "status": "red",
+                "finished_at": "2026-12-19T01:00:00+00:00",
+                "commit": commit,
+                "failures": [failed_gate(gate).record()],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 def _counting_policy(work: Path, counter: Path, check: str = "true") -> None:
     """main's gate policy: each run appends one line, then runs `check`."""
     (work / "tools" / "proof_plan.toml").write_text(
@@ -8063,11 +8083,9 @@ def test_queue_lands_runnable_gates_with_absent_declared_toolchain(
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
     red_main: bool,
 ) -> None:
     from tools import landing_receipt
-    from tools import molt_dev_queue as _queue_mode
 
     _, work = origin_and_clone
     counter = tmp_path / "runnable.txt"
@@ -8090,6 +8108,7 @@ cell = "shell-cell"
 toolchains = ["absent-shell"]
 [[rule]]
 name = "foreign-shell"
+precheck = true
 globs = ["**"]
 gates = [{json.dumps("echo forbidden > " + shlex.quote(str(forbidden)))}]
 toolchains = ["absent-shell"]
@@ -8101,7 +8120,9 @@ toolchains = ["absent-shell"]
         base = _remote_main(work)
         _lane(work, "red", {"value.py": "VALUE = 1\n"})
         lane = work.parent / "lane-red"
-        monkeypatch.setattr(_queue_mode, "main_health_report", lambda _paths: "RED")
+        _record_red_gate(
+            work, SelectedGate(f"echo run >> {shlex.quote(str(counter))} && true", ())
+        )
         # A deferral is not a failure: with no gate failed and no red
         # failure left unrun, the landing lands and names the deferral.
         tree = _git(lane, "rev-parse", "HEAD^{tree}").stdout.strip()
@@ -9531,14 +9552,10 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
     _postsubmit_starts: list[Path],
-    monkeypatch: pytest.MonkeyPatch,
     red_main: bool,
 ) -> None:
     """The not-rocket-science rule: main advances to exactly the tested tree."""
     from tools import landing_receipt, molt_dev_queue
-
-    if red_main:
-        monkeypatch.setattr(molt_dev_queue, "main_health_report", lambda _paths: "RED")
 
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
@@ -9551,6 +9568,11 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     late = _commit_file(work, "late.txt", "late\n", "main moves")
     _git(work, "push", "-q", "origin", "HEAD:main")
 
+    if red_main:
+        _record_red_gate(
+            work,
+            SelectedGate(f"echo repair >> {shlex.quote(str(counter))}", ("lane-tool",)),
+        )
     assert _land_fast(drv, lane, "--subject", "Land the fast lane") == EXIT_OK
 
     landed = _remote_main(work)
@@ -9563,7 +9585,7 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
         == _git(work, "rev-parse", f"{tested}^{{tree}}").stdout
     )
     assert sorted(counter.read_text(encoding="utf-8").split()) == (
-        ["batch", "static", "try"] if red_main else ["static", "try"]
+        ["repair", "static", "try"] if red_main else ["static", "try"]
     )
     receipt = landing_receipt.read_receipt(
         drv._git_common_directory(work),
@@ -9576,11 +9598,12 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
         2 if red_main else 1
     )
     assert receipt["deferred_to_postsubmit"] == (
-        [] if red_main else [f"echo batch >> {shlex.quote(str(counter))}"]
+        [f"echo batch >> {shlex.quote(str(counter))}"]
     )
     message = _git(work, "log", "-1", "--format=%B", landed).stdout
     assert message.startswith("Land the fast lane\n\nLanded by molt_dev.py land --fast")
-    assert ("Deferred to postsubmit: echo batch >>" in message) is not red_main
+    assert "Deferred to postsubmit: echo batch >>" in message
+    assert molt_dev_queue.main_red_verdict(molt_dev_queue.queue_paths(work)) is None
     assert message.rstrip().endswith(
         f"Receipt: landing-receipts/{receipt['tree']}.{late}.json"
     )
@@ -9877,10 +9900,8 @@ def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
     _postsubmit_starts: list[Path],
-    monkeypatch: pytest.MonkeyPatch,
     red_main: bool,
 ) -> None:
-    from tools import molt_dev_queue as _queue_mode
 
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
@@ -9893,7 +9914,7 @@ def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
     if red_main:
         # A red main keeps going and writes a failed receipt; the stop is
         # still one queue row.
-        monkeypatch.setattr(_queue_mode, "main_health_report", lambda _paths: "RED")
+        _record_red_gate(work, SelectedGate("test ! -e broken.txt", ("lane-tool",)))
         assert _land_fast(drv, lane, "--subject", "Land a broken lane") == EXIT_FAIL
         assert [path.name.endswith(".failed.json") for path in receipts.iterdir()] == [
             True
@@ -12568,7 +12589,7 @@ def test_red_landing_runs_later_serial_gates_after_a_closed_deadline(
         + f"gates = {json.dumps(commands)}\n",
         "red landing deadline control",
     )
-    monkeypatch.setattr(molt_dev_queue, "main_health_report", lambda _paths: "RED")
+    _record_red_gate(work, SelectedGate(commands[0], ()))
     monkeypatch.setattr(
         molt_dev_policy,
         "FAST_LANDING_BUDGET",
@@ -12576,12 +12597,6 @@ def test_red_landing_runs_later_serial_gates_after_a_closed_deadline(
     )
 
     if route == "queue":
-        replay = failed_gate(SelectedGate(commands[0], ()))
-        monkeypatch.setattr(
-            molt_dev_queue,
-            "main_red_verdict",
-            lambda _paths: molt_dev_queue.RedVerdict("a" * 40, (replay,)),
-        )
         head = _git(work, "rev-parse", "HEAD").stdout.strip()
         paths, requests = _enqueue(drv, work, head)
         assert _run_queue(drv, work) == EXIT_OK

@@ -2308,7 +2308,11 @@ def cmd_land(args: argparse.Namespace) -> int:
         return EXIT_OK
     if not already_landed and not args.no_precheck:
         from tools.molt_dev_gates import GateVerdict
-        from tools.molt_dev_precheck import precheck_landing, repair_landing
+        from tools.molt_dev_precheck import (
+            PrecheckMode,
+            precheck_landing,
+            repair_landing,
+        )
 
         session_id = os.environ.get("MOLT_SESSION_ID", "devtool")
         # The repair commit is the lane's new tip; the precheck and the
@@ -2324,7 +2328,7 @@ def cmd_land(args: argparse.Namespace) -> int:
             head=head,
             upstream=upstream,
             session_id=session_id,
-            static_only=not args.precheck_only,
+            request=PrecheckMode.CHECK if args.precheck_only else PrecheckMode.ENROLL,
             # The consumer gate ran these on this exact tree before commit.
             proven=proven_gates(repo, git.rev_parse(f"{head}^{{tree}}"), exact=True),
         )
