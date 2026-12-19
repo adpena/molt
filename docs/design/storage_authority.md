@@ -257,38 +257,45 @@ custody rather than following a new binding for regenerable cache.
 
 ### Backend compilation artifacts
 
-The selected compile cache holds per-binary and shared producer namespaces
-under `backend-tir-v1/<identity>/`. On first use, the producer stages the
-functions directory, disposition tag and trim lock together. The existing
-`molt-artifact-publish` owner publishes the complete directory exclusively.
-Concurrent writers validate the winner. An interrupted stage leaves the
-final name available. Reusing this native publication primitive expands
-its downstream crate bound from four to six and keeps the workspace maximum
-at 29. Its installed layout contract supplies the tag,
-directory name and envelope version to Rust and to the scheduled cache pruner.
-Explicitly placed caches keep their caller-selected directory and ordinary
-cache tag. A caller that places an explicit cache in the managed tree retains
-custody of that preimage.
+The backend writer owns the entire `backend-tir-v1/` budget (HF-1340).
+The loaded backend image names a per-binary namespace (HF-976). Shared
+producers such as the Cranelift stencil store key their namespaces on their
+producer contract. Both draw on the same limits in
+`src/molt/backend_cache_layout.json`, 4,096 MiB of artifact envelopes and
+65,536 entries by default. `MOLT_BACKEND_TIR_CACHE_DISK_MB` and
+`MOLT_BACKEND_TIR_CACHE_MAX_ENTRIES` override the respective limits. The
+entry limit also bounds the number of namespace rows, including empty ones.
+Filesystem allocation, control files and quarantine evidence are separate
+from the envelope byte count. The scheduled Python pruner skips this root.
 
-The scheduled pruner enforces the managed cache's per-namespace and shared
-limits and reclaims immutable envelopes after five idle days. It checks the
-managed tag, key, kind and declared size. A compiler takes one nonblocking
-shared lock for a cache consumer. Scheduled eviction takes the same lock
-exclusively and rechecks the observed generation, activity and poison state
-before unlinking a file. Successful readers own the copied bytes.
-Poison sidecars carry evidence that the compiler produced two different
-payloads for the same key. They continue to reject resident values and fresh
-publications across capacity trims. Even a zero payload budget preserves a
-compact poison record. A reader whose limit excludes a larger incumbent takes
-a cache miss and leaves the incumbent available to other readers.
+The writer records a namespace in `ledger.json` under `.ledger.lock` before
+`molt-artifact-publish` publishes its functions directory, managed tag and
+`.trim.lock` together. A consumer takes a shared trim lock and verifies
+the tag while holding a shared root lock. It holds that lease until
+close or revocation. Last use lives in the ledger. Activation renews it
+at most hourly and a new reservation records use.
 
-Control files and empty namespace directories retain their generation.
-Scheduled eviction opens the published lock directly. Compiles perform
-bounded cache reads and publication without directory sweeps.
-Historical top-level hash directories, operator data, links and unpublished
-stages stay with their original owners. Shared artifacts fill once in the
-managed layout when a new producer first needs them. Source builds schedule
-retention after publication. The installed compiler dispatches the same pruner after publication in a separate process group.
+On namespace insertion the writer retires unheld namespaces idle for more
+than 24 hours. Under pressure it tries the least recently used first,
+skipping any whose trim lock it cannot take exclusively. It records the
+eviction before renaming the directory aside and removing it. The next
+locked update finishes interrupted evictions. Only ledger initialization
+lists the root, to retire directly owned, tagged pre-ledger namespaces.
+A held preimage with unknown usage blocks new grants until it retires.
+Explicit caches retain their caller's tag, limits and trim policy.
+Top-level historical directories remain outside this authority.
+
+Before staging a payload, a writer reserves room for the envelope and one
+entry. It batches requests in grants of up to 64 MiB and 4,096 entries,
+shrinking them to available room or reserving a larger single envelope.
+Only a new publication spends the grant. Close or revocation returns unused
+quota. An interrupted writer's outstanding grant remains charged to its
+namespace until retirement. When no eligible victim remains, the write
+returns a diagnostic. That consumer retains the refusal until close and
+keeps no rejected payload. Existing resident hits still require a clean
+quarantine check. A conflicting publication poisons the key for the
+lifetime of that namespace. A smaller reader leaves a larger incumbent
+intact on a miss.
 
 ## Upstream decisions reused
 

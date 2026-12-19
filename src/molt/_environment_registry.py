@@ -1285,7 +1285,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_BACKEND_TIR_CACHE_DISK_MB",
       "output_neutral": false,
       "owner": "runtime/molt-passes/src/tir/cache.rs",
-      "summary": "MiB limit of one persistent TIR cache namespace on disk, enforced by scheduled cache retention; unset or non-numeric means 4096.",
+      "summary": "The writer limits artifact envelopes across the managed backend TIR cache root to this many MiB. The default is 4096.",
       "values": []
     },
     {
@@ -1295,7 +1295,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_BACKEND_TIR_CACHE_MAX_ENTRIES",
       "output_neutral": false,
       "owner": "runtime/molt-passes/src/tir/cache.rs",
-      "summary": "Maximum artifact count of one persistent TIR cache namespace, enforced by scheduled cache retention; unset or non-numeric means 65536. Quarantine sidecars are retained as integrity evidence.",
+      "summary": "The writer limits artifact entries across the managed backend TIR cache root to this count. The default is 65536. Quarantine evidence lasts until namespace retirement.",
       "values": []
     },
     {

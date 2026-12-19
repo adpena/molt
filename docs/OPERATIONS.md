@@ -861,10 +861,13 @@ claims; exhaustive typing rejects classes without placement/retention policy.
   locks or flushes. Crash residue reads as a miss. A different payload for an existing key
   quarantines the key with a `<hash>.poison` sidecar and fails the compile with
   an integrity error. `MOLT_BACKEND_TIR_CACHE_DISK_MB` and
-  `MOLT_BACKEND_TIR_CACHE_MAX_ENTRIES` give the scheduled cache pruner capacity
-  limits for each managed namespace. It evicts oldest bytes under the same
-  namespace lock and preserves poison records. Successful reads renew file
-  modification time at most hourly. The previous design serialized every
+  `MOLT_BACKEND_TIR_CACHE_MAX_ENTRIES` bound the whole managed root. The writer
+  reserves capacity before staging. It retires idle namespaces on insertion
+  and evicts in last-use order under pressure, skipping live leases. A full
+  root with no eligible victim rejects the write without retaining the payload.
+  See [backend compilation artifacts](design/storage_authority.md#backend-compilation-artifacts)
+  for reservation, renewal and recovery.
+  The previous design serialized every
   insertion through one exclusive namespace lock with four `F_FULLFSYNC`
   flushes (20 ms median each on the build volume), so parallel compiles ran one
   at a time. `CompilationCacheStats.telemetry` counts hits, writes, reuses,
