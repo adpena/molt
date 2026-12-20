@@ -745,9 +745,10 @@ the storage settings are streamlined, standardized and typed.
      none, and on Darwin it admits above any Lima run's reserved bound
      instead of refusing while one is held;
    - publication: a store's writer enforces its class's byte budget. The
-     product store (`Regenerable.max_bytes` of class `products`, 16 GiB per
-     kind) evicts least recently used entries idle past the one-hour
-     renewal interval at each publication. Its idle window alone bounded
+     product store shares one 16 GiB retention target across all kinds
+     (`Regenerable.max_bytes` of class `products`). Each publication
+     retires the least recently used eligible entries under the reader
+     and builder protections below. The idle window alone bounded
      nothing: one farm `jit-runtime-image` store held 1,220 entries and
      31 GB, 1,177 of them per-program `libmolt_stdlib_*` images, all inside
      the five-day window;
@@ -1427,8 +1428,47 @@ The existing generation ledger records each entry's allocated bytes. The
 publisher measures the affected entry, including variants, probe evidence,
 symbol projections and native-link extractions. A missing size requires
 measurement on the next publication. Retirement removes the charge.
-The 16 GiB per-kind target still protects the last hour of readers. It
-does not guarantee a hard limit when every candidate is protected.
+**Shared product retention (2026-12-19, HF-1114).** Multiplying the
+16 GiB class target by four kinds allowed 64 GiB of published products
+before reader protection. The following are allocated bytes from the four
+v1 ledgers on each guest, grouped by last use. These are surviving entries,
+so they measure neither unique disk blocks nor all historical requests.
+
+| Guest | Total | Last 2 h | Last 24 h | Last 48 h | Cold bytes outside 16 GiB |
+|---|---:|---:|---:|---:|---:|
+| molt-linux | 54,261,657,600 | 210,022,400 | 10,611,310,592 | 16,629,411,840 | 37,093,392,384 |
+| molt-gate | 28,984,537,088 | 1,044,541,440 | 4,628,680,704 | 8,602,882,048 | 11,901,927,424 |
+
+One 16 GiB target kept both guests' last 48 hours in a newest-first
+replay. The first publication could retire 715 of 878 entries on Lima
+and 87 of 236 on WSL. The newest displaced entries were about 61 and
+70 hours old respectively. Revisiting those identities costs a rebuild.
+The replay assumes no further holds or failed removals. Empty selections
+do not count live readers. No space recovery or future hit rate follows
+from these samples.
+
+Each publisher locks the existing kind ledgers of its own v1 store in
+kind order. Run stores have separate lifetimes. Charge by kind and
+identity, then retire idle entries and apply one oldest-first ordering
+across kinds, breaking ties by digest then kind. Use the ledger for sized
+peers. Measure the publication and missing charges only. A builder
+invalidates its charge under the ledger lock before writing. Probe its
+identity lock without waiting under the ledger lock, so a live builder
+keeps its entry and a later publication can account for an interrupted
+write. Keep selected entries and two renewal intervals since the last
+stamp. A lock-free reader at the end of the first hour still gets an hour.
+
+After a missing or malformed ledger, the locked owner adopts matching
+entries at the current time from one level of that kind. A removal first
+renames its entry to the kind's single retirement path. Any publisher
+can retry that path under the same lock, reconcile the charge on success
+and keep it on failure. Neither recovery enumerates peers on a normal read.
+
+This is a publication target. Protected bytes and failed removals can
+leave the store over target until another publication. In-flight writes
+have no reservation here. Shared blobs, explicit reader release and
+pre-write refusal still require the STORE protocol above.
+The host admission floor and peer reservations are unchanged.
 
 **Linked closures (2026-12-15, S3).** On Lima 726 linked stdlib
 images occupied 15,038,765,520 bytes even after the linker released the

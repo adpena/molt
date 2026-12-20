@@ -79,6 +79,22 @@ class GenerationStore:
         self.selected = names
         self.use(*self.selected)
 
+    def recover_entries(self) -> None:
+        """Adopt unknown generations under the lock for one full window.
+
+        Products need this one-level inventory only after ledger loss or
+        an interrupted move. Ordinary renewals consult the ledger alone.
+        """
+        present = {
+            path.name
+            for path in self.root.iterdir()
+            if self.layout.entry.fullmatch(path.name)
+        }
+        self.last_used = {name: self.last_used.get(name, self.now) for name in present}
+        self.allocated = {
+            name: size for name, size in self.allocated.items() if name in present
+        }
+
     def evict_idle(self, idle_seconds: float) -> tuple[str, ...]:
         """Remove entries no build used for ``idle_seconds``.
 
@@ -87,65 +103,17 @@ class GenerationStore:
         entry that is open elsewhere (Windows refuses to delete it) stays
         until a later publication.
         """
+        self.recover_entries()
         evicted: list[str] = []
-        present: set[str] = set()
-        for path in sorted(self.root.iterdir()):
-            name = path.name
-            if not self.layout.entry.match(name):
-                continue
-            present.add(name)
-            last_used = self.last_used.setdefault(name, self.now)
-            if name in self.selected or self.now - last_used <= idle_seconds:
-                continue
-            try:
-                self.layout.remove(path)
-            except OSError:
-                continue
-            present.discard(name)
-            evicted.append(name)
-        self.last_used = {
-            name: used for name, used in self.last_used.items() if name in present
-        }
-        return tuple(evicted)
-
-    def evict_over(
-        self,
-        max_bytes: int,
-        *,
-        protect_seconds: float,
-        published: str,
-        size: Callable[[Path], int],
-    ) -> tuple[str, ...]:
-        """Remove least recently used entries until the store fits ``max_bytes``.
-
-        Entries used within ``protect_seconds`` and selected entries stay: a
-        reader that skipped its renewal inside that window may still open one.
-        Call after ``evict_idle``, which leaves only present entries known.
-        """
-        # An old ledger has no sizes. Attribute those entries once, then
-        # remeasure only the identity the publisher just changed.
-        self.allocated = {
-            name: size(self.root / name)
-            if name == published or name not in self.allocated
-            else self.allocated[name]
-            for name in self.last_used
-        }
-        total = sum(self.allocated.values())
-        evicted: list[str] = []
-        for name in sorted(self.last_used, key=self.last_used.__getitem__):
-            if total <= max_bytes:
-                break
-            if (
-                name in self.selected
-                or self.now - self.last_used[name] <= protect_seconds
-            ):
+        for name in sorted(self.last_used):
+            if name in self.selected or self.now - self.last_used[name] <= idle_seconds:
                 continue
             try:
                 self.layout.remove(self.root / name)
             except OSError:
                 continue
-            total -= self.allocated.pop(name)
             del self.last_used[name]
+            self.allocated.pop(name, None)
             evicted.append(name)
         return tuple(evicted)
 
@@ -160,38 +128,39 @@ class GenerationStore:
 
 def _read_store_ledger(
     layout: GenerationStoreLayout, root: Path, now: float
-) -> GenerationStore:
+) -> GenerationStore | None:
     """Load the ledger; an unreadable one restarts every entry's window."""
 
-    store = GenerationStore(layout=layout, root=root, now=now)
     try:
         payload = json.loads((root / layout.ledger_name).read_bytes())
     except (OSError, ValueError):
-        return store
+        return None
     if not isinstance(payload, dict) or payload.get("schema") != layout.ledger_schema:
-        return store
+        return None
     selected = payload.get("selected")
     last_used = payload.get("last_used")
-    if (
+    if not (
         isinstance(selected, list)
         and all(isinstance(name, str) for name in selected)
         and isinstance(last_used, dict)
         and all(
             isinstance(name, str)
+            and layout.entry.fullmatch(name)
             and isinstance(used, (int, float))
             and not isinstance(used, bool)
             for name, used in last_used.items()
         )
     ):
-        store.selected = tuple(selected)
-        store.last_used = {name: float(used) for name, used in last_used.items()}
-        allocated = payload.get("allocated")
-        if isinstance(allocated, dict):
-            store.allocated = {
-                name: size
-                for name, size in allocated.items()
-                if name in store.last_used and type(size) is int and size >= 0
-            }
+        return None
+    store = GenerationStore(layout, root, now, tuple(selected))
+    store.last_used = {name: float(used) for name, used in last_used.items()}
+    allocated = payload.get("allocated")
+    if isinstance(allocated, dict):
+        store.allocated = {
+            name: size
+            for name, size in allocated.items()
+            if name in store.last_used and type(size) is int and size >= 0
+        }
     return store
 
 
@@ -205,7 +174,8 @@ def used_within(
     unreadable ledger records no use.
     """
     now = time.time()
-    used = _read_store_ledger(layout, root, now).last_used.get(name)
+    store = _read_store_ledger(layout, root, now)
+    used = store.last_used.get(name) if store is not None else None
     return used is not None and now - used <= seconds
 
 
@@ -225,8 +195,20 @@ def generation_store(
         ),
     )
     try:
-        store = _read_store_ledger(layout, root, time.time())
+        now = time.time()
+        store = _read_store_ledger(layout, root, now)
+        # A publication can consult several locked ledgers. Leave a read-only
+        # participant alone, including its inode and modification time.
+        if store is None:
+            before = None
+            store = GenerationStore(layout, root, now)
+            store.recover_entries()
+        else:
+            before = (store.selected, store.last_used.copy(), store.allocated.copy())
         yield store
-        _atomic_write_json(root / layout.ledger_name, store.ledger(), sort_keys=True)
+        if before != (store.selected, store.last_used, store.allocated):
+            _atomic_write_json(
+                root / layout.ledger_name, store.ledger(), sort_keys=True
+            )
     finally:
         _release_file_lock(handle)

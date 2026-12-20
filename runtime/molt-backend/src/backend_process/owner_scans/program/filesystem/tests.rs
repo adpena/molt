@@ -1586,10 +1586,61 @@ fn upstream_release_is_checked_even_before_any_member_is_requested() {
         root: 0,
         release: format!("{release}.other"),
     };
-    assert!(UpstreamStdlib::from_input(&roots, &declaration, target, &mut search).is_err());
+    assert!(UpstreamStdlib::from_input(&roots, &declaration, &[], target, &mut search).is_err());
     declaration.release = release.into();
-    let lib = UpstreamStdlib::from_input(&roots, &declaration, target, &mut search).unwrap();
+    let lib = UpstreamStdlib::from_input(&roots, &declaration, &[], target, &mut search).unwrap();
     for member in members {
         assert_eq!(lib.member(member.name).unwrap().relative, member.relative);
     }
+}
+
+#[test]
+fn indexed_members_follow_the_selected_package_and_respect_startup_precedence() {
+    let workspace = tempfile::tempdir().unwrap();
+    let cwd = fs::canonicalize(workspace.path()).unwrap();
+    let app = cwd.join("app");
+    let lib = cwd.join("Lib");
+    for root in [&app, &lib] {
+        fs::create_dir_all(root.join("email")).unwrap();
+        fs::write(root.join("email/__init__.py"), "pass\n").unwrap();
+        fs::write(root.join("abc.py"), "pass\n").unwrap();
+    }
+    fs::write(lib.join("email/message.py"), "pass\n").unwrap();
+    fs::write(lib.join("unlisted.py"), "pass\n").unwrap();
+    let target = TargetMinor::Py315;
+    let roots = RootTable::new(&[wire::ProgramRoot {
+        kind: wire::ProgramRootKind::Upstream,
+        path: lib.display().to_string(),
+    }])
+    .unwrap();
+    let declaration = wire::UpstreamStdlib {
+        root: 0,
+        release: inventory(target.minor()).unwrap().0.into(),
+    };
+    let mut plan = SearchPlan::new(vec![app.clone()]);
+    UpstreamStdlib::from_input(&roots, &declaration, &["abc".into()], target, &mut plan).unwrap();
+    let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+    let search = resolver.search_plan(&plan);
+    assert_eq!(
+        search.resolve("email").unwrap(),
+        FilesystemProvider::Source {
+            file: app.join("email/__init__.py"),
+            is_package: true,
+        }
+    );
+    assert_eq!(
+        search.resolve("email.message").unwrap(),
+        FilesystemProvider::Absent
+    );
+    assert_eq!(
+        search.resolve("abc").unwrap(),
+        FilesystemProvider::Source {
+            file: lib.join("abc.py"),
+            is_package: false,
+        }
+    );
+    assert_eq!(
+        search.resolve("unlisted").unwrap(),
+        FilesystemProvider::Absent
+    );
 }

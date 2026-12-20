@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from molt.target_python import _parse_target_python_version
 
+from dataclasses import replace
 import importlib.util
 import os
 import stat
@@ -1537,7 +1538,12 @@ def test_terminal_batch_result_survives_deadline_during_cleanup(
         environment={"MOLT_EXT_ROOT": str(tmp_path)},
         budget=budget,
     )
-    assert actual == terminal
+    if kind == "timeout":
+        assert actual.detail.startswith(terminal.detail + "\n")
+        assert str(source) in actual.detail
+        assert replace(actual, detail=terminal.detail) == terminal
+    else:
+        assert actual == terminal
     assert actual.resource_failure == (
         "rss_limit_exceeded"
         if kind == "rss"
@@ -1654,6 +1660,15 @@ def test_native_timeout_preserves_guard_outcome_and_raw_streams(
     def launch(command, **kwargs):
         calls.append(command)
         assert kwargs["text"] is False
+        if "molt.cli" in command:
+            # The unset local policy gets the scheduled native allowance.
+            from tools.nightly_sharding import SHARD_ITEM_TIMEOUTS_S
+
+            scheduled = SHARD_ITEM_TIMEOUTS_S["differential"]
+            assert scheduled is not None
+            assert kwargs["timeout"] == 2 * scheduled
+        else:
+            assert kwargs["timeout"] is None
         timed_out = ("molt.cli" in command) == (phase == "build")
         return module.harness_memory_guard.GuardedCompletedProcess(
             command,
@@ -1690,6 +1705,10 @@ def test_native_timeout_preserves_guard_outcome_and_raw_streams(
     assert actual.timed_out and actual.returncode == 124
     assert actual.child_returncode == -9 and actual.guard_signal == 9
     assert actual.build_failed is (phase == "build")
+    if phase == "build":
+        assert (
+            "build timed out after " in actual.detail and str(source) in actual.detail
+        )
     assert (
         actual.child_stderr.encode("utf-8", errors="surrogateescape")
         == b"guest\r\n\xfe"

@@ -722,8 +722,12 @@ checkouts remain intact; a lane-prefixed branch without managed custody is refus
 Postsubmit runs after every fast and queued landing; for each new main head it
 first reconciles the whole repository (`molt_dev_lanes.reconcile_lanes`),
 because work also reaches main by other routes (a lane its landing had to
-keep, a combined branch, another lane's merge). It retires each managed lane whose commits are all on main
-through `lane retire`, finishes each interrupted retirement from its recorded
+keep, a combined branch, another lane's merge). An active claim keeps its checkout
+while its tip equals the recorded starting commit, however old that commit is.
+The sweep reports an idle claim to its owner. Once the lane advances, it retires
+through `lane retire` when main contains its work. Reconciliation checks the
+observed tip and checkout again under the lane lock. It finishes each interrupted
+retirement from its recorded
 intent, and retires each unmanaged superseded worktree through
 `drift_harvest.prune`, which keeps a slot warm (detached at main) and removes
 any other worktree. It touches nothing unlanded, dirty, or with a commit in the

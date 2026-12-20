@@ -32,8 +32,9 @@ places it beside the checkout targets of one artifact root.
   entry in the store's ledger at most once per
   ``PRODUCT_STORE_RENEWAL_SECONDS``, and each publication evicts the entries
   no build used for ``PRODUCT_STORE_IDLE_SECONDS``, then the least recently
-  used entries past the renewal interval until the store fits
-  ``PRODUCT_STORE_MAX_BYTES``. Time alone bounded nothing: on 2026-12-13 one
+  used unheld entries across all kinds until the store fits
+  ``PRODUCT_STORE_MAX_BYTES`` or only protected entries remain.
+  Time alone bounded nothing. On 2026-12-13 one
   farm host's ``jit-runtime-image`` store held 1,220 entries and 31 GB, all
   used inside the five-day window. An admission of an absent
   entry is a miss and writes nothing. A renewal inside the
@@ -44,16 +45,18 @@ places it beside the checkout targets of one artifact root.
 from __future__ import annotations
 
 from collections.abc import Callable, Generator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import stat
 from typing import TypeVar
 
 from molt.cli.cargo_environment_inputs import CargoEnvironmentInputs
-from molt.cli.product_kinds import PRODUCT_KINDS, ProductKind
+from molt.cli.product_kinds import PRODUCT_KINDS, ProductKind, product_kind
 from molt.cli.generation_store import (
+    GenerationStore,
     GenerationStoreLayout,
     generation_store,
     used_within,
@@ -61,6 +64,8 @@ from molt.cli.generation_store import (
 from molt.default_paths import run_workspace
 from molt.dx import PRODUCT_STORE_DIRNAME, product_store_dir
 from molt.file_deletion import delete_path
+from molt.file_publication import is_link_like, metadata_is_link_like
+from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 from molt.custody_layout import Regenerable, storage_rule
 
 LAYOUT_VERSION = "v1"
@@ -71,12 +76,14 @@ assert isinstance(_RETENTION, Regenerable)
 PRODUCT_STORE_IDLE_SECONDS = _RETENTION.max_idle_s
 assert _RETENTION.max_bytes is not None
 PRODUCT_STORE_MAX_BYTES = _RETENTION.max_bytes
-# Go renews an entry's mtime at most once an hour (cmd/go/internal/cache,
-# mtimeInterval): a renewal inside the hour cannot change what the window
-# decides, so it costs no lock and no write.
+# As in Go's cmd/go/internal/cache, a read inside the hour costs no lock
+# and no write. A read at its very end must still get a full hour of use.
 PRODUCT_STORE_RENEWAL_SECONDS = 60 * 60.0
+_READER_WINDOW_SECONDS = 2 * PRODUCT_STORE_RENEWAL_SECONDS
 _DIGEST = re.compile(r"[0-9a-f]{64}")
-_ASIDE_PREFIX = ".evicted-"
+# The kind ledger serializes removals. A single slot lets any publisher
+# find an interrupted move with one lookup, even in an otherwise idle kind.
+_ASIDE = ".evicted-current"
 # Identity locks live outside the entries they guard and are never deleted, as
 # Cargo keeps its lock files: eviction moves an entry aside while a waiter may
 # hold the lock's inode, and a lock inside the entry would move with it.
@@ -118,21 +125,29 @@ class ProductStoreError(ValueError):
 
 def _entry_bytes(path: Path) -> int:
     """Allocated bytes of one entry; its variants sit one directory down."""
+
+    def allocated(metadata: os.stat_result) -> int:
+        blocks = getattr(metadata, "st_blocks", None)
+        return metadata.st_size if blocks is None else blocks * 512
+
+    # A recovered name can be a directory link. Charge and retire the
+    # owned leaf without enumerating its referent, including on Windows.
+    metadata = path.lstat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata_is_link_like(metadata):
+        return allocated(metadata)
     total = 0
     with os.scandir(path) as children:
         for child in children:
             if child.is_dir(follow_symlinks=False):
                 total += _entry_bytes(Path(child.path))
             else:
-                metadata = child.stat(follow_symlinks=False)
-                blocks = getattr(metadata, "st_blocks", None)
-                total += metadata.st_size if blocks is None else blocks * 512
+                total += allocated(child.stat(follow_symlinks=False))
     return total
 
 
 def _remove_entry(path: Path) -> None:
     """Move one idle entry aside, then delete it; readers never see it partial."""
-    aside = path.with_name(f"{_ASIDE_PREFIX}{path.name}.{os.getpid()}")
+    aside = path.with_name(_ASIDE)
     os.replace(path, aside)
     removed, error = delete_path(aside)
     if not removed:
@@ -162,8 +177,7 @@ class ProductStore:
         project_root: Path,
         env: Mapping[str, str] | None = None,
     ) -> ProductStore:
-        if kind not in PRODUCT_KINDS:
-            raise ValueError(f"unknown product kind: {kind!r}")
+        kind = product_kind(kind)
         store = product_store_dir(project_root, os.environ if env is None else env)
         return cls(store / LAYOUT_VERSION / kind)
 
@@ -229,12 +243,10 @@ class ProductStore:
     def record_use(self, identity: str) -> bool:
         """Renew ``identity`` before reading it; False when the store lacks it.
 
-        The check and the renewal hold the ledger lock, where eviction runs, so
-        an entry renewed here stays for the whole idle window and no eviction
-        races the read. An absent entry is a miss: nothing is created or
-        renewed, and the caller builds. A use recorded within the renewal
-        interval already keeps the entry for the whole idle window less that
-        interval, far longer than any read, so it is left as it is.
+        The check and the renewal hold the ledger lock, where eviction runs,
+        so renewal and retirement cannot both win. An absent entry is a miss.
+        A use within the renewal interval still has a full interval of
+        protection left, even though it does not advance the stamp.
         """
         entry = self.entry(identity)
         if used_within(self.root, _LEDGER, identity, PRODUCT_STORE_RENEWAL_SECONDS):
@@ -250,27 +262,118 @@ class ProductStore:
             raise OSError(str(exc)) from exc
         return True
 
-    def retain(self, identity: str) -> tuple[str, ...]:
-        """Renew ``identity``, evict idle entries, then fit the byte budget."""
-        self.entry(identity)
+    def _building(self, identity: str) -> bool:
+        """Probe without waiting under the ledger lock.
+
+        A publisher takes the build lock first, then the ledger. A new
+        builder cannot start writing until we release this ledger, even
+        when the lock file did not exist at the probe.
+        """
         try:
-            with generation_store(self.root, _LEDGER) as ledger:
+            handle = _try_acquire_file_lock(self.build_lock(identity), create=False)
+        except FileNotFoundError:
+            return False
+        if handle is None:
+            return True
+        _release_file_lock(handle)
+        return False
+
+    def _participants(self) -> tuple[ProductStore, ...]:
+        """One budget per versioned store, never across run or volume roots."""
+        stores = {self}
+        if (
+            self.root.parent.name == LAYOUT_VERSION
+            and self.kind in PRODUCT_KINDS
+            and not is_link_like(self.root)
+        ):
+            for kind in PRODUCT_KINDS:
+                peer = self.root.with_name(kind)
+                if peer != self.root and not is_link_like(peer) and peer.is_dir():
+                    stores.add(ProductStore(peer))
+        return tuple(sorted(stores, key=lambda store: store.kind))
+
+    def retain(self, identity: str) -> tuple[str, ...]:
+        """Charge a publication and retire the oldest eligible products.
+
+        Acquire extant kinds in one order. A concurrent first publication
+        either sees this store too or completes before this ledger is read.
+        Only the published entry and interrupted charges need measurement.
+        """
+        entry = self.entry(identity)
+        try:
+            with ExitStack() as locks:
+                ledgers = {
+                    store: locks.enter_context(generation_store(store.root, _LEDGER))
+                    for store in self._participants()
+                }
+                ledger = ledgers[self]
                 ledger.use(identity)
-                evicted = ledger.evict_idle(PRODUCT_STORE_IDLE_SECONDS)
-                evicted += ledger.evict_over(
-                    PRODUCT_STORE_MAX_BYTES,
-                    protect_seconds=PRODUCT_STORE_RENEWAL_SECONDS,
-                    published=identity,
-                    size=_entry_bytes,
-                )
-                # An eviction interrupted after its move left these behind.
-                # Every removal runs under the ledger lock, so none of them
-                # is another process's removal still in progress.
-                for aside in self.root.glob(f"{_ASIDE_PREFIX}*"):
+                ledger.allocated[identity] = _entry_bytes(entry)
+                evicted = self._fit_budget(ledgers)
+                # Older publishers used a digest and PID for each move.
+                for aside in self.root.glob(".evicted-*.*"):
                     delete_path(aside)
         except RuntimeError as exc:  # the ledger lock timed out
             raise OSError(str(exc)) from exc
         return evicted
+
+    def _fit_budget(
+        self, ledgers: Mapping[ProductStore, GenerationStore]
+    ) -> tuple[str, ...]:
+        total = 0
+        candidates: list[tuple[float, str, ProductStore]] = []
+        for store, ledger in ledgers.items():
+            pending = store.root / _ASIDE
+            if os.path.lexists(pending):
+                removed, _ = delete_path(pending)
+                if not removed:
+                    # Preserve the charge and do not reuse an occupied slot.
+                    total += sum(ledger.allocated.values())
+                    continue
+                ledger.recover_entries()
+            for name, used in tuple(ledger.last_used.items()):
+                # A builder invalidates the charge before writing. Only
+                # measure an interrupted publication after it releases.
+                if name not in ledger.allocated:
+                    entry = store.entry(name)
+                    if store._building(name):
+                        continue
+                    try:
+                        ledger.allocated[name] = _entry_bytes(entry)
+                    except FileNotFoundError:
+                        del ledger.last_used[name]
+                        continue
+                total += ledger.allocated[name]
+                if (
+                    name not in ledger.selected
+                    and ledger.now - used > _READER_WINDOW_SECONDS
+                ):
+                    candidates.append((used, name, store))
+
+        evicted: list[str] = []
+        # Stable order across simultaneous publications and identical
+        # digests in different kinds. Participants are in kind order.
+        candidates.sort(key=lambda row: (row[0], row[1]))
+        for used, name, store in candidates:
+            ledger = ledgers[store]
+            if (
+                total <= PRODUCT_STORE_MAX_BYTES
+                and ledger.now - used <= PRODUCT_STORE_IDLE_SECONDS
+            ):
+                continue
+            if store._building(name):
+                continue
+            try:
+                ledger.layout.remove(store.entry(name))
+            except FileNotFoundError:
+                pass  # A crash after the rename can leave an old charge.
+            except OSError:
+                continue
+            total -= ledger.allocated.pop(name)
+            del ledger.last_used[name]
+            if store == self:
+                evicted.append(name)
+        return tuple(evicted)
 
     def ensure(
         self,

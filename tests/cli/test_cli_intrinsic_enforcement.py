@@ -1,6 +1,7 @@
 from pathlib import Path
 import functools
 import os
+from typing import Literal
 
 import pytest
 
@@ -18,6 +19,7 @@ from tests.source_record_test_support import (
     replace_source_record,
     source_records,
 )
+from tools.check_stdlib_intrinsics import _compiled_from_source, provider_paths
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
@@ -504,45 +506,55 @@ def test_private_support_module_loaded_by_intrinsic_owner_is_support(
     }
 
 
-def test_real_weakref_facade_uses_shared_intrinsic_classification() -> None:
-    root = Path(__file__).resolve().parents[2] / "src" / "molt" / "stdlib"
-    graph = {
-        name: root / f"{name}.py" for name in ("weakref", "_weakref", "_weakrefset")
-    }
-    classification = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-        graph, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-    )
-    assert classification.statuses == {
-        "weakref": stdlib_intrinsic_policy.STATUS_INTRINSIC,
-        "_weakref": stdlib_intrinsic_policy.STATUS_INTRINSIC,
-        "_weakrefset": stdlib_intrinsic_policy.STATUS_INTRINSIC_SUPPORT,
-    }
-    assert not stdlib_intrinsic_policy.module_required_intrinsic_names(
-        graph["_weakrefset"]
-    )
-    assert classification.facades_payload()[0]["owners"] == ["weakref"]
+@pytest.fixture(scope="module")
+def providers() -> dict[str, Path]:
+    return provider_paths(_DEFAULT_TARGET_PYTHON_VERSION)
 
 
-def test_real_io_wrapper_keeps_python_ownership_without_marker_loads() -> None:
-    root = Path(__file__).resolve().parents[2] / "src" / "molt" / "stdlib"
-    graph = {name: root / f"{name}.py" for name in ("io", "_io")}
-    classification = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-        graph, target_python=_DEFAULT_TARGET_PYTHON_VERSION
+def _check_python_ownership(
+    graph: dict[str, Path], upstream: set[str]
+) -> stdlib_intrinsic_policy.StdlibIntrinsicClassification:
+    # The audit omits upstream bodies from intrinsic analysis. Independently
+    # classify the bytes too, so a marker read or a promoted importer fails.
+    target = _DEFAULT_TARGET_PYTHON_VERSION
+    selected = _compiled_from_source(graph)
+    assert selected == upstream
+    audit = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
+        graph, target_python=target, compiled_from_source=selected
     )
-    assert classification.statuses == {
-        "io": stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED,
-        "_io": stdlib_intrinsic_policy.STATUS_INTRINSIC,
-    }
+    source = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
+        graph, target_python=target
+    )
+    assert audit.statuses == source.statuses
+    for name in upstream:
+        assert source.statuses[name] == stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
+        assert not stdlib_intrinsic_policy.module_required_intrinsic_names(graph[name])
+    return source
+
+
+def test_real_weakref_uses_native_references_without_facade_promotion(
+    providers: dict[str, Path],
+) -> None:
+    graph = {name: providers[name] for name in ("weakref", "_weakref", "_weakrefset")}
+    classification = _check_python_ownership(graph, {"weakref", "_weakrefset"})
+    assert (
+        classification.statuses["_weakref"] == stdlib_intrinsic_policy.STATUS_INTRINSIC
+    )
+    evidence = classification.import_evidence
+    assert {"_weakref", "_weakrefset"} <= evidence["weakref"].proven_modules
+    assert "_weakref" in evidence["_weakrefset"].proven_modules
+    assert not classification.facades_payload()
+
+
+def test_real_io_wrapper_keeps_python_ownership_without_marker_loads(
+    providers: dict[str, Path],
+) -> None:
+    graph = {name: providers[name] for name in ("io", "_io")}
+    classification = _check_python_ownership(graph, {"io"})
+    assert classification.statuses["_io"] == stdlib_intrinsic_policy.STATUS_INTRINSIC
     assert classification.import_evidence["io"].facade is None
     assert "_io" in classification.import_evidence["io"].proven_modules
-    without_provider = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-        {"io": graph["io"]}, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-    )
-    assert (
-        without_provider.statuses["io"]
-        == stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
-    )
-    assert not stdlib_intrinsic_policy.module_required_intrinsic_names(graph["io"])
+    _check_python_ownership({"io": graph["io"]}, {"io"})
 
 
 @pytest.mark.parametrize("owner_source", [None, "class WeakSet: pass\n"])
@@ -624,28 +636,21 @@ def test_relative_import_requires_metadata_proof_at_every_site(tmp_path):
     )
 
 
-def test_asyncio_reporting_keeps_python_ownership_with_native_event_loop():
-    root = Path(__file__).resolve().parents[2] / "src" / "molt" / "stdlib"
-    events = root / "asyncio" / "events.py"
-    owner = root / "asyncio" / "__init__.py"
-    assert not (root / "asyncio" / "_debug.py").exists()
-    classification = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-        {"asyncio.events": events, "asyncio": owner},
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    )
+def test_asyncio_reporting_keeps_python_ownership_with_native_event_loop(
+    providers: dict[str, Path],
+) -> None:
+    graph = {
+        name: providers[name] for name in ("asyncio", "asyncio.events", "_asyncio")
+    }
+    classification = _check_python_ownership(graph, {"asyncio", "asyncio.events"})
     assert (
-        classification.statuses["asyncio.events"]
-        == stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
+        classification.statuses["_asyncio"] == stdlib_intrinsic_policy.STATUS_INTRINSIC
     )
-    assert "asyncio" in classification.import_evidence["asyncio.events"].proven_modules
-    assert (
-        "molt_event_loop_new"
-        in stdlib_intrinsic_policy.module_required_intrinsic_names(owner)
-    )
-    assert (
-        "molt_event_loop_get_exception_handler"
-        in stdlib_intrinsic_policy.module_required_intrinsic_names(owner)
-    )
+    assert "_asyncio" in classification.import_evidence["asyncio.events"].proven_modules
+    assert {
+        "molt_asyncio_running_loop_get",
+        "molt_asyncio_running_loop_set",
+    } <= classification.used_intrinsics["_asyncio"]
 
 
 def test_python_stream_protocol_does_not_manufacture_an_intrinsic_provider(tmp_path):
@@ -667,40 +672,39 @@ def test_python_stream_protocol_does_not_manufacture_an_intrinsic_provider(tmp_p
 
 @pytest.mark.parametrize("provider", ["real", "missing", "python-compiled"])
 def test_real_tk_widgets_keep_python_ownership_across_callable_providers(
-    tmp_path, provider
-):
-    root = Path(__file__).resolve().parents[2] / "src" / "molt" / "stdlib"
-    graph = {
-        "tkinter": root / "tkinter" / "__init__.py",
-        "tkinter.widgets": root / "tkinter" / "widgets.py",
-        "tkinter.constants": root / "tkinter" / "constants.py",
-        "_tkinter": root / "_tkinter.py",
-    }
-    if provider == "real":
-        graph["tkinter._support"] = root / "tkinter" / "_support.py"
-    elif provider == "python-compiled":
-        graph["tkinter._support"] = _write_module(
-            tmp_path, "_support.py", "def _require_tk_callable(name): return None\n"
+    tmp_path: Path,
+    provider: Literal["real", "missing", "python-compiled"],
+    providers: dict[str, Path],
+) -> None:
+    upstream = ("tkinter", "tkinter.constants", "tkinter.ttk")
+    graph = {name: providers[name] for name in upstream}
+    if provider == "python-compiled":
+        graph["_tkinter"] = _write_module(
+            tmp_path, "_tkinter.py", "def create(*args): return None\n"
         )
-    classification = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-        graph,
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    )
-    evidence = classification.import_evidence["tkinter.widgets"]
-    assert "tkinter._support" in evidence.proven_modules
-    # The admitted graph has no foreign package-metadata writer. Literal
-    # relative imports therefore retain their proven owners across callbacks.
-    assert not evidence.unresolved_sites
-    assert "tkinter" in evidence.proven_modules
-    assert (
-        classification.statuses["tkinter.widgets"]
-        == stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
-    )
+        # The synthetic file is outside the SDK but has no upstream receipt.
+        classification = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
+            graph, target_python=_DEFAULT_TARGET_PYTHON_VERSION
+        )
+        assert classification.statuses == dict.fromkeys(
+            graph, stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
+        )
+    else:
+        if provider == "real":
+            graph["_tkinter"] = providers["_tkinter"]
+        classification = _check_python_ownership(graph, set(upstream))
+    evidence = classification.import_evidence
+    assert "tkinter" in evidence["tkinter.ttk"].proven_modules
+    assert {"tkinter.constants", "_tkinter"} <= evidence["tkinter"].proven_modules
+    assert not evidence["tkinter.ttk"].unresolved_sites
+    assert not evidence["tkinter"].unresolved_sites
     if provider == "real":
         assert (
-            classification.statuses["tkinter._support"]
+            classification.statuses["_tkinter"]
             == stdlib_intrinsic_policy.STATUS_INTRINSIC
         )
+    elif provider == "missing":
+        assert "_tkinter" not in classification.statuses
 
 
 def test_warm_intrinsic_source_facts_runs_workers_only_for_a_large_set(

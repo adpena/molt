@@ -36,6 +36,15 @@ _RENDERED_RUNTIME_CALLABLES_CACHE: str | None = None
 _RENDERED_PY_CACHE: str | None = None
 
 
+def test_generated_object_identity_refuses_a_second_version() -> None:
+    data = _raw_manifest()
+    data["generated_object_identity"]["revision"] = 1
+    with pytest.raises(
+        manifest.WasmAbiManifestError, match="generated_object_identity"
+    ):
+        object_layout.render_rust_object_identity(data)
+
+
 def test_object_header_fingerprint_distinguishes_custody_bits() -> None:
     data = _raw_manifest()
     original = object_layout.render_rust_header(data)
@@ -2269,7 +2278,7 @@ def test_runtime_callable_catalog_refuses_a_key_collision() -> None:
 
 def test_runtime_callable_keys_are_stable_and_never_addresses() -> None:
     # Golden values: a compiled object embeds these keys, so the hash and base
-    # may change only with a generated-object ABI revision.
+    # must participate in the generated-object ABI fingerprint.
     assert runtime_callables.callable_key("molt_func_new_builtin") == 0xFFFFFFACBC63306A
     assert runtime_callables.callable_key("molt_set_issubset") == 0xFFFFFF933115A7F1
     assert (
@@ -3127,13 +3136,15 @@ def test_pure_profile_keeps_every_intrinsic_core_stdlib_modules_require() -> Non
     }
 
     from molt.cli.config_resolution import DEFAULT_STDLIB_PROFILE
+    from molt.cli.module_graph import _upstream_lib
     from molt.cli.module_import_scanner import _RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
     from molt.cli.module_stdlib_policy import _core_stdlib_module_names_for_profile
+    from molt.cli.module_resolution import _resolve_module_path, _stdlib_root_path
+    from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
-    stdlib = ROOT / "src" / "molt" / "stdlib"
-    # Every Pure guest compiles the import plan's core and runtime-support roots
-    # (doc 60 slice 1: no pass removes them), plus the core closure modules
-    # builtins and sys import.
+    # Resolve both provider sources and upstream Python, including the
+    # runtime-support modules covered by this ABI check.
+    roots = [_stdlib_root_path(), _upstream_lib(_DEFAULT_TARGET_PYTHON_VERSION).lib]
     core_modules = {
         *_core_stdlib_module_names_for_profile(DEFAULT_STDLIB_PROFILE),
         *_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES,
@@ -3144,12 +3155,8 @@ def test_pure_profile_keeps_every_intrinsic_core_stdlib_modules_require() -> Non
     assert {"builtins", "sys", "copyreg", "_io", "importlib.machinery"} <= core_modules
     required = set()
     for module in sorted(core_modules):
-        module_path = stdlib.joinpath(*module.split("."))
-        source_path = (
-            module_path / "__init__.py"
-            if module_path.is_dir()
-            else module_path.with_suffix(".py")
-        )
+        source_path = _resolve_module_path(module, roots)
+        assert source_path is not None, module
         source = source_path.read_text(encoding="utf-8")
         required.update(
             re.findall(r"""_require_intrinsic\(\s*["'](molt_\w+)["']""", source)

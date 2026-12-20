@@ -957,6 +957,7 @@ impl UpstreamStdlib {
     fn from_input(
         roots: &RootTable,
         input: &wire::UpstreamStdlib,
+        prepath: &[String],
         target: TargetMinor,
         search: &mut SearchPlan,
     ) -> Result<Self, String> {
@@ -968,19 +969,32 @@ impl UpstreamStdlib {
                 input.release
             ));
         }
-        let names = members
+        // A release pin controls bytes once search reaches the stdlib. Only
+        // startup providers precede the application's ordered roots. An
+        // exact member scope keeps unlisted Lib files out of every lookup.
+        let lib = roots.kind_path(input.root, wire::ProgramRootKind::Upstream)?;
+        let protected: BTreeSet<_> = module_names(prepath)?.into_iter().collect();
+        let (startup, ordinary): (Vec<_>, Vec<_>) = members
             .iter()
             .map(|member| module_name(member.name))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .partition(|name| {
+                name.ancestors()
+                    .any(|ancestor| protected.contains(&ancestor))
+            });
+        let sdk = roots.stdlib();
+        let mut ordered: Vec<_> = search
+            .default_roots()
+            .iter()
+            .take_while(|root| Some(root.as_path()) != sdk)
+            .cloned()
+            .collect();
+        ordered.push(lib.to_owned());
+        let exact = |name| (name, SearchExtent::Module);
         search
-            .restrict_packages(
-                names.into_iter().map(|name| (name, SearchExtent::Module)),
-                vec![
-                    roots
-                        .kind_path(input.root, wire::ProgramRootKind::Upstream)?
-                        .to_path_buf(),
-                ],
-            )
+            .restrict_packages(startup.into_iter().map(exact), vec![lib.to_owned()])
+            .and_then(|()| search.restrict_packages(ordinary.into_iter().map(exact), ordered))
             .map_err(|error| error.to_string())?;
         Ok(Self {
             lib: roots
@@ -1004,8 +1018,11 @@ impl UpstreamStdlib {
             .map(|index| &self.members[index])
     }
 
-    fn runtime_imports(&self, name: &str) -> &'static [&'static str] {
-        self.member(name)
+    fn runtime_imports(&self, source: &AdmittedSource) -> &'static [&'static str] {
+        if source.capture.root() != Some(self.lib.as_path()) {
+            return &[];
+        }
+        self.member(&source.input.name)
             .map_or(&[], |member| member.runtime_imports)
     }
 
@@ -1058,7 +1075,18 @@ impl SourceAdmissionPolicy {
             upstream: input
                 .upstream_stdlib
                 .as_ref()
-                .map(|upstream| UpstreamStdlib::from_input(roots, upstream, target, search))
+                .map(|upstream| {
+                    UpstreamStdlib::from_input(
+                        roots,
+                        upstream,
+                        input
+                            .sdk_search
+                            .as_ref()
+                            .map_or(&[], |policy| policy.stdlib_modules.as_slice()),
+                        target,
+                        search,
+                    )
+                })
                 .transpose()?,
         })
     }
@@ -1695,24 +1723,28 @@ impl DiscoveryStage<'_> {
         }
     }
 
+    fn upstream_runtime_imports(&self, name: &str) -> &'static [&'static str] {
+        match (&self.admission.upstream, self.sources.get(name)) {
+            (Some(upstream), Some(source)) => upstream.runtime_imports(source),
+            _ => &[],
+        }
+    }
+
     fn pending_runtime_imports<'a>(
         &self,
         requests: &'a SettledProgram,
     ) -> VecDeque<(&'a str, ModuleId)> {
         let open_upstream = |name: &str, id: ModuleId| {
             !self.closed_upstream_imports.contains(&id)
-                && self
-                    .admission
-                    .upstream
-                    .as_ref()
-                    .is_some_and(|upstream| !upstream.runtime_imports(name).is_empty())
+                && !self.upstream_runtime_imports(name).is_empty()
         };
         let natives_closed = self.closed_native_imports.len() == self.native_artifacts.len();
         let upstream_closed = self.admission.upstream.as_ref().is_none_or(|upstream| {
             upstream.import_members.iter().all(|&name| {
-                self.sources
-                    .get(name)
-                    .is_none_or(|source| self.closed_upstream_imports.contains(&source.input.id))
+                self.sources.get(name).is_none_or(|source| {
+                    source.capture.root() != Some(upstream.lib.as_path())
+                        || self.closed_upstream_imports.contains(&source.input.id)
+                })
             })
         });
         if natives_closed && upstream_closed {
@@ -1763,15 +1795,10 @@ impl DiscoveryStage<'_> {
                     support,
                 ),
                 _ => {
-                    let imports = self
-                        .admission
-                        .upstream
-                        .as_ref()
-                        .map(|upstream| upstream.runtime_imports(name))
-                        .filter(|imports| !imports.is_empty())
-                        .ok_or_else(|| {
-                            format!("provider {name} lost its admitted runtime imports")
-                        })?;
+                    let imports = self.upstream_runtime_imports(name);
+                    if imports.is_empty() {
+                        return Err(format!("provider {name} lost its admitted runtime imports"));
+                    }
                     (imports.to_vec(), &[])
                 }
             };
@@ -2685,9 +2712,8 @@ fn apply_sdk_search(
     // still resolve under normal precedence.
     let absent = absent_sdk_roots(target)?;
     let present = |name: &ModuleName| !absent.iter().any(|root| name.starts_with(root));
-    // The pin table owns every name it lists: the upstream Lib root is its
-    // only location. The SDK seals the remaining names (C glue and
-    // compiler-private support).
+    // UpstreamStdlib orders indexed members. The SDK supplies C glue and
+    // compiler-private support for the remaining names.
     let pinned: BTreeSet<_> = inventory(target.minor())
         .map(|(_, members)| members)
         .unwrap_or_default()
