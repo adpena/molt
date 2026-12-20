@@ -421,6 +421,7 @@ def _assert_no_patch_diff_work(commands):
         "runner-fault",
         "unclean-gate-failure",
         "memory-pressure",
+        "memory-plus-test",
     ],
 )
 def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
@@ -465,6 +466,24 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             # A real candidate trigger plus a sibling's runner/custody fault
             # preserves GateFailure, but cannot qualify main as red.
             raise GateFailure("candidate trigger with unresolved sibling custody")
+        if outcome == "memory-plus-test":
+            from tools.landing_verdicts import GateMemoryStop, record_memory_stop
+            from tools.landing_receipt import LandingBackendCargoProfile
+
+            gate = SelectedGate(
+                ("python", "-m", "pytest", "tests/pressure.py"),
+                ("python",),
+                pytest=True,
+            ).bind_backend_profile(LandingBackendCargoProfile.RELEASE)
+            farm = output / molt_dev_gates.FARM_EVIDENCE_DIRECTORY
+            farm.mkdir()
+            record_memory_stop(gate, 1, farm, head, GateMemoryStop(1024, 2048, True))
+            _junit_report(
+                output / "gate-002.junit.xml", {"tests/other.py::test_value": "failed"}
+            )
+            failure = CandidateFailure("isolated memory replay stopped")
+            failure.failed_gates = (gate.record(),)
+            raise failure
         if outcome == "memory-pressure":
             raise molt_dev_gates.GateMemoryPressure(
                 "closed resource pressure", ("gate",), {1: 1024}
@@ -576,7 +595,8 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
     (record,) = queue.postsubmit_results(paths)
     expected = (
         "red"
-        if outcome in {"invalid-policy", "passing-gate-failing-junit"}
+        if outcome
+        in {"invalid-policy", "passing-gate-failing-junit", "memory-plus-test"}
         else "inconclusive"
         if outcome
         in {
@@ -612,6 +632,18 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
     if expected == "inconclusive":
         assert record["error"]
         assert queue.recent_postsubmit_failures(paths) == ()
+    if outcome == "memory-plus-test":
+        from tools.landing_verdicts import GateMemoryStop
+
+        verdict = queue.main_red_verdict(paths)
+        assert verdict is not None
+        assert [item.kind for item in verdict.failures] == [
+            FailureKind.TEST,
+            FailureKind.GATE,
+        ]
+        (pressure,) = verdict.observations
+        assert pressure.kind is FailureKind.GATE
+        assert pressure.observation == GateMemoryStop(1024, 2048, True)
     if outcome == "passing-gate-failing-junit":
         assert record["failures"] == [
             {"kind": "test", "name": "tests/test_value.py::test_value"}
@@ -4491,7 +4523,10 @@ def test_postsubmit_terminal_memory_pressure_preserves_identity_and_stops(
             )
             return _gate_outcome(0 if selected else 1, "", "")
         return _gate_outcome(
-            137, "", "", violation=memory_guard.RssViolation(0, 1024, "gate", "tree")
+            137,
+            "",
+            "",
+            violation=memory_guard.RssViolation(0, 1024, "gate", "process_tree"),
         )
 
     gate = SelectedGate(
@@ -4512,6 +4547,118 @@ def test_postsubmit_terminal_memory_pressure_preserves_identity_and_stops(
     assert launched == (
         ["first", "isolate", "continue"] if continuation else ["first", "first"]
     )
+
+
+@pytest.mark.parametrize("closed_replay", [True, False])
+def test_postsubmit_memory_replay_requires_a_same_cell_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed_replay: bool
+) -> None:
+    """A raw exit 137 cannot turn a stopped run into evidence against main."""
+    from dataclasses import replace
+    from tools import landing_verdicts as admission, molt_dev_queue as queue
+    from tools.molt_dev_policy import failed_gate
+    from molt import host_capacity
+
+    # A real block used 15,152,074,752 bytes against a 15,096,453,120
+    # byte class. Even the unpadded sample cannot be an admission floor.
+    budget = host_capacity.HostBudget(24, 23_686_387_712)
+    monkeypatch.setattr(
+        host_capacity.HostBudget, "observe", staticmethod(lambda: budget)
+    )
+    monkeypatch.setattr(
+        host_capacity, "host_work_dir", lambda _repo: tmp_path / "credits"
+    )
+
+    gate = SelectedGate(
+        ("python", "-m", "pytest", "tests/pressure.py"), ("python",), pytest=True
+    )
+    sibling = SelectedGate(("echo", "later"), ())
+    launches: list[str] = []
+
+    def run(
+        command: tuple[str, ...],
+        repo: Path,
+        environment: GateEnvironment,
+        cancelled: Callable[[], bool],
+        streams: tuple[Path, Path],
+    ) -> molt_dev_gates.GateOutcome:
+        for stream in streams:
+            stream.open("x").close()
+        if "tests/pressure.py" not in command:
+            launches.append("later")
+            return _gate_outcome(0, "", "")
+        assert environment.memory_lease is not None
+        assert environment.memory_lease.ledger.budget_kb * 1024 <= 15_096_453_120
+        launches.append("pressure")
+        if not closed_replay and launches.count("pressure") == 2:
+            return _gate_outcome(137, "", "")
+        return _gate_outcome(
+            137,
+            "",
+            "",
+            violation=memory_guard.RssViolation(0, 14_796_948, "gate", "process_tree"),
+        )
+
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, [gate, sibling], run),
+        mode=LandingMode.POSTSUBMIT,
+    )
+    base = runtime.source_identity()["commit"]
+    with pytest.raises(DriverError) as stopped:
+        molt_dev_gates.run_selected_gates(
+            [gate, sibling], runtime, [], host_limit=lambda: 1, keep_going=True
+        )
+    assert launches.count("pressure") == 2
+    units = tuple(admission.recorded_units(runtime.output_dir, base))
+    if not closed_replay:
+        assert not isinstance(stopped.value, CandidateFailure)
+        assert not units
+        return
+    assert isinstance(stopped.value, CandidateFailure)
+    assert stopped.value.shown == (molt_dev_gates.display(gate.command),)
+    assert runtime.passed == [sibling]
+    (unit,) = units
+    (failure,) = unit.failures
+    verdict = queue.RedVerdict(base, (failed_gate(gate),), (failure,))
+    assert not unit.covers(failure)
+    case = "tests/pressure.py::test_value"
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    _junit_report(molt_dev_gates.junit_path(candidate, 0), {case: "passed"})
+    admission.record_unit(
+        gate,
+        0,
+        candidate,
+        repo=tmp_path,
+        output=candidate,
+        commit="candidate",
+        passed=True,
+        returncode=0,
+        pytest=True,
+        mode=LandingMode.PRESUBMIT,
+    )
+    (passed,) = admission.recorded_units(candidate, "candidate")
+    for evidence in (
+        (),
+        (unit,),
+        (replace(passed, cell="other"),),
+        (replace(passed, gate=sibling),),
+        (replace(passed, passed_tests=frozenset()),),
+        (passed,),
+    ):
+        decision = admission.decide(
+            base=base,
+            verdict=verdict,
+            failed=(gate,) if evidence == (unit,) else (),
+            uncovered=(),
+            observations=evidence,
+            absent={},
+        )
+        assert decision.outcome is (
+            admission.Outcome.LANDED
+            if evidence == (passed,)
+            else admission.Outcome.UNDECIDED
+        )
 
 
 @pytest.mark.parametrize("light", [False, True])
@@ -4558,7 +4705,9 @@ def test_closed_postsubmit_memory_stop_releases_the_lease_before_one_replay(
                 "",
                 "",
                 peak=8 * gib,
-                violation=memory_guard.RssViolation(0, 8 * gib // 1024, "gate", "tree"),
+                violation=memory_guard.RssViolation(
+                    0, 8 * gib // 1024, "gate", "process_tree"
+                ),
             )
         return _gate_outcome(0, "", "")
 

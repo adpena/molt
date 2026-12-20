@@ -1756,14 +1756,19 @@ def main_failures(
     gates: Sequence[SelectedGate],
     *,
     runs_pytest: Callable[[SelectedGate], bool],
+    whole_gates: Collection[SelectedGate] = (),
 ) -> tuple[MainFailure, ...]:
     """A postsubmit run's failures: each failing test its JUnit names, then
     each failed gate. A failed pytest gate is its failing tests; it is named
-    itself only when the run names no failing test (a collection error or a
-    crash before any report)."""
+    itself if no test failed or a whole-gate obligation survived a stop,
+    even when another gate supplied failing nodes."""
     return (
         *(MainFailure(FailureKind.TEST, test) for test in tests),
-        *(failed_gate(gate) for gate in gates if not (tests and runs_pytest(gate))),
+        *(
+            failed_gate(gate)
+            for gate in gates
+            if gate in whole_gates or not (tests and runs_pytest(gate))
+        ),
     )
 
 

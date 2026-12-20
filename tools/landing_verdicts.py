@@ -53,11 +53,30 @@ class GateTimeout:
 
 
 @dataclass(frozen=True, slots=True)
+class GateMemoryStop:
+    """The same owned gate exceeded its grant twice, including an isolated replay."""
+
+    first_peak_bytes: int
+    replay_peak_bytes: int
+    requires_cases: bool
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.requires_cases, bool) or any(
+            type(peak) is not int or peak <= 0
+            for peak in (self.first_peak_bytes, self.replay_peak_bytes)
+        ):
+            raise ValueError("a memory stop requires both measured peaks")
+
+
+ResourceObservation = GateTimeout | GateMemoryStop
+
+
+@dataclass(frozen=True, slots=True)
 class FailureId:
     kind: FailureKind
     subject: str
     cell: str
-    observation: str | GateTimeout
+    observation: str | ResourceObservation
 
     def receipt_key(self) -> str:
         return json.dumps(
@@ -66,7 +85,7 @@ class FailureId:
                 self.subject,
                 self.cell,
                 asdict(self.observation)
-                if isinstance(self.observation, GateTimeout)
+                if isinstance(self.observation, ResourceObservation)
                 else self.observation,
             ],
             separators=(",", ":"),
@@ -90,13 +109,16 @@ class Unit:
     def covers(self, failure: FailureId) -> bool:
         if self.cell != failure.cell:
             return False
-        if isinstance(failure.observation, GateTimeout):
+        observation = failure.observation
+        if isinstance(observation, ResourceObservation):
+            if self.failures or failure.subject != gate_key(self.gate):
+                return False
+            if isinstance(observation, GateMemoryStop):
+                return not observation.requires_cases or bool(self.passed_tests)
             return (
-                not self.failures
-                and self.gate.differential
-                and failure.subject == gate_key(self.gate)
-                and self.passed_tests.issuperset(failure.observation.timed_out)
-                and self.passed_tests.issuperset(failure.observation.other_failed)
+                self.gate.differential
+                and self.passed_tests.issuperset(observation.timed_out)
+                and self.passed_tests.issuperset(observation.other_failed)
             )
         if failure in self.failures:
             return True
@@ -252,17 +274,17 @@ def decide(
                 "unproved red obligations: " + ", ".join(f.name for f in uncovered),
             )
         if verdict is not None and verdict.commit == base:
-            timeouts = tuple(
+            resources = tuple(
                 f
                 for f in verdict.observations
-                if isinstance(f.observation, GateTimeout)
+                if isinstance(f.observation, ResourceObservation)
             )
-            if timeouts:
+            if resources:
                 units = tuple(observations)
-                if not all(any(unit.covers(f) for unit in units) for f in timeouts):
+                if not all(any(unit.covers(f) for unit in units) for f in resources):
                     return Decision(
                         Outcome.UNDECIDED,
-                        "missing a same-cell pass for a timed-out gate",
+                        "missing a same-cell pass after a resource stop",
                     )
         return Decision(Outcome.LANDED)
     if any(gate.static for gate in failed):
@@ -287,9 +309,9 @@ def decide(
     remaining = frozenset(f for unit in units for f in unit.failures)
     if any(f.kind is FailureKind.TEST and f.subject in absent for f in remaining):
         return Decision(Outcome.UNDECIDED, "an absent test also reported a failure")
-    if any(isinstance(f.observation, GateTimeout) for f in remaining):
+    if any(isinstance(f.observation, ResourceObservation) for f in remaining):
         return Decision(
-            Outcome.UNDECIDED, "a candidate timeout cannot match a base failure"
+            Outcome.UNDECIDED, "a candidate resource stop cannot match a base failure"
         )
     if remaining - before:
         return Decision(
@@ -350,19 +372,10 @@ def record_unit(
     mode: LandingMode,
 ) -> None:
     """Bind the executor to the closed attempt alongside its existing streams."""
-    from molt.file_publication import atomic_write_bytes
-    from molt.native_target import resolve_native_target_spec
     from molt.pytest_junit import PytestOutcome, junit_results
     from tools.molt_dev_gates import gate_logs, junit_path
 
     name = f"gate-{ordinal:03d}"
-    cell = json.dumps(
-        [
-            resolve_native_target_spec(None).triple,
-            platform.python_version(),
-            gate.backend_profile,
-        ]
-    )
     failures: list[tuple[str, str | dict[str, object]]] = []
     called: list[str] = []
     if pytest:
@@ -433,11 +446,55 @@ def record_unit(
         failures.append((gate_key(gate), _digest(streams, repo, output)))
     if bool(failures) == passed or returncode != (0 if passed else 1):
         return
+    _write_unit(
+        gate,
+        directory,
+        name,
+        commit,
+        FailureKind.TEST if pytest else FailureKind.GATE,
+        failures,
+        called,
+    )
+
+
+def record_memory_stop(
+    gate: SelectedGate, ordinal: int, directory: Path, commit: str, stop: GateMemoryStop
+) -> None:
+    _write_unit(
+        gate,
+        directory,
+        f"gate-{ordinal:03d}",
+        commit,
+        FailureKind.GATE,
+        [(gate_key(gate), asdict(stop))],
+        [],
+    )
+
+
+def _write_unit(
+    gate: SelectedGate,
+    directory: Path,
+    name: str,
+    commit: str,
+    kind: FailureKind,
+    failures: list[tuple[str, str | dict[str, object]]],
+    called: list[str],
+) -> None:
+    from molt.file_publication import atomic_write_bytes
+    from molt.native_target import resolve_native_target_spec
+
+    cell = json.dumps(
+        [
+            resolve_native_target_spec(None).triple,
+            platform.python_version(),
+            gate.backend_profile,
+        ]
+    )
     record = {
         "commit": commit,
         "gate": gate.record(),
         "cell": cell,
-        "kind": FailureKind.TEST if pytest else FailureKind.GATE,
+        "kind": kind,
         "failed": failures,
         "passed": called,
     }
@@ -445,6 +502,22 @@ def record_unit(
         directory / f"{name}.failure-units.json",
         json.dumps(record, sort_keys=True).encode(),
     )
+
+
+def _read_observation(value: str | dict[str, object]) -> str | ResourceObservation:
+    if isinstance(value, str):
+        return value
+    match value:
+        case {
+            "first_peak_bytes": int(first),
+            "replay_peak_bytes": int(replay),
+            "requires_cases": bool(cases),
+        }:
+            return GateMemoryStop(first, replay, cases)
+        case {"timed_out": list(expired), "other_failed": list(others)}:
+            return GateTimeout(tuple(expired), tuple(others))
+        case _:
+            raise ValueError("invalid resource observation")
 
 
 def recorded_units(output: Path, commit: str) -> Iterable[Unit]:
@@ -467,12 +540,7 @@ def recorded_units(output: Path, commit: str) -> Iterable[Unit]:
                         kind,
                         subject,
                         cell,
-                        GateTimeout(
-                            tuple(observation["timed_out"]),
-                            tuple(observation["other_failed"]),
-                        )
-                        if isinstance(observation, dict)
-                        else observation,
+                        _read_observation(observation),
                     )
                     for subject, observation in record["failed"]
                 ),

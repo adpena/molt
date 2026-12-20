@@ -401,6 +401,17 @@ makes equal time limits ambiguous. The [Bazel test contract](https://bazel.build
 also treats an exceeded deadline as a failed test. Molt uses its own
 differential records and imports no external code.
 
+A postsubmit gate that exceeds its own process or process-tree RSS grant
+runs alone once under a fresh grant. The replay requests the declared
+one-worker minimum plus headroom up to the earlier grant. A sampled
+overshoot cannot raise the minimum past the class ceiling. If the guard confirms the same
+resource stop and clean closure on both attempts, postsubmit records both
+peaks against the whole gate and continues the other gates. Failing tests
+from another gate cannot replace this obligation. A repair must pass the
+same gate on the same cell. A test gate must report a passing case.
+An exit code alone, a cancelled run, an unresolved cleanup or a missing
+replay supplies no such evidence. A candidate memory stop never qualifies.
+
 To qualify a partial repair, hold further landings until postsubmit has issued a complete verdict for that exact base.
 
 The pre-push check independently validates the base and strict subset in a

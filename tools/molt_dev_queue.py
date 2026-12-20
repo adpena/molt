@@ -1328,12 +1328,24 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     hold: PostsubmitHold | None = None
 
     def run_failures() -> tuple[MainFailure, ...]:
+        from tools.landing_verdicts import GateMemoryStop, recorded_units
         from tools.molt_dev_gates import gate_runs_pytest
 
+        tests = _postsubmit_failures(output)
+        whole_gates = (
+            {
+                unit.gate
+                for unit in recorded_units(output, head)
+                if any(isinstance(f.observation, GateMemoryStop) for f in unit.failures)
+            }
+            if failed_gates and tests
+            else set()
+        )
         return main_failures(
-            _postsubmit_failures(output),
+            tests,
             failed_gates,
             runs_pytest=lambda gate: gate_runs_pytest(gate, repo=sandbox_path),
+            whole_gates=whole_gates,
         )
 
     def read_deferred() -> list[dict]:
