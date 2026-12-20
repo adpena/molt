@@ -81,15 +81,15 @@ crate::builtins::methods::native_method_table!(type_method_bits, publish_type_me
 crate::builtins::methods::native_method_table!(object_method_bits, publish_object_methods, _py, name, [], {
 
 }, {
-        crate::NameId::DunderReduce => Some(builtin_func_bits(
+        molt_codegen_abi::RuntimeCallable::MOLT_OBJECT_REDUCE_MEMBER => Some(builtin_func_bits(
             _py,
-            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).object, crate::NameId::DunderReduce).with_text_signature("($self, /)"),
+            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).object, molt_codegen_abi::RuntimeCallable::MOLT_OBJECT_REDUCE_MEMBER).with_text_signature("($self, /)"),
             fn_ref!(molt_object_reduce),
             1,
         )),
-        crate::NameId::DunderReduceEx => Some(builtin_func_bits(
+        molt_codegen_abi::RuntimeCallable::MOLT_OBJECT_REDUCE_EX_MEMBER => Some(builtin_func_bits(
             _py,
-            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).object, crate::NameId::DunderReduceEx).with_text_signature("($self, protocol, /)"),
+            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).object, molt_codegen_abi::RuntimeCallable::MOLT_OBJECT_REDUCE_EX_MEMBER).with_text_signature("($self, protocol, /)"),
             fn_ref!(molt_object_reduce_ex),
             2,
         )),

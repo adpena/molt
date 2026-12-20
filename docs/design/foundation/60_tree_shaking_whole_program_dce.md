@@ -621,8 +621,8 @@ Global invariants:
 - **R2. Runtime roots are typed.** Built 2026-11-17 (bedrock §13 D6): a runtime import of a
   fixed module calls `ensure_root(py, RuntimeRoot::X)` in every runtime crate; the satellite
   bridges (`molt_module_ensure_root`) take a `RuntimeRoot` index, not name bits. The generated
-  `RuntimeRoot` enum (`molt-runtime-core/src/runtime_roots_generated.rs`) is the sorted union of
-  the manifest `# runtime-roots:` and `runtime_abi.toml` `runtime_roots` declarations; the
+  `RuntimeRoot` enum (`molt-codegen-abi/src/runtime_roots_generated.rs`) covers
+  every `runtime_roots` declaration on imports and callables in `runtime_abi.toml`. The
   by-name `catalog_import_attempt` and `importlib_module_support_bits` are deleted. Name-keyed
   imports remain only where the name is data (pickle globals, fromlist children, the C API).
 - **R3. A root outside the graph fails the build.** A typed root the import plan cannot resolve

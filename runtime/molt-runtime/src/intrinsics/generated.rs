@@ -18973,4 +18973,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x25fb85a3d70e5e26;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x590568e76643297d;

@@ -71,40 +71,41 @@ def _non_runtime_callable_intrinsics() -> frozenset[str]:
     return frozenset(data.get("non_runtime_callable_intrinsic", ()))
 
 
-def runtime_root_declarations(
-    entries: list[IntrinsicEntry],
-) -> dict[str, tuple[str, ...]]:
-    """Each runtime entry whose Rust body imports a module, mapped to those
-    modules (bedrock design §13 D6, M5). An intrinsic declares them with
-    ``# runtime-roots:`` in the manifest; a compiler-called runtime import
-    that no Python code can name declares ``runtime_roots`` in
-    ``runtime/runtime_abi.toml``. Keys are runtime symbols."""
-    declarations = {
-        entry.name: entry.runtime_roots for entry in entries if entry.runtime_roots
-    }
+def runtime_root_declarations() -> dict[str, tuple[str, ...]]:
+    """Loader dependencies of compiled and runtime-dispatched entries."""
     data = tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))
-    for item in data.get("import", ()):
-        roots = tuple(item.get("runtime_roots", ()))
-        if not roots:
-            continue
-        symbol = item.get("runtime_name", f"molt_{item['name']}")
-        if list(roots) != sorted(set(roots)):
-            raise ValueError(f"{symbol}: runtime_roots must be strictly sorted")
-        if symbol in declarations:
-            raise ValueError(f"{symbol}: runtime roots declared twice")
-        declarations[symbol] = roots
+    declarations = {}
+    for kind in ("import", "runtime_callable"):
+        for item in data[kind]:
+            if "runtime_roots" not in item:
+                continue
+            roots = item["runtime_roots"]
+            symbol = item["name"]
+            if kind == "import":
+                symbol = item.get("runtime_name", f"molt_{symbol}")
+            if (
+                not isinstance(roots, list)
+                or not roots
+                or not all(
+                    isinstance(root, str)
+                    and all(part.isidentifier() for part in root.split("."))
+                    for root in roots
+                )
+                or roots != sorted(set(roots))
+            ):
+                raise ValueError(
+                    f"{symbol}: expected strictly sorted runtime module names"
+                )
+            if symbol in declarations:
+                raise ValueError(f"{symbol}: runtime roots declared twice")
+            declarations[symbol] = tuple(roots)
     return dict(sorted(declarations.items()))
 
 
-def declared_runtime_roots(entries: list[IntrinsicEntry]) -> tuple[str, ...]:
-    """Every declared runtime root, sorted: the ``RuntimeRoot`` order."""
+def declared_runtime_roots() -> tuple[str, ...]:
     return tuple(
         sorted(
-            {
-                root
-                for roots in runtime_root_declarations(entries).values()
-                for root in roots
-            }
+            {root for roots in runtime_root_declarations().values() for root in roots}
         )
     )
 
@@ -115,7 +116,7 @@ OUT_INTRINSIC_SYMBOLS_PY = ROOT / "src/molt/_intrinsic_symbols.py"
 OUT_INTRINSIC_NAMES_RS = ROOT / "runtime/molt-ir/src/intrinsic_names_generated.rs"
 OUT_RUNTIME_FEATURE_GATES_PY = ROOT / "src/molt/_runtime_feature_gates.py"
 OUT_RS = ROOT / "runtime/molt-runtime/src/intrinsics/generated.rs"
-OUT_RUNTIME_ROOTS_RS = ROOT / "runtime/molt-runtime-core/src/runtime_roots_generated.rs"
+OUT_RUNTIME_ROOTS_RS = ROOT / "runtime/molt-codegen-abi/src/runtime_roots_generated.rs"
 OUT_PUBLIC_RS = ROOT / "runtime/molt-runtime/src/intrinsics/public_objects_generated.rs"
 OUT_PUBLIC_PY = ROOT / "src/molt/_public_objects_generated.py"
 OUT_ITERTYPES_RS = ROOT / "runtime/molt-runtime-itertools/src/public_types_generated.rs"
@@ -911,12 +912,14 @@ def _manifest_fingerprints(entries: list[IntrinsicEntry]) -> tuple[int, int]:
     """The RuntimeRoot and intrinsic-manifest fingerprints. The compiler
     stamps both into the module registry header; registry install refuses a
     runtime whose fingerprints differ (bedrock design §13 D6)."""
-    roots = declared_runtime_roots(entries)
-    manifest = "".join(
-        f"{entry.name}\t{entry.symbol}\t{entry.arity}\t{','.join(entry.runtime_roots)}\n"
-        for entry in entries
+    roots = "\n".join(
+        f"{symbol}\t{','.join(targets)}"
+        for symbol, targets in runtime_root_declarations().items()
     )
-    return _fingerprint("\n".join(roots)), _fingerprint(manifest)
+    manifest = "".join(
+        f"{entry.name}\t{entry.symbol}\t{entry.arity}\n" for entry in entries
+    )
+    return _fingerprint(roots), _fingerprint(manifest)
 
 
 def _render_generated_rs(
@@ -1045,9 +1048,9 @@ def runtime_root_variant(name: str) -> str:
 
 def _render_runtime_roots_rs(entries: list[IntrinsicEntry]) -> str:
     """The ``RuntimeRoot`` enum, shared by the runtime and its satellite
-    crates through molt-runtime-core (bedrock design §13 D6, IC6)."""
-    roots = declared_runtime_roots(entries)
-    declarations = runtime_root_declarations(entries)
+    crates through molt-codegen-abi (bedrock design §13 D6, IC6)."""
+    roots = declared_runtime_roots()
+    declarations = runtime_root_declarations()
     variants = [runtime_root_variant(root) for root in roots]
     if len(set(variants)) != len(variants):
         raise ValueError(f"runtime roots collide as RuntimeRoot variants: {roots}")
@@ -1057,11 +1060,10 @@ def _render_runtime_roots_rs(entries: list[IntrinsicEntry]) -> str:
     }
     roots_fingerprint, _manifest_fingerprint = _manifest_fingerprints(entries)
     lines = [
-        "// @generated by tools/gen_intrinsics.py from "
-        "runtime/molt-runtime/src/intrinsics/manifest.pyi\n",
+        "// @generated by tools/gen_intrinsics.py from runtime/runtime_abi.toml\n",
         "// DO NOT EDIT BY HAND.\n\n",
         "/// A module the runtime imports by typed identity: the sorted union of\n",
-        "/// the manifest's `runtime-roots` declarations. The module registry\n",
+        "/// the ABI's `runtime_roots` declarations. The module registry\n",
         "/// marks each root's row with this index; the runtime never imports a\n",
         "/// root by its spelled name.\n",
         "#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]\n",
@@ -1083,7 +1085,7 @@ def _render_runtime_roots_rs(entries: list[IntrinsicEntry]) -> str:
     for root, variant in zip(roots, variants):
         lines.append(f'            RuntimeRoot::{variant} => "{root}",\n')
     lines.append("        }\n    }\n\n")
-    lines.append("    /// The intrinsics whose Rust bodies import this root.\n")
+    lines.append("    /// The runtime entries whose Rust bodies import this root.\n")
     lines.append("    pub const fn declared_by(self) -> &'static [&'static str] {\n")
     lines.append("        match self {\n")
     for root, variant in zip(roots, variants):
@@ -1097,11 +1099,40 @@ def _render_runtime_roots_rs(entries: list[IntrinsicEntry]) -> str:
     lines.append("        } else {\n            None\n        }\n    }\n}\n\n")
     lines.append(
         "/// Stamped into the module registry header; install refuses a runtime\n"
-        "/// whose root order differs.\n"
+        "/// whose loader dependencies differ.\n"
     )
     lines.append(
         f"pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0x{roots_fingerprint:016x};\n"
     )
+    methods = {
+        row["name"]: row["object_member"]
+        for row in tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))[
+            "runtime_callable"
+        ]
+        if "object_member" in row
+    }
+    lines.append("impl crate::RuntimeCallable {\n")
+    for symbol, member in methods.items():
+        if symbol not in declarations or not member.isidentifier():
+            raise ValueError(f"invalid rooted object method {symbol}: {member}")
+        lines.append(
+            f"pub const {symbol.upper()}_MEMBER: crate::NameId = crate::NameId::{member};\n"
+        )
+    lines.append(
+        "pub const ROOTED_OBJECT_METHODS: &'static [(crate::NameId, Self)] = &[\n"
+    )
+    for symbol in methods:
+        lines.append(f"(Self::{symbol.upper()}_MEMBER, Self::{symbol}),\n")
+    lines.append("];\n")
+    lines.append(
+        "pub const fn runtime_roots(self) -> &'static [RuntimeRoot] {\nmatch self {\n"
+    )
+    for symbol, targets in declarations.items():
+        targets_rs = ", ".join(
+            f"RuntimeRoot::{runtime_root_variant(root)}" for root in targets
+        )
+        lines.append(f"Self::{symbol} => &[{targets_rs}],\n")
+    lines.append("_ => &[],\n}\n}\n}\n")
     return "".join(lines)
 
 
@@ -1175,16 +1206,16 @@ def _render_intrinsic_symbols_py(entries: list[IntrinsicEntry]) -> str:
     lines.append("})\n\n\n")
     roots_fingerprint, manifest_fingerprint = _manifest_fingerprints(entries)
     lines.append(
-        "# The runtime roots in RuntimeRoot order (manifest `runtime-roots`).\n"
+        "# The runtime roots in RuntimeRoot order (runtime ABI `runtime_roots`).\n"
     )
-    names = declared_runtime_roots(entries)
+    names = declared_runtime_roots()
     roots = ", ".join(f'"{root}"' for root in names) + ("," if len(names) == 1 else "")
     lines.append(f"RUNTIME_ROOTS: tuple[str, ...] = ({roots})\n")
     lines.append(
         "# The roots each declaring runtime entry's Rust body imports.\n"
         "INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {\n"
     )
-    for symbol, declared_roots in runtime_root_declarations(entries).items():
+    for symbol, declared_roots in runtime_root_declarations().items():
         declared = ", ".join(f'"{root}"' for root in declared_roots)
         comma = "," if len(declared_roots) == 1 else ""
         lines.append(f'    "{symbol}": ({declared}{comma}),\n')

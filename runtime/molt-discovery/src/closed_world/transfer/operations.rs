@@ -338,6 +338,19 @@ impl<'a> Evaluator<'a> {
         effects
     }
 
+    pub(super) fn runtime_method(&mut self, site: SourceKey, member: &str) -> bool {
+        use molt_codegen_abi::{NameId, RuntimeCallable};
+        let Some(entry) = NameId::from_bytes(member.as_bytes()).and_then(|name| {
+            RuntimeCallable::ROOTED_OBJECT_METHODS
+                .iter()
+                .find_map(|&(candidate, entry)| (candidate == name).then_some(entry))
+        }) else {
+            return false;
+        };
+        self.runtime_values.insert((site, entry));
+        true
+    }
+
     /// The value a member store target receives (`assign_target`'s
     /// `result`): an assignment's value, an augmented assignment's result;
     /// unknown otherwise.
@@ -1221,10 +1234,7 @@ impl<'a> Evaluator<'a> {
         let member = match member {
             Some(member) => member,
             None => {
-                if !may_getattr
-                    || owners.is_empty()
-                    || !self.can_select_builtin_environment(args[1])
-                {
+                if !may_getattr {
                     return None;
                 }
                 let selected = SourceKey {
@@ -1236,7 +1246,14 @@ impl<'a> Evaluator<'a> {
                     protocol: ElementProtocol::ReflectedBuiltins,
                     key: None,
                 };
-                record_element(&mut self.elements, read, owners);
+                if !owners.is_empty() && self.can_select_builtin_environment(args[1]) {
+                    record_element(&mut self.elements, read, owners);
+                }
+                self.runtime_values.extend(
+                    molt_codegen_abi::RuntimeCallable::ROOTED_OBJECT_METHODS
+                        .iter()
+                        .map(|&(_, entry)| (selected, entry)),
+                );
                 let mut result = with_only_origin(results, results.unknown, selected);
                 if let Some(default) = arguments.get(2) {
                     result = results.join(&[result, default.result]);
@@ -1264,6 +1281,9 @@ impl<'a> Evaluator<'a> {
             kind: SourceKind::CallAttribute,
             ..site
         };
+        if may_getattr {
+            self.runtime_method(selected, &member);
+        }
         publish_attribute(&mut self.attributes, selected, &member, &owners);
         // An exact reflector reads the owner's descriptors and its value is
         // the projection, not a source call.

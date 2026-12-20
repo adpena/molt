@@ -27,7 +27,7 @@ from molt.target_python import (
 
 
 # The runtime roots the import protocol's Rust body imports (manifest
-# `runtime-roots` of `molt_importlib_import_transaction`, bedrock §13 D6):
+# `runtime_roots` of `molt_importlib_import_transaction`, bedrock §13 D6):
 # the meta-path walk warns through `_warnings` as CPython's `_find_spec`
 # does, the archive path hook imports `zipimport` and file hits use the
 # `importlib.machinery` loaders. The protocol also reads `sys`, a

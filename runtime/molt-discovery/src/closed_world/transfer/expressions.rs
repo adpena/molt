@@ -831,7 +831,10 @@ impl<'a> Evaluator<'a> {
             })
             .collect();
         let mut fields = results.fields();
-        if data.exposed_source_origins != results.empty_keys {
+        // An opaque receiver still inherits native descriptors. Preserve
+        // the load site even when no source class flowed to it.
+        let native = self.runtime_method(key, member);
+        if native || data.exposed_source_origins != results.empty_keys {
             fields.source_origins = results.intern_keys(vec![key]);
         }
         fields.deferred = results.intern_deferred(crate::closed_world::deferred::sorted(deferred));

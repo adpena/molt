@@ -25,8 +25,7 @@ def _core_stdlib_module_names() -> tuple[str, ...]:
     """Core providers are independent of the runtime artifact tier."""
     from molt.builtin_callables import BUILTIN_FUNC_SPECS
 
-    # The published reduction methods can acquire copyreg lazily.
-    core = ("builtins", "sys", "copyreg")
+    core = ("builtins", "sys")
     # Native public callables retain their real provider module. Include those
     # initializers in the module inventory without emitting an eager import.
     # Runtime publication initializes a provider only when the target resolver

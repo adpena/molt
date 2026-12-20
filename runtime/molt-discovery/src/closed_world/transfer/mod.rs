@@ -600,6 +600,7 @@ struct SolvedScope {
     /// (`_publish_source_attribute`): per site, each member name with the
     /// receivers' source origins.
     attributes: HashMap<SourceKey, std::collections::BTreeMap<Box<str>, Vec<SourceKey>>>,
+    runtime_values: HashSet<(SourceKey, molt_codegen_abi::RuntimeCallable)>,
     /// The member facts of each class statement this scope (or a class body
     /// it created) executed.
     classes: HashMap<SourceKey, SourceClass>,
@@ -917,6 +918,7 @@ impl<'a> Evaluator<'a> {
                 outer_futures: HashMap::new(),
                 elements: HashMap::new(),
                 attributes: HashMap::new(),
+                runtime_values: HashSet::new(),
                 classes: HashMap::new(),
                 calls: HashMap::new(),
                 member_calls: HashMap::new(),
@@ -972,6 +974,7 @@ impl<'a> Evaluator<'a> {
             // A restarted solve projects its elements again.
             self.elements.clear();
             self.attributes.clear();
+            self.runtime_values.clear();
             self.calls.clear();
             self.member_calls.clear();
             self.member_call_rows.clear();
@@ -2577,6 +2580,21 @@ impl<'a> ModuleEvaluation<'a> {
             })
             .collect();
         rows.sort_by_key(|row| row.call.owner);
+        rows
+    }
+
+    pub(super) fn runtime_values(
+        &self,
+        region: Option<SourceKey>,
+        scopes: &HashSet<ScopeId>,
+    ) -> Vec<(SourceKey, molt_codegen_abi::RuntimeCallable)> {
+        let mut rows: Vec<_> = self
+            .unit_evaluators(scopes)
+            .flat_map(|scope| scope.runtime_values.iter().copied())
+            .filter(|(site, _)| region.is_none_or(|region| contains(region, *site)))
+            .collect();
+        rows.sort_unstable_by_key(|(site, entry)| (*site, entry.key()));
+        rows.dedup();
         rows
     }
 

@@ -2406,7 +2406,7 @@ INTRINSICS_WITH_ARGUMENT_BINDERS = frozenset({
 })
 
 
-# The runtime roots in RuntimeRoot order (manifest `runtime-roots`).
+# The runtime roots in RuntimeRoot order (runtime ABI `runtime_roots`).
 RUNTIME_ROOTS: tuple[str, ...] = ("_warnings", "asyncio.futures", "copyreg", "datetime", "importlib.machinery", "importlib.util", "molt.gpu.tensor", "select", "socketserver", "sys", "zipimport")
 # The roots each declaring runtime entry's Rust body imports.
 INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
@@ -2418,14 +2418,16 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_gpu_tensor__zeros": ("molt.gpu.tensor",),
     "molt_http_client_connection_getresponse": ("socketserver",),
     "molt_importlib_import_transaction": ("_warnings", "importlib.machinery", "sys", "zipimport"),
+    "molt_object_reduce": ("copyreg",),
+    "molt_object_reduce_ex": ("copyreg",),
     "molt_runpy_run_module": ("importlib.util",),
     "molt_select_devpoll": ("select",),
     "molt_select_epoll": ("select",),
     "molt_select_poll": ("select",),
     "molt_urllib_request_open": ("socketserver",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0x650eaa14af1188ea
-INTRINSIC_MANIFEST_FINGERPRINT = 0x25fb85a3d70e5e26
+RUNTIME_ROOTS_FINGERPRINT = 0xba4d67df47b3c333
+INTRINSIC_MANIFEST_FINGERPRINT = 0x590568e76643297d
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

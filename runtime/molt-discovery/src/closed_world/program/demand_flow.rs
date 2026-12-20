@@ -15,6 +15,7 @@ pub(super) type Callable = (ModuleId, SourceKey);
 pub(super) enum Origin {
     Callable(Callable),
     Import(PythonIdentity),
+    Runtime(molt_codegen_abi::RuntimeCallable),
     Instance(Callable),
     BoundMethod(Callable),
     /// Reflected dictionaries follow arguments without becoming callees.
@@ -83,6 +84,7 @@ impl CallableFlow {
                 Origin::Callable(_)
                 | Origin::BoundMethod(_)
                 | Origin::Mapping(..)
+                | Origin::Runtime(_)
                 | Origin::Import(_) => None,
             })
     }
@@ -100,6 +102,7 @@ impl CallableFlow {
                 Origin::Callable(_)
                 | Origin::Instance(_)
                 | Origin::BoundMethod(_)
+                | Origin::Runtime(_)
                 | Origin::Import(_) => None,
             })
     }
@@ -115,6 +118,7 @@ impl CallableFlow {
                 Origin::Instance(_)
                 | Origin::BoundMethod(_)
                 | Origin::Mapping(..)
+                | Origin::Runtime(_)
                 | Origin::Import(_) => None,
             })
     }

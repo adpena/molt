@@ -231,7 +231,6 @@ class IntrinsicEntry:
         "public",
         "cfg",
         "parameter_names",
-        "runtime_roots",
         "argument_binder",
         "release_observer",
     )
@@ -246,7 +245,6 @@ class IntrinsicEntry:
         cfg: RuntimeCfg = ALWAYS_DEFINED,
         *,
         parameter_names: tuple[str, ...],
-        runtime_roots: tuple[str, ...] = (),
         argument_binder: str | None = None,
         release_observer: ReleaseObserver | None = None,
     ) -> None:
@@ -266,7 +264,6 @@ class IntrinsicEntry:
         # The modules this intrinsic's Rust body may import (RuntimeRoot,
         # bedrock design §13 D6); a root's body is admitted when admitted
         # code references a declaring intrinsic.
-        self.runtime_roots = runtime_roots
         self.argument_binder = argument_binder
         self.release_observer = release_observer
 
@@ -290,16 +287,7 @@ def _iter_defs(text: str) -> list[tuple[str, dict[str, str]]]:
             if line.startswith("# python-name"):
                 raise ValueError("public identity belongs to public_objects.toml")
             if line.startswith("# runtime-roots"):
-                match = re.fullmatch(
-                    r"# runtime-roots: ([A-Za-z_][A-Za-z0-9_.]*(?:, [A-Za-z_][A-Za-z0-9_.]*)*)",
-                    line,
-                )
-                if match is None:
-                    raise ValueError("invalid intrinsic runtime-roots declaration")
-                if "runtime-roots" in metadata:
-                    raise ValueError("duplicate runtime-roots declaration")
-                metadata["runtime-roots"] = match.group(1)
-                continue
+                raise ValueError("runtime roots belong to runtime/runtime_abi.toml")
             if line.startswith("# release-observer"):
                 if "release-observer" in metadata:
                     raise ValueError("duplicate release-observer declaration")
@@ -429,15 +417,6 @@ def _parse_intrinsic_defaults(
     return tuple(value[0] for value in parsed[first:] if value is not None)
 
 
-def _runtime_roots(name: str, raw: str | None) -> tuple[str, ...]:
-    if raw is None:
-        return ()
-    roots = tuple(raw.split(", "))
-    if list(roots) != sorted(set(roots)):
-        raise ValueError(f"{name}: runtime-roots must be strictly sorted")
-    return roots
-
-
 def parse_intrinsic_manifest(text: str) -> list[IntrinsicEntry]:
     entries: dict[str, IntrinsicEntry] = {}
     signatures: dict[str, tuple[tuple[str, ...], str]] = {}
@@ -472,7 +451,6 @@ def parse_intrinsic_manifest(text: str) -> list[IntrinsicEntry]:
             defaults=_parse_intrinsic_defaults(name, params),
             cfg=cfg or ALWAYS_DEFINED,
             parameter_names=parameter_names,
-            runtime_roots=_runtime_roots(name, metadata.get("runtime-roots")),
             argument_binder=metadata.get("argument-binder"),
             release_observer=_release_observer(
                 name, metadata.get("release-observer"), parameter_names

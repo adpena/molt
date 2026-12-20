@@ -2297,6 +2297,57 @@ mod tests {
     }
 
     #[test]
+    fn runtime_dependencies_follow_calls_through_bound_descriptors() {
+        use molt_codegen_abi::RuntimeRoot;
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        for (text, expected) in [
+            ("print('hello')", false),
+            ("ref = object().__reduce__", false),
+            ("object().__reduce_ex__(2)", true),
+            (
+                "def f(obj): return obj.__reduce__()
+f(object())",
+                true,
+            ),
+            ("def f(obj): return obj.__reduce__()", false),
+            (
+                "ref = getattr(object(), '__reduce__')
+ref()",
+                true,
+            ),
+            (
+                "def f(name): return getattr(object(), name)()\nf(input())",
+                true,
+            ),
+        ] {
+            let source =
+                Arc::new(ProgramSource::parse(text, TargetMinor::from_minor(12).unwrap()).unwrap());
+            let module = ProgramModule {
+                name: "app",
+                source: &source,
+                context: ModuleContext {
+                    module_name: Some("app"),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            };
+            let answer = ProgramScanCache::default()
+                .discover_demands(&[module], &[ENTRY])
+                .unwrap();
+            assert_eq!(
+                answer
+                    .runtime_calls
+                    .iter()
+                    .any(|entry| entry.runtime_roots().contains(&RuntimeRoot::Copyreg)),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn program_demand_executes_reexported_string_calls_under_current_roots() {
         let target = TargetMinor::from_minor(12).unwrap();
         let definitions = [

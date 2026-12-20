@@ -11,6 +11,7 @@ description = "Module discovery and binding analysis for the Rust compiler pipel
 name = "molt_discovery"
 
 [dependencies]
+molt-codegen-abi = { path = "../molt-codegen-abi" }
 # Ruff's parser crates are not published to crates.io. They are pinned to the
 # Ruff 0.17.6 release commit (2026-11-19, MIT); provenance and license duty in
 # runtime/molt-discovery/PROVENANCE.md.
