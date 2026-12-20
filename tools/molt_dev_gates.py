@@ -440,16 +440,22 @@ class TryRunClock:
 def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
     """The pass cache carries the differential writer's rows with its log."""
     logs = {"stdout.log": stdout}
-    if gate.changed_differential or gate.native_corpus:
+    if gate.differential:
         logs["results.jsonl"] = stdout.with_suffix(".jsonl")
     return logs
 
 
 def gate_result_environment(
-    gate: SelectedGate, environment: GateEnvironment, stdout: Path, *, workers: int = 1
+    gate: SelectedGate,
+    environment: GateEnvironment,
+    stdout: Path | None,
+    *,
+    workers: int = 1,
 ) -> GateEnvironment:
-    if not (gate.changed_differential or gate.native_corpus):
+    if not gate.differential:
         return environment
+    if stdout is None:
+        raise DriverError("differential gate requires a result log")
     from tools.compat.diff_results import RESULTS_ENV
 
     path = gate_logs(gate, stdout)["results.jsonl"]
@@ -459,13 +465,14 @@ def gate_result_environment(
 
     timeout = SHARD_ITEM_TIMEOUTS_S["differential"]
     if not timeout or timeout < 0:
-        raise DriverError("native comparison requires a positive item timeout")
+        raise DriverError("differential gate requires a positive item timeout")
     # Each worker owns its batch compiler and stdio backend. No detached
     # backend may outlive the batch or inherit its first guest's scratch.
     outputs = {
         RESULTS_ENV: str(path),
         "MOLT_DIFF_BATCH_COMPILE_SERVER": "1",
         "MOLT_DIFF_BACKEND_DAEMON": "0",
+        "MOLT_BACKEND_DAEMON": "0",
         "MOLT_DIFF_TIMEOUT": str(timeout),
     }
     if gate.native_corpus:
@@ -2471,8 +2478,9 @@ def _run_serial_gate(
         ordinal,
     )
     record = stream_record(streams, stream_error)
-    if streams is not None:
-        environment = gate_result_environment(gate, environment, streams[0])
+    environment = gate_result_environment(
+        gate, environment, streams[0] if streams else None
+    )
     try:
         outcome = _run_gate_workspace(
             runtime,
@@ -2983,10 +2991,12 @@ def _run_executor_block(
             environment = runtime.environment_for(command.gate, profile).overlay(
                 overrides
             )
-            if streams is not None:
-                environment = gate_result_environment(
-                    command.gate, environment, streams[0], workers=worker_share
-                )
+            environment = gate_result_environment(
+                command.gate,
+                environment,
+                streams[0] if streams else None,
+                workers=worker_share,
+            )
             if (
                 cargo_jobs is not None
                 and command.gate.cargo_target_access is not CargoTargetAccess.NONE

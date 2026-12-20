@@ -37,6 +37,24 @@ profiles, tools and features. Preserve slow and scheduled owners.
 `tools/check_cargo_test_truth.py` checks feature-gated targets against
 real Cargo test invocations. Its historical baseline may only shrink.
 
+### Differential compiler lifetime
+
+Every landing comparison runs its selected targets through the worker's
+batch compiler with attached backends. The worker closes that compiler on a
+request timeout before admitting another request. A detached daemon can keep
+a timed-out request alive after its client exits. On 66329b9e7c the serial
+native and Wasm comparison retained both daemons (9.72 and 4.09 GiB) and
+exceeded the 14.06 GiB postsubmit budget. The same rule covers explicit
+plan commands, changed programs and the native corpus.
+
+The lifetime follows structured concurrency. A child must finish within its
+owner's scope. [Bazel worker cancellation](https://bazel.build/remote/creating#cancellation)
+requires a response before a request is complete. The compiler has no such
+acknowledgement after a lost socket. Use the existing guarded process group
+and verify closure. [Python subprocess timeouts](https://docs.python.org/3/library/subprocess.html#subprocess.Popen.communicate)
+alone do not close a process tree. These are design references only
+(Bazel, Apache-2.0 and CPython, PSF-2.0).
+
 ### Gate keys (built 2026-12-10)
 
 `tools/gate_result_cache.py` owns result identity. Bind schema, exact command,

@@ -1146,6 +1146,9 @@ def _backend_execution_context(
         environment=env,
         budget=budget,
         compiler_environment_root=compiler_frontend.environment_root,
+        batch_build=_cross_batch_build
+        if _diff_batch_compile_server_enabled()
+        else None,
     )
 
 

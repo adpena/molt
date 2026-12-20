@@ -277,9 +277,14 @@ class SelectedGate:
         )
 
     @property
+    def differential(self) -> bool:
+        """The differential harness, including plan rules and replayed gates."""
+        return self.argv[:2] == DIFFERENTIAL_COMMAND
+
+    @property
     def changed_differential(self) -> bool:
         """The presubmit comparison owned by changed_differential_gate."""
-        return self.commit and self.argv[:2] == DIFFERENTIAL_COMMAND
+        return self.commit and self.differential
 
     @property
     def differential_programs(self) -> tuple[str, ...]:
