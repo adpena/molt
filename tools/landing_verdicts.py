@@ -10,8 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+import tempfile
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -139,33 +140,14 @@ def _identity(failure: MainFailure) -> tuple[FailureKind, str]:
 
 @dataclass(frozen=True, slots=True)
 class Retirement:
-    """The owner ruling and the commit that removed both ends of a test edge."""
+    """The prior owner ruling and the commit that removed the exact test."""
 
     finding: str
     source: str
     commit: str
 
 
-def _deletions(git: Git, base: str, head: str) -> set[str]:
-    # Exclude renames. Do not restrict Git's rename search to the old paths.
-    return set(
-        git._run(
-            [
-                "diff",
-                "-M",
-                "-l0",
-                "--diff-filter=D",
-                "--name-only",
-                "-z",
-                base,
-                head,
-                "--",
-            ]
-        ).stdout.split("\0")
-    ) - {""}
-
-
-def _owner_rulings(git: Git, commit: str) -> dict[str, str]:
+def _owner_rulings(git: Git, commit: str) -> dict[str, tuple[str, frozenset[str]]]:
     from tools.finding_status import LEDGER_PATH, project
 
     result = git._run(["show", f"{commit}:{LEDGER_PATH}"], check=False)
@@ -175,7 +157,9 @@ def _owner_rulings(git: Git, commit: str) -> dict[str, str]:
     if ledger.problems:
         return {}
     return {
-        row.key: row.retired_by_owner for row in ledger.rows if row.retired_by_owner
+        row.key: (result.stdout.splitlines()[row.line - 1], row.retired_by_owner)
+        for row in ledger.rows
+        if row.retired_by_owner
     }
 
 
@@ -192,19 +176,14 @@ def absent_tests(
     if not absent:
         return absent
 
-    removed = _deletions(git, base, head)
     current = _owner_rulings(git, head)
     rulings = {
-        key: path
-        for key, path in _owner_rulings(git, base).items()
-        if path in removed and current.get(key) == path
+        key: ids
+        for key, (text, ids) in _owner_rulings(git, base).items()
+        if current.get(key) == (text, ids) and ids.intersection(absent)
     }
     if not rulings:
         return absent
-    from tools.test_dependency_graph import cached_graph, function_node, node_path
-
-    # Bind the citation to the actual deleting commit, not to a nearby
-    # commit, a merge message or the landing subject.
     history = git._run(
         [
             "log",
@@ -216,35 +195,202 @@ def absent_tests(
     for line in history.stdout.splitlines():
         commit, _, cited = line.partition("\t")
         for key in cited.split(","):
-            source = rulings.get(key)
-            if source is None:
+            ids = rulings.get(key, frozenset()).intersection(absent)
+            if not ids:
                 continue
-            deleted = _deletions(git, f"{commit}^", commit)
-            if source not in deleted:
-                continue
-            before = cached_graph(git.repo, commit=base)
-            for name in absent:
-                path, _, test = name.partition("::")
-                node = function_node(path, test.partition("[")[0])
-                reads = before.nodes.get(node)
-                if reads is None or not any(
-                    node_path(n) == source for n in reads.execs
-                ):
-                    continue
-                if path not in removed or path not in deleted:
-                    # A function can be removed from a surviving file. Merely
-                    # dropping one parameter or deselecting it is insufficient.
-                    if any(
-                        path not in g.tree.blobs or node in g.nodes
-                        for g in (
-                            cached_graph(git.repo, commit=c) for c in {commit, head}
-                        )
-                    ):
-                        continue
-                    if node not in cached_graph(git.repo, commit=f"{commit}^").nodes:
-                        continue
-                absent[name] = Retirement(key, source, commit)
+
+            def changed(left: str, right: str) -> set[str]:
+                return set(
+                    git._run(
+                        ["diff", "--name-only", "--no-renames", "-z", left, right, "--"]
+                    ).stdout.split("\0")
+                )
+
+            parent = f"{commit}^"
+            removed_here = (
+                changed(parent, commit) - changed(base, parent) - changed(commit, head)
+            )
+            for name in ids:
+                path = name.partition("::")[0]
+                if path in removed_here:
+                    absent[name] = Retirement(key, path, commit)
     return absent
+
+
+def needs_comparison(git: Git, base: str) -> bool:
+    """During recovery, compare even before the background sweep finishes."""
+    from tools.molt_dev_queue import last_green, main_health_report, queue_paths
+
+    return (
+        last_green(git) not in (None, base)
+        or main_health_report(queue_paths(git.repo)) is not None
+    )
+
+
+def compare_selection(
+    git: Git,
+    *,
+    base: str,
+    head: str,
+    session_id: str,
+    gates: Sequence[SelectedGate],
+    failed: Sequence[SelectedGate],
+    outputs: Iterable[Path],
+    incomplete: bool,
+    advanced: Callable[[], bool],
+    remaining_seconds: float,
+) -> Decision:
+    """Measure the same affected work on the pinned parent, never on a moving ref."""
+    from tools.molt_dev_policy import (
+        PrecheckBudget,
+        landing_gate_config,
+        red_failure_gates,
+        uncovered_red_failures,
+    )
+    from tools.molt_dev_precheck import Replay, precheck_landing
+    from tools.molt_dev_queue import RedVerdict
+
+    if incomplete or remaining_seconds <= 0:
+        return Decision(Outcome.UNDECIDED, "incomplete candidate comparison")
+    if any(g.static for g in failed):
+        return Decision(Outcome.REFUSED, "a static check failed")
+    trials = [gate for gate in gates if not gate.static]
+    after = tuple(u for root in outputs for u in recorded_units(root, head))
+    if {u.gate for u in after if u.failures} != set(failed):
+        return Decision(
+            Outcome.UNDECIDED, "candidate failures lack complete observations"
+        )
+
+    def changed(status: str) -> set[str]:
+        return set(
+            git._run(
+                [
+                    "diff",
+                    "--no-renames",
+                    "--name-only",
+                    f"--diff-filter={status}",
+                    "-z",
+                    base,
+                    head,
+                    "--",
+                    "tests/test_*.py",
+                    "tests/**/test_*.py",
+                ]
+            ).stdout.split("\0")
+        ) - {""}
+
+    added = changed("A")
+    paired_gates: dict[SelectedGate, SelectedGate] = {}
+    for gate in trials:
+        parent = gate
+        if gate.pytest and added:
+
+            def keep(arg: str) -> bool:
+                return arg.partition("::")[0] not in added
+
+            args = tuple(filter(keep, gate.argv))
+            if args != gate.argv:
+                if not any(arg.startswith("tests/") for arg in args):
+                    if gate in failed or not any(
+                        u.gate == gate and u.passed_tests for u in after
+                    ):
+                        return Decision(
+                            Outcome.UNDECIDED, "new test cohort did not pass"
+                        )
+                    continue
+                collection = gate.collection_command
+                parent = replace(
+                    gate,
+                    command=args,
+                    collection_command=tuple(filter(keep, collection))
+                    if collection
+                    else None,
+                )
+        paired_gates[parent] = gate
+    # A deleted file cannot occur in the candidate's collection. Run its real
+    # parent tests too, including parameter IDs no longer in a surviving file.
+    old = uncovered_red_failures(
+        [MainFailure(FailureKind.TEST, path) for path in sorted(changed("DM"))],
+        trials,
+    )
+    if not paired_gates and not old:
+        return Decision(Outcome.LANDED)
+    with tempfile.TemporaryDirectory(prefix="molt-landing-base-") as scratch:
+        root = Path(scratch) / "base"
+        git._run(["worktree", "add", "--detach", "--quiet", str(root), base])
+        try:
+            replay = list(paired_gates)
+            if old:
+                _, config = landing_gate_config(git, root, base)
+                replay.extend(
+                    g.bind_backend_profile(LandingMode.PRESUBMIT.backend_cargo_profile)
+                    for g in red_failure_gates(old, config, upstream_commit=base)
+                    if g not in replay
+                )
+            baseline = precheck_landing(
+                type(git)(root),
+                root,
+                head=base,
+                upstream=base,
+                session_id=session_id,
+                request=Replay(tuple(replay)),
+                budget=PrecheckBudget(seconds=remaining_seconds),
+                upstream_advanced=advanced,
+            )
+            if baseline.refusal or baseline.deferred:
+                return Decision(Outcome.UNDECIDED, "incomplete base comparison")
+            before = tuple(
+                u for run in baseline.runs for u in recorded_units(run.output_dir, base)
+            )
+        finally:
+            git._run(["worktree", "remove", "--force", str(root)])
+    if advanced():
+        return Decision(Outcome.UNDECIDED, "base changed during comparison")
+    executed = {g for run in baseline.runs for g in run.gates}
+    if not set(replay) <= executed or {
+        u.gate for u in before if u.failures
+    } != executed.difference(baseline.passed):
+        return Decision(Outcome.UNDECIDED, "base failures lack complete observations")
+    for gate in replay:
+        if not any(u.gate == gate for u in before):
+            return Decision(Outcome.UNDECIDED, "missing base execution")
+    for gate, candidate in paired_gates.items():
+        a = {u.cell for u in before if u.gate == gate}
+        b = {u.cell for u in after if u.gate == candidate}
+        if not a or a != b:
+            return Decision(Outcome.UNDECIDED, "missing matched execution cells")
+    failures = {
+        f: MainFailure(
+            f.kind, f.subject, u.gate if f.kind is FailureKind.GATE else None
+        )
+        for u in before
+        for f in u.failures
+    }
+    verdict = RedVerdict(base, tuple(failures.values()), tuple(failures))
+    absent = absent_tests(git, base, head, verdict)
+    for prior in before:
+        candidate_gate = paired_gates.get(prior.gate, prior.gate)
+        paired = [u for u in after if u.gate == candidate_gate and u.cell == prior.cell]
+        if paired and prior.passed_tests.difference(*(u.passed_tests for u in paired)):
+            return Decision(
+                Outcome.UNDECIDED, "previously passing cases did not pass again"
+            )
+        for failure in prior.failures:
+            if absent.get(failure.subject) is None and not any(
+                u.covers(failure) for u in paired
+            ):
+                return Decision(
+                    Outcome.UNDECIDED,
+                    "missing same-command result on the original cell",
+                )
+    return decide(
+        base=base,
+        verdict=verdict,
+        failed=failed,
+        uncovered=(),
+        observations=after,
+        absent=absent,
+    )
 
 
 def decide(
@@ -267,26 +413,15 @@ def decide(
     missing = sorted(name for name, ruling in absent.items() if ruling is None)
     if missing:
         return Decision(Outcome.UNDECIDED, "missing red tests: " + ", ".join(missing))
+    units = tuple(observations)
     if not failed:
         if uncovered:
             return Decision(
                 Outcome.UNDECIDED,
                 "unproved red obligations: " + ", ".join(f.name for f in uncovered),
             )
-        if verdict is not None and verdict.commit == base:
-            resources = tuple(
-                f
-                for f in verdict.observations
-                if isinstance(f.observation, ResourceObservation)
-            )
-            if resources:
-                units = tuple(observations)
-                if not all(any(unit.covers(f) for unit in units) for f in resources):
-                    return Decision(
-                        Outcome.UNDECIDED,
-                        "missing a same-cell pass after a resource stop",
-                    )
-        return Decision(Outcome.LANDED)
+        if verdict is None or not verdict.failures:
+            return Decision(Outcome.LANDED)
     if any(gate.static for gate in failed):
         return Decision(Outcome.REFUSED, "a static check failed")
     if verdict is None or verdict.commit != base or not verdict.observations:
@@ -302,7 +437,6 @@ def decide(
         return Decision(
             Outcome.UNDECIDED, "base observations do not cover its failures"
         )
-    units = tuple(observations)
     reported = {unit.gate for unit in units if unit.failures}
     if reported != set(failed):
         return Decision(Outcome.UNDECIDED, "failed gates lack complete observations")
@@ -397,10 +531,8 @@ def record_unit(
                     )
                 )
     elif gate.differential:
-        # Only a closed postsubmit attempt can create this obligation.
-        # An unsuccessful candidate never supplies a comparable observation.
-        if not passed and mode is not LandingMode.POSTSUBMIT:
-            return
+        # Only a closed base attempt can create a timeout obligation.
+        # A candidate timeout never supplies a matching observation.
         from tools.compat import diff_results
 
         path = gate_logs(gate, directory / f"{name}.stdout.log")["results.jsonl"]
@@ -488,6 +620,7 @@ def _write_unit(
             resolve_native_target_spec(None).triple,
             platform.python_version(),
             gate.backend_profile,
+            gate.cells,
         ]
     )
     record = {

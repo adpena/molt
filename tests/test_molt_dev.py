@@ -709,7 +709,7 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         ]
 
 
-def test_a_removed_red_test_needs_the_ruling_and_its_own_deleted_dependency(
+def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     capsys: pytest.CaptureFixture[str],
@@ -727,7 +727,7 @@ def test_a_removed_red_test_needs_the_ruling_and_its_own_deleted_dependency(
     files = {
         str(
             LEDGER_PATH
-        ): f"## Open\n\n| HF-1 | feature | retired-by-owner `{owner}`. |\n",
+        ): f"## Open\n\n| HF-1 | feature | retired-test `{gone}::test_gone`. |\n",
         owner: "def value(): return 1\n",
         gone: (
             "def test_gone():\n    from molt.retired import value\n    assert value() == 1\n"
@@ -760,7 +760,7 @@ def test_a_removed_red_test_needs_the_ruling_and_its_own_deleted_dependency(
     failures = tuple(MainFailure(FailureKind.TEST, name) for name in removed)
     verdict = queue.RedVerdict(base, failures)
     assert admission.absent_tests(git, base, head, verdict) == {
-        removed[0]: admission.Retirement("HF-1", owner, head),
+        removed[0]: admission.Retirement("HF-1", gone, head),
         removed[1]: None,
         removed[2]: None,
     }
@@ -9739,7 +9739,10 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     counter = tmp_path / "gate-runs.txt"
     _publish_policy(
         work,
-        _try_run_policy(counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"),
+        _try_run_policy(
+            counter,
+            try_gate=f"echo try >> {shlex.quote(str(counter))} && (test -f a.py || (echo missing && exit 1))",
+        ),
     )
     lane = work.parent / "lane-fast"
     _lane(work, "fast", {"a.py": "a = 1\n"})
@@ -9763,7 +9766,7 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
         == _git(work, "rev-parse", f"{tested}^{{tree}}").stdout
     )
     assert sorted(counter.read_text(encoding="utf-8").split()) == (
-        ["repair", "static", "try"] if red_main else ["static", "try"]
+        ["static", "try", "try"] if red_main else ["static", "try"]
     )
     receipt = landing_receipt.read_receipt(
         drv._git_common_directory(work),
@@ -9772,16 +9775,20 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     )
     assert receipt is not None
     assert receipt["commits"] == [tested, landed]
-    assert [gate["phase"] for gate in receipt["gates"]] == ["static"] + ["try-run"] * (
-        2 if red_main else 1
-    )
+    if red_main:
+        assert receipt["red"]["verdict_commit"] == late
+        assert len(receipt["red"]["base_failures"]) == 1
+        assert receipt["red"]["candidate_failures"] == []
+    assert [gate["phase"] for gate in receipt["gates"]] == ["static", "try-run"]
     assert receipt["deferred_to_postsubmit"] == (
         [f"echo batch >> {shlex.quote(str(counter))}"]
     )
     message = _git(work, "log", "-1", "--format=%B", landed).stdout
     assert message.startswith("Land the fast lane\n\nLanded by molt_dev.py land --fast")
     assert "Deferred to postsubmit: echo batch >>" in message
-    assert molt_dev_queue.main_red_verdict(molt_dev_queue.queue_paths(work)) is None
+    assert (
+        molt_dev_queue.main_red_verdict(molt_dev_queue.queue_paths(work)) is not None
+    ) is red_main
     assert message.rstrip().endswith(
         f"Receipt: landing-receipts/{receipt['tree']}.{late}.json"
     )
@@ -10268,10 +10275,10 @@ def test_a_differential_timeout_needs_a_pass_on_its_own_cell(tmp_path: Path) -> 
     (failure,) = verdict.observations
     assert failure.observation == admission.GateTimeout(("a.py",), ("b.py",))
     assert not base.covers(failure)
-    assert not attempt("again", "fail", "fail")
+    (again,) = attempt("again", "fail", "fail")
     (skipped,) = attempt("skip", "pass", "skip")
     (ok,) = attempt("ok", "pass", "pass")
-    for unit in (skipped, replace(ok, cell="another cell"), base, ok):
+    for unit in (skipped, replace(ok, cell="another cell"), base, again, ok):
         result = admission.decide(
             base="base",
             verdict=verdict,
@@ -10520,10 +10527,12 @@ def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_ba
 
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
-    _publish_policy(
-        work,
-        _try_run_policy(counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"),
+    marker = tmp_path / "new-red-gate"
+    trial = (
+        f"echo try >> {shlex.quote(str(counter))} && "
+        f"(test ! -f {shlex.quote(str(marker))} || (echo new-red-gate >&2 && exit 1))"
     )
+    _publish_policy(work, _try_run_policy(counter, try_gate=trial))
     base = _remote_main(work)
     lane = work.parent / "lane-fast-two-step"
     _lane(work, "fast-two-step", {"a.py": "a = 1\n"})
@@ -10531,6 +10540,7 @@ def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_ba
     assert _land_fast(drv, lane, "--no-push") == EXIT_OK
     assert _remote_main(work) == base
     if new_red_verdict:
+        marker.touch()
         paths = queue.queue_paths(lane)
         queue.write_exact(
             paths.evidence / f"{base}.postsubmit-result.json",
@@ -10539,15 +10549,12 @@ def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_ba
                 "status": "red",
                 "commit": base,
                 "finished_at": datetime.now(UTC).isoformat(),
-                "failures": [
-                    failed_gate(
-                        SelectedGate("echo new-red-gate >&2; exit 7", ("lane-tool",))
-                    ).record()
-                ],
+                "failures": [failed_gate(SelectedGate(trial, ("lane-tool",))).record()],
             },
         )
         assert _land_fast(drv, lane, "--subject", "Land in two steps") == EXIT_FAIL
         assert "new-red-gate" in capfd.readouterr().err
+        assert counter.read_text(encoding="utf-8").split().count("try") == 3
         assert _remote_main(work) == base
         return
     assert _land_fast(drv, lane, "--subject", "Land in two steps") == EXIT_OK
@@ -12978,8 +12985,8 @@ def test_red_landing_runs_later_serial_gates_after_a_closed_deadline(
         assert _run_queue(drv, work) == EXIT_OK
         stopped = molt_dev_queue.read_result(paths, requests[0].id)
         assert stopped["status"] == "stopped"
-        assert stopped["stop"] == {"stage": "precheck", "reason": "red_main"}
-        assert "red main still has unproved landing obligations" in stopped["detail"]
+        assert stopped["stop"] == {"stage": "precheck", "reason": "incomplete"}
+        assert "incomplete candidate comparison" in stopped["detail"]
         assert "reached its 1 s deadline" in stopped["detail"]
         assert not molt_dev_queue.pending(paths)
     else:

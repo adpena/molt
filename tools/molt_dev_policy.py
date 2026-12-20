@@ -1659,9 +1659,7 @@ def changed_differential_gate(
 
 
 def red_test_gate(tests: Sequence[str]) -> SelectedGate:
-    """One try-run gate for the tests a red main failed that no selected gate
-    runs: a landing on a red main runs them (stop the line), so a fix lands
-    without a hand-picked selection."""
+    """Run affected base tests that have no declared producer gate."""
     return SelectedGate(
         command=(
             "python",
@@ -1892,34 +1890,17 @@ def live_red_tests(git: Git, head: str, names: Sequence[str]) -> tuple[str, ...]
         raise DriverError(
             f"red-test collection needs the tree of {head[:12]} in {git.repo}"
         )
-    removed = {
-        name
-        for name in names
-        if git._run(
-            ["cat-file", "-e", f"{head}:{name.partition('::')[0]}"], check=False
-        ).returncode
-        != 0
-    }
+    paths = sorted({name.partition("::")[0] for name in names})
+    present = set(
+        git._run(
+            ["ls-tree", "-r", "-z", "--name-only", head, "--", *paths]
+        ).stdout.split("\0")
+    )
+    removed = {name for name in names if name.partition("::")[0] not in present}
     nodes = sorted({name for name in names if "::" in name} - removed)
     if nodes:
         removed |= _uncollected_tests(git.repo, nodes)
     return tuple(name for name in names if name not in removed)
-
-
-def red_failures_left(
-    git: Git, head: str, red: Sequence[MainFailure], gates: Sequence[SelectedGate]
-) -> tuple[MainFailure, ...]:
-    """The red main's failures ``gates`` leave unrun on ``head``.
-
-    Every uncovered gate or still-present test blocks the push.
-    """
-    uncovered = uncovered_red_failures(red, gates)
-    live = set(live_red_tests(git, head, [f.name for f in uncovered if f.gate is None]))
-    return tuple(
-        failure
-        for failure in uncovered
-        if failure.gate is not None or failure.name in live
-    )
 
 
 def red_failure_gates(
@@ -2061,22 +2042,6 @@ def select_landing_gates(
     from tools.test_dependency_graph import cached_graph
 
     profile = mode.backend_cargo_profile
-    red: tuple[MainFailure, ...] = ()
-    if mode is LandingMode.PRESUBMIT and upstream is not None:
-        from tools.molt_dev_queue import main_red_failures, queue_paths
-
-        red = main_red_failures(queue_paths(repo))
-        if any(
-            failure.kind is FailureKind.TEST
-            or (
-                failure.gate is not None
-                and failure.gate.backend_profile is LandingBackendCargoProfile.RELEASE
-            )
-            for failure in red
-        ):
-            # The prebuild and its readers share one backend product.
-            profile = LandingBackendCargoProfile.RELEASE
-
     # The selected commit's tree, read through Git objects: what executes.
     config.dependency_graph = lambda: cached_graph(repo, commit=commit)
     config.fail_fast = fail_fast
@@ -2157,19 +2122,6 @@ def select_landing_gates(
         raise CandidateFailure(
             f"invalid local gate binding; executed=0: {exc}"
         ) from exc
-    if red:
-        # A red main's failures that the precheck misses run here: its
-        # live tests as one pytest gate, each failed gate as itself. Only
-        # landing_verdicts.decide can discharge absent tests on the exact base.
-        # Join after binding so each recorded gate reruns on its original base.
-        gates = [gate.bind_backend_profile(profile) for gate in gates]
-        gates.extend(
-            red_failure_gates(
-                red_failures_left(git, commit, red, gates),
-                config,
-                upstream_commit=diff_base or upstream or commit,
-            )
-        )
     bound = [gate.bind_backend_profile(profile) for gate in gates]
     return (
         policy,

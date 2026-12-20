@@ -61,7 +61,7 @@ class FindingRow:
     finding: str
     evidence: str
     # A mechanism may retire while the rest of the finding remains open.
-    retired_by_owner: str | None = None
+    retired_by_owner: frozenset[str] = frozenset()
 
 
 class FamilyStratum(StrEnum):
@@ -394,11 +394,6 @@ def project(text: str) -> FindingStatus:
                 f"fixed row {key} (line {line_number}) records no fix or "
                 "verification evidence"
             )
-        retirement = (
-            re.match(r"retired-by-owner `([^`]+)`\.(?: |$)", row_cells[2])
-            if len(row_cells) >= 3
-            else None
-        )
         rows.append(
             FindingRow(
                 key=key,
@@ -408,7 +403,9 @@ def project(text: str) -> FindingStatus:
                 renamed_from=renamed["id"] if renamed is not None else None,
                 finding=row_cells[1] if len(row_cells) > 1 else "",
                 evidence=evidence,
-                retired_by_owner=retirement[1] if retirement else None,
+                retired_by_owner=frozenset(
+                    re.findall(r"retired-test `([^`]+::[^`]+)`", evidence)
+                ),
             )
         )
     problems.extend(_identity_problems(rows))

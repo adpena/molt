@@ -79,8 +79,8 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
 
     The record names the red verdict's commit, the base's failures and the
     tree's failures, each identified by subject, cell and observation.
-    The tree must remove at least one failure and introduce none. A green
-    tree passes outright and needs no red record."""
+    The tree must remove at least one failure and introduce none. A full
+    repair records an empty remaining set."""
     if not isinstance(red, Mapping):
         return "a passed-on-red receipt must name its red verdict"
     verdict = red.get("verdict_commit")
@@ -109,8 +109,8 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
             or not _OBJECT_ID.fullmatch(proof["commit"])
         ):
             return "a retirement must cite the ruling, source and deleting commit"
-    if not candidate or set(candidate) == set(base):
-        return "a partial repair requires a nonempty strict reduction"
+    if set(candidate) == set(base):
+        return "a repair requires a strict reduction"
     new = sorted(set(candidate) - set(base))
     if new:
         return f"failures the red base lacks: {', '.join(new[:3])}"

@@ -612,10 +612,8 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
     from tools.molt_dev_precheck import (
         PrecheckMode,
-        Replay,
         keep_going_report,
         merge_main,
-        merge_precheck,
         precheck_landing,
         repair_landing,
     )
@@ -640,18 +638,13 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             if item.provisioned:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
     from tools.landing_receipt import LandingBackendCargoProfile
-    from tools.molt_dev_policy import (
-        landing_gate_config,
-        red_failure_gates,
-        red_failures_left,
+    from tools.landing_verdicts import (
+        Decision,
+        Outcome,
+        compare_selection,
+        needs_comparison,
     )
-    from tools.molt_dev_queue import (
-        follow_main,
-        main_health_report,
-        main_red_verdict,
-        queue_paths,
-        record_red_repair,
-    )
+    from tools.molt_dev_queue import follow_main, main_health_report, queue_paths
 
     health = main_health_report(queue_paths(repo))
     if health is not None:
@@ -707,10 +700,9 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
         tree = git.rev_parse(f"{head}^{{tree}}")
         receipt = landing_receipt.read_receipt(common_dir, tree=tree, base=base)
         # Reusing a receipt implies main was not red: nothing to discharge.
-        verdict = None
         if args.keep_going:
             mode = PrecheckMode.DIAGNOSE
-        elif main_red_verdict(queue_paths(repo)) is not None:
+        elif needs_comparison(git, base):
             mode = PrecheckMode.REPAIR
         else:
             mode = PrecheckMode.LAND
@@ -730,7 +722,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
         else:
             started_at = datetime.now(UTC).isoformat(timespec="seconds")
             carry_prior = None
-            if prior is not None:
+            if prior is not None and mode is PrecheckMode.LAND:
                 rerun = _interaction_rerun(
                     git,
                     repo,
@@ -760,7 +752,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     [list[SelectedGate]], tuple[list[SelectedGate], list[dict]]
                 ]
                 | None = None,
-                request: PrecheckMode | Replay,
+                request: PrecheckMode,
             ) -> PrecheckResult | None:
                 """The precheck of ``head``, stopped at once when main moves
                 (the push would refuse it): None, and the next attempt tests
@@ -801,6 +793,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     return None
 
             progress.stage = FastStage.PRECHECK
+            comparison_start = time.monotonic()
             precheck = gates_on_base(
                 request=mode,
                 carry_prior=carry_proven if mode is PrecheckMode.LAND else None,
@@ -822,60 +815,34 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     StopReason.INCOMPLETE,
                     f"land --fast pushes only a complete run; {git.short(head)} is not landed",
                 )
-            # Re-read the verdict on this tree so a newly red obligation
-            # can be run before the shared publication decision.
-            from tools.landing_verdicts import (
-                Outcome,
-                absent_tests,
-                decide,
-                recorded_units,
-            )
-
-            verdict = main_red_verdict(queue_paths(repo))
-            red = () if verdict is None else verdict.failures
-            missing = red_failures_left(git, head, red, precheck.passed)
-            if missing and precheck.verdict is GateVerdict.PASSED:
-                late = red_failure_gates(
-                    missing,
-                    landing_gate_config(git, repo, head)[1],
-                    upstream_commit=base,
-                )
-                progress.stage = FastStage.CATCH_UP
-                _step(
-                    f"main's post-submit turned red during the gates; running its "
-                    f"{len(missing)} new failure(s) on {git.short(head)}"
-                )
-                caught_up = gates_on_base(request=Replay(tuple(late)))
-                if caught_up is None:
-                    head = git.head_sha()
-                    continue
-                precheck = merge_precheck(precheck, caught_up)
-                missing = red_failures_left(git, head, red, precheck.passed)
-                if precheck.verdict not in (GateVerdict.PASSED, GateVerdict.FAILED):
-                    return progress.stop(
-                        StopReason.INCOMPLETE,
-                        f"land --fast pushes only a complete run; {git.short(head)} is not landed",
+            gates = tuple(g for run in precheck.runs for g in run.gates)
+            failed_gates = tuple(g for g in gates if g not in precheck.passed)
+            decision = Decision(Outcome.LANDED)
+            red = None
+            if mode is PrecheckMode.REPAIR:
+                with (
+                    nullcontext(threading.Event())
+                    if args.no_push
+                    else drv._watch_landing_base(
+                        lambda: git.remote_head(args.remote, args.branch, timeout=5.0),
+                        base,
                     )
-            failed_gates = tuple(
-                gate
-                for run in precheck.runs
-                for gate in run.gates
-                if gate not in precheck.passed
-            )
-            decision = decide(
-                base=base,
-                verdict=verdict,
-                failed=failed_gates,
-                uncovered=missing,
-                absent=absent_tests(git, base, head, verdict),
-                observations=(
-                    unit
-                    for run in precheck.runs
-                    for unit in recorded_units(run.output_dir, head)
-                ),
-                incomplete=bool(failed_gates and precheck.deferred),
-            )
-            if failed_gates and decision.outcome is not Outcome.LANDED:
+                ) as advanced:
+                    decision = compare_selection(
+                        git,
+                        base=base,
+                        head=head,
+                        session_id=session_id,
+                        gates=gates,
+                        failed=failed_gates,
+                        outputs=(run.output_dir for run in precheck.runs),
+                        incomplete=bool(failed_gates and precheck.deferred),
+                        advanced=advanced.is_set,
+                        remaining_seconds=FAST_LANDING_BUDGET.seconds
+                        - (time.monotonic() - comparison_start),
+                    )
+                red = decision.red
+            if failed_gates and red is None:
                 table, _ = keep_going_report(precheck)
                 drv._assert_integration_source(git, head)
                 failed_receipt = _receipt_for(
@@ -894,14 +861,10 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     f"{len(failed_gates)} gate(s) failed on a red main; receipt {path}. {decision.detail}"
                     + controller_repair_hint(git, base, head, controller),
                 )
-            if decision.outcome is not Outcome.LANDED:
-                shown = ", ".join(failure.name for failure in missing[:3])
-                more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
+            if mode is PrecheckMode.REPAIR and decision.outcome is not Outcome.LANDED:
                 return progress.stop(
                     StopReason.RED_MAIN,
-                    f"main's post-submit is red and this landing did not run "
-                    f"{len(missing)} of its failure(s): {shown}{more}. Land a fix "
-                    "or a revert that runs them, then land this."
+                    decision.detail
                     + controller_repair_hint(git, base, head, controller),
                 )
             try:
@@ -911,16 +874,13 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             if regressions:
                 return progress.stop(StopReason.CANDIDATE, "\n".join(regressions))
             drv._assert_integration_source(git, head)
-            if decision.red is not None:
-                # Only a full repair can close the post-submit obligations.
-                verdict = None
             receipt = _receipt_for(
                 precheck,
                 base=base,
                 tree=tree,
                 head=head,
                 controller=controller,
-                red=decision.red,
+                red=red,
                 started_at=started_at,
             )
             path = landing_receipt.write_receipt(common_dir, receipt)
@@ -946,7 +906,6 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
         )
         if landed is not None:
             _ok(f"landed in {time.monotonic() - started:.0f} s")
-            record_red_repair(queue_paths(repo), verdict, repair=landed)
             follow_main(git, remote=args.remote, branch=args.branch)
             _start_postsubmit(git, args)
             _retire_landed(repo, lane, args, tip=landed)

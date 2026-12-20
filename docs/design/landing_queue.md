@@ -330,71 +330,36 @@ audit. Its actual run on `5e37e16043` admitted all 44 gates, including
 postsubmit gate. A repair that passes its entire presubmit and fixes
 the recorded failure could be refused by an unrelated deferred gate.
 
-The route selects one request before execution. Static enrollment runs
-static checks. A precheck runs the ordinary presubmit. A diagnostic
-collects results without publication. A fast landing takes the ordinary
-presubmit and adds the live failures of the latest decisive verdict.
-A repair collects all their outcomes under the landing clock. A late
-verdict triggers a replay of just the newly uncovered obligations on
-the same candidate. If main moves, selection starts again on the new
-base. Dry run and execution must agree on what remains for postsubmit.
+On 2026-12-20 the owner chose per-repair A/B admission. While main is
+red or awaiting a verdict since its last green commit, fast landing and
+the queue select the candidate's affected work once. Static checks must
+pass on the candidate. Run the trials on the candidate and on a detached
+checkout of its exact upstream commit under the same landing deadline.
+Include the base tests of deleted files and the old cases in edited files.
+An unrelated postsubmit failure does not expand the selection. Main moving
+invalidates the comparison.
 
-Every selected gate must finish. A green result admits the tree.
-A refusal, a missing result or an unresolved child leaves the work owed.
-A historical verdict can require a rerun. It cannot prove that today's
-base failed. For example, the verdict at `35df91a05f` and main at
-`551220213b` name different trees. The existing postsubmit writer owns
-the failure set and discharges it only after confirmed publication.
+`tools/landing_verdicts.py` pairs commands and execution cells. Each
+claimed repair needs a failure on that base and a pass on that candidate.
+If the base selection is green the candidate must also be green. Otherwise
+the observed failures must strictly shrink. A changed exception, new
+failure, missing result, skip in place of a pass or unresolved process
+cannot prove a fix. An inconclusive background run supplies no evidence
+for either side.
 
-`formal/quint/molt_landing_admission.qnt` models the decision boundary.
-Progress here means that, given completed passing presubmit and repair
-work on a stable base, deferred work alone cannot block publication.
-The selection model treats a deferred audit as an ordinary obligation
-as soon as main reports it red. The same gate cannot remain deferred
-once selected for replay.
+The owner may retire an exact test ID after its mechanism has been deleted
+and its observable signals preserved. The ledger must name each permitted
+ID as retired-test followed by the full backtick-quoted node ID. The same
+row must already exist on the base and remain unchanged. The deleting
+commit must cite its finding with a Git trailer such as `Retires: HF-1166`.
+Collection establishes absence. A changed file alone, a related test,
+a self-granted ruling or an uncited deletion leaves the obligation open.
+The receipt records the ruling, test path and deleting commit.
 
-Health reporting keeps the most recent decisive verdict. Cancelled and
-inconclusive attempts stay visible while an earlier red continues to select
-its tests and gates for replay. Both fast landing and the queue use
-`tools/landing_verdicts.py` for publication. A candidate with failures can
-land only when a complete postsubmit measured the failing set on the
-**exact upstream commit** and the candidate's set is a proper subset.
-All static checks and every other selected gate must pass. Each failure
-identifies the execution
-cell, test or gate and observed failure. A different exception in the same
-test counts as new. A repair needs a passing observation in its original
-cell. A skip, partial report or unavailable cell supplies no such evidence.
-
-The owner approved one more terminal state on 2026-12-20. An absent red
-test is **retired** only when the same change removes the mechanism it
-exercised and cites the prior ruling. The decision checks three facts.
-
-1. The ledger row on the exact base and the tested tree begins its evidence
-   cell with `retired-by-owner` followed by a backtick-quoted source path
-   and a period. This scopes the ruling to that mechanism. Other work on
-   the row stays open. A candidate cannot grant its own retirement.
-2. The [Git trailer](https://git-scm.com/docs/git-interpret-trailers)
-   `Retires: HF-1168`, for example, identifies the ruling on the commit
-   that deletes the source and test. Both deletions must hold in the
-   [tested diff](https://git-scm.com/docs/git-diff) with renames excluded.
-   A test function can disappear from a surviving file. Dropping a
-   parameter while retaining its function does not qualify.
-3. The base test function's execution edges in `test_dependency_graph`
-   must reach that source directly. A sibling test's import cannot
-   discharge a failure. Missing proof keeps the obligation open.
-
-This is a reduction of the original failure set. The receipt records the
-ruling, source and commit against each retired failure identity. The graph
-comes from the old tree because the new tree has already lost the edge,
-as in [incremental regression test selection](https://arxiv.org/abs/2410.21798).
-The existing graph supplies the evidence. Git (GPL-2.0) supplies the diff
-and trailers through its command line. No external implementation is copied.
-
-A closed postsubmit differential with a recorded program timeout creates
+A closed differential with a recorded program timeout creates
 a base obligation for that gate on its actual execution cell. A repeat
 timeout is undecided. The same gate must pass there and report a pass
 for each failed program, including any other failures in a mixed run.
-The queue reads these observations only from a complete decisive verdict.
 A killed worker, incomplete report or unavailable cell supplies no evidence.
 The distinction matters because [timeout flakiness](https://arxiv.org/abs/2402.05223)
 makes equal time limits ambiguous. The [Bazel test contract](https://bazel.build/reference/test-encyclopedia)
@@ -412,25 +377,10 @@ same gate on the same cell. A test gate must report a passing case.
 An exit code alone, a cancelled run, an unresolved cleanup or a missing
 replay supplies no such evidence. A candidate memory stop never qualifies.
 
-To qualify a partial repair, hold further landings until postsubmit has issued a complete verdict for that exact base.
-
-The pre-push check independently validates the base and strict subset in a
-`passed-on-red` receipt. A partial repair leaves the red obligations open.
-It cannot authorize publication against a later base or advance last green.
-A verdict that turns
-red while the gates run adds failures: `land --fast` then runs only those, on
-the same tree, and pushes or refuses. On 2026-12-07 a landing had passed 13
-gates in 2,177 s when a post-submit turned red; it was refused for one test
-it could have run in seconds.
-
-Collection on the candidate determines which historical tests can run.
-Only the cited deletion above can account for an absent test on the exact base. A landing that verified all live
-obligations and reached main records the
-discharge in the evidence store's one `postsubmit-repair.json` slot. Health
-readers then treat main as no longer red until the next decisive verdict.
-That verdict comes from the repair's own post-submit or a later one. A
-verdict that names no failure stays owed. On 2026-12-13 a stale red verdict
-held every landing for up to 90 minutes after its repair was on main.
+The pre-push check validates the exact base and strict subset in a
+`passed-on-red` receipt. Even a full repair of this selection cannot
+advance last green or discharge unrelated obligations. Postsubmit runs
+behind main. Identify and revert a culprit within an hour of a red result.
 
 Once the failed landing receipt is durable and gate custody is closed,
 unproved obligations stop the selected requests. Use the same terminal

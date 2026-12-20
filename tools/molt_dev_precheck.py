@@ -318,8 +318,6 @@ class PrecheckResult:
     # Data readers of the change that presubmit leaves to postsubmit.
     postsubmit_only: tuple[str, ...] = ()
     # Selected gates this host cannot prove, each with the cell that owns it.
-    # A deferral is not a failure; a red failure among them still blocks
-    # through ``red_failures_left``, which reads ``passed``.
     deferred: tuple[Deferred, ...] = ()
 
     @property
@@ -347,19 +345,6 @@ class PrecheckResult:
                 f"{self.refusal.record} --output {self.refusal.record.parent / 'rerun'}"
             )
         )
-
-
-def merge_precheck(first: PrecheckResult, later: PrecheckResult) -> PrecheckResult:
-    """One landing's precheck after a later run on the same tree: its gates
-    and logs join the receipt, and the later run's refusal, if any, stands."""
-    return replace(
-        first,
-        passed=(*first.passed, *later.passed),
-        refusal=first.refusal or later.refusal,
-        runs=(*first.runs, *later.runs),
-        seconds=(*first.seconds, *later.seconds),
-        deferred=tuple(dict.fromkeys((*first.deferred, *later.deferred))),
-    )
 
 
 def keep_going_report(result: PrecheckResult) -> tuple[str, bool]:
@@ -482,7 +467,7 @@ class PrecheckMode(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Replay:
-    """Only the obligations a verdict added during the attempt."""
+    """Run the candidate selection on its exact parent with the same profiles."""
 
     gates: tuple[SelectedGate, ...]
 
@@ -511,15 +496,9 @@ def precheck_landing(
     When ``upstream_advanced`` turns true, the running gates stop and
     ``GateCancellation(UPSTREAM_ADVANCED)`` propagates (``land --fast``).
 
-    Enrollment checks statics. The ordinary selector already promotes
-    every outstanding main failure and its prerequisites into precheck.
-    Repair collects those results within the landing budget. Deferred
-    gates remain with postsubmit. A later verdict can add a targeted
-    replay before publication on this same tree.
-
-    Only diagnostics collect failures locally without publication. A
-    moved base cancels every publishing attempt. The caller admits a
-    complete passing run only after reconciling the latest verdict.
+    Enrollment checks statics. Repair collects all affected results for
+    comparison against the exact base. Replay uses those commands with
+    the same profiles. Deferred gates remain with postsubmit.
     """
     mode = PrecheckMode.REPAIR if isinstance(request, Replay) else request
     drv = _driver()
@@ -534,9 +513,7 @@ def precheck_landing(
     )
     budget = budget or molt_dev_policy.PRECHECK_BUDGET
     base = merge_base(head, upstream, run_git=lambda args: git._run(args).stdout)
-    recent = molt_dev_policy.live_red_tests(
-        git, head, recent_postsubmit_failures(queue_paths(repo))
-    )
+    recent = recent_postsubmit_failures(queue_paths(repo))
     policy, config, touched, gates, _matched = select_landing_gates(
         git,
         repo,
@@ -556,9 +533,12 @@ def precheck_landing(
     if isinstance(request, Replay):
         from tools.landing_receipt import LandingBackendCargoProfile
 
-        profile = LandingBackendCargoProfile.RELEASE
+        profile = next(
+            (g.backend_profile for g in request.gates if g.backend_profile is not None),
+            LandingBackendCargoProfile.RELEASE_FAST,
+        )
         selected = molt_dev_policy.with_backend_prebuild(
-            [gate.bind_backend_profile(profile) for gate in request.gates],
+            request.gates,
             config=config,
             profile=profile,
         )

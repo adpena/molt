@@ -231,7 +231,6 @@ from tools.molt_dev_policy import (  # noqa: E402
     LandingMode,
     SelectedGate,
     left_to_postsubmit,
-    live_red_tests,
     select_landing_gates,
 )
 from tools.dirty_tree_policy import (  # noqa: E402
@@ -1624,24 +1623,18 @@ def _integrate_exclusive(
             )
 
     # --- step 5: gates (hazard 10) ------------------------------------------
-    from tools.molt_dev_queue import (
-        main_health_report,
-        main_red_verdict,
-        queue_paths,
-        recent_postsubmit_failures,
-        record_red_repair,
-    )
-    from tools.molt_dev_policy import FAST_LANDING_BUDGET, red_failures_left
+    from tools.landing_verdicts import Outcome, compare_selection, needs_comparison
+    from tools.molt_dev_policy import FAST_LANDING_BUDGET
     from tools.cross_run import FarmPurpose
     from tools.trunk_landing import farm_platform
 
     farm_host = farm_platform(repo, FarmPurpose.LANDING)
-    paths = queue_paths(repo)
-    keep_going = main_health_report(paths) is not None
+    from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
+
+    recent_failures = recent_postsubmit_failures(queue_paths(repo))
+    keep_going = needs_comparison(git, upstream_before)
+    comparison_start = time.monotonic()
     evidence_roots: list[Path] = []
-    recent_failures = live_red_tests(
-        git, selected_commit, recent_postsubmit_failures(paths)
-    )
     policy, config, touched, gate_cmds, matched_rules = select_landing_gates(
         git,
         repo,
@@ -1861,55 +1854,37 @@ def _integrate_exclusive(
     if gate_seconds:
         _say(gate_time_summary(gate_seconds))
     tested_tree = None
-    verdict = None
     if not dry:
         _assert_integration_source(git, selected_commit)
         stop_reason = StopReason.INCOMPLETE
         red = None
         if keep_going:
-            from tools.landing_verdicts import (
-                Outcome,
-                absent_tests,
-                decide,
-                recorded_units,
-            )
-
-            verdict = main_red_verdict(paths)
             failed_gates = tuple(g for g in selected_gates if g not in passed)
-            missing = red_failures_left(
-                git,
-                selected_commit,
-                () if verdict is None else verdict.failures,
-                passed,
-            )
-            decision = decide(
-                base=upstream_before,
-                verdict=verdict,
-                failed=failed_gates,
-                uncovered=missing,
-                absent=absent_tests(git, upstream_before, selected_commit, verdict),
-                observations=(
-                    unit
-                    for root in evidence_roots
-                    for unit in recorded_units(root, selected_commit)
-                ),
-                incomplete=bool(unproved) or bool(failures) != bool(failed_gates),
-            )
-            if decision.outcome is not Outcome.LANDED:
-                (failures if failures else unproved).extend(
-                    f"selected gate without passing evidence: {_gate_display(gate.command)}"
-                    for gate in failed_gates
+            with (
+                _watch_landing_base(
+                    lambda: git.remote_head(remote, branch, timeout=5.0),
+                    upstream_before,
                 )
-                if missing:
-                    stop_reason = StopReason.RED_MAIN
-                    unproved.append(
-                        "red main still has unproved landing obligations: "
-                        + ", ".join(failure.name for failure in missing)
-                    )
+                if args.expected_upstream is not None and not args.no_push
+                else nullcontext(threading.Event())
+            ) as advanced:
+                decision = compare_selection(
+                    git,
+                    base=upstream_before,
+                    head=selected_commit,
+                    session_id=args.session_id,
+                    gates=selected_gates,
+                    failed=failed_gates,
+                    outputs=evidence_roots,
+                    incomplete=bool(unproved) or bool(failures) != bool(failed_gates),
+                    advanced=advanced.is_set,
+                    remaining_seconds=FAST_LANDING_BUDGET.seconds
+                    - (time.monotonic() - comparison_start),
+                )
+            if decision.outcome is not Outcome.LANDED:
                 (failures if failures else unproved).append(decision.detail)
             elif decision.red is not None:
                 red = decision.red
-                verdict = None
                 failures.clear()
         tested_tree = _write_queue_receipt(
             repo,
@@ -1999,7 +1974,6 @@ def _integrate_exclusive(
         f"{git.short(head_to_push)}"
     )
     progress.unpublished_citation_amend = None
-    record_red_repair(paths, verdict, repair=head_to_push)
 
     # --- step 8: cleanup gate (hazard 3) ------------------------------------
     if args.cleanup_worktree:
