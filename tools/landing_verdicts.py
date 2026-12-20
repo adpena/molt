@@ -11,13 +11,14 @@ import hashlib
 import json
 import platform
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tools.molt_dev_policy import (
     FailureKind,
+    LandingMode,
     MainFailure,
     SelectedGate,
     _red_gate_execution,
@@ -35,15 +36,37 @@ class Outcome(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class GateTimeout:
+    """A base obligation. Even an identical timeout supplies no candidate result."""
+
+    timed_out: tuple[str, ...]
+    other_failed: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not self.timed_out or not all(
+            isinstance(name, str) and name
+            for name in (*self.timed_out, *self.other_failed)
+        ):
+            raise ValueError("a timeout must name the affected programs")
+
+
+@dataclass(frozen=True, slots=True)
 class FailureId:
     kind: FailureKind
     subject: str
     cell: str
-    observation: str
+    observation: str | GateTimeout
 
     def receipt_key(self) -> str:
         return json.dumps(
-            [self.kind, self.subject, self.cell, self.observation],
+            [
+                self.kind,
+                self.subject,
+                self.cell,
+                asdict(self.observation)
+                if isinstance(self.observation, GateTimeout)
+                else self.observation,
+            ],
             separators=(",", ":"),
         )
 
@@ -65,6 +88,14 @@ class Unit:
     def covers(self, failure: FailureId) -> bool:
         if self.cell != failure.cell:
             return False
+        if isinstance(failure.observation, GateTimeout):
+            return (
+                not self.failures
+                and self.gate.differential
+                and failure.subject == gate_key(self.gate)
+                and self.passed_tests.issuperset(failure.observation.timed_out)
+                and self.passed_tests.issuperset(failure.observation.other_failed)
+            )
         if failure in self.failures:
             return True
         if failure.kind is FailureKind.TEST:
@@ -104,6 +135,19 @@ def decide(
                 Outcome.UNDECIDED,
                 "unproved red obligations: " + ", ".join(f.name for f in uncovered),
             )
+        if verdict is not None and verdict.commit == base:
+            timeouts = tuple(
+                f
+                for f in verdict.observations
+                if isinstance(f.observation, GateTimeout)
+            )
+            if timeouts:
+                units = tuple(observations)
+                if not all(any(unit.covers(f) for unit in units) for f in timeouts):
+                    return Decision(
+                        Outcome.UNDECIDED,
+                        "missing a same-cell pass for a timed-out gate",
+                    )
         return Decision(Outcome.LANDED)
     if any(gate.static for gate in failed):
         return Decision(Outcome.REFUSED, "a static check failed")
@@ -125,6 +169,10 @@ def decide(
     if reported != set(failed):
         return Decision(Outcome.UNDECIDED, "failed gates lack complete observations")
     remaining = frozenset(f for unit in units for f in unit.failures)
+    if any(isinstance(f.observation, GateTimeout) for f in remaining):
+        return Decision(
+            Outcome.UNDECIDED, "a candidate timeout cannot match a base failure"
+        )
     if remaining - before:
         return Decision(
             Outcome.REFUSED, "candidate adds a failure or changes its observation"
@@ -172,12 +220,13 @@ def record_unit(
     passed: bool,
     returncode: int,
     pytest: bool,
+    mode: LandingMode,
 ) -> None:
     """Bind the executor to the closed attempt alongside its existing streams."""
     from molt.file_publication import atomic_write_bytes
     from molt.native_target import resolve_native_target_spec
     from molt.pytest_junit import PytestOutcome, junit_results
-    from tools.molt_dev_gates import junit_path
+    from tools.molt_dev_gates import gate_logs, junit_path
 
     name = f"gate-{ordinal:03d}"
     cell = json.dumps(
@@ -187,7 +236,7 @@ def record_unit(
             gate.backend_profile,
         ]
     )
-    failures: list[tuple[str, str]] = []
+    failures: list[tuple[str, str | dict[str, object]]] = []
     called: list[str] = []
     if pytest:
         report = junit_path(directory, ordinal)
@@ -207,11 +256,42 @@ def record_unit(
                         _digest(("call", call.message, call.traceback), repo, output),
                     )
                 )
-    elif not passed:
-        # Differential programs have their own verdicts. A failed run without
-        # their complete result set cannot establish a repeated failure.
-        if gate.differential:
+    elif gate.differential:
+        # Only a closed postsubmit attempt can create this obligation.
+        # An unsuccessful candidate never supplies a comparable observation.
+        if not passed and mode is not LandingMode.POSTSUBMIT:
             return
+        from tools.compat import diff_results
+
+        path = gate_logs(gate, directory / f"{name}.stdout.log")["results.jsonl"]
+        try:
+            outcomes = diff_results.outcomes(diff_results.load_rows(path))
+        except ValueError:
+            return
+        if not outcomes or any(
+            result.status == "errors"
+            or result.reason in {"resources", "infrastructure", "no_oracle"}
+            for result in outcomes.values()
+        ):
+            return
+        failed = {
+            case for case, result in outcomes.items() if result.status == "failed"
+        }
+        if passed:
+            if failed:
+                return
+            called = sorted(
+                case for case, result in outcomes.items() if result.status == "passed"
+            )
+        else:
+            expired = {case for case in failed if outcomes[case].reason == "timeout"}
+            if not expired:
+                return
+            timeout = GateTimeout(
+                tuple(sorted(expired)), tuple(sorted(failed - expired))
+            )
+            failures.append((gate_key(gate), asdict(timeout)))
+    elif not passed:
         try:
             streams = [
                 (directory / f"{name}.{suffix}.log")
@@ -256,7 +336,17 @@ def recorded_units(output: Path, commit: str) -> Iterable[Unit]:
                 gate,
                 cell,
                 frozenset(
-                    FailureId(kind, subject, cell, observation)
+                    FailureId(
+                        kind,
+                        subject,
+                        cell,
+                        GateTimeout(
+                            tuple(observation["timed_out"]),
+                            tuple(observation["other_failed"]),
+                        )
+                        if isinstance(observation, dict)
+                        else observation,
+                    )
                     for subject, observation in record["failed"]
                 ),
                 frozenset(record["passed"]),

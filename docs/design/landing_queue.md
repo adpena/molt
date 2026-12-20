@@ -365,6 +365,17 @@ cell, test or gate and observed failure. A different exception in the same
 test counts as new. Each repair needs a passing observation in its original
 cell. A skip, deletion, partial report or unavailable cell proves no repair.
 
+A closed postsubmit differential with a recorded program timeout creates
+a base obligation for that gate on its actual execution cell. A repeat
+timeout is undecided. The same gate must pass there and report a pass
+for each failed program, including any other failures in a mixed run.
+The queue reads these observations only from a complete decisive verdict.
+A killed worker, incomplete report or unavailable cell supplies no evidence.
+The distinction matters because [timeout flakiness](https://arxiv.org/abs/2402.05223)
+makes equal time limits ambiguous. The [Bazel test contract](https://bazel.build/reference/test-encyclopedia)
+also treats an exceeded deadline as a failed test. Molt uses its own
+differential records and imports no external code.
+
 To qualify a partial repair, hold further landings until postsubmit has issued a complete verdict for that exact base.
 
 The pre-push check independently validates the base and strict subset in a

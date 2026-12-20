@@ -1476,6 +1476,7 @@ def _observe_attempt(
         repo=runtime.repo,
         output=runtime.output_dir,
         commit=runtime.observation_commit,
+        mode=runtime.mode,
         passed=verdict is GateVerdict.PASSED,
         returncode=outcome.returncode,
         pytest=gate_runs_pytest(gate, repo=runtime.repo),
