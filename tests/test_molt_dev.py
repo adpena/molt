@@ -9961,7 +9961,10 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
         report = molt_dev_gates.junit_path(directory, 1)
         _junit_report(report, {one: first, two: "failed"})
         if change:
-            report.write_text(report.read_text().replace(*change.split("/")))
+            report.write_text(
+                report.read_text(encoding="utf-8").replace(*change.split("/")),
+                encoding="utf-8",
+            )
         admission.record_unit(
             gate,
             1,
