@@ -390,9 +390,17 @@ and age before reclaiming it. Move durable evidence to the evidence store
 before scratch expires.
 
 Each family has one typed stratum (`engine`, `semantics`, `delivery`, or
-`apparatus`) in the ledger family table. Dispatch admits at most one apparatus
-lane and requires an active engine lane for ordinary apparatus work. Only
-`landing_repair` and `integrator_ledger` bypass apparatus capacity. A documented `landing_repair` also bypasses
+`apparatus`) in the ledger family table. Ordinary dispatch admits one
+apparatus lane alongside an active engine lane. An explicit `owner_directed`
+assignment can share apparatus capacity if every active apparatus holder
+records a nonempty list of known rows disjoint from the request. The engine
+requirement still applies. The slot lock serializes the check and publication
+of these claims. Compare row identities across families because ledger edits
+can move a row. This protects finding ownership. Check file overlap separately
+before writing. Missing or malformed row lists reserve the entire capacity.
+
+Only `landing_repair` and `integrator_ledger` bypass both capacity checks.
+A documented `landing_repair` also bypasses
 the per-worker and live-worktree limits. Slot ownership, clean checkout
 and ledger admission still apply. Engine,
 semantics and delivery work follow their own recorded prerequisites and

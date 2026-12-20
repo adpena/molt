@@ -384,6 +384,24 @@ def test_capacity_is_shared_between_distinct_apparatus_families() -> None:
         dag_dispatch.plan_dispatch(
             status, [engine, _lane("apparatus-owner", "D")], ["HF-11"]
         )
+    # An owner can direct independent rows while other work retains
+    # custody. Every holder counts, including one later in the list.
+    held = _lane("first", "D")
+    held.payload["dispatch"]["rows"] = ["HF-7"]
+    directed = DispatchReason.OWNER_DIRECTED
+    assert (
+        dag_dispatch.plan_dispatch(
+            status, [engine, held], ["HF-11"], reason=directed, text="independent work"
+        ).family
+        == "E"
+    )
+    second = _lane("second", "E")
+    for rows in (["HF-11"], [], ["unknown"], "HF-7"):
+        second.payload["dispatch"]["rows"] = rows
+        with pytest.raises(DispatchRefused, match="apparatus capacity rule.*second"):
+            dag_dispatch.plan_dispatch(
+                status, [engine, held, second], ["HF-11"], reason=directed, text="busy"
+            )
     with pytest.raises(
         DispatchRefused, match="engine capacity rule.*unassigned: ledger-owner"
     ):

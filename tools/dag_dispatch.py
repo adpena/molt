@@ -231,10 +231,26 @@ def plan_dispatch(
             details.append("unassigned: " + ", ".join(unassigned))
         active = "; ".join(details) or "none"
         if strata[family] is finding_status.FamilyStratum.APPARATUS:
-            if any(
-                strata.get(key) is finding_status.FamilyStratum.APPARATUS
-                for key in claimed
-            ):
+            holders = {
+                task
+                for key, tasks in claimed.items()
+                if strata.get(key) is finding_status.FamilyStratum.APPARATUS
+                for task in tasks
+            }
+            for record in records:
+                if not record.active or record.task not in holders:
+                    continue
+                # A row keeps its identity when the ledger moves it between
+                # families. A family-only claim cannot prove independence.
+                held = record.payload[RECORD_KEY].get("rows")
+                if (
+                    reason is DispatchReason.OWNER_DIRECTED
+                    and isinstance(held, list)
+                    and held
+                    and all(isinstance(row, str) and row in family_of for row in held)
+                    and set(rows).isdisjoint(held)
+                ):
+                    continue
                 raise DispatchRefused(
                     f"apparatus capacity rule: another apparatus lane is active; active lanes: {active}"
                 )
