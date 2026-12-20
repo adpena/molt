@@ -246,7 +246,10 @@ def _advance_last_green(
 
 
 def _apply_retained_green(
-    git: Git, paths: QueuePaths, upstream_ref: str, green: str | None
+    git: Git,
+    retained: Sequence[Mapping[str, Any]],
+    upstream_ref: str,
+    green: str | None,
 ) -> str | None:
     """Apply the newest green verdict past the ref that main still contains.
 
@@ -255,15 +258,15 @@ def _apply_retained_green(
     """
     if green is None:
         return green
-    greens = postsubmit_results(paths, statuses=frozenset({PostsubmitStatus.GREEN}))
     commit = None
     try:
         main = git.rev_parse(upstream_ref)
         commit = next(
             (
                 record["commit"]
-                for record in greens
-                if record["commit"] != green
+                for record in retained
+                if record["status"] == PostsubmitStatus.GREEN
+                and record["commit"] != green
                 and git.is_ancestor(green, record["commit"])
                 and git.is_ancestor(record["commit"], main)
             ),
@@ -303,7 +306,12 @@ def postsubmit_results(
                 yield record
 
     def key(record):
-        return datetime.fromisoformat(record["finished_at"]), record["commit"]
+        # Receipts predating writer-assigned order precede all numbered ones.
+        return (
+            record.get("publication_sequence", 0),
+            datetime.fromisoformat(record["finished_at"]),
+            record["commit"],
+        )
 
     return (
         sorted(records(), key=key, reverse=True)
@@ -1306,7 +1314,12 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     _request_instruction_signal(git.repo)
     # A direct push advances main with no landing step; the pass start sees it.
     follow_main(git, remote=args.remote, branch=args.branch)
-    green = _apply_retained_green(git, paths, upstream_ref, last_green(git))
+    # The postsubmit lock serializes publication even across controller handoff.
+    # Reuse the retained history read for last green. Guest UTC can step back.
+    retained = postsubmit_results(paths)
+    green = _apply_retained_green(git, retained, upstream_ref, last_green(git))
+    sequence = retained[0].get("publication_sequence", 0) + 1 if retained else 1
+    del retained
     if green == head:
         return PostsubmitStatus.GREEN
     if args.pinned_controller is not None:
@@ -1497,6 +1510,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         "status": state.value,
         "commit": head,
         "last_green": green,
+        "publication_sequence": sequence,
         "finished_at": _now(),
         "failures": [failure.record() for failure in failed],
         # False: the pass stopped once main moved past its red commit, so

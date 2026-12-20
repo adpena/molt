@@ -285,6 +285,10 @@ already failed. A new publisher can notify an older controller's collector
 through the open-run index for the registered postsubmit sandbox. The
 superseded run records CANCELLED after closure. The controller holds
 the postsubmit lock while the local guard records still protect the sandbox.
+Under that lock each writer advances the publication sequence of the newest
+retained receipt. Readers order numbered receipts ahead of earlier unnumbered
+ones. The guest clock can step backwards, so `finished_at` measures age only
+for numbered receipts.
 `refs/molt/last-green` is the newest commit of main's history with a green
 verdict. A newer publication ends an unfinished pass. A passing run
 durably publishes the exact-commit verdict before updating the ref. It then advances the ref to its tested commit when main's tracking
@@ -335,6 +339,9 @@ red or awaiting a verdict since its last green commit, fast landing and
 the queue select the candidate's affected work once. Static checks must
 pass on the candidate. Run the trials on the candidate and on a detached
 checkout of its exact upstream commit under the same landing deadline.
+The same worker controller writes both sides' observations. A cached pass
+can serve a comparison only with its closed observation for the exact
+commit, gate and execution cell. A missing observation requires execution.
 Include the base tests of deleted files and the old cases in edited files.
 An unrelated postsubmit failure does not expand the selection. Main moving
 invalidates the comparison.

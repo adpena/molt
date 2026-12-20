@@ -673,7 +673,9 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             encoding="utf-8",
         )
         assert (
-            queue._apply_retained_green(git, paths, "refs/remotes/origin/main", base)
+            queue._apply_retained_green(
+                git, queue.postsubmit_results(paths), "refs/remotes/origin/main", base
+            )
             == head
             == queue.last_green(git)
         )
@@ -9724,6 +9726,56 @@ def _remote_main(work: Path) -> str:
     return _git(work, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
 
 
+def test_base_replay_refuses_toolchain_drift_before_running(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.landing_verdicts import Outcome, compare_selection
+
+    _, work = origin_and_clone
+    counter = tmp_path / "runs"
+    command = f"echo try >> {shlex.quote(str(counter))}"
+    _publish_policy(work, _try_run_policy(counter, try_gate=command))
+    head = _remote_main(work)
+    candidate = tmp_path / "candidate-tools"
+    other = tmp_path / "other-tools"
+    canonical = drv.gate_environment
+
+    def drift(
+        repo: Path, *, session_id: str, toolchain_root: Path, create_dirs: bool
+    ) -> ProcessEnvironmentBuilder:
+        env = canonical(
+            repo,
+            session_id=session_id,
+            toolchain_root=toolchain_root,
+            create_dirs=create_dirs,
+        )
+        assert Path(env["MOLT_TARGET_ROOT"]) == candidate
+        env["MOLT_TARGET_ROOT"] = str(other)
+        return env
+
+    monkeypatch.setattr(drv, "gate_environment", drift)
+    result = compare_selection(
+        drv.Git(work),
+        base=head,
+        head=head,
+        session_id="drift",
+        toolchain_root=candidate,
+        gates=[SelectedGate(command, ("lane-tool",))],
+        failed=[],
+        outputs=[],
+        incomplete=False,
+        advanced=lambda: False,
+        remaining_seconds=60,
+    )
+    assert result.outcome is Outcome.UNDECIDED
+    assert "toolchain root mismatch" in result.detail
+    assert str(candidate) in result.detail and str(other) in result.detail
+    assert not counter.exists()
+
+
 @pytest.mark.parametrize("red_main", [False, True])
 def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     drv: ModuleType,
@@ -10057,6 +10109,7 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(
         ),
         (("python -m ruff check .", 1.5),),
         outside_precheck=(batch,),
+        toolchain_root=tmp_path,
     )
     receipt = _receipt_for(
         precheck,
@@ -10120,6 +10173,56 @@ def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
         {"stage": "precheck", "reason": "candidate"},
     )
     assert stop["request"]["branch"] == "codex/fast-broken"
+
+
+def test_comparison_cache_requires_the_closed_pass_on_its_own_commit(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+    from tools import landing_verdicts, molt_dev_gates as gates
+    from tools.molt_dev_policy import LandingMode, red_test_gate
+
+    node = "tests/test_example.py::test_value"
+    gate = red_test_gate([node])
+    runtime = replace(
+        _heavy_runtime(gates, tmp_path, [gate], None),
+        result_cache=tmp_path / "cache",
+        observation_commit="0" * 40,
+    )
+    command = gates._local_command(1, gate, "cell", repo=tmp_path)
+    source = tmp_path / "source"
+    source.mkdir()
+    stdout = source / "gate-001.stdout.log"
+    stdout.write_text("ok", encoding="utf-8")
+    _junit_report(gates.junit_path(source, 1), {node: "passed"})
+    key = "f" * 64
+    record = {"stdout_path": str(stdout)}
+    target = tmp_path / "target"
+    gates._record_gate_pass(key, command, runtime, 1.0, record)
+    assert not gates._reuse_pass(2, gate, key, runtime, [], target)
+    landing_verdicts.record_unit(
+        gate,
+        1,
+        source,
+        repo=tmp_path,
+        output=source,
+        commit="0" * 40,
+        passed=True,
+        returncode=0,
+        pytest=True,
+        mode=LandingMode.PRESUBMIT,
+    )
+    gates._record_gate_pass(key, command, runtime, 1.0, record)
+    moved = replace(runtime, observation_commit="1" * 40)
+    assert not gates._reuse_pass(2, gate, key, moved, [], target)
+    assert not target.exists() and not runtime.passed
+    assert gates._reuse_pass(2, gate, key, runtime, [], target)
+    (unit,) = landing_verdicts.recorded_units(target, "0" * 40)
+    assert unit.gate == gate and unit.passed_tests == {node} and not unit.failures
+    assert (
+        gates.junit_path(target, 2).read_bytes()
+        == gates.junit_path(source, 1).read_bytes()
+    )
 
 
 def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
@@ -13437,6 +13540,7 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
         PrecheckBudget(60.0),
         (GateRun("static", tmp_path, (ran,)),),
         deferred=(deferred,),
+        toolchain_root=tmp_path,
     )
     assert result.verdict is GateVerdict.PASSED
     table, failed = keep_going_report(result)
@@ -18694,8 +18798,15 @@ def test_superseded_results_never_advance_green_or_publish_red(
 
     monkeypatch.setattr(queue, "_run_postsubmit_gates", execute)
     monkeypatch.setattr(queue, "run_from_pinned_controller", hand_off)
+    # The guest clock can step backwards between the two locked writers.
+    stamps = ("2026-12-20T21:42:00.300000+00:00", "2026-12-20T21:42:00.147000+00:00")
+    clock = iter(stamps)
+    monkeypatch.setattr(queue, "_now", lambda: next(clock))
     assert queue.cmd_queue_postsubmit(args) == EXIT_OK
     assert visited == [running, newest]
+    assert [row["finished_at"] for row in queue.postsubmit_results(paths)] == list(
+        reversed(stamps)
+    )
     assert [row["commit"] for row in queue.postsubmit_results(paths)] == [
         newest,
         running,

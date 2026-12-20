@@ -833,6 +833,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                         base=base,
                         head=head,
                         session_id=session_id,
+                        toolchain_root=precheck.toolchain_root,
                         gates=gates,
                         failed=failed_gates,
                         outputs=(run.output_dir for run in precheck.runs),

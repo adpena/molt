@@ -307,6 +307,7 @@ class PrecheckResult:
     passed: tuple[SelectedGate, ...]
     refusal: TryRunRefusal | None
     budget: PrecheckBudget
+    toolchain_root: Path = field(kw_only=True)
     # The executed blocks, for a landing receipt's per-gate logs and counts.
     runs: tuple[GateRun, ...] = ()
     # Seconds per gate, keyed by its displayed command.
@@ -470,6 +471,7 @@ class Replay:
     """Run the candidate selection on its exact parent with the same profiles."""
 
     gates: tuple[SelectedGate, ...]
+    toolchain_root: Path
 
     def __post_init__(self) -> None:
         if not self.gates:
@@ -485,6 +487,7 @@ def precheck_landing(
     session_id: str,
     budget: PrecheckBudget | None = None,
     request: PrecheckMode | Replay,
+    controller_repo: Path | None = None,
     carry_prior: (
         Callable[[list[SelectedGate]], tuple[list[SelectedGate], list[dict]]] | None
     ) = None,
@@ -500,7 +503,13 @@ def precheck_landing(
     comparison against the exact base. Replay uses those commands with
     the same profiles. Deferred gates remain with postsubmit.
     """
-    mode = PrecheckMode.REPAIR if isinstance(request, Replay) else request
+    if isinstance(request, Replay):
+        if controller_repo is None:
+            raise ValueError("base replay requires the candidate controller")
+        mode = PrecheckMode.REPAIR
+    else:
+        controller_repo = repo
+        mode = request
     drv = _driver()
     from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
     from tools.cross_run import FarmPurpose
@@ -564,11 +573,28 @@ def precheck_landing(
         else f"precheck in the lane ({len(selected)} of {len(gates)} selected gate(s), "
         f"{tried} of them the try run within {budget.seconds:.0f} s)"
     )
+    expected = request.toolchain_root if isinstance(request, Replay) else None
+    baseline = drv.gate_environment(
+        repo, session_id=session_id, toolchain_root=expected, create_dirs=bool(selected)
+    )
+    toolchain_root = Path(baseline["MOLT_TARGET_ROOT"])
+    if expected is not None and toolchain_root != expected:
+        return PrecheckResult(
+            (),
+            TryRunRefusal(
+                GateVerdict.REFUSED,
+                tuple(selected),
+                f"toolchain root mismatch: candidate {expected}, base {toolchain_root}",
+            ),
+            budget,
+            toolchain_root=toolchain_root,
+        )
     if not selected:
         return PrecheckResult(
             (),
             None,
             budget,
+            toolchain_root=toolchain_root,
             outside_precheck=outside_precheck,
             carried=carried,
             postsubmit_only=postsubmit_only,
@@ -576,7 +602,6 @@ def precheck_landing(
     drv._assert_integration_source(git, head)
     from molt.disk_capacity import DiskCapacityError
 
-    baseline = drv.gate_environment(repo, session_id=session_id)
     prepared = config.prepare(
         selected,
         baseline=baseline,
@@ -654,6 +679,7 @@ def precheck_landing(
             budget,
             tuple(runs),
             tuple((shown, elapsed) for elapsed, shown in gate_seconds),
+            toolchain_root=toolchain_root,
             outside_precheck=outside_precheck,
             carried=carried,
             postsubmit_only=postsubmit_only,
@@ -699,8 +725,10 @@ def precheck_landing(
             drv._assert_integration_source(git, head)
             runner = run_remote_keep_going if mode.collect_all else run_remote
             try:
+                # The worker's observation protocol belongs to the controller.
+                # The separately pinned head selects the tested source tree.
                 farm = runner(
-                    repo,
+                    controller_repo,
                     head,
                     remote,
                     config=config,
