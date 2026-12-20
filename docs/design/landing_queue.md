@@ -285,6 +285,10 @@ already failed. A new publisher can notify an older controller's collector
 through the open-run index for the registered postsubmit sandbox. The
 superseded run records CANCELLED after closure. The controller holds
 the postsubmit lock while the local guard records still protect the sandbox.
+Under that lock each writer advances the publication sequence of the newest
+retained receipt. Readers order numbered receipts ahead of earlier unnumbered
+ones. The guest clock can step backwards, so `finished_at` measures age only
+for numbered receipts.
 `refs/molt/last-green` is the newest commit of main's history with a green
 verdict. A newer publication ends an unfinished pass. A passing run
 durably publishes the exact-commit verdict before updating the ref. It then advances the ref to its tested commit when main's tracking

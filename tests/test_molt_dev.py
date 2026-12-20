@@ -673,7 +673,9 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             encoding="utf-8",
         )
         assert (
-            queue._apply_retained_green(git, paths, "refs/remotes/origin/main", base)
+            queue._apply_retained_green(
+                git, queue.postsubmit_results(paths), "refs/remotes/origin/main", base
+            )
             == head
             == queue.last_green(git)
         )
@@ -18746,8 +18748,15 @@ def test_superseded_results_never_advance_green_or_publish_red(
 
     monkeypatch.setattr(queue, "_run_postsubmit_gates", execute)
     monkeypatch.setattr(queue, "run_from_pinned_controller", hand_off)
+    # The guest clock can step backwards between the two locked writers.
+    stamps = ("2026-12-20T21:42:00.300000+00:00", "2026-12-20T21:42:00.147000+00:00")
+    clock = iter(stamps)
+    monkeypatch.setattr(queue, "_now", lambda: next(clock))
     assert queue.cmd_queue_postsubmit(args) == EXIT_OK
     assert visited == [running, newest]
+    assert [row["finished_at"] for row in queue.postsubmit_results(paths)] == list(
+        reversed(stamps)
+    )
     assert [row["commit"] for row in queue.postsubmit_results(paths)] == [
         newest,
         running,
