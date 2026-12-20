@@ -1448,6 +1448,42 @@ def cost_order(
     return ordered
 
 
+def _closed_memory_peak(
+    outcome: GateOutcome,
+    record: Mapping[str, object],
+    gate: SelectedGate,
+    runtime: GateRuntime,
+) -> int | None:
+    """Only an owned RSS stop with otherwise clean custody can be replayed."""
+    from tools.proof_plan import _admitted_linker_helpers, _guard_closure_failure
+
+    guard = outcome.guard_result
+    violation = guard.violation
+    evidence = record.get("guard_outcome")
+    if (
+        violation is None
+        or violation.scope not in ("process", "process_tree")
+        or violation.rss_kb <= 0
+        or guard.returncode != harness_memory_guard.memory_guard.GUARD_RETURN_CODE
+        or guard.cancelled
+        or guard.timed_out
+        or any(guard.dropped_output_bytes or ())
+        or not isinstance(evidence, Mapping)
+        or evidence.get("memory_violation") is None
+    ):
+        return None
+    # Memory pressure itself is a closure refusal. Check the remaining
+    # obligations independently before attributing that pressure to a gate.
+    custody = {**evidence, "memory_violation": None}
+    if gate.cargo_target_access is CargoTargetAccess.NONE:
+        custody["cargo_incremental_quarantine"] = None
+    if _guard_closure_failure(
+        custody, _admitted_linker_helpers(runtime.toolchain_policies)
+    ):
+        return None
+    return max(violation.rss_kb * 1024, outcome.peak_rss_bytes or 0)
+
+
 def _observe_attempt(
     runtime: GateRuntime,
     gate: SelectedGate,
@@ -1789,22 +1825,32 @@ def _run_heavy_batches(
     postsubmit = runtime.mode is LandingMode.POSTSUBMIT and try_run is None
     from collections import deque
 
-    pending = deque(
-        (batch, demand, False)
+    pending: deque[
+        tuple[list[tuple[int, SelectedGate]], host_capacity.Demand | None, int | None]
+    ] = deque(
+        (batch, demand, None)
         for batch, demand in _heavy_gate_batches(heavy, runtime, host_limit)
     )
 
-    def replay(ordinal: int, gate: SelectedGate, peak: int) -> None:
+    def replay(
+        ordinal: int, gate: SelectedGate, peak: int, lease: Lease | None
+    ) -> None:
         declared = _gate_work_demand(
             gate, runtime.repo, 1, runtime.observations.get(gate)
         )
-        required = max(declared.memory_bytes, GateObservation(peak, None).budget_bytes)
-        pending.appendleft(([(ordinal, gate)], host_capacity.Demand(1, required), True))
+        # A block may overshoot its grant between guard samples. That
+        # aggregate peak is not a minimum for a one-worker replay. Reserve
+        # headroom only up to the prior grant, keeping the declared floor.
+        required = declared.memory_bytes
+        if lease is not None and lease.limit_bytes is not None:
+            target = GateObservation(peak, None).budget_bytes
+            required = max(required, min(target, lease.limit_bytes))
+        pending.appendleft(([(ordinal, gate)], host_capacity.Demand(1, required), peak))
 
     for ordinal, gate, peak in reversed(initial_replays):
-        replay(ordinal, gate, peak)
+        replay(ordinal, gate, peak, runtime.host_lease)
     while pending:
-        batch, demand, replaying = pending.popleft()
+        batch, demand, first_peak = pending.popleft()
         _check_cancellation(runtime)
         limit = runtime.admission_timeout
         deadline = time.monotonic() + limit if limit is not None else None
@@ -1886,20 +1932,49 @@ def _run_heavy_batches(
                     )
                     break
                 except GateMemoryPressure as stop:
-                    if (
-                        not postsubmit
-                        or replaying
-                        or runtime.cancelled()
-                        or not stop.peaks
-                    ):
+                    if not postsubmit or runtime.cancelled() or not stop.peaks:
                         raise
+                    if first_peak is not None:
+                        # A replay holds its own grant and runs one gate. Preserve
+                        # that whole gate even when its JUnit was never written.
+                        from tools.landing_verdicts import (
+                            GateMemoryStop,
+                            record_memory_stop,
+                        )
+
+                        ((ordinal, gate),) = remaining
+                        if (
+                            not keep_going
+                            or runtime.observation_commit is None
+                            or set(stop.peaks) != {ordinal}
+                            or gate.command == prebuild
+                        ):
+                            raise
+                        record_memory_stop(
+                            gate,
+                            ordinal,
+                            attempt.output_dir,
+                            runtime.observation_commit,
+                            GateMemoryStop(
+                                first_peak,
+                                stop.peaks[ordinal],
+                                gate.differential
+                                or gate_runs_pytest(gate, repo=runtime.repo),
+                            ),
+                        )
+                        failure = CandidateFailure(str(stop))
+                        failure.shown = stop.shown
+                        failures.append(failure)
+                        break
                     waiting = [(o, g) for o, g in remaining if g not in runtime.passed]
                     siblings = [(o, g) for o, g in waiting if o not in stop.peaks]
                     if siblings:
-                        pending.appendleft((siblings, demand, False))
+                        pending.appendleft((siblings, demand, None))
                     for ordinal, gate in reversed(waiting):
                         if ordinal in stop.peaks:
-                            replay(ordinal, gate, stop.peaks[ordinal])
+                            replay(
+                                ordinal, gate, stop.peaks[ordinal], admitted.host_lease
+                            )
                     break
                 except GateFailure as failure:
                     if collect and failure.clean_closure:
@@ -2571,19 +2646,14 @@ def _run_serial_gate(
         limit = runtime.admission_timeout
         bound = f"{limit:g} s " if limit is not None else ""
         raise GateDeadline(f"gate reached its {bound}deadline: {shown}")
-    guard = outcome.guard_result
     if (
         not collection
         and runtime.mode is LandingMode.POSTSUBMIT
-        and guard.descendants_closed is True
-        and guard.violation is not None
-        and guard.infrastructure_failure is None
-        and not guard.cancelled
+        and (peak := _closed_memory_peak(outcome, classified, gate, runtime))
+        is not None
     ):
         raise GateMemoryPressure(
-            str(classified["failure_reason"]),
-            (shown,),
-            {ordinal: max(guard.violation.rss_kb * 1024, outcome.peak_rss_bytes or 0)},
+            str(classified["failure_reason"]), (shown,), {ordinal: peak}
         )
     if verdict not in (GateVerdict.PASSED, GateVerdict.FAILED):
         raise DriverError(f"gate runner stopped: {classified['failure_reason']}")
@@ -2593,7 +2663,7 @@ def _run_serial_gate(
         sys.stderr.flush()
         timings = [*gate_seconds, (elapsed, shown)] if collection else gate_seconds
         failure = gate_failure(rc, elapsed, shown, timings, record, outcome)
-        failure.clean_closure = guard.descendants_closed is True
+        failure.clean_closure = outcome.guard_result.descendants_closed is True
         raise failure
     if not collection:
         runtime.passed.append(gate)
@@ -3258,16 +3328,10 @@ def _run_executor_block(
         if verdict in (GateVerdict.REFUSED, GateVerdict.FAILED):
             if verdict is GateVerdict.REFUSED:
                 control_failures.append(f"at {shown}: {record.get('failure_reason')}")
-                guard = record.get("guard_outcome") or {}
-                if (
-                    guard.get("memory_violation") is not None
-                    and outcome.guard_result.descendants_closed is True
-                ):
+                peak = _closed_memory_peak(outcome, record, command.gate, runtime)
+                if peak is not None:
                     memory_stops.append(shown)
-                    if (violation := outcome.guard_result.violation) is not None:
-                        peaks[command.ordinal] = max(
-                            violation.rss_kb * 1024, outcome.peak_rss_bytes or 0
-                        )
+                    peaks[command.ordinal] = peak
             else:
                 failed.append(shown)
             continue
