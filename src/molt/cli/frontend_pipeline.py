@@ -750,7 +750,6 @@ def _prepare_frontend_stage_state(
             target=target,
             target_python=prepared_build_config.target_python,
             target_sys_platform=prepared_build_config.target_sys_platform,
-            stdlib_profile=stdlib_profile,
             include_modules=include_modules,
             runtime_import_machinery=RuntimeImportMachinery.for_build(
                 target, prepared_build_config.codegen.wasm_profile

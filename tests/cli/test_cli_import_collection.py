@@ -1793,18 +1793,23 @@ def test_build_request_carries_flag_and_config_include_modules() -> None:
 
 
 @pytest.mark.parametrize("profile", cli_config_resolution.STDLIB_PROFILE_CHOICES)
-def test_every_stdlib_profile_resolves_its_whole_core_set(profile: str) -> None:
-    # The compiler's stage refuses a core root without source (R3), so every
-    # profile's core set must resolve from the bundled stdlib.
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    core = cli_module_stdlib_policy._core_stdlib_module_names_for_profile(profile)
+def test_every_stdlib_profile_resolves_its_whole_core_set(
+    profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Ambient artifact selection must never change the source roots.
+    monkeypatch.setenv(cli_config_resolution.MOLT_STDLIB_PROFILE_ENV, profile)
+    roots = [
+        cli_module_resolution._stdlib_root_path(),
+        cli_module_graph._upstream_lib(_DEFAULT_TARGET_PYTHON_VERSION).lib,
+    ]
+    core = cli_module_stdlib_policy._core_stdlib_module_names()
     assert core
     topology = cli_module_resolution.PythonImportTopology()
     unresolved = [
         name
         for name in core
         if cli_module_resolution._resolve_module_path(
-            name, [stdlib_root], import_topology=topology
+            name, roots, import_topology=topology
         )
         is None
     ]

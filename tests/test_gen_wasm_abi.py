@@ -3135,10 +3135,9 @@ def test_pure_profile_keeps_every_intrinsic_core_stdlib_modules_require() -> Non
         export: import_name for import_name, export in WASM_RUNTIME_IMPORT_EXPORT_NAMES
     }
 
-    from molt.cli.config_resolution import DEFAULT_STDLIB_PROFILE
     from molt.cli.module_graph import _upstream_lib
     from molt.cli.module_import_scanner import _RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
-    from molt.cli.module_stdlib_policy import _core_stdlib_module_names_for_profile
+    from molt.cli.module_stdlib_policy import _core_stdlib_module_names
     from molt.cli.module_resolution import _resolve_module_path, _stdlib_root_path
     from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
@@ -3146,7 +3145,7 @@ def test_pure_profile_keeps_every_intrinsic_core_stdlib_modules_require() -> Non
     # runtime-support modules covered by this ABI check.
     roots = [_stdlib_root_path(), _upstream_lib(_DEFAULT_TARGET_PYTHON_VERSION).lib]
     core_modules = {
-        *_core_stdlib_module_names_for_profile(DEFAULT_STDLIB_PROFILE),
+        *_core_stdlib_module_names(),
         *_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES,
         "__future__",
         "_sitebuiltins",

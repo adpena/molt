@@ -4,10 +4,6 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from molt._python_release_generated import STDLIB_PREPATH_BY_TARGET
-from molt.cli.config_resolution import (
-    AUTO_STDLIB_PROFILE,
-    DEFAULT_STDLIB_PROFILE,
-)
 from molt.cli import module_resolution as _module_resolution
 from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION, TargetPythonVersion
@@ -25,34 +21,12 @@ def _stdlib_allowlist(
     }
 
 
-# Object's universally published reduction methods acquire copyreg lazily.
-# Admit the initializer without adding an eager import to program startup.
-_CORE_STDLIB_MODULES_MICRO = (
-    "builtins",
-    "sys",
-    "copyreg",
-)
-
-
-_CORE_STDLIB_MODULES_FULL = (
-    *_CORE_STDLIB_MODULES_MICRO,
-    "types",
-    "importlib",
-    "importlib.util",
-    "importlib.machinery",
-)
-
-
-def _core_stdlib_module_names_for_profile(
-    stdlib_profile: str | None,
-) -> tuple[str, ...]:
+def _core_stdlib_module_names() -> tuple[str, ...]:
+    """Core providers are independent of the runtime artifact tier."""
     from molt.builtin_callables import BUILTIN_FUNC_SPECS
 
-    profile = stdlib_profile or DEFAULT_STDLIB_PROFILE
-    if profile in {AUTO_STDLIB_PROFILE, "micro", "edge", "standard", "server"}:
-        core = _CORE_STDLIB_MODULES_MICRO
-    else:
-        core = _CORE_STDLIB_MODULES_FULL
+    # The published reduction methods can acquire copyreg lazily.
+    core = ("builtins", "sys", "copyreg")
     # Native public callables retain their real provider module. Include those
     # initializers in the module inventory without emitting an eager import.
     # Runtime publication initializes a provider only when the target resolver
