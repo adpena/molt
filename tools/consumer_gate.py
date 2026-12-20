@@ -70,10 +70,9 @@ _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_DEV_TEST")
 # three times that is a hang, not a slow suite. pytest's
 # ``faulthandler_timeout`` (pyproject) dumps the stuck test's stacks first.
 IMPORTER_RUN_TIMEOUT_S = 1800
-# Each rerun (alone, then on the base) runs at most RERUN_LIMIT tests, about a
-# minute each alone under load. Unbounded, the base rerun's hung backend
-# daemon held the host slot for 41 minutes on 2026-11-18, the same queueing
-# the importer bound above was added for.
+# Each rerun uses one process with a time budget. In 2026-11 a hung base
+# backend held its slot for 41 minutes. A count limit hid 15 failures on
+# 2026-12-19 even though their entire original shard took under 3 minutes.
 RERUN_TIMEOUT_S = 600
 
 SCHEMA = "molt.consumer-receipt.v1"
@@ -1159,9 +1158,12 @@ def run(
                     preexisting.extend(known)
                     failed = known != still_failing
         if failed:
+            # An unreadable rerun report names no ids; the receipt still names
+            # every failed test the first report holds.
             return refuse(
                 "consumer-gate: importer tests failed",
-                failed_tests=[t for t in still_failing if t not in preexisting],
+                failed_tests=[t for t in still_failing if t not in preexisting]
+                or list(_failed_node_ids(root, report) or ()),
             )
         try:
             refused = _slow_alone(
@@ -1365,8 +1367,8 @@ def _run_importers_on_farm(
     return run, reports, command
 
 
-# More failures than this are a broken change, not load: no rerun.
-RERUN_LIMIT = 10
+# Slow cases each require their own isolated timing.
+SLOW_RERUN_LIMIT = 10
 
 
 # AGENTS.md: a test whose median is 60 s or more is marked `slow` and runs in
@@ -1468,9 +1470,9 @@ def _slow_alone(root: Path, cases: list[str], env: Mapping[str, str]) -> list[st
 
     if not cases:
         return []
-    if len(cases) > RERUN_LIMIT:
+    if len(cases) > SLOW_RERUN_LIMIT:
         raise DriverError(
-            f"{len(cases)} slow cases exceed the rerun limit of {RERUN_LIMIT}, "
+            f"{len(cases)} slow cases exceed the rerun limit of {SLOW_RERUN_LIMIT}, "
             "no isolated times measured"
         )
     ids = [
@@ -1506,10 +1508,9 @@ def _rerun_failures_alone(
     """Rerun the failed tests once, alone and in order, as the landing reruns
     a failed gate alone (Chromium's retry rule). Return the tests that passed
     alone (None when any still fails) and the tests that still fail; an
-    unreadable report or more failures than RERUN_LIMIT still fail as a whole
-    (no ids, no base retry)."""
+    unreadable report still fails as a whole (no ids, no base retry)."""
     ids = _failed_node_ids(root, report)
-    if not ids or len(ids) > RERUN_LIMIT:
+    if not ids:
         return None, []
     print(f"consumer-gate: rerunning {len(ids)} failed test(s) alone once", flush=True)
     alone = report.with_suffix(".alone.xml")

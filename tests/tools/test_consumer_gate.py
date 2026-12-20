@@ -391,7 +391,7 @@ def test_an_unmarked_test_past_the_refusal_limit_leaves_no_receipt(
     assert consumer_gate.run(repo, paths, pytest_args=["-p", "no:cacheprovider"]) == 1
     assert "0 s or more again alone; no receipt" in capsys.readouterr().err
     assert consumer_gate.check(repo, paths) == 1
-    monkeypatch.setattr(consumer_gate, "RERUN_LIMIT", 0)
+    monkeypatch.setattr(consumer_gate, "SLOW_RERUN_LIMIT", 0)
     assert consumer_gate.run(repo, paths, pytest_args=["-p", "no:cacheprovider"]) == 1
     diagnostic = capsys.readouterr().err
     assert "no isolated times measured" in diagnostic
@@ -1403,8 +1403,11 @@ def test_a_test_failing_on_the_base_too_is_main_red_not_the_changes(
     # change broad enough to select them, so nothing touching dx.py could be
     # committed. Chromium's "without patch" retry: a failure the base commit
     # reproduces is main's defect, recorded, and does not block the change.
+    # The old ten-case limit discarded the entire failing shard.
+    names = [f"test_value_{n}" for n in range(11)]
     (repo / "tests/test_lib.py").write_text(
-        "def test_value():\n    assert False, 'red on main'\n", encoding="utf-8"
+        "".join(f"def {name}():\n    assert False, 'red on main'\n" for name in names),
+        encoding="utf-8",
     )
     _commit(repo, "main is red")
     _graph(monkeypatch, ("tests/test_lib.py",))
@@ -1414,14 +1417,16 @@ def test_a_test_failing_on_the_base_too_is_main_red_not_the_changes(
     assert (
         capsys.readouterr()
         .out.splitlines()[-1]
-        .startswith("consumer-gate: MAIN IS RED: 1 test(s) fail on ")
+        .startswith("consumer-gate: MAIN IS RED: 11 test(s) fail on ")
     )
     receipt = json.loads(
         consumer_gate.receipt_path(
             repo, consumer_gate.commit_tree(repo, paths)
         ).read_text(encoding="utf-8")
     )
-    assert receipt["preexisting_failures"] == ["tests/test_lib.py::test_value"]
+    assert receipt["preexisting_failures"] == [
+        f"tests/test_lib.py::{name}" for name in names
+    ]
     assert receipt["flaky_reruns"] is None
     # The temporary base worktree is gone.
     assert len(_git(repo, "worktree", "list").splitlines()) == 1
@@ -1453,7 +1458,7 @@ def test_a_hung_base_rerun_is_stopped_and_proves_no_main_defect(
     assert len(_git(repo, "worktree", "list").splitlines()) == 1
 
 
-def test_retry_budget_counts_each_failing_junit_node_once(tmp_path: Path) -> None:
+def test_failed_node_ids_count_each_junit_node_once(tmp_path: Path) -> None:
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests/test_lib.py").touch()
     report = tmp_path / "importers.xml"
@@ -1471,7 +1476,6 @@ def test_retry_budget_counts_each_failing_junit_node_once(tmp_path: Path) -> Non
     assert consumer_gate._failed_node_ids(tmp_path, report) == [
         f"tests/test_lib.py::{name}" for name in names
     ]
-    assert consumer_gate._rerun_failures_alone(tmp_path, report, {}) == (None, [])
 
 
 def test_the_owners_bypass_runs_static_gates_and_own_tests_and_records_the_rest(
