@@ -2154,10 +2154,9 @@ def select_landing_gates(
         ) from exc
     if red:
         # A red main's failures that the precheck misses run here: its
-        # failing tests as one pytest gate, each failed gate as itself. A test
-        # whose file this landing deletes is fixed by the deletion. They join
-        # after binding: a recorded gate already carries the base it failed
-        # on, and it reruns on that base.
+        # live tests as one pytest gate, each failed gate as itself. Only
+        # landing_verdicts.decide can discharge absent tests on the exact base.
+        # Join after binding so each recorded gate reruns on its original base.
         gates = [gate.bind_backend_profile(profile) for gate in gates]
         gates.extend(
             red_failure_gates(

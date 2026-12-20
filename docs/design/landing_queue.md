@@ -390,6 +390,17 @@ as in [incremental regression test selection](https://arxiv.org/abs/2410.21798).
 The existing graph supplies the evidence. Git (GPL-2.0) supplies the diff
 and trailers through its command line. No external implementation is copied.
 
+A closed postsubmit differential with a recorded program timeout creates
+a base obligation for that gate on its actual execution cell. A repeat
+timeout is undecided. The same gate must pass there and report a pass
+for each failed program, including any other failures in a mixed run.
+The queue reads these observations only from a complete decisive verdict.
+A killed worker, incomplete report or unavailable cell supplies no evidence.
+The distinction matters because [timeout flakiness](https://arxiv.org/abs/2402.05223)
+makes equal time limits ambiguous. The [Bazel test contract](https://bazel.build/reference/test-encyclopedia)
+also treats an exceeded deadline as a failed test. Molt uses its own
+differential records and imports no external code.
+
 To qualify a partial repair, hold further landings until postsubmit has issued a complete verdict for that exact base.
 
 The pre-push check independently validates the base and strict subset in a

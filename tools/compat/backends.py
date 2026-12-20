@@ -274,6 +274,24 @@ class TirObservation:
         return cls(0, (), None, reason)
 
 
+def _json_build_errors(stdout: str | None) -> list[str]:
+    """The `errors` of a failed `molt build --json` envelope, else none."""
+    try:
+        payload = json.loads(stdout or "")
+    except json.JSONDecodeError:
+        return []
+    if (
+        not isinstance(payload, dict)
+        or payload.get("command") != "build"
+        or payload.get("status") != "error"
+    ):
+        return []
+    errors = payload.get("errors")
+    if not isinstance(errors, list):
+        return []
+    return [error for error in errors if isinstance(error, str)]
+
+
 @dataclass(frozen=True)
 class BackendResult:
     """One backend's outcome for a single test.
@@ -390,13 +408,25 @@ class BackendResult:
             child_stderr=child_stderr,
         )
 
-    def as_build_failure(self, *, detail: str, fallback: str) -> BackendResult:
+    def as_build_failure(
+        self, *, detail: str, fallback: str, json_output: bool = False
+    ) -> BackendResult:
+        # Preserve the compiler's exception before consuming the build envelope.
+        # Guest stdout and guard diagnostics never supply compiler errors.
+        child_stderr = self.child_stderr
+        if json_output and self.returncode and self.stdout:
+            errors = _json_build_errors(self.stdout)
+            if errors:
+                child_stderr = "\n".join(
+                    part for part in (child_stderr, *errors) if part
+                )
         diagnostics = "\n".join(
             part for part in (self.stdout or "", self.stderr) if part
         )
         return replace(
             self,
             stdout=None,
+            child_stderr=child_stderr,
             stderr=diagnostics or fallback,
             returncode=self.returncode if self.returncode != 0 else 1,
             build_failed=True,
@@ -1483,6 +1513,7 @@ class JitAdapter:
             return build.as_build_failure(
                 detail="jit build produced no JIT image",
                 fallback="jit build failed",
+                json_output=True,
             )
         receipt = out_dir / "jit-start-receipt.json"
         run = _guarded_run(

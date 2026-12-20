@@ -5795,9 +5795,17 @@ def test_scratch_rules_have_independent_mutation_oracles(tmp_path, monkeypatch, 
             test_scratch_live_custody_keeps_an_old_root(tmp_path, protection)
 
 
+@pytest.fixture
+def sdk_environment(tmp_path: Path) -> dict[str, str]:
+    # The SDK must live outside the artifact root even in an unbound farm clone.
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    return {dx.ARTIFACT_ROOT_ENV: str(root)}
+
+
 @pytest.mark.parametrize("selector", ["MOLT_LLVM_PREFIX", "LLVM_SYS"])
 def test_external_llvm_use_writes_only_admitted_control_files(
-    tmp_path: Path, selector: str
+    tmp_path: Path, selector: str, sdk_environment: dict[str, str]
 ) -> None:
     from molt.checkout_state import checkout_state_control_claims, toolchain_state_use
     from molt.dx import storage_write_check
@@ -5812,7 +5820,7 @@ def test_external_llvm_use_writes_only_admitted_control_files(
         "MOLT_LLVM_PREFIX": "MOLT_LLVM_PREFIX",
         "LLVM_SYS": pin.env_var,
     }[selector]
-    environment = {name: str(prefix)}
+    environment = {**sdk_environment, name: str(prefix)}
     with (
         storage_write_check(ROOT, environment),
         toolchain_state_use((prefix,), create=True),
@@ -5828,6 +5836,7 @@ def test_external_llvm_use_writes_only_admitted_control_files(
 
 def test_an_explicit_wasi_sdk_use_writes_only_admitted_control_files(
     tmp_path: Path,
+    sdk_environment: dict[str, str],
 ) -> None:
     """CI selects its WASI SDK by WASI_SDK_PATH under the runner's temp
     directory, outside the artifact root. Reading it stamps its use; every
@@ -5840,7 +5849,7 @@ def test_an_explicit_wasi_sdk_use_writes_only_admitted_control_files(
     toolchains = tmp_path / "runner-temp/molt-toolchains"
     prefix = toolchains / "toolchains/wasi-sdk-34.0-x86_64-linux-d34e38d01e428fe3"
     (prefix / "sdk").mkdir(parents=True)
-    environment = {"WASI_SDK_PATH": str(prefix / "sdk")}
+    environment = {**sdk_environment, "WASI_SDK_PATH": str(prefix / "sdk")}
     with (
         storage_write_check(ROOT, environment),
         toolchain_state_use((prefix,), create=True),

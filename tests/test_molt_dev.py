@@ -9973,7 +9973,7 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     from dataclasses import replace
 
     from tools import landing_verdicts as admission, molt_dev_queue as queue
-    from tools.molt_dev_policy import main_failures, red_test_gate
+    from tools.molt_dev_policy import LandingMode, main_failures, red_test_gate
 
     one, two = "tests/test_x.py::test_one", "tests/test_x.py::test_two"
     gate = red_test_gate([one, two])
@@ -10001,6 +10001,7 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
             passed=False,
             returncode=1,
             pytest=True,
+            mode=LandingMode.POSTSUBMIT if commit == "base" else LandingMode.PRESUBMIT,
         )
         return tuple(admission.recorded_units(directory, commit))
 
@@ -10044,6 +10045,95 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
         is admission.Outcome.UNDECIDED
     )
     assert check((replace(fixed[0], cell="another"),)) is admission.Outcome.UNDECIDED
+
+
+def test_a_differential_timeout_needs_a_pass_on_its_own_cell(tmp_path: Path) -> None:
+    """A mixed timeout and mismatch cannot disappear by matching or skipping."""
+    from dataclasses import replace
+
+    from tools.landing_receipt import LandingBackendCargoProfile
+    from tools import landing_verdicts as admission, molt_dev_queue as queue
+    from tools.molt_dev_policy import LandingMode, SelectedGate, failed_gate
+
+    gate = SelectedGate(
+        "python tests/molt_diff.py a.py b.py",
+        ("python", "rustc", "cargo"),
+        backend=True,
+    ).bind_backend_profile(LandingBackendCargoProfile.RELEASE)
+    paths = queue.QueuePaths.of(tmp_path, primary_checkout=tmp_path)
+    paths.evidence.mkdir(parents=True, exist_ok=True)
+    receipt = paths.evidence / "base.postsubmit-result.json"
+    receipt.write_text(
+        json.dumps(
+            {
+                "schema": queue.POSTSUBMIT_SCHEMA,
+                "status": "red",
+                "finished_at": "2026-12-20T00:00:00+00:00",
+                "commit": "base",
+                "gate_output": str(tmp_path / "base"),
+                "failures": [failed_gate(gate).record()],
+                "failures_complete": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def attempt(commit: str, first: str, second: str) -> tuple[admission.Unit, ...]:
+        directory = tmp_path / commit
+        directory.mkdir()
+        passed = "fail" not in (first, second)
+        rows = [
+            {
+                "record_type": "test",
+                "file": "a.py",
+                "resolved_status": first,
+                "reason_tag": "timeout" if first == "fail" else None,
+            },
+            {"record_type": "test", "file": "b.py", "resolved_status": second},
+        ]
+        (directory / "gate-001.stdout.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+        admission.record_unit(
+            gate,
+            1,
+            directory,
+            repo=tmp_path,
+            output=directory,
+            commit=commit,
+            passed=passed,
+            returncode=0 if passed else 1,
+            pytest=False,
+            mode=LandingMode.POSTSUBMIT if commit == "base" else LandingMode.PRESUBMIT,
+        )
+        return tuple(admission.recorded_units(directory, commit))
+
+    (base,) = attempt("base", "fail", "fail")
+    verdict = queue.main_red_verdict(paths)
+    assert verdict is not None
+    data = json.loads(receipt.read_text(encoding="utf-8"))
+    data["failures_complete"] = False
+    receipt.write_text(json.dumps(data), encoding="utf-8")
+    incomplete = queue.main_red_verdict(paths)
+    assert incomplete is not None and not incomplete.observations
+    (failure,) = verdict.observations
+    assert failure.observation == admission.GateTimeout(("a.py",), ("b.py",))
+    assert not base.covers(failure)
+    assert not attempt("again", "fail", "fail")
+    (skipped,) = attempt("skip", "pass", "skip")
+    (ok,) = attempt("ok", "pass", "pass")
+    for unit in (skipped, replace(ok, cell="another cell"), base, ok):
+        result = admission.decide(
+            base="base",
+            verdict=verdict,
+            failed=(gate,) if unit.failures else (),
+            uncovered=(),
+            absent={},
+            observations=(unit,),
+        )
+        assert result.outcome is (
+            admission.Outcome.LANDED if unit is ok else admission.Outcome.UNDECIDED
+        )
 
 
 def test_a_red_main_stop_names_the_controller_bootstrap_only_for_controller_sources(
