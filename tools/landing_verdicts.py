@@ -331,6 +331,7 @@ def compare_selection(
             baseline = precheck_landing(
                 type(git)(root),
                 root,
+                controller_repo=git.repo,
                 head=base,
                 upstream=base,
                 session_id=session_id,
@@ -616,20 +617,11 @@ def _write_unit(
     called: list[str],
 ) -> None:
     from molt.file_publication import atomic_write_bytes
-    from molt.native_target import resolve_native_target_spec
 
-    cell = json.dumps(
-        [
-            resolve_native_target_spec(None).triple,
-            platform.python_version(),
-            gate.backend_profile,
-            gate.cells,
-        ]
-    )
     record = {
         "commit": commit,
         "gate": gate.record(),
-        "cell": cell,
+        "cell": _execution_cell(gate),
         "kind": kind,
         "failed": failures,
         "passed": called,
@@ -638,6 +630,47 @@ def _write_unit(
         directory / f"{name}.failure-units.json",
         json.dumps(record, sort_keys=True).encode(),
     )
+
+
+def _execution_cell(gate: SelectedGate) -> str:
+    from molt.native_target import resolve_native_target_spec
+
+    return json.dumps(
+        [
+            resolve_native_target_spec(None).triple,
+            platform.python_version(),
+            gate.backend_profile,
+            gate.cells,
+        ]
+    )
+
+
+def restore_pass_unit(
+    record: object, gate: SelectedGate, commit: str, directory: Path, ordinal: int
+) -> bool:
+    """A shared result key alone cannot prove execution on this exact revision."""
+    from molt.file_publication import atomic_write_bytes
+
+    if not isinstance(record, dict) or record.get("commit") != commit:
+        return False
+    if record.get("failed") != [] or record.get("cell") != _execution_cell(gate):
+        return False
+    called = record.get("passed")
+    if not isinstance(called, list) or not all(
+        isinstance(node, str) for node in called
+    ):
+        return False
+    try:
+        if SelectedGate.from_record(record["gate"]) != gate:
+            return False
+        FailureKind(record["kind"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    atomic_write_bytes(
+        directory / f"gate-{ordinal:03d}.failure-units.json",
+        json.dumps(record, sort_keys=True).encode(),
+    )
+    return True
 
 
 def _read_observation(value: str | dict[str, object]) -> str | ResourceObservation:

@@ -487,6 +487,7 @@ def precheck_landing(
     session_id: str,
     budget: PrecheckBudget | None = None,
     request: PrecheckMode | Replay,
+    controller_repo: Path | None = None,
     carry_prior: (
         Callable[[list[SelectedGate]], tuple[list[SelectedGate], list[dict]]] | None
     ) = None,
@@ -502,7 +503,13 @@ def precheck_landing(
     comparison against the exact base. Replay uses those commands with
     the same profiles. Deferred gates remain with postsubmit.
     """
-    mode = PrecheckMode.REPAIR if isinstance(request, Replay) else request
+    if isinstance(request, Replay):
+        if controller_repo is None:
+            raise ValueError("base replay requires the candidate controller")
+        mode = PrecheckMode.REPAIR
+    else:
+        controller_repo = repo
+        mode = request
     drv = _driver()
     from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
     from tools.cross_run import FarmPurpose
@@ -718,8 +725,10 @@ def precheck_landing(
             drv._assert_integration_source(git, head)
             runner = run_remote_keep_going if mode.collect_all else run_remote
             try:
+                # The worker's observation protocol belongs to the controller.
+                # The separately pinned head selects the tested source tree.
                 farm = runner(
-                    repo,
+                    controller_repo,
                     head,
                     remote,
                     config=config,

@@ -339,6 +339,9 @@ red or awaiting a verdict since its last green commit, fast landing and
 the queue select the candidate's affected work once. Static checks must
 pass on the candidate. Run the trials on the candidate and on a detached
 checkout of its exact upstream commit under the same landing deadline.
+The same worker controller writes both sides' observations. A cached pass
+can serve a comparison only with its closed observation for the exact
+commit, gate and execution cell. A missing observation requires execution.
 Include the base tests of deleted files and the old cases in edited files.
 An unrelated postsubmit failure does not expand the selection. Main moving
 invalidates the comparison.

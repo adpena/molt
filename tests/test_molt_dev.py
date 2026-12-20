@@ -10175,6 +10175,56 @@ def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
     assert stop["request"]["branch"] == "codex/fast-broken"
 
 
+def test_comparison_cache_requires_the_closed_pass_on_its_own_commit(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+    from tools import landing_verdicts, molt_dev_gates as gates
+    from tools.molt_dev_policy import LandingMode, red_test_gate
+
+    node = "tests/test_example.py::test_value"
+    gate = red_test_gate([node])
+    runtime = replace(
+        _heavy_runtime(gates, tmp_path, [gate], None),
+        result_cache=tmp_path / "cache",
+        observation_commit="0" * 40,
+    )
+    command = gates._local_command(1, gate, "cell", repo=tmp_path)
+    source = tmp_path / "source"
+    source.mkdir()
+    stdout = source / "gate-001.stdout.log"
+    stdout.write_text("ok", encoding="utf-8")
+    _junit_report(gates.junit_path(source, 1), {node: "passed"})
+    key = "f" * 64
+    record = {"stdout_path": str(stdout)}
+    target = tmp_path / "target"
+    gates._record_gate_pass(key, command, runtime, 1.0, record)
+    assert not gates._reuse_pass(2, gate, key, runtime, [], target)
+    landing_verdicts.record_unit(
+        gate,
+        1,
+        source,
+        repo=tmp_path,
+        output=source,
+        commit="0" * 40,
+        passed=True,
+        returncode=0,
+        pytest=True,
+        mode=LandingMode.PRESUBMIT,
+    )
+    gates._record_gate_pass(key, command, runtime, 1.0, record)
+    moved = replace(runtime, observation_commit="1" * 40)
+    assert not gates._reuse_pass(2, gate, key, moved, [], target)
+    assert not target.exists() and not runtime.passed
+    assert gates._reuse_pass(2, gate, key, runtime, [], target)
+    (unit,) = landing_verdicts.recorded_units(target, "0" * 40)
+    assert unit.gate == gate and unit.passed_tests == {node} and not unit.failures
+    assert (
+        gates.junit_path(target, 2).read_bytes()
+        == gates.junit_path(source, 1).read_bytes()
+    )
+
+
 def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     tmp_path: Path,
 ) -> None:

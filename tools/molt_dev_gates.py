@@ -2836,6 +2836,19 @@ def _reuse_pass(
     logs = gate_logs(gate, stdout)
     if not logs.keys() <= set(record.get("logs", ())):
         return False
+    if runtime.observation_commit is not None and runtime.mode is LandingMode.PRESUBMIT:
+        from tools.landing_verdicts import restore_pass_unit
+
+        source = record.get("source")
+        if (
+            not isinstance(source, dict)
+            or source.get("commit") != runtime.observation_commit
+        ):
+            return False
+        if not restore_pass_unit(
+            record.get("result"), gate, runtime.observation_commit, log_dir, ordinal
+        ):
+            return False
     gate_result_cache.restore_logs(
         record, {**logs, "junit.xml": junit_path(log_dir, ordinal)}
     )
@@ -2860,6 +2873,7 @@ def _record_gate_pass(
     if key is None or runtime.result_cache is None:
         return
     stdout = Path(record["stdout_path"])
+    unit = stdout.with_name(f"gate-{command.ordinal:03d}.failure-units.json")
     gate_result_cache.record_pass(
         key,
         display(command.gate.command),
@@ -2870,6 +2884,7 @@ def _record_gate_pass(
             "junit.xml": junit_path(stdout.parent, command.ordinal),
         },
         runtime.result_cache,
+        result=json.loads(unit.read_bytes()) if unit.is_file() else None,
     )
 
 
