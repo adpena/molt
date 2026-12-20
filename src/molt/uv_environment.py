@@ -18,6 +18,9 @@ import os
 import re
 import shutil
 import stat
+import platform
+import sys
+import tempfile
 import time
 import tomllib
 from collections.abc import Mapping, Sequence
@@ -226,7 +229,90 @@ def _table_entry(document: Mapping[str, object], path: Sequence[str]) -> object:
     return value
 
 
-def lock_digest(checkout: Path) -> str:
+@dataclass(frozen=True, slots=True)
+class _Launcher:
+    manifest: Path
+    binary: str
+
+    def identity(self, checkout: Path) -> str:
+        from molt.cli.cargo_source_closure import (
+            _cargo_crate_source_closure,
+            _project_cargo_locked_dependencies,
+        )
+        from molt.source_admission import admitted_source_files
+
+        crate = self.manifest.parent
+        sources = _cargo_crate_source_closure(
+            project_root=checkout,
+            crate_root=crate,
+            crate_features=(),
+            extra_source_paths=(
+                checkout / "Cargo.toml",
+                checkout / ".cargo/config.toml",
+                checkout / "rust-toolchain.toml",
+            ),
+        )
+        return canonical_json_sha256(
+            {
+                "binary": self.binary,
+                "profile": "release",
+                "host": (sys.platform, platform.machine()),
+                "dependencies": _project_cargo_locked_dependencies(checkout, crate),
+                "sources": {
+                    path.relative_to(checkout).as_posix(): hashlib.sha256(
+                        path.read_bytes()
+                    ).hexdigest()
+                    for path in admitted_source_files(sources)
+                },
+            }
+        )
+
+    def provision(self, checkout: Path, root: Path, env: ProcessEnvironment) -> None:
+        from molt.cargo_execution_policy import admit_cargo_build
+
+        command = [
+            "cargo",
+            "build",
+            "--locked",
+            "--offline",
+            "--release",
+            "--manifest-path",
+            str(self.manifest),
+            "--bin",
+            self.binary,
+            "--message-format=json-render-diagnostics",
+        ]
+        try:
+            admit_cargo_build(command, cwd=checkout, env=env)
+        except ValueError as exc:  # DiskCapacityError, or an inconsistent target
+            raise UvEnvironmentError(
+                f"managed native launcher build not started: {exc}"
+            ) from exc
+        messages = _run(
+            command,
+            checkout=checkout,
+            env=env,
+            what="managed native launcher build",
+        )
+        artifacts = [
+            Path(row["executable"])
+            for line in messages.splitlines()
+            if (row := json.loads(line)).get("reason") == "compiler-artifact"
+            and row["target"]["name"] == self.binary
+            and row.get("executable")
+        ]
+        if len(artifacts) != 1:
+            raise UvEnvironmentError("Cargo did not identify one native launcher")
+        destination = python_path(root).with_name(artifacts[0].name)
+        # Only the unpublished environment is writable. A failed publication
+        # never updates a finished environment or the Cargo product.
+        with tempfile.TemporaryDirectory(dir=root) as staging:
+            copy = Path(staging) / destination.name
+            shutil.copy2(artifacts[0], copy)
+            copy.replace(destination)
+
+
+def _image_inputs(checkout: Path) -> tuple[str, _Launcher | None]:
     """The digest of everything that decides an environment's contents."""
     try:
         lock = (checkout / "uv.lock").read_bytes()
@@ -245,7 +331,20 @@ def lock_digest(checkout: Path) -> str:
         }
     digest = hashlib.sha256(lock)
     digest.update(canonical_json_sha256(declared).encode("ascii"))
-    return digest.hexdigest()
+    # The installed command declaration also owns the managed image.
+    bins = _table_entry(pyproject, ("tool", "setuptools-rust", "bins"))
+    if not bins:
+        return digest.hexdigest(), None
+    if not isinstance(bins, list) or len(bins) != 1:
+        raise UvEnvironmentError("expected one native command declaration")
+    item = bins[0]
+    launcher = _Launcher(checkout / item["path"], item["target"])
+    digest.update(launcher.identity(checkout).encode("ascii"))
+    return digest.hexdigest(), launcher
+
+
+def lock_digest(checkout: Path) -> str:
+    return _image_inputs(checkout)[0]
 
 
 def environments_root(checkout: Path, environ: Mapping[str, str]) -> Path:
@@ -268,9 +367,13 @@ def environment_root(
     checkout: Path, key: EnvironmentKey, environ: Mapping[str, str]
 ) -> Path:
     """Where ``key``'s environment for ``checkout``'s lock lives."""
-    return environments_root(checkout, environ) / (
-        f"{key.component}-{lock_digest(checkout)[:16]}"
-    )
+    return _image_root(checkout, key, environ, lock_digest(checkout))
+
+
+def _image_root(
+    checkout: Path, key: EnvironmentKey, environ: Mapping[str, str], digest: str
+) -> Path:
+    return environments_root(checkout, environ) / f"{key.component}-{digest[:16]}"
 
 
 def python_path(root: Path) -> Path:
@@ -409,7 +512,8 @@ def environment(
     checkout = checkout.expanduser().resolve()
     source = os.environ if environ is None else environ
     key = key or default_key(checkout, source)
-    root = environment_root(checkout, key, source)
+    digest, launcher = _image_inputs(checkout)
+    root = _image_root(checkout, key, source, digest)
     if _note_use(root / RECORD):
         return root
     root.parent.mkdir(parents=True, exist_ok=True)
@@ -445,6 +549,10 @@ def environment(
             raise UvEnvironmentError(
                 f"uv selected CPython {identity.get('version')}, not {key.python}"
             )
+        if launcher is not None:
+            launcher.provision(checkout, root, env)
+        if lock_digest(checkout) != digest:
+            raise UvEnvironmentError("managed image inputs changed during provisioning")
         _set_installation_writable(root, writable=False)
         write_exact(
             root / RECORD,
@@ -452,7 +560,7 @@ def environment(
                 "schema": SCHEMA,
                 "python": key.python,
                 "groups": list(key.groups),
-                "lock_digest": lock_digest(checkout),
+                "lock_digest": digest,
                 "interpreter": identity,
             },
         )
