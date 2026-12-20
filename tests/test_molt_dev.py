@@ -9724,6 +9724,56 @@ def _remote_main(work: Path) -> str:
     return _git(work, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
 
 
+def test_base_replay_refuses_toolchain_drift_before_running(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.landing_verdicts import Outcome, compare_selection
+
+    _, work = origin_and_clone
+    counter = tmp_path / "runs"
+    command = f"echo try >> {shlex.quote(str(counter))}"
+    _publish_policy(work, _try_run_policy(counter, try_gate=command))
+    head = _remote_main(work)
+    candidate = tmp_path / "candidate-tools"
+    other = tmp_path / "other-tools"
+    canonical = drv.gate_environment
+
+    def drift(
+        repo: Path, *, session_id: str, toolchain_root: Path, create_dirs: bool
+    ) -> ProcessEnvironmentBuilder:
+        env = canonical(
+            repo,
+            session_id=session_id,
+            toolchain_root=toolchain_root,
+            create_dirs=create_dirs,
+        )
+        assert Path(env["MOLT_TARGET_ROOT"]) == candidate
+        env["MOLT_TARGET_ROOT"] = str(other)
+        return env
+
+    monkeypatch.setattr(drv, "gate_environment", drift)
+    result = compare_selection(
+        drv.Git(work),
+        base=head,
+        head=head,
+        session_id="drift",
+        toolchain_root=candidate,
+        gates=[SelectedGate(command, ("lane-tool",))],
+        failed=[],
+        outputs=[],
+        incomplete=False,
+        advanced=lambda: False,
+        remaining_seconds=60,
+    )
+    assert result.outcome is Outcome.UNDECIDED
+    assert "toolchain root mismatch" in result.detail
+    assert str(candidate) in result.detail and str(other) in result.detail
+    assert not counter.exists()
+
+
 @pytest.mark.parametrize("red_main", [False, True])
 def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     drv: ModuleType,
@@ -10057,6 +10107,7 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(
         ),
         (("python -m ruff check .", 1.5),),
         outside_precheck=(batch,),
+        toolchain_root=tmp_path,
     )
     receipt = _receipt_for(
         precheck,
@@ -13437,6 +13488,7 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
         PrecheckBudget(60.0),
         (GateRun("static", tmp_path, (ran,)),),
         deferred=(deferred,),
+        toolchain_root=tmp_path,
     )
     assert result.verdict is GateVerdict.PASSED
     table, failed = keep_going_report(result)

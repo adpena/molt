@@ -233,6 +233,7 @@ def compare_selection(
     base: str,
     head: str,
     session_id: str,
+    toolchain_root: Path,
     gates: Sequence[SelectedGate],
     failed: Sequence[SelectedGate],
     outputs: Iterable[Path],
@@ -333,11 +334,13 @@ def compare_selection(
                 head=base,
                 upstream=base,
                 session_id=session_id,
-                request=Replay(tuple(replay)),
+                request=Replay(tuple(replay), toolchain_root),
                 budget=PrecheckBudget(seconds=remaining_seconds),
                 upstream_advanced=advanced,
             )
-            if baseline.refusal or baseline.deferred:
+            if baseline.refusal:
+                return Decision(Outcome.UNDECIDED, baseline.refusal.detail)
+            if baseline.deferred:
                 return Decision(Outcome.UNDECIDED, "incomplete base comparison")
             before = tuple(
                 u for run in baseline.runs for u in recorded_units(run.output_dir, base)

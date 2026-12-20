@@ -151,7 +151,9 @@ def test_keyed_rows_hold_the_landing_rule(
     # attempt, and never ask the farm to repeat an unpinned pass.
     gate = changed_differential_gate(("a.py", "b.py", "c.py"), LandingMode.PRESUBMIT)
     run = GateRun("try-run", tmp_path, (gate,))
-    precheck = PrecheckResult((gate,), None, FAST_LANDING_BUDGET, (run,))
+    precheck = PrecheckResult(
+        (gate,), None, FAST_LANDING_BUDGET, (run,), toolchain_root=tmp_path
+    )
     path = gate_logs(gate, run.log(gate))["results.jsonl"]
     path.write_text(
         "".join(

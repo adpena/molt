@@ -1339,6 +1339,7 @@ def gate_environment(
     *,
     session_id: str,
     create_dirs: bool = True,
+    toolchain_root: Path | None = None,
 ) -> ProcessEnvironmentBuilder:
     """The one baseline environment every landing gate projects from."""
     from molt.memory_guard_paths import STATE_ROOT_ENV, memory_guard_state_root
@@ -1347,6 +1348,8 @@ def gate_environment(
     env = immutable_git_environment(os.environ)
     from molt.dx import RunContext
 
+    if toolchain_root is not None:
+        env["MOLT_TARGET_ROOT"] = str(toolchain_root)
     # Gates receive the same caches, scratch and toolchain selection as every
     # DX child, including shells without a lane env.sh.
     env = ProcessEnvironmentBuilder(
@@ -1873,6 +1876,7 @@ def _integrate_exclusive(
                     base=upstream_before,
                     head=selected_commit,
                     session_id=args.session_id,
+                    toolchain_root=Path(env["MOLT_TARGET_ROOT"]),
                     gates=selected_gates,
                     failed=failed_gates,
                     outputs=evidence_roots,
