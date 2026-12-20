@@ -556,8 +556,7 @@ class GateRuntime:
     passed_logs: dict[str, Path] = field(default_factory=dict)
     # Each gate's last exit code, by shown command.
     exit_codes: dict[str, int | None] = field(default_factory=dict)
-    # keep_going: the clean candidate failures collected so far. Its owner
-    # may share the list to stop a red run early (molt_dev_queue postsubmit).
+    # Clean candidate failures collected so far in keep_going mode.
     failed: list[CandidateFailure] = field(default_factory=list)
     # Where passes are recorded and reused by key (tools/gate_result_cache.py);
     # None runs every gate and records nothing.
@@ -1515,9 +1514,8 @@ def run_selected_gates(
     then lets every gate finish (``collect``), so its receipt still records
     each one for ``tools/gate_yield.py``; the other read-only checks run one at
     a time. Each batch reruns gates that a failure cancelled. Runner, custody
-    and cancellation faults still stop at once. A keep_going run that its owner
-    cancels after a clean failure raises the failures found so far, marked
-    ``incomplete`` (postsubmit after main moved, docs/ops/INTEGRATION.md).
+    and cancellation faults still stop at once. A cancelled run
+    never converts partial failures into a verdict on main.
     """
     from molt.default_paths import run_workspace
 
@@ -1546,7 +1544,7 @@ def run_selected_gates(
                         product = stack.enter_context(GateWorkspace(owner, readers))
                         products.update(dict.fromkeys(readers, product))
                 runtime = replace(runtime, products=products)
-            _run_with_cancellation(
+            _run_selected_phases(
                 gates, runtime, gate_seconds, host_limit, keep_going, ordinals
             )
     except (DriverError, OSError, ValueError) as stop:
@@ -1566,33 +1564,6 @@ def run_selected_gates(
             if pending:
                 _write_gate_prerequisites(gates, runtime, (*runtime.deferred, *pending))
         raise
-
-
-def _run_with_cancellation(
-    gates: Sequence[SelectedGate],
-    runtime: GateRuntime,
-    gate_seconds: list[tuple[float, str]],
-    host_limit: Callable[[], int],
-    keep_going: bool,
-    ordinals: Sequence[int] | None,
-) -> None:
-    try:
-        _run_selected_phases(
-            gates, runtime, gate_seconds, host_limit, keep_going, ordinals
-        )
-    except (GateCancellation, GateFailure) as stop:
-        unclean = getattr(stop, "unresolved", ()) or (
-            isinstance(stop, GateFailure) and not stop.clean_closure
-        )
-        if not keep_going or unclean or not runtime.cancelled():
-            raise
-        if isinstance(stop, GateFailure) and stop not in runtime.failed:
-            runtime.failed.append(stop)
-        if not runtime.failed:
-            raise
-        failure = _collected_failure(runtime.failed)
-        failure.incomplete = True
-        raise failure from stop
 
 
 def _collected_failure(failures: Sequence[CandidateFailure]) -> CandidateFailure:

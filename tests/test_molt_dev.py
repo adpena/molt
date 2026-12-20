@@ -523,6 +523,7 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
                     timeout: float | None = None,
                 ) -> subprocess.CompletedProcess[str]:
                     if arguments == ["update-ref", "--stdin", "-z"]:
+                        monkeypatch.setattr(git, "_run", git_run)
                         _git(
                             repo,
                             "update-ref",
@@ -584,15 +585,14 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             "unclean-gate-failure",
             "memory-pressure",
         }
+        else "cancelled"
+        if outcome in {"advanced-publication", "newer-green", "rewritten-upstream"}
         else "green"
         if outcome
         in {
-            "advanced-publication",
             "cas-race",
             "deferred",
             "last-green-lock",
-            "newer-green",
-            "rewritten-upstream",
             "upstream-ref-race",
         }
         else outcome
@@ -620,21 +620,20 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             "tests/test_value.py::test_value",
         )
     assert git.head_sha() == head, "postsubmit never reverts main on its own"
-    # A green verdict qualifies its commit while main contains it, however
-    # far main moved; the ref never moves backward or off main's history.
+    # A superseded run cannot advance the baseline. A newer green stays put.
     newest_green = queue.last_green(git)
     if outcome == "newer-green":
         assert newest_green != head and git.is_ancestor(head, newest_green)
     else:
         assert newest_green == (
-            head
-            if outcome in {"green", "cas-race", "deferred", "advanced-publication"}
-            else starting_green
+            head if outcome in {"green", "cas-race", "deferred"} else starting_green
         )
-    if outcome == "advanced-publication":
+    if expected == "cancelled":
+        assert record["failures_complete"] is False
+        assert queue.recent_postsubmit_failures(paths) == ()
+    if outcome == "upstream-ref-race":
         # A green receipt retained by a lost race applies on the next pass,
         # even when a newer red verdict was recorded after it.
-        _git(repo, "update-ref", queue.LAST_GREEN_REF, base, head)
         (paths.evidence / "newer.postsubmit-result.json").write_text(
             json.dumps(
                 {**record, "status": "red", "finished_at": "2999-01-01T00:00:00+00:00"}
@@ -1139,7 +1138,6 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         directory: Path,
         stop: Event | None = None,
         superseded: Callable[[], bool] | None = None,
-        failed: list[CandidateFailure] | None = None,
     ) -> tuple[dict[str, object], ...]:
         assert commit == "c" * 40
         local_runs.append((tuple(gates), directory))
@@ -1335,7 +1333,7 @@ def test_landings_and_postsubmit_run_apart_and_each_repins_to_newest_main(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The landing runner starts postsubmit and never waits for it; a landing
-    never cancels postsubmit, which then qualifies the newest main."""
+    does not supersede postsubmit until a new tip is published."""
     from tools import molt_dev_queue as queue
 
     _init_repo(tmp_path)
@@ -4175,12 +4173,9 @@ def test_postsubmit_keeps_going_and_names_every_failed_gate(
     }
 
 
-def test_a_red_postsubmit_stops_once_main_moved_past_it(
+def test_supersession_wins_over_an_earlier_gate_failure(
     drv: ModuleType, tmp_path: Path
 ) -> None:
-    # A pass already red ran its remaining gates for hours after main moved
-    # past its commit. Its owner now cancels it: the failure found so far is
-    # raised, marked incomplete, and no later gate starts.
     from types import SimpleNamespace
 
     ran: list[str] = []
@@ -4227,10 +4222,10 @@ def test_a_red_postsubmit_stops_once_main_moved_past_it(
         SelectedGate(command=("gate", f"light-{index}"), toolchains=("python",))
         for index in (1, 2)
     ]
-    with pytest.raises(CandidateFailure) as exc:
+    with pytest.raises(molt_dev_gates.GateCancellation) as exc:
         molt_dev_gates.run_selected_gates(gates, runtime, [], keep_going=True)
-    assert exc.value.incomplete is True
-    assert exc.value.shown == ("gate light-1",)
+    assert exc.value.reason is molt_dev_gates.CancelReason.UPSTREAM_ADVANCED
+    assert [error.shown for error in failed] == [("gate light-1",)]
     assert ran == ["light-1"]
 
 
@@ -18357,7 +18352,7 @@ def test_postsubmit_retries_only_the_tip_after_an_inconclusive_run(
 
 
 @pytest.mark.parametrize("verdict", ["green", "red"])
-def test_postsubmit_publishes_the_running_verdict_then_takes_only_the_newest_tip(
+def test_superseded_results_never_advance_green_or_publish_red(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
 ) -> None:
     from tools import molt_dev_queue as queue
@@ -18389,10 +18384,7 @@ def test_postsubmit_publishes_the_running_verdict_then_takes_only_the_newest_tip
         _output: Path,
         **_kwargs: object,
     ) -> tuple[dict, ...]:
-        # A green running verdict qualifies its commit though main moved on,
-        # so the newest tip's diff starts there.
-        advanced = head == newest and verdict == "green"
-        assert sandbox.head_sha() == head and green == (running if advanced else base)
+        assert sandbox.head_sha() == head and green == base
         visited.append(head)
         if head == running:
             _git(repo, "update-ref", upstream, pending, running)
@@ -18405,7 +18397,9 @@ def test_postsubmit_publishes_the_running_verdict_then_takes_only_the_newest_tip
 
     def hand_off(_args: argparse.Namespace, _argv: list[str]) -> int:
         (published,) = queue.postsubmit_results(paths)
-        assert (published["commit"], published["status"]) == (running, verdict)
+        assert (published["commit"], published["status"]) == (running, "cancelled")
+        assert published["failures_complete"] is False
+        assert queue.main_red_verdict(paths) is None
         return queue.cmd_queue_postsubmit(args)
 
     monkeypatch.setattr(queue, "_run_postsubmit_gates", execute)

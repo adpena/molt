@@ -280,12 +280,14 @@ must run again. Deferred work needs its own completion before it counts.
 
 After each run the runner fetches main and repins to its current controller.
 When the common tracking ref moves, the controller stops its own local gates
-and the collector cancels its own farm run by record. The controller holds
+and the collector cancels its own farm run by record, even if gates have
+already failed. A new publisher can notify an older controller's collector
+through the open-run index for the registered postsubmit sandbox. The
+superseded run records CANCELLED after closure. The controller holds
 the postsubmit lock while the local guard records still protect the sandbox.
 `refs/molt/last-green` is the newest commit of main's history with a green
-verdict. It need not be main's tip: a verdict slower than the landing rate
-still qualifies its commit. A passing run durably publishes the exact-commit
-verdict. It then advances the ref to its tested commit when main's tracking
+verdict. A newer publication ends an unfinished pass. A passing run
+durably publishes the exact-commit verdict before updating the ref. It then advances the ref to its tested commit when main's tracking
 ref still contains that commit. One transaction verifies the observed tracking
 ref and swaps the ref from the old baseline, an ancestor of the tested commit,
 so the ref never moves backward or off main's history. A failed final ref
@@ -362,6 +364,8 @@ identifies the execution
 cell, test or gate and observed failure. A different exception in the same
 test counts as new. Each repair needs a passing observation in its original
 cell. A skip, deletion, partial report or unavailable cell proves no repair.
+
+To qualify a partial repair, hold further landings until postsubmit has issued a complete verdict for that exact base.
 
 The pre-push check independently validates the base and strict subset in a
 `passed-on-red` receipt. A partial repair leaves the red obligations open.

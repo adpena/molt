@@ -965,9 +965,8 @@ def _run_postsubmit_shares(
 ) -> tuple[dict, ...]:
     """Run the selection here, or split it between this host and the farm.
 
-    Both shares collect clean failures in ``red``. Once one exists and main
-    ``moved`` past ``head``, both stop and the failures so far are raised
-    as incomplete (docs/ops/INTEGRATION.md, ``queue postsubmit``).
+    A newer main supersedes both shares as soon as either sees it.
+    Keep ownership of the sandbox until both guards have closed.
     """
     from tools.molt_dev_gates import (
         POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
@@ -975,19 +974,18 @@ def _run_postsubmit_shares(
     )
     from tools.trunk_landing import RemoteGateSuperseded
 
-    red: list[CandidateFailure] = []
     checked_at = 0.0  # last check of ``moved``
     has_moved = False  # its latched answer
 
     def superseded() -> bool:
         nonlocal checked_at, has_moved
         # Guards poll this every 0.1 s; ask Git at most every 10 s.
-        if red and moved is not None and not has_moved:
+        if moved is not None and not has_moved:
             if time.monotonic() - checked_at >= 10.0:
                 checked_at, has_moved = time.monotonic(), moved()
-        return bool(red) and has_moved
+        return has_moved
 
-    run_local = partial(_run_postsubmit_local_share, superseded=superseded, failed=red)
+    run_local = partial(_run_postsubmit_local_share, superseded=superseded)
     repo = git.repo
     if not host:
         if any(gate.native_corpus for gate in gates):
@@ -1024,11 +1022,6 @@ def _run_postsubmit_shares(
             )
             if farm.failure is not None:
                 _warn(f"farm postsubmit gates failed: {farm.failure}")
-                farm_failure = CandidateFailure(
-                    f"farm postsubmit gates failed: {farm.failure}"
-                )
-                farm_failure.shown = farm.failed
-                red.append(farm_failure)
             try:
                 deferred = local_result.result() if local_result is not None else ()
             except CandidateFailure as exc:
@@ -1038,7 +1031,6 @@ def _run_postsubmit_shares(
                 local_failure = None
         except RemoteGateSuperseded:
             stop_local.set()
-            stopped = None
             if local_result is not None:
                 try:
                     local_result.result()
@@ -1048,12 +1040,7 @@ def _run_postsubmit_shares(
                 except CandidateFailure as exc:
                     if isinstance(exc, GateFailure) and not exc.clean_closure:
                         raise
-                    stopped = exc
-            if stopped is None:
-                raise
-            # A red pass that main moved past: the farm's gates stay unrun.
-            stopped.incomplete = True
-            raise stopped from None
+            raise
         finally:
             stop_local.set()
 
@@ -1092,7 +1079,6 @@ def _run_postsubmit_local_share(
     *,
     stop: Event | None = None,
     superseded: Callable[[], bool] | None = None,
-    failed: list[CandidateFailure] | None = None,
 ) -> tuple[dict, ...]:
     from molt.dx import RunContext
     from tools.molt_dev_gates import (
@@ -1143,8 +1129,6 @@ def _run_postsubmit_local_share(
         deferred=prepared.deferred,
     )
     runtime = replace(runtime, output_dir=output, receipt_path=output / "receipt.json")
-    if failed is not None:
-        runtime = replace(runtime, failed=failed)
     run_selected_gates(gates, runtime, [], keep_going=True)
     from tools.molt_dev_gates import display, junit_path
 
@@ -1404,7 +1388,12 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     except RemoteGateSuperseded as exc:
         state, error = PostsubmitStatus.CANCELLED, str(exc)
     except RemoteGateCancelled as exc:
-        state, error = PostsubmitStatus.INCONCLUSIVE, str(exc)
+        state = (
+            PostsubmitStatus.CANCELLED
+            if git.rev_parse(upstream_ref) != head
+            else PostsubmitStatus.INCONCLUSIVE
+        )
+        error = str(exc)
         if blocker := _postsubmit_custody_blocker(sandbox_path):
             hold = _guard_hold(blocker)
     except RemoteGateClosureUnproven as exc:
@@ -1466,12 +1455,19 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     except (DriverError, OSError, ValueError) as exc:
         # A runner, guard or storage stop cannot implicate main's commits.
         state, error = PostsubmitStatus.INCONCLUSIVE, str(exc)
+    # A gate can settle between the last guard check and publication.
+    # A superseded result can neither advance last green nor select repairs.
+    if state in DECISIVE_POSTSUBMIT and git.rev_parse(upstream_ref) != head:
+        state = PostsubmitStatus.CANCELLED
+        error = f"{upstream_ref} advanced during postsubmit of {head}"
+    if state is PostsubmitStatus.CANCELLED:
+        incomplete = True
     if hold is not None:
         # Publish while holding the runner flock. The durable custody lock
         # survives runner exit and blocks every subsequent sandbox admission.
         write_exact(paths.postsubmit_hold, hold.record())
         state = PostsubmitStatus.CUSTODY_BLOCKED
-    if state is not PostsubmitStatus.GREEN:
+    if state not in (PostsubmitStatus.GREEN, PostsubmitStatus.CANCELLED):
         try:
             deferred = read_deferred()
             failed = run_failures()
@@ -2953,11 +2949,32 @@ def cmd_queue_run(args: argparse.Namespace) -> int:
             )
 
 
+def _notify_postsubmit_writer(paths: QueuePaths, git: Git, upstream: str) -> None:
+    """A busy writer keeps its lock and owns closure and the next launch."""
+    from tools.trunk_landing import supersede_postsubmit
+
+    sandbox = paths.postsubmit_sandbox.resolve()
+    if not (sandbox / ".git").exists() or sandbox not in git.worktree_paths():
+        return
+    previous = _driver().Git(sandbox).head_sha()
+    newest = git.rev_parse(upstream)
+    if previous != newest and git.is_ancestor(previous, newest):
+        supersede_postsubmit(
+            git.repo,
+            commit=previous,
+            tree=git.rev_parse(f"{previous}^{{tree}}"),
+            newest=newest,
+        )
+
+
 def _start_postsubmit(paths: QueuePaths, repo: Path, args: argparse.Namespace) -> None:
     """Start the postsubmit runner unless one holds its lock; the lock decides."""
     drv = _driver()
     probe = drv._try_acquire_file_lock(paths.postsubmit_lock, shared=True)
     if probe is None:
+        _notify_postsubmit_writer(
+            paths, drv.Git(repo), f"refs/remotes/{args.remote}/{args.branch}"
+        )
         return
     drv._release_file_lock(probe)
     if PostsubmitHold.read(paths) is not None:
@@ -2985,11 +3002,12 @@ def cmd_queue_postsubmit(args: argparse.Namespace) -> int:
     integration_controller(args)
     for key in ("MOLT_VENV", "UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV"):
         os.environ.pop(key, None)
+    upstream_ref = f"refs/remotes/{args.remote}/{args.branch}"
     handle = drv._try_acquire_file_lock(paths.postsubmit_lock)
     if handle is None:
+        _notify_postsubmit_writer(paths, git, upstream_ref)
         _ok("a postsubmit runner is active")
         return EXIT_OK
-    upstream_ref = f"refs/remotes/{args.remote}/{args.branch}"
     try:
         hold = PostsubmitHold.read(paths)
         if hold is not None:
