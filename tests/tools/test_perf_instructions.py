@@ -711,13 +711,23 @@ def history(tmp_path: Path) -> tuple[Path, list[str]]:
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.email", "t@example.com")
     _git(repo, "config", "user.name", "t")
-    now = 1_800_000_000
-    commits = []
+    # Verdicts read dates, parents and messages. Construct those objects
+    # directly so same-size edits and index timestamps cannot hide a commit.
+    tree = _git(repo, "write-tree")
+    commits: list[str] = []
     for index, days in enumerate((10, 8, 1, 0)):
-        (repo / "f").write_text(str(index), encoding="utf-8")
-        _git(repo, "add", "f")
-        _git(repo, "commit", "-q", "-m", f"c{index}", when=now - days * 86400)
-        commits.append(_git(repo, "rev-parse", "HEAD"))
+        parent = ("-p", commits[-1]) if commits else ()
+        commits.append(
+            _git(
+                repo,
+                "commit-tree",
+                tree,
+                *parent,
+                "-m",
+                f"c{index}",
+                when=1_800_000_000 - days * 86400,
+            )
+        )
     return repo, commits
 
 
@@ -776,12 +786,9 @@ def test_verdicts_against_the_nearest_measured_ancestor(
     assert (broken["status"], broken["suspects"]) == ("red", [c3, c2])
     assert store.nearest_measured_ancestor(repo, c3, DIGEST, window=0) is None
 
-
-def test_creep_compares_with_the_record_nearest_a_week_before(
-    tmp_path: Path, history: tuple[Path, list[str]]
-) -> None:
-    repo, (c0, c1, c2, c3) = history
-    store = pi.RecordStore(tmp_path / "store")
+    # The weekly comparison must pass over the nearer measured c2 and
+    # choose c1 (eight days old) ahead of c0 (ten days old).
+    store = pi.RecordStore(tmp_path / "weekly")
     for commit in (c0, c1, c2):
         store.put(_record(commit, [_axis("x/cranelift/whole", (1000,) * 5)]))
     payload = pi.verdict(
@@ -960,17 +967,16 @@ def test_trailers_declare_by_axis_and_malformed_ones_are_kept(
     tmp_path: Path, history: tuple[Path, list[str]]
 ) -> None:
     repo, (c0, c1, c2, c3) = history
-    (repo / "f").write_text("declared", encoding="utf-8")
-    _git(repo, "add", "f")
-    _git(
+    head = _git(
         repo,
-        "commit",
-        "-q",
+        "commit-tree",
+        f"{c3}^{{tree}}",
+        "-p",
+        c3,
         "-m",
         "slower on purpose\n\nPerf-Regression: x/cranelift/whole bigger frames\n"
         "Perf-Regression: not-an-axis because",
     )
-    head = _git(repo, "rev-parse", "HEAD")
     found = pi.declarations(repo, c3, head)
     assert found["x/cranelift/whole"].reason == "bigger frames"
     assert found["x/cranelift/whole"].commit == head
@@ -1237,28 +1243,16 @@ def test_each_repository_has_its_own_instruction_store(tmp_path: Path) -> None:
         pi.store_of(tmp_path)
 
 
-def test_the_base_is_found_off_the_first_parent_chain(tmp_path: Path) -> None:
-    """land --fast merges main into a lane and publishes the lane commit, so a
-    measured landing can sit off main's first-parent chain."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.email", "t@example.com")
-    _git(repo, "config", "user.name", "t")
-    (repo / "f").write_text("0", encoding="utf-8")
-    _git(repo, "add", "f")
-    _git(repo, "commit", "-q", "-m", "root", when=1_800_000_000)
-    _git(repo, "switch", "-q", "-c", "lane")
-    (repo / "g").write_text("lane", encoding="utf-8")
-    _git(repo, "add", "g")
-    _git(repo, "commit", "-q", "-m", "lane work", when=1_800_000_100)
-    _git(repo, "switch", "-q", "main")
-    (repo / "f").write_text("1", encoding="utf-8")
-    _git(repo, "commit", "-q", "-am", "measured landing", when=1_800_000_200)
-    measured = _git(repo, "rev-parse", "HEAD")
-    _git(repo, "switch", "-q", "lane")
-    _git(repo, "merge", "-q", "--no-edit", "main", when=1_800_000_300)
-    head = _git(repo, "rev-parse", "HEAD")  # the lane commit main fast-forwards to
+def test_the_base_is_found_off_the_first_parent_chain(
+    tmp_path: Path, history: tuple[Path, list[str]]
+) -> None:
+    """A measured main landing can be a lane merge's second parent."""
+    repo, (_, _, fork, measured) = history
+    tree = f"{fork}^{{tree}}"
+    lane = _git(repo, "commit-tree", tree, "-p", fork, "-m", "lane work")
+    head = _git(
+        repo, "commit-tree", tree, "-p", lane, "-p", measured, "-m", "merge main"
+    )
     assert measured not in _git(repo, "rev-list", "--first-parent", head).split()
     store = pi.RecordStore(tmp_path / "store")
     store.put(_record(measured, [_axis("x/cranelift/whole", (1000,) * 5)]))
