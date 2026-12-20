@@ -1198,9 +1198,8 @@ uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py probe 
 `tests/test_molt_dev.py` exercises the driver's Git and process countermeasures
 on real temporary repositories with a bare origin: commit preservation, push
 confirmation, cleanup refusal, WIP capture, source markers, selected-gate failure
-and interpreter admission. `tests/test_molt_dev_lanes.py` exercises the lane
-commands and the landed predicate on a real checkout family, including a lane
-replayed onto a moved main with its last commit amended.
+and interpreter admission. Verify lane start, publication and retirement
+through the actual lane commands and their receipts.
 `tests/test_checkout_provisioning.py` exercises stamps, failures, owner
 installation, admission and a guarded `integrate` child whose inherited
 `UV_PROJECT_ENVIRONMENT` names an environment nobody built. The `dev-tooling`

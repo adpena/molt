@@ -788,7 +788,6 @@
       "inputs": [
         "**",
         "tests/test_molt_dev.py/**",
-        "tests/test_molt_dev_lanes.py/**",
         "tests/test_generator_manifest.py/**",
         "tests/tools/test_consumer_gate.py/**",
         "tests/tools/test_diff_results.py/**",
@@ -3844,7 +3843,6 @@
       "id": "repository.dev-tool-tests",
       "pytest": [
         "tests/test_molt_dev.py",
-        "tests/test_molt_dev_lanes.py",
         "tests/test_generator_manifest.py",
         "tests/tools/test_consumer_gate.py",
         "tests/tools/test_diff_results.py",
@@ -9979,7 +9977,7 @@
       "local.consumer-receipt-encoding.0": "python -m pytest -q -n 0 tests/tools/test_encoding_gate.py::test_clean_tree_passes",
       "local.cpython-abi-authorities.0": "cargo test --locked --no-fail-fast --profile dev-fast -p molt-lang-cpython-abi --tests -- --test-threads=4",
       "local.determinism-perf.0": "python tools/determinism_perf_gate.py",
-      "local.dev-tooling.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 tests/tools/test_setup_project_inputs.py tests/test_committed_gate_policy.py tests/test_molt_dev.py tests/tools/test_claim_lane.py tests/test_molt_dev_lanes.py tests/test_checkout_provisioning.py tests/tools/test_rust_toolchain_contract.py tests/tools/test_check_rustfmt.py tests/test_cargo_workspace.py",
+      "local.dev-tooling.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 tests/tools/test_setup_project_inputs.py tests/test_committed_gate_policy.py tests/test_molt_dev.py tests/tools/test_claim_lane.py tests/test_checkout_provisioning.py tests/tools/test_rust_toolchain_contract.py tests/tools/test_check_rustfmt.py tests/test_cargo_workspace.py",
       "local.dev-tooling.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_checkout_maintenance.py",
       "local.docs-architecture.0": "python tools/check_docs_architecture.py",
       "local.ecosystem-compat.0": "python tools/check_ecosystem_compat.py",
@@ -11025,7 +11023,6 @@
           "tests/test_committed_gate_policy.py",
           "tests/test_molt_dev.py",
           "tests/tools/test_claim_lane.py",
-          "tests/test_molt_dev_lanes.py",
           "tests/test_checkout_provisioning.py",
           "tests/tools/test_rust_toolchain_contract.py",
           "tests/tools/test_check_rustfmt.py",

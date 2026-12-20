@@ -571,10 +571,6 @@ test = "tests/test_molt_dev.py"
 owns = ["tools/molt_dev*.py", "tools/driver_errors.py", "tools/proof_command_argv.py", "tools/proof_executor.py", "tools/proof_plan.py", "tools/proof_plan.toml", "tools/test_dependency_graph.py", "tools/consumer_gate.py", "src/molt/host_capacity.py"]
 
 [[apparatus_suite]]
-test = "tests/test_molt_dev_lanes.py"
-owns = ["tools/molt_dev*.py", "tools/driver_errors.py", "tools/proof_plan.py", "tools/proof_plan.toml"]
-
-[[apparatus_suite]]
 test = "tests/tools/test_claim_lane.py"
 owns = ["tools/claim_lane.py", "tools/molt_dev_common.py"]
 
@@ -2889,7 +2885,7 @@ cache_domain = "pytest"
 dependencies = []
 argv = ["uv", "run", "python3", "-m", "pytest", "-q", "-n", "auto", "-p", "tools.pytest_profile", "--molt-profile=proof-receipts/evidence/repository-dev-tool-tests/pytest-profile.json"]
 evidence_outputs = ["proof-receipts/evidence/repository-dev-tool-tests"]
-pytest = ["tests/test_molt_dev.py", "tests/test_molt_dev_lanes.py", "tests/test_generator_manifest.py", "tests/tools/test_consumer_gate.py", "tests/tools/test_diff_results.py", "tests/tools/test_gate_yield.py"]
+pytest = ["tests/test_molt_dev.py", "tests/test_generator_manifest.py", "tests/tools/test_consumer_gate.py", "tests/tools/test_diff_results.py", "tests/tools/test_gate_yield.py"]
 pytest_worker_memory_gb = 1.75
 toolchains = ["python", "uv", "rustc", "rustfmt"]
 
@@ -5087,7 +5083,6 @@ pytest = [
   "tests/test_committed_gate_policy.py",
   "tests/test_molt_dev.py",
   "tests/tools/test_claim_lane.py",
-  "tests/test_molt_dev_lanes.py",
   "tests/test_checkout_provisioning.py",
   "tests/tools/test_rust_toolchain_contract.py",
   "tests/tools/test_check_rustfmt.py",

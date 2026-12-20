@@ -278,7 +278,7 @@ Mock use and file reads are review hints, never deletion criteria.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Differential and imported corpus | 4,031 | 286,434 | 0 | — | — | 10 | 231 |
 | Other differential clients | 16 | 45,812 | 13 | 17.21 | 49,657 | 0 | 7 |
-| Tooling | 214 | 188,867 | 209 | 2.81 | 1,138,933 | 1 | 53 |
+| Tooling | 214 | 188,867 | 209 | 2.81 | 1,138,933 | 2 | 53 |
 | Lane and plan tests | 2 | 15,914 | 2 | 402.38 | 278,614 | 0 | 2 |
 | Mock use | 344 | 314,418 | 327 | 2.57 | 766,603 | 3 | 90 |
 | Source reads | 86 | 38,481 | 76 | 1.11 | 104,634 | 0 | 28 |
@@ -303,8 +303,9 @@ workflow, a retry or a test edited beside a fix is insufficient. Examples
 include the package context differential (`d07857bb17`), a lost loop spill
 (`c1e0d4727b`) and a split runtime ABI mismatch (`f9ac39b734`). A witness
 can identify one repaired defect while another difference remains.
-One tooling file caught both the claim helper crash (`ecf0b04bd4`) and
-a lock that failed to cross exec (`0388a6cf5b` repaired by `819fd90d42`).
+The claim tests caught a helper crash (`ecf0b04bd4`). Both the claim and
+driver suites caught the same failed lock handoff across exec on
+`0388a6cf5b` (fixed by `819fd90d42`).
 Open links count rows with at least one conservative name or finding match.
 A protected oracle requires an open row naming that test as a regression,
 oracle or closure condition. Co-edit history alone does not establish that.

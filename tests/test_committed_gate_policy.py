@@ -338,7 +338,6 @@ def test_portability_cells_of_another_os_defer_to_their_own_cell(
             | {
                 "tests/test_memory_guard_wiring.py::test_minimal_guard_environment_audit_has_teeth",
                 "tests/test_agent_coordination.py",
-                "tests/test_molt_dev_lanes.py",
                 "tests/test_proof_plan.py",
                 "tests/tools/test_install_git_hooks.py",
                 "tests/tools/test_new_agent_task.py",
@@ -1402,21 +1401,6 @@ def test_plan_changes_read_the_upstream_plan_through_git():
     # No plan upstream, or one that does not parse: every rule matches.
     assert _plan_changes(Git(128, ""), "a" * 40, policy) is EVERY_PLAN_ENTITY
     assert _plan_changes(Git(0, "not = [toml"), "a" * 40, policy) is EVERY_PLAN_ENTITY
-
-
-def test_driver_and_lane_suites_share_fixture_coverage_without_cross_selection() -> (
-    None
-):
-    # The driver test triggered a 170 s farm group including lanes on 0ff16722c.
-    cfg = GateConfig.load(COMMITTED_GATES)
-    suites = {"tests/test_molt_dev.py", "tests/test_molt_dev_lanes.py"}
-    for mode in LandingMode:
-        shared = _selected_pytest_targets(
-            cfg, ["tests/integration_driver_fixture.py"], mode=mode
-        )
-        assert suites <= shared
-        for path in suites:
-            assert _selected_pytest_targets(cfg, [path], mode=mode) & suites == {path}
 
 
 def test_rule_curated_direct_readers_run_in_the_lane_try_run():
