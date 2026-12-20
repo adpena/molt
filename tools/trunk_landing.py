@@ -1438,6 +1438,13 @@ def execute(
                 runtime,
                 receipt_path=output / "proof.json",
                 output_dir=output,
+                base_controller=(
+                    record["controller_commit"]
+                    if purpose is FarmPurpose.PRECHECK
+                    and request["keep_going"]
+                    and record["controller_commit"] != request["commit"]
+                    else None
+                ),
                 pytest_timing_dir=staged_pytest_timing_directory(output, env),
                 observations=observations,
                 recover_farm_capacity=recover_farm_capacity

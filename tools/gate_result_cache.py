@@ -6,7 +6,9 @@ mode), the fingerprints of those toolchains, the interpreter, the host class and
 ids of its declared inputs. A pytest gate declares its test files' closure in
 ``tools/test_dependency_graph`` plus the compiler surface; every other gate,
 and a pytest target the graph does not know, takes the commit's root tree.
-Only a pass is recorded, with its stdout and JUnit, in one file per key, so a
+Ordinary reuse stores only passes. The separate base comparison slot holds
+one closed observation, including a failure, and cannot supply a pass to
+the ordinary cache. Each record carries its stdout and JUnit, so a
 lookup is one open. The finder is untrusted: a record is accepted only when its
 stored key equals the key recomputed from the current commit.
 
@@ -15,6 +17,7 @@ Prior art: Bazel's action cache, Buck2 ``--skip-cached-tests``, Go's test cache.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 import shutil
@@ -142,7 +145,10 @@ def _record_path(key: str, directory: Path) -> Path:
 
 def recorded_pass(key: str, directory: Path) -> dict | None:
     """The pass recorded under ``key``, checked against ``key`` itself."""
-    path = _record_path(key, directory)
+    return _read(_record_path(key, directory), key)
+
+
+def _read(path: Path, key: str) -> dict | None:
     try:
         record = json.loads(path.read_bytes())
     except (OSError, ValueError):
@@ -176,14 +182,31 @@ def record_pass(
 ) -> None:
     """Store one pass: its logs first, the record last. ``result`` holds
     what a reuse reports in place of the run (a cell's test counts)."""
+    _store(_record_path(key, directory), key, gate, seconds, source, logs, result)
+
+
+def _store(
+    path: Path,
+    key: str,
+    gate: str,
+    seconds: float,
+    source: Mapping[str, str],
+    logs: Mapping[str, Path],
+    result: Mapping[str, Any] | None,
+    *,
+    replacing: bool = False,
+) -> None:
     from molt.file_publication import atomic_write_bytes
 
-    path = _record_path(key, directory)
     path.parent.mkdir(parents=True, exist_ok=True)
     kept = []
+    checksums = {}
     for name, log in logs.items():
         if log.is_file():
-            atomic_write_bytes(path.with_suffix(f".{name}"), log.read_bytes())
+            data = log.read_bytes()
+            if replacing:
+                checksums[name] = hashlib.sha256(data).hexdigest()
+            atomic_write_bytes(path.with_suffix(f".{name}"), data)
             kept.append(name)
     atomic_write_bytes(
         path,
@@ -195,8 +218,70 @@ def record_pass(
                 "seconds": round(seconds, 3),
                 "source": dict(source),
                 "logs": kept,
+                **({"checksums": checksums} if replacing else {}),
                 **({"result": dict(result)} if result is not None else {}),
             },
             sort_keys=True,
         ).encode(),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class BaseObservation:
+    """One replaceable observation per execution slot. Never a pass lookup."""
+
+    path: Path
+    key: str
+
+    @classmethod
+    def bind(
+        cls,
+        directory: Path,
+        *,
+        base: str,
+        controller: str,
+        cell: str,
+        gate: Mapping[str, object],
+        toolchains: Mapping[str, object],
+        inventory: str | None,
+    ) -> BaseObservation:
+        slot = gate_key({"gate": gate, "cell": cell}, ())
+        key = gate_key(
+            {
+                "base": base,
+                "controller": controller,
+                "slot": slot,
+                "toolchains": toolchains,
+                "inventory": inventory,
+            },
+            (),
+        )
+        return cls(_record_path(slot, directory / "base"), key)
+
+    def read(self) -> dict | None:
+        record = _read(self.path, self.key)
+        if record is None:
+            return None
+        # An interrupted replacement may have overwritten only some logs.
+        try:
+            for name in record["logs"]:
+                data = self.path.with_suffix(f".{name}").read_bytes()
+                if hashlib.sha256(data).hexdigest() != record["checksums"][name]:
+                    return None
+        except (OSError, KeyError, TypeError):
+            return None
+        return record
+
+    def store(
+        self, source: Mapping[str, str], logs: Mapping[str, Path], unit: dict
+    ) -> None:
+        _store(
+            self.path,
+            self.key,
+            str(unit["gate"]["command"]),
+            0,
+            source,
+            logs,
+            unit,
+            replacing=True,
+        )

@@ -10199,7 +10199,7 @@ def test_comparison_cache_requires_the_closed_pass_on_its_own_commit(
     record = {"stdout_path": str(stdout)}
     target = tmp_path / "target"
     gates._record_gate_pass(key, command, runtime, 1.0, record)
-    assert not gates._reuse_pass(2, gate, key, runtime, [], target)
+    assert not gates._reuse_result(2, gate, key, runtime, [], target)
     landing_verdicts.record_unit(
         gate,
         1,
@@ -10214,15 +10214,86 @@ def test_comparison_cache_requires_the_closed_pass_on_its_own_commit(
     )
     gates._record_gate_pass(key, command, runtime, 1.0, record)
     moved = replace(runtime, observation_commit="1" * 40)
-    assert not gates._reuse_pass(2, gate, key, moved, [], target)
+    assert not gates._reuse_result(2, gate, key, moved, [], target)
     assert not target.exists() and not runtime.passed
-    assert gates._reuse_pass(2, gate, key, runtime, [], target)
+    assert gates._reuse_result(2, gate, key, runtime, [], target)
     (unit,) = landing_verdicts.recorded_units(target, "0" * 40)
     assert unit.gate == gate and unit.passed_tests == {node} and not unit.failures
     assert (
         gates.junit_path(target, 2).read_bytes()
         == gates.junit_path(source, 1).read_bytes()
     )
+
+
+@pytest.mark.parametrize("status", ["passed", "failed"])
+def test_exact_base_cache_replays_only_closed_observations(
+    tmp_path: Path, status: Literal["passed", "failed"]
+) -> None:
+    from dataclasses import replace
+    from tools import landing_verdicts, molt_dev_gates as gates
+    from tools.molt_dev_policy import red_test_gate
+
+    node = "tests/test_example.py::test_value"
+    (gate,) = landing_verdicts._base_parts(red_test_gate([node]), tmp_path, 1)
+    assert gate.collection_command
+    runtime = replace(
+        _heavy_runtime(gates, tmp_path, [gate], None),
+        result_cache=tmp_path / "cache",
+        observation_commit="0" * 40,
+        base_controller="1" * 40,
+        inventories={gate.collection_command: "a" * 64},
+    )
+    source = tmp_path / "source"
+    source.mkdir()
+    target = tmp_path / "target"
+    (source / "gate-001.stdout.log").write_text("closed", encoding="utf-8")
+    report = gates.junit_path(source, 1)
+    _junit_report(report, {node: status})
+    failed = status == "failed"
+    classified = (
+        {"status": "failure", "failure_scope": "partition"}
+        if failed
+        else {"status": "success", "failure_scope": "none"}
+    )
+
+    def observe(closed: bool) -> None:
+        gates._observe_attempt(
+            runtime,
+            gate,
+            1,
+            source,
+            _gate_outcome(int(failed), "", "", descendants_closed=closed),
+            classified,
+        )
+
+    observe(False)
+    assert not gates._reuse_result(2, gate, None, runtime, [], target)
+    complete = report.read_bytes()
+    report.write_bytes(complete[:-20])
+    observe(True)
+    assert not gates._reuse_result(2, gate, None, runtime, [], target)
+    report.write_bytes(complete)
+    observe(True)
+    for changed in (
+        replace(runtime, observation_commit="2" * 40),
+        replace(runtime, base_controller="3" * 40),
+        replace(runtime, toolchains={"python": {"version": "different"}}),
+        replace(runtime, inventories={gate.collection_command: "b" * 64}),
+    ):
+        assert not gates._reuse_result(2, gate, None, changed, [], target)
+    assert not gates._reuse_result(
+        2, replace(gate, cells=("other",)), None, runtime, [], target
+    )
+    assert not target.exists() and not runtime.failed and not runtime.passed
+    assert gates._reuse_result(2, gate, None, runtime, [], target)
+    assert bool(runtime.failed) == failed and bool(runtime.passed) != failed
+    assert tuple(landing_verdicts.recorded_units(target, "0" * 40)) == tuple(
+        landing_verdicts.recorded_units(source, "0" * 40)
+    )
+    slot = gates._base_observation(gate, 1, runtime)
+    assert slot is not None
+    slot.path.with_suffix(".junit.xml").write_bytes(complete[:-20])
+    assert not gates._reuse_result(3, gate, None, runtime, [], target)
 
 
 def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
