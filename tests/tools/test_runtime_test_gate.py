@@ -2436,8 +2436,12 @@ def test_wasi_clippy_uses_the_existing_compile_only_cargo_operation():
     ],
 )
 def test_wasi_clippy_executes_the_resolved_plan_without_claiming_runtime_tests(
-    monkeypatch, tmp_path, selected_cargo, mutation
-):
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    selected_cargo: str,
+    mutation: str | None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     import json
     from types import SimpleNamespace
     from molt.cli import runtime_cargo_plan
@@ -2523,12 +2527,11 @@ def test_wasi_clippy_executes_the_resolved_plan_without_claiming_runtime_tests(
             elif mutation == "human-words":
                 output = "error appears in a package path, not an exit status\n"
             Path(kwargs["stdout_capture_path"]).write_text(output, encoding="utf-8")
-            Path(kwargs["stderr_capture_path"]).write_text(
-                "lint diagnostic\n", encoding="utf-8"
-            )
+            diagnostic = "error[E0308]: mismatched types\n   --> src/lib.rs:114:31\n"
+            Path(kwargs["stderr_capture_path"]).write_text(diagnostic, encoding="utf-8")
             return SimpleNamespace(
                 stdout=output,
-                stderr="lint diagnostic\n",
+                stderr=diagnostic,
                 returncode=101
                 if mutation in {"cargo-failure", "fake-json-success"}
                 else 0,
@@ -2560,6 +2563,11 @@ def test_wasi_clippy_executes_the_resolved_plan_without_claiming_runtime_tests(
     aggregate = json.loads(
         next(receipt_root.glob("*/aggregate.json")).read_text(encoding="utf-8")
     )
+    stderr = capsys.readouterr().err
+    for detail in ("error[E0308]: mismatched types", "src/lib.rs:114:31"):
+        assert (detail in stderr) == (
+            mutation in {"cargo-failure", "fake-json-success"}
+        )
     assert builds == [actual]
     assert aggregate["source_command"] == submitted
     assert aggregate["build_command"] == actual

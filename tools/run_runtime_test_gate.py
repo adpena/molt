@@ -822,7 +822,7 @@ def cargo_build(
     stdout_capture_path: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     admit_cargo_build(command, cwd=ROOT, env=environment)
-    return COMMANDS.run(
+    result = COMMANDS.run(
         command,
         cwd=ROOT,
         env=environment,
@@ -839,6 +839,19 @@ def cargo_build(
         check=False,
         encoding="utf-8",
     )
+    if result.returncode:
+        # The farm can retire the build logs before the caller sees the receipt.
+        from molt.cli.diagnostic_text import cargo_failure_summary
+
+        print(
+            cargo_failure_summary(
+                cargo_stdout=result.stdout,
+                cargo_stderr=result.stderr,
+                fallback=f"Cargo exited with {result.returncode}",
+            ),
+            file=sys.stderr,
+        )
+    return result
 
 
 def run_compile_only_lint(args: argparse.Namespace, run: Path, aggregate: dict) -> None:

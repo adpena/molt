@@ -49,17 +49,18 @@ def cargo_failure_summary(
 
     clean_stderr = strip_terminal_decoration(cargo_stderr)
     lines = [line.rstrip() for line in clean_stderr.splitlines() if line.strip()]
-    error_line = next(
-        (
-            line.strip()
-            for line in lines
-            # Cargo's own `error:`, or a wrapper's (`sccache: error: ...`).
-            if re.match(
-                r"^\s*(?:[\w.-]+:\s*)?(?:error(?:\[[A-Z0-9]+\])?|fatal error):", line
-            )
-        ),
-        None,
-    )
+    error_line = None
+    for index, line in enumerate(lines):
+        # Cargo's own error, rustc's error code or a wrapper's diagnostic.
+        if re.match(
+            r"^\s*(?:[\w.-]+:\s*)?(?:error(?:\[[A-Z0-9]+\])?|fatal error):", line
+        ):
+            error_line = line.strip()
+            # Human-readable rustc output puts the primary span on the next
+            # line. Keep it with the error even if later notes fill the log.
+            if index + 1 < len(lines) and lines[index + 1].lstrip().startswith("--> "):
+                error_line += "\n" + lines[index + 1]
+            break
     terminal_line = next(
         (
             line.strip()
