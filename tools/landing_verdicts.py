@@ -10,8 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,9 +21,11 @@ from tools.molt_dev_policy import (
     MainFailure,
     SelectedGate,
     _red_gate_execution,
+    live_red_tests,
 )
 
 if TYPE_CHECKING:
+    from tools.molt_dev import Git
     from tools.molt_dev_queue import RedVerdict
 
 
@@ -82,6 +84,116 @@ def _identity(failure: MainFailure) -> tuple[FailureKind, str]:
     return failure.kind, gate_key(failure.gate) if failure.gate else failure.name
 
 
+@dataclass(frozen=True, slots=True)
+class Retirement:
+    """The owner ruling and the commit that removed both ends of a test edge."""
+
+    finding: str
+    source: str
+    commit: str
+
+
+def _deletions(git: Git, base: str, head: str) -> set[str]:
+    # Exclude renames. Do not restrict Git's rename search to the old paths.
+    return set(
+        git._run(
+            [
+                "diff",
+                "-M",
+                "-l0",
+                "--diff-filter=D",
+                "--name-only",
+                "-z",
+                base,
+                head,
+                "--",
+            ]
+        ).stdout.split("\0")
+    ) - {""}
+
+
+def _owner_rulings(git: Git, commit: str) -> dict[str, str]:
+    from tools.finding_status import LEDGER_PATH, project
+
+    result = git._run(["show", f"{commit}:{LEDGER_PATH}"], check=False)
+    if result.returncode:
+        return {}
+    ledger = project(result.stdout)
+    if ledger.problems:
+        return {}
+    return {
+        row.key: row.retired_by_owner for row in ledger.rows if row.retired_by_owner
+    }
+
+
+def absent_tests(
+    git: Git, base: str, head: str, verdict: RedVerdict | None
+) -> dict[str, Retirement | None]:
+    """Collection establishes absence. Only the base can grant retirement."""
+    if verdict is None or verdict.commit != base:
+        return {}
+    names = {f.name for f in verdict.failures if f.kind is FailureKind.TEST}
+    absent: dict[str, Retirement | None] = dict.fromkeys(
+        names.difference(live_red_tests(git, head, sorted(names)))
+    )
+    if not absent:
+        return absent
+
+    removed = _deletions(git, base, head)
+    current = _owner_rulings(git, head)
+    rulings = {
+        key: path
+        for key, path in _owner_rulings(git, base).items()
+        if path in removed and current.get(key) == path
+    }
+    if not rulings:
+        return absent
+    from tools.test_dependency_graph import cached_graph, function_node, node_path
+
+    # Bind the citation to the actual deleting commit, not to a nearby
+    # commit, a merge message or the landing subject.
+    history = git._run(
+        [
+            "log",
+            "--no-merges",
+            "--format=%H%x09%(trailers:key=Retires,valueonly,separator=%x2C)",
+            f"{base}..{head}",
+        ]
+    )
+    for line in history.stdout.splitlines():
+        commit, _, cited = line.partition("\t")
+        for key in cited.split(","):
+            source = rulings.get(key)
+            if source is None:
+                continue
+            deleted = _deletions(git, f"{commit}^", commit)
+            if source not in deleted:
+                continue
+            before = cached_graph(git.repo, commit=base)
+            for name in absent:
+                path, _, test = name.partition("::")
+                node = function_node(path, test.partition("[")[0])
+                reads = before.nodes.get(node)
+                if reads is None or not any(
+                    node_path(n) == source for n in reads.execs
+                ):
+                    continue
+                if path not in removed or path not in deleted:
+                    # A function can be removed from a surviving file. Merely
+                    # dropping one parameter or deselecting it is insufficient.
+                    if any(
+                        path not in g.tree.blobs or node in g.nodes
+                        for g in (
+                            cached_graph(git.repo, commit=c) for c in {commit, head}
+                        )
+                    ):
+                        continue
+                    if node not in cached_graph(git.repo, commit=f"{commit}^").nodes:
+                        continue
+                absent[name] = Retirement(key, source, commit)
+    return absent
+
+
 def decide(
     *,
     base: str,
@@ -89,15 +201,19 @@ def decide(
     failed: Sequence[SelectedGate],
     uncovered: Sequence[MainFailure],
     observations: Iterable[Unit],
+    absent: Mapping[str, Retirement | None],
     incomplete: bool = False,
 ) -> Decision:
     """Apply the strict reduction transition to a completed selection.
 
     A historical report may require replay but cannot excuse a failure.
-    A removed, deselected or skipped test supplies no passing observation.
+    Only a certified retirement can discharge an absent test.
     """
     if incomplete:
         return Decision(Outcome.UNDECIDED, "the selected run is incomplete")
+    missing = sorted(name for name, ruling in absent.items() if ruling is None)
+    if missing:
+        return Decision(Outcome.UNDECIDED, "missing red tests: " + ", ".join(missing))
     if not failed:
         if uncovered:
             return Decision(
@@ -125,11 +241,21 @@ def decide(
     if reported != set(failed):
         return Decision(Outcome.UNDECIDED, "failed gates lack complete observations")
     remaining = frozenset(f for unit in units for f in unit.failures)
+    if any(f.kind is FailureKind.TEST and f.subject in absent for f in remaining):
+        return Decision(Outcome.UNDECIDED, "an absent test also reported a failure")
     if remaining - before:
         return Decision(
             Outcome.REFUSED, "candidate adds a failure or changes its observation"
         )
-    if not all(any(unit.covers(f) for unit in units) for f in before):
+    retired = {
+        f.receipt_key(): asdict(ruling)
+        for f in before
+        if f.kind is FailureKind.TEST and (ruling := absent.get(f.subject)) is not None
+    }
+    if any(
+        f.receipt_key() not in retired and not any(unit.covers(f) for unit in units)
+        for f in before
+    ):
         return Decision(
             Outcome.UNDECIDED, "missing a result on a red obligation's own cell"
         )
@@ -143,6 +269,7 @@ def decide(
             "verdict_commit": base,
             "base_failures": sorted(f.receipt_key() for f in before),
             "candidate_failures": sorted(f.receipt_key() for f in remaining),
+            **({"retired": retired} if retired else {}),
         },
     )
 

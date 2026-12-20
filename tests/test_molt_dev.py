@@ -677,30 +677,61 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         ]
 
 
-def test_a_red_test_the_candidate_removed_is_retired_not_selected(
+def test_a_removed_red_test_needs_the_ruling_and_its_own_deleted_dependency(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Collection decides removal. A deleted parameter case is removed (the
-    source parser kept it, and pytest exited 5 on a red main, 2026-12-14); a
-    deleted file is removed; a module that fails to import stays a failure."""
+    """Collection can show absence. The cited deletion must explain it."""
+    from tools import landing_verdicts as admission, molt_dev_queue as queue
+    from tools.finding_status import LEDGER_PATH
     from tools.molt_dev_policy import live_red_tests
 
     _, work = origin_and_clone
-    _commit_file(work, "tests/test_gone.py", "def test_gone():\n    pass\n", "a")
+    owner = "src/molt/retired.py"
+    gone = "tests/test_gone.py"
     module = "tests/test_kept.py"
     source = "import pytest\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_param(x):\n    pass\n"
-    _commit_file(work, module, source, "both cases")
-    _git(work, "rm", "-q", "tests/test_gone.py")
-    _git(work, "commit", "-q", "--no-verify", "-m", "b")
-    _commit_file(work, module, source.replace("[1, 2]", "[1]"), "remove case")
-    _commit_file(work, "tests/test_broken.py", "import missing_module_x\n", "d")
-    head = _commit_file(work, "README.md", "unrelated\n", "e")
-    kept = ["tests/test_kept.py::test_param[1]", "tests/test_broken.py::test_any"]
-    removed = ["tests/test_gone.py::test_gone", "tests/test_kept.py::test_param[2]"]
-    assert live_red_tests(drv.Git(work), head, [*removed, *kept]) == tuple(kept)
+    files = {
+        str(
+            LEDGER_PATH
+        ): f"## Open\n\n| HF-1 | feature | retired-by-owner `{owner}`. |\n",
+        owner: "def value(): return 1\n",
+        gone: (
+            "def test_gone():\n    from molt.retired import value\n    assert value() == 1\n"
+            "def test_unrelated():\n    pass\n"
+        ),
+        module: source,
+    }
+    for path, text in files.items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text(text, encoding="utf-8")
+    _git(work, "add", "--", *files)
+    _git(work, "commit", "-q", "-m", "base")
+    git = drv.Git(work)
+    base = git.head_sha()
+    _git(work, "rm", "-q", owner, gone)
+    (work / module).write_text(source.replace("[1, 2]", "[1]"), encoding="utf-8")
+    broken = "tests/test_broken.py"
+    (work / broken).write_text("import missing_module_x\n", encoding="utf-8")
+    _git(work, "add", "--", module, broken)
+    _git(work, "commit", "-q", "-m", "delete both", "-m", "Retires: HF-1")
+    head = git.head_sha()
+    kept = [f"{module}::test_param[1]", f"{broken}::test_any"]
+    removed = [
+        f"{gone}::test_gone",
+        f"{gone}::test_unrelated",
+        f"{module}::test_param[2]",
+    ]
+    assert live_red_tests(git, head, [*removed, *kept]) == tuple(kept)
     assert "resolved by removal" not in capsys.readouterr().out
+    failures = tuple(MainFailure(FailureKind.TEST, name) for name in removed)
+    verdict = queue.RedVerdict(base, failures)
+    assert admission.absent_tests(git, base, head, verdict) == {
+        removed[0]: admission.Retirement("HF-1", owner, head),
+        removed[1]: None,
+        removed[2]: None,
+    }
 
 
 def test_postsubmit_names_failing_tests_by_collected_id_minus_retried_flakes(
@@ -9977,17 +10008,30 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     verdict = queue.RedVerdict("base", failures, tuple(original.failures))
 
     def check(
-        units: tuple[admission.Unit, ...], base: str = "base"
+        units: tuple[admission.Unit, ...],
+        base: str = "base",
+        *,
+        absent: dict[str, admission.Retirement | None] | None = None,
     ) -> admission.Outcome:
         return admission.decide(
             base=base,
             verdict=verdict,
             failed=(gate,),
             uncovered=failures,
+            absent=absent or {},
             observations=units,
         ).outcome
 
     assert check((original,)) is admission.Outcome.UNCHANGED
+    remaining = (
+        replace(
+            original,
+            failures=frozenset(f for f in original.failures if f.subject == two),
+        ),
+    )
+    assert check(remaining, absent={one: None}) is admission.Outcome.UNDECIDED
+    ruling = admission.Retirement("HF-1", "src/molt/retired.py", "a" * 40)
+    assert check(remaining, absent={one: ruling}) is admission.Outcome.LANDED
     fixed = observe("fixed", "passed")
     assert check(fixed) is admission.Outcome.LANDED
     assert check(fixed, "moved") is admission.Outcome.UNDECIDED

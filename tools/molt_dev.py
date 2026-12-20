@@ -1867,7 +1867,12 @@ def _integrate_exclusive(
         stop_reason = StopReason.INCOMPLETE
         red = None
         if keep_going:
-            from tools.landing_verdicts import Outcome, decide, recorded_units
+            from tools.landing_verdicts import (
+                Outcome,
+                absent_tests,
+                decide,
+                recorded_units,
+            )
 
             verdict = main_red_verdict(paths)
             failed_gates = tuple(g for g in selected_gates if g not in passed)
@@ -1882,6 +1887,7 @@ def _integrate_exclusive(
                 verdict=verdict,
                 failed=failed_gates,
                 uncovered=missing,
+                absent=absent_tests(git, upstream_before, selected_commit, verdict),
                 observations=(
                     unit
                     for root in evidence_roots

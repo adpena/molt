@@ -824,7 +824,12 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 )
             # Re-read the verdict on this tree so a newly red obligation
             # can be run before the shared publication decision.
-            from tools.landing_verdicts import Outcome, decide, recorded_units
+            from tools.landing_verdicts import (
+                Outcome,
+                absent_tests,
+                decide,
+                recorded_units,
+            )
 
             verdict = main_red_verdict(queue_paths(repo))
             red = () if verdict is None else verdict.failures
@@ -862,6 +867,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 verdict=verdict,
                 failed=failed_gates,
                 uncovered=missing,
+                absent=absent_tests(git, base, head, verdict),
                 observations=(
                     unit
                     for run in precheck.runs

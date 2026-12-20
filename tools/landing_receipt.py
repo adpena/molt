@@ -94,6 +94,21 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
         return "a passed-on-red receipt lists its failures as text"
     if not base:
         return "a passed-on-red receipt needs a red base"
+    retired = red.get("retired", {})
+    if not isinstance(retired, Mapping) or not set(retired) <= set(base) - set(
+        candidate
+    ):
+        return "retirements must identify resolved base failures"
+    for proof in retired.values():
+        if (
+            not isinstance(proof, Mapping)
+            or any(
+                not isinstance(proof.get(key), str) or not proof[key]
+                for key in ("finding", "source", "commit")
+            )
+            or not _OBJECT_ID.fullmatch(proof["commit"])
+        ):
+            return "a retirement must cite the ruling, source and deleting commit"
     if not candidate or set(candidate) == set(base):
         return "a partial repair requires a nonempty strict reduction"
     new = sorted(set(candidate) - set(base))
@@ -415,6 +430,13 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
             f"{len(candidate)} of them and no other"
             + (f": {'; '.join(candidate)}." if candidate else ".")
         )
+        for citation in sorted(
+            {
+                f"{proof['finding']} ({proof['source']}, {proof['commit'][:12]})"
+                for proof in red.get("retired", {}).values()
+            }
+        ):
+            lines.append(f"Retired by owner under {citation}.")
     for gate in tried:
         counts = gate.get("counts")
         carried = gate.get("carried_from_base")

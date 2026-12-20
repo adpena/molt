@@ -362,8 +362,33 @@ land only when a complete postsubmit measured the failing set on the
 All static checks and every other selected gate must pass. Each failure
 identifies the execution
 cell, test or gate and observed failure. A different exception in the same
-test counts as new. Each repair needs a passing observation in its original
-cell. A skip, deletion, partial report or unavailable cell proves no repair.
+test counts as new. A repair needs a passing observation in its original
+cell. A skip, partial report or unavailable cell supplies no such evidence.
+
+The owner approved one more terminal state on 2026-12-20. An absent red
+test is **retired** only when the same change removes the mechanism it
+exercised and cites the prior ruling. The decision checks three facts.
+
+1. The ledger row on the exact base and the tested tree begins its evidence
+   cell with `retired-by-owner` followed by a backtick-quoted source path
+   and a period. This scopes the ruling to that mechanism. Other work on
+   the row stays open. A candidate cannot grant its own retirement.
+2. The [Git trailer](https://git-scm.com/docs/git-interpret-trailers)
+   `Retires: HF-1168`, for example, identifies the ruling on the commit
+   that deletes the source and test. Both deletions must hold in the
+   [tested diff](https://git-scm.com/docs/git-diff) with renames excluded.
+   A test function can disappear from a surviving file. Dropping a
+   parameter while retaining its function does not qualify.
+3. The base test function's execution edges in `test_dependency_graph`
+   must reach that source directly. A sibling test's import cannot
+   discharge a failure. Missing proof keeps the obligation open.
+
+This is a reduction of the original failure set. The receipt records the
+ruling, source and commit against each retired failure identity. The graph
+comes from the old tree because the new tree has already lost the edge,
+as in [incremental regression test selection](https://arxiv.org/abs/2410.21798).
+The existing graph supplies the evidence. Git (GPL-2.0) supplies the diff
+and trailers through its command line. No external implementation is copied.
 
 To qualify a partial repair, hold further landings until postsubmit has issued a complete verdict for that exact base.
 
@@ -376,8 +401,8 @@ the same tree, and pushes or refuses. On 2026-12-07 a landing had passed 13
 gates in 2,177 s when a post-submit turned red; it was refused for one test
 it could have run in seconds.
 
-Collection on the candidate determines which historical tests still exist.
-It cannot tell which commit removed a case. A landing that verified all live
+Collection on the candidate determines which historical tests can run.
+Only the cited deletion above can account for an absent test on the exact base. A landing that verified all live
 obligations and reached main records the
 discharge in the evidence store's one `postsubmit-repair.json` slot. Health
 readers then treat main as no longer red until the next decisive verdict.
