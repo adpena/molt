@@ -267,6 +267,7 @@ def _receipt_for(
     controller: str | None,
     started_at: str,
     failures: Sequence[str] = (),
+    red: dict[str, object] | None = None,
 ) -> dict:
     from tools.molt_dev_gates import display
 
@@ -304,9 +305,12 @@ def _receipt_for(
         status=(
             landing_receipt.ReceiptStatus.FAILED
             if failures
+            else landing_receipt.ReceiptStatus.PASSED_ON_RED
+            if red
             else landing_receipt.ReceiptStatus.PASSED
         ),
         failures=failures,
+        red=red,
     )
 
 
@@ -712,6 +716,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             mode = PrecheckMode.LAND
         if (
             receipt is not None
+            and receipt["status"] == landing_receipt.ReceiptStatus.PASSED
             and head in receipt["commits"]
             and mode is PrecheckMode.LAND
             and all(
@@ -817,12 +822,10 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     StopReason.INCOMPLETE,
                     f"land --fast pushes only a complete run; {git.short(head)} is not landed",
                 )
-            # Stop the line: on a red main only a landing that runs and passes
-            # every live red test and failed gate (a fix, a revert, or work on a
-            # since-repaired main) is pushed. The try run selected every red
-            # failure known when it started (molt_dev_policy.select_landing_gates);
-            # a verdict that turned red during the gates adds failures, and only
-            # those run now, on the same tree.
+            # Re-read the verdict on this tree so a newly red obligation
+            # can be run before the shared publication decision.
+            from tools.landing_verdicts import Outcome, decide, recorded_units
+
             verdict = main_red_verdict(queue_paths(repo))
             red = () if verdict is None else verdict.failures
             missing = red_failures_left(git, head, red, precheck.passed)
@@ -848,7 +851,25 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                         StopReason.INCOMPLETE,
                         f"land --fast pushes only a complete run; {git.short(head)} is not landed",
                     )
-            if precheck.verdict is GateVerdict.FAILED:
+            failed_gates = tuple(
+                gate
+                for run in precheck.runs
+                for gate in run.gates
+                if gate not in precheck.passed
+            )
+            decision = decide(
+                base=base,
+                verdict=verdict,
+                failed=failed_gates,
+                uncovered=missing,
+                observations=(
+                    unit
+                    for run in precheck.runs
+                    for unit in recorded_units(run.output_dir, head)
+                ),
+                incomplete=bool(failed_gates and precheck.deferred),
+            )
+            if failed_gates and decision.outcome is not Outcome.LANDED:
                 table, _ = keep_going_report(precheck)
                 drv._assert_integration_source(git, head)
                 failed_receipt = _receipt_for(
@@ -862,16 +883,12 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 )
                 _say(table)
                 path = landing_receipt.write_receipt(common_dir, failed_receipt)
-                passed = set(precheck.passed)
-                failed = sum(
-                    gate not in passed for run in precheck.runs for gate in run.gates
-                )
                 return progress.stop(
                     StopReason.CANDIDATE,
-                    f"{failed} gate(s) failed on a red main; receipt {path}"
+                    f"{len(failed_gates)} gate(s) failed on a red main; receipt {path}. {decision.detail}"
                     + controller_repair_hint(git, base, head, controller),
                 )
-            if missing:
+            if decision.outcome is not Outcome.LANDED:
                 shown = ", ".join(failure.name for failure in missing[:3])
                 more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
                 return progress.stop(
@@ -888,12 +905,16 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             if regressions:
                 return progress.stop(StopReason.CANDIDATE, "\n".join(regressions))
             drv._assert_integration_source(git, head)
+            if decision.red is not None:
+                # Only a full repair can close the post-submit obligations.
+                verdict = None
             receipt = _receipt_for(
                 precheck,
                 base=base,
                 tree=tree,
                 head=head,
                 controller=controller,
+                red=decision.red,
                 started_at=started_at,
             )
             path = landing_receipt.write_receipt(common_dir, receipt)

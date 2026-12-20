@@ -19,6 +19,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 NODE_ID_PROPERTY = "molt_nodeid"
+COLLECTED_PROPERTY = "molt_collected"
 
 
 class PytestOutcome(StrEnum):
@@ -79,7 +80,7 @@ class PytestResult:
 
 
 def junit_results(
-    path: Path, *, require_call_outcomes: bool = False
+    path: Path, *, require_call_outcomes: bool = False, require_complete: bool = False
 ) -> dict[str, PytestResult]:
     """Every executed test of one report, by collected node ID.
 
@@ -93,6 +94,7 @@ def junit_results(
         tree = ElementTree.parse(path)
     except (OSError, ElementTree.ParseError) as exc:
         raise ValueError(f"cannot read pytest JUnit {path}: {exc}") from exc
+    require_call_outcomes = require_call_outcomes or require_complete
     outcomes: dict[str, PytestResult] = {}
     for case in tree.iter("testcase"):
         error = case.find("error") is not None
@@ -101,7 +103,7 @@ def junit_results(
         failure = case.find("failure")
         failed = failure is not None or error
         node = collected_nodeid(case)
-        if node is None and failed:
+        if node is None and failed and not require_complete:
             node = crashed_nodeid(case)
         if node is None:
             if failed:
@@ -129,6 +131,14 @@ def junit_results(
                 if failure is not None and not error
                 else None,
             )
+    if require_complete:
+        recorded = {
+            prop.get("value", "")
+            for prop in tree.findall(".//testsuite/properties/property")
+            if prop.get("name") == COLLECTED_PROPERTY
+        }
+        if not outcomes or recorded != {str(len(outcomes))}:
+            raise ValueError(f"{path}: incomplete pytest session")
     return outcomes
 
 

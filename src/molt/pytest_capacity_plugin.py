@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from molt import host_capacity
-from molt.pytest_junit import NODE_ID_PROPERTY
+from molt.pytest_junit import COLLECTED_PROPERTY, NODE_ID_PROPERTY
 
 if TYPE_CHECKING:
     from xdist.scheduler.protocol import Scheduling
@@ -124,6 +124,32 @@ def _node_list(config: pytest.Config, option: str) -> frozenset[str] | None:
 def pytest_itemcollected(item: pytest.Item) -> None:
     # JUnit writes an item's user properties into its testcase.
     item.user_properties.append((NODE_ID_PROPERTY, item.nodeid))
+
+
+def _record_collected(config: pytest.Config, count: int) -> None:
+    """Write the session's collected count into its JUnit report. Only the
+    process that writes the report holds the writer: the controller under
+    xdist, which collects nothing itself, or a plain session."""
+    from _pytest.junitxml import xml_key
+
+    xml = config.stash.get(xml_key, None)
+    # Each xdist worker reports the count; the report keeps one copy, and
+    # two different counts stay visible to the reader as two values.
+    if (
+        xml is not None
+        and (COLLECTED_PROPERTY, str(count)) not in xml.global_properties
+    ):
+        xml.add_global_property(COLLECTED_PROPERTY, str(count))
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    _record_collected(session.config, len(session.items))
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_node_collection_finished(node: WorkerController, ids: list) -> None:
+    # Every worker collects the same selection; each reports the same count.
+    _record_collected(node.config, len(ids))
 
 
 @pytest.hookimpl(tryfirst=True)

@@ -337,7 +337,7 @@ verdict triggers a replay of just the newly uncovered obligations on
 the same candidate. If main moves, selection starts again on the new
 base. Dry run and execution must agree on what remains for postsubmit.
 
-The publication rule requires a complete green result over that set.
+Every selected gate must finish. A green result admits the tree.
 A refusal, a missing result or an unresolved child leaves the work owed.
 A historical verdict can require a rerun. It cannot prove that today's
 base failed. For example, the verdict at `35df91a05f` and main at
@@ -349,17 +349,24 @@ Progress here means that, given completed passing presubmit and repair
 work on a stable base, deferred work alone cannot block publication.
 The selection model treats a deferred audit as an ordinary obligation
 as soon as main reports it red. The same gate cannot remain deferred
-once selected for replay. The controller on this branch requires a
-complete green run. The strict reduction transition belongs to the
-candidate's verdict model, which has coverage and failure identities.
+once selected for replay.
 
 Health reporting keeps the most recent decisive verdict. Cancelled and
-inconclusive attempts stay visible in the receipt list while an earlier red
-continues to select its failures for a repair landing: its failing tests as
-one try-run pytest gate, and each failed gate as itself. `land --fast` pushes
-on a red main only when its precheck passed every failed gate and every
-still-present failing test. An unavailable obligation stays open and
-blocks publication even if every runnable gate passed. A verdict that turns
+inconclusive attempts stay visible while an earlier red continues to select
+its tests and gates for replay. Both fast landing and the queue use
+`tools/landing_verdicts.py` for publication. A candidate with failures can
+land only when a complete postsubmit measured the failing set on the
+**exact upstream commit** and the candidate's set is a proper subset.
+All static checks and every other selected gate must pass. Each failure
+identifies the execution
+cell, test or gate and observed failure. A different exception in the same
+test counts as new. Each repair needs a passing observation in its original
+cell. A skip, deletion, partial report or unavailable cell proves no repair.
+
+The pre-push check independently validates the base and strict subset in a
+`passed-on-red` receipt. A partial repair leaves the red obligations open.
+It cannot authorize publication against a later base or advance last green.
+A verdict that turns
 red while the gates run adds failures: `land --fast` then runs only those, on
 the same tree, and pushes or refuses. On 2026-12-07 a landing had passed 13
 gates in 2,177 s when a post-submit turned red; it was refused for one test

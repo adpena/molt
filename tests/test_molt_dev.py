@@ -4892,7 +4892,7 @@ def _junit_report(path: Path, outcomes: dict[str, str]) -> None:
     """An xunit1 report as pytest writes it with the capacity plugin loaded."""
     from xml.sax.saxutils import quoteattr
 
-    from molt.pytest_junit import NODE_ID_PROPERTY
+    from molt.pytest_junit import COLLECTED_PROPERTY, NODE_ID_PROPERTY
 
     cases = []
     for node, outcome in outcomes.items():
@@ -4905,7 +4905,10 @@ def _junit_report(path: Path, outcomes: dict[str, str]) -> None:
             f"{body}</testcase>"
         )
     path.write_text(
-        "<testsuites><testsuite>" + "".join(cases) + "</testsuite></testsuites>",
+        "<testsuites><testsuite><properties>"
+        f"<property name='{COLLECTED_PROPERTY}' value='{len(outcomes)}'/></properties>"
+        + "".join(cases)
+        + "</testsuite></testsuites>",
         encoding="utf-8",
     )
 
@@ -9935,6 +9938,70 @@ def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
         {"stage": "precheck", "reason": "candidate"},
     )
     assert stop["request"]["branch"] == "codex/fast-broken"
+
+
+def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
+    tmp_path: Path,
+) -> None:
+    """A smaller failure count alone also fits a skip, a crash or a new bug."""
+    from dataclasses import replace
+
+    from tools import landing_verdicts as admission, molt_dev_queue as queue
+    from tools.molt_dev_policy import main_failures, red_test_gate
+
+    one, two = "tests/test_x.py::test_one", "tests/test_x.py::test_two"
+    gate = red_test_gate([one, two])
+    failures = main_failures((one, two), (), runs_pytest=lambda g: g.pytest)
+
+    def observe(
+        commit: str, first: str, change: str = ""
+    ) -> tuple[admission.Unit, ...]:
+        directory = tmp_path / commit
+        directory.mkdir()
+        report = molt_dev_gates.junit_path(directory, 1)
+        _junit_report(report, {one: first, two: "failed"})
+        if change:
+            report.write_text(report.read_text().replace(*change.split("/")))
+        admission.record_unit(
+            gate,
+            1,
+            directory,
+            repo=tmp_path,
+            output=directory,
+            commit=commit,
+            passed=False,
+            returncode=1,
+            pytest=True,
+        )
+        return tuple(admission.recorded_units(directory, commit))
+
+    (original,) = observe("base", "failed")
+    verdict = queue.RedVerdict("base", failures, tuple(original.failures))
+
+    def check(
+        units: tuple[admission.Unit, ...], base: str = "base"
+    ) -> admission.Outcome:
+        return admission.decide(
+            base=base,
+            verdict=verdict,
+            failed=(gate,),
+            uncovered=failures,
+            observations=units,
+        ).outcome
+
+    assert check((original,)) is admission.Outcome.UNCHANGED
+    fixed = observe("fixed", "passed")
+    assert check(fixed) is admission.Outcome.LANDED
+    assert check(fixed, "moved") is admission.Outcome.UNDECIDED
+    assert check(observe("skipped", "skipped")) is admission.Outcome.UNDECIDED
+    assert (
+        check(observe("changed", "passed", "boom/other")) is admission.Outcome.REFUSED
+    )
+    assert (
+        check(observe("truncated", "passed", "value='2'/value='3'"))
+        is admission.Outcome.UNDECIDED
+    )
+    assert check((replace(fixed[0], cell="another"),)) is admission.Outcome.UNDECIDED
 
 
 def test_a_red_main_stop_names_the_controller_bootstrap_only_for_controller_sources(

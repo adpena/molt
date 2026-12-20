@@ -83,6 +83,7 @@ from tools.driver_errors import (
 from tools.molt_dev_common import _COMMANDS, _fail, _ok, _step, _warn  # noqa: E402
 
 if TYPE_CHECKING:
+    from tools.landing_verdicts import FailureId
     from tools.cross_run import HostOS
 
     # Imported for types only: tools.molt_dev imports this module.
@@ -343,13 +344,27 @@ class RedVerdict(NamedTuple):
 
     commit: str
     failures: tuple[MainFailure, ...]
+    observations: tuple[FailureId, ...] = ()
 
 
 def main_red_verdict(paths: QueuePaths) -> RedVerdict | None:
     record = _last_decisive_red(paths)
     if record is None:
         return None
-    return RedVerdict(str(record["commit"]), record_failures(record))
+    from tools.landing_verdicts import base_observations
+
+    commit = str(record["commit"])
+    failures = record_failures(record)
+    output = record.get("gate_output")
+    observations = (
+        base_observations(Path(output), commit, failures)
+        if isinstance(output, str)
+        and output
+        and record.get("failures_complete") is True
+        and not record.get("deferred")
+        else ()
+    )
+    return RedVerdict(commit, failures, observations)
 
 
 def record_red_repair(

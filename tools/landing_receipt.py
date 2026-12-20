@@ -2,7 +2,10 @@
 """Landing receipts: the one record that admits a tree to main (HF-701).
 
 `molt_dev.py land --fast` and `molt_dev.py integrate` write a receipt after
-every selected gate passed on a tree, for the main it was tested on. The
+every selected gate passed on a tree, for the main it was tested on. On a red
+main, `land --fast` also writes a passed-on-red receipt: each failure of the
+tree is one the base's red verdict already names (docs/design/landing_queue.md,
+"Landing on a red main"). The
 landing commit's verification and deferral text is projected from it
 (`commit_message`), and the managed pre-push hook refuses a main update
 without one (`check-push`). A receipt is an unsigned local file: it guards
@@ -29,7 +32,7 @@ import tempfile
 import textwrap
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, TypeGuard
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -59,8 +62,50 @@ class LandingBackendCargoProfile(StrEnum):
 
 class ReceiptStatus(StrEnum):
     PASSED = "passed"
+    # Every failure of the tree is one the base's red verdict names.
+    PASSED_ON_RED = "passed-on-red"
     INTERRUPTED = "interrupted"
     FAILED = "failed"
+
+
+# The statuses that admit a tree to main.
+ADMITTING: frozenset[ReceiptStatus] = frozenset(
+    {ReceiptStatus.PASSED, ReceiptStatus.PASSED_ON_RED}
+)
+
+
+def _red_refusal(red: object, expected_base: object) -> str | None:
+    """Why a passed-on-red record does not admit, or None.
+
+    The record names the red verdict's commit, the base's failures and the
+    tree's failures, each identified by subject, cell and observation.
+    The tree must remove at least one failure and introduce none. A green
+    tree passes outright and needs no red record."""
+    if not isinstance(red, Mapping):
+        return "a passed-on-red receipt must name its red verdict"
+    verdict = red.get("verdict_commit")
+    base = red.get("base_failures")
+    candidate = red.get("candidate_failures")
+    if not isinstance(verdict, str) or not _OBJECT_ID.fullmatch(verdict):
+        return "a passed-on-red receipt must name the red verdict's commit"
+    if verdict != expected_base:
+        return "the red verdict must describe this exact base"
+    if not _text_list(base) or not _text_list(candidate):
+        return "a passed-on-red receipt lists its failures as text"
+    if not base:
+        return "a passed-on-red receipt needs a red base"
+    if not candidate or set(candidate) == set(base):
+        return "a partial repair requires a nonempty strict reduction"
+    new = sorted(set(candidate) - set(base))
+    if new:
+        return f"failures the red base lacks: {', '.join(new[:3])}"
+    return None
+
+
+def _text_list(value: object) -> TypeGuard[list[str]]:
+    return isinstance(value, list) and all(
+        isinstance(item, str) and item for item in value
+    )
 
 
 def store_dir(common_dir: Path) -> Path:
@@ -156,13 +201,14 @@ def build_receipt(
     status: ReceiptStatus = ReceiptStatus.PASSED,
     failures: Sequence[str] = (),
     deferred: Sequence[str] = (),
+    red: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """``deferred_to_postsubmit`` lists selected commands outside fast precheck.
     Postsubmit selects independently. Its own result establishes coverage.
     ``postsubmit_only`` names the data readers presubmit did not run; they
     passed nothing here, and postsubmit runs them. ``deferred`` names each
     selected gate this host cannot prove as ``deferred: <cell>: <command>``;
-    a deferral is not a failure."""
+    a deferral is not a failure. ``red`` is the passed-on-red record."""
     if mode not in {"fast", "queue"}:
         raise ValueError(f"unknown landing mode {mode!r}")
     if status is ReceiptStatus.INTERRUPTED and mode != "queue":
@@ -188,6 +234,13 @@ def build_receipt(
     }
     if status is ReceiptStatus.FAILED:
         receipt["failures"] = list(failures)
+    if (status is ReceiptStatus.PASSED_ON_RED) != (red is not None):
+        raise ValueError("a passed-on-red receipt, and only it, names a red base")
+    if red is not None:
+        refusal = _red_refusal(red, base)
+        if refusal is not None:
+            raise ValueError(refusal)
+        receipt["red"] = {key: red[key] for key in sorted(red)}
     return receipt
 
 
@@ -235,12 +288,18 @@ def write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
             or not all(isinstance(failure, str) and failure for failure in failures)
         ):
             raise ValueError("a failed landing receipt must name its failures")
+    if status != ReceiptStatus.PASSED_ON_RED and "red" in receipt:
+        raise ValueError("only a passed-on-red receipt may name a red base")
+    if status == ReceiptStatus.PASSED_ON_RED:
+        refusal = _red_refusal(receipt.get("red"), receipt.get("base"))
+        if refusal is not None:
+            raise ValueError(refusal)
     path = receipt_path(
         common_dir, tree=str(receipt["tree"]), base=str(receipt["base"])
     )
     interrupted = path.with_suffix(".interrupted.json")
     retire_old(common_dir)
-    if status == ReceiptStatus.PASSED:
+    if status in ADMITTING:
         _atomic_write(path, receipt)
         interrupted.unlink(missing_ok=True)
     elif status == ReceiptStatus.FAILED:
@@ -258,10 +317,11 @@ def read_receipt(
     common_dir: Path, *, tree: str, base: str, allow_interrupted: bool = False
 ) -> dict | None:
     path = receipt_path(common_dir, tree=tree, base=base)
-    payload = _read_receipt(path, ReceiptStatus.PASSED)
+    payload = _read_receipt(path, ADMITTING)
     if payload is None and allow_interrupted:
         payload = _read_receipt(
-            path.with_suffix(".interrupted.json"), ReceiptStatus.INTERRUPTED
+            path.with_suffix(".interrupted.json"),
+            frozenset({ReceiptStatus.INTERRUPTED}),
         )
     # Replaying gates requires the current profile-bound selection. The
     # candidate hook only needs the pinned writer's exact push authorization.
@@ -278,7 +338,7 @@ def read_receipt(
     return payload if digest == payload.get("selection_sha256") else None
 
 
-def _read_receipt(path: Path, status: ReceiptStatus) -> dict | None:
+def _read_receipt(path: Path, statuses: frozenset[ReceiptStatus]) -> dict | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
@@ -286,7 +346,13 @@ def _read_receipt(path: Path, status: ReceiptStatus) -> dict | None:
     if (
         not isinstance(payload, dict)
         or payload.get("schema") != SCHEMA
-        or payload.get("status") != status
+        or payload.get("status") not in statuses
+    ):
+        return None
+    if (payload["status"] == ReceiptStatus.PASSED_ON_RED) != ("red" in payload):
+        return None
+    if payload["status"] == ReceiptStatus.PASSED_ON_RED and _red_refusal(
+        payload.get("red"), payload.get("base")
     ):
         return None
     return payload
@@ -338,6 +404,17 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
         f"{str(receipt['tested_commit'])[:12]}).",
         f"Static gates: {len(static)} passed.",
     ]
+    red = receipt.get("red")
+    if receipt.get("status") == ReceiptStatus.PASSED_ON_RED and isinstance(
+        red, Mapping
+    ):
+        candidate = list(red["candidate_failures"])
+        lines.append(
+            f"Landed on a red main: verdict {str(red['verdict_commit'])[:12]} "
+            f"names {len(red['base_failures'])} failure(s); this tree fails "
+            f"{len(candidate)} of them and no other"
+            + (f": {'; '.join(candidate)}." if candidate else ".")
+        )
     for gate in tried:
         counts = gate.get("counts")
         carried = gate.get("carried_from_base")
@@ -426,7 +503,7 @@ def push_refusals(lines: Iterable[str], *, cwd: Path) -> list[str]:
         if common_dir is None:
             common_dir = _common_dir(cwd)
         receipt = _read_receipt(
-            receipt_path(common_dir, tree=tree_id, base=remote), ReceiptStatus.PASSED
+            receipt_path(common_dir, tree=tree_id, base=remote), ADMITTING
         )
         if (
             receipt is None

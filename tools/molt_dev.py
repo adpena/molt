@@ -1204,6 +1204,7 @@ def _write_queue_receipt(
     carried: Sequence[Mapping[str, object]] = (),
     status: landing_receipt.ReceiptStatus = landing_receipt.ReceiptStatus.PASSED,
     failures: Sequence[str] = (),
+    red: dict[str, object] | None = None,
 ) -> str:
     """Record proven gates. Only a completed selection authorizes publication."""
     from tools.molt_dev_gates import display
@@ -1233,6 +1234,7 @@ def _write_queue_receipt(
         gates=records,
         postsubmit_only=postsubmit_only,
         status=status,
+        red=red,
         failures=failures,
     )
     _ok(f"landing receipt {landing_receipt.write_receipt(common_dir, receipt)}")
@@ -1636,6 +1638,7 @@ def _integrate_exclusive(
     farm_host = farm_platform(repo, FarmPurpose.LANDING)
     paths = queue_paths(repo)
     keep_going = main_health_report(paths) is not None
+    evidence_roots: list[Path] = []
     recent_failures = live_red_tests(
         git, selected_commit, recent_postsubmit_failures(paths)
     )
@@ -1718,6 +1721,7 @@ def _integrate_exclusive(
                 config=config,
                 purpose=FarmPurpose.LANDING,
             )
+            evidence_roots.append(farm_run.logs)
             remote_seconds = list(farm_run.seconds)
             passed = [
                 gate
@@ -1809,6 +1813,7 @@ def _integrate_exclusive(
                 gate_timeout=FAST_LANDING_BUDGET.seconds if keep_going else None,
             )
             runtime = replace(runtime, retry_failures=not keep_going, passed=passed)
+            evidence_roots.append(runtime.output_dir)
             gate_logs = runtime.passed_logs
             try:
                 run_selected_gates(
@@ -1860,25 +1865,46 @@ def _integrate_exclusive(
     if not dry:
         _assert_integration_source(git, selected_commit)
         stop_reason = StopReason.INCOMPLETE
+        red = None
         if keep_going:
+            from tools.landing_verdicts import Outcome, decide, recorded_units
+
             verdict = main_red_verdict(paths)
-            (failures if failures else unproved).extend(
-                f"selected gate without passing evidence: {_gate_display(gate.command)}"
-                for gate in selected_gates
-                if gate not in passed
-            )
+            failed_gates = tuple(g for g in selected_gates if g not in passed)
             missing = red_failures_left(
                 git,
                 selected_commit,
                 () if verdict is None else verdict.failures,
                 passed,
             )
-            if missing:
-                stop_reason = StopReason.RED_MAIN
-                unproved.append(
-                    "red main still has unproved landing obligations: "
-                    + ", ".join(failure.name for failure in missing)
+            decision = decide(
+                base=upstream_before,
+                verdict=verdict,
+                failed=failed_gates,
+                uncovered=missing,
+                observations=(
+                    unit
+                    for root in evidence_roots
+                    for unit in recorded_units(root, selected_commit)
+                ),
+                incomplete=bool(unproved) or bool(failures) != bool(failed_gates),
+            )
+            if decision.outcome is not Outcome.LANDED:
+                (failures if failures else unproved).extend(
+                    f"selected gate without passing evidence: {_gate_display(gate.command)}"
+                    for gate in failed_gates
                 )
+                if missing:
+                    stop_reason = StopReason.RED_MAIN
+                    unproved.append(
+                        "red main still has unproved landing obligations: "
+                        + ", ".join(failure.name for failure in missing)
+                    )
+                (failures if failures else unproved).append(decision.detail)
+            elif decision.red is not None:
+                red = decision.red
+                verdict = None
+                failures.clear()
         tested_tree = _write_queue_receipt(
             repo,
             git,
@@ -1893,8 +1919,11 @@ def _integrate_exclusive(
             status=(
                 landing_receipt.ReceiptStatus.FAILED
                 if failures or unproved
+                else landing_receipt.ReceiptStatus.PASSED_ON_RED
+                if red
                 else landing_receipt.ReceiptStatus.PASSED
             ),
+            red=red,
             failures=[*failures, *unproved],
         )
         if unproved:
@@ -1902,7 +1931,7 @@ def _integrate_exclusive(
         if failures:
             raise CandidateFailure("\n".join(failures))
 
-    # --- step 6: push (only after every gate is green) ----------------------
+    # --- step 6: push after admission ----------------------
     _step(f"push to {upstream_ref}")
     _assert_integration_source(git, selected_commit)
     head_to_push = selected_commit

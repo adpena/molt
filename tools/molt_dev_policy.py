@@ -1689,7 +1689,7 @@ class FailureKind(StrEnum):
 @dataclass(frozen=True, slots=True)
 class MainFailure:
     """One failure of a postsubmit run: what the next landing must run and
-    pass (stop the line) and what the culprit probe reproduces."""
+    account for and what the culprit probe reproduces."""
 
     kind: FailureKind
     # TEST: the node id. GATE: the gate's display form.
@@ -1784,7 +1784,9 @@ def _red_gate_execution(gate: SelectedGate) -> SelectedGate:
         and command[5].lstrip("0")
     ):
         command = (*command[:4], *command[6:])
-    return replace(gate, command=command, concurrent=False, commit=False, try_run=True)
+    return replace(
+        gate, command=command, rules=(), concurrent=False, commit=False, try_run=True
+    )
 
 
 def uncovered_red_failures(
@@ -2060,8 +2062,11 @@ def select_landing_gates(
 
         red = main_red_failures(queue_paths(repo))
         if any(
-            failure.gate is not None
-            and failure.gate.backend_profile is LandingBackendCargoProfile.RELEASE
+            failure.kind is FailureKind.TEST
+            or (
+                failure.gate is not None
+                and failure.gate.backend_profile is LandingBackendCargoProfile.RELEASE
+            )
             for failure in red
         ):
             # The prebuild and its readers share one backend product.

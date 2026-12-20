@@ -534,6 +534,7 @@ class GateRuntime:
     ok: Callable[[str], None]
     toolchain_policies: tuple[ToolchainPolicy, ...] = ()
     mode: LandingMode = LandingMode.PRESUBMIT
+    observation_commit: str | None = None
     cancelled: Callable[[], bool] = lambda: False
     # The owner's reason; required of every runtime that can be cancelled.
     cancel_reason: CancelReason | None = None
@@ -1448,6 +1449,40 @@ def cost_order(
     return ordered
 
 
+def _observe_attempt(
+    runtime: GateRuntime,
+    gate: SelectedGate,
+    ordinal: int,
+    directory: Path,
+    outcome: GateOutcome,
+    classified: Mapping[str, object],
+) -> None:
+    if runtime.observation_commit is None:
+        return
+    verdict = GateVerdict.decide(classified)
+    guard = outcome.guard_result
+    if (
+        verdict not in (GateVerdict.PASSED, GateVerdict.FAILED)
+        or (runtime.mode is LandingMode.POSTSUBMIT and verdict is GateVerdict.PASSED)
+        or not guard.descendants_closed
+        or any(guard.dropped_output_bytes or ())
+    ):
+        return
+    from tools.landing_verdicts import record_unit
+
+    record_unit(
+        gate,
+        ordinal,
+        directory,
+        repo=runtime.repo,
+        output=runtime.output_dir,
+        commit=runtime.observation_commit,
+        passed=verdict is GateVerdict.PASSED,
+        returncode=outcome.returncode,
+        pytest=gate_runs_pytest(gate, repo=runtime.repo),
+    )
+
+
 def run_selected_gates(
     gates: Sequence[SelectedGate],
     runtime: GateRuntime,
@@ -1486,6 +1521,10 @@ def run_selected_gates(
     """
     from molt.default_paths import run_workspace
 
+    if keep_going:
+        runtime = replace(
+            runtime, observation_commit=runtime.source_identity().get("commit")
+        )
     owners = {
         run_workspace(runtime.environments[gate.toolchains].environment)
         for gate in gates
@@ -2501,6 +2540,10 @@ def _run_serial_gate(
         if outcome.guard_result.timed_out:
             runtime.timed_out.add(gate)
         rc = outcome.returncode
+        if not collection:
+            _observe_attempt(
+                runtime, gate, ordinal, runtime.output_dir, outcome, classified
+            )
     finally:
         elapsed = time.monotonic() - started
         completed = outcome if rc is not None else None
@@ -3069,6 +3112,9 @@ def _run_executor_block(
                 cancel_requested=cancel.is_set() or runtime.cancelled(),
                 cargo_target_access=command.gate.cargo_target_access,
                 selected=command.gate,
+            )
+            _observe_attempt(
+                runtime, command.gate, command.ordinal, attempt_dir, outcome, classified
             )
             record["executed_argv"] = list(outcome.guard_result.args)
             record["child_cpu_seconds"] = outcome.guard_result.child_cpu_seconds
