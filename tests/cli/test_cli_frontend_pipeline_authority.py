@@ -67,6 +67,7 @@ def test_cli_frontend_pipeline_authority_is_single_home() -> None:
         assert f"def {name}(" not in cli_source
 
 
+@pytest.mark.slow
 @pytest.mark.usefixtures("host_build_syntax_facts")
 def test_dev_closure_omits_unread_bodies_with_or_without_diagnostics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -180,6 +181,7 @@ def test_dev_closure_omits_unread_bodies_with_or_without_diagnostics(
     ) == len(omitted)
 
 
+@pytest.mark.slow
 @pytest.mark.usefixtures("host_build_syntax_facts")
 def test_demanded_leaf_edit_reuses_unchanged_module_until_demand_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
