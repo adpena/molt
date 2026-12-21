@@ -78,6 +78,7 @@ from molt.toolchain_identity import (  # noqa: E402
     verify_stable_regular_file_identity,
 )
 
+from molt.stdlib_sources import git_blob_id  # noqa: E402
 from molt.target_python_policy import (  # noqa: E402
     DEFAULT_TARGET_PYTHON_SHORT_VERSION,
     SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS,
@@ -196,10 +197,6 @@ class VersionData:
 
 def _sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
-
-
-def _git_blob_id(payload: bytes) -> str:
-    return hashlib.sha1(b"blob %d\0" % len(payload) + payload).hexdigest()
 
 
 def _version_key(version: str) -> tuple[int, ...]:
@@ -622,7 +619,7 @@ def _snapshot_from_row(
             raise ValueError(f"{where}: source evidence sha256 mismatch")
         if (
             role != "public_headers"
-            and _git_blob_id(observed.text.encode("utf-8")) != observed.git_object
+            and git_blob_id(observed.text.encode("utf-8")) != observed.git_object
         ):
             raise ValueError(f"{where}: source evidence git blob mismatch")
         parsed_inputs.append(observed)
@@ -651,7 +648,7 @@ def _snapshot_from_row(
         for path, (_object_id, sha256) in snapshot.receipts().items()
         if sha256 != recorded[path]
     ]
-    if _git_blob_id(snapshot.header_bytes()) != snapshot.header_object:
+    if git_blob_id(snapshot.header_bytes()) != snapshot.header_object:
         mismatched.append(f"{HEADER_PATH} (git blob id)")
     if mismatched:
         raise ValueError(

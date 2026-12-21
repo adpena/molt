@@ -755,7 +755,8 @@ def capture_reference_sources(
 ) -> dict[str, bytes]:
     """Read exact Git blobs using the existing guarded CPython capture owner."""
     from molt.temporary_artifacts import OwnedTemporaryDirectory
-    from tools.gen_stdlib_module_union import _git, _git_blob_id
+    from molt.stdlib_sources import git_blob_id
+    from tools.gen_stdlib_module_union import _git
 
     with OwnedTemporaryDirectory(prefix="molt-compatibility-sources-") as scratch:
         repo = Path(scratch)
@@ -788,7 +789,7 @@ def capture_reference_sources(
                 git("rev-parse", "--verify", f"{observed}:{path}").decode().strip()
             )
             data = git("cat-file", "blob", object_id)
-            if _git_blob_id(data) != object_id:
+            if git_blob_id(data) != object_id:
                 raise ValueError(
                     f"CPython {version} {path}: blob content identity differs"
                 )

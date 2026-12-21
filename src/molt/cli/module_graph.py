@@ -271,12 +271,12 @@ class _UpstreamLib(NamedTuple):
 
 @typed_cache(maxsize=None)
 def _upstream_lib(target_python: TargetPythonVersion) -> _UpstreamLib:
-    from molt.uv_environment import managed_stdlib_root
+    from molt.stdlib_sources import upstream_lib
 
     release = ".".join(map(str, CPYTHON_RELEASES[target_python.short][:3]))
     return _UpstreamLib(
         release=release,
-        lib=managed_stdlib_root(compiler_source_root(), release).resolve(),
+        lib=upstream_lib(compiler_source_root(), release),
     )
 
 

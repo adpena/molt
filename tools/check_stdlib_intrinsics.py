@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import hashlib
 import json
 import re
 import runpy
@@ -270,6 +269,7 @@ def _provider_sources(target: TargetPythonVersion) -> Iterator[tuple[Path, Path]
     """Yield SDK-relative identities and the actual bytes selected for the audit."""
     from molt.cli.module_graph import _upstream_lib
     from molt.cli.module_resolution import _stdlib_root_path
+    from molt.stdlib_sources import verified_stdlib_sources
 
     for path in sorted(STDLIB_ROOT.rglob("*.py")):
         if not path.name.startswith("."):
@@ -279,16 +279,12 @@ def _provider_sources(target: TargetPythonVersion) -> Iterator[tuple[Path, Path]
         return
     lib = _upstream_lib(target).lib
     index = STDLIB_INDEX[target.short]
-    for module, member in sorted(index.upstream.items()):
-        logical = STDLIB_ROOT / member.relative
+    for source in verified_stdlib_sources(index, lib):
+        logical = STDLIB_ROOT / source.relative_to(lib)
         if logical.exists():
-            raise RuntimeError(f"multiple stdlib providers for {module}")
-        source = lib / member.relative
-        if (
-            source.resolve(strict=True) != source
-            or hashlib.sha256(source.read_bytes()).hexdigest() != member.sha256
-        ):
-            raise RuntimeError(f"pinned source changed for {module} on {index.release}")
+            raise RuntimeError(
+                f"multiple stdlib providers for {_module_entry(logical)[0]}"
+            )
         yield logical, source
 
 

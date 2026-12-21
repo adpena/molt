@@ -357,6 +357,10 @@ def _probe() -> None:
     if subject == "provider":
         traces = _install_provider(core_path, native, mode == "unavailable", names)
     import _tkinter as core
+
+    # Both probes must load the verified upstream package. The
+    # managed interpreter can ship a different copy in its own Lib.
+    sys.path.insert(0, str(Path(package).parent.parent))
     import tkinter as tk
     from tkinter import ttk
 

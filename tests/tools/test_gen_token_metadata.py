@@ -7,6 +7,7 @@ from dataclasses import replace
 import re
 import pytest
 
+from molt.stdlib_sources import git_blob_id
 from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS
 from tools import gen_stdlib_module_union as sources
 from tools import gen_token_metadata as gen
@@ -116,7 +117,7 @@ def test_projection_tracks_semantics_without_repeating_source_provenance(
             inputs=tuple(
                 replace(
                     item,
-                    git_object=sources._git_blob_id(item.text.encode("utf-8")),
+                    git_object=git_blob_id(item.text.encode("utf-8")),
                 )
                 if item.role != "public_headers"
                 else item

@@ -15,6 +15,7 @@ from typing import Literal
 
 import pytest
 
+from molt.stdlib_sources import git_blob_id
 from tests.process_guard_common import run_guarded_test_process
 from tools import gen_stdlib_module_union as gen
 
@@ -146,7 +147,7 @@ def _evidence_inputs(python: str, micro: int = 1) -> tuple[gen.SourceInput, ...]
             gen.SourceInput(
                 role,
                 template.format(python=python),
-                gen._git_blob_id(text.encode()),
+                git_blob_id(text.encode()),
                 text,
             )
         )
@@ -157,7 +158,7 @@ def _with_release(snapshot: gen.SourceSnapshot, text: str) -> gen.SourceSnapshot
     return replace(
         snapshot,
         inputs=tuple(
-            replace(item, text=text, git_object=gen._git_blob_id(text.encode()))
+            replace(item, text=text, git_object=git_blob_id(text.encode()))
             if item.role == "release"
             else item
             for item in snapshot.inputs
@@ -178,7 +179,7 @@ def _snapshot(
         python=python,
         tag=tag,
         revision=revision,
-        header_object=gen._git_blob_id(payload),
+        header_object=git_blob_id(payload),
         header_lines=header,
         lib_object="b" * 40,
         lib_entries=entries,
@@ -445,7 +446,7 @@ def test_refresh_fails_closed_when_content_at_a_pinned_revision_changes(
         altered = replace(
             original,
             text=changed_text,
-            git_object=gen._git_blob_id(changed_text.encode()),
+            git_object=git_blob_id(changed_text.encode()),
         )
         tampered = replace(full, inputs=(altered, *full.inputs[1:]))
 
@@ -1085,7 +1086,7 @@ def test_source_comparison_reports_literal_delta_and_reference_mismatch(
             replace(
                 item,
                 text="Import(identifier name, int? is_lazy)\n",
-                git_object=gen._git_blob_id(b"Import(identifier name, int? is_lazy)\n"),
+                git_object=git_blob_id(b"Import(identifier name, int? is_lazy)\n"),
             )
             if item.role == "ast_schema"
             else item
@@ -1545,9 +1546,7 @@ def test_grammar_only_change_is_reported_when_ast_schema_is_identical(
         return replace(
             snapshot,
             inputs=tuple(
-                replace(
-                    item, text=text, git_object=gen._git_blob_id(text.encode("utf-8"))
-                )
+                replace(item, text=text, git_object=git_blob_id(text.encode("utf-8")))
                 if item.role == "grammar"
                 else item
                 for item in snapshot.inputs

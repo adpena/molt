@@ -142,17 +142,17 @@ def _encoding_pins() -> tuple[str, dict[str, dict[str, str]]]:
 
 
 @cache
-def _managed_lib(release: str) -> Path:
-    from molt.uv_environment import managed_stdlib_root
+def _upstream_lib(release: str) -> Path:
+    from molt.stdlib_sources import upstream_lib
 
-    return managed_stdlib_root(ROOT, release)
+    return upstream_lib(ROOT, release)
 
 
 def _encoding_assignments(module_name: str) -> dict[str, ast.AST]:
     release, files = _encoding_pins()
     relative = f"encodings/{module_name}.py"
     pin = files.get(relative)
-    path = _managed_lib(release) / relative if pin else ENCODINGS / f"{module_name}.py"
+    path = _upstream_lib(release) / relative if pin else ENCODINGS / f"{module_name}.py"
     data = path.read_bytes()
     if pin and hashlib.sha256(data).hexdigest() != pin["sha256"]:
         raise ValueError(f"CPython {release} source digest mismatch: {path}")

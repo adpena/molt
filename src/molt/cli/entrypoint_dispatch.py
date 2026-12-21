@@ -769,7 +769,13 @@ def _dispatch_entrypoint_command(
                 json_output=args.json,
                 command="setup",
             )
-        return setup(args.json, args.verbose, args.strict)
+        return setup(
+            args.json,
+            args.verbose,
+            args.strict,
+            install_python=args.install_pinned_python,
+            install_sources=args.install_stdlib_sources,
+        )
     if args.command == "doctor":
         from molt.cli.setup_readiness import doctor
 

@@ -414,6 +414,40 @@ def _build_toolchain_report(root: Path) -> _ToolchainReport:
         advice=_uv_setup_advice(system) if not uv_path else None,
     )
 
+    if source_checkout:
+        from molt.uv_environment import verify_pinned_python
+
+        try:
+            identity = verify_pinned_python(root)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            record(
+                "pinned_python",
+                False,
+                str(exc),
+                advice=["molt setup --install-pinned-python"],
+            )
+        else:
+            record("pinned_python", True, identity)
+
+        from molt._stdlib_members_generated import STDLIB_INDEX
+        from molt.stdlib_sources import verify_stdlib
+
+        for index in STDLIB_INDEX.values():
+            release = index.release
+            key = f"stdlib_sources_{release}"
+            try:
+                identity = verify_stdlib(root, release)
+            except (OSError, ValueError, RuntimeError) as exc:
+                record(
+                    key,
+                    False,
+                    str(exc),
+                    level="warning",
+                    advice=[f"molt setup --install-stdlib-sources {release}"],
+                )
+            else:
+                record(key, True, identity)
+
     cargo_path: str | None = None
     rust_contract = wasm_toolchain.RustToolchainContract(
         channel=None,
@@ -1027,12 +1061,39 @@ def setup(
     json_output: bool = False,
     verbose: bool = False,
     strict: bool = False,
+    *,
+    install_python: bool = False,
+    install_sources: str | None = None,
 ) -> int:
     del verbose
     root = compiler_source_root()
     root_error = _require_molt_root(root, json_output, "setup")
     if root_error is not None:
         return root_error
+    if install_python or install_sources is not None:
+        from molt.cli.output import fail
+        from molt.stdlib_sources import install_stdlib
+        from molt.uv_environment import install_pinned_python
+
+        try:
+            if installed_compiler(root) is not None:
+                raise ValueError("CPython provisioning requires a source checkout")
+            if install_sources is not None:
+                key = "stdlib_sources"
+                identity = install_stdlib(root, install_sources)
+            else:
+                key = "pinned_python"
+                identity = install_pinned_python(root)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            return fail(str(exc), json_output=json_output, command="setup")
+        if json_output:
+            _emit_json(
+                _json_payload("setup", "ok", data={key: identity}),
+                json_output=True,
+            )
+        else:
+            print(f"Verified {identity}")
+        return 0
     report = _build_toolchain_report(root)
     if json_output:
         _emit_json(_toolchain_report_json_payload("setup", report), json_output=True)

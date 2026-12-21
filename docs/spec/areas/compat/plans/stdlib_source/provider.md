@@ -1,4 +1,4 @@
-# Pinned uv CPython stdlib source provider
+# Pinned upstream CPython stdlib source provider
 
 - **Author** Alejandro Peña
 - **Date** 2026-11-21
@@ -27,7 +27,8 @@ new files against the pinned Lib tree and update the receipts. Run
 Rust admission table. The generator rejects an overlay for an admitted file.
 `tools/gen_codecs.py` uses the same receipts for the default release.
 
-The command resolves the managed Lib directory for the pinned release.
+The command resolves the revision directory provisioned by
+`molt setup --install-stdlib-sources RELEASE` (HF-1341).
 Protocol 51 carries that release and root. Only Rust selects members. A root
 requires exactly one declaration for the target release and cannot appear in
 unrestricted search. After alias resolution the filesystem host uses the same
@@ -70,27 +71,17 @@ language behavior remains governed by the verified-subset contract.
 The semantic target supplies `TargetPythonVersion` and its exact
 `PythonInterpreterRequest` through `target_release_request`. The existing
 CPython source pins and generated release facts supply the release and upstream
-Git commit. `molt.uv_environment` resolves an installed managed CPython for the
-exact request. An isolated identity probe obtains the final release tuple,
-implementation, base prefix and Lib root. Its script reads interpreter metadata
-and uses no module being selected for compilation. The verified root must be a
-real directory inside the resolved installation. A lexical path and its
-resolved path remain separate inputs to topology validation. The compiler
-reports the provisioning command if the installation is missing. Environment
-sync and interpreter installation remain explicit provisioning steps. See
-[uv-managed Python discovery](https://docs.astral.sh/uv/concepts/python-versions/#discovery-of-python-versions).
+Git commit. The named setup action fetches only the listed Lib files at
+that revision. It checks Git blob IDs and SHA-256 before publishing the
+revision directory atomically. `molt.stdlib_sources.upstream_lib` binds the
+directory for discovery. A missing root names the provisioning command.
+The uv interpreter is provisioned separately for execution and comparison.
+A standalone distribution may patch upstream files, including `ssl.py`.
+Its inventory remains an independent input to the interpreter check.
 
-The first Tier 1 acceptance cell is 3.15.2. The November 21 decision requires
-each migrated family to resolve for 3.12–3.14 from that target's own exact uv
-Lib through the same catalog. Provision each release through
-`molt.uv_environment`. Record host-unavailable proof cells as unverified.
-
-The source-capture generator indexes every importable Python file and regular
-package resource in each pinned Lib tree. A refresh reuses exact managed Lib
-bytes when their Git blob ID matches the pinned tree. It fetches the remaining
-blobs by object ID in a batch. The development snapshot records the Git object
-ID and SHA-256 of each member. Builds construct the selected release's compact
-source projection on demand and verify the bytes they consume.
+The first Tier 1 acceptance cell is 3.15.2. Each supported release uses
+its own revision and the same catalog format. Builds verify selected bytes
+on demand. Doctor audits the entire inventory.
 
 The installed catalog selects upstream Python source wherever the compiler
 ships no Python implementation of that module. Removing a qualified cohort
@@ -125,7 +116,7 @@ existing resolution and source-role methods. Preserve the graph discovery
 interface and its reserved paths. The source graph receives the actual file.
 The artifact uses the existing virtual `/__molt__/stdlib/` origin derived
 from the catalog-relative path. Reuse that origin for object and registry
-metadata, traceback names and package locations. The uv installation prefix
+metadata, traceback names and package locations. The source store prefix
 belongs to build-input validation. User modules and compiler-internal modules
 keep their existing source authorities.
 
@@ -140,7 +131,7 @@ The wire representation uses lowercase hex for byte fields. The generator reject
 overlapping or repeated offsets, out-of-bounds ranges, duplicate release/path
 records, and unknown rules. It compares preimages against the pinned Git file
 and verifies the complete result before publishing the projection. The
-compile-time reader checks the selected uv Lib file against the same preimage.
+compile-time reader checks the selected upstream Lib file against the same preimage.
 It copies verified spans and replaces each range in ascending offset order,
 then checks the result digest. A release change requires an explicit rebase
 against its new original bytes.
@@ -174,7 +165,7 @@ original digest and patch identity through the build's source closure. Keep
 the existing target platform, semantic target, parser, role, producer schema
 and namespace premise in the cache keys that already use them. Include the
 catalog and patch manifest fingerprints in the tooling and release capture
-inputs. Absolute uv paths validate local custody and stay out of reusable
+inputs. Absolute store paths validate local custody and stay out of reusable
 analysis identities and emitted artifacts. A changed pin, source, patch,
 provider or topology relationship invalidates every affected consumer.
 
@@ -184,10 +175,10 @@ the same source bytes that a live build could admit. Release verification
 exercises each mandatory installed cell. Development and installed compilers
 can populate the existing per-module caches on first use. Reuse the existing
 build input-report and wrapper validation protocol on a no-change build. If
-that protocol cannot attest the managed selector binding, reselect it before
+that protocol cannot attest the revision selector binding, reselect it before
 reusing its prior result. Measure the selection on the warm path as part of
 qualification. GraalVM Native Image packages build inputs beside their owners.
-Here the compiler package carries metadata while uv owns the installed source.
+Here the compiler package carries metadata while setup owns the installed source.
 [Native Image build configuration](https://www.graalvm.org/latest/reference-manual/native-image/overview/BuildConfiguration/)
 
 ## Family migrations and evidence
@@ -232,7 +223,7 @@ retiring the published path implementation.
 
 The source index covers all 29 upstream Python email files per release,
 including the MIME subpackage. The joined native guest matched CPython 3.15.2
-on message, MIME, parser, encoding and policy behavior. Each managed Lib
+on message, MIME, parser, encoding and policy behavior. Each upstream Lib
 includes `email/architecture.rst`. The index records its Git blob and SHA-256,
 and a requested resource is verified against its package and relative name.
 Ordinary imports read Python source on demand. HF-383 tracks transport of
@@ -277,7 +268,7 @@ attribute lookup, while pinned `ntpath` catches `ImportError` around its
   under one target. The ownership check and explicit missing-source diagnostic
   keep the failure visible at build time.
 
-The highest risks are unavailable files in a managed platform distribution,
+The highest risks are unavailable files in the upstream source store,
 escape through a symlink, a warm cache accepting stale source, target branches
 that fail to fold, and removal of a measured fast path. Falsify those cases
 with real filesystem fixtures, isolated CPython and compile/run receipts. The
@@ -285,8 +276,8 @@ earlier design's memory envelope still applies to any selected asyncio cells.
 
 ## Verification and acceptance
 
-- Resolve isolated uv CPython 3.15.2 using the real discovery boundary. Cover
-  wrong executable or patch, missing and externally linked file, malformed
+- Resolve the CPython source root for 3.15.2 using the real discovery boundary. Cover
+  wrong revision or patch, missing and externally linked file, malformed
   patch, moved Lib, changed source with unchanged timestamps, and concurrent
   selection or patch publication. Fail closed before issuing a usable artifact.
   Change only the provider or source for a warmed build and verify invalidation.
@@ -314,7 +305,7 @@ The structural invariants are part of the review contract. The signatures
 below follow the brief's skeleton-coding approach. [Skeleton Coding](https://arxiv.org/abs/2610.38214)
 
 1. **Exact release**. An admitted source selection carries one exact CPython
-   release and the bound uv Lib root. Target and source release agree for a
+   release and the bound upstream Lib root. Target and source release agree for a
    migrated family.
 2. **Single owner**. A module ID has one source owner per release. The
    generator derives upstream ownership from the complete pinned source index
@@ -337,7 +328,7 @@ PatchDigest = NewType("PatchDigest", str)
 
 
 @dataclass(frozen=True, slots=True)
-class ManagedLib:
+class UpstreamLib:
     release: TargetPythonVersion
     root: Path
 
@@ -369,16 +360,16 @@ class SubsetPatch:
 @dataclass(frozen=True, slots=True)
 class StdlibSourceSelection:
     target: TargetPythonVersion
-    lib: ManagedLib
+    lib: UpstreamLib
     overlay: Path
 
 
-def managed_stdlib_root(checkout: Path, target: TargetPythonVersion) -> ManagedLib:
-    """Bind an installed uv CPython Lib under I1 and I5.
+def upstream_lib(checkout: Path, release: str) -> Path:
+    """Bind a revision-addressed CPython Lib under I1 and I5.
 
-    Requires: target is resolved through the admitted release facts.
-    Ensures: an isolated probe binds exact release and contained Lib location.
-    Raises: UvEnvironmentError on missing, mismatched or unsafe installation.
+    Requires: release is resolved through the admitted release facts.
+    Ensures: the exact revision resolves to a contained Lib directory.
+    Raises: RuntimeError on missing or unsafe installation.
     """
     ...
 
@@ -429,7 +420,7 @@ open data. JSON and TOML keys stay at serialization boundaries.
 
 | Boundary | Owners and consumers to reconcile |
 | --- | --- |
-| Release, uv installation and fail-closed provisioning | `config/cpython_regrtest_sources.toml`, `config/cpython_stdlib_snapshot.json`, `src/molt/_python_release_generated.py`, `src/molt/{target_python,python_interpreter,python_environment_identity,uv_environment}.py`, `docs/design/one_environment.md`, `tests/test_uv_environment.py`, `tests/test_target_python_oracle.py`, `tests/tools/test_uv_project_env.py`. Review `UV`, `UV_PYTHON_INSTALL_DIR`, the default uv data directory inputs and executable search in the existing environment and wrapper fingerprints. The design adds zero new environment variables. |
+| Release, interpreter and source provisioning | `config/cpython_regrtest_sources.toml`, `config/cpython_stdlib_snapshot.json`, `src/molt/_python_release_generated.py`, `src/molt/{target_python,python_interpreter,python_environment_identity,stdlib_sources,uv_environment}.py`, `docs/design/one_environment.md`, `tests/test_uv_environment.py`, `tests/test_target_python_oracle.py`, `tests/tools/test_uv_project_env.py`. Review `UV`, `UV_PYTHON_INSTALL_DIR`, the default uv data directory inputs and executable search in the existing environment and wrapper fingerprints. The design adds zero new environment variables. |
 | Catalog, patch records and projections | Full source receipts in `config/cpython_stdlib_snapshot.json`, `config/cpython_stdlib_patches/manifest.toml` and `src/molt/stdlib_source.py`. Extend `tools/gen_stdlib_module_union.py` and its `tools/generator_manifest.toml` entry to generate the installed catalog. Reconcile `config/verified_subset.toml`, `src/molt/verified_subset.py`, `tools/stdlib_module_union.py`, `tools/gen_stdlib_stubs.py`, `tools/check_stdlib_intrinsics.py`, `tools/check_stdlib_intrinsic_surface.py`, `tools/stdlib_full_coverage_manifest.py`, `src/molt/stdlib_intrinsic_policy.py`, and the generated coverage audit. Update the real source and snapshot fixtures in `tests/tools/test_gen_stdlib_module_union_memory_guard.py`, `tests/test_generator_manifest.py`, `tests/test_check_stdlib_intrinsics.py` and `tests/test_stdlib_stubs.py`. |
 | Import and metadata | `src/molt/cli/{build_inputs,models,module_resolution,python_import_topology,module_graph,module_stdlib_policy,module_import_scanner,frontend_pipeline,backend_ir,wrapper_build}.py`, `src/molt/logical_source_paths.py`. Include the wrapper and direct builds, installed and repository compilers, package location and star-import completion. `static_module_cells.py` and `src/molt/compiler_analysis/python_binding_flow.py` are read-only consumers. Reconcile existing resolution, source-root, namespace, graph, snapshot and logical-origin fixtures in `tests/cli/`. |
 | Capture, cache and bundle | `src/molt/cli/{module_source,module_graph_cache,module_cache,cache_keys,cache_fingerprints,backend_cache_setup,python_source_closure}.py`, `src/molt/{input_report,artifact_publication}.py`, `src/molt/cli/python_source_closure.toml` and its generated closure projections, `pyproject.toml`, `tools/release/{compiler_payload,execution_root,verify_consumer}.py`. Check every installed-bundle and capture list, wrapper-cache fingerprint role, source record decoder and fake. Extend `tests/cli/test_{cli_cache_fingerprint,cli_module_frontend_shared_cache,frontend_source_snapshot_authority,installed_compiler}.py` and owning release consumer fixtures. |

@@ -52,6 +52,35 @@ proof commands select immutable generations, with the project's default `dev`
 and `bench` groups; see [checkout provisioning](ops/INTEGRATION.md#checkout-provisioning)
 for selection, explicit external environments and updates.
 
+The checkout also pins a python-build-standalone build and archive hashes
+alongside the CPython source hashes in `config/cpython_stdlib_members.json`.
+`molt doctor` checks the managed interpreter's `BUILD` marker and the pinned
+standard library files. When the `pinned_python` check fails, stop other users
+of that managed interpreter before running the explicit repair.
+
+```bash
+uv run --locked molt setup --install-pinned-python
+uv run --locked molt doctor --json
+```
+
+Setup uses only the pinned archive catalog and verifies the result. It can
+replace the shared uv installation for that patch release. It leaves PATH and
+other releases alone. Setup without the flag only reports readiness.
+
+The compiler reads Python source from the exact upstream CPython revision
+for its target. Install each target you use explicitly. For example, run
+the following for the development and primary target releases.
+
+```bash
+uv run --locked molt setup --install-stdlib-sources 3.12.16
+uv run --locked molt setup --install-stdlib-sources 3.15.2
+```
+
+Setup downloads only the listed Lib files from the pinned revision and
+checks their Git blob IDs and SHA-256 digests before publication. The source
+store is shared by checkouts under the same toolchain root. Doctor audits
+each installed revision. Builds make no source downloads.
+
 ## Verify The Toolchain
 
 ```bash

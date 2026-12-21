@@ -1622,7 +1622,18 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
             "backend readiness required for Molt development and release work."
         ),
     )
-    setup_parser.add_argument(
+    installs = setup_parser.add_mutually_exclusive_group()
+    installs.add_argument(
+        "--install-stdlib-sources",
+        metavar="RELEASE",
+        help="Fetch the pinned upstream Lib Python files for one exact CPython release and verify both Git and SHA-256 identities.",
+    )
+    installs.add_argument(
+        "--install-pinned-python",
+        action="store_true",
+        help="Install or replace the checkout's uv-managed CPython with the pinned standalone build and verify its Lib hashes. Stop other users of this interpreter first.",
+    )
+    installs.add_argument(
         "--install-cli-dependencies",
         action="store_true",
         help=(

@@ -46,12 +46,27 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
         "    relative: str",
         "    sha256: str",
         "    runtime_imports: tuple[str, ...]",
+        "    git_object: str",
+        "",
+        "class StandaloneArchive(NamedTuple):",
+        "    os: str",
+        "    arch: str",
+        "    libc: str",
+        "    target: str",
+        "    sha256: str",
+        "",
+        "class StandaloneBuild(NamedTuple):",
+        "    build: str",
+        "    archives: tuple[StandaloneArchive, ...]",
+        "    lib_sha256: Mapping[str, str]",
         "",
         "class ReleaseIndex(NamedTuple):",
         "    release: str",
         "    absent_roots: frozenset[str]",
         "    upstream: Mapping[str, Member]",
         "    missing: frozenset[str]",
+        "    standalone: StandaloneBuild | None",
+        "    revision: str",
         "",
         "STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType({",
     ]
@@ -126,14 +141,38 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
                         )
             targets = ", ".join(json.dumps(name) for name in imports)
             python.append(
-                f'        "{module}": Member("{path}", "{hashes["sha256"]}", {imports!r}),'
+                f'        "{module}": Member("{path}", "{hashes["sha256"]}", {imports!r}, "{hashes["git_object"]}"),'
             )
             rust.append(
                 f'            Member {{ name: "{module}", relative: "{path}", '
                 f'sha256: "{hashes["sha256"]}", runtime_imports: &[{targets}] }},'
             )
         rust.append("        ])),")
-        python.append(f"    }}), frozenset({missing!r})),")
+        python.append(f"    }}), frozenset({missing!r}),")
+        if standalone := pin.get("python_build_standalone"):
+            build = standalone["build"]
+            if not re.fullmatch(r"[0-9]{8}", build) or not standalone["archives"]:
+                raise ValueError(f"invalid CPython build pin for {release}")
+            python.append(f"StandaloneBuild({build!r}, (")
+            for key, archive in sorted(standalone["archives"].items()):
+                system, arch, libc = key.split("-")
+                target, digest = archive["target"], archive["sha256"]
+                if not re.fullmatch(r"[a-z0-9_-]+", target) or not re.fullmatch(
+                    r"[a-f0-9]{64}", digest
+                ):
+                    raise ValueError(f"invalid CPython archive pin for {release} {key}")
+                python.append(
+                    f"StandaloneArchive({system!r}, {arch!r}, {libc!r}, {target!r}, {digest!r}),"
+                )
+            environment = standalone["lib_sha256"]
+            if set(environment) != set(pin["files"]) or not all(
+                re.fullmatch("[0-9a-f]{64}", digest) for digest in environment.values()
+            ):
+                raise ValueError(f"invalid standalone Lib inventory for {release}")
+            python.append(f"), MappingProxyType({environment!r})),")
+        else:
+            python.append("None,")
+        python.append(f"{snapshot.revision!r}),")
     if pins:
         raise ValueError(f"unrecognized CPython releases: {sorted(pins)}")
     python.append("})")

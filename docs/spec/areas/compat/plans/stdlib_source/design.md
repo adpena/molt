@@ -646,6 +646,35 @@ Owner, 2026-12-17: "pull the plug on it and just do it" and "You can land it
 red." Custody flipped to the pins for every pinned Python module at once.
 Failures burn down afterwards, one general mechanism at a time (HF-1166).
 
+**Upstream Lib identity (HF-1341, 2026-12-19).** The revision in
+`config/cpython_stdlib_members.json` names the source of every Python member.
+The release inventory derives its exact revision and admitted paths from the
+CPython source snapshot. The Git blob ID and SHA-256 for each admitted path
+must both describe the bytes at that revision. The local Python environment
+has a separate job as the interpreter and differential oracle. For example,
+python-build-standalone build 20261026 changes certificate discovery in
+`ssl.py` and supplies a different bundled pip version on 3.12.16. Interpreter
+verification retains the build's own file identity. No distribution change
+automatically enters a compiled program. Any required semantic change follows
+the subset patch review above.
+
+Only an explicit `molt setup --install-stdlib-sources RELEASE` may acquire the
+files. Admit an exact supported release and request only its manifest-listed
+`Lib/*.py` paths at that revision. Bound each read and the whole operation.
+Verify the full cohort in private staging before publishing an immutable
+revision directory under the repository toolchain store. On failure retire
+only that attempt's staging. Concurrent publishers verify the winner. A
+missing or damaged cohort must identify the failed input and the setup
+command. Builds, generators, audits and doctor never fetch a file.
+
+The compiler passes the published Lib directory and release through the
+existing upstream root. Discovery verifies each selected member during
+capture. It never scans all of Lib at build startup. The codec generator and
+stdlib audit read that same source. Setup and doctor verify the complete
+selected cohort. Closure requires independent comparisons with upstream Git
+objects across all supported releases, rejection of a changed byte, and an
+offline build using the admitted source root.
+
 **Candidate lookup (HF-1166, 2026-12-16).** A runtime demand may
 carry a string that cannot name a file in the portable source domain.
 Empty components, separators, a drive separator or NUL exclude that

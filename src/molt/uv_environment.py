@@ -23,6 +23,10 @@ import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from molt._stdlib_members_generated import ReleaseIndex, StandaloneBuild
 
 from molt.exact_json import canonical_json_sha256, read_exact, write_exact
 from molt.file_locks import _acquire_file_lock, _release_file_lock
@@ -140,16 +144,29 @@ def resolve_release(selector: str, checkout: Path, environ: Mapping[str, str]) -
     return version
 
 
-def managed_stdlib_root(checkout: Path, release: str) -> Path:
-    """Ask only the exact managed interpreter for its installed Lib directory."""
+def _managed_uv(checkout: Path, env: ProcessEnvironment) -> Path:
     from molt import input_report
     from molt.toolchain_identity import find_executable
 
-    env = ProcessEnvironment(os.environ)
     uv = find_executable(env.get("UV") or "uv", environment=env, cwd=checkout)
     if uv is None:
-        raise UvEnvironmentError(f"uv required for CPython {release} stdlib")
+        raise UvEnvironmentError("uv required for managed CPython")
     input_report.report_data_file(uv)
+    return uv
+
+
+@dataclass(frozen=True, slots=True)
+class _ManagedPython:
+    prefix: Path
+    lib: Path
+
+
+def _managed_python(checkout: Path, release: str) -> _ManagedPython:
+    """Ask only the exact managed interpreter for its prefix and Lib directory."""
+    from molt import input_report
+
+    env = ProcessEnvironment(os.environ)
+    uv = _managed_uv(checkout, env)
     executable = Path(
         _run(
             [
@@ -198,7 +215,95 @@ def managed_stdlib_root(checkout: Path, release: str) -> Path:
         raise UvEnvironmentError(
             f"expected CPython {release} Lib, got {identity} {lib}"
         )
-    return Path(lib)
+    return _ManagedPython(Path(prefix), Path(lib))
+
+
+def _checkout_build(checkout: Path) -> tuple[ReleaseIndex, StandaloneBuild]:
+    from molt._stdlib_members_generated import STDLIB_INDEX
+
+    release = pinned_python(checkout)
+    index = STDLIB_INDEX.get(release.rpartition(".")[0])
+    if index is None or index.release != release or index.standalone is None:
+        raise UvEnvironmentError(f"no pinned standalone build for CPython {release}")
+    return index, index.standalone
+
+
+def verify_pinned_python(checkout: Path) -> str:
+    index, build = _checkout_build(checkout)
+    python = _managed_python(checkout, index.release)
+    observed = (python.prefix / "BUILD").read_text(encoding="ascii").strip()
+    identity = f"CPython {index.release} build {observed} at {python.prefix}"
+    try:
+        lib = python.lib.resolve(strict=True)
+        for relative, expected in build.lib_sha256.items():
+            path = lib / relative
+            if (
+                path.resolve(strict=True) != path
+                or hashlib.sha256(path.read_bytes()).hexdigest() != expected
+            ):
+                raise UvEnvironmentError(
+                    f"pinned source changed for {relative} in installed Lib"
+                )
+        count = len(build.lib_sha256)
+    except (OSError, UvEnvironmentError) as exc:
+        raise UvEnvironmentError(
+            f"{identity}, expected build {build.build}: {exc}"
+        ) from exc
+    if observed != build.build:
+        raise UvEnvironmentError(f"{identity}, expected build {build.build}")
+    return f"{identity}, {count} pinned Lib hashes verified"
+
+
+def install_pinned_python(checkout: Path) -> str:
+    """Explicit setup only. Give uv a closed catalog of digest-pinned archives."""
+    from molt.temporary_artifacts import OwnedTemporaryDirectory
+
+    index, build = _checkout_build(checkout)
+    try:
+        return verify_pinned_python(checkout)
+    except (OSError, UvEnvironmentError):
+        pass
+    major, minor, patch = map(int, index.release.split("."))
+    base = f"https://github.com/astral-sh/python-build-standalone/releases/download/{build.build}"
+    catalog = {
+        f"cpython-{index.release}-{archive.os}-{archive.arch}-{archive.libc}": {
+            "name": "cpython",
+            "arch": {"family": archive.arch, "variant": None},
+            "os": archive.os,
+            "libc": archive.libc,
+            "major": major,
+            "minor": minor,
+            "patch": patch,
+            "prerelease": "",
+            "variant": None,
+            "build": build.build,
+            "url": f"{base}/cpython-{index.release}%2B{build.build}-{archive.target}-install_only_stripped.tar.gz",
+            "sha256": archive.sha256,
+        }
+        for archive in build.archives
+    }
+    env = ProcessEnvironment(os.environ)
+    uv = _managed_uv(checkout, env)
+    with OwnedTemporaryDirectory(prefix="molt-python-install-") as directory:
+        path = Path(directory) / "downloads.json"
+        path.write_text(json.dumps(catalog), encoding="utf-8")
+        _run(
+            [
+                str(uv),
+                "python",
+                "install",
+                "--no-config",
+                "--no-bin",
+                "--reinstall",
+                "--python-downloads-json-url",
+                path.as_uri(),
+                f"cpython@{index.release}",
+            ],
+            checkout=checkout,
+            env=env,
+            what=f"install CPython {index.release} build {build.build}",
+        )
+    return verify_pinned_python(checkout)
 
 
 def default_groups(checkout: Path) -> tuple[str, ...]:

@@ -5,6 +5,7 @@ The oracle is ``tests/uv_environment_test_support.py``'s fake ``uv``.
 
 from __future__ import annotations
 
+import hashlib
 import platform
 from pathlib import Path
 
@@ -303,3 +304,76 @@ def test_with_no_live_checkout_found_no_legacy_image_retires(tmp_path: Path) -> 
     image.mkdir(parents=True)
     assert uv_environment.retire_unused(artifacts, checkouts=()) == []
     assert image.is_dir()
+
+
+def test_doctor_requires_both_the_build_and_the_pinned_lib_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt._stdlib_members_generated import Member, ReleaseIndex, StandaloneBuild
+
+    source = tmp_path / "Lib" / "ensurepip" / "__init__.py"
+    source.parent.mkdir(parents=True)
+    data = b"_PIP_VERSION = '26.2.2'"
+    build = StandaloneBuild(
+        "20261026", (), {"ensurepip/__init__.py": hashlib.sha256(data).hexdigest()}
+    )
+    member = Member("ensurepip/__init__.py", "0" * 64, (), "0" * 40)
+    index = ReleaseIndex(
+        "3.12.16", frozenset(), {"ensurepip": member}, frozenset(), build, "0" * 40
+    )
+    monkeypatch.setattr(uv_environment, "_checkout_build", lambda _: (index, build))
+    monkeypatch.setattr(
+        uv_environment,
+        "_managed_python",
+        lambda *_: uv_environment._ManagedPython(tmp_path, tmp_path / "Lib"),
+    )
+    marker = tmp_path / "BUILD"
+    marker.write_text(build.build)
+    source.write_bytes(data)
+    assert "1 pinned Lib" in uv_environment.verify_pinned_python(tmp_path)
+    source.write_bytes(data.replace(b"26.2.2", b"26.3"))
+    with pytest.raises(UvEnvironmentError, match="pinned source changed for ensurepip"):
+        uv_environment.verify_pinned_python(tmp_path)
+    source.write_bytes(data)
+    marker.write_text("20261110")
+    with pytest.raises(UvEnvironmentError, match="expected build 20261026"):
+        uv_environment.verify_pinned_python(tmp_path)
+
+
+def test_upstream_source_custody_rejects_distribution_bytes_and_links(
+    tmp_path: Path,
+) -> None:
+    from molt._stdlib_members_generated import Member, ReleaseIndex
+    from molt.stdlib_sources import verified_stdlib_sources
+
+    original = b"x = 1\n"
+    # git hash-object --stdin over the upstream fixture, independent of setup.
+    member = Member(
+        "x.py",
+        hashlib.sha256(original).hexdigest(),
+        (),
+        "7d4290a117a4ddcc11daae7ea675841033830c8f",
+    )
+    index = ReleaseIndex(
+        "3.12.16", frozenset(), {"x": member}, frozenset(), None, "0" * 40
+    )
+    lib = tmp_path / "Lib"
+    lib.mkdir()
+    source = lib / member.relative
+    source.write_bytes(original)
+    assert list(verified_stdlib_sources(index, lib)) == [source]
+    for invalid in (
+        member._replace(sha256="0" * 64),
+        member._replace(git_object="0" * 40),
+    ):
+        with pytest.raises(ValueError, match="pinned source changed"):
+            list(verified_stdlib_sources(index._replace(upstream={"x": invalid}), lib))
+    source.write_bytes(b"x = 2\n")
+    with pytest.raises(ValueError, match="pinned source changed"):
+        list(verified_stdlib_sources(index, lib))
+    external = tmp_path / "distributed.py"
+    external.write_bytes(original)
+    source.unlink()
+    source.symlink_to(external)
+    with pytest.raises(ValueError, match="invalid pinned CPython source"):
+        list(verified_stdlib_sources(index, lib))

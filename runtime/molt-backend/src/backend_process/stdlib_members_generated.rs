@@ -373,7 +373,7 @@ pub(super) fn inventory(minor: u8) -> Option<(&'static str, &'static [Member])> 
                 Member {
                     name: "cgi",
                     relative: "cgi.py",
-                    sha256: "a3fed254b9eb19e736b5c70da8056cadf6b276e57d0e95a0bae3793df38f3ee0",
+                    sha256: "f132666784c29a3e275f50596f87bb8abc388a94fcdb70be130000e01a9a6b78",
                     runtime_imports: &[],
                 },
                 Member {
@@ -511,7 +511,7 @@ pub(super) fn inventory(minor: u8) -> Option<(&'static str, &'static [Member])> 
                 Member {
                     name: "ctypes",
                     relative: "ctypes/__init__.py",
-                    sha256: "e048845f8f5c14a5fc873526a27da4a19d4eed25ab2f2a01fa6e0b79faca78d0",
+                    sha256: "e0db1242e78267cba0124ee9fe5963b72d1c8a1832bb51a88abcf012a9cbce76",
                     runtime_imports: &[],
                 },
                 Member {
@@ -1561,7 +1561,7 @@ pub(super) fn inventory(minor: u8) -> Option<(&'static str, &'static [Member])> 
                 Member {
                     name: "ensurepip",
                     relative: "ensurepip/__init__.py",
-                    sha256: "8f0078bbd91951a077b639ed348a06cf4ec46263e2d677795558c6f22de8957a",
+                    sha256: "90f6c76cd9ef7ed6daa198bb9ef771139683487f1b061211be7aa511831b2028",
                     runtime_imports: &[],
                 },
                 Member {
@@ -3283,7 +3283,7 @@ pub(super) fn inventory(minor: u8) -> Option<(&'static str, &'static [Member])> 
                 Member {
                     name: "ssl",
                     relative: "ssl.py",
-                    sha256: "c3490a080c4fb1bc6cf2629a624cf1c32ad83b15609a33ddaf1b3c815cf36e1f",
+                    sha256: "0061d6ef21088283498491064b79605b5c26c35dff527ac850a417994d580ad3",
                     runtime_imports: &[],
                 },
                 Member {
@@ -7080,7 +7080,7 @@ pub(super) fn inventory(minor: u8) -> Option<(&'static str, &'static [Member])> 
                 Member {
                     name: "ssl",
                     relative: "ssl.py",
-                    sha256: "a0b3f21ec6f5750ef303909bed13ae5cf37d06165e28283f7cef30c373eef063",
+                    sha256: "3ea103be59b47ad58cb53b249e5b74d00c87b54b20650e208e3b4b9ca533e9e8",
                     runtime_imports: &[],
                 },
                 Member {
@@ -10979,7 +10979,7 @@ pub(super) fn inventory(minor: u8) -> Option<(&'static str, &'static [Member])> 
                 Member {
                     name: "ssl",
                     relative: "ssl.py",
-                    sha256: "42c786a0adf19d13a7e788e043bc21a012b437fbf1bbfddae3456d826a6bf548",
+                    sha256: "dc44dc9a0b041790b2527e3613bc97e7f268ac369cef2e69ad563e7bda5ecf2a",
                     runtime_imports: &[],
                 },
                 Member {
@@ -15100,7 +15100,7 @@ pub(super) fn inventory(minor: u8) -> Option<(&'static str, &'static [Member])> 
                 Member {
                     name: "ssl",
                     relative: "ssl.py",
-                    sha256: "52c1bcf21c99e466b18452551bfc0c2d8bc592dbe3559dfec5041d147d228e95",
+                    sha256: "1cdaab9afcc26ea540d12444916421357a1fc55da4ad784cb0cd01352bb09db8",
                     runtime_imports: &[],
                 },
                 Member {
