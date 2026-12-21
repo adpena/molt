@@ -1019,54 +1019,6 @@ def _remote_run(
         ) from exc
 
 
-def supersede_postsubmit(repo: Path, *, commit: str, tree: str, newest: str) -> None:
-    """Notify the attached collector even if it runs a different controller.
-
-    Only the queue's registered sandbox under its live writer lock supplies
-    the old commit and tree. Use the farm's bounded open-run index. Neither
-    other purposes nor unattended runs belong to this handoff.
-    """
-    from molt.dx import artifact_root
-    from tools import trunk_loop
-
-    if farm_platform(repo, FarmPurpose.POSTSUBMIT) is None:
-        return
-    trunk = artifact_root(repo) / "evidence" / "trunk-loop"
-    for host in _pinned_hosts(_inventory_path(repo)):
-        if (
-            host.os is not HostOS.LINUX
-            or FarmPurpose.POSTSUBMIT not in host.gate_purposes
-        ):
-            continue
-        for marker in (trunk / trunk_loop.OPEN_RUNS / host.name).glob("*"):
-            path = trunk / commit / host.name / "runs" / marker.name / "run.json"
-            try:
-                if (
-                    marker.read_text(encoding="utf-8")
-                    != path.relative_to(trunk).as_posix()
-                ):
-                    continue
-                record = trunk_loop.read_run(path)
-            except FileNotFoundError:
-                continue  # the collector retired its marker
-            landing = record.get("landing")
-            if (
-                record.get("schema") == trunk_loop.SCHEMA
-                and record["state"] is trunk_loop.RunState.LAUNCHED
-                and record.get("run_id") == marker.name
-                and record.get("commit") == commit
-                and record["host"]["name"] == host.name
-                and isinstance(landing, dict)
-                and landing.get("purpose") == FarmPurpose.POSTSUBMIT
-                and landing.get("commit") == commit
-                and landing.get("tree") == tree
-                and trunk_loop.lease_state(path) is trunk_loop.LeaseState.HELD
-            ):
-                trunk_loop.cancel(
-                    path, reason=f"postsubmit of {commit} superseded by {newest}"
-                )
-
-
 def _cancel_abandoned(record_path: Path, reason: str) -> bool:
     """Close a stopped collector's own run and report whether it can retire."""
     from tools import trunk_loop

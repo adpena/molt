@@ -279,18 +279,21 @@ replay, the same dependency check as for a completed run decides which gates
 must run again. Deferred work needs its own completion before it counts.
 
 After each run the runner fetches main and repins to its current controller.
-When the common tracking ref moves, the controller stops its own local gates
-and the collector cancels its own farm run by record, even if gates have
-already failed. A new publisher can notify an older controller's collector
-through the open-run index for the registered postsubmit sandbox. The
-superseded run records CANCELLED after closure. The controller holds
-the postsubmit lock while the local guard records still protect the sandbox.
+A sweep finishes on the commit it admitted. The upstream tracking ref holds
+the newest pending tip, so later publications replace earlier pending tips
+without interrupting local or farm gates. The writer holds the postsubmit lock
+through closure and receipt publication. After releasing it the writer fetches
+again. A publisher that missed the lock is covered by that fetch. A publisher
+arriving later can launch the next writer. A green ancestor advances last green
+by compare-and-swap. A red ancestor retains its evidence. Culprit search and
+revert require the tested tip to remain current. A rewrite that removes the
+tested commit from main invalidates its verdict.
 Under that lock each writer advances the publication sequence of the newest
 retained receipt. Readers order numbered receipts ahead of earlier unnumbered
 ones. The guest clock can step backwards, so `finished_at` measures age only
 for numbered receipts.
 `refs/molt/last-green` is the newest commit of main's history with a green
-verdict. A newer publication ends an unfinished pass. A passing run
+verdict. A passing run
 durably publishes the exact-commit verdict before updating the ref. It then advances the ref to its tested commit when main's tracking
 ref still contains that commit. One transaction verifies the observed tracking
 ref and swaps the ref from the old baseline, an ancestor of the tested commit,

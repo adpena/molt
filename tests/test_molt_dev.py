@@ -606,11 +606,13 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             "memory-pressure",
         }
         else "cancelled"
-        if outcome in {"advanced-publication", "newer-green", "rewritten-upstream"}
+        if outcome == "rewritten-upstream"
         else "green"
         if outcome
         in {
             "cas-race",
+            "advanced-publication",
+            "newer-green",
             "deferred",
             "last-green-lock",
             "upstream-ref-race",
@@ -652,13 +654,15 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             "tests/test_value.py::test_value",
         )
     assert git.head_sha() == head, "postsubmit never reverts main on its own"
-    # A superseded run cannot advance the baseline. A newer green stays put.
+    # A green ancestor advances the baseline unless a newer green won the race.
     newest_green = queue.last_green(git)
     if outcome == "newer-green":
         assert newest_green != head and git.is_ancestor(head, newest_green)
     else:
         assert newest_green == (
-            head if outcome in {"green", "cas-race", "deferred"} else starting_green
+            head
+            if outcome in {"green", "cas-race", "deferred", "advanced-publication"}
+            else starting_green
         )
     if expected == "cancelled":
         assert record["failures_complete"] is False
@@ -1220,7 +1224,6 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         *,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
-        limit: trunk_landing.RunLimit,
     ) -> trunk_landing.RemoteRun:
         assert local_started.wait(3)
         sent.append((commit, [gate.command for gate in gates], purpose))
@@ -1241,7 +1244,6 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         _config: GateConfig,
         directory: Path,
         stop: Event | None = None,
-        superseded: Callable[[], bool] | None = None,
     ) -> tuple[dict[str, object], ...]:
         assert commit == "c" * 40
         local_runs.append((tuple(gates), directory))
@@ -1437,7 +1439,7 @@ def test_landings_and_postsubmit_run_apart_and_each_repins_to_newest_main(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The landing runner starts postsubmit and never waits for it; a landing
-    does not supersede postsubmit until a new tip is published."""
+    updates only the next tip while a sweep is active."""
     from tools import molt_dev_queue as queue
 
     _init_repo(tmp_path)
@@ -18967,7 +18969,10 @@ def test_superseded_results_never_advance_green_or_publish_red(
         _output: Path,
         **_kwargs: object,
     ) -> tuple[dict, ...]:
-        assert sandbox.head_sha() == head and green == base
+        # Pending tips are superseded. The running tip still earns its verdict.
+        advanced = head == newest and verdict == "green"
+        assert sandbox.head_sha() == head and green == (running if advanced else base)
+        assert "moved" not in _kwargs
         visited.append(head)
         if head == running:
             _git(repo, "update-ref", upstream, pending, running)
@@ -18980,9 +18985,13 @@ def test_superseded_results_never_advance_green_or_publish_red(
 
     def hand_off(_args: argparse.Namespace, _argv: list[str]) -> int:
         (published,) = queue.postsubmit_results(paths)
-        assert (published["commit"], published["status"]) == (running, "cancelled")
-        assert published["failures_complete"] is False
-        assert queue.main_red_verdict(paths) is None
+        assert (published["commit"], published["status"]) == (running, verdict)
+        assert published["failures_complete"] is True
+        assert published["culprit"] is None
+        assert (queue.main_red_verdict(paths) is not None) == (verdict == "red")
+        assert queue.last_green(molt_dev.Git(repo)) == (
+            running if verdict == "green" else base
+        )
         return queue.cmd_queue_postsubmit(args)
 
     monkeypatch.setattr(queue, "_run_postsubmit_gates", execute)

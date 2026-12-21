@@ -26,7 +26,6 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from contextlib import ExitStack
 from threading import Event
 from types import ModuleType
@@ -925,8 +924,6 @@ def _run_postsubmit_gates(
     head: str,
     green: str | None,
     output: Path,
-    *,
-    moved: Callable[[], bool] | None = None,
 ) -> tuple[dict, ...]:
     """The ordinary selection, admission, executor and receipts, without publication."""
     from tools.molt_dev_policy import select_landing_gates
@@ -950,7 +947,7 @@ def _run_postsubmit_gates(
     drv._assert_integration_source(git, head)
     try:
         return _run_postsubmit_shares(
-            git, head, gates, policy, config, output, host=host, moved=moved
+            git, head, gates, policy, config, output, host=host
         )
     except CandidateFailure as exc:
         # The RED record names each failed gate (molt_dev_policy.MainFailure).
@@ -969,11 +966,10 @@ def _run_postsubmit_shares(
     output: Path,
     *,
     host: HostOS | None,
-    moved: Callable[[], bool] | None = None,
 ) -> tuple[dict, ...]:
     """Run the selection here, or split it between this host and the farm.
 
-    A newer main supersedes both shares as soon as either sees it.
+    Both shares qualify this exact commit while newer tips coalesce in the tracking ref.
     Keep ownership of the sandbox until both guards have closed.
     """
     from tools.molt_dev_gates import (
@@ -982,27 +978,15 @@ def _run_postsubmit_shares(
     )
     from tools.trunk_landing import RemoteGateSuperseded
 
-    checked_at = 0.0  # last check of ``moved``
-    has_moved = False  # its latched answer
-
-    def superseded() -> bool:
-        nonlocal checked_at, has_moved
-        # Guards poll this every 0.1 s; ask Git at most every 10 s.
-        if moved is not None and not has_moved:
-            if time.monotonic() - checked_at >= 10.0:
-                checked_at, has_moved = time.monotonic(), moved()
-        return has_moved
-
-    run_local = partial(_run_postsubmit_local_share, superseded=superseded)
     repo = git.repo
     if not host:
         if any(gate.native_corpus for gate in gates):
             raise DriverError("the native differential corpus requires a farm host")
-        return run_local(git, head, gates, policy, config, output)
+        return _run_postsubmit_local_share(git, head, gates, policy, config, output)
     foreign = config.foreign_cells(host)
     remote = [gate for gate in gates if config.runs_on(gate, foreign)]
     if not remote:
-        return run_local(git, head, gates, policy, config, output)
+        return _run_postsubmit_local_share(git, head, gates, policy, config, output)
 
     local = [gate for gate in gates if gate not in remote]
     _step(f"postsubmit: {len(remote)} of {len(gates)} gate(s) run on {host}")
@@ -1013,7 +997,14 @@ def _run_postsubmit_shares(
     with ThreadPoolExecutor(max_workers=1) as executor:
         local_result = (
             executor.submit(
-                run_local, git, head, local, policy, config, output, stop=stop_local
+                _run_postsubmit_local_share,
+                git,
+                head,
+                local,
+                policy,
+                config,
+                output,
+                stop=stop_local,
             )
             if local
             else None
@@ -1026,7 +1017,6 @@ def _run_postsubmit_shares(
                 config,
                 output,
                 host=host,
-                superseded=superseded,
             )
             if farm.failure is not None:
                 _warn(f"farm postsubmit gates failed: {farm.failure}")
@@ -1058,7 +1048,7 @@ def _run_postsubmit_shares(
         if fallback and not (
             isinstance(local_failure, GateFailure) and not local_failure.clean_closure
         ):
-            deferred += run_local(
+            deferred += _run_postsubmit_local_share(
                 git,
                 head,
                 fallback,
@@ -1086,7 +1076,6 @@ def _run_postsubmit_local_share(
     output: Path,
     *,
     stop: Event | None = None,
-    superseded: Callable[[], bool] | None = None,
 ) -> tuple[dict, ...]:
     from molt.dx import RunContext
     from tools.molt_dev_gates import (
@@ -1125,15 +1114,8 @@ def _run_postsubmit_local_share(
         toolchains=prepared.fingerprints,
         receipt_kind="postsubmit",
         mode=LandingMode.POSTSUBMIT,
-        cancelled=lambda: (
-            (stop is not None and stop.is_set())
-            or (superseded is not None and superseded())
-        ),
-        cancel_reason=(
-            CancelReason.FARM_SHARE_STOPPED
-            if stop is not None
-            else CancelReason.UPSTREAM_ADVANCED
-        ),
+        cancelled=lambda: stop is not None and stop.is_set(),
+        cancel_reason=CancelReason.FARM_SHARE_STOPPED,
         deferred=prepared.deferred,
     )
     runtime = replace(runtime, output_dir=output, receipt_path=output / "receipt.json")
@@ -1166,7 +1148,6 @@ def _run_postsubmit_farm_share(
     output: Path,
     *,
     host: str,
-    superseded: Callable[[], bool] | None = None,
 ) -> _FarmShare:
     """Run every postsubmit gate the farm host's OS admits on that host.
 
@@ -1178,7 +1159,7 @@ def _run_postsubmit_farm_share(
     """
     from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY, display, gate_time_summary
     from tools.cross_run import FarmPurpose
-    from tools.trunk_landing import RunLimit, run_remote_keep_going
+    from tools.trunk_landing import run_remote_keep_going
 
     run = run_remote_keep_going(
         repo,
@@ -1186,7 +1167,6 @@ def _run_postsubmit_farm_share(
         gates,
         config=config,
         purpose=FarmPurpose.POSTSUBMIT,
-        limit=RunLimit(superseded),
     )
     shutil.copytree(run.logs, output / FARM_EVIDENCE_DIRECTORY)
     failure = run.failure
@@ -1401,7 +1381,6 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
                 head,
                 green,
                 output,
-                moved=lambda: git.rev_parse(upstream_ref) != head,
             )
         )
         failed = run_failures()
@@ -1480,11 +1459,16 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     except (DriverError, OSError, ValueError) as exc:
         # A runner, guard or storage stop cannot implicate main's commits.
         state, error = PostsubmitStatus.INCONCLUSIVE, str(exc)
-    # A gate can settle between the last guard check and publication.
-    # A superseded result can neither advance last green nor select repairs.
-    if state in DECISIVE_POSTSUBMIT and git.rev_parse(upstream_ref) != head:
-        state = PostsubmitStatus.CANCELLED
-        error = f"{upstream_ref} advanced during postsubmit of {head}"
+    # A forward publication leaves the tested commit on main. A rewrite
+    # cannot supply either a green baseline or red obligations for main.
+    if state in DECISIVE_POSTSUBMIT:
+        try:
+            latest = git.rev_parse(upstream_ref)
+            if latest != head and not git.is_ancestor(head, latest):
+                state = PostsubmitStatus.CANCELLED
+                error = f"{upstream_ref} no longer contains {head}"
+        except (DriverError, OSError) as exc:
+            state, error = PostsubmitStatus.INCONCLUSIVE, str(exc)
     if state is PostsubmitStatus.CANCELLED:
         incomplete = True
     if hold is not None:
@@ -1513,8 +1497,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         "publication_sequence": sequence,
         "finished_at": _now(),
         "failures": [failure.record() for failure in failed],
-        # False: the pass stopped once main moved past its red commit, so
-        # "failures" lists only the failures found by then.
+        # An interrupted pass may have observed only a subset of failures.
         "failures_complete": not incomplete,
         "flaky_tests": sorted(recorded_flaky_tests(output)),
         "suspects": suspects,
@@ -1532,6 +1515,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         case PostsubmitStatus.GREEN:
             # A worker that loses its receipt write must leave main owing a
             # verdict. Move the ref only after that exact verdict is visible.
+            assert green is not None  # required before execution
             if refused := _advance_last_green(git, upstream_ref, head, green):
                 _warn(f"postsubmit verdict retained at {receipt}; {refused}")
             else:
@@ -2482,6 +2466,13 @@ def _take_runner_lock(paths: QueuePaths) -> Any:
         return None
 
 
+def _driver_path(driver: ModuleType) -> Path:
+    source = driver.__file__
+    if source is None:
+        raise DriverError("integration driver has no source file")
+    return Path(source).resolve()
+
+
 def _start_queue_runner(paths, repo: Path, args: argparse.Namespace) -> None:
     """Start a runner unless one holds the runner lock; the lock decides."""
     drv = _driver()
@@ -2491,10 +2482,7 @@ def _start_queue_runner(paths, repo: Path, args: argparse.Namespace) -> None:
     # A unique name: a runner that is exiting never blocks the next one.
     name = "runner-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     if args.candidate_controller:
-        driver_file = drv.__file__
-        if driver_file is None:
-            raise DriverError("candidate controller has no source file")
-        source = Path(driver_file).resolve().parents[1]
+        source = _driver_path(drv).parents[1]
         common_dir = drv._git_common_directory(repo)
         if common_dir is None:
             raise DriverError("cannot resolve candidate runner's Git common directory")
@@ -2565,7 +2553,7 @@ def _start_queue_runner(paths, repo: Path, args: argparse.Namespace) -> None:
             str(repo),
             "--",
             # The driver itself: this module is a library, not an entry point.
-            *python_command(str(Path(drv.__file__).resolve())),
+            *python_command(str(_driver_path(drv))),
             "queue",
             "run",
             "--repo",
@@ -2827,7 +2815,7 @@ def _after_landing(
     # published main can finish retirement after the runner lock is released.
     source_paths = [_COMMANDS.repo_root.resolve(), launch_directory.resolve()]
     if drv.__file__ is not None:
-        source_paths.append(Path(drv.__file__).resolve())
+        source_paths.append(_driver_path(drv))
     if any(
         (request.branch or "").startswith("lane/")
         and any(
@@ -2975,32 +2963,13 @@ def cmd_queue_run(args: argparse.Namespace) -> int:
             )
 
 
-def _notify_postsubmit_writer(paths: QueuePaths, git: Git, upstream: str) -> None:
-    """A busy writer keeps its lock and owns closure and the next launch."""
-    from tools.trunk_landing import supersede_postsubmit
-
-    sandbox = paths.postsubmit_sandbox.resolve()
-    if not (sandbox / ".git").exists() or sandbox not in git.worktree_paths():
-        return
-    previous = _driver().Git(sandbox).head_sha()
-    newest = git.rev_parse(upstream)
-    if previous != newest and git.is_ancestor(previous, newest):
-        supersede_postsubmit(
-            git.repo,
-            commit=previous,
-            tree=git.rev_parse(f"{previous}^{{tree}}"),
-            newest=newest,
-        )
-
-
 def _start_postsubmit(paths: QueuePaths, repo: Path, args: argparse.Namespace) -> None:
     """Start the postsubmit runner unless one holds its lock; the lock decides."""
     drv = _driver()
     probe = drv._try_acquire_file_lock(paths.postsubmit_lock, shared=True)
     if probe is None:
-        _notify_postsubmit_writer(
-            paths, drv.Git(repo), f"refs/remotes/{args.remote}/{args.branch}"
-        )
+        # The lock holder fetches after release. A later publisher can
+        # acquire the lock itself, so no notification or FIFO is needed.
         return
     drv._release_file_lock(probe)
     if PostsubmitHold.read(paths) is not None:
@@ -3010,7 +2979,7 @@ def _start_postsubmit(paths: QueuePaths, repo: Path, args: argparse.Namespace) -
         [
             *("detached-run", "--name", name, "--state-dir", str(paths.runners)),
             *("--cwd", str(repo), "--"),
-            *python_command(str(Path(drv.__file__).resolve())),
+            *python_command(str(_driver_path(drv))),
             *("queue", "postsubmit", "--repo", str(repo)),
             *("--remote", args.remote, "--branch", args.branch),
         ]
@@ -3031,7 +3000,6 @@ def cmd_queue_postsubmit(args: argparse.Namespace) -> int:
     upstream_ref = f"refs/remotes/{args.remote}/{args.branch}"
     handle = drv._try_acquire_file_lock(paths.postsubmit_lock)
     if handle is None:
-        _notify_postsubmit_writer(paths, git, upstream_ref)
         _ok("a postsubmit runner is active")
         return EXIT_OK
     try:
