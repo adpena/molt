@@ -1084,7 +1084,7 @@ def test_closure_method_receiver_uses_only_the_captured_exact_value(
     from molt.cli.module_graph import _namespace_premise
     from molt.cli.module_resolution import _stdlib_root_path
     from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
-    from tests.namespace_summary_test_support import discover_filesystem
+    from molt.cli.module_graph import discover_filesystem
     from tools.check_ir_structure import verify_frontend_tir
 
     source = (

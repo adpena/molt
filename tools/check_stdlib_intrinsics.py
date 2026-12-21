@@ -37,6 +37,7 @@ from molt.stdlib_intrinsic_policy import (  # noqa: E402
     STATUS_STUB,
     classify_stdlib_module_statuses,
     intrinsic_names_from_nodes,
+    stdlib_namespace_inventory,
 )
 from molt.stdlib_intrinsic_policy import StdlibIntrinsicClassification  # noqa: E402
 from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS  # noqa: E402
@@ -548,7 +549,7 @@ def _build_audit_doc(audits: list[ModuleAudit]) -> str:
         "- `intrinsic-backed`: reads intrinsics and is attested as full CPython 3.12+ coverage. `intrinsic-partial`: reads intrinsics without that attestation, or carries a stdlib progress marker.",
         "- `intrinsic-support`: a private fragment its intrinsic owner imports, or a pure forwarding facade whose every resolved owner is intrinsic-backed. Forwarding cycles alone cannot establish support.",
         "- `python-compiled`: reads no intrinsic. Molt compiles the module's Python source into the binary like application code. This is an admitted implementation, not debt; a module moves to intrinsics when a measured win or a missing host capability requires it.",
-        "- `stub`: the generated stand-in for a module Molt has not lowered (`tools/gen_stdlib_stubs.py`). Any attribute raises the canonical gap error. Stubs are debt under a ratchet.",
+        "- `stub`: a stand-in whose attribute reads raise the canonical gap error. The audit counts these as outstanding debt.",
         "- `policy-gate`: a fail-closed namespace reservation whose only statement raises `ImportError`; it needs an explicit allowlist entry.",
         "- This classification is not runtime conformance evidence.",
         "- Each audit scan reports all failed gates. `--json-out` preserves diagnostics on failure and marks incomplete analysis explicitly; `--update-doc` publishes this document only after all gates pass.",
@@ -629,7 +630,9 @@ def _build_audit_doc(audits: list[ModuleAudit]) -> str:
             "- This rule applies to all stdlib modules and submodules.",
             "",
             "## CPython Top-Level Union Gate",
-            f"- Global rule: Molt must expose one top-level stdlib module or package for every CPython stdlib entry in the {'/'.join(SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS)} union baseline.",
+            "- Coverage and shared provider reads span the verified Python sources of all supported releases.",
+            "- E4 requires an unmapped C module to report its exact name in a ModuleNotFoundError in every declaring release. These refusals remain open provider gaps.",
+            f"- Global rule: account for every top-level CPython stdlib entry in the {'/'.join(SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS)} union baseline.",
             "- Exception: `molt._stdlib_members_generated.UNPROVIDED` names union members Molt does not provide (no stub); the gate refuses an entry Molt provides or the union omits.",
             "- Global rule: required package names must be implemented as packages (not single-file modules).",
             "- Global rule: do not provide both `name.py` and `name/__init__.py` for the same top-level entry.",
@@ -806,6 +809,72 @@ def _compiled_from_source(module_paths: dict[str, Path]) -> frozenset[str]:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _SharedProviders:
+    names: frozenset[str]
+    packages: frozenset[str]
+    reads: frozenset[tuple[str, str]]
+
+
+def _shared_providers(target: TargetPythonVersion) -> _SharedProviders:
+    """The other admitted releases share the same SDK provider bindings.
+
+    A name may become a package between releases. Combine positive evidence
+    only after checking each source against its own release and grammar.
+    """
+    names: set[str] = set()
+    packages: set[str] = set()
+    reads: set[tuple[str, str]] = set()
+    for short in SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS:
+        other = _parse_target_python_version(short)
+        if other == target:
+            continue
+        paths = provider_paths(other)
+        names.update(paths)
+        packages.update(
+            name for name, path in paths.items() if path.name == "__init__.py"
+        )
+        reads.update(
+            stdlib_namespace_inventory(paths, target_python=other).member_reads
+        )
+    return _SharedProviders(frozenset(names), frozenset(packages), frozenset(reads))
+
+
+def _missing_c_providers(gaps: frozenset[str]) -> dict[str, tuple[str, ...]]:
+    """E4 requires a named refusal in every release that declares the C module."""
+    from molt._python_release_generated import CPYTHON_C_MODULES
+    from molt.cli.module_graph import _upstream_lib, discover_filesystem
+
+    refused: dict[str, tuple[str, ...]] = {}
+    for short in SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS:
+        names = tuple(sorted(gaps & CPYTHON_C_MODULES[short]))
+        if not names:
+            continue
+        target = _parse_target_python_version(short)
+        result = discover_filesystem(
+            target,
+            names,
+            [("stdlib", STDLIB_ROOT), ("upstream", _upstream_lib(target).lib)],
+        )
+        if result is None or len(result.entries) != len(names):
+            raise RuntimeError(f"provider resolution incomplete for CPython {short}")
+        for name, entry in zip(names, result.entries, strict=True):
+            error = entry.refusal
+            if (
+                entry.module is not None
+                or error is None
+                or error.module is not None
+                or error.kind != "module_not_found_error"
+                or error.name != name
+                or error.message != f"No module named '{name}'"
+            ):
+                raise RuntimeError(
+                    f"expected a named missing-provider refusal for {name} on CPython {short}"
+                )
+        refused[short] = names
+    return refused
+
+
 def _stdlib_module_audits(
     target_python: TargetPythonVersion,
 ) -> tuple[StdlibIntrinsicClassification, list[ModuleAudit]]:
@@ -817,10 +886,12 @@ def _stdlib_module_audits(
         module_paths[module] = path
         if STDLIB_PROGRESS_MARKER_RE.search(path.read_text(encoding="utf-8")):
             progress_marker_modules.add(module)
+    shared = _shared_providers(target_python)
     classification = classify_stdlib_module_statuses(
         module_paths,
         target_python=target_python,
         compiled_from_source=_compiled_from_source(module_paths),
+        shared_reads=shared.reads,
     )
     audits = _module_audits(
         classification,
@@ -914,10 +985,12 @@ def _run_audit(args: argparse.Namespace) -> int:
         if errors:
             failures.append((path, errors))
 
+    shared = _shared_providers(target_python)
     intrinsic_classification = classify_stdlib_module_statuses(
         module_paths,
         target_python=target_python,
         compiled_from_source=_compiled_from_source(module_paths),
+        shared_reads=shared.reads,
     )
     unresolved_intrinsic_imports = intrinsic_classification.unresolved_imports_payload()
     if unresolved_intrinsic_imports:
@@ -1052,14 +1125,17 @@ def _run_audit(args: argparse.Namespace) -> int:
         )
     )
     present_top_level = set(top_level_files) | set(top_level_packages)
-    missing_top_level = tuple(
-        sorted(required_top_level - present_top_level - UNPROVIDED)
-    )
+    present_top_level.update(name for name in shared.names if "." not in name)
+    gaps = required_top_level - present_top_level - UNPROVIDED
+    refused = _missing_c_providers(gaps)
+    missing_top_level = tuple(sorted(gaps.difference(*refused.values())))
     package_kind_mismatches = tuple(
         sorted(
             name
             for name in required_top_level_packages
-            if name in top_level_files and name not in top_level_packages
+            if name in present_top_level
+            and name not in top_level_packages
+            and name not in shared.packages
         )
     )
     present_submodules = {
@@ -1067,6 +1143,9 @@ def _run_audit(args: argparse.Namespace) -> int:
         for name in set(module_files).union(module_packages)
         if "." in name and name != "molt.stdlib"
     }
+    present_submodules.update(
+        name for name in shared.names if "." in name and name != "molt.stdlib"
+    )
     missing_submodules = tuple(
         sorted(required_submodules - present_submodules - UNPROVIDED)
     )
@@ -1084,7 +1163,9 @@ def _run_audit(args: argparse.Namespace) -> int:
         sorted(
             name
             for name in required_subpackages
-            if name in module_files and name not in module_packages
+            if name in present_submodules
+            and name not in module_packages
+            and name not in shared.packages
         )
     )
 
@@ -1374,6 +1455,7 @@ def _run_audit(args: argparse.Namespace) -> int:
         ],
         "required_top_level_modules": sorted(required_top_level),
         "required_top_level_packages": sorted(required_top_level_packages),
+        "refused_c_providers": refused,
         "missing_top_level_modules": list(missing_top_level),
         "top_level_package_kind_mismatches": list(package_kind_mismatches),
         "top_level_collisions": list(top_level_collisions),

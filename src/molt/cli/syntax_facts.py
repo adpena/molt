@@ -696,6 +696,8 @@ class SyntaxFactsTable:
         # Declarations belong to the text, independent of its package or slice.
         self._names: dict[_TextSlot, SourceModuleNames | ModuleNamesFacts | None] = {}
         self._summaries: dict[_Slot, PythonNamespaceSummary | None] = {}
+        # The source's resolved from-import reads, by record.
+        self._from_imports: dict[_Slot, frozenset[tuple[str, str]] | None] = {}
         self._keys: dict[str, str] = {}
         self._pending: dict[int, dict[_Record, _Pending]] = {}
         self.stats = SyntaxFactsStats()
@@ -831,6 +833,37 @@ class SyntaxFactsTable:
         decoded = None if wire is None else _decode_namespace(wire)
         self._summaries[slot] = decoded
         return decoded
+
+    def from_imports(
+        self,
+        text: str,
+        target_python: TargetPythonVersion,
+        path: Path | None = None,
+        *,
+        utf8_file: bool = False,
+        package: str | None,
+    ) -> frozenset[tuple[str, str]] | None:
+        """Each ``(module, member)`` a ``from module import member`` in the
+        source reads. None when parsing or symbol analysis failed."""
+        slot = self._record(
+            text,
+            target_python,
+            path,
+            utf8_file=utf8_file,
+            package=package,
+            support_roots=(),
+        )
+        if slot not in self._from_imports:
+            # A seeded summary answered the record without a wire request.
+            self._request(
+                slot[0],
+                [
+                    self.source_request(
+                        text, path if utf8_file else None, package=package
+                    )
+                ],
+            )
+        return self._from_imports[slot]
 
     def seed_namespace_summary(
         self,
@@ -1312,6 +1345,14 @@ class SyntaxFactsTable:
                 slot = (minor, source.key, source.package, source.support_roots)
                 if not self._answered(slot):
                     self._wire_summaries[slot] = facts.namespace
+                self._from_imports.setdefault(
+                    slot,
+                    None
+                    if facts.from_imports is None
+                    else frozenset(
+                        (row.module, row.member) for row in facts.from_imports
+                    ),
+                )
                 text_slot = (minor, source.key)
                 if text_slot not in self._owner_candidates:
                     self._owner_candidates[text_slot] = (

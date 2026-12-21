@@ -272,9 +272,11 @@ def test_private_intrinsic_import_inventory_preserves_deferred_consumers(
             "consumer": source,
         },
     )
-    assert classification.import_evidence["consumer"].private_imports == frozenset(
-        {("owner", "_private")}
+    inventory = stdlib_namespace_inventory(
+        {"consumer": tmp_path / "consumer.py"},
+        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
     )
+    assert inventory.member_reads == frozenset({("owner", "_private")})
     assert classification.used_intrinsics["owner"] == frozenset(
         {"molt_capabilities_has"}
     )

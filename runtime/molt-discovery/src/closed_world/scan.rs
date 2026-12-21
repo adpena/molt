@@ -567,7 +567,7 @@ fn relative_base(context: &ModuleContext<'_>, level: u32, module: Option<&str>) 
     package_relative_name(package, level as usize, module.unwrap_or(""))
 }
 
-fn package_relative_name(mut package: &str, level: usize, module: &str) -> Option<String> {
+pub fn package_relative_name(mut package: &str, level: usize, module: &str) -> Option<String> {
     for _ in 1..level {
         package = package.rsplit_once('.')?.0;
     }

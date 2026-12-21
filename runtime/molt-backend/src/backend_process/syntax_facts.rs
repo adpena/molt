@@ -20,7 +20,9 @@ use super::owner_scans::{OwnerSession, PreparedSource};
 use molt_discovery::closed_world::program::{
     CanonicalProgramSyntax, CodegenRefusal, ProgramSource, ProgramSourceRefusal, ProgramSyntax,
 };
-use molt_discovery::module_names::{InitializerShape, ModuleFunction, ModulePublications};
+use molt_discovery::module_names::{
+    ImportedName, InitializerShape, ModuleFunction, ModulePublications,
+};
 use molt_discovery::namespace_summary::{
     NamespaceSummary, WriteConstruct, WriteRow, namespace_summary,
 };
@@ -34,9 +36,9 @@ use super::protocol::schema_generated::{
     BorrowRequirement, CallableCandidate, InitializerShape as WireInitializerShape,
     ModuleFunctionFacts, ModuleNamesFacts, ModulePublicationsFacts, ModuleSyntaxFacts,
     NamePremises, NamespaceSummaryFacts, NamespaceWriteConstruct, NamespaceWriteRow,
-    SourceImportAlias, SourceKey, SourceQualifiedCall, StringBound, SyntaxFactsRequest,
-    SyntaxFactsResponse, SyntaxFactsResult, SyntaxFactsSource, SyntaxFactsStoreRead, SyntaxRefusal,
-    SyntaxRefusalKind, UnicodeEncodeErrorArgs,
+    SourceFromImport, SourceImportAlias, SourceKey, SourceQualifiedCall, StringBound,
+    SyntaxFactsRequest, SyntaxFactsResponse, SyntaxFactsResult, SyntaxFactsSource,
+    SyntaxFactsStoreRead, SyntaxRefusal, SyntaxRefusalKind, UnicodeEncodeErrorArgs,
 };
 
 impl From<&CodegenRefusal> for SyntaxRefusal {
@@ -396,12 +398,13 @@ fn compute(
     text: &str,
     target: TargetMinor,
 ) -> (ModuleSyntaxFacts, Option<PreparedSource>) {
-    let record = |names, namespace, refusal| ModuleSyntaxFacts {
+    let record = |names, namespace, refusal, from_imports| ModuleSyntaxFacts {
         key: source.key.clone(),
         package: source.package.clone(),
         support_roots: source.support_roots.clone(),
         names,
         namespace,
+        from_imports,
         refusal,
     };
     let syntax = match ProgramSyntax::parse(text, target) {
@@ -416,14 +419,21 @@ fn compute(
                 end_col_offset: 0,
                 encoding_error: None,
             };
-            return (record(None, None, Some(refusal)), None);
+            return (record(None, None, Some(refusal), None), None);
         }
     };
-    let (names, refusal) = match syntax.declarations() {
-        Ok(names) => match syntax.codegen_refusal() {
-            Some(refusal) => (None, Some((&refusal).into())),
-            None => (Some(names), None),
-        },
+    let (names, refusal, reads) = match syntax.declarations() {
+        Ok(mut names) => {
+            // A codegen refusal does not invalidate the source's import reads.
+            let reads = Some(from_imports(
+                std::mem::take(&mut names.imported_names),
+                source.package.as_deref(),
+            ));
+            match syntax.codegen_refusal() {
+                Some(refusal) => (None, Some((&refusal).into()), reads),
+                None => (Some(names), None, reads),
+            }
+        }
         Err(error) => {
             let (kind, col_offset) = match error.kind {
                 SymtableErrorKind::Syntax => (SyntaxRefusalKind::SymbolTable, 0),
@@ -440,7 +450,7 @@ fn compute(
                 end_col_offset: 0,
                 encoding_error: None,
             };
-            (None, Some(refusal))
+            (None, Some(refusal), None)
         }
     };
     let retain = names.as_ref().is_some_and(|names| {
@@ -455,14 +465,14 @@ fn compute(
         .filter(|_| retain || !source.support_roots.is_empty())
         .cloned();
     if select_declarations(&mut syntax, &source.support_roots, selected.as_mut()).is_err() {
-        return (record(names, None, refusal), None);
+        return (record(names, None, refusal, reads), None);
     }
     let tree = match (syntax.into_program(), selected) {
         (Ok(program), Some(declared)) => {
             let summary = namespace_summary(program.tree(), source.package.as_deref(), target);
             let prepared = PreparedSource::new(program, &summary, declared);
             return (
-                record(names, Some(namespace_facts(summary)), refusal),
+                record(names, Some(namespace_facts(summary)), refusal, reads),
                 Some(prepared),
             );
         }
@@ -470,7 +480,35 @@ fn compute(
         (Err(refusal), _) => refusal.0,
     };
     let summary = namespace_facts(namespace_summary(&tree, source.package.as_deref(), target));
-    (record(names, Some(summary), refusal), None)
+    (record(names, Some(summary), refusal, reads), None)
+}
+
+/// Normalize before deduplicating, since relative and absolute reads may coincide.
+fn from_imports(
+    rows: impl IntoIterator<Item = ImportedName>,
+    package: Option<&str>,
+) -> Vec<SourceFromImport> {
+    let mut reads: Vec<_> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let module = if row.level == 0 {
+                row.module.into()
+            } else {
+                molt_discovery::closed_world::scan::package_relative_name(
+                    package?,
+                    row.level as usize,
+                    &row.module,
+                )?
+            };
+            Some(SourceFromImport {
+                module,
+                member: row.name.into(),
+            })
+        })
+        .collect();
+    reads.sort_by(|a, b| (&a.module, &a.member).cmp(&(&b.module, &b.member)));
+    reads.dedup_by(|a, b| a.module == b.module && a.member == b.member);
+    reads
 }
 
 pub(super) fn source_key(key: molt_discovery::SourceKey) -> SourceKey {

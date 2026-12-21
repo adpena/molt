@@ -611,7 +611,7 @@ Any PR that worsens the scoreboard must include explicit exception sign-off and 
 1. Pin the new CPython tag and commit in `config/cpython_regrtest_sources.toml`,
    then `python3 tools/gen_stdlib_module_union.py --refresh-sources`
 2. `python3 tools/gen_stdlib_module_union.py --write`
-3. `python3 tools/gen_stdlib_stubs.py --write`
+3. `uv run --no-project python -B tools/venv_exec.py python tools/gen_stdlib_members.py --write`
 4. `python3 tools/check_stdlib_intrinsics.py --update-doc`
 5. `python3 tools/check_stdlib_intrinsics.py --critical-allowlist`
 6. sync rollup docs:

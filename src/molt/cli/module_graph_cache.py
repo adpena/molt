@@ -435,7 +435,6 @@ def _encode_intrinsic_source_facts(
 
     return {
         "status": facts.status,
-        "private_imports": [list(item) for item in sorted(evidence.private_imports)],
         "used": sorted(use.used),
         "unread": [
             {"name": binding.name, "intrinsic": binding.intrinsic, "line": binding.line}
@@ -473,7 +472,6 @@ def _decode_intrinsic_source_facts(
         payload,
         {
             "status",
-            "private_imports",
             "used",
             "unread",
             "discarded",
@@ -487,11 +485,6 @@ def _decode_intrinsic_source_facts(
         _intrinsic_policy.STATUS_STUB,
     ):
         raise ValueError("invalid intrinsic source status")
-    if not isinstance(value["private_imports"], list):
-        raise ValueError("invalid intrinsic private imports")
-    private_imports = frozenset(
-        _source_cache_pair(item) for item in value["private_imports"]
-    )
     if not isinstance(value["unread"], list) or not isinstance(
         value["discarded"], list
     ):
@@ -539,9 +532,7 @@ def _decode_intrinsic_source_facts(
         facade = _intrinsic_policy.StdlibFacadeEvidence(tuple(bindings))
     return _intrinsic_policy.StdlibModuleIntrinsicFacts(
         value["status"],
-        _intrinsic_policy.StdlibModuleImportEvidence(
-            path, source_scan, facade, private_imports
-        ),
+        _intrinsic_policy.StdlibModuleImportEvidence(path, source_scan, facade),
         use,
         namespace_summary,
     )
@@ -832,7 +823,7 @@ def stdlib_intrinsic_source_facts_inventory(
         summary = inventory.summaries[module_name]
         count("requests")
         identity: _IntrinsicSourceIdentity = {
-            "schema": "molt.stdlib-intrinsic-source.v12",
+            "schema": "molt.stdlib-intrinsic-source.v13",
             "source_sha256": snapshot.sha256,
             "intrinsic_provider": path.name == "_intrinsics.py",
             "producer": inventory.producer,

@@ -267,6 +267,7 @@ pub(crate) enum ProgramResolutionRefusalKind {
     UnadmittedNativeExtension,
     OtherTarget,
     UnresolvedEntry,
+    ModuleNotFoundError,
 }
 
 /// The remaining evidence or runtime protocol required at a lowering site.
@@ -500,6 +501,14 @@ pub(crate) struct SyntaxRefusal {
     pub(crate) encoding_error: Option<UnicodeEncodeErrorArgs>,
 }
 
+/// One named read by a from-import in the source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceFromImport {
+    pub(crate) module: String,
+    pub(crate) member: String,
+}
+
 /// One source's module-local syntax facts for one target minor, package and selection: the stored table record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -513,6 +522,8 @@ pub(crate) struct ModuleSyntaxFacts {
     pub(crate) namespace: Option<NamespaceSummaryFacts>,
     /// The parser or symbol-table reason for a refused source.
     pub(crate) refusal: Option<SyntaxRefusal>,
+    /// Named from-imports in every scope sorted by absolute base and member, without duplicates. Absent when declarations failed. Relative bases above the package root are omitted.
+    pub(crate) from_imports: Option<Vec<SourceFromImport>>,
 }
 
 /// One callable body Rust lowering refused: its owner, the first refusal and the innermost node whose lowering refused.
@@ -1209,6 +1220,8 @@ pub(crate) struct ProgramFilesystemModule {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramResolutionRefusal {
     pub(crate) kind: ProgramResolutionRefusalKind,
+    /// Requested import identity (ModuleNotFoundError.name), including when no graph slot exists.
+    pub(crate) name: String,
     pub(crate) module: Option<u32>,
     pub(crate) message: String,
 }

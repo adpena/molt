@@ -170,7 +170,6 @@ def test_intrinsic_source_cache_separates_module_target_and_compiler(
     [
         "status",
         "sites",
-        "private_imports",
         "used",
         "unread",
         "discarded",
@@ -464,6 +463,19 @@ def test_same_package_wrapper_reads_the_package_intrinsic_binding(
         "molt_tk_widget_bind_callback_register"
     }
     assert dict(classification.unused_bindings) == {}
+    # A pinned upstream reader counts too. Its grammar is the target's (PEP 810
+    # here), so the read comes from the Rust producer, never the host parser.
+    wrapper.write_text(
+        "lazy from . import _WIDGET_BIND\nclass Widget:\n    pass\n",
+        encoding="utf-8",
+    )
+    upstream = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
+        {"pkg": root, "pkg.widgets": wrapper},
+        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
+        compiled_from_source=frozenset({"pkg.widgets"}),
+    )
+    assert upstream.statuses == classification.statuses
+    assert dict(upstream.unused_bindings) == {}
     # Without the importing sibling, nothing reads the binding.
     alone = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
         {"pkg": root}, target_python=_DEFAULT_TARGET_PYTHON_VERSION
@@ -786,7 +798,7 @@ def test_intrinsic_source_cache_roundtrips_owner_plans(
     assert opaque.request is None and opaque.unresolved
     assert opaque.line == 4
     [payload] = source_records("intrinsic-facts").values()
-    assert payload["identity"]["schema"] == "molt.stdlib-intrinsic-source.v12"
+    assert payload["identity"]["schema"] == "molt.stdlib-intrinsic-source.v13"
     assert "modules" not in payload["facts"] and "unresolved" not in payload["facts"]
     assert "blockers" not in payload["facts"]
 

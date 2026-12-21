@@ -197,6 +197,7 @@ type ProgramResolutionRefusalKind = Literal[
     "unadmitted_native_extension",
     "other_target",
     "unresolved_entry",
+    "module_not_found_error",
 ]
 
 # The remaining evidence or runtime protocol required at a lowering site.
@@ -442,6 +443,15 @@ class SyntaxRefusal(
     encoding_error: UnicodeEncodeErrorArgs | None
 
 
+class SourceFromImport(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One named read by a from-import in the source."""
+
+    module: str
+    member: str
+
+
 class ModuleSyntaxFacts(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -456,6 +466,8 @@ class ModuleSyntaxFacts(
     namespace: NamespaceSummaryFacts | None
     # The parser or symbol-table reason for a refused source.
     refusal: SyntaxRefusal | None
+    # Named from-imports in every scope sorted by absolute base and member, without duplicates. Absent when declarations failed. Relative bases above the package root are omitted.
+    from_imports: tuple[SourceFromImport, ...] | None
 
 
 class SourceBodyRefusal(
@@ -1211,6 +1223,8 @@ class ProgramResolutionRefusal(
     """A refusal and the diagnostic the user sees. The message is text for the user only."""
 
     kind: ProgramResolutionRefusalKind
+    # Requested import identity (ModuleNotFoundError.name), including when no graph slot exists.
+    name: str
     module: int | None
     message: str
 

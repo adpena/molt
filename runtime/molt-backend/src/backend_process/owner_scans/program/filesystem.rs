@@ -2214,29 +2214,63 @@ impl OwnerSession {
             let plan = resolver.search_plan(&search);
             let mut names = Vec::new();
             let mut modules = Vec::new();
+            // Provider queries are observations, not imports. Keep one
+            // answer per selector, including failures, without inventing a
+            // graph slot or executing a speculative import in a try block.
+            let mut entries = Vec::with_capacity(input.selectors.len());
             for row in &input.selectors {
                 if row.kind != wire::ProgramEntrySelectorKind::Provider {
                     return Err("cannot combine provider lookup with entry selection".into());
                 }
                 let name = row.value.as_str();
                 let location = match fixed.get(name) {
-                    Some(FixedProvider::RuntimeOnly | FixedProvider::PolicyExcluded) => continue,
-                    Some(FixedProvider::NativeArtifact { digest, .. }) => native_location(*digest),
+                    Some(FixedProvider::RuntimeOnly) => {
+                        entries.push(wire::ProgramEntryResolution {
+                            module: None,
+                            path_root: None,
+                            refusal: None,
+                        });
+                        continue;
+                    }
+                    Some(FixedProvider::PolicyExcluded) => None,
+                    Some(FixedProvider::NativeArtifact { digest, .. }) => {
+                        Some(native_location(*digest))
+                    }
                     None => match plan.resolve(name).map_err(|error| error.to_string())? {
                         FilesystemProvider::Source { file, is_package } => {
-                            roots.source_location(&file, is_package)?
+                            Some(roots.source_location(&file, is_package)?)
                         }
                         FilesystemProvider::Namespace(portions) => {
-                            roots.namespace_location(&portions)?
+                            Some(roots.namespace_location(&portions)?)
                         }
-                        FilesystemProvider::Absent => continue,
+                        FilesystemProvider::Absent => None,
                     },
                 };
-                names.push(row.value.clone());
-                modules.push(location);
+                let (module, refusal) = if let Some(location) = location {
+                    let slot =
+                        u32::try_from(modules.len()).map_err(|_| "provider slot overflow")?;
+                    names.push(row.value.clone());
+                    modules.push(location);
+                    (Some(slot), None)
+                } else {
+                    (
+                        None,
+                        Some(wire::ProgramResolutionRefusal {
+                            kind: wire::ProgramResolutionRefusalKind::ModuleNotFoundError,
+                            name: row.value.clone(),
+                            module: None,
+                            message: format!("No module named '{name}'"),
+                        }),
+                    )
+                };
+                entries.push(wire::ProgramEntryResolution {
+                    module,
+                    path_root: None,
+                    refusal,
+                });
             }
             return Ok(unheld(wire::ProgramFilesystemResult {
-                entries: Vec::new(),
+                entries,
                 module_names: names,
                 modules,
                 refusals: Vec::new(),

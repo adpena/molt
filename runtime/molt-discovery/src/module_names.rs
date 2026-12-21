@@ -46,6 +46,17 @@ pub struct ModuleNames {
     pub needs_body_publication: bool,
     /// Deferred bodies whose spelling may admit a complete binding transfer.
     pub transfer_owners: Vec<SourceKey>,
+    /// Every `from M import n` at any scope, except star imports: the read
+    /// relation a provider's private names need from their importers.
+    pub imported_names: BTreeSet<ImportedName>,
+}
+
+/// One name a `from` import reads, before relative resolution.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ImportedName {
+    pub level: u32,
+    pub module: Box<str>,
+    pub name: Box<str>,
 }
 
 /// A lexical eligibility test, before lowering verifies the complete module.
@@ -175,6 +186,7 @@ pub(crate) fn from_symbols(
     let mut has_star_import = false;
     let mut needs_body_publication = false;
     let mut transfer_owners = Vec::new();
+    let mut imported_names = BTreeSet::new();
     for node in tree.walk(Tree::ROOT) {
         let callable = matches!(
             tree.node(node),
@@ -195,7 +207,26 @@ pub(crate) fn from_symbols(
             transfer_owners.push(tree.source_key(node));
         }
         match tree.node(node) {
-            Node::ImportFrom { .. } => has_star_import |= tree.star_import_alias(node).is_some(),
+            Node::ImportFrom {
+                module,
+                names,
+                level,
+                ..
+            } => {
+                let star = tree.star_import_alias(node);
+                has_star_import |= star.is_some();
+                for &alias in names {
+                    if let Node::Alias { name, .. } = tree.node(alias)
+                        && Some(alias) != star
+                    {
+                        imported_names.insert(ImportedName {
+                            level: *level,
+                            module: module.as_deref().unwrap_or("").into(),
+                            name: name.clone(),
+                        });
+                    }
+                }
+            }
             Node::Constant {
                 value: Constant::Str(text),
             } => {
@@ -234,6 +265,7 @@ pub(crate) fn from_symbols(
     ModuleNames {
         needs_body_publication,
         transfer_owners,
+        imported_names,
         universe,
         initializer_bindings,
         has_star_import,

@@ -11,63 +11,63 @@
 - `intrinsic-backed`: reads intrinsics and is attested as full CPython 3.12+ coverage. `intrinsic-partial`: reads intrinsics without that attestation, or carries a stdlib progress marker.
 - `intrinsic-support`: a private fragment its intrinsic owner imports, or a pure forwarding facade whose every resolved owner is intrinsic-backed. Forwarding cycles alone cannot establish support.
 - `python-compiled`: reads no intrinsic. Molt compiles the module's Python source into the binary like application code. This is an admitted implementation, not debt; a module moves to intrinsics when a measured win or a missing host capability requires it.
-- `stub`: the generated stand-in for a module Molt has not lowered (`tools/gen_stdlib_stubs.py`). Any attribute raises the canonical gap error. Stubs are debt under a ratchet.
+- `stub`: a stand-in whose attribute reads raise the canonical gap error. The audit counts these as outstanding debt.
 - `policy-gate`: a fail-closed namespace reservation whose only statement raises `ImportError`; it needs an explicit allowlist entry.
 - This classification is not runtime conformance evidence.
 - Each audit scan reports all failed gates. `--json-out` preserves diagnostics on failure and marks incomplete analysis explicitly; `--update-doc` publishes this document only after all gates pass.
 
 ## Progress Summary (Generated)
-- Total audited modules: `952`
-- `intrinsic-backed`: `38`
-- `intrinsic-partial`: `163`
-- `intrinsic-support`: `26`
-- `python-compiled`: `350`
-- `stub`: `375`
+- Total audited modules: `785`
+- `intrinsic-backed`: `16`
+- `intrinsic-partial`: `34`
+- `intrinsic-support`: `0`
+- `python-compiled`: `735`
+- `stub`: `0`
 - `policy-gate`: `0`
 
 ## Priority Lowering Queue (Generated)
 ### P0 queue (Phase 2: concurrency substrate)
-- `socket`: `intrinsic-backed`
+- `socket`: `python-compiled`
 - `select`: `intrinsic-backed`
 - `selectors`: `python-compiled`
-- `threading`: `intrinsic-partial`
-- `asyncio`: `intrinsic-partial`
+- `threading`: `python-compiled`
+- `asyncio`: `python-compiled`
 
 ### P1 queue (Phase 3: core-adjacent stdlib)
 - `builtins`: `intrinsic-partial`
-- `types`: `intrinsic-backed`
-- `weakref`: `intrinsic-backed`
+- `types`: `python-compiled`
+- `weakref`: `python-compiled`
 - `math`: `intrinsic-backed`
-- `re`: `intrinsic-partial`
-- `struct`: `intrinsic-backed`
+- `re`: `python-compiled`
+- `struct`: `python-compiled`
 - `time`: `intrinsic-backed`
-- `inspect`: `intrinsic-partial`
-- `functools`: `intrinsic-backed`
+- `inspect`: `python-compiled`
+- `functools`: `python-compiled`
 - `itertools`: `intrinsic-backed`
 - `operator`: `python-compiled`
-- `contextlib`: `intrinsic-backed`
+- `contextlib`: `python-compiled`
 
 ### P2 queue (Phase 4: import/data/network long tail)
-- `pathlib`: `intrinsic-partial`
-- `importlib`: `intrinsic-partial`
-- `importlib.util`: `intrinsic-partial`
-- `importlib.machinery`: `intrinsic-partial`
-- `pkgutil`: `intrinsic-partial`
-- `glob`: `intrinsic-partial`
-- `shutil`: `intrinsic-partial`
-- `py_compile`: `intrinsic-partial`
-- `compileall`: `intrinsic-partial`
-- `json`: `intrinsic-partial`
-- `csv`: `intrinsic-partial`
-- `pickle`: `intrinsic-partial`
-- `enum`: `intrinsic-partial`
-- `ipaddress`: `intrinsic-partial`
+- `pathlib`: `python-compiled`
+- `importlib`: `python-compiled`
+- `importlib.util`: `python-compiled`
+- `importlib.machinery`: `python-compiled`
+- `pkgutil`: `python-compiled`
+- `glob`: `python-compiled`
+- `shutil`: `python-compiled`
+- `py_compile`: `python-compiled`
+- `compileall`: `python-compiled`
+- `json`: `python-compiled`
+- `csv`: `python-compiled`
+- `pickle`: `python-compiled`
+- `enum`: `python-compiled`
+- `ipaddress`: `python-compiled`
 - `encodings`: `python-compiled`
-- `ssl`: `intrinsic-partial`
-- `subprocess`: `intrinsic-partial`
-- `concurrent.futures`: `intrinsic-partial`
-- `http.client`: `intrinsic-partial`
-- `http.server`: `intrinsic-partial`
+- `ssl`: `python-compiled`
+- `subprocess`: `python-compiled`
+- `concurrent.futures`: `python-compiled`
+- `http.client`: `python-compiled`
+- `http.server`: `python-compiled`
 
 ## Audit (Generated)
 ### Intrinsic-backed modules (lowering complete)
@@ -76,39 +76,17 @@
 - `_bisect`
 - `_codecs`
 - `_collections`
-- `_collections_abc`
 - `_json`
 - `_math_integer`
 - `_opcode`
-- `_opcode_metadata`
 - `_operator`
 - `_queue`
-- `ast`
 - `binascii`
-- `contextlib`
-- `email.quoprimime`
-- `encodings.quopri_codec`
-- `fractions`
-- `functools`
-- `graphlib`
-- `hashlib`
-- `hmac`
-- `imghdr`
 - `itertools`
-- `keyword`
 - `math`
-- `opcode`
 - `pwd`
-- `quopri`
-- `secrets`
 - `select`
-- `socket`
-- `struct`
-- `sysconfig`
-- `this`
 - `time`
-- `types`
-- `weakref`
 
 ### Intrinsic-backed modules (partial lowering pending)
 - `_compatibility_errors`
@@ -122,9 +100,7 @@
 - `_locale`
 - `_multiprocessing`
 - `_posixsubprocess`
-- `_pyio`
 - `_signal`
-- `_sitebuiltins`
 - `_socket`
 - `_sqlite3`
 - `_statistics`
@@ -135,206 +111,112 @@
 - `_uuid`
 - `_warnings`
 - `_weakref`
-- `abc`
 - `array`
-- `asyncio`
-- `asyncio.exceptions`
-- `asyncio.tasks`
 - `atexit`
-- `base64`
 - `builtins`
-- `bz2`
 - `cmath`
-- `codecs`
-- `codeop`
-- `collections`
-- `compileall`
-- `compression._common._streams`
-- `concurrent.futures`
-- `configparser`
-- `copy`
-- `copyreg`
-- `csv`
-- `ctypes`
-- `dataclasses`
-- `datetime`
-- `dbm.dumb`
-- `decimal`
-- `email._encoded_words`
-- `email.generator`
-- `email.headerregistry`
-- `email.message`
-- `email.utils`
-- `encodings.aliases`
-- `encodings.uu_codec`
-- `enum`
 - `errno`
 - `fcntl`
-- `fnmatch`
 - `gc`
-- `gettext`
-- `glob`
-- `gzip`
-- `heapq`
-- `html`
-- `html.entities`
-- `html.parser`
-- `http`
-- `http.client`
-- `http.cookiejar`
-- `http.cookies`
-- `http.server`
-- `importlib`
-- `importlib._abc`
-- `importlib.abc`
-- `importlib.machinery`
-- `importlib.metadata`
-- `importlib.metadata._adapters`
-- `importlib.metadata._collections`
-- `importlib.metadata._functools`
-- `importlib.metadata._meta`
-- `importlib.metadata._text`
-- `importlib.readers`
-- `importlib.resources`
-- `importlib.resources._adapters`
-- `importlib.resources._common`
-- `importlib.resources._functional`
-- `importlib.resources._itertools`
-- `importlib.resources._legacy`
-- `importlib.resources.abc`
-- `importlib.resources.readers`
-- `importlib.resources.simple`
-- `importlib.simple`
-- `importlib.util`
-- `inspect`
-- `ipaddress`
-- `json`
-- `linecache`
-- `locale`
-- `logging`
-- `logging.config`
-- `lzma`
 - `marshal`
-- `multiprocessing._core`
-- `os`
-- `pathlib`
-- `pickle`
-- `pkgutil`
-- `platform`
-- `pprint`
-- `py_compile`
-- `queue`
-- `random`
-- `re`
-- `reprlib`
-- `runpy`
-- `shlex`
-- `shutil`
-- `signal`
-- `socketserver`
-- `ssl`
-- `stat`
-- `statistics`
-- `string`
-- `stringprep`
-- `subprocess`
 - `sys`
-- `tarfile`
-- `tempfile`
-- `threading`
-- `tkinter`
-- `tkinter.__main__`
-- `tkinter._support`
-- `tkinter.colorchooser`
-- `tkinter.commondialog`
-- `tkinter.dialog`
-- `tkinter.dnd`
-- `tkinter.filedialog`
-- `tkinter.font`
-- `tkinter.messagebox`
-- `tkinter.simpledialog`
-- `tkinter.tix`
-- `tkinter.ttk`
-- `token`
-- `tokenize`
-- `traceback`
-- `typing`
 - `typing_extensions`
 - `unicodedata`
-- `urllib.error`
-- `urllib.parse`
-- `urllib.request`
-- `urllib.response`
-- `uuid`
-- `warnings`
-- `xml.etree.ElementTree`
-- `zipfile`
-- `zipfile._path`
-- `zipfile._path.glob`
-- `zipimport`
 - `zlib`
-- `zoneinfo`
 
 ### Intrinsic-owned support fragments and forwarding facades
-- `_ast`
-- `_bz2`
-- `_csv`
-- `_ctypes`
-- `_decimal`
-- `_heapq`
-- `_lzma`
-- `_pickle`
-- `_pydecimal`
-- `_pyio_text`
-- `_random`
-- `_ssl`
-- `_struct`
-- `_tokenize`
-- `_types`
-- `_weakrefset`
-- `_zoneinfo`
-- `collections.abc`
-- `compression._common`
-- `compression.bz2`
-- `compression.gzip`
-- `compression.lzma`
-- `compression.zlib`
-- `email._header_value_parser`
-- `email._policybase`
-- `xml.etree.cElementTree`
 
 ### Compiled pure-Python modules
 - `__future__`
+- `_aix_support`
+- `_android_support`
+- `_apple_support`
+- `_ast`
+- `_ast_unparse`
 - `_blake2`
+- `_bz2`
 - `_codecs_cn`
 - `_codecs_hk`
 - `_codecs_iso2022`
 - `_codecs_jp`
 - `_codecs_kr`
 - `_codecs_tw`
+- `_collections_abc`
+- `_colorize`
 - `_compat_pickle`
-- `_compression`
+- `_csv`
+- `_ctypes`
 - `_datetime`
+- `_decimal`
 - `_elementtree`
 - `_hashlib`
+- `_heapq`
 - `_hmac`
+- `_ios_support`
 - `_lsprof`
+- `_lzma`
 - `_markupbase`
 - `_md5`
 - `_multibytecodec`
+- `_opcode_metadata`
 - `_osx_support`
+- `_pickle`
 - `_py_abc`
 - `_py_warnings`
 - `_pydatetime`
+- `_pydecimal`
+- `_pyio`
 - `_pylong`
+- `_pyrepl`
+- `_pyrepl.__main__`
+- `_pyrepl._module_completer`
+- `_pyrepl._threading_handler`
+- `_pyrepl.base_eventqueue`
+- `_pyrepl.commands`
+- `_pyrepl.completing_reader`
+- `_pyrepl.console`
+- `_pyrepl.content`
+- `_pyrepl.fancy_termios`
+- `_pyrepl.fancycompleter`
+- `_pyrepl.historical_reader`
+- `_pyrepl.input`
+- `_pyrepl.keymap`
+- `_pyrepl.layout`
+- `_pyrepl.main`
+- `_pyrepl.pager`
+- `_pyrepl.reader`
+- `_pyrepl.readline`
+- `_pyrepl.render`
+- `_pyrepl.simple_interact`
+- `_pyrepl.terminfo`
+- `_pyrepl.trace`
+- `_pyrepl.types`
+- `_pyrepl.unix_console`
+- `_pyrepl.unix_eventqueue`
+- `_pyrepl.utils`
+- `_pyrepl.windows_console`
+- `_pyrepl.windows_eventqueue`
+- `_random`
 - `_sha1`
 - `_sha2`
 - `_sha3`
+- `_sitebuiltins`
+- `_ssl`
 - `_strptime`
+- `_struct`
 - `_sysconfig`
 - `_threading_local`
+- `_tokenize`
 - `_tracemalloc`
+- `_types`
+- `_weakrefset`
+- `_zoneinfo`
+- `abc`
+- `annotationlib`
+- `antigravity`
 - `argparse`
+- `ast`
+- `asyncio`
 - `asyncio.__main__`
 - `asyncio.base_events`
 - `asyncio.base_futures`
@@ -343,6 +225,7 @@
 - `asyncio.constants`
 - `asyncio.coroutines`
 - `asyncio.events`
+- `asyncio.exceptions`
 - `asyncio.format_helpers`
 - `asyncio.futures`
 - `asyncio.graph`
@@ -359,6 +242,7 @@
 - `asyncio.streams`
 - `asyncio.subprocess`
 - `asyncio.taskgroups`
+- `asyncio.tasks`
 - `asyncio.threads`
 - `asyncio.timeouts`
 - `asyncio.tools`
@@ -367,45 +251,85 @@
 - `asyncio.unix_events`
 - `asyncio.windows_events`
 - `asyncio.windows_utils`
+- `base64`
+- `bdb`
 - `bisect`
+- `bz2`
 - `cProfile`
 - `calendar`
 - `cmd`
 - `code`
+- `codecs`
+- `codeop`
+- `collections`
 - `colorsys`
+- `compileall`
 - `compression`
+- `compression._common`
+- `compression._common._streams`
+- `compression.bz2`
+- `compression.gzip`
+- `compression.lzma`
+- `compression.zlib`
+- `compression.zstd`
+- `compression.zstd._zstdfile`
 - `concurrent`
+- `concurrent.futures`
 - `concurrent.futures._base`
+- `concurrent.futures.interpreter`
 - `concurrent.futures.process`
 - `concurrent.futures.thread`
+- `concurrent.interpreters`
+- `concurrent.interpreters._crossinterp`
+- `concurrent.interpreters._queues`
+- `configparser`
+- `contextlib`
 - `contextvars`
+- `copy`
+- `copyreg`
+- `csv`
+- `ctypes`
 - `ctypes._aix`
 - `ctypes._endian`
+- `ctypes._layout`
 - `ctypes.macholib`
 - `ctypes.macholib.dyld`
 - `ctypes.macholib.dylib`
 - `ctypes.macholib.framework`
 - `ctypes.util`
 - `ctypes.wintypes`
+- `curses`
 - `curses.ascii`
 - `curses.has_key`
 - `curses.panel`
 - `curses.textpad`
+- `dataclasses`
+- `datetime`
 - `dbm`
+- `dbm.dumb`
+- `dbm.gnu`
 - `dbm.ndbm`
+- `dbm.sqlite3`
+- `decimal`
 - `difflib`
 - `dis`
 - `doctest`
 - `email`
+- `email._encoded_words`
+- `email._header_value_parser`
 - `email._parseaddr`
+- `email._policybase`
 - `email.base64mime`
 - `email.charset`
 - `email.contentmanager`
 - `email.encoders`
 - `email.errors`
 - `email.feedparser`
+- `email.generator`
 - `email.header`
+- `email.headerregistry`
 - `email.iterators`
+- `email.message`
 - `email.mime`
 - `email.mime.application`
 - `email.mime.audio`
@@ -417,8 +341,11 @@
 - `email.mime.text`
 - `email.parser`
 - `email.policy`
+- `email.quoprimime`
+- `email.utils`
 - `encodings`
 - `encodings._win_cp_codecs`
+- `encodings.aliases`
 - `encodings.ascii`
 - `encodings.base64_codec`
 - `encodings.big5`
@@ -519,6 +446,7 @@
 - `encodings.palmos`
 - `encodings.ptcp154`
 - `encodings.punycode`
+- `encodings.quopri_codec`
 - `encodings.raw_unicode_escape`
 - `encodings.rot_13`
 - `encodings.shift_jis`
@@ -536,207 +464,37 @@
 - `encodings.utf_7`
 - `encodings.utf_8`
 - `encodings.utf_8_sig`
+- `encodings.uu_codec`
 - `encodings.zlib_codec`
-- `faulthandler`
-- `getopt`
-- `importlib._bootstrap`
-- `importlib._bootstrap_external`
-- `importlib.metadata._context`
-- `importlib.metadata._itertools`
-- `importlib.metadata._typing`
-- `importlib.metadata.diagnose`
-- `io`
-- `json.__main__`
-- `json.decoder`
-- `json.encoder`
-- `json.scanner`
-- `json.tool`
-- `logging.handlers`
-- `mimetypes`
-- `molt.stdlib`
-- `multiprocessing`
-- `multiprocessing._api_surface`
-- `multiprocessing.connection`
-- `multiprocessing.context`
-- `multiprocessing.dummy`
-- `multiprocessing.dummy.connection`
-- `multiprocessing.forkserver`
-- `multiprocessing.heap`
-- `multiprocessing.managers`
-- `multiprocessing.pool`
-- `multiprocessing.popen_fork`
-- `multiprocessing.popen_forkserver`
-- `multiprocessing.popen_spawn_posix`
-- `multiprocessing.popen_spawn_win32`
-- `multiprocessing.process`
-- `multiprocessing.queues`
-- `multiprocessing.reduction`
-- `multiprocessing.resource_sharer`
-- `multiprocessing.resource_tracker`
-- `multiprocessing.shared_memory`
-- `multiprocessing.sharedctypes`
-- `multiprocessing.spawn`
-- `multiprocessing.synchronize`
-- `multiprocessing.util`
-- `numbers`
-- `operator`
-- `pathlib._abc`
-- `pathlib._local`
-- `pathlib._os`
-- `pathlib.types`
-- `pickletools`
-- `profile`
-- `pstats`
-- `pydoc_data`
-- `pyexpat`
-- `re._casefix`
-- `re._compiler`
-- `re._constants`
-- `re._parser`
-- `selectors`
-- `shelve`
-- `site`
-- `smtplib`
-- `sqlite3`
-- `sqlite3.__main__`
-- `sqlite3.dbapi2`
-- `sqlite3.dump`
-- `sre_compile`
-- `sre_constants`
-- `sre_parse`
-- `string.templatelib`
-- `symtable`
-- `tabnanny`
-- `test`
-- `test.list_tests`
-- `test.seq_tests`
-- `test.support`
-- `test.support._fallback_support`
-- `test.support.import_helper`
-- `test.support.os_helper`
-- `test.support.warnings_helper`
-- `test.tokenizedata`
-- `test.tokenizedata.badsyntax_3131`
-- `test.tokenizedata.badsyntax_pep3120`
-- `textwrap`
-- `timeit`
-- `tkinter.constants`
-- `tkinter.scrolledtext`
-- `tkinter.widgets`
-- `tomllib`
-- `trace`
-- `tracemalloc`
-- `unittest`
-- `unittest.__main__`
-- `unittest._log`
-- `unittest.async_case`
-- `unittest.case`
-- `unittest.loader`
-- `unittest.main`
-- `unittest.mock`
-- `unittest.result`
-- `unittest.runner`
-- `unittest.signals`
-- `unittest.suite`
-- `unittest.util`
-- `urllib`
-- `urllib.robotparser`
-- `wsgiref`
-- `wsgiref.headers`
-- `wsgiref.simple_server`
-- `wsgiref.util`
-- `xml`
-- `xml.etree`
-- `xml.etree.ElementInclude`
-- `xml.etree.ElementPath`
-- `xmlrpc`
-- `xmlrpc.client`
-- `xmlrpc.server`
-- `zipapp`
-- `zipfile.__main__`
-
-### Generated stubs (not lowered)
-- `_aix_support`
-- `_android_support`
-- `_apple_support`
-- `_ast_unparse`
-- `_colorize`
-- `_crypt`
-- `_curses`
-- `_curses_panel`
-- `_dbm`
-- `_gdbm`
-- `_interpchannels`
-- `_interpqueues`
-- `_interpreters`
-- `_ios_support`
-- `_msi`
-- `_overlapped`
-- `_posixshmem`
-- `_pyrepl`
-- `_pyrepl.__main__`
-- `_pyrepl._minimal_curses`
-- `_pyrepl._module_completer`
-- `_pyrepl._threading_handler`
-- `_pyrepl.base_eventqueue`
-- `_pyrepl.commands`
-- `_pyrepl.completing_reader`
-- `_pyrepl.console`
-- `_pyrepl.curses`
-- `_pyrepl.fancy_termios`
-- `_pyrepl.historical_reader`
-- `_pyrepl.input`
-- `_pyrepl.keymap`
-- `_pyrepl.main`
-- `_pyrepl.pager`
-- `_pyrepl.reader`
-- `_pyrepl.readline`
-- `_pyrepl.simple_interact`
-- `_pyrepl.terminfo`
-- `_pyrepl.trace`
-- `_pyrepl.types`
-- `_pyrepl.unix_console`
-- `_pyrepl.unix_eventqueue`
-- `_pyrepl.utils`
-- `_pyrepl.windows_console`
-- `_pyrepl.windows_eventqueue`
-- `_remote_debugging`
-- `_scproxy`
-- `_sre`
-- `_stat`
-- `_suggestions`
-- `_symtable`
-- `_winapi`
-- `_wmi`
-- `_zstd`
-- `aifc`
-- `annotationlib`
-- `antigravity`
-- `audioop`
-- `bdb`
-- `cgi`
-- `cgitb`
-- `chunk`
-- `compression.zstd`
-- `compression.zstd._zstdfile`
-- `concurrent.futures.interpreter`
-- `concurrent.interpreters`
-- `concurrent.interpreters._crossinterp`
-- `concurrent.interpreters._queues`
-- `crypt`
-- `ctypes._layout`
-- `curses`
-- `dbm.gnu`
-- `dbm.sqlite3`
 - `ensurepip`
 - `ensurepip.__main__`
 - `ensurepip._uninstall`
+- `enum`
+- `faulthandler`
 - `filecmp`
 - `fileinput`
+- `fnmatch`
+- `fractions`
 - `ftplib`
+- `functools`
 - `genericpath`
+- `getopt`
 - `getpass`
-- `grp`
+- `gettext`
+- `glob`
+- `graphlib`
+- `gzip`
+- `hashlib`
+- `heapq`
+- `hmac`
+- `html`
+- `html.entities`
+- `html.parser`
+- `http`
+- `http.client`
+- `http.cookiejar`
+- `http.cookies`
+- `http.server`
 - `idlelib`
 - `idlelib.__main__`
 - `idlelib.autocomplete`
@@ -765,71 +523,6 @@
 - `idlelib.history`
 - `idlelib.hyperparser`
 - `idlelib.idle`
-- `idlelib.idle_test`
-- `idlelib.idle_test.htest`
-- `idlelib.idle_test.mock_idle`
-- `idlelib.idle_test.mock_tk`
-- `idlelib.idle_test.template`
-- `idlelib.idle_test.test_autocomplete`
-- `idlelib.idle_test.test_autocomplete_w`
-- `idlelib.idle_test.test_autoexpand`
-- `idlelib.idle_test.test_browser`
-- `idlelib.idle_test.test_calltip`
-- `idlelib.idle_test.test_calltip_w`
-- `idlelib.idle_test.test_codecontext`
-- `idlelib.idle_test.test_colorizer`
-- `idlelib.idle_test.test_config`
-- `idlelib.idle_test.test_config_key`
-- `idlelib.idle_test.test_configdialog`
-- `idlelib.idle_test.test_debugger`
-- `idlelib.idle_test.test_debugger_r`
-- `idlelib.idle_test.test_debugobj`
-- `idlelib.idle_test.test_debugobj_r`
-- `idlelib.idle_test.test_delegator`
-- `idlelib.idle_test.test_editmenu`
-- `idlelib.idle_test.test_editor`
-- `idlelib.idle_test.test_filelist`
-- `idlelib.idle_test.test_format`
-- `idlelib.idle_test.test_grep`
-- `idlelib.idle_test.test_help`
-- `idlelib.idle_test.test_help_about`
-- `idlelib.idle_test.test_history`
-- `idlelib.idle_test.test_hyperparser`
-- `idlelib.idle_test.test_iomenu`
-- `idlelib.idle_test.test_macosx`
-- `idlelib.idle_test.test_mainmenu`
-- `idlelib.idle_test.test_multicall`
-- `idlelib.idle_test.test_outwin`
-- `idlelib.idle_test.test_parenmatch`
-- `idlelib.idle_test.test_pathbrowser`
-- `idlelib.idle_test.test_percolator`
-- `idlelib.idle_test.test_pyparse`
-- `idlelib.idle_test.test_pyshell`
-- `idlelib.idle_test.test_query`
-- `idlelib.idle_test.test_redirector`
-- `idlelib.idle_test.test_replace`
-- `idlelib.idle_test.test_rpc`
-- `idlelib.idle_test.test_run`
-- `idlelib.idle_test.test_runscript`
-- `idlelib.idle_test.test_scrolledlist`
-- `idlelib.idle_test.test_search`
-- `idlelib.idle_test.test_searchbase`
-- `idlelib.idle_test.test_searchengine`
-- `idlelib.idle_test.test_sidebar`
-- `idlelib.idle_test.test_squeezer`
-- `idlelib.idle_test.test_stackviewer`
-- `idlelib.idle_test.test_statusbar`
-- `idlelib.idle_test.test_text`
-- `idlelib.idle_test.test_textview`
-- `idlelib.idle_test.test_tooltip`
-- `idlelib.idle_test.test_tree`
-- `idlelib.idle_test.test_undo`
-- `idlelib.idle_test.test_util`
-- `idlelib.idle_test.test_warning`
-- `idlelib.idle_test.test_window`
-- `idlelib.idle_test.test_zoomheight`
-- `idlelib.idle_test.test_zzdummy`
-- `idlelib.idle_test.tkinter_testing_utils`
 - `idlelib.iomenu`
 - `idlelib.macosx`
 - `idlelib.mainmenu`
@@ -863,121 +556,217 @@
 - `idlelib.zoomheight`
 - `idlelib.zzdummy`
 - `imaplib`
-- `lib2to3`
-- `lib2to3.__main__`
-- `lib2to3.btm_matcher`
-- `lib2to3.btm_utils`
-- `lib2to3.fixer_base`
-- `lib2to3.fixer_util`
-- `lib2to3.fixes`
-- `lib2to3.fixes.fix_apply`
-- `lib2to3.fixes.fix_asserts`
-- `lib2to3.fixes.fix_basestring`
-- `lib2to3.fixes.fix_buffer`
-- `lib2to3.fixes.fix_dict`
-- `lib2to3.fixes.fix_except`
-- `lib2to3.fixes.fix_exec`
-- `lib2to3.fixes.fix_execfile`
-- `lib2to3.fixes.fix_exitfunc`
-- `lib2to3.fixes.fix_filter`
-- `lib2to3.fixes.fix_funcattrs`
-- `lib2to3.fixes.fix_future`
-- `lib2to3.fixes.fix_getcwdu`
-- `lib2to3.fixes.fix_has_key`
-- `lib2to3.fixes.fix_idioms`
-- `lib2to3.fixes.fix_import`
-- `lib2to3.fixes.fix_imports`
-- `lib2to3.fixes.fix_imports2`
-- `lib2to3.fixes.fix_input`
-- `lib2to3.fixes.fix_intern`
-- `lib2to3.fixes.fix_isinstance`
-- `lib2to3.fixes.fix_itertools`
-- `lib2to3.fixes.fix_itertools_imports`
-- `lib2to3.fixes.fix_long`
-- `lib2to3.fixes.fix_map`
-- `lib2to3.fixes.fix_metaclass`
-- `lib2to3.fixes.fix_methodattrs`
-- `lib2to3.fixes.fix_ne`
-- `lib2to3.fixes.fix_next`
-- `lib2to3.fixes.fix_nonzero`
-- `lib2to3.fixes.fix_numliterals`
-- `lib2to3.fixes.fix_operator`
-- `lib2to3.fixes.fix_paren`
-- `lib2to3.fixes.fix_print`
-- `lib2to3.fixes.fix_raise`
-- `lib2to3.fixes.fix_raw_input`
-- `lib2to3.fixes.fix_reduce`
-- `lib2to3.fixes.fix_reload`
-- `lib2to3.fixes.fix_renames`
-- `lib2to3.fixes.fix_repr`
-- `lib2to3.fixes.fix_set_literal`
-- `lib2to3.fixes.fix_standarderror`
-- `lib2to3.fixes.fix_sys_exc`
-- `lib2to3.fixes.fix_throw`
-- `lib2to3.fixes.fix_tuple_params`
-- `lib2to3.fixes.fix_types`
-- `lib2to3.fixes.fix_unicode`
-- `lib2to3.fixes.fix_urllib`
-- `lib2to3.fixes.fix_ws_comma`
-- `lib2to3.fixes.fix_xrange`
-- `lib2to3.fixes.fix_xreadlines`
-- `lib2to3.fixes.fix_zip`
-- `lib2to3.main`
-- `lib2to3.patcomp`
-- `lib2to3.pgen2`
-- `lib2to3.pgen2.conv`
-- `lib2to3.pgen2.driver`
-- `lib2to3.pgen2.grammar`
-- `lib2to3.pgen2.literals`
-- `lib2to3.pgen2.parse`
-- `lib2to3.pgen2.pgen`
-- `lib2to3.pgen2.token`
-- `lib2to3.pgen2.tokenize`
-- `lib2to3.pygram`
-- `lib2to3.pytree`
-- `lib2to3.refactor`
+- `importlib`
+- `importlib._abc`
+- `importlib._bootstrap`
+- `importlib._bootstrap_external`
+- `importlib.abc`
+- `importlib.machinery`
+- `importlib.metadata`
+- `importlib.metadata._adapters`
+- `importlib.metadata._collections`
+- `importlib.metadata._context`
+- `importlib.metadata._functools`
+- `importlib.metadata._itertools`
+- `importlib.metadata._meta`
+- `importlib.metadata._text`
+- `importlib.metadata._typing`
+- `importlib.metadata.diagnose`
+- `importlib.readers`
+- `importlib.resources`
+- `importlib.resources._adapters`
+- `importlib.resources._common`
+- `importlib.resources._functional`
+- `importlib.resources._itertools`
+- `importlib.resources.abc`
+- `importlib.resources.readers`
+- `importlib.resources.simple`
+- `importlib.simple`
+- `importlib.util`
+- `inspect`
+- `io`
+- `ipaddress`
+- `json`
+- `json.__main__`
+- `json.decoder`
+- `json.encoder`
+- `json.scanner`
+- `json.tool`
+- `keyword`
+- `linecache`
+- `locale`
+- `logging`
+- `logging.config`
+- `logging.handlers`
+- `lzma`
 - `mailbox`
-- `mailcap`
-- `mmap`
+- `mimetypes`
 - `modulefinder`
-- `msilib`
-- `msilib.schema`
-- `msilib.sequence`
-- `msilib.text`
-- `msvcrt`
+- `molt.stdlib`
+- `multiprocessing`
+- `multiprocessing.connection`
+- `multiprocessing.context`
+- `multiprocessing.dummy`
+- `multiprocessing.dummy.connection`
+- `multiprocessing.forkserver`
+- `multiprocessing.heap`
+- `multiprocessing.managers`
+- `multiprocessing.pool`
+- `multiprocessing.popen_fork`
+- `multiprocessing.popen_forkserver`
+- `multiprocessing.popen_spawn_posix`
+- `multiprocessing.popen_spawn_win32`
+- `multiprocessing.process`
+- `multiprocessing.queues`
+- `multiprocessing.reduction`
+- `multiprocessing.resource_sharer`
+- `multiprocessing.resource_tracker`
+- `multiprocessing.shared_memory`
+- `multiprocessing.sharedctypes`
+- `multiprocessing.spawn`
+- `multiprocessing.synchronize`
+- `multiprocessing.util`
 - `netrc`
-- `nis`
-- `nntplib`
-- `nt`
 - `ntpath`
 - `nturl2path`
+- `numbers`
+- `opcode`
+- `operator`
 - `optparse`
-- `ossaudiodev`
+- `os`
+- `pathlib`
+- `pathlib._local`
+- `pathlib._os`
+- `pathlib.types`
 - `pdb`
-- `pipes`
+- `pickle`
+- `pickletools`
+- `pkgutil`
+- `platform`
 - `plistlib`
 - `poplib`
-- `posix`
 - `posixpath`
+- `pprint`
+- `profile`
+- `profiling`
+- `profiling.sampling`
+- `profiling.sampling.__main__`
+- `profiling.sampling._child_monitor`
+- `profiling.sampling._css_utils`
+- `profiling.sampling._format_utils`
+- `profiling.sampling._sync_coordinator`
+- `profiling.sampling.binary_collector`
+- `profiling.sampling.binary_reader`
+- `profiling.sampling.cli`
+- `profiling.sampling.collector`
+- `profiling.sampling.constants`
+- `profiling.sampling.dump`
+- `profiling.sampling.errors`
+- `profiling.sampling.gecko_collector`
+- `profiling.sampling.heatmap_collector`
+- `profiling.sampling.jsonl_collector`
+- `profiling.sampling.live_collector`
+- `profiling.sampling.live_collector.collector`
+- `profiling.sampling.live_collector.constants`
+- `profiling.sampling.live_collector.display`
+- `profiling.sampling.live_collector.trend_tracker`
+- `profiling.sampling.live_collector.widgets`
+- `profiling.sampling.module_utils`
+- `profiling.sampling.opcode_utils`
+- `profiling.sampling.pstats_collector`
+- `profiling.sampling.sample`
+- `profiling.sampling.stack_collector`
+- `profiling.sampling.string_table`
+- `profiling.tracing`
+- `profiling.tracing.__main__`
+- `profiling.tracing._utils`
+- `pstats`
 - `pty`
+- `py_compile`
 - `pyclbr`
 - `pydoc`
+- `pydoc_data`
 - `pydoc_data.module_docs`
 - `pydoc_data.topics`
-- `readline`
-- `resource`
+- `pyexpat`
+- `queue`
+- `quopri`
+- `random`
+- `re`
+- `re._casefix`
+- `re._compiler`
+- `re._constants`
+- `re._parser`
+- `reprlib`
 - `rlcompleter`
+- `runpy`
 - `sched`
-- `sndhdr`
-- `spwd`
-- `sunau`
+- `secrets`
+- `selectors`
+- `shelve`
+- `shlex`
+- `shutil`
+- `signal`
+- `site`
+- `smtplib`
+- `socket`
+- `socketserver`
+- `sqlite3`
+- `sqlite3.__main__`
+- `sqlite3._completer`
+- `sqlite3.dbapi2`
+- `sqlite3.dump`
+- `ssl`
+- `stat`
+- `statistics`
+- `string`
+- `string.templatelib`
+- `stringprep`
+- `struct`
+- `subprocess`
+- `symtable`
+- `sysconfig`
 - `sysconfig.__main__`
-- `syslog`
-- `telnetlib`
-- `termios`
+- `tabnanny`
+- `tarfile`
+- `tempfile`
+- `test`
+- `test.list_tests`
+- `test.seq_tests`
+- `test.support`
+- `test.support._fallback_support`
+- `test.support.import_helper`
+- `test.support.os_helper`
+- `test.support.warnings_helper`
+- `test.tokenizedata`
+- `test.tokenizedata.badsyntax_3131`
+- `test.tokenizedata.badsyntax_pep3120`
+- `textwrap`
+- `this`
+- `threading`
+- `timeit`
+- `tkinter`
+- `tkinter.__main__`
+- `tkinter.colorchooser`
+- `tkinter.commondialog`
+- `tkinter.constants`
+- `tkinter.dialog`
+- `tkinter.dnd`
+- `tkinter.filedialog`
+- `tkinter.font`
+- `tkinter.messagebox`
+- `tkinter.scrolledtext`
+- `tkinter.simpledialog`
+- `tkinter.ttk`
+- `token`
+- `tokenize`
+- `tomllib`
 - `tomllib._parser`
 - `tomllib._re`
 - `tomllib._types`
+- `trace`
+- `traceback`
+- `tracemalloc`
 - `tty`
 - `turtle`
 - `turtledemo`
@@ -1001,17 +790,42 @@
 - `turtledemo.tree`
 - `turtledemo.two_canvases`
 - `turtledemo.yinyang`
-- `uu`
+- `types`
+- `typing`
+- `unittest`
+- `unittest.__main__`
+- `unittest._log`
+- `unittest.async_case`
+- `unittest.case`
+- `unittest.loader`
+- `unittest.main`
+- `unittest.mock`
+- `unittest.result`
+- `unittest.runner`
+- `unittest.signals`
+- `unittest.suite`
+- `unittest.util`
+- `urllib`
+- `urllib.error`
+- `urllib.parse`
+- `urllib.request`
+- `urllib.response`
+- `urllib.robotparser`
+- `uuid`
 - `venv`
 - `venv.__main__`
+- `warnings`
 - `wave`
+- `weakref`
 - `webbrowser`
-- `winreg`
-- `winsound`
+- `wsgiref`
 - `wsgiref.handlers`
+- `wsgiref.headers`
+- `wsgiref.simple_server`
 - `wsgiref.types`
+- `wsgiref.util`
 - `wsgiref.validate`
-- `xdrlib`
+- `xml`
 - `xml.dom`
 - `xml.dom.NodeFilter`
 - `xml.dom.domreg`
@@ -1020,6 +834,11 @@
 - `xml.dom.minidom`
 - `xml.dom.pulldom`
 - `xml.dom.xmlbuilder`
+- `xml.etree`
+- `xml.etree.ElementInclude`
+- `xml.etree.ElementPath`
+- `xml.etree.ElementTree`
+- `xml.etree.cElementTree`
 - `xml.parsers`
 - `xml.parsers.expat`
 - `xml.sax`
@@ -1028,9 +847,23 @@
 - `xml.sax.handler`
 - `xml.sax.saxutils`
 - `xml.sax.xmlreader`
+- `xml.utils`
+- `xmlrpc`
+- `xmlrpc.client`
+- `xmlrpc.server`
+- `zipapp`
+- `zipfile`
+- `zipfile.__main__`
+- `zipfile._path`
+- `zipfile._path._functools`
+- `zipfile._path.glob`
+- `zipimport`
+- `zoneinfo`
 - `zoneinfo._common`
 - `zoneinfo._tzpath`
 - `zoneinfo._zoneinfo`
+
+### Generated stubs (not lowered)
 
 ### Fail-closed policy-gate modules
 
@@ -1068,7 +901,9 @@
 - This rule applies to all stdlib modules and submodules.
 
 ## CPython Top-Level Union Gate
-- Global rule: Molt must expose one top-level stdlib module or package for every CPython stdlib entry in the 3.12/3.13/3.14/3.15 union baseline.
+- Coverage and shared provider reads span the verified Python sources of all supported releases.
+- E4 requires an unmapped C module to report its exact name in a ModuleNotFoundError in every declaring release. These refusals remain open provider gaps.
+- Global rule: account for every top-level CPython stdlib entry in the 3.12/3.13/3.14/3.15 union baseline.
 - Exception: `molt._stdlib_members_generated.UNPROVIDED` names union members Molt does not provide (no stub); the gate refuses an entry Molt provides or the union omits.
 - Global rule: required package names must be implemented as packages (not single-file modules).
 - Global rule: do not provide both `name.py` and `name/__init__.py` for the same top-level entry.

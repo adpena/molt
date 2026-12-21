@@ -10,8 +10,6 @@ both.
 from __future__ import annotations
 
 import ast
-from pathlib import Path
-from molt.backend_protocol_generated import ProgramFilesystemResult, ProgramRootKind
 from dataclasses import replace
 from molt.cli.syntax_facts import default_syntax_facts_table
 from molt.compiler_analysis.python_binding_facts import PythonBindingIndex
@@ -166,70 +164,3 @@ def collect_imports_for_graph_from_source(
             target_python=target_python,
         ),
     )
-
-
-def discover_filesystem(
-    target: TargetPythonVersion,
-    entry: Path | tuple[str, ...],
-    roots: list[tuple[ProgramRootKind, Path]],
-) -> ProgramFilesystemResult | None:
-    from molt.backend_protocol_generated import (
-        ProgramEntrySelector,
-        ProgramFilesystemInputs,
-        ProgramFixedProvider,
-        ProgramRoot,
-    )
-    from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
-    from molt.cli.module_graph import (
-        _assess_source,
-        _diagnostic_authority,
-        _upstream_lib,
-    )
-    from molt.cli.owner_scans import identity_words
-
-    # A release root grants access only to its indexed members. Putting it on
-    # the ordinary search path would hide missing providers in the subject.
-    search = tuple(i for i, (kind, _) in enumerate(roots) if kind != "upstream")
-    upstream = None
-    if len(search) != len(roots):
-        lib = _upstream_lib(target)
-        upstream = lib.declaration(roots.index(("upstream", lib.lib)))
-    request = ProgramFilesystemInputs(
-        cwd=str(entry.parent if isinstance(entry, Path) else Path.cwd()),
-        selectors=(ProgramEntrySelector(kind="file", value=str(entry)),)
-        if isinstance(entry, Path)
-        else tuple(ProgramEntrySelector(kind="provider", value=name) for name in entry),
-        roots=tuple(ProgramRoot(kind=kind, path=str(path)) for kind, path in roots),
-        search=search,
-        sdk_search=None,
-        aliases=(),
-        external_packages=(),
-        stdlib_members=None,
-        upstream_stdlib=upstream,
-        explicit_roots=(),
-        core_roots=(),
-        spawn_root=None,
-        providers=tuple(
-            ProgramFixedProvider(
-                name=name,
-                kind="runtime_only",
-                sha256=None,
-                python_exports=(),
-                runtime_imports=(),
-            )
-            for name in sorted(RUNTIME_BUILTIN_MODULES)
-        ),
-        normal_none_intrinsics=identity_words(0),
-        canonical_imports=True,
-        diagnostic_authority=_diagnostic_authority(target),
-        machinery_roots=(),
-        machinery_implementation=(),
-        native_source_packages=(),
-        native_support=(),
-        assessments=(),
-    )
-    table = default_syntax_facts_table()
-    result = table.discover_program(
-        target, None, request, lambda row: _assess_source(row, target)
-    )
-    return result.filesystem

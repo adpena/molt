@@ -382,7 +382,6 @@ class StdlibModuleImportEvidence:
     source_path: Path
     source_scan: _ImportScanRequests
     facade: StdlibFacadeEvidence | None
-    private_imports: frozenset[tuple[str, str]]
     completed_sites: tuple[StdlibImportSite, ...] | None = None
     completed_imports: frozenset[str] | None = None
 
@@ -651,6 +650,9 @@ class StdlibNamespaceInventory:
     module_graph: Mapping[str, Path]
     summaries: Mapping[str, PythonNamespaceSummary]
     premises: Mapping[str, PythonNamespacePremise]
+    # The reader relation over every inventoried source: each
+    # ``(module, member)`` a ``from module import member`` reads.
+    member_reads: frozenset[tuple[str, str]]
 
 
 def stdlib_namespace_inventory(
@@ -705,6 +707,22 @@ def stdlib_namespace_inventory(
         ),
         module_graph.get,
     )
+    member_reads: set[tuple[str, str]] = set()
+    for name, item in snapshots.items():
+        reads = table.from_imports(
+            item.text,
+            target_python,
+            item.path,
+            utf8_file=item.utf8_file,
+            package=python_package_name(
+                name, is_package=item.path.name == "__init__.py"
+            ),
+        )
+        if reads is None:
+            raise UnresolvedStaticImportError(
+                f"stdlib reader relation incomplete: declaration analysis refused {name}: {item.path}"
+            )
+        member_reads.update(reads)
     children: dict[str, set[str]] = {}
     for name in module_graph:
         parent, _, child = name.rpartition(".")
@@ -727,6 +745,7 @@ def stdlib_namespace_inventory(
                 for name, item in snapshots.items()
             }
         ),
+        frozenset(member_reads),
     )
 
 
@@ -818,7 +837,6 @@ def _stdlib_module_import_evidence_from_tree(
     facade_imports = _pure_facade_imports(tree)
     facade_keys = {python_node_source_key(node) for node in facade_imports or ()}
     facade_bindings: list[StdlibFacadeBinding] = []
-    private_imports: set[tuple[str, str]] = set()
     # Export bindings and owner plans come from the canonical source producer.
     for site in scan.source_sites:
         if not site.bindings:
@@ -832,12 +850,6 @@ def _stdlib_module_import_evidence_from_tree(
             and not owner_plan.requires_runtime_execution
             else None
         )
-        if owner is not None:
-            private_imports.update(
-                (owner, name)
-                for _export, name in site.bindings
-                if name.startswith("_") and name != "*"
-            )
         if site.source in facade_keys:
             facade_bindings.extend(
                 StdlibFacadeBinding(export, owner, name, site.line)
@@ -849,7 +861,6 @@ def _stdlib_module_import_evidence_from_tree(
         StdlibFacadeEvidence(tuple(facade_bindings))
         if facade_imports is not None
         else None,
-        frozenset(private_imports),
     )
 
 
@@ -899,16 +910,16 @@ def _is_intrinsic_status(status: str | None) -> bool:
 def _closed_intrinsic_statuses(
     module_graph: Mapping[str, Path],
     facts: Mapping[str, StdlibModuleIntrinsicFacts],
+    member_reads: frozenset[tuple[str, str]],
 ) -> StdlibIntrinsicClassification:
     closed = {name: fact.status for name, fact in facts.items()}
     evidence_by_module = {name: fact.import_evidence for name, fact in facts.items()}
-    # A private binding its own module never loads is still read when another
+    # A binding its own module never loads is still read when another
     # module imports it by name (asyncio submodules import the package's
     # intrinsic bindings; collections imports _collections._count_elements).
     imported_private: dict[str, set[str]] = {}
-    for evidence in evidence_by_module.values():
-        for owner, name in evidence.private_imports:
-            imported_private.setdefault(owner, set()).add(name)
+    for owner, name in member_reads:
+        imported_private.setdefault(owner, set()).add(name)
     used_intrinsics: dict[str, frozenset[str]] = {}
     unused_bindings: dict[str, tuple[StdlibIntrinsicBinding, ...]] = {}
     discarded: dict[str, tuple[tuple[str, int], ...]] = {}
@@ -1008,8 +1019,13 @@ def classify_stdlib_module_statuses(
     target_python: TargetPythonVersion,
     namespace_inventory: StdlibNamespaceInventory | None = None,
     compiled_from_source: frozenset[str] = frozenset(),
+    shared_reads: frozenset[tuple[str, str]] = frozenset(),
 ) -> StdlibIntrinsicClassification:
     """Classify the source facts for one closed namespace inventory.
+
+    ``shared_reads`` adds the ``(module, member)`` reads of the other
+    targets that share these providers: a provider binding is read when any
+    target's admitted universe reads it.
 
     ``compiled_from_source`` names modules compiled from pinned upstream
     source. They read no Molt intrinsic and stay in the graph only so other
@@ -1080,7 +1096,9 @@ def classify_stdlib_module_statuses(
                 ),
             ),
         )
-    classification = _closed_intrinsic_statuses(module_graph, facts)
+    classification = _closed_intrinsic_statuses(
+        module_graph, facts, inventory.member_reads | shared_reads
+    )
     return replace(
         classification,
         statuses={

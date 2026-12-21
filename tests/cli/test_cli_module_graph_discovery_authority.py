@@ -6,7 +6,7 @@ import pytest
 
 from molt.cli.module_resolution import _stdlib_root_path
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
-from tests.namespace_summary_test_support import discover_filesystem
+from molt.cli.module_graph import discover_filesystem
 from tests.process_guard_common import run_guarded_test_process
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")

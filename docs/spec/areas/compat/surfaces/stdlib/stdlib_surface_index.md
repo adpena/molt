@@ -28,14 +28,14 @@
 
 ## Required Dimensions
 For stdlib surfaces, coverage rows should include or clearly document:
-- `py312`, `py313`, `py314` behavior shape.
+- `py312`, `py313`, `py314` and `py315` behavior.
 - `native`, `wasm_wasi`, `wasm_browser` status.
 - OS-specific status where relevant (`linux`, `macos`, `windows`).
 - Intrinsic status and differential evidence.
 
 ## Update Commands
 - `python3 tools/gen_stdlib_module_union.py --write`
-- `python3 tools/gen_stdlib_stubs.py --write`
+- `uv run --no-project python -B tools/venv_exec.py python tools/gen_stdlib_members.py --write`
 - `python3 tools/check_stdlib_intrinsics.py --update-doc`
 - `python3 tools/gen_compat_platform_availability.py --write`
 - `python3 tools/check_stdlib_intrinsics.py`
