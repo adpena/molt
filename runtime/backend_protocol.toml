@@ -17,7 +17,7 @@
 # operation, ...) are still hand-written on both sides; HF-994 migrates them
 # here. A compile job is already a schema type (`CompileJobRequest`).
 
-version = 51
+version = 52
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -1087,13 +1087,14 @@ fields = [
 [[enum]]
 name = "ProgramResolutionRefusalKind"
 doc = "The contract's stated exception that refuses a program (docs/design/rust_compiler_pipeline.md, E1-E7)."
-variants = ["dynamic_import", "search_path_write", "unread_path_entry", "unadmitted_native_extension", "other_target", "unresolved_entry"]
+variants = ["dynamic_import", "search_path_write", "unread_path_entry", "unadmitted_native_extension", "other_target", "unresolved_entry", "module_not_found_error"]
 
 [[struct]]
 name = "ProgramResolutionRefusal"
 doc = "A refusal and the diagnostic the user sees. The message is text for the user only."
 fields = [
   { name = "kind", type = "ProgramResolutionRefusalKind" },
+  { name = "name", type = "str", doc = "Requested import identity (ModuleNotFoundError.name), including when no graph slot exists." },
   { name = "module", type = "u32?" },
   { name = "message", type = "str" },
 ]

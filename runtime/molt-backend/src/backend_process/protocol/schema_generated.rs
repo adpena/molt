@@ -267,6 +267,7 @@ pub(crate) enum ProgramResolutionRefusalKind {
     UnadmittedNativeExtension,
     OtherTarget,
     UnresolvedEntry,
+    ModuleNotFoundError,
 }
 
 /// The remaining evidence or runtime protocol required at a lowering site.
@@ -1209,6 +1210,8 @@ pub(crate) struct ProgramFilesystemModule {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramResolutionRefusal {
     pub(crate) kind: ProgramResolutionRefusalKind,
+    /// Requested import identity (ModuleNotFoundError.name), including when no graph slot exists.
+    pub(crate) name: String,
     pub(crate) module: Option<u32>,
     pub(crate) message: String,
 }

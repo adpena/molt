@@ -40,6 +40,7 @@ from molt.cli.syntax_facts import (
 from molt.cli.module_graph import _upstream_lib
 from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
 from molt.cli.module_resolution import _stdlib_root_path
+from molt._python_release_generated import CPYTHON_C_MODULES
 from molt._stdlib_members_generated import STDLIB_INDEX
 from molt.target_python import TargetPythonVersion, _parse_target_python_version
 from molt.target_python_policy import REQUIRED_TARGET_PYTHON_SHORT_VERSIONS
@@ -213,15 +214,6 @@ def _rust_rows(
     return rows
 
 
-def _unlisted(name: str) -> Row:
-    """The row for a name the result does not list. The resolver answers a
-    declared fixed provider before any search, and a runtime-only provider
-    holds no graph slot, so the request's declaration is its answer."""
-    if name in RUNTIME_BUILTIN_MODULES:
-        return ("builtin", None, False, ())
-    return ("absent", None, False, ())
-
-
 def _resolution_roots(
     target: TargetPythonVersion, roots: list[Path]
 ) -> list[tuple[ProgramRootKind, Path]]:
@@ -255,7 +247,21 @@ def _rust(
     result = discover_filesystem(target, tuple(names), search)
     assert result is not None
     answered = _rust_rows(result, search, tag)
-    return {name: answered.get(name, _unlisted(name)) for name in names}
+    for name, entry in zip(names, result.entries, strict=True):
+        if entry.module is not None:
+            assert result.module_names[entry.module] == name and entry.refusal is None
+            continue
+        assert name not in answered
+        if name in RUNTIME_BUILTIN_MODULES:
+            assert entry.refusal is None
+            answered[name] = ("builtin", None, False, ())
+            continue
+        error = entry.refusal
+        assert error is not None, f"bare absence for {name}"
+        assert error.module is None and error.kind == "module_not_found_error"
+        assert error.name == name and error.message == f"No module named '{name}'"
+        answered[name] = ("module_not_found_error", error.name, False, ())
+    return answered
 
 
 UNAVAILABLE = "unavailable (HF-1166)"
@@ -287,6 +293,23 @@ def _classify(
         return "oracle-error"
     if actual[0].startswith("error:"):
         return "subject-error"
+    if actual[0] == "module_not_found_error":
+        if actual[1] != name:
+            return "wrong-missing-provider"
+        if kind in ("builtin", "extension") and name in CPYTHON_C_MODULES[target.short]:
+            # E4 allows a named refusal only for an unmapped C module. A
+            # lost SDK mapping or a user extension is still a failure.
+            sdk = _stdlib_root_path().joinpath(*name.split("."))
+            if (
+                (origin or "").startswith("root:")
+                or sdk.with_suffix(".py").is_file()
+                or (sdk / "__init__.py").is_file()
+            ):
+                return "missing"
+            return "E4"
+        actual = ("absent", None, False, ())
+        if expected == actual:
+            return None
     if kind == "sysconfig-build-data":
         return "E4" if actual[0] == "absent" else "host-build-data"
     if actual[0] == "absent":
@@ -342,6 +365,14 @@ def _defects(target: TargetPythonVersion, roots: list[Path]) -> Counter[str]:
     classes: Counter[str] = Counter()
     for name, row in expected.items():
         if verdict := _classify(name, row, actual[name], target):
+            if verdict == "E4" and actual[name][0] == "module_not_found_error":
+                # Host build data is deliberately absent. An unmapped C
+                # provider must instead carry its own named refusal.
+                bare: Row = ("absent", None, False, ())
+                expected_bare = "E4" if row[0] == "sysconfig-build-data" else "missing"
+                assert _classify(name, row, bare, target) == expected_bare
+                wrong: Row = ("module_not_found_error", None, False, ())
+                assert _classify(name, row, wrong, target) == "wrong-missing-provider"
             classes[verdict] += 1
             print(f"  {verdict} {name}: CPython {row} Molt {actual[name]}")
     label = "stdlib" if not roots else f"{len(roots)} program roots"

@@ -964,7 +964,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | E. Performance verdict truth | apparatus | - | No armed baseline or deterministic axis | HF-222, HF-460, HF-245, HF-185, HF-686, HF-731, HF-1078, HF-1090, HF-1147 |
 | F. Observed inputs and content identity | apparatus | - | What a build, test or proof reads, and that content's identity, are restated in about ten places (static whole-module reachability, hand-written closure lists, path-, environment- and device-keyed identities), so keys split, selection is near-total and nothing is reused | V1-01, V1-08, V1-09, V1-15, HF-372, HF-244, HF-300, HF-78, HF-385, HF-491, HF-439, HF-522, HF-434, HF-363, HF-238, HF-50, HF-469, HF-586, HF-587, HF-604, HF-605, HF-601, HF-585, HF-433, HF-591, HF-334, HF-35, HF-617, HF-735, HF-741, HF-757, HF-772, HF-781, HF-785, HF-792, HF-793, HF-964, HF-1083, HF-1096, HF-1117, HF-1118, HF-1119, HF-1153, HF-1154, HF-1157, HF-1159, HF-1310, HF-1311 |
 | G. Fabricated support surfaces | semantics | - | Surfaces link and claim success where a build-time refusal belongs | HF-273, HF-195, HF-123, HF-268, HF-282, V1-11, V1-17, HF-574, HF-351, HF-120, HF-609, HF-744, HF-745, HF-746, HF-828 |
-| H. Import system and stdlib surface | semantics | - | Import-machinery and stdlib API gaps CPython's own tests reach | HF-558, HF-559, HF-383, HF-539, HF-276, HF-297, HF-247, HF-483, HF-569, HF-578, HF-579, HF-627, HF-647, HF-661, HF-716, HF-665, HF-763, HF-818, HF-820, HF-855, HF-876, HF-895, HF-900, HF-944, HF-945, HF-954, HF-959, HF-961, HF-972, HF-993, HF-1001, HF-1033, HF-1048, HF-1058, HF-1121, HF-1135, HF-1136, HF-1164, HF-1166, HF-1209, HF-1228, HF-1230, HF-1233, HF-1212, HF-1236, HF-1237, HF-1238, HF-1239, HF-1240, HF-1241, HF-1242, HF-1243, HF-1244, HF-1245, HF-1246, HF-1247, HF-1248, HF-1249, HF-1250, HF-1251, HF-1252, HF-1253, HF-1254, HF-1255, HF-1256, HF-1257, HF-1258, HF-1259, HF-1262, HF-1263, HF-1264, HF-1265, HF-1266, HF-1267, HF-1268, HF-1269, HF-1270, HF-1271, HF-1272, HF-1273, HF-1274, HF-1275, HF-1276, HF-1281, HF-1282, HF-1283, HF-1284, HF-1285, HF-1286, HF-1287, HF-1288, HF-1289, HF-1290, HF-1291, HF-1292, HF-1293, HF-1296, HF-1322, HF-1336 |
+| H. Import system and stdlib surface | semantics | - | Import-machinery and stdlib API gaps CPython's own tests reach | HF-558, HF-559, HF-383, HF-539, HF-276, HF-297, HF-247, HF-483, HF-569, HF-578, HF-579, HF-627, HF-647, HF-661, HF-716, HF-665, HF-763, HF-818, HF-820, HF-855, HF-876, HF-895, HF-900, HF-944, HF-945, HF-954, HF-959, HF-961, HF-972, HF-993, HF-1001, HF-1033, HF-1048, HF-1058, HF-1121, HF-1135, HF-1136, HF-1164, HF-1166, HF-1209, HF-1228, HF-1230, HF-1233, HF-1212, HF-1236, HF-1237, HF-1238, HF-1239, HF-1240, HF-1241, HF-1242, HF-1243, HF-1244, HF-1245, HF-1246, HF-1247, HF-1248, HF-1249, HF-1250, HF-1251, HF-1252, HF-1253, HF-1254, HF-1255, HF-1256, HF-1257, HF-1258, HF-1259, HF-1262, HF-1263, HF-1264, HF-1265, HF-1266, HF-1267, HF-1268, HF-1269, HF-1270, HF-1271, HF-1272, HF-1273, HF-1274, HF-1275, HF-1276, HF-1281, HF-1282, HF-1283, HF-1284, HF-1285, HF-1286, HF-1287, HF-1288, HF-1289, HF-1290, HF-1291, HF-1292, HF-1293, HF-1296, HF-1322, HF-1336, HF-1342, HF-1343, HF-1344, HF-1345, HF-1346, HF-1347, HF-1348, HF-1349, HF-1350, HF-1351, HF-1352, HF-1353, HF-1354, HF-1355, HF-1356, HF-1357, HF-1358, HF-1359, HF-1360, HF-1361, HF-1362, HF-1363, HF-1364, HF-1365, HF-1366, HF-1367, HF-1368, HF-1369, HF-1370, HF-1373, HF-1374, HF-1375, HF-1376, HF-1377, HF-1378 |
 | I. Frame, exception and coroutine model | semantics | - | One frame/exception/suspension model per backend | HF-442, HF-451, HF-452, HF-213, HF-548, HF-235, HF-02, HF-156, HF-157, HF-158, HF-589, HF-593, HF-610, HF-611, HF-689, HF-813, HF-829, HF-836, HF-838, HF-862, HF-866, HF-868, HF-883, HF-884, HF-893, HF-902, HF-905, HF-906, HF-1032, HF-1035, HF-1046, HF-1176, HF-1206, HF-1219, HF-1224, HF-1225, HF-1229, HF-1234, HF-1261, HF-1198 |
 | J. Runtime boundary | engine | id/per_op, loop/per_op, itertools_tee/per_op | One execution context carried by compiled code, inline polls and checked runtime symbols | HF-198, HF-206, HF-200, HF-688, HF-814, HF-832, HF-870, HF-979, HF-1034, HF-1081, HF-1232 |
 | K. Runtime ownership and resources | semantics | - | Ownership, retention and charging contracts | V1-05, V1-14, V1-19, V1-20, V1-21, V1-27, V1-29, V1-34, HF-208, HF-06, HF-671, HF-699, HF-722, HF-819, HF-980, HF-992, HF-1010, HF-1011, HF-1061, HF-1084, HF-1139, HF-1205, HF-1211, HF-1305, HF-1307 |
@@ -1744,6 +1744,41 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1188 | release_blocking |
 | HF-1203 | release_blocking |
 | HF-1340 | release_blocking |
+| HF-1342 | release_blocking |
+| HF-1343 | release_blocking |
+| HF-1344 | release_blocking |
+| HF-1345 | release_blocking |
+| HF-1346 | release_blocking |
+| HF-1347 | release_blocking |
+| HF-1348 | release_blocking |
+| HF-1349 | release_blocking |
+| HF-1350 | release_blocking |
+| HF-1351 | release_blocking |
+| HF-1352 | release_blocking |
+| HF-1353 | release_blocking |
+| HF-1354 | release_blocking |
+| HF-1355 | release_blocking |
+| HF-1356 | release_blocking |
+| HF-1357 | release_blocking |
+| HF-1358 | release_blocking |
+| HF-1359 | release_blocking |
+| HF-1360 | release_blocking |
+| HF-1361 | release_blocking |
+| HF-1362 | release_blocking |
+| HF-1363 | release_blocking |
+| HF-1364 | release_blocking |
+| HF-1365 | release_blocking |
+| HF-1366 | release_blocking |
+| HF-1367 | release_blocking |
+| HF-1368 | release_blocking |
+| HF-1369 | release_blocking |
+| HF-1370 | release_blocking |
+| HF-1373 | release_blocking |
+| HF-1374 | release_blocking |
+| HF-1375 | release_blocking |
+| HF-1376 | release_blocking |
+| HF-1377 | release_blocking |
+| HF-1378 | release_blocking |
 | HF-1372 | release_blocking |
 | HF-1336 | release_blocking |
 
@@ -2283,6 +2318,41 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | V1-35 | v0_1_blocking |
 | V1-36 | v0_1_blocking |
 | HF-1340 | tier2 |
+| HF-1342 | tier2 |
+| HF-1343 | tier2 |
+| HF-1344 | tier2 |
+| HF-1345 | tier2 |
+| HF-1346 | tier2 |
+| HF-1347 | tier2 |
+| HF-1348 | tier2 |
+| HF-1349 | tier2 |
+| HF-1350 | tier2 |
+| HF-1351 | tier2 |
+| HF-1352 | tier2 |
+| HF-1353 | tier2 |
+| HF-1354 | tier2 |
+| HF-1355 | tier2 |
+| HF-1356 | tier2 |
+| HF-1357 | tier2 |
+| HF-1358 | tier2 |
+| HF-1359 | tier2 |
+| HF-1360 | tier2 |
+| HF-1361 | tier2 |
+| HF-1362 | tier2 |
+| HF-1363 | tier2 |
+| HF-1364 | tier2 |
+| HF-1365 | tier2 |
+| HF-1366 | tier2 |
+| HF-1367 | tier2 |
+| HF-1368 | tier2 |
+| HF-1369 | tier2 |
+| HF-1370 | tier2 |
+| HF-1373 | tier2 |
+| HF-1374 | tier2 |
+| HF-1375 | tier2 |
+| HF-1376 | tier2 |
+| HF-1377 | tier2 |
+| HF-1378 | tier2 |
 | HF-1372 | tier2 |
 
 | From | To | Reason |
@@ -2507,6 +2577,41 @@ none is accepted as release debt or as a reason to weaken the declared matrix.
 
 | ID | Finding | Evidence | Next step |
 |----|---------|----------|-----------|
+| HF-1378 | No Molt provider for `spwd` in the 3.12 C inventory. | At `2e900e97a9` only 3.12 lists this name among admitted releases. CPython 3.12.16 `find_spec` on macOS arm64 and Linux arm64 and x86_64 shows it is built in on both Linux hosts and absent on macOS. | c57 owns the 3.12 provider pass after Tier 1. Match CPython availability per platform and compare behavior wherever provided. A named E4 refusal leaves this open. |
+| HF-1377 | No Molt provider for `ossaudiodev` in the 3.12 C inventory. | At `2e900e97a9` only 3.12 lists this name among admitted releases. CPython 3.12.16 `find_spec` on macOS arm64 and Linux arm64 and x86_64 shows it is built in on both Linux hosts and absent on macOS. | c57 owns the 3.12 provider pass after Tier 1. Match CPython availability per platform and compare behavior wherever provided. A named E4 refusal leaves this open. |
+| HF-1376 | No Molt provider for `nis` in the 3.12 C inventory. | At `2e900e97a9` only 3.12 lists this name among admitted releases. CPython 3.12.16 `find_spec` on macOS arm64 and Linux arm64 and x86_64 shows it is absent on all three hosts. A build with NIS support needs a witness. | c57 owns the 3.12 provider pass after Tier 1. Match CPython availability per platform and compare behavior wherever provided. A named E4 refusal leaves this open. |
+| HF-1375 | No Molt provider for `audioop` in the 3.12 C inventory. | At `2e900e97a9` only 3.12 lists this name among admitted releases. CPython 3.12.16 `find_spec` on macOS arm64 and Linux arm64 and x86_64 shows it is built in on all three hosts. | c57 owns the 3.12 provider pass after Tier 1. Match CPython availability per platform and compare behavior wherever provided. A named E4 refusal leaves this open. |
+| HF-1374 | No Molt provider for `_msi` in the 3.12 C inventory. | At `2e900e97a9` only 3.12 lists this name among admitted releases. CPython 3.12.16 `find_spec` on macOS arm64 and Linux arm64 and x86_64 shows it is absent on all three hosts. Windows needs a witness. | c57 owns the 3.12 provider pass after Tier 1. Match CPython availability per platform and compare behavior wherever provided. A named E4 refusal leaves this open. |
+| HF-1373 | No Molt provider for `_crypt` in the 3.12 C inventory. | At `2e900e97a9` only 3.12 lists this name among admitted releases. CPython 3.12.16 `find_spec` on macOS arm64 and Linux arm64 and x86_64 shows it is an extension on all three hosts. | c57 owns the 3.12 provider pass after Tier 1. Match CPython availability per platform and compare behavior wherever provided. A named E4 refusal leaves this open. |
+| HF-1370 | Missing native provider for `winsound`. | 3.15.2 release C inventory at ac93d20648 has no SDK or fixed binding. Target availability needs a platform witness. | c57, native provider work. Supply `winsound` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1369 | Missing native provider for `winreg`. | 3.15.2 release C inventory at ac93d20648 has no SDK or fixed binding. Target availability needs a platform witness. | c57, native provider work. Supply `winreg` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1368 | Missing native provider for `nt`. | 3.15.2 release C inventory at ac93d20648 has no SDK or fixed binding. Target availability needs a platform witness. | c57, native provider work. Supply `nt` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1367 | Missing native provider for `msvcrt`. | 3.15.2 release C inventory at ac93d20648 has no SDK or fixed binding. Target availability needs a platform witness. | c57, native provider work. Supply `msvcrt` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1366 | Missing native provider for `_wmi`. | 3.15.2 release C inventory at ac93d20648 has no SDK or fixed binding. Target availability needs a platform witness. | c57, native provider work. Supply `_wmi` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1365 | Missing native provider for `_winapi`. | 3.15.2 release C inventory at ac93d20648 has no SDK or fixed binding. Target availability needs a platform witness. | c57, native provider work. Supply `_winapi` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1364 | Missing native provider for `_scproxy`. | 3.15.2 release C inventory at ac93d20648 has no SDK or fixed binding. Target availability needs a platform witness. | c57, native provider work. Supply `_scproxy` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1363 | Missing native provider for `_overlapped`. | 3.15.2 release C inventory at ac93d20648 has no SDK or fixed binding. Target availability needs a platform witness. | c57, native provider work. Supply `_overlapped` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1362 | Missing native provider for `_gdbm`. | 3.15.2 release C inventory at ac93d20648 has no SDK or fixed binding. Target availability needs a platform witness. | c57, native provider work. Supply `_gdbm` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1361 | Missing native provider for `termios`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `termios` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1360 | Missing native provider for `syslog`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `syslog` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1359 | Missing native provider for `resource`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `resource` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1358 | Missing native provider for `readline`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `readline` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1357 | Missing native provider for `posix`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `posix` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1356 | Missing native provider for `mmap`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `mmap` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1355 | Missing native provider for `grp`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `grp` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1354 | Missing native provider for `_zstd`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_zstd` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1353 | Missing native provider for `_symtable`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_symtable` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1352 | Missing native provider for `_suggestions`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_suggestions` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1351 | Missing native provider for `_stat`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_stat` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1350 | Missing native provider for `_sre`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_sre` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1349 | Missing native provider for `_remote_debugging`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_remote_debugging` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1348 | Missing native provider for `_posixshmem`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_posixshmem` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1347 | Missing native provider for `_interpreters`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_interpreters` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1346 | Missing native provider for `_interpqueues`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_interpqueues` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1345 | Missing native provider for `_interpchannels`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_interpchannels` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1344 | Missing native provider for `_dbm`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_dbm` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1343 | Missing native provider for `_curses_panel`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_curses_panel` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
+| HF-1342 | Missing native provider for `_curses`. | Linux ARM64, CPython 3.15.2 vs ac93d20648, 20261220T032605Z-00f8fdff3f534bbbc38d0696f0a33dc1, 20 of 806 missing. | c57, native provider work. Supply `_curses` and compare its public API and behavior with the pinned interpreter on supported native and Wasm targets. E4 refusal leaves this open. |
 | HF-1372 | Native builds of speculative decoding and eager TurboQuant attention exhaust their 180 s deadlines before the programs run. | On c087c5ef10, Linux arm64 CPython 3.12.16, the guarded dev builds in `tests/test_gpu_generate.py::test_speculative_decode_greedy_compiles_in_native_molt` and `tests/test_gpu_kv_cache.py::test_native_turboquant_intrinsic_does_not_call_python_reference` each stopped after 180.12 s in the build wrapper. Both call retained operations outside the compiled kernel retirement in HF-1168. The stacks do not isolate the compiler phase. | c61 owns the two native witnesses. Compare discovery, lowering and peak memory against the same programs with held source members. Require both outputs and the rest of both native groups to pass within the existing deadlines. |
 | HF-1340 | Backend TIR cache growth across compiler images. The loaded image key (HF-976) gave each new backend its own 4,096 MiB and 65,536 entries. Persistent MOLT_CACHE roots could grow without bound between scheduled Python sweeps. | 2026-12-19, molt-linux: backend-tir-v1 grew from 15 GB to 37 GB in one day and left 469 MB free; the integrator emptied it by hand. A listing 2.5 h later held 9 namespaces, one of 932 MB from a single cold build at 551220213b. On lane/tir-cache-writer-bound, c62 moved root reservations and eviction to the writer (66eada142), refused writes without retaining payloads (5e64abfef) and removed Python retention for this root (6f0d48ee3). macOS arm64 consumer gates passed, including 1,321 molt-passes tests. The pruner suite outside the lane environment passed 69 tests with one skip. On 2026-12-19 molt-linux refused disk admission before the two-image build (37,530,599,424 bytes available, 38,133,480,192 required). No post-build sizes were measured. | The integrator owns landing and the two-image check on molt-linux. Record backend image identities and root size after each build at unchanged limits without clearing caches. |
 | HF-1322 | Both lowerers request deleted PEP 695 helpers. The two frontend pipeline proofs remain open. | Both lowerers still request _molt_type_param, _molt_type_param_set_evaluators and _molt_type_alias through the generated Python identity catalog and Rust SyntaxMember. The pinned typing.py no longer provides these names. On 2026-12-19 both frontend pipeline tests on molt-linux exited before their assertions because retained bodies required runtime features outside the micro profile. The paired runs on ac93d20648 (ff4296e2 and fd0d4703) and ec9aa6c415 (e20ec464 and d6f1875a) measured medians of 734.925 s for dev closure and 879.44 s for the demanded leaf.  | The integrator owns the Rust _typing exports and lazy type-parameter intrinsics, migration of both lowerers and the identity catalog, and tests/differential/basic/pep695_type_params_syntax.py against pinned CPython. c57 owns the discovery repair. Keep tests/cli/test_cli_frontend_pipeline_authority.py::test_dev_closure_omits_unread_bodies_with_or_without_diagnostics and ::test_demanded_leaf_edit_reuses_unchanged_module_until_demand_changes in postsubmit. Return each to presubmit after it passes on the repaired product with a median below 60 s. Require both and the PEP 695 differential to close. |

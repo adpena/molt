@@ -197,6 +197,7 @@ type ProgramResolutionRefusalKind = Literal[
     "unadmitted_native_extension",
     "other_target",
     "unresolved_entry",
+    "module_not_found_error",
 ]
 
 # The remaining evidence or runtime protocol required at a lowering site.
@@ -1211,6 +1212,8 @@ class ProgramResolutionRefusal(
     """A refusal and the diagnostic the user sees. The message is text for the user only."""
 
     kind: ProgramResolutionRefusalKind
+    # Requested import identity (ModuleNotFoundError.name), including when no graph slot exists.
+    name: str
     module: int | None
     message: str
 
