@@ -689,7 +689,10 @@ def test_importers_carry_what_their_owners_need_from_the_whole_plan() -> None:
     # its rule (browser-loader-deployment) declares. No change selects it.
     # Grouped by toolchain set, its refusal defers only its own group.
     groups = needs.groups(
-        ["tests/test_browser_asset_closure.py", "tests/tools/test_consumer_gate.py"]
+        [
+            "tests/test_browser_asset_closure.py::test_asset_capture_enforces_size_before_reading",
+            "tests/tools/test_consumer_gate.py",
+        ]
     )
     browser, plain = groups
     assert {"python", "node", "browser-acorn"} <= set(browser)

@@ -818,9 +818,8 @@ class GateConfig:
         When some executor admits all of ``gates``, the share is ``gates``.
         Otherwise each gate an executor refuses is left out, and the share
         is what every executor admits; a gate left out holds no verdict
-        unless another executor of the run admits it. On 2026-12-18 no
-        selected set leaves a gate out: molt-gate admits every cell a farm
-        executor admits. Spanning two hosts is not built."""
+        unless another executor of the run admits it. A split across farm
+        hosts requires separate candidate and replay assignments (HF-629)."""
         if not executors or any(not self.refused(e, gates) for e in executors):
             return tuple(gates), ()
         left = {

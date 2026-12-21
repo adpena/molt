@@ -514,7 +514,9 @@ class ImporterNeeds:
         plain-Python files are one group."""
         grouped: dict[tuple[str, ...], list[str]] = {}
         for test in tests:
-            tools = tuple(sorted({"python", *self.toolchains.get(test, ())}))
+            tools = tuple(
+                sorted({"python", *self.toolchains.get(test.partition("::")[0], ())})
+            )
             grouped.setdefault(tools, []).append(test)
         return {tools: tuple(files) for tools, files in grouped.items()}
 
@@ -898,7 +900,9 @@ def run(
         )
     readers = graph.direct_readers(changed, before=git_blob_reader(root, base))
     landing_built = {
-        test: build_owners[test] for test in readers.importers if test in build_owners
+        test: build_owners[path]
+        for test in readers.importers
+        if (path := test.partition("::")[0]) in build_owners
     }
     data_readers = readers.data_readers
     deferred_readers: list[str] = []

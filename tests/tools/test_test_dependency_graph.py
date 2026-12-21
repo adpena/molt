@@ -1864,6 +1864,43 @@ def test_presubmit_selects_tests_that_reach_the_changed_definition(
     )
 
 
+def test_only_isolated_test_body_edits_narrow_presubmit(tmp_path: Path) -> None:
+    from tools.test_dependency_graph import git_blob_reader
+
+    path = "tests/test_pair.py"
+    module = "src/pkg/value.py"
+    source = """import pytest
+from pkg.value import value
+LIMIT = 1
+@pytest.fixture
+def data(): return 2
+@pytest.mark.parametrize("x", [3])
+def test_argument(x): assert x == 3
+def test_shared(): assert value() == 4
+def test_other(): test_shared()
+def test_subject(): assert value() == 5
+"""
+    root = _repository(
+        tmp_path / "repo", {path: source, module: "def value(): return 4"}
+    )
+    prior = git_blob_reader(root, "HEAD")
+    for old in ("2", "1", "== 3", "== 4", "== 5"):
+        (root / path).write_text(source.replace(old, old + "0"), encoding="utf-8")
+        graph = build_graph(RepositoryTree.from_worktree(root), cache=None)
+        commands = _landing_commands(graph)
+        expected = (path + "::test_subject",) if old == "== 5" else (path,)
+        assert graph.direct_readers([path], before=prior).importers == expected
+        assert (
+            graph_selection(graph, [path], commands, base="HEAD").selected == expected
+        )
+        assert graph_selection(
+            graph, [path], commands, mode=LandingMode.POSTSUBMIT, base="HEAD"
+        ).selected == (path,)
+    (root / module).write_text("def value(): return 5", encoding="utf-8")
+    graph = build_graph(RepositoryTree.from_worktree(root), cache=None)
+    assert graph.direct_readers([path, module], before=prior).importers == (path,)
+
+
 def test_presubmit_selects_users_of_an_opt_in_fixture_body(tmp_path: Path) -> None:
     from tools.test_dependency_graph import git_blob_reader
     from tools.molt_dev_policy import pytest_needs_backend
