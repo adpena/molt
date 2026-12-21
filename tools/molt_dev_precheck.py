@@ -27,6 +27,7 @@ from tools.molt_dev_policy import (
     Deferred,
     GateConfig,
     PrecheckBudget,
+    PreparedGates,
     SelectedGate,
     select_landing_gates,
 )
@@ -327,6 +328,8 @@ class PrecheckResult:
     def verdict(self) -> GateVerdict:
         if self.refusal is not None:
             return self.refusal.verdict
+        if self.deferred:
+            return GateVerdict.REFUSED
         passed = set(self.passed)
         if any(gate not in passed for run in self.runs for gate in run.gates):
             return GateVerdict.FAILED
@@ -436,13 +439,15 @@ class FarmQueued(StrEnum):
     SPLIT = "run here, farm-only gates wait"
 
 
-def _farm_wait(repo: Path, gates: Sequence[SelectedGate]) -> str | None:
+def _farm_wait(
+    repo: Path, gates: Sequence[SelectedGate], config: GateConfig
+) -> str | None:
     """Why the farm's best host would queue ``gates`` (no slot, or no room
     beyond the busy slots' declared growth), or None if it admits them now."""
     from tools.cross_run import FarmPurpose
     from tools.trunk_landing import place_run
 
-    selected, placement = place_run(repo, FarmPurpose.PRECHECK, gates)
+    selected, placement = place_run(repo, FarmPurpose.PRECHECK, gates, config=config)
     facts = placement["candidates"][selected]
     if facts.get("wait_target"):
         return f"{selected}: no free slot or room beyond the busy slots"
@@ -538,7 +543,7 @@ def precheck_landing(
         extra=[],
         recent_failures=recent,
         fail_fast=not mode.collect_all,
-        execution_os=farm_host,
+        execution=farm_host,
     )
     # The same selection object that chose the gates (GateConfig memoizes it).
     postsubmit_only = molt_dev_policy.left_to_postsubmit(
@@ -609,22 +614,61 @@ def precheck_landing(
     drv._assert_integration_source(git, head)
     from molt.disk_capacity import DiskCapacityError
 
-    prepared = config.prepare(
-        selected,
-        baseline=baseline,
-        prepare_python=lambda environment, needed: drv.prepare_gate_environment(
-            repo, environment, requires_python=needed
-        ),
+    from molt.dx import RunContext
+    from tools.proof_plan import CellId
+
+    # Split before admission so the controller cannot defer a farm-only gate.
+    remote, left_out = config.farm_share(farm_host, selected) if farm_host else ((), ())
+    if isinstance(request, Replay):
+        remote = tuple(gate for gate in remote if gate not in request.local_gates)
+
+    def admit(gates: Sequence[SelectedGate]) -> PreparedGates:
+        admitted = config.prepare(
+            list(gates),
+            baseline=baseline,
+            prepare_python=lambda environment, needed: drv.prepare_gate_environment(
+                repo, environment, requires_python=needed
+            ),
+        )
+        for context in admitted.environments.values():
+            RunContext(repo).materialize_environment(
+                context.environment, protected_python_root=context.python_root
+            )
+        return admitted
+
+    prepared = admit(
+        [gate for gate in selected if gate not in remote and gate not in left_out]
     )
     runnable = prepared.runnable()
+    # Each gate that no executor runs, with what it lacks.
+    deferred = [
+        *prepared.deferred,
+        *(
+            molt_dev_policy.Deferred(
+                gate,
+                tuple(
+                    molt_dev_policy.Prerequisite(
+                        molt_dev_policy.PrerequisiteKind.EXECUTION_CELL, cell
+                    )
+                    for cell in gate.cells
+                ),
+                CellId(gate.cells[0]),
+            )
+            for gate in left_out
+        ),
+    ]
+
+    def admit_here(gates: Sequence[SelectedGate]) -> list[SelectedGate]:
+        """Admit farm gates that run here after all (a queued farm, or the
+        farm's own deferral): this host judges them now."""
+        nonlocal prepared
+        more = admit(gates)
+        prepared = prepared.joined(more)
+        deferred.extend(more.deferred)
+        return more.runnable()
+
     static = [gate for gate in runnable if gate.static]
     trial = [gate for gate in runnable if not gate.static]
-    from molt.dx import RunContext
-
-    for context in prepared.environments.values():
-        RunContext(repo).materialize_environment(
-            context.environment, protected_python_root=context.python_root
-        )
 
     def runtime(kind: str, **options):
         drv._assert_integration_source(git, head)
@@ -638,7 +682,7 @@ def precheck_landing(
             progress=drv._IntegrationProgress(),
             toolchains=prepared.fingerprints,
             receipt_kind=kind,
-            deferred=prepared.deferred,
+            deferred=tuple(deferred),
             **options,
         )
 
@@ -701,13 +745,15 @@ def precheck_landing(
             outside_precheck=outside_precheck,
             carried=carried,
             postsubmit_only=postsubmit_only,
-            deferred=tuple(prepared.deferred),
+            deferred=tuple(deferred),
         )
         if refusal is not None:
             _warn(result.report())
+        for item in deferred:
+            _warn(item.diagnostic())
         return result
 
-    if not trial:
+    if not trial and not remote:
         return finish()
     clock = TryRunClock(
         f"landing try run ({git.short(head)})",
@@ -728,19 +774,21 @@ def precheck_landing(
             run_remote_keep_going,
         )
 
-        farm_foreign = config.foreign_cells(farm_host)
-        remote = [gate for gate in trial if config.runs_on(gate, farm_foreign)]
-        if isinstance(request, Replay):
-            remote = [gate for gate in remote if gate not in request.local_gates]
-        elif remote and (wait := _farm_wait(repo, remote)) is not None:
+        remote = list(remote)
+        if (
+            mode is not PrecheckMode.REPAIR
+            and remote
+            and (wait := _farm_wait(repo, remote, config)) is not None
+        ):
             # 2026-12-13: a precheck waited 39.5 minutes for room a 2.5-hour
             # postsubmit held, then failed a 7.4 s test. What this host can
             # run runs here; only gates bound to the farm's OS wait for it.
             here = config.foreign_cells()
-            remote = [gate for gate in remote if not config.runs_on(gate, here)]
+            moved = [gate for gate in remote if config.runs_on(gate, here)]
+            remote = [gate for gate in remote if gate not in moved]
             choice = FarmQueued.SPLIT if remote else FarmQueued.RUN_HERE
             _warn(f"farm queued ({wait}): {choice.value}, {len(remote)} gate(s) wait")
-        trial = [gate for gate in trial if gate not in remote]
+            trial = [*trial, *admit_here(moved)]
         if remote:
             drv._assert_integration_source(git, head)
             if isinstance(request, Replay):
@@ -806,8 +854,9 @@ def precheck_landing(
                 )
             )
             passed = (*passed, *remote_passed)
-            # Gates whose toolchains the farm could not admit run here.
-            trial = [*trial, *(remote[o] for o in farm.deferred)]
+            # Gates whose toolchains the farm could not admit run here if this
+            # host admits them.
+            trial = [*trial, *admit_here([remote[o] for o in farm.deferred])]
         if trial:
             import sys
 

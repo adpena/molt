@@ -1288,14 +1288,16 @@ def _importer_key(
 
 
 def _farm_host_for(root: Path, tree: str) -> str | None:
-    """The farm host for the importer run, when the checkout's HEAD is exactly
-    the gated tree (the farm runs a commit, never a working tree)."""
+    """The farm's executors, named for messages, for the importer run when
+    the checkout's HEAD is exactly the gated tree (the farm runs a commit,
+    never a working tree). Placement chooses the host."""
     if _git(root, "rev-parse", "HEAD^{tree}") != tree:
         return None
     from tools.cross_run import FarmPurpose
     from tools.trunk_landing import farm_platform
 
-    return farm_platform(root, FarmPurpose.EXEC)
+    farm = farm_platform(root, FarmPurpose.EXEC)
+    return None if farm is None else "the farm (" + ", ".join(map(str, farm)) + ")"
 
 
 def _run_importers_on_farm(

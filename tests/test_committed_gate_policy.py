@@ -15,7 +15,7 @@ import pytest
 
 from molt.process_environment import ProcessEnvironment
 from molt import host_capacity
-from tools.cross_run import HostOS
+from tools.cross_run import ExecutionIdentity, HostOS
 from tools.molt_dev_gates import display
 from tools.molt_dev_policy import (
     GateConfig,
@@ -297,11 +297,16 @@ _GUARD_AUDIT_READERS.add(COMPLETION_NODE)
 
 @pytest.mark.parametrize(
     "host,local",
-    [("x86_64-unknown-linux-gnu", True), ("aarch64-apple-darwin", False)],
+    [
+        ("x86_64-unknown-linux-gnu", True),
+        ("aarch64-apple-darwin", False),
+        # 2026-12-18: the OS alone admitted this x86_64 cell on molt-linux.
+        ("aarch64-unknown-linux-gnu", False),
+    ],
 )
 def test_portability_cells_of_another_os_defer_to_their_own_cell(
-    monkeypatch, host, local
-):
+    monkeypatch: pytest.MonkeyPatch, host: str, local: bool
+) -> None:
     monkeypatch.setattr("molt.native_target._host_target_triple", lambda **_: host)
     cfg = GateConfig.load(COMMITTED_GATES)
     foreign = cfg.foreign_cells()
@@ -315,9 +320,15 @@ def test_portability_cells_of_another_os_defer_to_their_own_cell(
     assert reader in _postsubmit_only(cfg, ["tools/check_memory_guard_wiring.py"])
     gates, _ = cfg.select([reader])
     assert any(COMPLETION_NODE in gate.command for gate in gates) is local
-    # A Linux farm can run the same gate for a Mac controller. Neither
-    # executor owns a Windows-only obligation.
-    cfg.selection_os = HostOS.LINUX
+    # An x86_64 Linux farm can run the same gate for another controller; an
+    # aarch64 one cannot. Neither executor owns a Windows-only obligation.
+    cfg.selection = (ExecutionIdentity(HostOS.LINUX, "aarch64", "3.12"),)
+    gates, _ = cfg.select([reader])
+    assert any(COMPLETION_NODE in gate.command for gate in gates) is local
+    cfg.selection = (
+        ExecutionIdentity(HostOS.LINUX, "aarch64", "3.12"),
+        ExecutionIdentity(HostOS.LINUX, "x86_64", "3.12"),
+    )
     gates, _ = cfg.select([reader])
     completion = next(gate for gate in gates if COMPLETION_NODE in gate.command)
     assert completion.cells == ("linux-x86_64-py312-queue-portability",)

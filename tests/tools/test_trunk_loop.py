@@ -1600,7 +1600,7 @@ def test_farm_request_launch_uses_the_inventory_it_routed_with(
     from tomllib import TOMLDecodeError
 
     from tools import trunk_landing
-    from tools.cross_run import FarmPurpose, HostOS
+    from tools.cross_run import ExecutionIdentity, FarmPurpose, HostOS
 
     inventory = tmp_path / "tools" / "cross_hosts.toml"
     inventory.parent.mkdir()
@@ -1614,7 +1614,10 @@ def test_farm_request_launch_uses_the_inventory_it_routed_with(
     )
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.delenv("MOLT_HOST_WORK_SLOT_HELD", raising=False)
-    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.LANDING) is HostOS.LINUX
+    (tmp_path / ".python-version").write_text("3.12.16\n", encoding="utf-8")
+    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.LANDING) == (
+        ExecutionIdentity(HostOS.LINUX, "x86_64", "3.12"),
+    )
     host = "farm"
     inventory.write_text("inventory changed during the run", encoding="utf-8")
     pinned = trunk_landing._pinned_hosts(inventory)

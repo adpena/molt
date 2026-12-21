@@ -83,7 +83,7 @@ from tools.molt_dev_common import _COMMANDS, _fail, _ok, _step, _warn  # noqa: E
 
 if TYPE_CHECKING:
     from tools.landing_verdicts import FailureId
-    from tools.cross_run import HostOS
+    from tools.cross_run import ExecutionIdentity
 
     # Imported for types only: tools.molt_dev imports this module.
     from tools.molt_dev import Git
@@ -942,7 +942,7 @@ def _run_postsubmit_gates(
         green,
         extra=[],
         mode=LandingMode.POSTSUBMIT,
-        execution_os=host,
+        execution=host,
     )
     drv._assert_integration_source(git, head)
     try:
@@ -965,7 +965,7 @@ def _run_postsubmit_shares(
     config: GateConfig,
     output: Path,
     *,
-    host: HostOS | None,
+    host: tuple[ExecutionIdentity, ...] | None,
 ) -> tuple[dict, ...]:
     """Run the selection here, or split it between this host and the farm.
 
@@ -983,13 +983,21 @@ def _run_postsubmit_shares(
         if any(gate.native_corpus for gate in gates):
             raise DriverError("the native differential corpus requires a farm host")
         return _run_postsubmit_local_share(git, head, gates, policy, config, output)
-    foreign = config.foreign_cells(host)
-    remote = [gate for gate in gates if config.runs_on(gate, foreign)]
+    foreign = config.foreign_cells(*host)
+    # One host takes the share whole; the rest is the local share, whose
+    # admission defers what this host cannot run either.
+    placed, _left = config.whole_share(
+        host, [gate for gate in gates if config.runs_on(gate, foreign)]
+    )
+    remote = list(placed)
     if not remote:
         return _run_postsubmit_local_share(git, head, gates, policy, config, output)
 
     local = [gate for gate in gates if gate not in remote]
-    _step(f"postsubmit: {len(remote)} of {len(gates)} gate(s) run on {host}")
+    _step(
+        f"postsubmit: {len(remote)} of {len(gates)} gate(s) run on the farm "
+        f"({', '.join(map(str, host))})"
+    )
     # The farm collector stays on the main thread so that its signal handlers
     # still close the admitted worker before the controller exits. A farm
     # share that raises stops the local one, so the executor does not wait.
@@ -1016,7 +1024,6 @@ def _run_postsubmit_shares(
                 remote,
                 config,
                 output,
-                host=host,
             )
             if farm.failure is not None:
                 _warn(f"farm postsubmit gates failed: {farm.failure}")
@@ -1146,8 +1153,6 @@ def _run_postsubmit_farm_share(
     gates: list[SelectedGate],
     config: GateConfig,
     output: Path,
-    *,
-    host: str,
 ) -> _FarmShare:
     """Run every postsubmit gate the farm host's OS admits on that host.
 
@@ -1168,6 +1173,7 @@ def _run_postsubmit_farm_share(
         config=config,
         purpose=FarmPurpose.POSTSUBMIT,
     )
+    host = run.host
     shutil.copytree(run.logs, output / FARM_EVIDENCE_DIRECTORY)
     failure = run.failure
     passed = set(run.passed)

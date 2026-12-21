@@ -31,9 +31,19 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
-from tools.cross_run import FarmPurpose, Host, HostOS, parse_inventory  # noqa: E402
+from tools.cross_run import (  # noqa: E402
+    ExecutionIdentity,
+    FarmPurpose,
+    Host,
+    parse_inventory,
+)
 from tools.driver_errors import CandidateFailure, DriverError, GateStopped  # noqa: E402
-from tools.molt_dev_gates import GateHistory, GateObservation, GateVerdict  # noqa: E402
+from tools.molt_dev_gates import (  # noqa: E402
+    GateHistory,
+    GateObservation,
+    GateVerdict,
+    display,
+)
 from tools.molt_dev_policy import (  # noqa: E402
     FAST_LANDING_BUDGET,
     GateConfig,
@@ -74,8 +84,12 @@ def _pinned_hosts(inventory: Path) -> tuple[Host, ...]:
     return _pin_hosts(inventory) if hosts is None else hosts
 
 
-def farm_platform(repo: Path, purpose: FarmPurpose) -> HostOS | None:
-    """Select the execution OS before planning. Placement needs the final gates.
+def farm_platform(
+    repo: Path, purpose: FarmPurpose
+) -> tuple[ExecutionIdentity, ...] | None:
+    """The executor identities of the farm hosts eligible for ``purpose``,
+    before planning: a cell any of them admits is selectable. Placement
+    needs the final gates (``place_run``).
 
     A staged worker already owns an execution cell. Its children and tests
     have no dispatch authority, even if they can see an inventory.
@@ -90,7 +104,12 @@ def farm_platform(repo: Path, purpose: FarmPurpose) -> HostOS | None:
         h.custody_root and _REPO_ROOT.is_relative_to(h.custody_root) for h in candidates
     ):
         return None
-    return HostOS.LINUX if candidates else None
+    if not candidates:
+        return None
+    from molt.uv_environment import pinned_python
+
+    pin = pinned_python(repo)
+    return tuple(dict.fromkeys(host.identity(pin) for host in candidates))
 
 
 @dataclass(frozen=True)
@@ -305,6 +324,7 @@ def place_when_free(
     purpose: FarmPurpose,
     gates: Sequence[SelectedGate],
     *,
+    config: GateConfig,
     limit: RunLimit = RunLimit(),
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
@@ -314,7 +334,14 @@ def place_when_free(
     run, up to FARM_HOLDER_WAIT_SECONDS. Any other refusal raises at once."""
 
     return wait_for_holder(
-        lambda: place_run(repo, purpose, gates, replay_host),
+        lambda: place_run(
+            repo,
+            purpose,
+            gates,
+            config=config,
+            replay_host=replay_host,
+            wait_busy=purpose is FarmPurpose.PRECHECK,
+        ),
         limit=limit,
         clock=clock,
         sleep=sleep,
@@ -414,8 +441,16 @@ def place_run(
     repo: Path,
     purpose: FarmPurpose,
     gates: Sequence[SelectedGate],
+    *,
+    config: GateConfig,
     replay_host: str | None = None,
+    wait_busy: bool = False,
 ) -> tuple[str, dict]:
+    """Choose the host for ``gates``: among the hosts ``purpose`` allows that
+    admit every gate of the share by full executor identity (a host that
+    refuses one gate's cells never takes the share), the best by live
+    resources. The caller removes the gates no host admits with the rest
+    (``GateConfig.whole_share``)."""
     from concurrent.futures import ThreadPoolExecutor
     from molt.disk_capacity import (
         BuildVolume,
@@ -445,14 +480,31 @@ def place_run(
     floor = build_floor if demand.builds else scratch
     # Temporary outputs share the guest volume with Cargo. Preserve the
     # floor for the next child. A target-free run already budgets scratch.
-    candidates = [
-        h
-        for h in _pinned_hosts(_inventory_path(repo))
-        if purpose in h.gate_purposes and (replay_host is None or h.name == replay_host)
-    ]
-    if replay_host is not None and not candidates:
-        raise DriverError(f"base replay host {replay_host} is no longer eligible")
+    from molt.uv_environment import pinned_python
+
+    pin = pinned_python(repo)
     facts: dict[str, dict] = {}
+    candidates = []
+    for h in _pinned_hosts(_inventory_path(repo)):
+        if purpose not in h.gate_purposes or (
+            replay_host is not None and h.name != replay_host
+        ):
+            continue
+        if refused := config.refused(h.identity(pin), gates):
+            facts[h.name] = {
+                "refused": f"{h.identity(pin)} admits no cell of "
+                f"{len(refused)} gate(s): "
+                + "; ".join(
+                    f"{display(gate.command)} ({', '.join(gate.cells)})"
+                    for gate in refused
+                )
+            }
+            continue
+        candidates.append(h)
+    if replay_host is not None and not candidates:
+        raise DriverError(
+            f"base replay host {replay_host} is no longer eligible: {facts}"
+        )
     scores = []
     with ThreadPoolExecutor(max_workers=max(1, len(candidates))) as executor:
         probes = [(h, executor.submit(farm_state, h)) for h in candidates]
@@ -538,7 +590,7 @@ def place_run(
                 score = placement_score(
                     host,
                     state,
-                    numbered=demand.shared,
+                    numbered=demand.shared or purpose is FarmPurpose.PRECHECK,
                     integration=purpose.integration,
                     floor=floor,
                     scratch=transient,
@@ -578,11 +630,12 @@ def place_run(
             f"farm: no reachable eligible execution host: {json.dumps(report, sort_keys=True)}"
         )
     _, selected = min(scores)
-    if replay_host is not None and any(
+    if (replay_host is not None or wait_busy) and any(
         facts[selected][key]
         for key in ("wait_resources", "wait_target", "wait_integration")
     ):
-        raise FarmHeld(f"base replay host {selected} is busy")
+        role = "base replay" if replay_host is not None else "precheck"
+        raise FarmHeld(f"{role} host {selected} is busy")
     report["selected"] = selected
     print(f"farm placement: {json.dumps(report, sort_keys=True)}", flush=True)
     return selected, report
@@ -993,7 +1046,7 @@ def _remote_run(
     from molt.disk_capacity import DiskCapacityError
 
     host, placement = place_when_free(
-        repo, purpose, gates, limit=limit, replay_host=replay_host
+        repo, purpose, gates, config=config, limit=limit, replay_host=replay_host
     )
     try:
         return _run_remote(

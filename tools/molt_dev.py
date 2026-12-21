@@ -1646,7 +1646,7 @@ def _integrate_exclusive(
         extra=list(args.extra_gate or []),
         recent_failures=recent_failures,
         fail_fast=not keep_going,
-        execution_os=farm_host,
+        execution=farm_host,
     )
     progress.source_commit = selected_commit
     progress.gate_total = len(gate_cmds)
@@ -1694,17 +1694,17 @@ def _integrate_exclusive(
 
         # Resolve the farm's execution cells before entering its queue.
         # Local admission records any cells neither of these hosts can run.
-        foreign = config.foreign_cells(config.selection_os)
-        remote_gates: list[SelectedGate] = []
-        local_gates: list[SelectedGate] = []
-        for gate in gate_cmds:
-            (remote_gates if config.runs_on(gate, foreign) else local_gates).append(
-                gate
-            )
-        gate_cmds = local_gates
+        # The share runs on one host that admits it whole; the rest goes to
+        # local admission, which defers what it cannot run.
+        foreign = config.foreign_cells(*farm_host)
+        placed, _left = config.whole_share(
+            farm_host, [gate for gate in gate_cmds if config.runs_on(gate, foreign)]
+        )
+        remote_gates: list[SelectedGate] = list(placed)
+        gate_cmds = [gate for gate in gate_cmds if gate not in placed]
         if gate_cmds:
             _say(
-                f"    {len(gate_cmds)} gate(s) outside {farm_host}'s cells "
+                f"    {len(gate_cmds)} gate(s) outside the farm host's cells "
                 "go to local admission"
             )
         if remote_gates:

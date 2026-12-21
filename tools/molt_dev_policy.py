@@ -33,7 +33,7 @@ from tools.proof_plan import CargoTargetAccess, local_rule_paths_from
 from tools.driver_errors import EXIT_USAGE, CandidateFailure, DriverError  # noqa: E402
 
 if TYPE_CHECKING:
-    from tools.cross_run import HostOS
+    from tools.cross_run import ExecutionIdentity
     from tools.memory_guard_core.memory_limits import MemoryLease
     from tools.molt_dev import Git
     from tools.test_dependency_graph import (
@@ -484,6 +484,14 @@ class PreparedGates:
     def deferred(self) -> tuple[Deferred, ...]:
         return tuple(item for item in self.resolutions if isinstance(item, Deferred))
 
+    def joined(self, other: PreparedGates) -> PreparedGates:
+        """This preparation and a later one of more gates on the same host."""
+        return PreparedGates(
+            {**self.environments, **other.environments},
+            {**self.fingerprints, **other.fingerprints},
+            (*self.resolutions, *other.resolutions),
+        )
+
 
 @dataclass
 class GateConfig:
@@ -502,10 +510,12 @@ class GateConfig:
     resource_limits: dict[str, int] = field(default_factory=dict)
     # The plan's proof commands: each test file's cell and envelope.
     commands: tuple[Mapping, ...] = ()
-    # The plan's matrix cells; a portability cell verifies one OS.
+    # The plan's matrix cells; a portability cell verifies one executor
+    # identity (OS, architecture, interpreter minor).
     matrix_cells: tuple[Mapping, ...] = ()
-    # The host that runs this selection, when it differs from the controller.
-    selection_os: HostOS | None = None
+    # The farm executors that run this selection, when it leaves the
+    # controller; a cell any of them admits is selectable.
+    selection: tuple[ExecutionIdentity, ...] | None = None
     pinned_assets: Mapping[str, Mapping] = field(default_factory=dict)
     # The graph that selects tests by what they read. Without one (a driver
     # test's synthetic policy), rules alone select.
@@ -702,7 +712,7 @@ class GateConfig:
             mode,
             tuple(recent_failures),
             self.change_base,
-            self.selection_os,
+            self.selection,
         )
         if key not in self._graph_selections:
             self._graph_selections[key] = self._compute_graph_selection(
@@ -734,7 +744,7 @@ class GateConfig:
             self.commands,
             mode=mode,
             recent_failures=recent_failures,
-            foreign_cells=self.foreign_cells(self.selection_os),
+            foreign_cells=self.foreign_cells(*(self.selection or ())),
             controller_foreign=self.foreign_cells(),
             base=self.change_base,
             observations=(
@@ -751,18 +761,74 @@ class GateConfig:
             ),
         )
 
-    def foreign_cells(self, host_os: str | None = None) -> frozenset[str]:
-        """Portability cells of another OS: they verify that OS's hosted shells
-        and compilers, which the executing host does not provide. ``host_os``
-        names the executing host; it defaults to this one."""
+    def identity(self) -> ExecutionIdentity:
+        """This host's executor identity for the checkout's interpreter pin."""
         from molt.native_target import resolve_native_target_spec
+        from molt.uv_environment import pinned_python
+        from tools.cross_run import ExecutionIdentity
 
-        if host_os is None:
-            host_os = resolve_native_target_spec(None).os
+        return ExecutionIdentity.of(
+            resolve_native_target_spec(None).triple, pinned_python(self.root)
+        )
+
+    def foreign_cells(self, *executors: ExecutionIdentity) -> frozenset[str]:
+        """Portability cells none of ``executors`` admits (this host when none
+        is given): a cell verifies one executor identity's hosted shells and
+        compilers, and admits only an executor equal in OS, architecture and
+        interpreter minor."""
+        portability = [
+            cell for cell in self.matrix_cells if cell.get("profile") == "portability"
+        ]
+        if not portability:
+            # Only a portability cell needs the executor's identity.
+            return frozenset()
+        identities = executors or (self.identity(),)
         return frozenset(
             str(cell["id"])
-            for cell in self.matrix_cells
-            if cell.get("profile") == "portability" and cell.get("os") != host_os
+            for cell in portability
+            if not any(identity.admits(cell) for identity in identities)
+        )
+
+    def refused(
+        self, executor: ExecutionIdentity, gates: Sequence[SelectedGate]
+    ) -> tuple[SelectedGate, ...]:
+        """The gates of ``gates`` that ``executor`` cannot run by cell."""
+        foreign = self.foreign_cells(executor)
+        return tuple(gate for gate in gates if not self.runs_on(gate, foreign))
+
+    def farm_share(
+        self, executors: Sequence[ExecutionIdentity], gates: Sequence[SelectedGate]
+    ) -> tuple[tuple[SelectedGate, ...], tuple[SelectedGate, ...]]:
+        """Split ``gates`` before any admission (deferral is per share): the
+        farm's share, which its executor admits, and the gates left out of it
+        (``whole_share``). Static gates and gates no farm executor admits by
+        cell stay with this host."""
+        foreign = self.foreign_cells(*executors)
+        return self.whole_share(
+            executors,
+            [gate for gate in gates if not gate.static and self.runs_on(gate, foreign)],
+        )
+
+    def whole_share(
+        self, executors: Sequence[ExecutionIdentity], gates: Sequence[SelectedGate]
+    ) -> tuple[tuple[SelectedGate, ...], tuple[SelectedGate, ...]]:
+        """The farm share one host can take whole, and the gates left out.
+
+        A share runs on one host that admits every gate (``place_run``).
+        When some executor admits all of ``gates``, the share is ``gates``.
+        Otherwise each gate an executor refuses is left out, and the share
+        is what every executor admits; a gate left out holds no verdict
+        unless another executor of the run admits it. On 2026-12-18 no
+        selected set leaves a gate out: molt-gate admits every cell a farm
+        executor admits. Spanning two hosts is not built."""
+        if not executors or any(not self.refused(e, gates) for e in executors):
+            return tuple(gates), ()
+        left = {
+            gate for executor in executors for gate in self.refused(executor, gates)
+        }
+        return (
+            tuple(gate for gate in gates if gate not in left),
+            tuple(gate for gate in gates if gate in left),
         )
 
     def admitted_toolchain_names(
@@ -803,6 +869,9 @@ class GateConfig:
         prepare_python: Callable[[ProcessEnvironment, bool], GateEnvironment],
     ) -> PreparedGates:
         """Prepare selected closures once, then identify the tools they execute.
+
+        ``gates`` is this host's share: the farm's share is split off first
+        (``farm_share``) and its executor admits it, so deferral is per share.
 
         No command spelling grants a source environment. Explicit selectors
         remain obligations even for an empty closure. Aggregate admission never
@@ -1016,7 +1085,9 @@ class GateConfig:
         selected: list[SelectedGate] = []
         indices: dict[tuple[str, tuple[str, ...]], int] = {}
         foreign = (
-            self.foreign_cells(self.selection_os) if self.matrix_cells else frozenset()
+            self.foreign_cells(*(self.selection or ()))
+            if self.matrix_cells
+            else frozenset()
         )
         seen_pytest: set[str] = set()
         matched_rules: list[GateRule] = []
@@ -2004,7 +2075,7 @@ def select_landing_gates(
     diff_base: str | None = None,
     trigger_paths: list[str] | None = None,
     fail_fast: bool = True,
-    execution_os: HostOS | None = None,
+    execution: tuple[ExecutionIdentity, ...] | None = None,
 ) -> tuple[str, GateConfig, list[str], list[SelectedGate], list[GateRule]]:
     """The policy, touched paths and bound gates of ``commit`` over ``upstream``.
 
@@ -2023,7 +2094,7 @@ def select_landing_gates(
             "presubmit selection requires an upstream commit", code=EXIT_USAGE
         )
     policy, config = landing_gate_config(git, repo, commit)
-    config.selection_os = execution_os
+    config.selection = execution
     if trigger_paths is not None:
         touched = trigger_paths
     elif upstream is None:
