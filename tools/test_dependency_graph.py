@@ -189,7 +189,7 @@ class ObservedTestInputs:
 
     Missing, failed, opaque or malformed observations retain their node. They
     are never passing verdicts. Only data edges may be refined; host imports,
-    changed tests and their harness always retain the whole-file obligation.
+    test edits and their harness are never narrowed by observations.
     """
 
     def __init__(
@@ -1252,9 +1252,10 @@ class ModuleChange:
     definitions: frozenset[str]
     import_time: bool
     opt_in_fixture_bodies_only: bool = False
+    isolated_test_bodies: bool = False
 
 
-def _same_opt_in_fixture_signature(old: ast.stmt, new: ast.stmt) -> bool:
+def _opt_in_fixture(old: ast.stmt, new: ast.stmt) -> bool:
     """Recognize an unchanged, explicitly opt-in pytest fixture declaration."""
     for function in (old, new):
         if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1271,12 +1272,7 @@ def _same_opt_in_fixture_signature(old: ast.stmt, new: ast.stmt) -> bool:
             decorator = decorator.func
         if ast.unparse(decorator) != "pytest.fixture":
             return False
-    assert isinstance(old, (ast.FunctionDef, ast.AsyncFunctionDef))
-    assert isinstance(new, (ast.FunctionDef, ast.AsyncFunctionDef))
-    # The ASTs belong to this diff. Their bodies were compared above.
-    old.body = []
-    new.body = []
-    return ast.dump(old) == ast.dump(new)
+    return True
 
 
 def git_blob_reader(root: Path, revision: str) -> Callable[[str], bytes | None]:
@@ -1371,32 +1367,51 @@ def changed_module_nodes(
             }
             if used & changed_bindings:
                 touched.add(name)
-    fixture_bodies_only = (
-        PurePosixPath(path).name == "conftest.py"
-        and bool(touched)
-        and tuple(old[0]) == tuple(new[0])
-        and tuple(old_rest) == tuple(new_rest)
-        and all(
-            _same_opt_in_fixture_signature(old[0][name], new[0][name])
-            for name in touched
-        )
-        and [
-            ast.dump(node)
-            for node in sorted(
-                (*old[0].values(), *old[1]), key=lambda node: node.lineno
+    fixtures = PurePosixPath(path).name == "conftest.py"
+    tests = is_test_file(path)
+    bodies_only = False
+    if (fixtures or tests) and touched and old[0].keys() == new[0].keys():
+
+        def skeleton(module: tuple[dict[str, ast.stmt], list[ast.stmt]]) -> list[str]:
+            definitions, rest = module
+            statements = sorted((*definitions.values(), *rest), key=lambda n: n.lineno)
+            return [ast.dump(node) for node in statements]
+
+        # Only erase bodies after checking references on both sides. Any
+        # shared setup, signature, decorator or ordering change stays whole.
+        if tests:
+            tests = all(name.startswith("test_") for name in touched) and not any(
+                (isinstance(n, ast.Name) and n.id in touched)
+                or (isinstance(n, ast.Attribute) and n.attr in touched)
+                or (
+                    isinstance(n, ast.Constant)
+                    and isinstance(n.value, str)
+                    and n.value in touched
+                )
+                for definitions, rest in (old, new)
+                for statement in (*definitions.values(), *rest)
+                for n in ast.walk(statement)
             )
-        ]
-        == [
-            ast.dump(node)
-            for node in sorted(
-                (*new[0].values(), *new[1]), key=lambda node: node.lineno
-            )
-        ]
-    )
+        for name in touched:
+            left, right = old[0][name], new[0][name]
+            if not isinstance(
+                left, (ast.FunctionDef, ast.AsyncFunctionDef)
+            ) or not isinstance(right, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                break
+            if fixtures:
+                if not _opt_in_fixture(left, right):
+                    break
+            elif not tests or left.decorator_list or right.decorator_list:
+                break
+            left.body = []
+            right.body = []
+        else:
+            bodies_only = skeleton(old) == skeleton(new)
     return ModuleChange(
         frozenset(function_node(path, name) for name in touched),
         import_time=bool(old_rest.keys() ^ new_rest.keys()),
-        opt_in_fixture_bodies_only=fixture_bodies_only,
+        opt_in_fixture_bodies_only=fixtures and bodies_only,
+        isolated_test_bodies=tests and bodies_only,
     )
 
 
@@ -1953,8 +1968,9 @@ class DependencyGraph:
         one fixture no longer selects every test below that conftest when an
         unrelated function in it changes (HF-623). A body-only edit to a
         plain opt-in fixture likewise selects its users. Other conftest edits
-        keep the whole harness in presubmit. Without ``before``, every changed
-        path is whole.
+        keep the whole harness in presubmit. Only an isolated test body
+        with no other reader obligation selects its own pytest node.
+        Without ``before``, every changed path is whole.
         """
         changed = frozenset(changed)
         touched_nodes, whole, import_time = (
@@ -1992,11 +2008,45 @@ class DependencyGraph:
                 imports.update(nodes)
             if path in whole and not path.startswith("src/molt/stdlib/"):
                 code.update(nodes)
+        edited = (
+            self.tree.read(changed.intersection(self.tests))
+            if before is not None
+            else {}
+        )
         for test in self.tests:
             inputs = self.inputs[test]
             conftest_reader = any(
                 conftest in whole for conftest in self.conftests[test]
             )
+            if test in edited and before is not None and not conftest_reader:
+                # A second reason to select this file wins over its own edit.
+                prior = before(test)
+                edit = (
+                    changed_module_nodes(test, prior, edited[test])
+                    if prior is not None
+                    else None
+                )
+                if (
+                    edit is not None
+                    and edit.isolated_test_bodies
+                    and not any(self._reverse_execs().get(n) for n in edit.definitions)
+                    and not any(
+                        node_path(n) != test
+                        for n in (
+                            inputs.roots | inputs.harness_roots | self.nodes[test].execs
+                        )
+                        & (code | data | imports)
+                    )
+                    and not inputs.files & read
+                    and not inputs.directories & directories
+                    and not (
+                        observations
+                        and read
+                        and observations.readers(test, read, retain_unknown=False)
+                    )
+                ):
+                    importers.extend(sorted(edit.definitions))
+                    continue
             if (
                 test in changed
                 or not inputs.roots.isdisjoint(code)
@@ -2658,10 +2708,11 @@ def graph_selection(
                 for target in readers.data_readers
                 if "::" in target and target in recent_nodes
             )
+            own = frozenset(readers.importers)
             selected = tuple(
                 dict.fromkeys(
                     (
-                        *(path for path in changed if path in graph.inputs),
+                        *(path for path in changed if path in own),
                         *readers.importers,
                         *promoted,
                     )
