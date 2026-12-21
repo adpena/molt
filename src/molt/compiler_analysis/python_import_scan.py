@@ -2719,6 +2719,31 @@ def _collect_imports(
     return imports
 
 
+def module_init_import_candidates(
+    tree: ast.Module,
+    *,
+    module_name: str,
+    is_package: bool,
+    target_python: TargetPythonVersion,
+) -> frozenset[str]:
+    """Return possible imports for source custody during module initialization.
+
+    An open namespace needs no write summary. Only graph construction consumes
+    the outgoing writes and export proofs, not the package support closure.
+    """
+    discovery = _DynamicRelativeImportDiscovery()
+    imports = _collect_imports(
+        tree,
+        module_name,
+        is_package,
+        import_scan_mode="module_init",
+        target_python=target_python,
+        _dynamic_relative_import_discovery=discovery,
+        _purpose=SourceImportPurpose.EXECUTION,
+    )
+    return frozenset(imports).union(discovery.candidates)
+
+
 def _collect_imports_for_graph(
     tree: ast.AST,
     module_name: str | None = None,

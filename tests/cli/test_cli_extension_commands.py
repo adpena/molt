@@ -79,8 +79,6 @@ from molt.cli import extension_seal as cli_extension_seal
 from molt.cli import package_distribution as cli_package_distribution
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
-pytestmark = pytest.mark.usefixtures("host_syntax_facts")
-
 ROOT = Path(__file__).resolve().parents[2]
 # The cpython-abi headers declare the default target version; a request at
 # that tier names it.
