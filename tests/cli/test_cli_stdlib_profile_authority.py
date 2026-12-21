@@ -151,13 +151,10 @@ def test_arg_env_default_agree_when_all_request_the_same_profile() -> None:
 
 
 def test_auto_intent_keeps_micro_core_until_runtime_tier_selection() -> None:
-    """The graph reader receives user intent, while artifacts use concrete tiers."""
-
     from molt.cli import (
         backend_cache_setup,
         backend_compile,
         backend_output_pipeline,
-        module_stdlib_policy,
         runtime_build,
         runtime_callable_symbols,
         runtime_native_build,
@@ -165,20 +162,10 @@ def test_auto_intent_keeps_micro_core_until_runtime_tier_selection() -> None:
         runtime_wasm_pair_build,
     )
 
-    # Closure reader A: module_stdlib_policy core-module selection.
-    assert module_stdlib_policy._core_stdlib_module_names_for_profile(
-        None
-    ) == module_stdlib_policy._core_stdlib_module_names_for_profile(
-        DEFAULT_STDLIB_PROFILE
-    )
     # Raw artifact helpers operate on concrete runtime tiers; absent a selected
     # tier, their safe concrete fallback is micro, not the user-facing auto
     # intent.
-    assert module_stdlib_policy.DEFAULT_STDLIB_PROFILE is DEFAULT_STDLIB_PROFILE
     assert runtime_paths._normalize_runtime_stdlib_profile(None) == "micro"
-    assert module_stdlib_policy._core_stdlib_module_names_for_profile(
-        "auto"
-    ) == module_stdlib_policy._core_stdlib_module_names_for_profile("micro")
     lower_artifact_functions = [
         backend_cache_setup._build_cache_variant,
         backend_cache_setup._prepare_backend_cache_setup,
@@ -202,18 +189,22 @@ def test_auto_intent_keeps_micro_core_until_runtime_tier_selection() -> None:
 def test_native_provider_inventory_does_not_pull_python_io_dependencies() -> None:
     from molt.cli import module_stdlib_policy
 
-    for profile in ("auto", "micro", "edge", "standard", "server", "full"):
-        names = module_stdlib_policy._core_stdlib_module_names_for_profile(profile)
-        assert "_io" in names
-        assert not {"io", "os", "typing"}.intersection(names)
-        assert len(names) == len(set(names))
+    names = module_stdlib_policy._core_stdlib_module_names()
+    assert "_io" in names
+    assert not {
+        "io",
+        "os",
+        "typing",
+        "types",
+        "importlib",
+        "importlib.util",
+        "importlib.machinery",
+    }.intersection(names)
+    assert len(names) == len(set(names))
 
 
 def test_build_passes_resolved_profile_to_module_graph(monkeypatch) -> None:
-    """``build()`` called with ``stdlib_profile=None`` resolves through the
-    authority and passes the one resolved value to module-graph construction as
-    a parameter, so the closure reader and the runtime-staticlib selector
-    observe the same profile. It never writes ``MOLT_STDLIB_PROFILE`` back to
+    """The frontend receives the selected runtime tier without writing it to
     the process environment (HF-60): the old code exported it, so a later
     in-process build saw the previous build's profile.
 

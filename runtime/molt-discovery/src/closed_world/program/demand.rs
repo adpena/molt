@@ -305,6 +305,7 @@ pub struct DemandDiscovery {
     pub member_write_operands: BTreeSet<(ModuleId, SourceKey, u32)>,
     pub receivers: BTreeMap<ModuleId, ReceiverFacts>,
     pub mapping_writes: BTreeSet<MappingWrite>,
+    pub runtime_calls: HashSet<molt_codegen_abi::RuntimeCallable>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -416,6 +417,7 @@ struct SourceDemands {
     sites: Vec<Site>,
     /// A reached call and the conditional import transfer selected by its callee.
     imports: Vec<(usize, usize)>,
+    runtime_calls: HashSet<molt_codegen_abi::RuntimeCallable>,
     /// Pending import bindings drain when the provider is first reached.
     unbound: HashMap<Symbol, Vec<(Value, Option<Symbol>)>>,
     /// A newly reached import sink wakes only sites that call it.
@@ -482,6 +484,10 @@ impl SourceDemands {
                 self.flow
                     .register(Value::Source(module, source), Use::Forward(result));
             }
+        }
+        for &(site, entry) in &scan.runtime_values {
+            self.flow
+                .produce(Value::Source(module, site), Origin::Runtime(entry));
         }
         for &(source, identities) in &scan.callables {
             for &identity in IMPORT_CALLABLE_IDENTITIES {
@@ -1126,7 +1132,7 @@ impl SourceDemands {
                     // builtins environment. A class or instance has none: an
                     // explicit `__builtins__` member is an ordinary selection.
                     let environment = match origin {
-                        Origin::Instance(_) | Origin::Mapping(..) => false,
+                        Origin::Instance(_) | Origin::Mapping(..) | Origin::Runtime(_) => false,
                         Origin::Callable((owner, key)) => {
                             self.origin_kind(owner, key) != MemberKind::Class
                         }
@@ -1141,6 +1147,13 @@ impl SourceDemands {
                     continue;
                 }
                 match origin {
+                    Origin::Runtime(entry) => {
+                        if matches!(usage, Use::Invoke(_) | Use::InvokeBound(_))
+                            || matches!(usage, Use::Demand(d) if matches!(d.phase, DemandPhase::Call | DemandPhase::Escape | DemandPhase::Expose | DemandPhase::OpaqueArgument))
+                        {
+                            self.runtime_calls.insert(entry);
+                        }
+                    }
                     Origin::Import(identity) => {
                         let Use::Invoke(index) = usage else {
                             continue;
@@ -2245,6 +2258,7 @@ impl ProgramScanCache {
             .sum();
         Ok(DemandDiscovery {
             mapping_writes: demands.mapping_writes(),
+            runtime_calls: demands.runtime_calls.clone(),
             modules: program.discovered,
             read_callables: demands.read,
             receivers,

@@ -3351,6 +3351,7 @@ pub(super) fn discover(
     let empty = ProviderSequence::default();
     let previous = prior.map_or(&empty, |sources| &sources.sequence);
     let mut native_premise = None;
+    let mut runtime_roots = HashSet::default();
     loop {
         stage.close_initializers(session, &search, target, platform, &mut source_policy)?;
         // Extension code is opaque at admission. Include its writes before
@@ -3496,6 +3497,33 @@ pub(super) fn discover(
         let Some(redirects) = redirects else {
             continue;
         };
+        // Demand follows reached entry uses. A descriptor's publication
+        // alone is not a call. Process new dependencies in registry order.
+        let mut pending: Vec<_> = answer
+            .demand()
+            .runtime_calls
+            .iter()
+            .flat_map(|entry| entry.runtime_roots().iter().copied())
+            .filter(|root| runtime_roots.insert(*root))
+            .collect();
+        if !pending.is_empty() {
+            pending.sort_unstable_by_key(|root| root.index());
+            for root in pending {
+                let id = stage.add_support_root(
+                    session,
+                    &search,
+                    target,
+                    &mut source_policy,
+                    &mut root_slots,
+                    &module_name(root.name())?,
+                )?;
+                support_roots
+                    .entry(SupportRole::NativeRuntime)
+                    .or_default()
+                    .insert(id);
+            }
+            continue;
+        }
         if !support.machinery.is_empty()
             && !support_roots.contains_key(&SupportRole::ImportMachinery)
             && reached_writes.needs_machinery(

@@ -1868,6 +1868,7 @@ def test_wasm_abi_manifest_owns_runtime_callable_registry() -> None:
         "name": "importlib_import_transaction",
         "boxed_call": True,
         "runtime_name": "molt_importlib_import_transaction",
+        "runtime_roots": ["_warnings", "importlib.machinery", "sys", "zipimport"],
         "callable_arity": 5,
         "callable_dispatch": "trampoline",
     }
@@ -2338,11 +2339,11 @@ def test_sister_crate_runtime_callables_have_no_runtime_reexport() -> None:
     )
     broken["path"] = "crate::molt_itertools_chain_next"
     with pytest.raises(manifest.WasmAbiManifestError, match="no molt-runtime path"):
-        manifest._validate_runtime_callable_rows(raw)
+        manifest.validate_loaded_manifest(copy.deepcopy(raw))
     broken.pop("path")
     broken["crate"] = "molt-backend-native"
     with pytest.raises(manifest.WasmAbiManifestError, match="invalid crate"):
-        manifest._validate_runtime_callable_rows(raw)
+        manifest.validate_loaded_manifest(copy.deepcopy(raw))
 
 
 def test_dynamic_builtin_family_uses_shared_python_specs_and_reserved_abi() -> None:
@@ -3135,10 +3136,9 @@ def test_pure_profile_keeps_every_intrinsic_core_stdlib_modules_require() -> Non
         export: import_name for import_name, export in WASM_RUNTIME_IMPORT_EXPORT_NAMES
     }
 
-    from molt.cli.config_resolution import DEFAULT_STDLIB_PROFILE
     from molt.cli.module_graph import _upstream_lib
     from molt.cli.module_import_scanner import _RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
-    from molt.cli.module_stdlib_policy import _core_stdlib_module_names_for_profile
+    from molt.cli.module_stdlib_policy import _core_stdlib_module_names
     from molt.cli.module_resolution import _resolve_module_path, _stdlib_root_path
     from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
@@ -3146,13 +3146,14 @@ def test_pure_profile_keeps_every_intrinsic_core_stdlib_modules_require() -> Non
     # runtime-support modules covered by this ABI check.
     roots = [_stdlib_root_path(), _upstream_lib(_DEFAULT_TARGET_PYTHON_VERSION).lib]
     core_modules = {
-        *_core_stdlib_module_names_for_profile(DEFAULT_STDLIB_PROFILE),
+        *_core_stdlib_module_names(),
         *_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES,
         "__future__",
         "_sitebuiltins",
         "_intrinsics",
     }
-    assert {"builtins", "sys", "copyreg", "_io", "importlib.machinery"} <= core_modules
+    assert {"builtins", "sys", "_io", "importlib.machinery"} <= core_modules
+    assert "copyreg" not in core_modules
     required = set()
     for module in sorted(core_modules):
         source_path = _resolve_module_path(module, roots)

@@ -448,6 +448,7 @@ pub struct UnitScan {
     /// Member reads of source values in the unit's region, in key order
     /// (`source_values.attributes`).
     pub attributes: Vec<SourceAttribute>,
+    pub(super) runtime_values: Vec<(SourceKey, molt_codegen_abi::RuntimeCallable)>,
     /// The member facts of each class statement executed in the unit's
     /// region, in key order.
     pub classes: Vec<SourceClass>,
@@ -877,6 +878,7 @@ pub fn scan_unit(
         out.partitions = vec![(tree.source_key(owner), classes)];
     }
     out.attributes = evaluation.source_attributes(region, &scopes);
+    out.runtime_values = evaluation.runtime_values(region, &scopes);
     out.classes = evaluation.source_classes(region, &scopes);
     out.elements = evaluation.source_elements(region, &scopes);
     out.calls = evaluation.source_calls(region, &scopes);

@@ -1793,18 +1793,23 @@ def test_build_request_carries_flag_and_config_include_modules() -> None:
 
 
 @pytest.mark.parametrize("profile", cli_config_resolution.STDLIB_PROFILE_CHOICES)
-def test_every_stdlib_profile_resolves_its_whole_core_set(profile: str) -> None:
-    # The compiler's stage refuses a core root without source (R3), so every
-    # profile's core set must resolve from the bundled stdlib.
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    core = cli_module_stdlib_policy._core_stdlib_module_names_for_profile(profile)
+def test_every_stdlib_profile_resolves_its_whole_core_set(
+    profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Ambient artifact selection must never change the source roots.
+    monkeypatch.setenv(cli_config_resolution.MOLT_STDLIB_PROFILE_ENV, profile)
+    roots = [
+        cli_module_resolution._stdlib_root_path(),
+        cli_module_graph._upstream_lib(_DEFAULT_TARGET_PYTHON_VERSION).lib,
+    ]
+    core = cli_module_stdlib_policy._core_stdlib_module_names()
     assert core
     topology = cli_module_resolution.PythonImportTopology()
     unresolved = [
         name
         for name in core
         if cli_module_resolution._resolve_module_path(
-            name, [stdlib_root], import_topology=topology
+            name, roots, import_topology=topology
         )
         is None
     ]
@@ -8219,25 +8224,35 @@ def test_collect_imports_resolves_canonical_relative_importlib_wrapper() -> None
 
 
 def test_collect_imports_real_importlib_init_defers_util() -> None:
-    importlib_init = (
-        cli_module_resolution._stdlib_root_path() / "importlib" / "__init__.py"
+    from tests.namespace_summary_test_support import (
+        collect_imports_for_graph_from_source,
     )
-    tree = ast.parse(
-        importlib_init.read_text(encoding="utf-8"), filename=str(importlib_init)
-    )
+    from tests.test_molt_discovery_syntax import _cpython
 
-    imports = _source_import_scan._collect_imports(
-        tree,
+    target = _DEFAULT_TARGET_PYTHON_VERSION
+    source = cli_module_graph._upstream_lib(target).lib / "importlib" / "__init__.py"
+    projection = collect_imports_for_graph_from_source(
+        source.read_text(encoding="utf-8"),
         module_name="importlib",
         is_package=True,
         import_scan_mode="module_init",
+        target_python=target,
     )
-
-    assert "importlib.machinery" in imports
-    # As in CPython, the package body leaves importlib.util to its first import.
-    assert "importlib.util" not in imports
-    assert "importlib._bootstrap" in imports
-    assert "importlib._bootstrap_external" in imports
+    # A from-import also probes member names like _bootstrap.__import__.
+    # Compare the package's direct children at the end of initialization.
+    imports = set(projection.imports) | set(
+        projection.dynamic_relative_import_candidates
+    )
+    observed = {name for name in imports if name.rpartition(".")[0] == "importlib"}
+    expected = _cpython(
+        target,
+        "import sys, importlib\n"
+        "for name in tuple(sys.modules):\n"
+        "    if name.rpartition('.')[0] == 'importlib': print(name)\n",
+        "",
+        site=False,
+    )
+    assert observed == set(expected.splitlines())
 
 
 def test_collect_imports_resolves_aliased_importlib_import_module() -> None:
@@ -13371,6 +13386,8 @@ def _stub_backend_daemon_harness(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+# Exercise the function-local import in pinned 3.12 collections and argparse.
+# Their 3.15 sources also contain lazy imports, a separate discovery contract.
 @pytest.mark.parametrize(
     ("module_name", "relative_path", "qualname", "required", "excluded"),
     [
@@ -13405,11 +13422,17 @@ def _stub_backend_daemon_harness(monkeypatch: pytest.MonkeyPatch) -> None:
     ],
 )
 def test_source_owned_stdlib_body_scan_retains_exact_deferred_imports(
-    module_name, relative_path, qualname, required, excluded
+    module_name: str,
+    relative_path: str,
+    qualname: tuple[str, ...],
+    required: set[str],
+    excluded: set[str],
 ) -> None:
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
-    tree_source = (ROOT / "src/molt/stdlib" / relative_path).read_text(encoding="utf-8")
+    target = TargetPythonVersion(3, 12, 0)
+    lib = cli_module_graph._upstream_lib(target).lib
+    tree_source = (lib / relative_path).read_text(encoding="utf-8")
     tree = ast.parse(tree_source)
     owner = tree
     for name in qualname:
@@ -13422,10 +13445,12 @@ def test_source_owned_stdlib_body_scan_retains_exact_deferred_imports(
         tree,
         module_name=module_name,
         is_package=relative_path.endswith("__init__.py"),
+        target_python=target,
         import_scan_mode="module_init",
         ast_digest_admission=seeded_admission(
             tree_source,
             tree,
+            target_python=target,
             module_name=module_name,
             is_package=relative_path.endswith("__init__.py"),
         ),
@@ -13434,11 +13459,13 @@ def test_source_owned_stdlib_body_scan_retains_exact_deferred_imports(
         tree,
         module_name=module_name,
         is_package=relative_path.endswith("__init__.py"),
+        target_python=target,
         import_scan_mode="module_init",
         source_owner=python_node_source_key(owner),
         ast_digest_admission=seeded_admission(
             tree_source,
             tree,
+            target_python=target,
             module_name=module_name,
             is_package=relative_path.endswith("__init__.py"),
         ),
@@ -13452,24 +13479,24 @@ def test_source_owned_stdlib_body_scan_retains_exact_deferred_imports(
 
 
 def test_stdlib_module_init_scan_excludes_lazy_regex_and_struct_edges() -> None:
-    cases = {
-        "glob": {"re"},
-        "importlib.metadata": {"csv", "email", "re", "zipfile"},
-        "importlib.metadata._text": {"re"},
-        "logging.config": {"re", "struct"},
-        "typing_extensions": {"re"},
-        "unittest": {"re"},
-        "warnings": {"re"},
-        # gettext still imports re at module scope for plural-expression tokenizing;
-        # only binary .mo parsing needs struct, and that path is lazy.
-        "gettext": {"struct"},
-    }
-    stdlib_root = ROOT / "src" / "molt" / "stdlib"
-
-    for module_name, excluded in cases.items():
-        path = stdlib_root.joinpath(*module_name.split(".")).with_suffix(".py")
+    # Check both sides of the boundary. Pinned CPython eagerly imports
+    # several dependencies which the former bundled modules deferred.
+    lib = cli_module_graph._upstream_lib(_DEFAULT_TARGET_PYTHON_VERSION).lib
+    bundled = cli_module_resolution._stdlib_root_path()
+    for root, module_name, required, excluded in (
+        (lib, "glob", {"re"}, set()),
+        (lib, "importlib.metadata", {"email", "re"}, {"csv", "zipfile"}),
+        (lib, "importlib.metadata._text", {"re"}, set()),
+        (lib, "logging.config", {"re", "struct"}, set()),
+        (bundled, "typing_extensions", set(), {"re"}),
+        (lib, "unittest", set(), {"re"}),
+        (lib, "warnings", set(), {"re"}),
+        (lib, "_py_warnings", set(), {"re"}),
+        (lib, "gettext", set(), {"re", "struct"}),
+    ):
+        path = root.joinpath(*module_name.split(".")).with_suffix(".py")
         if not path.exists():
-            path = stdlib_root.joinpath(*module_name.split("."), "__init__.py")
+            path = root.joinpath(*module_name.split("."), "__init__.py")
         tree_source = path.read_text(encoding="utf-8")
         tree = ast.parse(tree_source)
         projection = _source_import_scan._collect_imports_for_graph(
@@ -13505,6 +13532,7 @@ def test_stdlib_module_init_scan_excludes_lazy_regex_and_struct_edges() -> None:
                     is_package=True,
                     import_scan_mode="module_init",
                 )
+        assert required <= imports, (module_name, required - imports)
         assert imports.isdisjoint(excluded), (
             f"{module_name} module-init imports leaked {sorted(imports & excluded)}"
         )

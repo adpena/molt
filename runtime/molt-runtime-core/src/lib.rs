@@ -37,10 +37,9 @@ pub mod molt_vec;
 pub mod numeric_error_policy_generated;
 pub mod numeric_ratio;
 pub mod result_cache;
-pub mod runtime_roots_generated;
 pub mod unicode_target;
 
-pub use runtime_roots_generated::{RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot};
+pub use molt_codegen_abi::{RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot};
 
 // ---------------------------------------------------------------------------
 // Convenience helpers (mirror the signatures in molt-runtime/src/object/mod.rs)

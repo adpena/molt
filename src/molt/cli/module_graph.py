@@ -290,7 +290,6 @@ def _filesystem_inputs(
     stdlib_root: Path,
     target: Target,
     target_python: TargetPythonVersion,
-    stdlib_profile: str,
     stdlib_allowlist: Collection[str],
     include_modules: Sequence[str],
     runtime_import_machinery: RuntimeImportMachinery,
@@ -433,9 +432,7 @@ def _filesystem_inputs(
         stdlib_members=_sdk_members(stdlib_root),
         upstream_stdlib=upstream.declaration(len(directories) + len(alias_roots)),
         explicit_roots=tuple(include_modules),
-        core_roots=_module_stdlib_policy._core_stdlib_module_names_for_profile(
-            stdlib_profile
-        ),
+        core_roots=_module_stdlib_policy._core_stdlib_module_names(),
         spawn_root=None if is_wasm_target(target) else ENTRY_OVERRIDE_SPAWN,
         machinery_roots=(
             _module_import_scanner._RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
@@ -743,7 +740,6 @@ def _prepare_import_plan(
     target: Target,
     target_python: TargetPythonVersion,
     target_sys_platform: str | None,
-    stdlib_profile: str,
     include_modules: Sequence[str],
     runtime_import_machinery: RuntimeImportMachinery,
     normal_none_intrinsics: int,
@@ -763,7 +759,6 @@ def _prepare_import_plan(
         stdlib_root=stdlib_root,
         target=target,
         target_python=target_python,
-        stdlib_profile=stdlib_profile,
         stdlib_allowlist=stdlib_allowlist,
         include_modules=include_modules,
         runtime_import_machinery=runtime_import_machinery,

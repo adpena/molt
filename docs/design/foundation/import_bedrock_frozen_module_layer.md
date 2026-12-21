@@ -954,12 +954,11 @@ differed by target.
    `_io` are Fixed rows on this rule (the two facades no longer keep a module-level `_NS`
    alias). `importlib.machinery` passed `globals()` to its file-loader declaration until S4. A warm function-level `import sys` went
    from 8,834 M to 2,218 M instructions per 1,000,000 iterations (LLVM release, arm64).
-4. **S4 resolver and runtime roots** (D5, D6), satellite crates included. Runtime roots as
-   built (2026-11-17): an intrinsic declares `# runtime-roots:` in `manifest.pyi`; a compiler-called
-   runtime import that no Python code names (`await_iterator_poll`) declares `runtime_roots` in
-   `runtime_abi.toml`. `tools/gen_intrinsics.py` emits the `RuntimeRoot` enum into
-   `molt-runtime-core` (shared by every runtime crate) and `INTRINSIC_RUNTIME_ROOTS` for the
-   compiler. Install fills one row per root; `ensure_root(py, RuntimeRoot)` calls
+4. **S4 resolver and runtime roots** (D5, D6), satellite crates included. Both imports and runtime
+   callables declare their loader dependencies in `runtime_abi.toml`. The ABI generator
+   `tools/gen_intrinsics.py` publishes `RuntimeCallable::runtime_roots` in
+   `molt-codegen-abi`. The root fingerprint covers each entry and its dependencies.
+   Install fills one row per root; `ensure_root(py, RuntimeRoot)` calls
    `module_ensure` (sys.modules first, no finders) and raises `ImportError` naming the root and
    its declaring entries when the build admitted no row. The satellite crates reach it through
    `molt_module_ensure_root(index)` (serial vtable, `__molt_http_`/`__molt_gpu_` exports);

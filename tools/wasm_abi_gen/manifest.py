@@ -1778,7 +1778,14 @@ def _validate_runtime_callable_rows(data: dict) -> list[dict]:
         raise WasmAbiManifestError("runtime_callable must be a list of tables")
     normalized: list[dict] = []
     for index, row in enumerate(rows):
-        if not isinstance(row, dict) or set(row) - {"name", "path", "cfg", "crate"}:
+        if not isinstance(row, dict) or set(row) - {
+            "name",
+            "path",
+            "cfg",
+            "crate",
+            "runtime_roots",
+            "object_member",
+        }:
             raise WasmAbiManifestError(
                 f"runtime_callable entry {index} must be a table of name, path, "
                 "cfg and crate"
@@ -1788,6 +1795,16 @@ def _validate_runtime_callable_rows(data: dict) -> list[dict]:
             raise WasmAbiManifestError(
                 f"runtime_callable entry {index} has invalid name {name!r}"
             )
+        if (
+            "runtime_roots" in row
+            and set(row) == {"name", "runtime_roots"}
+            and any(
+                item.get("runtime_name") == name and "callable_arity" in item
+                for item in data["runtime_import"]
+            )
+        ):
+            # Synthesized imports already supply the callable target.
+            continue
         owner = row.get("crate")
         if owner is not None:
             if not isinstance(owner, str) or not _RUNTIME_SISTER_CRATE.fullmatch(owner):
