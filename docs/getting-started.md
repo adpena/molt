@@ -67,6 +67,18 @@ Setup uses only the pinned archive catalog and verifies the result. It can
 replace the shared uv installation for that patch release. It leaves PATH and
 other releases alone. Setup without the flag only reports readiness.
 
+The Linux x86-64 completion probe also uses Ubuntu's Fish and Zsh packages.
+From a source checkout, the farm operator can inspect the named WSL guest
+and explicitly install its pinned packages when the worker slots are idle.
+
+```bash
+uv run --locked molt doctor --completion-shells molt-gate
+uv run --locked molt setup --install-completion-shells molt-gate
+```
+
+Setup checks the Ubuntu 24.04 amd64 package plan and downloaded versions
+before installation. It refuses upgrades, removals and extra packages.
+
 The compiler reads Python source from the exact upstream CPython revision
 for its target. Install each target you use explicitly. For example, run
 the following for the development and primary target releases.

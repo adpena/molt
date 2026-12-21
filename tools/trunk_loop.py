@@ -600,6 +600,86 @@ def admit_wsl_profile(
     return profile
 
 
+# Ubuntu 24.04 amd64 closure for the hosted completion probe, including its
+# required data and runtime packages. No recommended packages or upgrades.
+_COMPLETION_PACKAGES = {
+    "fish": "3.7.0-1",
+    "fish-common": "3.7.0-1",
+    "libpcre2-32-0": "10.42-4ubuntu2.2",
+    "zsh": "5.9-6ubuntu2",
+    "zsh-common": "5.9-6ubuntu2",
+}
+
+
+def completion_shells(name: str, *, install: bool) -> str:
+    """Inspect the distro packages and executable versions on a named WSL guest."""
+    cross = authorities()
+    hosts = cross.parse_inventory(_REPO_ROOT / "tools/cross_hosts.toml")
+    host = next((item for item in hosts if item.name == name), None)
+    if host is None or not host.wsl_distribution or not host.install_system_packages:
+        raise ValueError(f"{name}: expected a WSL guest approved for distro packages")
+    transport = cross.SSHTransport(host)
+    transport.shell_command(
+        'set -eu; . /etc/os-release; test "$ID:$VERSION_ID:$(dpkg --print-architecture)" = ubuntu:24.04:amd64'
+    )
+    packages = _COMPLETION_PACKAGES
+    query = (
+        "dpkg-query -W -f='${Package}=${Version} ${db:Status-Status}\\n' "
+        + shlex.join(list(packages))
+        + " 2>/dev/null || test $? = 1"
+    )
+
+    def missing() -> list[str]:
+        present = set(transport.shell_command(query).splitlines())
+        return sorted(
+            f"{key}={version}"
+            for key, version in packages.items()
+            if f"{key}={version} installed" not in present
+        )
+
+    needed = missing()
+    if install and needed:
+        transport.shell_command(worker_slots_idle_script(host))
+        apt = "apt-get --no-install-recommends --no-upgrade --no-remove"
+        args = "install " + shlex.join(needed)
+        plan = transport.shell_command(f"LC_ALL=C {apt} -s {args}")
+        actions = sorted(
+            fields[1] + "=" + fields[2].removeprefix("(")
+            for line in plan.splitlines()
+            if (fields := line.split()) and fields[0] == "Inst" and len(fields) >= 3
+        )
+        if (
+            actions != needed
+            or f"0 upgraded, {len(needed)} newly installed, 0 to remove" not in plan
+        ):
+            raise ValueError(f"{name}: unexpected package transaction\n{plan}")
+        print(f"{name}: installing {', '.join(needed)}", file=sys.stderr, flush=True)
+        # Have apt check the actual archives again before handing any to dpkg.
+        guard = (
+            'test "$(while read -r deb; do dpkg-deb --show '
+            "--showformat='${Package}=${Version}\\n' "
+            '"$deb"; done | LC_ALL=C sort)" = ' + shlex.quote("\n".join(needed))
+        )
+        command = (
+            "env",
+            "DEBIAN_FRONTEND=noninteractive",
+            *shlex.split(apt),
+            "-y",
+            "-o",
+            f"DPkg::Pre-Install-Pkgs::={guard}",
+            "install",
+            *needed,
+        )
+        transport.wsl_root_command(
+            worker_slots_idle_script(host, command=command), timeout=300
+        )
+        needed = missing()
+    if needed:
+        raise ValueError(f"{name}: missing {', '.join(needed)}")
+    versions = transport.shell_command("fish --version && zsh --version")
+    return f"{name}\n{versions}"
+
+
 def wsl_packages_script() -> str:
     """Install only the missing declared guest packages; report what it installed."""
     packages = " ".join(shlex.quote(package) for package in WSL_GUEST_PACKAGES)
@@ -825,7 +905,9 @@ def admit_wsl_host(
     )
 
 
-def worker_slots_idle_script(host: cross_run.Host) -> str:
+def worker_slots_idle_script(
+    host: cross_run.Host, *, command: Sequence[str] = ("true",)
+) -> str:
     """A shell command that fails while any worker slot holds its lock.
 
     Every slot (`_acquire_worker_slot`) has its own lock file; a check of the
@@ -833,9 +915,12 @@ def worker_slots_idle_script(host: cross_run.Host) -> str:
     slot. A slot removed from the inventory may still hold its lock.
     """
     stage = shlex.quote(host.remote_dir)
+    # Hold every lock through the command. A new sweep can start between a
+    # point-in-time idle probe and a package transaction.
     return (
-        f"( for lock in {stage}/trunk-worker.lock {stage}/trunk-worker.*.lock; do "
-        'if test -f "$lock"; then flock -n "$lock" true || exit 1; fi; done )'
+        f"( set -- {shlex.join(command)}; "
+        f"for lock in {stage}/trunk-worker.lock {stage}/trunk-worker.*.lock; do "
+        'if test -f "$lock"; then set -- flock -n "$lock" "$@"; fi; done; "$@" )'
     )
 
 

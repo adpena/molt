@@ -89,6 +89,17 @@ of `trunk_loop.WSL_GUEST_PACKAGES` as root inside the guest
 (`wsl.exe --user root`) before the user-level install, and reports what it
 installed. A second run installs nothing.
 
+For the Linux x86-64 completion cell the owner approved “Yes, install both”
+on 2026-12-21 for molt-gate alone. Run
+`molt setup --install-completion-shells molt-gate` while the guest is idle.
+The Ubuntu 24.04 amd64 package closure pins `fish` and `fish-common` to
+`3.7.0-1`, `zsh` and `zsh-common` to `5.9-6ubuntu2` and `libpcre2-32-0`
+to `10.42-4ubuntu2.2`. Setup checks apt's simulation and the archives
+before dpkg runs. It holds the worker locks through installation and refuses
+extra packages, recommendations, upgrades and removals. Use
+`molt doctor --completion-shells molt-gate` to verify the package pins and
+both shell versions without installing anything.
+
 On POSIX hosts, a prerequisite that is still missing is named with its own fix,
 and provision exits 2. It never prints a blanket list that asks for an install
 the host already has. On macOS the Command Line Tools provide the compiler and
