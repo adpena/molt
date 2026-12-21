@@ -30,8 +30,6 @@ from molt.scientific_stack_versions import (
 )
 from tests.cli.test_cli_extension_commands import _wasm_exporting_i64_unary_symbol
 
-pytestmark = pytest.mark.usefixtures("host_syntax_facts")
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -166,6 +164,20 @@ def _stage_canonical_scipy_root(root: Path, *, omit: str | None = None) -> None:
             python_exports=extension.python_exports,
             abi_version=abi_version,
         )
+    package = root / "scipy"
+    (package / "__init__.py").write_text(
+        "from .ndimage import _support\n", encoding="utf-8"
+    )
+    (package / "ndimage" / "_support.py").write_text(
+        "from importlib import import_module\n"
+        "import os\n"
+        "if os.getenv('USE_PARENT'):\n    __package__ = 'scipy'\n"
+        "import_module('.child', __package__)\n"
+        "def deferred():\n    import scipy.later\n",
+        encoding="utf-8",
+    )
+    for path in ("child.py", "ndimage/child.py", "later.py"):
+        (package / path).touch()
     seal = stage_source_package_seal(
         transaction_root,
         [
@@ -183,7 +195,9 @@ def _stage_canonical_scipy_root(root: Path, *, omit: str | None = None) -> None:
     shutil.rmtree(transaction_root)
 
 
-def _resolved_modules(root: Path) -> dict[str, str]:
+def test_canonical_scipy_root_resolves_exact_four_module_set(tmp_path: Path) -> None:
+    root = tmp_path / "pact_scipy_witness"
+    _stage_canonical_scipy_root(root)
     extension_set = _extension_set("scipy")
     plan, errors = resolve_native_artifact_plan(
         external_module_roots=[root / "files"],
@@ -193,15 +207,14 @@ def _resolved_modules(root: Path) -> dict[str, str]:
     )
     assert errors == [], errors
     assert plan is not None
-    return {artifact.module: artifact.init_symbol for artifact in plan.artifacts}
-
-
-def test_canonical_scipy_root_resolves_exact_four_module_set(tmp_path: Path) -> None:
-    root = tmp_path / "pact_scipy_witness"
-    _stage_canonical_scipy_root(root)
-    extension_set = _extension_set("scipy")
-
-    assert _resolved_modules(root) == {
+    # Both runtime package anchors need support files, but a deferred
+    # import cannot add files to the initializer closure.
+    support = {
+        name for item in plan.artifacts for name in item.runtime_python_import_modules
+    }
+    assert {"scipy.ndimage._support", "scipy.ndimage.child", "scipy.child"} <= support
+    assert "scipy.later" not in support
+    assert {item.module: item.init_symbol for item in plan.artifacts} == {
         extension.module: f"PyInit_{extension.target}"
         for extension in extension_set.extensions
     }

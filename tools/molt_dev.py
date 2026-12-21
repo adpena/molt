@@ -1637,7 +1637,7 @@ def _integrate_exclusive(
     recent_failures = recent_postsubmit_failures(queue_paths(repo))
     keep_going = needs_comparison(git, upstream_before)
     comparison_start = time.monotonic()
-    evidence_roots: list[Path] = []
+    evidence_roots: list[tuple[Path, str | None]] = []
     policy, config, touched, gate_cmds, matched_rules = select_landing_gates(
         git,
         repo,
@@ -1717,7 +1717,7 @@ def _integrate_exclusive(
                 config=config,
                 purpose=FarmPurpose.LANDING,
             )
-            evidence_roots.append(farm_run.logs)
+            evidence_roots.append((farm_run.logs, farm_run.host))
             remote_seconds = list(farm_run.seconds)
             passed = [
                 gate
@@ -1809,7 +1809,7 @@ def _integrate_exclusive(
                 gate_timeout=FAST_LANDING_BUDGET.seconds if keep_going else None,
             )
             runtime = replace(runtime, retry_failures=not keep_going, passed=passed)
-            evidence_roots.append(runtime.output_dir)
+            evidence_roots.append((runtime.output_dir, None))
             gate_logs = runtime.passed_logs
             try:
                 run_selected_gates(

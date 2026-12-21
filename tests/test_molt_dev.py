@@ -7718,6 +7718,29 @@ def test_controller_source_publishes_committed_policy_without_environment(
         )
     assert (work / "tools/source.txt").read_text(encoding="utf-8") == "dirty caller\n"
 
+    # A committed change to a controller input must have no authority over
+    # either arm of its own comparison. Only the transport tip advances.
+    from tools import trunk_loop
+
+    tip = _commit_file(work, "tools/source.txt", "candidate policy\n", "change policy")
+    with controller_source.controller_source(work, work / ".git", commit) as selected:
+        monkeypatch.setattr(
+            controller_source,
+            "__file__",
+            str(selected.root / "tools/controller_source.py"),
+        )
+        for subject in (tip, commit):
+            transport, judge = trunk_loop._launch_sources(
+                work, subject, integration=True
+            )
+            assert transport == tip
+            assert judge == commit
+            assert (
+                _git(work, "show", f"{judge}:tools/source.txt").stdout
+                == "published source\n"
+            )
+        assert trunk_loop._launch_sources(work, tip, integration=False) == (tip, tip)
+
 
 def test_pinned_controller_tree_imports_the_landing_receipt_closure(
     tmp_path: Path,
@@ -10236,11 +10259,30 @@ def test_exact_base_cache_replays_only_closed_observations(
     node = "tests/test_example.py::test_value"
     (gate,) = landing_verdicts._base_parts(red_test_gate([node]), tmp_path, 1)
     assert gate.collection_command
+    from tools import trunk_landing
+
+    # The pinned judge can be the base itself. A candidate with a different
+    # commit still cannot publish or consume a base observation.
+    def controller_for(subject: str, *, replay: bool) -> str | None:
+        request = trunk_landing.landing_request(
+            subject,
+            "b" * 40,
+            [gate],
+            config=_gate_config(),
+            keep_going=True,
+            purpose=trunk_landing.FarmPurpose.PRECHECK,
+            base_replay=replay,
+        )
+        return trunk_landing._replay_controller(
+            {"landing": request, "controller_commit": "0" * 40}
+        )
+
+    assert controller_for("1" * 40, replay=False) is None
     runtime = replace(
         _heavy_runtime(gates, tmp_path, [gate], None),
         result_cache=tmp_path / "cache",
         observation_commit="0" * 40,
-        base_controller="1" * 40,
+        base_controller=controller_for("0" * 40, replay=True),
         inventories={gate.collection_command: "a" * 64},
     )
     source = tmp_path / "source"
@@ -10367,8 +10409,28 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     assert check(fixed) is admission.Outcome.LANDED
     assert check(fixed, "moved") is admission.Outcome.UNDECIDED
     assert check(observe("skipped", "skipped")) is admission.Outcome.UNDECIDED
+    changed = observe("changed", "passed", "boom/other")
+    decision = admission.decide(
+        base="base",
+        verdict=verdict,
+        failed=(gate,),
+        uncovered=failures,
+        absent={},
+        observations=changed,
+    )
+    assert decision.outcome is admission.Outcome.LANDED
+    assert decision.red is not None
+    after = decision.red["candidate_failures"]
+    before = decision.red["base_failures"]
+    changes = decision.red["diagnostic_changes"]
+    assert isinstance(after, list) and isinstance(before, list)
+    assert set(after) < set(before)
+    assert isinstance(changes, list)
+    (notice,) = changes
+    assert two in notice and "red on both, diagnostic changed" in notice
     assert (
-        check(observe("changed", "passed", "boom/other")) is admission.Outcome.REFUSED
+        check(observe("still_red", "failed", "boom/other"))
+        is admission.Outcome.UNCHANGED
     )
     assert (
         check(observe("truncated", "passed", "value='2'/value='3'"))
@@ -13417,6 +13479,23 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(cargo) == "a"
     states["a"] = replace(room, busy_slots=(0,), queued=1)
     assert pick(cargo) == "b"
+    # A freshly loaded candidate host must not lose its replay to an idle peer.
+    with pytest.raises(trunk_landing.FarmHeld, match="replay host a"):
+        trunk_landing.place_run(
+            tmp_path, FarmPurpose.PRECHECK, [cargo], replay_host="a"
+        )
+    with pytest.raises(trunk_landing.DriverError, match="replay host gone"):
+        trunk_landing.place_run(
+            tmp_path, FarmPurpose.PRECHECK, [cargo], replay_host="gone"
+        )
+    states["a"] = replace(room, load_milli=9000)
+    assert (
+        trunk_landing.place_run(
+            tmp_path, FarmPurpose.PRECHECK, [cargo], replay_host="a"
+        )[0]
+        == "a"
+    )
+    states["a"] = replace(room, busy_slots=(0,), queued=1)
     assert pick(python) == "a"
     # b95c8829 cleared the floor on an idle slot, then a nested Cargo
     # check ran out of space. A queued host can absorb the same scratch.

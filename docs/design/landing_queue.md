@@ -339,7 +339,14 @@ red or awaiting a verdict since its last green commit, fast landing and
 the queue select the candidate's affected work once. Static checks must
 pass on the candidate. Run the trials on the candidate and on a detached
 checkout of its exact upstream commit under the same landing deadline.
-The same worker controller writes both sides' observations. A cached pass
+The same worker controller writes both sides' observations. During pinned
+landing the worker runs the admitted driver's commit. The candidate tip
+supplies the Git bundle containing both revisions. The request explicitly
+marks a base replay, including when the base is the controller itself.
+Replay keeps local gates local and admits remote gates only on the candidate's
+farm host. A busy host waits within the same deadline. An absent host stops
+the comparison. The verdict still checks the recorded target triple, Python
+version, backend profile and gate cells independently. A cached pass
 can serve a comparison only with its closed observation for the exact
 commit, gate and execution cell. A missing observation requires execution.
 
@@ -364,8 +371,11 @@ invalidates the comparison.
 `tools/landing_verdicts.py` pairs commands and execution cells. Each
 claimed repair needs a failure on that base and a pass on that candidate.
 If the base selection is green the candidate must also be green. Otherwise
-the observed failures must strictly shrink. A changed exception, new
-failure, missing result, skip in place of a pass or unresolved process
+the observed failures must strictly shrink. A pytest call failing on both
+sides of a matched command and cell retains its full node ID. A different
+diagnostic hash is reported as “red on both, diagnostic changed” and does
+not count as a repair. Gate failures still require the original observation.
+A new failure, missing result, skip in place of a pass or unresolved process
 cannot prove a fix. An inconclusive background run supplies no evidence
 for either side.
 
