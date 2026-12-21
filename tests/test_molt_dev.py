@@ -10296,7 +10296,7 @@ def test_exact_base_cache_replays_only_closed_observations(
     assert not gates._reuse_result(3, gate, None, runtime, [], target)
 
 
-def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
+def test_strict_repair_requires_a_pass_and_the_same_remaining_node_and_cell(
     tmp_path: Path,
 ) -> None:
     """A smaller failure count alone also fits a skip, a crash or a new bug."""
@@ -10367,8 +10367,28 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     assert check(fixed) is admission.Outcome.LANDED
     assert check(fixed, "moved") is admission.Outcome.UNDECIDED
     assert check(observe("skipped", "skipped")) is admission.Outcome.UNDECIDED
+    changed = observe("changed", "passed", "boom/other")
+    decision = admission.decide(
+        base="base",
+        verdict=verdict,
+        failed=(gate,),
+        uncovered=failures,
+        absent={},
+        observations=changed,
+    )
+    assert decision.outcome is admission.Outcome.LANDED
+    assert decision.red is not None
+    after = decision.red["candidate_failures"]
+    before = decision.red["base_failures"]
+    changes = decision.red["diagnostic_changes"]
+    assert isinstance(after, list) and isinstance(before, list)
+    assert set(after) < set(before)
+    assert isinstance(changes, list)
+    (notice,) = changes
+    assert two in notice and "red on both, diagnostic changed" in notice
     assert (
-        check(observe("changed", "passed", "boom/other")) is admission.Outcome.REFUSED
+        check(observe("still_red", "failed", "boom/other"))
+        is admission.Outcome.UNCHANGED
     )
     assert (
         check(observe("truncated", "passed", "value='2'/value='3'"))

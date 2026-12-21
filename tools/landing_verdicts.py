@@ -79,15 +79,27 @@ class FailureId:
     cell: str
     observation: str | ResourceObservation
 
+    def identity(
+        self,
+    ) -> tuple[FailureKind, str, str, str | ResourceObservation | None]:
+        """A closed pytest call is red by node and cell, independent of its traceback."""
+        return (
+            self.kind,
+            self.subject,
+            self.cell,
+            None if self.kind is FailureKind.TEST else self.observation,
+        )
+
     def receipt_key(self) -> str:
+        kind, subject, cell, evidence = self.identity()
         return json.dumps(
             [
-                self.kind,
-                self.subject,
-                self.cell,
-                asdict(self.observation)
-                if isinstance(self.observation, ResourceObservation)
-                else self.observation,
+                kind,
+                subject,
+                cell,
+                asdict(evidence)
+                if isinstance(evidence, ResourceObservation)
+                else evidence,
             ],
             separators=(",", ":"),
         )
@@ -121,7 +133,7 @@ class Unit:
                 and self.passed_tests.issuperset(observation.timed_out)
                 and self.passed_tests.issuperset(observation.other_failed)
             )
-        if failure in self.failures:
+        if any(f.identity() == failure.identity() for f in self.failures):
             return True
         if failure.kind is FailureKind.TEST:
             return failure.subject in self.passed_tests
@@ -396,6 +408,23 @@ def compare_selection(
         b = {u.cell for u in after if u.gate == candidate}
         if not a or a != b:
             return Decision(Outcome.UNDECIDED, "missing matched execution cells")
+    # One node may run in several commands on the same cell. A failure
+    # cannot migrate to another command where the base skipped that node.
+    matched = {
+        (paired_gates.get(u.gate, u.gate), f.identity())
+        for u in before
+        for f in u.failures
+        if f.kind is FailureKind.TEST
+    }
+    if any(
+        (unit.gate, failure.identity()) not in matched
+        for unit in after
+        for failure in unit.failures
+        if failure.kind is FailureKind.TEST
+    ):
+        return Decision(
+            Outcome.REFUSED, "candidate adds a failing test on this command"
+        )
     failures = {
         f: MainFailure(
             f.kind, f.subject, u.gate if f.kind is FailureKind.GATE else None
@@ -484,7 +513,9 @@ def decide(
         return Decision(
             Outcome.UNDECIDED, "a candidate resource stop cannot match a base failure"
         )
-    if remaining - before:
+    base_ids = {f.identity() for f in before}
+    candidate_ids = {f.identity() for f in remaining}
+    if candidate_ids - base_ids:
         return Decision(
             Outcome.REFUSED, "candidate adds a failure or changes its observation"
         )
@@ -500,16 +531,25 @@ def decide(
         return Decision(
             Outcome.UNDECIDED, "missing a result on a red obligation's own cell"
         )
-    if not remaining < before:
+    changes = sorted(
+        f"{f.receipt_key()} red on both, diagnostic changed "
+        f"from {old.observation} to {f.observation}"
+        for f in remaining - before
+        for old in before
+        if f.identity() == old.identity()
+    )
+    if not candidate_ids < base_ids:
         return Decision(
-            Outcome.UNCHANGED, "candidate leaves every base failure unresolved"
+            Outcome.UNCHANGED,
+            "\n".join(["candidate leaves every base failure unresolved", *changes]),
         )
     return Decision(
         Outcome.LANDED,
         red={
             "verdict_commit": base,
-            "base_failures": sorted(f.receipt_key() for f in before),
-            "candidate_failures": sorted(f.receipt_key() for f in remaining),
+            "base_failures": sorted({f.receipt_key() for f in before}),
+            "candidate_failures": sorted({f.receipt_key() for f in remaining}),
+            **({"diagnostic_changes": changes} if changes else {}),
             **({"retired": retired} if retired else {}),
         },
     )

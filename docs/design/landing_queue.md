@@ -364,8 +364,11 @@ invalidates the comparison.
 `tools/landing_verdicts.py` pairs commands and execution cells. Each
 claimed repair needs a failure on that base and a pass on that candidate.
 If the base selection is green the candidate must also be green. Otherwise
-the observed failures must strictly shrink. A changed exception, new
-failure, missing result, skip in place of a pass or unresolved process
+the observed failures must strictly shrink. A pytest call failing on both
+sides of a matched command and cell retains its full node ID. A different
+diagnostic hash is reported as “red on both, diagnostic changed” and does
+not count as a repair. Gate failures still require the original observation.
+A new failure, missing result, skip in place of a pass or unresolved process
 cannot prove a fix. An inconclusive background run supplies no evidence
 for either side.
 

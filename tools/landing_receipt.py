@@ -78,7 +78,7 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
     """Why a passed-on-red record does not admit, or None.
 
     The record names the red verdict's commit, the base's failures and the
-    tree's failures, each identified by subject, cell and observation.
+    tree's failures, each identified by subject and cell, plus the observation for non-test failures.
     The tree must remove at least one failure and introduce none. A full
     repair records an empty remaining set."""
     if not isinstance(red, Mapping):
@@ -94,6 +94,8 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
         return "a passed-on-red receipt lists its failures as text"
     if not base:
         return "a passed-on-red receipt needs a red base"
+    if not _text_list(red.get("diagnostic_changes", [])):
+        return "diagnostic changes must be a list of messages"
     retired = red.get("retired", {})
     if not isinstance(retired, Mapping) or not set(retired) <= set(base) - set(
         candidate
@@ -430,6 +432,7 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
             f"{len(candidate)} of them and no other"
             + (f": {'; '.join(candidate)}." if candidate else ".")
         )
+        lines.extend(red.get("diagnostic_changes", []))
         for citation in sorted(
             {
                 f"{proof['finding']} ({proof['source']}, {proof['commit'][:12]})"
