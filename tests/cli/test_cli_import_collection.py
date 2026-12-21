@@ -65,7 +65,7 @@ from dataclasses import replace
 from multiprocessing.context import BaseContext
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Iterator, Literal, Mapping, Sequence, cast
+from typing import Any, Callable, Iterator, Literal, Mapping, Never, Sequence, cast
 
 import msgpack
 import pytest
@@ -2565,7 +2565,7 @@ def test_native_archive_fixture_preserves_digest_and_cache_custody(
     first_bytes = native_archives.archive(symbols, revision=b"first")
     artifact_path.write_bytes(first_bytes)
 
-    def forbid_reader_execution(*args: Any, **kwargs: Any) -> None:
+    def forbid_reader_execution(*args: object, **kwargs: object) -> Never:
         pytest.fail("synthetic symbol reader executable is identity-only")
 
     # A tripwire must catch this launch from any module, subprocess.run among
@@ -2589,7 +2589,7 @@ def test_native_archive_fixture_preserves_digest_and_cache_custody(
         == first
     )
 
-    def forbid_uncached_read(*args: Any, **kwargs: Any) -> None:
+    def forbid_uncached_read(*args: object, **kwargs: object) -> Never:
         pytest.fail("persistent facts should serve unchanged archive bytes")
 
     monkeypatch.setattr(
@@ -2869,8 +2869,12 @@ def test_external_native_plan_rejects_manifest_mutation_after_snapshot(
     )
     original_loader = cli_external_native._load_external_artifact_manifest
 
-    def mutate_after_snapshot(**kwargs: object):
-        snapshot, errors = original_loader(**kwargs)
+    def mutate_after_snapshot(
+        *, artifact_path: Path, package_dir: Path
+    ) -> tuple[cli_external_native._ExternalArtifactManifestSnapshot, list[str]]:
+        snapshot, errors = original_loader(
+            artifact_path=artifact_path, package_dir=package_dir
+        )
         assert snapshot is not None
         manifest_path.write_bytes(manifest_path.read_bytes() + b"\n")
         return snapshot, errors
@@ -5356,7 +5360,9 @@ def test_case_exact_file_refreshes_stale_directory_cache(
     pinned = directory_state(package_dir)
     assert pinned is not None
 
-    def coarse_directory_state(path: Path):
+    def coarse_directory_state(
+        path: Path,
+    ) -> python_import_topology._DirectoryState | None:
         return pinned if path == package_dir else directory_state(path)
 
     monkeypatch.setattr(
@@ -8434,7 +8440,9 @@ def test_malformed_cached_values_are_rejected_by_lowering_validator(
         },
     }
 
-    def validate_lowering(payload):
+    def validate_lowering(
+        payload: Mapping[str, object],
+    ) -> dict[str, object] | None:
         return cli_module_cache._validate_persisted_module_lowering_payload(
             payload,
             source,
@@ -8504,7 +8512,7 @@ def test_collect_imports_avoids_module_tree_walk_for_invalidated_nested_scan(
     module_tree_walks = 0
     original_walk = ast.walk
 
-    def wrapped_walk(node: ast.AST):
+    def wrapped_walk(node: ast.AST) -> Iterator[ast.AST]:
         nonlocal module_tree_walks
         if node is tree:
             module_tree_walks += 1
@@ -8681,7 +8689,8 @@ def test_backend_ir_json_export_writes_one_c_encoded_element_at_a_time(
     [types.MappingProxyType({"functions": []}), {1: []}],
     ids=["non-dict-document", "non-str-top-level-key"],
 )
-def test_backend_ir_json_export_rejects_non_object_documents(ir: Any) -> None:
+def test_backend_ir_json_export_rejects_non_object_documents(ir: object) -> None:
+    assert isinstance(ir, Mapping)
     with pytest.raises(TypeError):
         CACHE_KEYS._write_backend_ir_text(io.StringIO(), ir)
 
@@ -8825,7 +8834,7 @@ def test_link_receipt_failure_preserves_previous_output(
     candidate = artifact_publication.staged_output_path(output)
     candidate.write_bytes(b"linked output")
 
-    def raise_metadata_write(*args, **kwargs):
+    def raise_metadata_write(*args: object, **kwargs: object) -> Never:
         raise OSError("state volume read-only")
 
     monkeypatch.setattr(
@@ -10137,7 +10146,9 @@ def test_source_content_sha256_rehashes_preserved_mtime_content_change(
     assert hash_calls == 2
 
 
-def test_source_hash_cache_ignores_device_renumbering(tmp_path, monkeypatch):
+def test_source_hash_cache_ignores_device_renumbering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     if os.name == "nt":
         pytest.skip("Windows source hashes always read content")
     source = tmp_path / "source.py"
@@ -10160,7 +10171,7 @@ def test_source_hash_cache_ignores_device_renumbering(tmp_path, monkeypatch):
     hash_file = cli_module_source._sha256_file
     calls = []
 
-    def counted(path):
+    def counted(path: Path) -> str:
         calls.append(path)
         return hash_file(path)
 
