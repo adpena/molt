@@ -10338,7 +10338,7 @@ def test_exact_base_cache_replays_only_closed_observations(
     assert not gates._reuse_result(3, gate, None, runtime, [], target)
 
 
-def test_strict_repair_requires_a_pass_and_the_same_remaining_node_and_cell(
+def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     tmp_path: Path,
 ) -> None:
     """A smaller failure count alone also fits a skip, a crash or a new bug."""
