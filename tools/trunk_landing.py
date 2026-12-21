@@ -609,6 +609,7 @@ def landing_request(
     keep_going: bool,
     purpose: FarmPurpose,
     gate_resources: Sequence[GateObservation | None] = (),
+    base_replay: bool = False,
 ) -> dict[str, object]:
     """The selected gates of one exact commit, as the landing executor reads them.
 
@@ -624,6 +625,10 @@ def landing_request(
         "keep_going": keep_going,
         "purpose": purpose.value,
     }
+    if base_replay:
+        if purpose is not FarmPurpose.PRECHECK or not keep_going:
+            raise DriverError("base replay requires a complete precheck")
+        request["base_replay"] = True
     if any(gate_resources):
         if len(gate_resources) != len(gates):
             raise DriverError("gate observations require the ordered selection")
@@ -937,6 +942,7 @@ def run_remote_keep_going(
     config: GateConfig,
     purpose: FarmPurpose,
     limit: RunLimit = RunLimit(),
+    base_replay: bool = False,
 ) -> RemoteRun:
     """Run independent gates on ``host`` after a failure: a red run
     returns its logs and failure so the caller attributes every failing test."""
@@ -947,6 +953,7 @@ def run_remote_keep_going(
         config=config,
         keep_going=True,
         purpose=purpose,
+        base_replay=base_replay,
         limit=limit,
     )
 
@@ -961,6 +968,7 @@ def _remote_run(
     purpose: FarmPurpose,
     expected_seconds: int | None = None,
     limit: RunLimit = RunLimit(),
+    base_replay: bool = False,
 ) -> RemoteRun:
     from molt.disk_capacity import DiskCapacityError
 
@@ -975,6 +983,7 @@ def _remote_run(
             config=config,
             keep_going=keep_going,
             purpose=purpose,
+            base_replay=base_replay,
             expected_seconds=expected_seconds,
             limit=limit,
         )
@@ -1122,6 +1131,7 @@ def _run_remote(
     limit: RunLimit = RunLimit(),
     reclaim_bytes: int | None = None,
     placement: dict | None = None,
+    base_replay: bool = False,
 ) -> RemoteRun:
     from molt.dx import artifact_root
     from tools import trunk_loop
@@ -1158,6 +1168,7 @@ def _run_remote(
         config=config,
         keep_going=keep_going,
         purpose=purpose,
+        base_replay=base_replay,
         gate_resources=gate_resources,
     )
     if reclaim_bytes is not None:
