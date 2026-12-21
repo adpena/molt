@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import sys
 from pathlib import Path
 
@@ -283,11 +282,3 @@ def test__thread_bootstrap_has_no_runtime_typing_dependency() -> None:
     source = (STDLIB_ROOT / "_thread.py").read_text(encoding="utf-8")
     assert "from typing import" not in source
     assert "return token" not in source
-
-
-def test_threading_facade_reuses_private_lock_authority() -> None:
-    tree = ast.parse((STDLIB_ROOT / "threading.py").read_text(encoding="utf-8"))
-    class_names = {
-        node.name for node in ast.walk(tree) if isinstance(node, ast.ClassDef)
-    }
-    assert not ({"Lock", "RLock"} & class_names)

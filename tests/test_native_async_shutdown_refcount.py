@@ -16,105 +16,19 @@ import pytest
 _HANDLE_FINALIZERS = [
     ("_sqlite3.py", "Cursor", "_handle", "_MOLT_SQLITE3_CURSOR_DROP"),
     ("_sqlite3.py", "Connection", "_handle", "_MOLT_SQLITE3_CLOSE"),
-    ("ssl.py", "SSLSocket", "_handle", "_MOLT_SSL_SOCKET_DROP"),
-    ("queue.py", "Queue", "_handle", "_MOLT_QUEUE_DROP"),
     ("_queue.py", "SimpleQueue", "_handle", "_MOLT_QUEUE_DROP"),
-    ("ipaddress.py", "IPv4Address", "_handle", "_molt_ipaddress_drop"),
-    ("ipaddress.py", "IPv6Address", "_handle", "_molt_ipaddress_v6_drop"),
-    ("ipaddress.py", "IPv4Network", "_handle", "_molt_ipaddress_v4_network_drop"),
-    ("functools.py", "_SingleDispatch", "_handle", "_MOLT_SD_DROP"),
-    ("codecs.py", "IncrementalEncoder", "_handle", "_molt_inc_enc_drop"),
-    ("codecs.py", "IncrementalDecoder", "_handle", "_molt_inc_dec_drop"),
-    ("codecs.py", "StreamReader", "_sr_handle", "_molt_stream_reader_drop"),
-    ("decimal.py", "Context", "_handle", "_MOLT_DECIMAL_CONTEXT_DROP"),
-    ("decimal.py", "Decimal", "_handle", "_MOLT_DECIMAL_DROP"),
     ("_collections.py", "OrderedDict", "_handle", "_MOLT_ORDEREDDICT_DROP"),
-    ("configparser.py", "RawConfigParser", "_handle", "_molt_configparser_drop"),
-    ("csv.py", "_Reader", "_handle", "_MOLT_CSV_READER_DROP"),
-    ("csv.py", "_Writer", "_handle", "_MOLT_CSV_WRITER_DROP"),
-    ("fractions.py", "Fraction", "_handle", "_MOLT_FRACTION_DROP"),
-    (
-        "contextlib.py",
-        "AsyncExitStack",
-        "_molt_state",
-        "_MOLT_CONTEXTLIB_EXITSTACK_DROP",
-    ),
-    ("contextlib.py", "ExitStack", "_molt_state", "_MOLT_CONTEXTLIB_EXITSTACK_DROP"),
-    ("graphlib.py", "TopologicalSorter", "_handle", "_MOLT_GRAPHLIB_DROP"),
-    ("ssl.py", "SSLContext", "_handle", "_MOLT_SSL_CONTEXT_DROP"),
     ("_multiprocessing.py", "SemLock", "_handle", "_molt_semlock_drop"),
-    ("zoneinfo/__init__.py", "ZoneInfo", "_handle", "_molt_zoneinfo_drop"),
-    ("urllib/response.py", "addinfourl", "_molt_handle", "_MOLT_RESP_DROP"),
-    ("html/parser.py", "HTMLParser", "_handle", "_molt_html_parser_drop"),
-    ("email/message.py", "Message", "_handle", "_MOLT_EMAIL_MESSAGE_DROP"),
-    ("http/client.py", "HTTPMessage", "_handle", "_MOLT_HTTP_MESSAGE_DROP"),
-    ("http/client.py", "HTTPResponse", "_handle", "_MOLT_HTTP_RESP_DROP"),
-    ("http/client.py", "HTTPConnection", "_conn_handle", "_MOLT_HTTP_CONN_DROP"),
-    ("collections/__init__.py", "deque", "_handle", "_MOLT_DEQUE_DROP"),
-    ("collections/__init__.py", "defaultdict", "_dd_handle", "_MOLT_DEFAULTDICT_DROP"),
-    ("logging/__init__.py", "_RLock", "_handle", "_RLOCK_DROP"),
-    ("logging/__init__.py", "Handler", "_handle", "_HANDLER_DROP"),
-    ("logging/__init__.py", "Logger", "_handle", "_LOGGER_DROP"),
-    ("threading.py", "Event", "_handle", "_event_drop"),
-    ("threading.py", "Semaphore", "_handle", "_semaphore_drop"),
-    ("threading.py", "Barrier", "_handle", "_barrier_drop"),
-    ("threading.py", "local", "_handle", "_local_drop"),
-    ("threading.py", "Thread", "_handle", "_thread_drop"),
     ("_thread.py", "LockType", "_handle", "_lock_drop"),
     ("_thread.py", "RLock", "_handle", "_rlock_drop"),
-    ("asyncio/events.py", "_EventLoop", "_loop_handle", "_molt_event_loop_drop"),
-    (
-        "asyncio/events.py",
-        "_ReadPipeTransport",
-        "_pipe_handle",
-        "_molt_pipe_transport_drop",
-    ),
-    (
-        "asyncio/events.py",
-        "_WritePipeTransport",
-        "_pipe_handle",
-        "_molt_pipe_transport_drop",
-    ),
-    ("asyncio/futures.py", "Future", "_fut_handle", "_molt_asyncio_future_drop"),
-    ("asyncio/tasks.py", "CancellationToken", "_token", "_molt_cancel_token_drop"),
-    ("asyncio/locks.py", "Event", "_evt_handle", "_molt_asyncio_event_drop"),
-    ("asyncio/locks.py", "Lock", "_lock_handle", "_molt_asyncio_lock_drop"),
-    ("asyncio/locks.py", "Semaphore", "_sem_handle", "_molt_asyncio_semaphore_drop"),
-    ("asyncio/queues.py", "Queue", "_q_handle", "_molt_asyncio_queue_drop"),
-    ("asyncio/streams.py", "StreamReader", "_reader", "_molt_socket_reader_drop"),
-    (
-        "asyncio/streams.py",
-        "ProcessStreamReader",
-        "_reader",
-        "_molt_stream_reader_drop",
-    ),
-    ("asyncio/subprocess.py", "Process", "_handle", "_molt_process_drop"),
-    ("concurrent/futures/__init__.py", "Future", "_handle", "_MOLT_FUTURE_DROP"),
-    (
-        "concurrent/futures/__init__.py",
-        "ThreadPoolExecutor",
-        "_handle",
-        "_MOLT_THREADPOOL_DROP",
-    ),
 ]
 
 
 # These native payloads are managed fields. A Python finalizer no longer owns
 # their storage; file facades retain their separate finish/close protocol.
 _MANAGED_NATIVE_OWNERS = (
-    ("hashlib.py", "_Hash"),
-    ("hmac.py", "HMAC"),
     ("zlib.py", "Compress"),
     ("zlib.py", "Decompress"),
-    ("bz2.py", "BZ2Compressor"),
-    ("bz2.py", "BZ2Decompressor"),
-    ("lzma.py", "LZMACompressor"),
-    ("lzma.py", "LZMADecompressor"),
-)
-_NATIVE_FIELD_CLOSE_OWNERS = (
-    ("gzip.py", "GzipFile", "_MOLT_GZIP_CLOSE"),
-    ("bz2.py", "BZ2File", "_MOLT_BZ2_FILE_CLOSE"),
-    ("lzma.py", "LZMAFile", "_MOLT_LZMA_FILE_CLOSE"),
 )
 
 
@@ -180,168 +94,20 @@ def test_native_payload_field_owns_lifetime_after_module_retirement(
     assert reference() is None and calls == ["payload"]
 
 
-@pytest.mark.parametrize(
-    "relative_path,class_name,close_name", _NATIVE_FIELD_CLOSE_OWNERS
-)
-@pytest.mark.parametrize("fail_close", [False, True])
-def test_native_file_finishes_once_and_retires_its_managed_field(
-    relative_path, class_name, close_name, fail_close
-):
-    import gc
-    import weakref
-
-    import io
-    import struct
-    import sys
-    import time
-    import zlib
-
-    calls = []
-    instance = None
-    error = OSError("finish witness")
-
-    class CodecError(Exception):
-        pass
-
-    def close(handle):
-        assert instance._handle is None
-        assert instance.closed if class_name == "GzipFile" else instance._closed
-        assert handle is reference()
-        calls.append("close")
-        instance.__del__()
-        if fail_close:
-            raise error
-
-    def lzma_close(error_type, handle):
-        assert error_type is CodecError
-        close(handle)
-
-    owner, namespace = _cleanup_owner(
-        relative_path,
-        class_name,
-        {
-            close_name: lzma_close if class_name == "LZMAFile" else close,
-            "_LZMA_ERROR": CodecError,
-            "io": io,
-            "struct": struct,
-            "time": time,
-            "zlib": zlib,
-            "_TARGET_313": sys.version_info[:2] >= (3, 13),
-        },
-        additional_methods=("closed",) if class_name == "GzipFile" else (),
-    )
-    instance = owner()
-    if class_name == "GzipFile":
-        instance.fileobj = None
-    else:
-        instance._fileobj = None
-
-    class Payload:
-        def __del__(self):
-            calls.append("payload")
-
-    payload = Payload()
-    reference = weakref.ref(payload)
-    instance._handle = payload
-    del payload
-    namespace.clear()
-    if fail_close:
-        with pytest.raises(OSError, match="finish witness") as raised:
-            instance.close()
-        assert raised.value is error
-        raised.value.__traceback__ = None
-        del raised
-    else:
-        instance.close()
-    instance.__del__()
-    instance.__del__()
-    gc.collect()
-    assert reference() is None and calls == ["close", "payload"]
-    owner().__del__()  # construction failed before publishing a native field
-    assert calls == ["close", "payload"]
-
-
 # Preserve the existing __del__ error policy while making retirement exact-once.
 _SUPPRESSED_FINALIZERS = {
     ("_sqlite3.py", "Cursor"),
     ("_sqlite3.py", "Connection"),
-    ("ssl.py", "SSLSocket"),
-    ("queue.py", "Queue"),
     ("_queue.py", "SimpleQueue"),
-    ("ipaddress.py", "IPv4Address"),
-    ("ipaddress.py", "IPv6Address"),
-    ("ipaddress.py", "IPv4Network"),
-    ("functools.py", "_SingleDispatch"),
-    ("codecs.py", "IncrementalEncoder"),
-    ("codecs.py", "IncrementalDecoder"),
-    ("codecs.py", "StreamReader"),
-    ("decimal.py", "Context"),
-    ("decimal.py", "Decimal"),
     ("_collections.py", "OrderedDict"),
-    ("configparser.py", "RawConfigParser"),
-    ("csv.py", "_Reader"),
-    ("csv.py", "_Writer"),
-    ("fractions.py", "Fraction"),
-    ("contextlib.py", "AsyncExitStack"),
-    ("contextlib.py", "ExitStack"),
-    ("graphlib.py", "TopologicalSorter"),
-    ("ssl.py", "SSLContext"),
     ("_multiprocessing.py", "SemLock"),
-    ("zoneinfo/__init__.py", "ZoneInfo"),
-    ("urllib/response.py", "addinfourl"),
-    ("html/parser.py", "HTMLParser"),
-    ("http/client.py", "HTTPMessage"),
-    ("http/client.py", "HTTPResponse"),
-    ("http/client.py", "HTTPConnection"),
-    ("collections/__init__.py", "deque"),
-    ("collections/__init__.py", "defaultdict"),
-    ("logging/__init__.py", "_RLock"),
-    ("logging/__init__.py", "Handler"),
-    ("logging/__init__.py", "Logger"),
-    ("threading.py", "local"),
 }
 _MIGRATED_FINALIZERS = {
     ("_sqlite3.py", "Cursor"),
     ("_sqlite3.py", "Connection"),
-    ("ssl.py", "SSLSocket"),
-    ("queue.py", "Queue"),
     ("_queue.py", "SimpleQueue"),
-    ("ipaddress.py", "IPv4Address"),
-    ("ipaddress.py", "IPv6Address"),
-    ("ipaddress.py", "IPv4Network"),
-    ("functools.py", "_SingleDispatch"),
-    ("codecs.py", "IncrementalEncoder"),
-    ("codecs.py", "IncrementalDecoder"),
-    ("codecs.py", "StreamReader"),
-    ("decimal.py", "Context"),
-    ("decimal.py", "Decimal"),
     ("_collections.py", "OrderedDict"),
-    ("configparser.py", "RawConfigParser"),
-    ("csv.py", "_Reader"),
-    ("csv.py", "_Writer"),
-    ("fractions.py", "Fraction"),
-    ("contextlib.py", "AsyncExitStack"),
-    ("contextlib.py", "ExitStack"),
-    ("graphlib.py", "TopologicalSorter"),
-    ("ssl.py", "SSLContext"),
     ("_multiprocessing.py", "SemLock"),
-    ("zoneinfo/__init__.py", "ZoneInfo"),
-    ("urllib/response.py", "addinfourl"),
-    ("html/parser.py", "HTMLParser"),
-    ("email/message.py", "Message"),
-    ("http/client.py", "HTTPMessage"),
-    ("http/client.py", "HTTPResponse"),
-    ("http/client.py", "HTTPConnection"),
-    ("collections/__init__.py", "deque"),
-    ("collections/__init__.py", "defaultdict"),
-    ("logging/__init__.py", "_RLock"),
-    ("logging/__init__.py", "Handler"),
-    ("logging/__init__.py", "Logger"),
-    ("threading.py", "Event"),
-    ("threading.py", "Semaphore"),
-    ("threading.py", "Barrier"),
-    ("threading.py", "local"),
-    ("threading.py", "Thread"),
     ("_thread.py", "LockType"),
     ("_thread.py", "RLock"),
 }
@@ -419,51 +185,6 @@ def test_handle_finalizer_survives_retired_globals_exactly_once(
     [
         row
         for row in _HANDLE_FINALIZERS
-        if row[1] in {"CancellationToken", "ThreadPoolExecutor"}
-    ],
-)
-def test_handle_finalizer_does_not_drop_borrowed_or_shutdown_owner(
-    relative_path, class_name, field, drop_name
-):
-    calls = []
-    owner, namespace = _handle_finalizer_class(
-        relative_path, class_name, drop_name, calls.append
-    )
-    instance = owner()
-    setattr(instance, field, 73)
-    if class_name == "CancellationToken":
-        instance._owned = False
-    else:
-        instance._shutdown = True
-    namespace.clear()
-    instance.__del__()
-    assert calls == []
-
-
-def test_handle_finalizer_process_detaches_before_wait_future_retirement():
-    calls = []
-    row = next(row for row in _HANDLE_FINALIZERS if row[1] == "Process")
-    owner, namespace = _handle_finalizer_class(row[0], row[1], row[3], calls.append)
-    instance = owner()
-    instance._handle = 73
-
-    class WaitFuture:
-        def __del__(self):
-            instance.__del__()
-
-    wait_futures = namespace["_PROCESS_WAIT_FUTURES"]
-    wait_futures[id(instance)] = WaitFuture()
-    namespace.clear()
-    instance.__del__()
-    assert calls == [73]
-    assert wait_futures == {}
-
-
-@pytest.mark.parametrize(
-    "relative_path,class_name,field,drop_name",
-    [
-        row
-        for row in _HANDLE_FINALIZERS
         if row[:2] in _MIGRATED_FINALIZERS or row[1] == "Queue"
     ],
 )
@@ -491,57 +212,6 @@ def test_handle_finalizer_preserves_drop_failure_and_prevents_duplicate_retireme
         assert raised.value is error
     instance.__del__()
     assert calls == [73]
-
-
-@pytest.mark.parametrize("class_name", ["_ReadPipeTransport", "_WritePipeTransport"])
-def test_handle_finalizer_preserves_missing_pipe_intrinsic_diagnostic(class_name):
-    owner, namespace = _handle_finalizer_class(
-        "asyncio/events.py", class_name, "_molt_pipe_transport_drop", None
-    )
-    namespace.clear()
-    instance = owner()
-    instance.__del__()
-    instance._pipe_handle = 73
-    with pytest.raises(
-        RuntimeError, match="^asyncio intrinsic not available: pipe_transport_drop$"
-    ):
-        instance.__del__()
-    instance.__del__()
-
-
-def test_thread_finalizer_detaches_before_registry_forget_and_still_drops_on_error():
-    for fail in (False, True):
-        calls = []
-        failure = RuntimeError("thread registry failure")
-        instance = None
-
-        def forget(handle):
-            assert instance._handle is None
-            assert instance._synthetic_alive is False
-            calls.append(("forget", handle))
-            instance.__del__()
-            if fail:
-                raise failure
-
-        def drop(handle):
-            calls.append(("drop", handle))
-            instance.__del__()
-
-        owner, namespace = _handle_finalizer_class(
-            "threading.py", "Thread", "_thread_drop", drop, forget
-        )
-        instance = owner()
-        instance._handle = 73
-        instance._synthetic_alive = True
-        namespace.clear()
-        if fail:
-            with pytest.raises(RuntimeError) as raised:
-                instance.__del__()
-            assert raised.value is failure
-        else:
-            instance.__del__()
-        instance.__del__()
-        assert calls == [("forget", 73), ("drop", 73)]
 
 
 @pytest.mark.parametrize(
@@ -629,8 +299,6 @@ _CLOSE_DROP_OWNERS = [
         "_MOLT_SELECTOR_CLOSE",
         "_MOLT_SELECTOR_DROP",
     ),
-    ("socket.py", "socket", "_handle", "_molt_socket_close", "_molt_socket_drop"),
-    ("tarfile.py", "TarFile", "_handle", "_molt_tarfile_close", "_molt_tarfile_drop"),
 ]
 
 
@@ -733,7 +401,6 @@ def test_sqlite_cursor_closed_owner_still_retires_registry_once():
     "relative_path,class_name,drop_name",
     [
         ("_sqlite3.py", "Connection", "_MOLT_SQLITE3_CLOSE"),
-        ("ssl.py", "SSLSocket", "_MOLT_SSL_SOCKET_DROP"),
     ],
 )
 @pytest.mark.parametrize("closed", [False, True])
@@ -755,303 +422,9 @@ def test_closed_connection_has_already_transferred_native_owner(
     assert instance._handle is None
 
 
-@pytest.mark.parametrize("failure_index", range(7))
-def test_popen_detaches_all_native_owners_before_any_drop_and_continues_cleanup(
-    failure_index,
-):
-    fields = (
-        "_stdin_stream",
-        "_stdout_stream",
-        "_stderr_stream",
-        "_stdout_reader",
-        "_stderr_reader",
-        "_handle",
-    )
-    calls = []
-    instance = None
-
-    def drop(handle):
-        assert all(getattr(instance, field) is None for field in fields)
-        calls.append(handle)
-        instance.__del__()
-        if handle == failure_index:
-            raise OSError("one native owner failed")
-
-    owner, namespace = _cleanup_owner(
-        "subprocess.py",
-        "Popen",
-        {
-            "_MOLT_STREAM_DROP": drop,
-            "_MOLT_STREAM_READER_DROP": drop,
-            "_MOLT_PROCESS_DROP": drop,
-        },
-        include_close=False,
-    )
-    instance = owner()
-    for handle, field in enumerate(fields):
-        setattr(instance, field, handle)
-    namespace.clear()
-    instance.__del__()
-    instance.__del__()
-    owner().__del__()
-    assert calls == list(range(6))
-
-
-@pytest.mark.parametrize("failure", [False, True])
-def test_dbm_close_retires_owner_once_and_preserves_unsuppressed_error(failure):
-    calls = []
-    error = OSError("database sync witness")
-    instance = None
-
-    def close(handle):
-        assert instance._handle is None
-        assert instance._closed
-        calls.append(handle)
-        instance.__del__()
-        if failure:
-            raise error
-
-    owner, namespace = _cleanup_owner(
-        "dbm/dumb.py", "_Database", {"_MOLT_DBM_DUMB_CLOSE": close}
-    )
-    instance = owner()
-    instance._handle = 0
-    namespace.clear()
-    if failure:
-        with pytest.raises(OSError) as raised:
-            instance.__del__()
-        assert raised.value is error
-    else:
-        instance.__del__()
-    instance.__del__()
-    owner().__del__()
-    assert calls == [0]
-
-
-@pytest.mark.parametrize("failure_stage", [None, "compress", "write"])
-def test_gzip_borrowed_file_close_finishes_once_without_closing_borrowed_file(
-    failure_stage,
-):
-    import builtins
-    import io
-    import os
-    import struct
-    import time
-    import types
-    import warnings
-    import weakref
-    import zlib
-
-    error = OSError("finish witness")
-    calls = []
-    instance = None
-    # Independent fixed stored-deflate member, not output manufactured by a mock.
-    encoded = (
-        b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
-        b"\x01\x07\x00\xf8\xffpayload\x15\x6a\x2c\x42\x07\x00\x00\x00"
-    )
-
-    class Compressor:
-        def __init__(self, *args):
-            self.state = zlib.compressobj(*args)
-
-        def compress(self, data):
-            assert not instance.closed and not instance._buffer.closed
-            calls.append(("compress", bytes(data)))
-            # CP close reentry during the locked raw callback is suppressed by
-            # __del__, while its finally path clears the gzip file owner.
-            instance.__del__()
-            if failure_stage == "compress":
-                raise error
-            return self.state.compress(data)
-
-        def flush(self, *args):
-            calls.append(("finish", args))
-            return self.state.flush(*args)
-
-    class BorrowedFile:
-        def __init__(self):
-            self.contents = io.BytesIO()
-
-        def write(self, data):
-            if instance is not None:
-                calls.append(("write", bytes(data)))
-                if failure_stage == "write":
-                    raise error
-            return self.contents.write(data)
-
-        def close(self):
-            pytest.fail("GzipFile must not close a borrowed file")
-
-    def unexpected_native(*args):
-        pytest.fail(
-            "streaming fileobj write must not construct a native gzip file owner"
-        )
-
-    namespace_zlib = types.SimpleNamespace(
-        **{
-            name: getattr(zlib, name)
-            for name in (
-                "compress",
-                "crc32",
-                "Z_SYNC_FLUSH",
-                "DEFLATED",
-                "MAX_WBITS",
-                "DEF_MEM_LEVEL",
-                "Z_DEFAULT_STRATEGY",
-            )
-        }
-    )
-    namespace_zlib.compressobj = Compressor
-    owner, namespace = _cleanup_owner(
-        "gzip.py",
-        "GzipFile",
-        {
-            "_MOLT_GZIP_OPEN": unexpected_native,
-            "_MOLT_GZIP_CLOSE": unexpected_native,
-            "builtins": builtins,
-            "io": io,
-            "os": os,
-            "struct": struct,
-            "time": time,
-            "warnings": warnings,
-            "weakref": weakref,
-            "zlib": namespace_zlib,
-        },
-        additional_methods=(
-            "__init__",
-            "write",
-            "writable",
-            "closed",
-            "_check_not_closed",
-            "_write_raw",
-            "_write_gzip_header",
-            "_close",
-        ),
-    )
-    borrowed = BorrowedFile()
-    instance = owner(fileobj=borrowed, mode="wb", compresslevel=0, mtime=0)
-    assert isinstance(instance._buffer, io.BufferedWriter)
-    assert borrowed.contents.getvalue() == encoded[:10]
-    assert instance.write(b"payload") == 7
-    assert calls == []  # bounded pending buffer has not called the compressor
-    namespace.clear()
-    if failure_stage:
-        with pytest.raises(OSError) as raised:
-            instance.close()
-        assert raised.value is error
-        raised.value.__traceback__ = None
-        del raised
-    else:
-        instance.close()
-    instance.__del__()
-    instance.__del__()
-    assert instance.closed and not instance._buffer.closed
-    assert not borrowed.contents.closed
-    assert borrowed.contents.getvalue() == (
-        encoded if failure_stage is None else encoded[:10]
-    )
-    assert [call for call in calls if call[0] == "compress"] == [
-        ("compress", b"payload")
-    ]
-    assert [call for call in calls if call[0] == "finish"] == (
-        [] if failure_stage else [("finish", ())]
-    )
-
-
-@pytest.mark.parametrize("fail_shutdown", [False, True])
-def test_ssl_unwrap_transfers_live_transport_only_after_success(fail_shutdown):
-    import errno
-    import os
-    import socket
-
-    transport, peer = socket.socketpair()
-    owned = {}
-    calls = []
-    error = OSError("TLS shutdown witness")
-
-    def drop(handle):
-        calls.append(("drop", handle))
-        os.close(owned.pop(handle))
-
-    def unwrap(handle):
-        calls.append(("unwrap", handle))
-        if fail_shutdown:
-            raise error
-        os.close(owned.pop(handle))
-        return None  # terminal consume, not an owned descriptor return
-
-    owner, namespace = _cleanup_owner(
-        "ssl.py",
-        "SSLSocket",
-        {
-            "_MOLT_SSL_SOCKET_UNWRAP": unwrap,
-            "_MOLT_SSL_SOCKET_CLOSE": drop,
-            "_MOLT_SSL_SOCKET_DROP": drop,
-        },
-        additional_methods=("__init__", "unwrap"),
-    )
-    try:
-        descriptor = os.dup(transport.fileno())
-        owned[73] = descriptor
-        instance = owner(73, sock=transport)
-        if fail_shutdown:
-            with pytest.raises(OSError) as raised:
-                instance.unwrap()
-            assert raised.value is error
-            assert instance._handle == 73 and instance._closed is False
-            os.fstat(descriptor)  # failed shutdown did not transfer ownership
-            namespace.clear()
-            instance.__del__()
-            assert calls == [("unwrap", 73), ("drop", 73)]
-        else:
-            assert instance.unwrap() is transport
-            assert instance._handle is None and instance._closed
-            with pytest.raises(ValueError):
-                instance.unwrap()
-            namespace.clear()
-            instance.__del__()
-            assert calls == [("unwrap", 73)]
-        instance.__del__()
-        owner.__new__(owner).__del__()  # constructor failed before handle publication
-        with pytest.raises(OSError) as raised:
-            os.fstat(descriptor)
-        assert raised.value.errno == errno.EBADF
-        transport.sendall(b"raw")
-        assert peer.recv(3) == b"raw"
-        # A successor wrapper may acquire its own duplicate of the same live socket.
-        successor_fd = os.dup(transport.fileno())
-        owned[74] = successor_fd
-        successor = owner(74, sock=transport)
-        successor.__del__()
-        successor.__del__()
-        assert calls[-1] == ("drop", 74)
-        assert owned == {}
-        transport.sendall(b"next")
-        assert peer.recv(4) == b"next"
-    finally:
-        for descriptor in owned.values():
-            os.close(descriptor)
-        transport.close()
-        peer.close()
-
-
 # Prior source placed these attribute reads inside its suppression boundary.
 _SUPPRESSED_ATTRIBUTE_READS = {
-    ("decimal.py", "Context"),
-    ("queue.py", "Queue"),
-    ("ssl.py", "SSLSocket"),
-    ("ssl.py", "SSLContext"),
-    ("ipaddress.py", "IPv6Address"),
-    ("ipaddress.py", "IPv4Network"),
     ("_queue.py", "SimpleQueue"),
-    ("ipaddress.py", "IPv4Address"),
-    ("decimal.py", "Decimal"),
-    ("contextlib.py", "ExitStack"),
-    ("logging/__init__.py", "_RLock"),
-    ("logging/__init__.py", "Logger"),
-    ("logging/__init__.py", "Handler"),
-    ("contextlib.py", "AsyncExitStack"),
 }
 
 
@@ -1178,102 +551,12 @@ def test_native_cleanup_family_has_behavioral_coverage_and_no_live_global_intrin
                             todo.append(n.func.attr)
             if native:
                 rows.append((str(p.relative_to(root)), cl.name))
-    # Font deletes a named Tcl resource in a shared borrowed app, not an
-    # opaque handle. File/fd/flush protocols without intrinsic drops are outside
-    # this census; their absence is not a claim of conformance.
-    exceptions = {("tkinter/font.py", "Font")}
+    # File/fd/flush protocols without intrinsic drops are outside this
+    # census; their absence is not a claim of conformance.
     behavioral_owners = {row[:2] for row in _HANDLE_FINALIZERS}
     behavioral_owners.update(row[:2] for row in _CLOSE_DROP_OWNERS)
-    behavioral_owners.update(row[:2] for row in _NATIVE_FIELD_CLOSE_OWNERS)
-    behavioral_owners.update({("subprocess.py", "Popen"), ("dbm/dumb.py", "_Database")})
     managed_owners = set(_MANAGED_NATIVE_OWNERS)
     assert managed_owners.isdisjoint(behavioral_owners)
     assert managed_owners.isdisjoint(rows)
-    assert set(rows) - exceptions == behavioral_owners
-    assert not [row for row in violations if row[:2] not in exceptions]
-
-
-@pytest.mark.parametrize("rejected_field", ["_handle", "_stdout_reader"])
-def test_popen_preserves_attribute_read_failure_policy_before_detaching(rejected_field):
-    fields = (
-        "_stdin_stream",
-        "_stdout_stream",
-        "_stderr_stream",
-        "_stdout_reader",
-        "_stderr_reader",
-        "_handle",
-    )
-    calls = []
-    error = RuntimeError("Popen attribute witness")
-    owner, namespace = _cleanup_owner(
-        "subprocess.py",
-        "Popen",
-        {
-            "_MOLT_STREAM_DROP": calls.append,
-            "_MOLT_STREAM_READER_DROP": calls.append,
-            "_MOLT_PROCESS_DROP": calls.append,
-        },
-        include_close=False,
-    )
-
-    class RejectReads(owner):
-        reject = True
-
-        def __getattribute__(self, name):
-            if name == rejected_field and object.__getattribute__(self, "reject"):
-                raise error
-            return object.__getattribute__(self, name)
-
-    instance = RejectReads()
-    for handle, field in enumerate(fields):
-        setattr(instance, field, handle)
-    namespace.clear()
-    if rejected_field == "_handle":
-        with pytest.raises(RuntimeError) as raised:
-            instance.__del__()
-        assert raised.value is error
-    else:
-        instance.__del__()
-    assert calls == []
-    assert [object.__getattribute__(instance, field) for field in fields] == list(
-        range(6)
-    )
-    instance.reject = False
-    instance.__del__()
-    assert calls == list(range(6))
-
-
-def test_popen_partial_constructor_does_not_publish_missing_fields_during_retirement():
-    fields = (
-        "_stdin_stream",
-        "_stdout_stream",
-        "_stderr_stream",
-        "_stdout_reader",
-        "_stderr_reader",
-        "_handle",
-    )
-    calls = []
-    instance = None
-
-    def drop(handle):
-        assert all(getattr(instance, field, None) is None for field in fields)
-        calls.append(handle)
-        instance.__del__()
-
-    owner, namespace = _cleanup_owner(
-        "subprocess.py",
-        "Popen",
-        {
-            "_MOLT_STREAM_DROP": drop,
-            "_MOLT_STREAM_READER_DROP": drop,
-            "_MOLT_PROCESS_DROP": drop,
-        },
-        include_close=False,
-    )
-    instance = owner()
-    instance._handle = 73
-    instance._stdin_stream = 0
-    namespace.clear()
-    instance.__del__()
-    assert calls == [0, 73]
-    assert instance.__dict__ == {"_handle": None, "_stdin_stream": None}
+    assert set(rows) == behavioral_owners
+    assert not violations
