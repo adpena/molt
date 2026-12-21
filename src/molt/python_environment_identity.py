@@ -457,6 +457,7 @@ def python_capture_authority_paths(
         "source_build_environment_selection",
         "python_environment_location",
         "uv_environment",
+        "_stdlib_members_generated",
         "python_environment_custody",
         "python_bytecode",
         "python_external_custody",

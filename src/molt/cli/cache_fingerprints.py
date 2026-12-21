@@ -249,6 +249,7 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "cli/cache_fingerprints.py": _FrontendInputRole.IDENTITY,
         "compiler_distribution.py": _FrontendInputRole.IDENTITY,
         "file_hashing.py": _FrontendInputRole.IDENTITY,
+        "stdlib_sources.py": _FrontendInputRole.IDENTITY,
         "toolchain_identity.py": _FrontendInputRole.IDENTITY,
         "cli/atomic_io.py": _FrontendInputRole.STORAGE,
         "cli/json_cache.py": _FrontendInputRole.STORAGE,

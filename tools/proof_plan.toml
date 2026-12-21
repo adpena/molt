@@ -350,6 +350,7 @@ authority_inputs = [
   "src/molt/python_environment_identity.py",
   "src/molt/python_environment_location.py",
   "src/molt/uv_environment.py",
+  "src/molt/_stdlib_members_generated.py",
   "src/molt/python_environment_custody.py",
   "src/molt/python_bytecode.py",
   "src/molt/python_external_custody.py",
