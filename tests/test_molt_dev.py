@@ -727,7 +727,7 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     monkeypatch.setenv("MOLT_VENV", sys.prefix)
     from tools import landing_verdicts as admission, molt_dev_queue as queue
     from tools.finding_status import LEDGER_PATH
-    from tools.molt_dev_policy import live_red_tests
+    from tools.molt_dev_policy import collect_red_tests
 
     _, work = origin_and_clone
     owner = "src/molt/retired.py"
@@ -769,14 +769,16 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
         f"{gone}::test_unrelated",
         f"{module}::test_param[2]",
     ]
-    assert live_red_tests(git, head, [*removed, *kept]) == tuple(kept)
+    collected = collect_red_tests(git, head, [*removed, *kept])
+    assert collected.absent == frozenset(removed)
+    assert collected.broken == frozenset({broken})
     assert "resolved by removal" not in capsys.readouterr().out
     failures = tuple(MainFailure(FailureKind.TEST, name) for name in removed)
     verdict = queue.RedVerdict(base, failures)
     assert admission.absent_tests(git, base, head, verdict) == {
         removed[0]: admission.Retirement("HF-1", gone, head),
-        removed[1]: None,
-        removed[2]: None,
+        removed[1]: admission.RetirementRefusal.NO_ROW,
+        removed[2]: admission.RetirementRefusal.NO_ROW,
     }
 
     gate = SelectedGate(("python", "-m", "pytest", "tests"), ("python",), pytest=True)
@@ -802,6 +804,23 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
             [candidate],
             [gate] if failing else [],
         )
+
+    losses = frozenset([*removed, *kept, old])
+    refusal = admission._compare_observations(
+        git,
+        base,
+        head,
+        {gate: gate},
+        [admission.Unit(gate, "arm", frozenset(), losses)],
+        [admission.Unit(gate, "arm", frozenset(), frozenset({new}))],
+        [],
+    )
+    assert refusal.outcome is admission.Outcome.UNDECIDED
+    assert old not in refusal.detail
+    assert f"{removed[0]}: row lacks an approved" in refusal.detail
+    assert all(f"{node}: no retired-test row" in refusal.detail for node in removed[1:])
+    assert f"{kept[0]}: case still collects" in refusal.detail
+    assert f"{kept[1]}: file did not collect" in refusal.detail
 
     assert compare(removed[0], new).outcome is admission.Outcome.UNDECIDED
     assert compare(removed[1], new).outcome is admission.Outcome.UNDECIDED

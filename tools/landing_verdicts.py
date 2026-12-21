@@ -23,7 +23,7 @@ from tools.molt_dev_policy import (
     MainFailure,
     SelectedGate,
     _red_gate_execution,
-    live_red_tests,
+    collect_red_tests,
 )
 
 if TYPE_CHECKING:
@@ -180,6 +180,17 @@ def _owner_rulings(
     }
 
 
+class RetirementRefusal(StrEnum):
+    NO_ROW = "no retired-test row on the base"
+    CHANGED_ROW = "retired-test row changed between base and head"
+    NO_COMMIT = "no non-merge commit citing the row is the only change to the file"
+    AMBIGUOUS = "conflicting retirement proofs"
+    NO_REASON = "row lacks an approved deletion or rename reason"
+    BROKEN = "file did not collect"
+    PRESENT = "case still collects but did not pass on the original command and cell"
+    REPLACEMENT = "replacement did not pass on the original command and cell"
+
+
 def absent_tests(
     git: Git,
     base: str,
@@ -187,26 +198,37 @@ def absent_tests(
     verdict: RedVerdict | None,
     *,
     missing_passes: frozenset[str] = frozenset(),
-) -> dict[str, Retirement | None]:
-    """Collection establishes absence. Only the base can grant retirement."""
+) -> dict[str, Retirement | RetirementRefusal]:
+    """Return a proof or a reason for each absence and each lost pass."""
     if verdict is None or verdict.commit != base:
         return {}
     names = {f.name for f in verdict.failures if f.kind is FailureKind.TEST}
     names.update(missing_passes)
-    absent: dict[str, Retirement | None] = dict.fromkeys(
-        names.difference(live_red_tests(git, head, sorted(names)))
-    )
-    if not absent:
-        return absent
-
-    current = _owner_rulings(git, head)
-    rulings = {
-        key: [case for case in cases if case.node in absent]
-        for key, (text, cases) in _owner_rulings(git, base).items()
-        if current.get(key) == (text, cases)
+    collected = collect_red_tests(git, head, sorted(names))
+    absent = collected.absent
+    outcomes: dict[str, Retirement | RetirementRefusal] = {
+        name: RetirementRefusal.BROKEN
+        if name.partition("::")[0] in collected.broken
+        else RetirementRefusal.PRESENT
+        for name in missing_passes - absent
     }
-    if not any(rulings.values()):
-        return absent
+    if not absent:
+        return outcomes
+
+    outcomes.update(dict.fromkeys(absent, RetirementRefusal.NO_ROW))
+    current = _owner_rulings(git, head)
+    rulings: dict[str, list[RetiredTest]] = {}
+    for key, row in _owner_rulings(git, base).items():
+        for case in row[1]:
+            if case.node not in absent:
+                continue
+            if current.get(key) == row:
+                rulings.setdefault(key, []).append(case)
+                outcomes[case.node] = RetirementRefusal.NO_COMMIT
+            elif outcomes[case.node] == RetirementRefusal.NO_ROW:
+                outcomes[case.node] = RetirementRefusal.CHANGED_ROW
+    if not rulings:
+        return outcomes
     history = git._run(
         [
             "log",
@@ -236,12 +258,15 @@ def absent_tests(
             for case in ids:
                 path = case.node.partition("::")[0]
                 if path in removed_here:
-                    if absent[case.node] is not None:
-                        return dict.fromkeys(absent)
-                    absent[case.node] = Retirement(
+                    if isinstance(outcomes[case.node], Retirement):
+                        outcomes.update(
+                            dict.fromkeys(absent, RetirementRefusal.AMBIGUOUS)
+                        )
+                        return outcomes
+                    outcomes[case.node] = Retirement(
                         key, path, commit, case.replacement, case.mechanism
                     )
-    return absent
+    return outcomes
 
 
 def needs_comparison(git: Git, base: str) -> bool:
@@ -483,34 +508,70 @@ def _compare_observations(
             return Decision(Outcome.UNDECIDED, "previously passing programs missing")
         missing.update(lost)
         pairs.append((prior, paired, lost))
-    absent = absent_tests(git, base, head, verdict, missing_passes=frozenset(missing))
+    outcomes = absent_tests(git, base, head, verdict, missing_passes=frozenset(missing))
     accepted: list[str] = []
+    refused: dict[str, RetirementRefusal] = {}
     for prior, paired, lost in pairs:
-        for name in sorted(lost):
-            proof = absent.get(name)
-            if not proof or not (proof.replacement or proof.mechanism):
-                return Decision(
-                    Outcome.UNDECIDED, f"previously passing case missing: {name}"
-                )
-            accepted.append(
-                f"{name} on {prior.cell} under {proof.finding} at {proof.commit} "
-                + (
-                    f"renamed to {proof.replacement}"
-                    if proof.replacement
-                    else f"deleted with {proof.mechanism}"
-                )
-            )
-        for name in lost.union(f.subject for f in prior.failures):
-            proof = absent.get(name)
+        for name in sorted(lost.union(f.subject for f in prior.failures)):
+            proof = outcomes.get(name)
             if (
-                proof
+                isinstance(proof, Retirement)
                 and proof.replacement
                 and not any(proof.replacement in u.passed_tests for u in paired)
             ):
-                return Decision(
-                    Outcome.UNDECIDED,
-                    f"replacement did not pass on the original command and cell: {proof.replacement}",
-                )
+                refused[name] = RetirementRefusal.REPLACEMENT
+            elif name in lost:
+                if not isinstance(proof, Retirement):
+                    refused[name] = proof or RetirementRefusal.NO_ROW
+                elif not (proof.replacement or proof.mechanism):
+                    refused[name] = RetirementRefusal.NO_REASON
+                else:
+                    accepted.append(
+                        f"{name} on {prior.cell} under {proof.finding} at {proof.commit} "
+                        + (
+                            f"renamed to {proof.replacement} with the same assertions"
+                            if proof.replacement
+                            else f"deleted with {proof.mechanism}"
+                        )
+                    )
+    if refused:
+        paths = sorted({name.partition("::")[0] for name in refused})
+        # Combined diffs list only paths whose merge result differs from
+        # every parent, excluding changes inherited from a side branch.
+        merged = set(
+            git._run(
+                [
+                    "log",
+                    "--merges",
+                    "--full-history",
+                    "--diff-merges=combined",
+                    "--format=",
+                    "--name-only",
+                    "-z",
+                    f"{base}..{head}",
+                    "--",
+                    *paths,
+                ]
+            ).stdout.split("\0")
+        )
+        reasons = [
+            f"{name}: {reason}"
+            + (
+                " (file changed inside a merge)"
+                if name.partition("::")[0] in merged
+                else ""
+            )
+            for name, reason in sorted(refused.items())
+        ]
+        return Decision(
+            Outcome.UNDECIDED, "unproved test retirements:\n" + "\n".join(reasons)
+        )
+
+    absent = {
+        name: proof if isinstance(proof, Retirement) else None
+        for name, proof in outcomes.items()
+    }
+    for prior, paired, _ in pairs:
         for failure in prior.failures:
             if absent.get(failure.subject) is None and not any(
                 u.covers(failure) for u in paired

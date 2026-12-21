@@ -1890,7 +1890,13 @@ def uncovered_red_failures(
     )
 
 
-def _uncollected_tests(repo: Path, names: Sequence[str]) -> frozenset[str]:
+@dataclass(frozen=True, slots=True)
+class TestCollection:
+    absent: frozenset[str]
+    broken: frozenset[str]
+
+
+def _uncollected_tests(repo: Path, names: Sequence[str]) -> TestCollection:
     """The node ids that pytest collection of ``repo`` no longer finds.
 
     One ``--collect-only`` over the ids' files lists every collectable node,
@@ -1949,7 +1955,12 @@ def _uncollected_tests(repo: Path, names: Sequence[str]) -> frozenset[str]:
             f"    WARN: red-test collection in {root} exited "
             f"{collected.returncode} and proves no absence: {detail}"
         )
-        return frozenset()
+        return TestCollection(frozenset(), frozenset(files))
+    return _collection_result(names, lines)
+
+
+def _collection_result(names: Sequence[str], lines: Sequence[str]) -> TestCollection:
+    files = {name.partition("::")[0] for name in names}
     nodes = {line.strip() for line in lines if "::" in line}
     broken = {
         path
@@ -1962,21 +1973,22 @@ def _uncollected_tests(repo: Path, names: Sequence[str]) -> frozenset[str]:
             "import error",
         )
         print(f"    WARN: {path} did not collect and proves no absence: {cause}")
-    return frozenset(
+    absent = frozenset(
         name
         for name in names
         if name.partition("::")[0] not in broken and name not in nodes
     )
+    return TestCollection(absent, frozenset(broken))
 
 
-def live_red_tests(git: Git, head: str, names: Sequence[str]) -> tuple[str, ...]:
-    """Select recorded failures still present in the tree of ``head``.
+def collect_red_tests(git: Git, head: str, names: Sequence[str]) -> TestCollection:
+    """Distinguish absent nodes from files that failed collection at ``head``.
 
     Recent failures can predate the base. Collection decides which nodes
     can run, including parameter cases. It cannot attribute a deletion.
     """
     if not names:
-        return ()
+        return TestCollection(frozenset(), frozenset())
     if git._run(["diff", "--quiet", head, "--"], check=False).returncode != 0:
         raise DriverError(
             f"red-test collection needs the tree of {head[:12]} in {git.repo}"
@@ -1989,9 +2001,10 @@ def live_red_tests(git: Git, head: str, names: Sequence[str]) -> tuple[str, ...]
     )
     removed = {name for name in names if name.partition("::")[0] not in present}
     nodes = sorted({name for name in names if "::" in name} - removed)
-    if nodes:
-        removed |= _uncollected_tests(git.repo, nodes)
-    return tuple(name for name in names if name not in removed)
+    if not nodes:
+        return TestCollection(frozenset(removed), frozenset())
+    collected = _uncollected_tests(git.repo, nodes)
+    return TestCollection(collected.absent.union(removed), collected.broken)
 
 
 def red_failure_gates(
