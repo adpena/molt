@@ -246,8 +246,6 @@ from molt.cli.frontend_execution import (
 from molt.cli import process_execution as cli_process_execution
 from molt.cli.process_execution import _TimedResult
 
-pytestmark = pytest.mark.usefixtures("host_syntax_facts")
-
 cli_deps = importlib.import_module("molt.cli.deps")
 cli_frontend_worker = importlib.import_module("molt.cli.frontend_worker")
 cli_module_graph = importlib.import_module("molt.cli.module_graph")
@@ -795,6 +793,7 @@ def test_literal_importlib_import_module_uses_public_import_module_intrinsic() -
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_relative_from_import_syntax_is_canonicalized_before_transaction() -> None:
     ops = _frontend_main_ops_for_import_source(
         "from .helper import ping\n",
@@ -810,6 +809,7 @@ def test_relative_from_import_syntax_is_canonicalized_before_transaction() -> No
     assert ("helper", ("ping",), 1, False) not in calls
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_deferred_relative_import_preserves_call_time_globals_transaction() -> None:
     gen = SimpleTIRGenerator(
         module_name="pkg.entry",
@@ -847,6 +847,7 @@ def test_import_transaction_implementation_modules_use_bootstrap_imports() -> No
     assert not _frontend_import_transaction_calls(ops)
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 @pytest.mark.parametrize(
     ("module_name", "module_source_role"),
     [
@@ -3495,6 +3496,7 @@ def test_scoped_native_callable_exports_include_provider_module() -> None:
     assert scoped == exports
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_native_support_provider_prunes_unreachable_functions() -> None:
     source = """
 from collections.abc import Iterable
@@ -5966,6 +5968,7 @@ def test_native_callable_publication_augments_existing_source_init_once(
             }
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 @pytest.mark.parametrize(
     "module_chunking,module_chunk_max_ops",
     [(False, 0), (True, 1)],
@@ -7585,6 +7588,7 @@ def test_frontend_known_modules_do_not_authorize_unknown_children() -> None:
     assert not gen._should_attempt_runtime_module_import("externalpkg.hidden")
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_frontend_known_modules_do_not_authorize_native_python_direct_calls() -> None:
     ops = _frontend_main_ops_for_import_source(
         "from scipy.ndimage import distance_transform_edt\n"
@@ -7621,6 +7625,7 @@ def test_frontend_known_modules_do_not_authorize_native_python_direct_calls() ->
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_frontend_from_import_known_child_module_does_not_authorize_python_direct_call() -> (
     None
 ):
@@ -7664,6 +7669,7 @@ def test_frontend_from_import_known_child_module_does_not_authorize_python_direc
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_frontend_native_callable_export_uses_captured_import_object() -> None:
     export: dict[str, object] = {
         "module": "scipy.ndimage",
@@ -7710,6 +7716,7 @@ def test_frontend_native_callable_export_uses_captured_import_object() -> None:
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_frontend_native_callable_export_uses_live_child_module_attr() -> None:
     export: dict[str, object] = {
         "module": "scipy.ndimage",
@@ -7757,6 +7764,7 @@ def test_frontend_native_callable_export_uses_live_child_module_attr() -> None:
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_frontend_native_callable_callargs_export_uses_live_child_module_attr() -> None:
     export: dict[str, object] = {
         "module": "scipy.ndimage",
@@ -7790,6 +7798,7 @@ def test_frontend_native_callable_callargs_export_uses_live_child_module_attr() 
     assert not any(str(op.get("kind", "")).startswith("callargs_") for op in ops)
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 @pytest.mark.parametrize(
     "name,arguments,abi,keyword",
     [
@@ -7863,6 +7872,7 @@ def test_frontend_pact_ndimage_operation_closure_calls_published_callable(
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_frontend_native_callable_module_attr_export_uses_normal_dispatch() -> None:
     export: dict[str, object] = {
         "module": "scipy.ndimage",
@@ -7938,6 +7948,7 @@ def test_frontend_native_callable_module_attr_rejects_memory_abi() -> None:
         )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_frontend_native_python_export_without_callable_metadata_uses_object_dispatch() -> (
     None
 ):
@@ -7995,6 +8006,7 @@ def test_frontend_native_python_export_without_callable_metadata_uses_object_dis
         )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_rebound_native_python_export_calls_replacement_without_abi_metadata() -> None:
     ops = _frontend_main_ops_for_import_source(
         "from scipy.ndimage import distance_transform_edt\n"
@@ -8121,6 +8133,7 @@ def test_collect_imports_type_checking_alias_rebind_stops_pruning() -> None:
     assert "warnings" in imports
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_collect_imports_resolves_module_constant_via_helper_call() -> None:
     source = (
         "import importlib\n"
@@ -8138,6 +8151,7 @@ def test_collect_imports_resolves_module_constant_via_helper_call() -> None:
     assert "_socket" in imports
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_collect_imports_module_init_scan_resolves_top_level_helper_call() -> None:
     source = (
         "import importlib\n"
@@ -8156,6 +8170,7 @@ def test_collect_imports_module_init_scan_resolves_top_level_helper_call() -> No
     assert "_socket" in imports
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_collect_imports_resolves_helper_call_nested_in_expression() -> None:
     source = (
         "import importlib\n"
@@ -8181,6 +8196,7 @@ def test_collect_imports_resolves_name_argument_for_import_module() -> None:
     assert "pathlib" in imports
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_collect_imports_resolves_canonical_importlib_wrapper() -> None:
     source = (
         "from importlib import import_module as canonical_import_module\n"
@@ -8208,6 +8224,7 @@ def test_collect_imports_resolves_canonical_importlib_wrapper() -> None:
     assert "importlib._bootstrap_external" in imports
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_collect_imports_resolves_canonical_relative_importlib_wrapper() -> None:
     source = (
         "from importlib import import_module as canonical_import_module\n"
@@ -8229,6 +8246,7 @@ def test_collect_imports_resolves_canonical_relative_importlib_wrapper() -> None
     assert "importlib.machinery" in imports
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_collect_imports_real_importlib_init_defers_util() -> None:
     from tests.namespace_summary_test_support import (
         collect_imports_for_graph_from_source,
@@ -8473,6 +8491,7 @@ def test_malformed_cached_values_are_rejected_by_lowering_validator(
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_collect_imports_resolves_helper_join_dynamic_module_name() -> None:
     source = (
         "import importlib\n"
@@ -12596,6 +12615,7 @@ def test_module_lowering_context_digest_ignores_type_facts_metadata_noise(
     assert digest_a == digest_b
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 @pytest.mark.long_pole
 @pytest.mark.usefixtures("real_syntax_facts_producer")
 def test_parallel_build_reuses_cached_lowering_across_parallel_builds(
@@ -12741,6 +12761,7 @@ def test_parallel_build_reuses_cached_lowering_across_parallel_builds(
     assert any(item.get("reused_ms", 0.0) >= 0.0 for item in cache_hit_items)
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 @pytest.mark.usefixtures("isolated_frontend_state")
 @pytest.mark.long_pole
 @pytest.mark.usefixtures("real_syntax_facts_producer")
@@ -12890,6 +12911,7 @@ def test_parallel_build_reuses_dependent_cache_after_stable_interface_change(
     assert worker_modes_by_module["main"] == "parallel_cache_hit"
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 @pytest.mark.long_pole
 @pytest.mark.usefixtures("real_syntax_facts_producer")
 def test_parallel_build_allows_scoped_type_facts(
@@ -13016,6 +13038,7 @@ def test_parallel_build_allows_scoped_type_facts(
     assert compile_diagnostics["frontend_parallel"]["reason"] == "enabled"
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 @pytest.mark.usefixtures("real_syntax_facts_producer", "developer_host_context")
 def test_build_one_shot_backend_compile_uses_ir_file_lease(
     tmp_path: Path,
@@ -13082,6 +13105,7 @@ def test_build_one_shot_backend_compile_uses_ir_file_lease(
     assert not backend_ir_files[0].exists()
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 @pytest.mark.usefixtures("real_syntax_facts_producer")
 def test_build_skips_daemon_preflight_when_socket_exists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -13173,6 +13197,7 @@ def test_build_skips_daemon_preflight_when_socket_exists(
     assert compile_calls == 1
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 @pytest.mark.usefixtures("real_syntax_facts_producer")
 def test_build_emit_obj_does_not_route_stdlib_object_env_from_helper(
     tmp_path: Path,
@@ -13397,6 +13422,7 @@ def _stub_backend_daemon_harness(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 # Exercise the function-local import in pinned 3.12 collections and argparse.
 # Their 3.15 sources also contain lazy imports, a separate discovery contract.
 @pytest.mark.parametrize(
@@ -13489,6 +13515,7 @@ def test_source_owned_stdlib_body_scan_retains_exact_deferred_imports(
     assert excluded.isdisjoint(selected)
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_stdlib_module_init_scan_excludes_lazy_regex_and_struct_edges() -> None:
     # Check both sides of the boundary. Pinned CPython eagerly imports
     # several dependencies which the former bundled modules deferred.
@@ -16184,6 +16211,7 @@ def _prepared_runtime_pair_state(
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
     isolated_molt_cache: Path,
     runtime_fixture_root: RuntimeFixtureRoot,
@@ -18251,6 +18279,7 @@ def test_run_subprocess_captured_to_tempfiles_emits_keepalive(
     assert "Tempfile helper: still running" in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 @pytest.mark.parametrize("diagnostics_enabled", [False, True])
 def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codegen(
     tmp_path: Path,
@@ -25359,6 +25388,7 @@ def test_backend_daemon_ping_health_backcompat_without_health(
         (BACKEND_DAEMON_PROTOCOL_VERSION, True),
         (BACKEND_DAEMON_PROTOCOL_VERSION + 1, False),
     ],
+    ids=["match", "adjacent-mismatch"],
 )
 def test_backend_daemon_is_ready_only_at_its_clients_protocol_version(
     monkeypatch: pytest.MonkeyPatch, protocol_version: int, ready: bool
