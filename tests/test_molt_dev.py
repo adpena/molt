@@ -720,8 +720,11 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Collection can show absence. The cited deletion must explain it."""
+    # Collection runs in the checkout's gate environment, never the driver's.
+    monkeypatch.setenv("MOLT_VENV", sys.prefix)
     from tools import landing_verdicts as admission, molt_dev_queue as queue
     from tools.finding_status import LEDGER_PATH
     from tools.molt_dev_policy import live_red_tests
