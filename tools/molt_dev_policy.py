@@ -1896,21 +1896,24 @@ def _uncollected_tests(repo: Path, names: Sequence[str]) -> frozenset[str]:
     One ``--collect-only`` over the ids' files lists every collectable node,
     parameter cases included; an id missing from a file that collected
     cleanly is gone. A file that fails to import or parse removes nothing,
-    and neither does a collection run that did not complete."""
-    import os
-    import sys
+    and neither does a collection run that did not complete; each is named.
 
+    Collection imports the checkout's test modules, so it runs in the
+    environment that checkout's gates run in. The controller's own
+    interpreter judges a change and carries none of its dependencies."""
+    import os
+
+    from tools.molt_dev import _gate_environment, prepare_gate_environment
     from tools.molt_dev_common import _COMMANDS
-    from tools.proof_command_argv import proof_child_environment
 
     root = repo.resolve()
     files = sorted({name.partition("::")[0] for name in names})
-    env = dict(proof_child_environment(os.environ))
-    env["PYTHONPATH"] = os.pathsep.join((str(root), str(root / "src")))
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    collected = _COMMANDS.run(
-        [
-            sys.executable,
+    context = prepare_gate_environment(
+        root, ProcessEnvironment(os.environ), requires_python=True
+    )
+    command, selected = _gate_environment(
+        (
+            "python",
             "-B",
             "-m",
             "pytest",
@@ -1922,7 +1925,14 @@ def _uncollected_tests(repo: Path, names: Sequence[str]) -> frozenset[str]:
             "-p",
             "no:cacheprovider",
             *files,
-        ],
+        ),
+        root,
+        context,
+    )
+    env = dict(selected)
+    env["PYTHONPATH"] = os.pathsep.join((str(root), str(root / "src")))
+    collected = _COMMANDS.run(
+        list(command),
         cwd=root,
         env=env,
         capture_output=True,
@@ -1931,16 +1941,27 @@ def _uncollected_tests(repo: Path, names: Sequence[str]) -> frozenset[str]:
         errors="replace",
         timeout=600,
     )
+    lines = collected.stdout.splitlines()
     # 0: collected; 1: collected with a collection error (reported per file).
     if collected.returncode not in (0, 1):
+        detail = next((line for line in reversed(lines) if line.strip()), "no output")
+        print(
+            f"    WARN: red-test collection in {root} exited "
+            f"{collected.returncode} and proves no absence: {detail}"
+        )
         return frozenset()
-    lines = collected.stdout.splitlines()
     nodes = {line.strip() for line in lines if "::" in line}
     broken = {
         path
         for path in files
         if any(line.startswith(f"ERROR {path}") for line in lines)
     }
+    for path in sorted(broken):
+        cause = next(
+            (line[1:].strip() for line in lines if line.startswith("E ")),
+            "import error",
+        )
+        print(f"    WARN: {path} did not collect and proves no absence: {cause}")
     return frozenset(
         name
         for name in names
