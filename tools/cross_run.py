@@ -92,8 +92,8 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
-from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Callable, Iterator, Mapping
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 if TYPE_CHECKING:
     from molt.host_capacity import HostWorkClass
@@ -343,6 +343,37 @@ class HostOS(StrEnum):
     LINUX = "linux"
 
 
+class ExecutionIdentity(NamedTuple):
+    """What a ``[[matrix_cell]]`` names about an executor (tools/proof_plan.toml):
+    its OS, its architecture and the project interpreter's minor. A cell
+    admits an executor only when all three are equal; the OS alone is a
+    partial identity (2026-12-18: an x86_64 cell was routed to aarch64)."""
+
+    os: HostOS
+    arch: str
+    python: str
+
+    @classmethod
+    def of(cls, target: str, pin: str) -> "ExecutionIdentity":
+        """The executor of target triple ``target`` running the project
+        interpreter pinned as ``pin`` (an exact X.Y.Z, `.python-version`)."""
+        from molt.native_target import NativeTargetSpec
+
+        spec = NativeTargetSpec(target)
+        major, minor, _patch = pin.split(".")
+        return cls(HostOS(spec.os), spec.arch, f"{major}.{minor}")
+
+    def admits(self, cell: Mapping[str, object]) -> bool:
+        return (cell.get("os"), cell.get("arch"), cell.get("python")) == (
+            self.os.value,
+            self.arch,
+            self.python,
+        )
+
+    def __str__(self) -> str:
+        return f"{self.os}-{self.arch}-py{self.python}"
+
+
 class DetachedLauncher(StrEnum):
     WINDOWS_CIM = "windows-cim"
     POSIX_SESSION = "posix-session"
@@ -444,6 +475,10 @@ class Host:
         from tools.linux_vm import lima_home
 
         return lima_home(os.environ) / self.lima_vm
+
+    def identity(self, pin: str) -> ExecutionIdentity:
+        """This host's executor identity for a checkout pinned to ``pin``."""
+        return ExecutionIdentity.of(self.target, pin)
 
     @property
     def ssh_destination(self) -> str:

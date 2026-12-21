@@ -271,6 +271,8 @@ def _receipt_for(
 ) -> dict:
     from tools.molt_dev_gates import display
 
+    if precheck.deferred and not failures:
+        raise DriverError("cannot certify a landing with unplaced gates")
     seconds = dict(precheck.seconds)
     passed = set(precheck.passed)
     gates = [
@@ -659,14 +661,13 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
         from tools.cross_run import FarmPurpose
         from tools.trunk_landing import farm_platform
 
-        farm_host = (
-            None if args.keep_going else farm_platform(repo, FarmPurpose.PRECHECK)
-        )
+        farm = None if args.keep_going else farm_platform(repo, FarmPurpose.PRECHECK)
         progress.stage = FastStage.PROBE
-        refuse_first_launch_stall(
-            host_first_launch_check(farm_host),
-            Path(sys.executable).resolve(),
-        )
+        for host_os in sorted({e.os for e in farm}) if farm else (None,):
+            refuse_first_launch_stall(
+                host_first_launch_check(host_os),
+                Path(sys.executable).resolve(),
+            )
     # The last complete receipt of this run: a later attempt reruns only the
     # try-run gates main's move since its base can affect.
     prior: dict | None = None

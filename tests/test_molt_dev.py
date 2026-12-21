@@ -60,7 +60,7 @@ import sysconfig
 import subprocess
 import textwrap
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Literal
@@ -91,6 +91,7 @@ from molt.custody_layout import (
 from molt.dx import RunContext, storage_write_check, StorageWriteError
 from molt.file_locks import _try_acquire_file_lock, _release_file_lock
 from tools import molt_dev_storage
+from tools.cross_run import ExecutionIdentity, HostOS  # noqa: E402
 from tests.test_dx_run_context import _git as _storage_git
 
 
@@ -606,11 +607,13 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             "memory-pressure",
         }
         else "cancelled"
-        if outcome in {"advanced-publication", "newer-green", "rewritten-upstream"}
+        if outcome == "rewritten-upstream"
         else "green"
         if outcome
         in {
             "cas-race",
+            "advanced-publication",
+            "newer-green",
             "deferred",
             "last-green-lock",
             "upstream-ref-race",
@@ -652,13 +655,15 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             "tests/test_value.py::test_value",
         )
     assert git.head_sha() == head, "postsubmit never reverts main on its own"
-    # A superseded run cannot advance the baseline. A newer green stays put.
+    # A green ancestor advances the baseline unless a newer green won the race.
     newest_green = queue.last_green(git)
     if outcome == "newer-green":
         assert newest_green != head and git.is_ancestor(head, newest_green)
     else:
         assert newest_green == (
-            head if outcome in {"green", "cas-race", "deferred"} else starting_green
+            head
+            if outcome in {"green", "cas-race", "deferred", "advanced-publication"}
+            else starting_green
         )
     if expected == "cancelled":
         assert record["failures_complete"] is False
@@ -1186,7 +1191,7 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
     monkeypatch.setattr(
         type(config),
         "foreign_cells",
-        lambda self, host_os=None: frozenset({"portability.macos"}),
+        lambda self, *_executors: frozenset({"portability.macos"}),
     )
     monkeypatch.setattr(
         molt_dev_policy,
@@ -1220,7 +1225,6 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         *,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
-        limit: trunk_landing.RunLimit,
     ) -> trunk_landing.RemoteRun:
         assert local_started.wait(3)
         sent.append((commit, [gate.command for gate in gates], purpose))
@@ -1241,7 +1245,6 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         _config: GateConfig,
         directory: Path,
         stop: Event | None = None,
-        superseded: Callable[[], bool] | None = None,
     ) -> tuple[dict[str, object], ...]:
         assert commit == "c" * 40
         local_runs.append((tuple(gates), directory))
@@ -1253,10 +1256,10 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         return ()
 
     monkeypatch.setattr(queue, "_run_postsubmit_local_share", run_local)
-    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: _X86_LINUX_FARM)
     # The fake farm admits at once (molt_dev_precheck._farm_wait).
     monkeypatch.setattr(
-        trunk_landing, "place_run", lambda *_: ("f", {"candidates": {"f": {}}})
+        trunk_landing, "place_run", lambda *_, **__: ("f", {"candidates": {"f": {}}})
     )
     git = SimpleNamespace(repo=tmp_path)
     if local_stop == "unclean":
@@ -1437,7 +1440,7 @@ def test_landings_and_postsubmit_run_apart_and_each_repins_to_newest_main(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The landing runner starts postsubmit and never waits for it; a landing
-    does not supersede postsubmit until a new tip is published."""
+    updates only the next tip while a sweep is active."""
     from tools import molt_dev_queue as queue
 
     _init_repo(tmp_path)
@@ -5663,7 +5666,7 @@ def test_a_farm_landing_is_sent_cheapest_first_from_collected_receipts(
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(trunk_landing, "place_run", lambda *_: ("molt-gate", {}))
+    monkeypatch.setattr(trunk_landing, "place_run", lambda *_, **__: ("molt-gate", {}))
     monkeypatch.setattr(dx, "artifact_root", lambda _repo: tmp_path)
     monkeypatch.setattr(trunk_loop, "checked", lambda *_a, **_k: "2" * 40)
     sent: list[list[str]] = []
@@ -8365,17 +8368,16 @@ toolchains = ["absent-shell"]
         _record_red_gate(
             work, SelectedGate(f"echo run >> {shlex.quote(str(counter))} && true", ())
         )
-        # A deferral is not a failure: with no gate failed and no red
-        # failure left unrun, the landing lands and names the deferral.
+        # An unplaced gate cannot certify a repair, even if the other gates pass.
         tree = _git(lane, "rev-parse", "HEAD^{tree}").stdout.strip()
         common = drv._git_common_directory(lane)
-        assert _land_fast(drv, lane, "--subject", "Land the red repair") == EXIT_OK
-        assert _remote_main(work) != base
-        receipt = landing_receipt.read_receipt(common, tree=tree, base=base)
-        assert receipt is not None
-        assert [entry.split(": ")[:2] for entry in receipt["deferred"]] == [
-            ["deferred", "shell-cell"]
-        ]
+        assert _land_fast(drv, lane, "--subject", "Land the red repair") == EXIT_FAIL
+        assert _remote_main(work) == base
+        assert landing_receipt.read_receipt(common, tree=tree, base=base) is None
+        captured = capsys.readouterr()
+        diagnostic = captured.out + captured.err
+        assert "toolchain absent-shell" in diagnostic
+        assert "proof cell shell-cell" in diagnostic
         assert counter.read_text(encoding="utf-8").splitlines() == ["run"]
         assert not forbidden.exists()
         return
@@ -8674,6 +8676,8 @@ def test_pinned_asset_owner_must_be_a_produced_matrix_cell(owner, commands, mess
 def test_foreign_execution_cell_uses_the_same_deferred_outcome(tmp_path):
     from tools.molt_dev_policy import Prerequisite, PrerequisiteKind, SelectedGate
 
+    (tmp_path / ".python-version").write_text("3.12.16\n", encoding="utf-8")
+
     config = GateConfig.parse(
         """
 always = []
@@ -8701,6 +8705,53 @@ cell = "other-os"
         Prerequisite(PrerequisiteKind.EXECUTION_CELL, "other-os"),
     )
     assert prepared.deferred[0].owner == "other-os"
+
+
+def test_deferral_is_per_share_a_farm_executor_takes_a_cell_this_host_lacks(
+    tmp_path: Path,
+) -> None:
+    """2026-12-18: the Mac deferred an x86_64 Linux portability gate before
+    the farm split, so no farm host ever ran it. A gate is deferred for its
+    cells only when neither this host nor any farm executor admits one."""
+    from tools.cross_run import ExecutionIdentity, HostOS
+    from tools.molt_dev_policy import SelectedGate
+
+    (tmp_path / ".python-version").write_text("3.12.16\n", encoding="utf-8")
+    config = GateConfig.parse(
+        """
+always = []
+[[matrix_cell]]
+id = "farm-only"
+profile = "portability"
+os = "linux"
+arch = "x86_64"
+python = "3.99"
+[[command]]
+id = "farm-command"
+cell = "farm-only"
+""",
+        "per-share cell",
+        root=tmp_path,
+    )
+    gate = SelectedGate("echo farm", ("no-such-toolchain",), cells=("farm-only",))
+    static = SelectedGate("echo static", ("git",), cells=("farm-only",))
+    assert static.static
+    arm = ExecutionIdentity(HostOS.LINUX, "aarch64", "3.99")
+    x86 = ExecutionIdentity(HostOS.LINUX, "x86_64", "3.99")
+    # The farm executor that admits the cell takes the gate before any
+    # admission here, so this host never judges its cell or its toolchain.
+    assert config.farm_share((arm, x86), [gate, static]) == ((gate,), ())
+    # No farm executor admits it: it stays here, where admission defers it.
+    assert config.farm_share((arm,), [gate]) == ((), ())
+    prepared = config.prepare(
+        [gate],
+        baseline=os.environ,
+        prepare_python=lambda env, needed: GateEnvironment(
+            ProcessEnvironment(env), None, False
+        ),
+    )
+    assert prepared.runnable() == []
+    assert [item.owner for item in prepared.deferred] == ["farm-only"]
 
 
 def test_queue_retry_preserves_unchanged_inputs_and_ignored_products(
@@ -9171,7 +9222,13 @@ def test_land_runs_static_gates_in_the_lane_before_queueing(
     admitted = []
     prepare = GateConfig.prepare
 
-    def recorded_admission(self, gates, *, baseline, prepare_python):
+    def recorded_admission(
+        self: GateConfig,
+        gates: list[SelectedGate],
+        *,
+        baseline: Mapping[str, str],
+        prepare_python: Callable[[ProcessEnvironment, bool], GateEnvironment],
+    ) -> PreparedGates:
         admitted.append(baseline)
         return prepare(self, gates, baseline=baseline, prepare_python=prepare_python)
 
@@ -9762,6 +9819,10 @@ def test_land_fast_refuses_to_start_while_first_launches_stall(
     )
 
 
+# The farm executor of a test whose farm is x86_64 Linux on the pinned minor.
+_X86_LINUX_FARM = (ExecutionIdentity(HostOS.LINUX, "x86_64", "3.12"),)
+
+
 def _land_fast(drv, lane: Path, *extra: str) -> int:
     args = drv.build_parser().parse_args(
         ["land", "--repo", str(lane), "--candidate-controller", "--fast", *extra]
@@ -9977,10 +10038,10 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     _publish_policy(work, _try_run_policy(counter, try_gate=try_gate))
     lane = work.parent / "lane-farm"
     _lane(work, "farm", {"a.py": "a = 1\n"})
-    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: _X86_LINUX_FARM)
     # The fake farm admits at once (molt_dev_precheck._farm_wait).
     monkeypatch.setattr(
-        trunk_landing, "place_run", lambda *_: ("f", {"candidates": {"f": {}}})
+        trunk_landing, "place_run", lambda *_, **__: ("f", {"candidates": {"f": {}}})
     )
     logs = tmp_path / "farm-logs"
     logs.mkdir()
@@ -10035,10 +10096,10 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
     _publish_policy(work, _try_run_policy(counter, try_gate=try_gate))
     lane = work.parent / "lane-farm-split"
     _lane(work, "farm-split", {"a.py": "a = 1\n"})
-    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: _X86_LINUX_FARM)
     # The fake farm admits at once (molt_dev_precheck._farm_wait).
     monkeypatch.setattr(
-        trunk_landing, "place_run", lambda *_: ("f", {"candidates": {"f": {}}})
+        trunk_landing, "place_run", lambda *_, **__: ("f", {"candidates": {"f": {}}})
     )
     sent: list[object] = []
 
@@ -10058,16 +10119,19 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
     # host's own admission keeps the real rule.
     farm_foreign = frozenset({"farm-foreign"})
     real_foreign, real_runs_on = GateConfig.foreign_cells, GateConfig.runs_on
-    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "farm-os")
+    farm = (ExecutionIdentity(HostOS.LINUX, "farm-arch", "3.12"),)
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: farm)
     # The fake farm admits at once (molt_dev_precheck._farm_wait).
     monkeypatch.setattr(
-        trunk_landing, "place_run", lambda *_: ("f", {"candidates": {"f": {}}})
+        trunk_landing,
+        "place_run",
+        lambda *_args, **_options: ("f", {"candidates": {"f": {}}}),
     )
     monkeypatch.setattr(
         GateConfig,
         "foreign_cells",
-        lambda self, host_os=None: (
-            farm_foreign if host_os == "farm-os" else real_foreign(self, host_os)
+        lambda self, *executors: (
+            farm_foreign if executors == farm else real_foreign(self, *executors)
         ),
     )
     monkeypatch.setattr(
@@ -10094,9 +10158,11 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
     assert [gate["phase"] for gate in receipt["gates"]] == ["static", "try-run"]
 
 
-def test_gate_routing_follows_the_executing_hosts_os(tmp_path):
-    """A portability cell of another OS is foreign to the executing host; a gate
-    bound only to foreign cells runs on another host, an unbound gate anywhere."""
+def test_gate_routing_follows_the_executing_hosts_os(tmp_path: Path) -> None:
+    """A portability cell admits only an executor equal in OS, architecture
+    and interpreter minor; a gate bound only to foreign cells runs on
+    another executor, an unbound gate anywhere."""
+    from tools.cross_run import ExecutionIdentity, HostOS
     from tools.molt_dev_policy import SelectedGate
 
     config = GateConfig.parse(
@@ -10105,10 +10171,14 @@ always = ["true"]
 [[matrix_cell]]
 id = "mac-queue"
 os = "macos"
+arch = "aarch64"
+python = "3.12"
 profile = "portability"
 [[matrix_cell]]
 id = "linux-queue"
 os = "linux"
+arch = "x86_64"
+python = "3.12"
 profile = "portability"
 [[matrix_cell]]
 id = "any-host"
@@ -10116,9 +10186,18 @@ id = "any-host"
         "routing cells",
         root=tmp_path,
     )
-    assert config.foreign_cells("linux") == frozenset({"mac-queue"})
-    assert config.foreign_cells("macos") == frozenset({"linux-queue"})
-    farm = config.foreign_cells("linux")
+    mac = ExecutionIdentity(HostOS.MACOS, "aarch64", "3.12")
+    gate_host = ExecutionIdentity(HostOS.LINUX, "x86_64", "3.12")
+    arm_guest = ExecutionIdentity(HostOS.LINUX, "aarch64", "3.12")
+    assert config.foreign_cells(gate_host) == frozenset({"mac-queue"})
+    assert config.foreign_cells(mac) == frozenset({"linux-queue"})
+    # 2026-12-18: the OS alone admitted the x86_64 cell on the aarch64 guest.
+    assert config.foreign_cells(arm_guest) == frozenset({"mac-queue", "linux-queue"})
+    assert config.foreign_cells(
+        ExecutionIdentity(HostOS.LINUX, "x86_64", "3.15")
+    ) == frozenset({"mac-queue", "linux-queue"})
+    assert config.foreign_cells(arm_guest, gate_host) == frozenset({"mac-queue"})
+    farm = config.foreign_cells(gate_host)
     mac_gate = SelectedGate("pytest tests/q.py", ("python",), cells=("mac-queue",))
     both = SelectedGate(
         "pytest tests/b.py", ("python",), cells=("mac-queue", "any-host")
@@ -10127,7 +10206,8 @@ id = "any-host"
     assert not config.runs_on(mac_gate, farm)
     assert config.runs_on(both, farm)
     assert config.runs_on(unbound, farm)
-    assert config.runs_on(mac_gate, config.foreign_cells("macos"))
+    assert config.runs_on(mac_gate, config.foreign_cells(mac))
+    assert config.refused(arm_guest, [mac_gate, both, unbound]) == (mac_gate,)
 
 
 @pytest.mark.parametrize("collection_failed", [False, True])
@@ -12954,10 +13034,10 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         )
 
     monkeypatch.setattr(trunk_landing, "run_remote", remote)
-    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: _X86_LINUX_FARM)
     # The fake farm admits at once (molt_dev_precheck._farm_wait).
     monkeypatch.setattr(
-        trunk_landing, "place_run", lambda *_: ("f", {"candidates": {"f": {}}})
+        trunk_landing, "place_run", lambda *_, **__: ("f", {"candidates": {"f": {}}})
     )
     rc = trunk_landing.exec_remote(
         [
@@ -13424,19 +13504,20 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
     from tools import trunk_landing
     from tools.cross_run import FarmPurpose
 
-    outcomes: list[object] = [
+    outcomes: list[tuple[str, dict] | Exception] = [
         trunk_landing.FarmHeld("held"),
         trunk_landing.FarmHeld("held"),
         ("molt-linux", {}),
     ]
 
-    def place(*_args: object) -> tuple[str, dict]:
+    def place(*_args: object, **_options: object) -> tuple[str, dict]:
         outcome = outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
 
     monkeypatch.setattr(trunk_landing, "place_run", place)
+    config = GateConfig.parse('always = ["true"]', "placement", root=tmp_path)
     now = [0.0]
     slept: list[float] = []
 
@@ -13445,7 +13526,12 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
         now[0] += seconds
 
     placed = trunk_landing.place_when_free(
-        tmp_path, FarmPurpose.EXEC, [], clock=lambda: now[0], sleep=sleep
+        tmp_path,
+        FarmPurpose.EXEC,
+        [],
+        config=config,
+        clock=lambda: now[0],
+        sleep=sleep,
     )
     assert placed == ("molt-linux", {})
     assert slept == [trunk_landing.FARM_HOLDER_POLL_SECONDS] * 2
@@ -13458,6 +13544,7 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
             tmp_path,
             FarmPurpose.PRECHECK,
             [],
+            config=config,
             limit=limit,
             clock=lambda: now[0],
             sleep=sleep,
@@ -13465,12 +13552,110 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
     assert slept.pop() == 3
     outcomes[:] = [DriverError("no room")]
     with pytest.raises(DriverError, match="no room"):
-        trunk_landing.place_when_free(tmp_path, FarmPurpose.EXEC, [], sleep=sleep)
+        trunk_landing.place_when_free(
+            tmp_path, FarmPurpose.EXEC, [], config=config, sleep=sleep
+        )
     assert len(slept) == 2
     outcomes[:] = [trunk_landing.FarmHeld("held")] * 200
     with pytest.raises(trunk_landing.FarmHeld):
         trunk_landing.place_when_free(
-            tmp_path, FarmPurpose.EXEC, [], clock=lambda: now[0], sleep=sleep
+            tmp_path,
+            FarmPurpose.EXEC,
+            [],
+            config=config,
+            clock=lambda: now[0],
+            sleep=sleep,
+        )
+
+
+def test_a_farm_share_goes_only_to_a_host_that_admits_it_whole(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-18: run 2 put a share holding an x86_64-only portability gate
+    on the aarch64 guest, which admitted it by OS. A host takes a share only
+    when it admits every gate by full identity; a share no host admits whole
+    is cut to what one host admits, and each gate left out holds no verdict."""
+    from dataclasses import replace
+    from tools import trunk_landing
+    from tools.cross_run import ExecutionIdentity, FarmPurpose, HostOS
+    from tools.molt_dev_policy import SelectedGate
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    host = (
+        '[[host]]\nname = "{}"\nhostname = "h"\nuser = "u"\ntarget = '
+        '"{}"\nos = "linux"\ngate_purposes = ["precheck"]\n'
+    )
+    (tools / "cross_hosts.toml").write_text(
+        host.format("guest", "aarch64-unknown-linux-gnu")
+        + host.format("gate", "x86_64-unknown-linux-gnu"),
+        encoding="utf-8",
+    )
+    (tmp_path / ".python-version").write_text("3.12.16\n", encoding="utf-8")
+    config = GateConfig.parse(
+        """
+always = ["true"]
+[[matrix_cell]]
+id = "x86-queue"
+os = "linux"
+arch = "x86_64"
+python = "3.12"
+profile = "portability"
+[[matrix_cell]]
+id = "arm-queue"
+os = "linux"
+arch = "aarch64"
+python = "3.12"
+profile = "portability"
+""",
+        "placement cells",
+        root=tmp_path,
+    )
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("MOLT_HOST_WORK_SLOT_HELD", raising=False)
+    roomy = trunk_landing.FarmState(90 << 30, 32, 0, 64 << 30, 60 << 30, (), 0)
+    tight = trunk_landing.FarmState(50 << 30, 8, 100, 32 << 30, 24 << 30, (), 0)
+    # The guest would win on resources alone.
+    states = {"guest": roomy, "gate": tight}
+    monkeypatch.setattr(trunk_landing, "farm_state", lambda h: states[h.name])
+    x86 = SelectedGate("pytest tests/x.py", ("python",), cells=("x86-queue",))
+    arm = SelectedGate("pytest tests/a.py", ("python",), cells=("arm-queue",))
+    anywhere = SelectedGate("pytest tests/u.py", ("python",))
+
+    selected, report = trunk_landing.place_run(
+        tmp_path, FarmPurpose.PRECHECK, [anywhere, x86], config=config
+    )
+    assert selected == "gate"
+    assert "x86-queue" in report["candidates"]["guest"]["refused"]
+    assert (
+        trunk_landing.place_run(
+            tmp_path, FarmPurpose.PRECHECK, [anywhere], config=config
+        )[0]
+        == "guest"
+    )
+    with pytest.raises(trunk_landing.DriverError, match="no reachable eligible"):
+        trunk_landing.place_run(
+            tmp_path, FarmPurpose.PRECHECK, [x86, arm], config=config
+        )
+
+    farm = trunk_landing.farm_platform(tmp_path, FarmPurpose.PRECHECK)
+    assert farm == (
+        ExecutionIdentity(HostOS.LINUX, "aarch64", "3.12"),
+        ExecutionIdentity(HostOS.LINUX, "x86_64", "3.12"),
+    )
+    assert config.whole_share(farm, [x86, anywhere]) == ((x86, anywhere), ())
+    # No host admits both cells: the share is what every executor admits,
+    # and each cell-bound gate holds no verdict.
+    assert config.whole_share(farm, [x86, arm, anywhere]) == ((anywhere,), (x86, arm))
+    with pytest.raises(trunk_landing.DriverError, match="x86-queue"):
+        trunk_landing.place_run(
+            tmp_path, FarmPurpose.PRECHECK, [x86], config=config, replay_host="guest"
+        )
+    states["gate"] = replace(tight, busy_slots=(0,))
+    with pytest.raises(trunk_landing.FarmHeld, match="precheck host gate"):
+        trunk_landing.place_run(
+            tmp_path, FarmPurpose.PRECHECK, [x86], config=config, wait_busy=True
         )
 
 
@@ -13479,7 +13664,7 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tools import trunk_landing
-    from tools.cross_run import FarmPurpose, HostOS
+    from tools.cross_run import ExecutionIdentity, FarmPurpose, HostOS
     from tools.molt_dev_policy import SelectedGate
     from dataclasses import replace
 
@@ -13494,9 +13679,12 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     )
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.delenv("MOLT_HOST_WORK_SLOT_HELD", raising=False)
-    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.EXEC) is HostOS.LINUX
-    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.LANDING) is HostOS.LINUX
+    (tmp_path / ".python-version").write_text("3.12.16\n", encoding="utf-8")
+    gate_host = (ExecutionIdentity(HostOS.LINUX, "x86_64", "3.12"),)
+    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.EXEC) == gate_host
+    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.LANDING) == gate_host
     assert trunk_landing.farm_platform(tmp_path, FarmPurpose.POSTSUBMIT) is None
+    config = GateConfig.parse('always = ["true"]', "placement", root=tmp_path)
     room = trunk_landing.FarmState(50 << 30, 8, 100, 32 << 30, 24 << 30, (), 0)
     states = {"a": room, "b": room}
     monkeypatch.setattr(trunk_landing, "farm_state", lambda h: states[h.name])
@@ -13504,13 +13692,17 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     python = SelectedGate(("python", "-V"), ("python",))
 
     def pick(gate: SelectedGate) -> str:
-        return trunk_landing.place_run(tmp_path, FarmPurpose.EXEC, [gate])[0]
+        return trunk_landing.place_run(
+            tmp_path, FarmPurpose.EXEC, [gate], config=config
+        )[0]
 
     # Only the publisher needs the integration lock.
     states["a"] = replace(room, integration_holder="farm landing busy")
     states["b"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.EXEC,))
     for purpose, expected in ((FarmPurpose.PRECHECK, "a"), (FarmPurpose.LANDING, "b")):
-        selected, report = trunk_landing.place_run(tmp_path, purpose, [python])
+        selected, report = trunk_landing.place_run(
+            tmp_path, purpose, [python], config=config
+        )
         assert selected == expected
         assert report["candidates"]["a"]["wait_integration"] == (expected == "b")
     assert pick(python) == "a"
@@ -13521,16 +13713,16 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     # A freshly loaded candidate host must not lose its replay to an idle peer.
     with pytest.raises(trunk_landing.FarmHeld, match="replay host a"):
         trunk_landing.place_run(
-            tmp_path, FarmPurpose.PRECHECK, [cargo], replay_host="a"
+            tmp_path, FarmPurpose.PRECHECK, [cargo], config=config, replay_host="a"
         )
     with pytest.raises(trunk_landing.DriverError, match="replay host gone"):
         trunk_landing.place_run(
-            tmp_path, FarmPurpose.PRECHECK, [cargo], replay_host="gone"
+            tmp_path, FarmPurpose.PRECHECK, [cargo], config=config, replay_host="gone"
         )
     states["a"] = replace(room, load_milli=9000)
     assert (
         trunk_landing.place_run(
-            tmp_path, FarmPurpose.PRECHECK, [cargo], replay_host="a"
+            tmp_path, FarmPurpose.PRECHECK, [cargo], config=config, replay_host="a"
         )[0]
         == "a"
     )
@@ -13713,16 +13905,26 @@ def test_a_keep_going_remote_failure_is_admitted_with_its_passed_subset() -> Non
 
 
 def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
-    """A gate deferred to a cell this host lacks names its cell in the receipt
-    and the report; with no gate failed, the landing is not failed."""
+    """A gate deferred to a cell no executor admits names its cell in the
+    receipt and the report. It is no failure, and it is no pass either: it
+    holds no verdict, so the run is undecided (2026-12-18 review, finding 1)."""
     from tools.molt_dev_land_fast import _receipt_for
-    from tools.molt_dev_policy import Deferred, PrecheckBudget
+    from tools.molt_dev_policy import (
+        Deferred,
+        PrecheckBudget,
+        Prerequisite,
+        PrerequisiteKind,
+    )
     from tools.molt_dev_gates import GateVerdict
     from tools.molt_dev_precheck import GateRun, PrecheckResult, keep_going_report
     from tools.proof_plan import CellId
 
     ran = SelectedGate("echo ran", ("python",))
-    deferred = Deferred(SelectedGate("echo far", ("sdk",)), (), CellId("far-cell"))
+    deferred = Deferred(
+        SelectedGate("echo far", ("sdk",)),
+        (Prerequisite(PrerequisiteKind.EXECUTION_CELL, "far-cell"),),
+        CellId("far-cell"),
+    )
     result = PrecheckResult(
         (ran,),
         None,
@@ -13731,20 +13933,19 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
         deferred=(deferred,),
         toolchain_root=tmp_path,
     )
-    assert result.verdict is GateVerdict.PASSED
+    assert result.verdict is GateVerdict.REFUSED
     table, failed = keep_going_report(result)
     assert not failed
     assert "deferred | - | - | far-cell: echo far" in table
-    receipt = _receipt_for(
-        result,
-        base="b" * 40,
-        tree="a" * 40,
-        head="c" * 40,
-        controller=None,
-        started_at="t",
-    )
-    assert receipt["status"] == "passed"
-    assert receipt["deferred"] == ["deferred: far-cell: echo far"]
+    with pytest.raises(DriverError, match="unplaced"):
+        _receipt_for(
+            result,
+            base="b" * 40,
+            tree="a" * 40,
+            head="c" * 40,
+            controller=None,
+            started_at="t",
+        )
 
 
 def test_a_receipt_may_defer_gates_whose_toolchains_the_host_refused() -> None:
@@ -13864,7 +14065,7 @@ def test_the_executor_defers_gates_the_host_refused(tmp_path: Path) -> None:
 def test_remote_landing_transport_failure_is_infrastructure(drv, tmp_path, monkeypatch):
     from tools import trunk_landing, trunk_loop
 
-    monkeypatch.setattr(trunk_landing, "place_run", lambda *_: ("molt-gate", {}))
+    monkeypatch.setattr(trunk_landing, "place_run", lambda *_, **__: ("molt-gate", {}))
     monkeypatch.setattr(trunk_loop, "checked", lambda *_a, **_k: "2" * 40)
 
     def failed(*_a, **_k):
@@ -13913,10 +14114,10 @@ def test_integrate_remote_gate_opt_in_keeps_mac_publication_boundary(
     _, work = origin_and_clone
     commit = _commit_integration_policy(work, ["echo selected-on-mac"])
     upstream = _git(work, "rev-parse", "origin/main").stdout.strip()
-    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: _X86_LINUX_FARM)
     # The fake farm admits at once (molt_dev_precheck._farm_wait).
     monkeypatch.setattr(
-        trunk_landing, "place_run", lambda *_: ("f", {"candidates": {"f": {}}})
+        trunk_landing, "place_run", lambda *_, **__: ("f", {"candidates": {"f": {}}})
     )
     seen = []
 
@@ -14402,7 +14603,7 @@ def test_queued_integrate_closes_stale_gate_and_retains_completed_evidence(
         assert gates[0].command == farm_gate and len(gates) == 3
         return trunk_landing.RemoteRun([(1.5, farm_gate)], work, None, deferred=(1, 2))
 
-    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: _X86_LINUX_FARM)
     monkeypatch.setattr(trunk_landing, "run_remote", remote)
     selected = _commit_integration_policy(
         work,
@@ -18967,7 +19168,10 @@ def test_superseded_results_never_advance_green_or_publish_red(
         _output: Path,
         **_kwargs: object,
     ) -> tuple[dict, ...]:
-        assert sandbox.head_sha() == head and green == base
+        # Pending tips are superseded. The running tip still earns its verdict.
+        advanced = head == newest and verdict == "green"
+        assert sandbox.head_sha() == head and green == (running if advanced else base)
+        assert "moved" not in _kwargs
         visited.append(head)
         if head == running:
             _git(repo, "update-ref", upstream, pending, running)
@@ -18980,9 +19184,13 @@ def test_superseded_results_never_advance_green_or_publish_red(
 
     def hand_off(_args: argparse.Namespace, _argv: list[str]) -> int:
         (published,) = queue.postsubmit_results(paths)
-        assert (published["commit"], published["status"]) == (running, "cancelled")
-        assert published["failures_complete"] is False
-        assert queue.main_red_verdict(paths) is None
+        assert (published["commit"], published["status"]) == (running, verdict)
+        assert published["failures_complete"] is True
+        assert published["culprit"] is None
+        assert (queue.main_red_verdict(paths) is not None) == (verdict == "red")
+        assert queue.last_green(molt_dev.Git(repo)) == (
+            running if verdict == "green" else base
+        )
         return queue.cmd_queue_postsubmit(args)
 
     monkeypatch.setattr(queue, "_run_postsubmit_gates", execute)
@@ -19195,7 +19403,7 @@ def test_a_farm_stop_distinguishes_unresolved_custody_from_a_closed_worker(
         attempts.append(path)
         raise HostUnreachable(reason)
 
-    monkeypatch.setattr(trunk_landing, "place_run", lambda *_: ("molt-linux", {}))
+    monkeypatch.setattr(trunk_landing, "place_run", lambda *_, **__: ("molt-linux", {}))
     monkeypatch.setattr(trunk_loop, "checked", lambda _argv: "2" * 40)
     monkeypatch.setattr(trunk_loop, "start", lambda *_args, **_kwargs: record)
     monkeypatch.setattr(trunk_loop, "collect", collect)

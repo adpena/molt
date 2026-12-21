@@ -282,12 +282,18 @@ build. An undeclared Cargo command requires a shared target. The worker proves
 the submitted commit even if the submitting checkout advances. The controller prints the
 placement and collected log directory and publishes nothing.
 
-The Mac routes each selected try-run gate by its proof cells, as an execution
-platform routes an action (Bazel execution platforms): a gate bound only to
-portability cells of another OS than the farm host's (`GateConfig.foreign_cells`
-for the host's `os` in `tools/cross_hosts.toml`, the rule the host's own
-admission applies) runs on the Mac after the farm's share; every other gate goes
-to the farm. The Mac serializes the farm's `SelectedGate` values and their
+For each portability cell, match the executor OS and architecture from
+`tools/cross_hosts.toml` and the Python minor from `.python-version`. On
+2026-12-18 OS-only routing admitted an x86_64 cell on aarch64. On 2026-12-21
+run `811a05d7` deferred two Linux x86_64 gates on macOS before farm placement.
+`GateConfig.farm_share` now separates the farm trials before local admission.
+`place_run` ranks only hosts that admit the whole share. The candidate and
+base run on the same farm host. A busy host waits within the admission budget.
+If a selected cell has no eligible executor, precheck reports the missing
+requirement and owner and cannot certify the landing. The current Linux
+portability cells all fit on molt-gate. A farm share requires one host.
+
+The Mac serializes the farm's `SelectedGate` values and their
 toolchain union. The trunk runner transfers the exact commit, then the Linux
 worker prepares those gates through the normal `GateConfig` and
 `run_selected_gates` authorities. A missing remote prerequisite of a routed gate

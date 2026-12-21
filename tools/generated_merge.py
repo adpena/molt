@@ -101,9 +101,14 @@ def generated_outputs() -> dict[Path, str]:
 
 
 class GitResult(Protocol):
-    returncode: int
-    stdout: str
-    stderr: str
+    @property
+    def returncode(self) -> int: ...
+
+    @property
+    def stdout(self) -> str: ...
+
+    @property
+    def stderr(self) -> str: ...
 
 
 GitRunner = Callable[[Sequence[str]], GitResult]

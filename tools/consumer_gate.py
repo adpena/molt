@@ -514,7 +514,9 @@ class ImporterNeeds:
         plain-Python files are one group."""
         grouped: dict[tuple[str, ...], list[str]] = {}
         for test in tests:
-            tools = tuple(sorted({"python", *self.toolchains.get(test, ())}))
+            tools = tuple(
+                sorted({"python", *self.toolchains.get(test.partition("::")[0], ())})
+            )
             grouped.setdefault(tools, []).append(test)
         return {tools: tuple(files) for tools, files in grouped.items()}
 
@@ -898,7 +900,9 @@ def run(
         )
     readers = graph.direct_readers(changed, before=git_blob_reader(root, base))
     landing_built = {
-        test: build_owners[test] for test in readers.importers if test in build_owners
+        test: build_owners[path]
+        for test in readers.importers
+        if (path := test.partition("::")[0]) in build_owners
     }
     data_readers = readers.data_readers
     deferred_readers: list[str] = []
@@ -1288,14 +1292,16 @@ def _importer_key(
 
 
 def _farm_host_for(root: Path, tree: str) -> str | None:
-    """The farm host for the importer run, when the checkout's HEAD is exactly
-    the gated tree (the farm runs a commit, never a working tree)."""
+    """The farm's executors, named for messages, for the importer run when
+    the checkout's HEAD is exactly the gated tree (the farm runs a commit,
+    never a working tree). Placement chooses the host."""
     if _git(root, "rev-parse", "HEAD^{tree}") != tree:
         return None
     from tools.cross_run import FarmPurpose
     from tools.trunk_landing import farm_platform
 
-    return farm_platform(root, FarmPurpose.EXEC)
+    farm = farm_platform(root, FarmPurpose.EXEC)
+    return None if farm is None else "the farm (" + ", ".join(map(str, farm)) + ")"
 
 
 def _run_importers_on_farm(
