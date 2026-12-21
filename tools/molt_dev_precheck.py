@@ -621,7 +621,7 @@ def precheck_landing(
 
     def runtime(kind: str, **options):
         drv._assert_integration_source(git, head)
-        return drv._gate_runtime(
+        context = drv._gate_runtime(
             git,
             head,
             repo=repo,
@@ -634,6 +634,12 @@ def precheck_landing(
             deferred=prepared.deferred,
             **options,
         )
+
+        if isinstance(request, Replay):
+            return replace(
+                context, base_controller=type(git)(controller_repo).head_sha()
+            )
+        return context
 
     def run(gates: list[SelectedGate], gate_runtime: GateRuntime) -> None:
         try:

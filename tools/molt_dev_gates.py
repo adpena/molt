@@ -58,6 +58,7 @@ from tools.proof_command_argv import pytest_timing_options, with_pytest_options
 
 if TYPE_CHECKING:
     from _thread import LockType
+    from tools.gate_result_cache import BaseObservation
 
     from molt.disk_capacity import (
         BatchReservation,
@@ -535,6 +536,8 @@ class GateRuntime:
     toolchain_policies: tuple[ToolchainPolicy, ...] = ()
     mode: LandingMode = LandingMode.PRESUBMIT
     observation_commit: str | None = None
+    base_controller: str | None = None
+    inventories: dict[tuple[str, ...], str] = field(default_factory=dict)
     cancelled: Callable[[], bool] = lambda: False
     # The owner's reason; required of every runtime that can be cancelled.
     cancel_reason: CancelReason | None = None
@@ -793,6 +796,10 @@ def _pytest_report_command(
     import shlex
 
     argv = tuple(shlex.split(command)) if isinstance(command, str) else command
+    if gate.collection_command in runtime.inventories:
+        extra += (
+            "--molt-replay-digest=" + runtime.inventories[gate.collection_command],
+        )
     timing = (
         pytest_timing_options(runtime.pytest_timing_dir)
         if runtime.pytest_timing_dir is not None
@@ -1517,6 +1524,20 @@ def _observe_attempt(
         returncode=outcome.returncode,
         pytest=gate_runs_pytest(gate, repo=runtime.repo),
     )
+    if slot := _base_observation(gate, ordinal, runtime):
+        path = directory / f"gate-{ordinal:03d}.failure-units.json"
+        if path.is_file():
+            runtime.check_source()
+            stdout = directory / f"gate-{ordinal:03d}.stdout.log"
+            slot.store(
+                runtime.source_identity(),
+                {
+                    **gate_logs(gate, stdout),
+                    "stderr.log": directory / f"gate-{ordinal:03d}.stderr.log",
+                    "junit.xml": junit_path(directory, ordinal),
+                },
+                json.loads(path.read_bytes()),
+            )
 
 
 def run_selected_gates(
@@ -1659,9 +1680,35 @@ def _run_selected_phases(
         else list(zip(ordinals, gates, strict=True))
     )
     failures = runtime.failed
-    collections = [
-        (ordinal, gate) for ordinal, gate in ordered if gate.collection_command
-    ]
+    # Every stride of a base command must see the same full collection.
+    # Collect its inventory once per try, before looking up any cached units.
+    collections = []
+    for ordinal, gate in ordered:
+        command = gate.collection_command
+        if not command:
+            continue
+        if runtime.base_controller is None or not any(
+            arg.startswith("--molt-replay-part=") for arg in gate.argv
+        ):
+            collections.append((ordinal, gate))
+            continue
+        if command in runtime.inventories:
+            continue
+        inventory = runtime.output_dir / f"gate-{ordinal:03d}.inventory"
+        collect = with_pytest_options(
+            command, f"--molt-replay-inventory={inventory}", repo=runtime.repo
+        )
+        _run_serial_gate(
+            ordinal,
+            replace(gate, collection_command=collect),
+            runtime,
+            gate_seconds,
+            collection=True,
+        )
+        digest = inventory.read_text(encoding="ascii")
+        if not re.fullmatch("[0-9a-f]{64}", digest):
+            raise DriverError("incomplete base collection")
+        runtime.inventories[command] = digest
     if collections:
         _check_cancellation(runtime)
         workers = min(len(collections), host_limit())
@@ -2529,6 +2576,14 @@ def _run_serial_gate(
     *,
     collection: bool = False,
 ) -> None:
+    if (
+        not collection
+        and runtime.base_controller
+        and _reuse_result(
+            ordinal, gate, None, runtime, gate_seconds, runtime.output_dir
+        )
+    ):
+        return
     cmd = gate.collection_command if collection else gate.command
     assert cmd is not None
     if not collection:
@@ -2803,7 +2858,11 @@ def gate_key(
 def _gate_key(gate: SelectedGate, runtime: GateRuntime) -> str | None:
     """The gate's result key, or None for a gate whose pass is a product
     other gates consume (the backend prebuild)."""
-    if runtime.result_cache is None or gate.command == backend_prebuild_command():
+    if (
+        runtime.base_controller
+        or runtime.result_cache is None
+        or gate.command == backend_prebuild_command()
+    ):
         return None
     source = runtime.source_identity()
     return gate_key(
@@ -2816,7 +2875,39 @@ def _gate_key(gate: SelectedGate, runtime: GateRuntime) -> str | None:
     )
 
 
-def _reuse_pass(
+def _base_observation(
+    gate: SelectedGate, ordinal: int, runtime: GateRuntime
+) -> BaseObservation | None:
+    if (
+        not runtime.base_controller
+        or not runtime.observation_commit
+        or runtime.result_cache is None
+        or ordinal in runtime.products
+        or gate.command == backend_prebuild_command()
+    ):
+        return None
+    from tools.gate_result_cache import BaseObservation
+    from tools.landing_verdicts import execution_cell
+
+    digest = (
+        runtime.inventories.get(gate.collection_command)
+        if gate.collection_command
+        else None
+    )
+    if gate_runs_pytest(gate, repo=runtime.repo) and digest is None:
+        return None
+    return BaseObservation.bind(
+        runtime.result_cache,
+        base=runtime.observation_commit,
+        controller=runtime.base_controller,
+        cell=execution_cell(gate),
+        gate=gate.record(),
+        toolchains=runtime.toolchains,
+        inventory=digest,
+    )
+
+
+def _reuse_result(
     ordinal: int,
     gate: SelectedGate,
     key: str | None,
@@ -2824,20 +2915,30 @@ def _reuse_pass(
     gate_seconds: list[tuple[float, str]],
     log_dir: Path,
 ) -> bool:
-    """Count ``gate`` as passed when a pass is recorded under its key."""
+    """A restored failure remains a failure, never a cache of passes."""
     from tools import gate_result_cache
 
-    if key is None or runtime.result_cache is None:
+    slot = _base_observation(gate, ordinal, runtime)
+    if slot:
+        record = slot.read()
+        key = slot.key
+    elif (
+        key is not None
+        and runtime.result_cache is not None
+        and not runtime.base_controller
+    ):
+        record = gate_result_cache.recorded_pass(key, runtime.result_cache)
+    else:
         return False
-    record = gate_result_cache.recorded_pass(key, runtime.result_cache)
     if record is None:
         return False
     stdout = log_dir / f"gate-{ordinal:03d}.stdout.log"
     logs = gate_logs(gate, stdout)
     if not logs.keys() <= set(record.get("logs", ())):
         return False
+    passed = True
     if runtime.observation_commit is not None and runtime.mode is LandingMode.PRESUBMIT:
-        from tools.landing_verdicts import restore_pass_unit
+        from tools.landing_verdicts import restore_unit
 
         source = record.get("source")
         if (
@@ -2845,16 +2946,25 @@ def _reuse_pass(
             or source.get("commit") != runtime.observation_commit
         ):
             return False
-        if not restore_pass_unit(
-            record.get("result"), gate, runtime.observation_commit, log_dir, ordinal
+        unit = record.get("result")
+        if slot and isinstance(unit, dict):
+            passed = not unit.get("failed")
+            logs["stderr.log"] = log_dir / f"gate-{ordinal:03d}.stderr.log"
+        if not restore_unit(
+            unit, gate, runtime.observation_commit, log_dir, ordinal, passed=passed
         ):
             return False
     gate_result_cache.restore_logs(
         record, {**logs, "junit.xml": junit_path(log_dir, ordinal)}
     )
     shown = display(gate.command)
-    runtime.passed.append(gate)
-    runtime.passed_logs[shown] = stdout
+    if passed:
+        runtime.passed.append(gate)
+        runtime.passed_logs[shown] = stdout
+    else:
+        failure = CandidateFailure(f"closed base failure: {shown}")
+        failure.shown = (shown,)
+        runtime.failed.append(failure)
     gate_seconds.append((0.0, shown))
     runtime.ok(f"gate reused {key} from {record['path']}: {shown}")
     return True
@@ -2955,7 +3065,9 @@ def _run_executor_block(
     gates = [
         (ordinal, gate)
         for ordinal, gate in gates
-        if not _reuse_pass(ordinal, gate, keys[ordinal], runtime, gate_seconds, log_dir)
+        if not _reuse_result(
+            ordinal, gate, keys[ordinal], runtime, gate_seconds, log_dir
+        )
     ]
     if not gates:
         return

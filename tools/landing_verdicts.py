@@ -227,6 +227,28 @@ def needs_comparison(git: Git, base: str) -> bool:
     )
 
 
+def _base_parts(gate: SelectedGate, repo: Path, cases: int) -> Iterable[SelectedGate]:
+    from tools.molt_dev_gates import LOCAL_CARGO_GATE_BYTES, gate_runs_pytest
+    from tools.proof_command_argv import pytest_allocation_request, with_pytest_options
+
+    if not gate_runs_pytest(gate, repo=repo):
+        yield gate
+        return
+    _, memory, _ = pytest_allocation_request(gate.argv, root=repo)
+    # Seven 17-minute builds in one serial cohort exceeded the 90-minute
+    # deadline. Spread neighboring cases over eight independent closed runs.
+    count = 8 if memory > LOCAL_CARGO_GATE_BYTES and cases >= 8 else 1
+    collect = with_pytest_options(gate.argv, "--collect-only", "-n", "0", repo=repo)
+    for index in range(count):
+        yield replace(
+            gate,
+            command=with_pytest_options(
+                gate.argv, f"--molt-replay-part={index}/{count}", repo=repo
+            ),
+            collection_command=collect,
+        )
+
+
 def compare_selection(
     git: Git,
     *,
@@ -307,7 +329,11 @@ def compare_selection(
                     if collection
                     else None,
                 )
-        paired_gates[parent] = gate
+        cases = sum(
+            len(u.passed_tests) + len(u.failures) for u in after if u.gate == gate
+        )
+        for part in _base_parts(parent, git.repo, cases):
+            paired_gates[part] = gate
     # A deleted file cannot occur in the candidate's collection. Run its real
     # parent tests too, including parameter IDs no longer in a surviving file.
     old = uncovered_red_failures(
@@ -324,9 +350,16 @@ def compare_selection(
             if old:
                 _, config = landing_gate_config(git, root, base)
                 replay.extend(
-                    g.bind_backend_profile(LandingMode.PRESUBMIT.backend_cargo_profile)
+                    part
                     for g in red_failure_gates(old, config, upstream_commit=base)
-                    if g not in replay
+                    for part in _base_parts(
+                        g.bind_backend_profile(
+                            LandingMode.PRESUBMIT.backend_cargo_profile
+                        ),
+                        root,
+                        0,
+                    )
+                    if part not in replay
                 )
             baseline = precheck_landing(
                 type(git)(root),
@@ -621,7 +654,7 @@ def _write_unit(
     record = {
         "commit": commit,
         "gate": gate.record(),
-        "cell": _execution_cell(gate),
+        "cell": execution_cell(gate),
         "kind": kind,
         "failed": failures,
         "passed": called,
@@ -632,7 +665,7 @@ def _write_unit(
     )
 
 
-def _execution_cell(gate: SelectedGate) -> str:
+def execution_cell(gate: SelectedGate) -> str:
     from molt.native_target import resolve_native_target_spec
 
     return json.dumps(
@@ -645,15 +678,24 @@ def _execution_cell(gate: SelectedGate) -> str:
     )
 
 
-def restore_pass_unit(
-    record: object, gate: SelectedGate, commit: str, directory: Path, ordinal: int
+def restore_unit(
+    record: object,
+    gate: SelectedGate,
+    commit: str,
+    directory: Path,
+    ordinal: int,
+    *,
+    passed: bool,
 ) -> bool:
     """A shared result key alone cannot prove execution on this exact revision."""
     from molt.file_publication import atomic_write_bytes
 
     if not isinstance(record, dict) or record.get("commit") != commit:
         return False
-    if record.get("failed") != [] or record.get("cell") != _execution_cell(gate):
+    failed = record.get("failed")
+    if not isinstance(failed, list) or bool(failed) == passed:
+        return False
+    if record.get("cell") != execution_cell(gate):
         return False
     called = record.get("passed")
     if not isinstance(called, list) or not all(
@@ -664,6 +706,10 @@ def restore_pass_unit(
         if SelectedGate.from_record(record["gate"]) != gate:
             return False
         FailureKind(record["kind"])
+        for subject, observation in failed:
+            if not isinstance(subject, str) or not subject:
+                return False
+            _read_observation(observation)
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
     atomic_write_bytes(

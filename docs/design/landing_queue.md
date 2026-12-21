@@ -342,6 +342,21 @@ checkout of its exact upstream commit under the same landing deadline.
 The same worker controller writes both sides' observations. A cached pass
 can serve a comparison only with its closed observation for the exact
 commit, gate and execution cell. A missing observation requires execution.
+
+Base replay retains the latest closed result per gate and cell in the gate
+cache, separate from ordinary passes. Its key binds the exact upstream and
+worker controller commits, toolchain fingerprints and the base collection.
+A failure remains a failure. Interrupted attempts, partial reports and
+mutable product producers cannot supply a cached observation.
+
+ARM replay 72e6b0f5 used roughly 17 minutes per build and reached only the
+fifth build before the shared deadline. Base pytest cohorts with at least
+eight observed candidate cases and a worker larger than a Cargo gate use
+eight strides of the sorted base node IDs. Seven known build cases then
+fall into groups of at most two. Each stride closes under its own guard.
+Every attempt recollects the base, and every executed stride checks the
+same inventory digest. All strides must report before comparison. The
+5,400 second deadline applies to each attempt.
 Include the base tests of deleted files and the old cases in edited files.
 An unrelated postsubmit failure does not expand the selection. Main moving
 invalidates the comparison.

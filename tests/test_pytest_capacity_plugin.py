@@ -477,6 +477,28 @@ def test_a_continuation_with_nothing_left_passes(
     assert code == 0, output
 
 
+def test_base_strides_cover_exactly_one_stable_collection(tmp_path: Path) -> None:
+    inventory = tmp_path / "inventory"
+    code, _, log = _select(
+        tmp_path, "collect", "--collect-only", f"--molt-replay-inventory={inventory}"
+    )
+    assert code == 0, log
+    digest = f"--molt-replay-digest={inventory.read_text(encoding='ascii')}"
+    for attempt, index in enumerate((0, 1, 0)):
+        code, results, log = _select(
+            tmp_path,
+            f"part-{attempt}",
+            f"--molt-replay-part={index}/2",
+            digest,
+        )
+        assert code == 0, log
+        assert results and set(results) == set(sorted(ALL_NODES)[index::2])
+    code, _, log = _select(
+        tmp_path, "changed", "--molt-replay-part=0/2", digest, "-k", "test_param"
+    )
+    assert code != 0 and "base collection changed" in log
+
+
 def test_run_nodes_keeps_only_the_listed_ids(tmp_path: Path) -> None:
     listed = ["test_sel.py::test_a", "test_sel.py::test_param[x::y]"]
     code, outcomes, output = _select(

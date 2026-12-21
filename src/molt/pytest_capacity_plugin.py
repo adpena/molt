@@ -40,6 +40,7 @@ and a worker with no process handle each record why the status is unknown.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -83,6 +84,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         ),
     )
     group = parser.getgroup("molt-capacity")
+    group.addoption("--molt-replay-part", metavar="INDEX/COUNT")
+    group.addoption("--molt-replay-inventory", type=Path)
+    group.addoption("--molt-replay-digest")
     group.addoption(
         "--molt-run-nodes",
         default=None,
@@ -255,6 +259,27 @@ def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
     _select_nodes(config, items)
+    inventory = config.getoption("molt_replay_inventory")
+    part = config.getoption("molt_replay_part")
+    if inventory is not None or part is not None:
+        nodes = sorted(item.nodeid for item in items)
+        if not nodes or len(set(nodes)) != len(nodes):
+            raise pytest.UsageError("base comparison requires distinct collected nodes")
+        digest = hashlib.sha256(json.dumps(nodes).encode()).hexdigest()
+        if inventory is not None:
+            if not config.option.collectonly:
+                raise pytest.UsageError("replay inventory requires collection")
+            inventory.write_text(digest, encoding="ascii")
+        if part is not None:
+            if config.getoption("molt_replay_digest") != digest:
+                raise pytest.UsageError("base collection changed during replay")
+            index, count = map(int, part.split("/"))
+            if not 0 <= index < count <= len(nodes):
+                raise pytest.UsageError("invalid base comparison partition")
+            chosen = set(nodes[index::count])
+            dropped = [item for item in items if item.nodeid not in chosen]
+            items[:] = [item for item in items if item.nodeid in chosen]
+            config.hook.pytest_deselected(items=dropped)
     workerinput = getattr(config, "workerinput", None)
     if workerinput is None or not workerinput.get(_LONG_POLES_FIRST, False):
         return
