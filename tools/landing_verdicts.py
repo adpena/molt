@@ -27,6 +27,7 @@ from tools.molt_dev_policy import (
 )
 
 if TYPE_CHECKING:
+    from tools.finding_status import RetiredTest
     from tools.molt_dev import Git
     from tools.molt_dev_queue import RedVerdict
 
@@ -157,9 +158,13 @@ class Retirement:
     finding: str
     source: str
     commit: str
+    replacement: str | None = None
+    mechanism: str | None = None
 
 
-def _owner_rulings(git: Git, commit: str) -> dict[str, tuple[str, frozenset[str]]]:
+def _owner_rulings(
+    git: Git, commit: str
+) -> dict[str, tuple[str, tuple[RetiredTest, ...]]]:
     from tools.finding_status import LEDGER_PATH, project
 
     result = git._run(["show", f"{commit}:{LEDGER_PATH}"], check=False)
@@ -176,12 +181,18 @@ def _owner_rulings(git: Git, commit: str) -> dict[str, tuple[str, frozenset[str]
 
 
 def absent_tests(
-    git: Git, base: str, head: str, verdict: RedVerdict | None
+    git: Git,
+    base: str,
+    head: str,
+    verdict: RedVerdict | None,
+    *,
+    missing_passes: frozenset[str] = frozenset(),
 ) -> dict[str, Retirement | None]:
     """Collection establishes absence. Only the base can grant retirement."""
     if verdict is None or verdict.commit != base:
         return {}
     names = {f.name for f in verdict.failures if f.kind is FailureKind.TEST}
+    names.update(missing_passes)
     absent: dict[str, Retirement | None] = dict.fromkeys(
         names.difference(live_red_tests(git, head, sorted(names)))
     )
@@ -190,11 +201,11 @@ def absent_tests(
 
     current = _owner_rulings(git, head)
     rulings = {
-        key: ids
-        for key, (text, ids) in _owner_rulings(git, base).items()
-        if current.get(key) == (text, ids) and ids.intersection(absent)
+        key: [case for case in cases if case.node in absent]
+        for key, (text, cases) in _owner_rulings(git, base).items()
+        if current.get(key) == (text, cases)
     }
-    if not rulings:
+    if not any(rulings.values()):
         return absent
     history = git._run(
         [
@@ -207,7 +218,7 @@ def absent_tests(
     for line in history.stdout.splitlines():
         commit, _, cited = line.partition("\t")
         for key in cited.split(","):
-            ids = rulings.get(key, frozenset()).intersection(absent)
+            ids = rulings.get(key, [])
             if not ids:
                 continue
 
@@ -222,10 +233,14 @@ def absent_tests(
             removed_here = (
                 changed(parent, commit) - changed(base, parent) - changed(commit, head)
             )
-            for name in ids:
-                path = name.partition("::")[0]
+            for case in ids:
+                path = case.node.partition("::")[0]
                 if path in removed_here:
-                    absent[name] = Retirement(key, path, commit)
+                    if absent[case.node] is not None:
+                        return dict.fromkeys(absent)
+                    absent[case.node] = Retirement(
+                        key, path, commit, case.replacement, case.mechanism
+                    )
     return absent
 
 
@@ -283,7 +298,6 @@ def compare_selection(
         uncovered_red_failures,
     )
     from tools.molt_dev_precheck import Replay, precheck_landing
-    from tools.molt_dev_queue import RedVerdict
 
     if incomplete or remaining_seconds <= 0:
         return Decision(Outcome.UNDECIDED, "incomplete candidate comparison")
@@ -415,6 +429,20 @@ def compare_selection(
     for gate in replay:
         if not any(u.gate == gate for u in before):
             return Decision(Outcome.UNDECIDED, "missing base execution")
+    return _compare_observations(git, base, head, paired_gates, before, after, failed)
+
+
+def _compare_observations(
+    git: Git,
+    base: str,
+    head: str,
+    paired_gates: Mapping[SelectedGate, SelectedGate],
+    before: Sequence[Unit],
+    after: Sequence[Unit],
+    failed: Sequence[SelectedGate],
+) -> Decision:
+    from tools.molt_dev_queue import RedVerdict
+
     for gate, candidate in paired_gates.items():
         a = {u.cell for u in before if u.gate == gate}
         b = {u.cell for u in after if u.gate == candidate}
@@ -445,14 +473,44 @@ def compare_selection(
         for f in u.failures
     }
     verdict = RedVerdict(base, tuple(failures.values()), tuple(failures))
-    absent = absent_tests(git, base, head, verdict)
+    pairs = []
+    missing: set[str] = set()
     for prior in before:
         candidate_gate = paired_gates.get(prior.gate, prior.gate)
         paired = [u for u in after if u.gate == candidate_gate and u.cell == prior.cell]
-        if paired and prior.passed_tests.difference(*(u.passed_tests for u in paired)):
-            return Decision(
-                Outcome.UNDECIDED, "previously passing cases did not pass again"
+        lost = prior.passed_tests.difference(*(u.passed_tests for u in paired))
+        if lost and not prior.gate.pytest:
+            return Decision(Outcome.UNDECIDED, "previously passing programs missing")
+        missing.update(lost)
+        pairs.append((prior, paired, lost))
+    absent = absent_tests(git, base, head, verdict, missing_passes=frozenset(missing))
+    accepted: list[str] = []
+    for prior, paired, lost in pairs:
+        for name in sorted(lost):
+            proof = absent.get(name)
+            if not proof or not (proof.replacement or proof.mechanism):
+                return Decision(
+                    Outcome.UNDECIDED, f"previously passing case missing: {name}"
+                )
+            accepted.append(
+                f"{name} on {prior.cell} under {proof.finding} at {proof.commit} "
+                + (
+                    f"renamed to {proof.replacement}"
+                    if proof.replacement
+                    else f"deleted with {proof.mechanism}"
+                )
             )
+        for name in lost.union(f.subject for f in prior.failures):
+            proof = absent.get(name)
+            if (
+                proof
+                and proof.replacement
+                and not any(proof.replacement in u.passed_tests for u in paired)
+            ):
+                return Decision(
+                    Outcome.UNDECIDED,
+                    f"replacement did not pass on the original command and cell: {proof.replacement}",
+                )
         for failure in prior.failures:
             if absent.get(failure.subject) is None and not any(
                 u.covers(failure) for u in paired
@@ -461,6 +519,8 @@ def compare_selection(
                     Outcome.UNDECIDED,
                     "missing same-command result on the original cell",
                 )
+    for message in accepted:
+        print(f"Accepted prior pass retirement: {message}")
     return decide(
         base=base,
         verdict=verdict,

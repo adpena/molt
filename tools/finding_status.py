@@ -50,6 +50,13 @@ _KEY_RE = re.compile(r"(?P<prefix>HF-F?|V1-)(?P<number>\d+)(?P<rest>(?: \([^)|]*
 
 
 @dataclass(frozen=True, slots=True)
+class RetiredTest:
+    node: str
+    replacement: str | None
+    mechanism: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class FindingRow:
     """One ledger row and the state its section gives it."""
 
@@ -61,7 +68,7 @@ class FindingRow:
     finding: str
     evidence: str
     # A mechanism may retire while the rest of the finding remains open.
-    retired_by_owner: frozenset[str] = frozenset()
+    retired_by_owner: tuple[RetiredTest, ...] = ()
 
 
 class FamilyStratum(StrEnum):
@@ -403,8 +410,14 @@ def project(text: str) -> FindingStatus:
                 renamed_from=renamed["id"] if renamed is not None else None,
                 finding=row_cells[1] if len(row_cells) > 1 else "",
                 evidence=evidence,
-                retired_by_owner=frozenset(
-                    re.findall(r"retired-test `([^`]+::[^`]+)`", evidence)
+                retired_by_owner=tuple(
+                    RetiredTest(*match.groups())
+                    for match in re.finditer(
+                        r"retired-test `([^`]+::[^`]+)`"
+                        r"(?: renamed to `([^`]+::[^`]+)` with the same assertions"
+                        r"| deleted with `([^`]+)`)?",
+                        evidence,
+                    )
                 ),
             )
         )

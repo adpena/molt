@@ -725,15 +725,19 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     owner = "src/molt/retired.py"
     gone = "tests/test_gone.py"
     module = "tests/test_kept.py"
-    source = "import pytest\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_param(x):\n    pass\n"
+    source = "import pytest\n\n@pytest.mark.parametrize('x', [1, 2, 3])\ndef test_param(x):\n    pass\n"
+    old, new = (f"{module}::test_param[{n}]" for n in (3, 4))
     files = {
-        str(
-            LEDGER_PATH
-        ): f"## Open\n\n| HF-1 | feature | retired-test `{gone}::test_gone`. |\n",
+        str(LEDGER_PATH): (
+            f"## Open\n\n| HF-1 | feature | retired-test `{gone}::test_gone`. "
+            f"retired-test `{gone}::test_obsolete` deleted with `{owner}`. "
+            f"retired-test `{old}` renamed to `{new}` with the same assertions. |\n"
+        ),
         owner: "def value(): return 1\n",
         gone: (
             "def test_gone():\n    from molt.retired import value\n    assert value() == 1\n"
             "def test_unrelated():\n    pass\n"
+            "def test_obsolete():\n    from molt.retired import value\n    assert value()\n"
         ),
         module: source,
     }
@@ -745,7 +749,7 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     git = drv.Git(work)
     base = git.head_sha()
     _git(work, "rm", "-q", owner, gone)
-    (work / module).write_text(source.replace("[1, 2]", "[1]"), encoding="utf-8")
+    (work / module).write_text(source.replace("[1, 2, 3]", "[1, 4]"), encoding="utf-8")
     broken = "tests/test_broken.py"
     (work / broken).write_text("import missing_module_x\n", encoding="utf-8")
     _git(work, "add", "--", module, broken)
@@ -766,6 +770,41 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
         removed[1]: None,
         removed[2]: None,
     }
+
+    gate = SelectedGate(("python", "-m", "pytest", "tests"), ("python",), pytest=True)
+
+    def compare(
+        previous: str, passed: str | None, *, failing: bool = False
+    ) -> admission.Decision:
+        failures = (
+            frozenset({admission.FailureId(FailureKind.TEST, new, "arm", "trace")})
+            if failing
+            else frozenset()
+        )
+        prior = admission.Unit(gate, "arm", frozenset(), frozenset({previous}))
+        candidate = admission.Unit(
+            gate, "arm", failures, frozenset({passed}) if passed else frozenset()
+        )
+        return admission._compare_observations(
+            git,
+            base,
+            head,
+            {gate: gate},
+            [prior],
+            [candidate],
+            [gate] if failing else [],
+        )
+
+    assert compare(removed[0], new).outcome is admission.Outcome.UNDECIDED
+    assert compare(removed[1], new).outcome is admission.Outcome.UNDECIDED
+    assert compare(removed[2], new).outcome is admission.Outcome.UNDECIDED
+    assert compare(old, None).outcome is admission.Outcome.UNDECIDED
+    assert compare(old, None, failing=True).outcome is admission.Outcome.REFUSED
+    assert compare(kept[0], new).outcome is admission.Outcome.UNDECIDED
+    assert compare(f"{gone}::test_obsolete", None).outcome is admission.Outcome.LANDED
+    assert compare(old, new).outcome is admission.Outcome.LANDED
+    record = capsys.readouterr().out
+    assert old in record and new in record and head in record and "HF-1" in record
 
 
 def test_postsubmit_names_failing_tests_by_collected_id_minus_retried_flakes(

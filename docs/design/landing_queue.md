@@ -386,7 +386,14 @@ row must already exist on the base and remain unchanged. The deleting
 commit must cite its finding with a Git trailer such as `Retires: HF-1166`.
 Collection establishes absence. A changed file alone, a related test,
 a self-granted ruling or an uncited deletion leaves the obligation open.
-The receipt records the ruling, test path and deleting commit.
+The receipt records the ruling, test path and deleting commit for a red test.
+A previously passing pytest case requires the same evidence and an explicit
+reason approved by the integrator (owner, 2026-12-21). Follow its quoted ID
+with `deleted with` and the backtick-quoted retired mechanism, or `renamed to`
+and the backtick-quoted new ID followed by `with the same assertions`.
+The replacement must pass on the original command and execution cell.
+The comparison prints each accepted absence. A renamed pass never counts
+as a repaired failure.
 
 A closed differential with a recorded program timeout creates
 a base obligation for that gate on its actual execution cell. A repeat
