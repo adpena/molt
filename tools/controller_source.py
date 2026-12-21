@@ -95,6 +95,23 @@ def controller_for_source(
     root: Path, *, allow_staged: bool = False
 ) -> Controller | None:
     """Admit an existing physical controller; ordinary checkouts return None."""
+    record = _source_record(root, allow_staged=allow_staged)
+    return record[0] if record is not None else None
+
+
+def execution_commit(repo: Path, candidate: str) -> str:
+    """Carry this driver's admitted policy to both sides of a comparison."""
+    record = _source_record(Path(__file__).resolve().parents[1], allow_staged=False)
+    if record is None:
+        # The explicit candidate driver runs directly from a Git checkout.
+        return candidate
+    controller, commit = record
+    if controller_key(repo, commit) != controller.key:
+        raise DriverError("worker controller differs from the pinned driver")
+    return commit
+
+
+def _source_record(root: Path, *, allow_staged: bool) -> tuple[Controller, str] | None:
     root = root.resolve()
     marker = root / RECORD_NAME
     if not marker.is_file():
@@ -128,10 +145,12 @@ def controller_for_source(
             *relative, repository_storage_key(Path(record["common_dir"])), root.name
         ):
             raise ValueError("controller source is outside its typed storage layout")
-        require_git_object_id(record["commit"], label="controller source commit")
+        commit = require_git_object_id(
+            record["commit"], label="controller source commit"
+        )
     except (OSError, ValueError, TypeError) as error:
         raise DriverError(f"cannot admit controller source {root}: {error}") from error
-    return Controller(key=record["key"], root=root)
+    return Controller(key=record["key"], root=root), commit
 
 
 def _admit_source_use(controller: Controller, handle: _FileLockHandle) -> None:

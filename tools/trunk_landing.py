@@ -609,6 +609,7 @@ def landing_request(
     keep_going: bool,
     purpose: FarmPurpose,
     gate_resources: Sequence[GateObservation | None] = (),
+    base_replay: bool = False,
 ) -> dict[str, object]:
     """The selected gates of one exact commit, as the landing executor reads them.
 
@@ -624,6 +625,10 @@ def landing_request(
         "keep_going": keep_going,
         "purpose": purpose.value,
     }
+    if base_replay:
+        if purpose is not FarmPurpose.PRECHECK or not keep_going:
+            raise DriverError("base replay requires a complete precheck")
+        request["base_replay"] = True
     if any(gate_resources):
         if len(gate_resources) != len(gates):
             raise DriverError("gate observations require the ordered selection")
@@ -937,6 +942,7 @@ def run_remote_keep_going(
     config: GateConfig,
     purpose: FarmPurpose,
     limit: RunLimit = RunLimit(),
+    base_replay: bool = False,
 ) -> RemoteRun:
     """Run independent gates on ``host`` after a failure: a red run
     returns its logs and failure so the caller attributes every failing test."""
@@ -947,6 +953,7 @@ def run_remote_keep_going(
         config=config,
         keep_going=True,
         purpose=purpose,
+        base_replay=base_replay,
         limit=limit,
     )
 
@@ -961,6 +968,7 @@ def _remote_run(
     purpose: FarmPurpose,
     expected_seconds: int | None = None,
     limit: RunLimit = RunLimit(),
+    base_replay: bool = False,
 ) -> RemoteRun:
     from molt.disk_capacity import DiskCapacityError
 
@@ -975,6 +983,7 @@ def _remote_run(
             config=config,
             keep_going=keep_going,
             purpose=purpose,
+            base_replay=base_replay,
             expected_seconds=expected_seconds,
             limit=limit,
         )
@@ -1122,6 +1131,7 @@ def _run_remote(
     limit: RunLimit = RunLimit(),
     reclaim_bytes: int | None = None,
     placement: dict | None = None,
+    base_replay: bool = False,
 ) -> RemoteRun:
     from molt.dx import artifact_root
     from tools import trunk_loop
@@ -1158,6 +1168,7 @@ def _run_remote(
         config=config,
         keep_going=keep_going,
         purpose=purpose,
+        base_replay=base_replay,
         gate_resources=gate_resources,
     )
     if reclaim_bytes is not None:
@@ -1294,6 +1305,19 @@ def landing_result(request: dict) -> dict:
         "seconds": [],
         "toolchains": {},
     }
+
+
+def _replay_controller(record: dict) -> str | None:
+    request = record["landing"]
+    if not request.get("base_replay"):
+        return None
+    if (
+        request["base_replay"] is not True
+        or request["purpose"] != FarmPurpose.PRECHECK.value
+        or request["keep_going"] is not True
+    ):
+        raise DriverError("base replay requires a complete precheck")
+    return record["controller_commit"]
 
 
 def execute(
@@ -1438,13 +1462,7 @@ def execute(
                 runtime,
                 receipt_path=output / "proof.json",
                 output_dir=output,
-                base_controller=(
-                    record["controller_commit"]
-                    if purpose is FarmPurpose.PRECHECK
-                    and request["keep_going"]
-                    and record["controller_commit"] != request["commit"]
-                    else None
-                ),
+                base_controller=_replay_controller(record),
                 pytest_timing_dir=staged_pytest_timing_directory(output, env),
                 observations=observations,
                 recover_farm_capacity=recover_farm_capacity

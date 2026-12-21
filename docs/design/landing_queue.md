@@ -339,7 +339,10 @@ red or awaiting a verdict since its last green commit, fast landing and
 the queue select the candidate's affected work once. Static checks must
 pass on the candidate. Run the trials on the candidate and on a detached
 checkout of its exact upstream commit under the same landing deadline.
-The same worker controller writes both sides' observations. A cached pass
+The same worker controller writes both sides' observations. During pinned
+landing the worker runs the admitted driver's commit. The candidate tip
+supplies the Git bundle containing both revisions. The request explicitly
+marks a base replay, including when the base is the controller itself. A cached pass
 can serve a comparison only with its closed observation for the exact
 commit, gate and execution cell. A missing observation requires execution.
 

@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 
@@ -505,7 +506,7 @@ def precheck_landing(
     """
     if isinstance(request, Replay):
         if controller_repo is None:
-            raise ValueError("base replay requires the candidate controller")
+            raise ValueError("base replay requires the candidate repository")
         mode = PrecheckMode.REPAIR
     else:
         controller_repo = repo
@@ -636,8 +637,13 @@ def precheck_landing(
         )
 
         if isinstance(request, Replay):
+            from tools.controller_source import execution_commit
+
             return replace(
-                context, base_controller=type(git)(controller_repo).head_sha()
+                context,
+                base_controller=execution_commit(
+                    controller_repo, type(git)(controller_repo).head_sha()
+                ),
             )
         return context
 
@@ -729,7 +735,10 @@ def precheck_landing(
         trial = [gate for gate in trial if gate not in remote]
         if remote:
             drv._assert_integration_source(git, head)
-            runner = run_remote_keep_going if mode.collect_all else run_remote
+            if isinstance(request, Replay):
+                runner = partial(run_remote_keep_going, base_replay=True)
+            else:
+                runner = run_remote_keep_going if mode.collect_all else run_remote
             try:
                 # The worker's observation protocol belongs to the controller.
                 # The separately pinned head selects the tested source tree.

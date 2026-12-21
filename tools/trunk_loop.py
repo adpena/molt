@@ -1782,6 +1782,26 @@ def add_cost_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _launch_sources(repo: Path, subject: str, *, integration: bool) -> tuple[str, str]:
+    """Select a bundle tip covering both worktrees and the policy to execute."""
+    tip = exact_commit("HEAD", repo)
+    if checked(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"]
+    ):
+        raise ValueError("commit controller changes before a farm run")
+    controller = tip
+    if integration:
+        from tools.controller_source import execution_commit
+
+        controller = execution_commit(repo, tip)
+    for revision in dict.fromkeys((subject, controller)):
+        if revision != tip:
+            checked(
+                ["git", "-C", str(repo), "merge-base", "--is-ancestor", revision, tip]
+            )
+    return tip, controller
+
+
 def start(
     args: argparse.Namespace,
     *,
@@ -1793,23 +1813,15 @@ def start(
         args.inventory, args.host, args.cell, landing=landing is not None
     )
     subject = exact_commit(args.commit, repo)
-    controller = exact_commit("HEAD", repo)
-    # The controller must be committed: copying dirty source would make the
-    # worker identity fictional. Test the clean named controller, not a tar overlay.
-    if checked(
-        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"]
-    ):
-        raise ValueError("commit controller changes before a farm run")
-    checked(
-        [
-            "git",
-            "-C",
-            str(repo),
-            "merge-base",
-            "--is-ancestor",
-            subject,
-            controller,
-        ]
+    tip, controller = _launch_sources(
+        repo,
+        subject,
+        integration=landing is not None
+        and landing["purpose"]
+        in (
+            cross.FarmPurpose.LANDING.value,
+            cross.FarmPurpose.PRECHECK.value,
+        ),
     )
     transport = cross.SSHTransport(host)
     checkout, control = host_paths(host, transport._nonce)
@@ -1938,6 +1950,7 @@ def start(
                 run_root,
                 repo,
                 landing,
+                tip,
             )
         except BaseException as exc:
             # No worker was launched: the run is over, with its reason.
@@ -1996,20 +2009,20 @@ def start(
 
 
 def source_bundle_base(
-    repo: Path, host: cross_run.Host, transport: cross_run.SSHTransport, controller: str
+    repo: Path, host: cross_run.Host, transport: cross_run.SSHTransport, tip: str
 ) -> str | None:
     from tools.molt_dev_queue import LAST_GREEN_REF
 
-    # Both subject and controller are served by the controller's history.
+    # The transport tip contains both the subject and the controller.
     # The host can have objects past its checkout HEAD from earlier runs.
     git = ["git", "-C", str(repo)]
-    parent = checked([*git, "rev-list", "--parents", "-1", controller]).split()[1:2]
+    parent = checked([*git, "rev-list", "--parents", "-1", tip]).split()[1:2]
     green = checked(
         [
             *git,
             "for-each-ref",
             "--merged",
-            controller,
+            tip,
             "--format=%(refname) %(objectname)",
             LAST_GREEN_REF,
         ]
@@ -2019,7 +2032,7 @@ def source_bundle_base(
         for row in green
         if row.startswith(LAST_GREEN_REF + " ")
     ]
-    candidates = [controller, *parent, *qualified]
+    candidates = [tip, *parent, *qualified]
     remote = transport.shell_command(
         remote_argv(
             host,
@@ -2039,7 +2052,7 @@ def source_bundle_base(
         raise ValueError("cannot bind canonical checkout donor")
     if any(revision not in candidates for revision in remote[1:]):
         raise ValueError("host reported an unexpected Git donor")
-    if controller in remote:
+    if tip in remote:
         return None
     base = next((revision for revision in candidates if revision in remote), remote[0])
     checked([*git, "cat-file", "-e", base + "^{commit}"])
@@ -2055,6 +2068,7 @@ def _prepare_launch(
     run_root: Path,
     repo,
     landing,
+    tip: str,
 ) -> str:
     """Everything before the launch command; returns the launch script."""
     from concurrent.futures import ThreadPoolExecutor
@@ -2065,7 +2079,7 @@ def _prepare_launch(
     # Independent remote calls (the stage, the host's Git donor) run together.
     with ThreadPoolExecutor(max_workers=2) as pool:
         stage = pool.submit(transport.prepare)
-        donor = pool.submit(source_bundle_base, repo, host, transport, controller)
+        donor = pool.submit(source_bundle_base, repo, host, transport, tip)
         stage.result()
         base = donor.result()
     bundle: Path | None = None
