@@ -328,14 +328,14 @@ def test_doctor_requires_both_the_build_and_the_pinned_lib_bytes(
         lambda *_: uv_environment._ManagedPython(tmp_path, tmp_path / "Lib"),
     )
     marker = tmp_path / "BUILD"
-    marker.write_text(build.build)
+    marker.write_text(build.build, encoding="utf-8")
     source.write_bytes(data)
     assert "1 pinned Lib" in uv_environment.verify_pinned_python(tmp_path)
     source.write_bytes(data.replace(b"26.2.2", b"26.3"))
     with pytest.raises(UvEnvironmentError, match="pinned source changed for ensurepip"):
         uv_environment.verify_pinned_python(tmp_path)
     source.write_bytes(data)
-    marker.write_text("20261110")
+    marker.write_text("20261110", encoding="utf-8")
     with pytest.raises(UvEnvironmentError, match="expected build 20261026"):
         uv_environment.verify_pinned_python(tmp_path)
 
