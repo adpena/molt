@@ -70,7 +70,7 @@ def test_message_file_mode_fails_closed_on_attribution(tmp_path: Path) -> None:
     dirty.write_text(f"Fix the parser\n\n{TRAILER}\n", encoding="utf-8")
 
     assert policy.main(["--message-file", str(clean)]) == 0
-    assert policy.main(["--message-file", str(dirty)]) == 1
+    assert policy.main(["--message-file", str(dirty)]) == 65
 
 
 def test_range_mode_reports_only_attributed_commits(

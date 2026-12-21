@@ -366,7 +366,7 @@ def test_hook_rejects_wrong_platform_interpreter_without_uv_fallback(
         capture=capture,
     )
 
-    assert completed.returncode == 1
+    assert completed.returncode == 0
     assert "provision the common checkout's platform-native uv environment" in (
         completed.stderr
     )
@@ -456,16 +456,36 @@ def test_commit_msg_hook_refuses_before_stamping_a_rejected_message(
 ) -> None:
     worktree, main, fake_bin, capture = _hook_fixture(tmp_path)
     _native_python_stub(main)
-    _write_executable(fake_bin / "uv", "#!/usr/bin/env bash\nexit 7\n")
+    # Run the actual checker with the test interpreter in place of uv.
+    shutil.copyfile(
+        HOOKS_DIR.parent / "tools/check_commit_attribution.py",
+        worktree / "tools/check_commit_attribution.py",
+    )
+    _write_executable(
+        fake_bin / "uv",
+        f'#!/usr/bin/env bash\nshift 7\nexec "{Path(sys.executable).as_posix()}" "$@"\n',
+    )
     message = worktree / ".git" / "COMMIT_EDITMSG"
-    before = message.read_text(encoding="utf-8")
+    before = "Feature\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n"
+    message.write_text(before, encoding="utf-8")
 
     completed = _run_hook(
         worktree=worktree, main=main, fake_bin=fake_bin, capture=capture
     )
 
-    assert completed.returncode == 7
+    assert completed.returncode == 1
+    assert "must not attribute" in completed.stderr
     assert message.read_text(encoding="utf-8") == before
+
+    # A failed launcher must not masquerade as an attribution match.
+    _write_executable(fake_bin / "uv", "#!/usr/bin/env bash\nexit 1\n")
+    message.write_text("Feature\n", encoding="utf-8")
+    unavailable = _run_hook(
+        worktree=worktree, main=main, fake_bin=fake_bin, capture=capture
+    )
+    assert unavailable.returncode == 0
+    assert "attribution check unavailable" in unavailable.stderr
+    assert len(_change_ids(message.read_text(encoding="utf-8"))) == 1
 
 
 def test_hooks_path_warning_only_when_it_shadows_another_directory(

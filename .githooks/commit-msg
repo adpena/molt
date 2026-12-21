@@ -11,14 +11,25 @@
 # `tools/molt_dev.py integrate` rewrites the citation to the landed commit id.
 set -uo pipefail
 
-repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+repo_root="$(git rev-parse --show-toplevel)" || exit 0
 checker="$repo_root/tools/check_commit_attribution.py"
 launch="$repo_root/.githooks/molt-hook-launch.sh"
-[ -f "$checker" ] && [ -f "$launch" ] || exit 0
+# Only a positive match (EX_DATAERR) refuses the message. The independent
+# landing check still runs when the local policy checker is unavailable.
+if [ ! -f "$checker" ]; then
+  echo "commit-msg: missing attribution checker $checker" >&2
 # shellcheck source=molt-hook-launch.sh
-. "$launch" || exit 1
-
-molt_hook_uv_python commit-msg "$checker" --message-file "$1" || exit $?
+elif ! . "$launch"; then
+  echo "commit-msg: cannot load $launch" >&2
+elif molt_hook_uv_python commit-msg "$checker" --message-file "$1"; then
+  :
+else
+  status=$?
+  if [ "$status" -eq 65 ]; then
+    exit 1
+  fi
+  echo "commit-msg: attribution check unavailable (exit $status)" >&2
+fi
 
 case "$(sed -n '1p' "$1")" in
   fixup!* | squash!* | amend!*) exit 0 ;; # folded into another commit

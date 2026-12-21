@@ -8,7 +8,7 @@ authority for that rule; the `commit-msg` hook and the `repository_policy`
 proof-plan family both run it.
 
 Modes (exactly one):
-  --message-file PATH   check one message file (the git `commit-msg` hook)
+  --message-file PATH   check one message file (exit 65 on a policy violation)
   --range BASE..HEAD    check every commit in a revision range
   --introduced          check the commits this change introduces: the current
                         GitHub Actions event's commits in CI, otherwise the
@@ -199,7 +199,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.message_file is not None:
         message = args.message_file.read_text(encoding="utf-8", errors="replace")
-        return _report([Violation(None, line) for line in attribution_lines(message)])
+        # EX_DATAERR distinguishes a rejected message from a launcher error
+        # or unhandled Python exception (exit 1), including on Windows.
+        violations = [Violation(None, line) for line in attribution_lines(message)]
+        return 65 if _report(violations) else 0
     if args.revision_range is not None:
         revisions = [args.revision_range]
     else:
