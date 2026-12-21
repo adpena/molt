@@ -117,10 +117,11 @@ a ledger finding is open.
    unrelated WIP. Worktree age, counts,
    and other checkouts' state do not block an independently complete landing.
    Install managed hooks with **`python tools/install_git_hooks.py`**. The installer
-   retains the commit-attribution hook and retires the obsolete Molt pre-push
-   hook, restoring preserved foreign hooks; `--check` verifies this state. It
-   uses the common Git hooks directory, without enabling `core.hooksPath` or the
-   unrelated pre-commit type-check. `tools/molt_dev.py integrate` runs the selected canonical gates in an
+   protects the primary checkout from direct commits, checks commit attribution
+   and verifies the landing receipt before a main push. Commit in a linked lane.
+   The primary checkout follows main by fast-forward. The installer chains foreign
+   hooks in the common Git hooks directory and leaves `core.hooksPath` alone.
+   Use `--check` to verify installation. `tools/molt_dev.py integrate` runs the selected canonical gates in an
    exclusive clean checkout and publishes the captured commit. Canonical CI
    checks the same generated projections. Explicit proof-plan tiers remain available. Molt installs no
    global hygiene or live-working-tree generator gate at push time.

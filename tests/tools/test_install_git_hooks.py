@@ -2,8 +2,8 @@
 
 Pins the invariants that keep the gate deployable without breaking commits:
 idempotence, --check semantics, foreign-hook preservation+chaining, uninstall
-restore, and that we install into .git/hooks (NOT via core.hooksPath, which would
-enable the pre-existing pre-commit type-check and block every commit).
+restore, and installation in the shared hook directory without changing
+core.hooksPath.
 """
 
 from __future__ import annotations

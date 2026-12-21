@@ -4244,14 +4244,66 @@ def test_default_ci_python_version_comes_from_single_file() -> None:
         )
 
 
-def test_repo_githook_delegates_to_pre_commit_authority() -> None:
-    hook_text = _read(".githooks/pre-commit")
+def test_repo_githook_delegates_to_pre_commit_authority(tmp_path: Path) -> None:
+    import sys
 
-    assert (
-        "uv run --no-project python -B tools/venv_exec.py pre-commit run --hook-stage pre-commit"
-        in hook_text
+    from tests.process_guard_common import run_guarded_test_process
+
+    hook = _read(".githooks/pre-commit")
+    assert "tools/secret_guard.py" not in hook
+    argv = shlex.split(hook.split("exec ", 1)[1])
+    assert argv[:-1] == [
+        "uv",
+        "run",
+        "--no-project",
+        "python",
+        "-B",
+        "tools/venv_exec.py",
+        "python",
+        "-B",
+        "-c",
+    ]
+    # Exercise the installed policy body against Git, including a detached
+    # primary and a linked checkout whose branch happens to be named main.
+    primary = tmp_path / "primary checkout"
+    linked = tmp_path / "linked checkout"
+    run_guarded_test_process(
+        ["git", "init", "-q", "-b", "seed", str(primary)], check=True
     )
-    assert "tools/secret_guard.py" not in hook_text
+    run_guarded_test_process(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "seed",
+            "--allow-empty",
+        ],
+        cwd=primary,
+        check=True,
+    )
+    run_guarded_test_process(["git", "switch", "--detach"], cwd=primary, check=True)
+    run_guarded_test_process(
+        ["git", "worktree", "add", "-b", "main", str(linked)], cwd=primary, check=True
+    )
+    for checkout in (primary, linked):
+        result = run_guarded_test_process(
+            [sys.executable, "-B", "-c", argv[-1]],
+            cwd=checkout,
+            env={
+                **os.environ,
+                "PYTHONPATH": os.pathsep.join((str(REPO_ROOT), str(REPO_ROOT / "src"))),
+            },
+            check=False,
+        )
+        if checkout == primary:
+            assert result.returncode == 1
+            assert "primary checkout is fast-forward only" in result.stderr
+        else:
+            assert result.returncode == 0, result.stderr
 
 
 def test_ci_clippy_failures_are_not_swallowed() -> None:

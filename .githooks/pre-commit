@@ -1,4 +1,16 @@
 #!/usr/bin/env bash
+# molt-primary-checkout-hook v1
 set -euo pipefail
 
-exec uv run --no-project python -B tools/venv_exec.py pre-commit run --hook-stage pre-commit
+# Hooks are shared with older lanes. Use the same Git authority as landing.
+exec uv run --no-project python -B tools/venv_exec.py python -B -c '
+from pathlib import Path
+from tools.molt_dev import Git, _main_worktree
+
+checkout = Path.cwd()
+primary = _main_worktree(Git(checkout))
+if primary is None:
+    raise SystemExit("pre-commit: cannot identify the primary checkout")
+if primary.samefile(checkout):
+    raise SystemExit("pre-commit: the primary checkout is fast-forward only. Commit in a linked lane.")
+'

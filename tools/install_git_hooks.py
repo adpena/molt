@@ -4,6 +4,7 @@
 Installs each managed hook from ``.githooks/`` into the git *common* hooks dir,
 so it fires in the checkout AND every linked worktree:
 
+  * ``pre-commit`` — the primary checkout follows main by fast-forward only.
   * ``commit-msg`` — the commit-attribution policy (no Claude attribution);
                      CI enforces the same rule over every pushed range.
   * ``pre-push``   — refuses a main update without a landing receipt for the
@@ -19,10 +20,8 @@ every worktree shares:
                       (``.gitattributes`` names it; ``.githooks/molt-ledger-merge``
                       runs ``tools/ledger_merge.py``).
 
-Why not ``core.hooksPath=.githooks``? That would ALSO enable ``.githooks/pre-commit``
-(a project type-check with pre-existing diagnostics), which would block every
-commit for every agent. So this installer wires ONLY the managed hooks, straight
-into ``<git-common-dir>/hooks/``.
+Install into the common hooks directory to preserve and chain existing
+hooks without changing ``core.hooksPath``.
 
 The obsolete drift-gate pre-push hook stays retired: its entry runs first and
 removes only a hook carrying its own marker, restoring any preserved foreign
@@ -91,6 +90,7 @@ HOOKS: tuple[ManagedHook, ...] = (
         "main landing receipt check",
         reads_stdin=True,
     ),
+    ManagedHook("pre-commit", "molt-primary-checkout-hook", "primary checkout policy"),
     ManagedHook(
         "commit-msg", "molt-commit-attribution-hook", "commit attribution policy"
     ),
@@ -274,7 +274,7 @@ def _install_hook(
 
     target.write_text(want, encoding="utf-8", newline="\n")
     _make_executable(target)
-    # Belt-and-suspenders: do NOT let core.hooksPath shadow us into the broken pre-commit.
+    # A different hooksPath shadows the common hooks directory.
     hp = _COMMANDS.run(
         ["git", "config", "--get", "core.hooksPath"],
         cwd=str(repo_root),
@@ -288,8 +288,7 @@ def _install_hook(
     if hp and (repo_root / hp).resolve() != hooks.resolve():
         note = (
             f"\n  WARNING: core.hooksPath={hp} is set — it shadows {target}. "
-            "Unset it (git config --unset core.hooksPath) so the managed hooks fire "
-            "and the pre-existing pre-commit type-check stays off."
+            "Use the common hooks directory for the managed hooks to run."
         )
     print(f"installed {hook.name} {hook.purpose} -> {target}{note}")
     return 0
