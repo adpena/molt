@@ -13479,6 +13479,23 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(cargo) == "a"
     states["a"] = replace(room, busy_slots=(0,), queued=1)
     assert pick(cargo) == "b"
+    # A freshly loaded candidate host must not lose its replay to an idle peer.
+    with pytest.raises(trunk_landing.FarmHeld, match="replay host a"):
+        trunk_landing.place_run(
+            tmp_path, FarmPurpose.PRECHECK, [cargo], replay_host="a"
+        )
+    with pytest.raises(trunk_landing.DriverError, match="replay host gone"):
+        trunk_landing.place_run(
+            tmp_path, FarmPurpose.PRECHECK, [cargo], replay_host="gone"
+        )
+    states["a"] = replace(room, load_milli=9000)
+    assert (
+        trunk_landing.place_run(
+            tmp_path, FarmPurpose.PRECHECK, [cargo], replay_host="a"
+        )[0]
+        == "a"
+    )
+    states["a"] = replace(room, busy_slots=(0,), queued=1)
     assert pick(python) == "a"
     # b95c8829 cleared the floor on an idle slot, then a nested Cargo
     # check ran out of space. A queued host can absorb the same scratch.

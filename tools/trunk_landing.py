@@ -308,12 +308,16 @@ def place_when_free(
     limit: RunLimit = RunLimit(),
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    replay_host: str | None = None,
 ) -> tuple[str, dict]:
     """Place the run, waiting while every eligible host is held by another
     run, up to FARM_HOLDER_WAIT_SECONDS. Any other refusal raises at once."""
 
     return wait_for_holder(
-        lambda: place_run(repo, purpose, gates), limit=limit, clock=clock, sleep=sleep
+        lambda: place_run(repo, purpose, gates, replay_host),
+        limit=limit,
+        clock=clock,
+        sleep=sleep,
     )
 
 
@@ -407,7 +411,10 @@ def _observations(
 
 
 def place_run(
-    repo: Path, purpose: FarmPurpose, gates: Sequence[SelectedGate]
+    repo: Path,
+    purpose: FarmPurpose,
+    gates: Sequence[SelectedGate],
+    replay_host: str | None = None,
 ) -> tuple[str, dict]:
     from concurrent.futures import ThreadPoolExecutor
     from molt.disk_capacity import (
@@ -439,8 +446,12 @@ def place_run(
     # Temporary outputs share the guest volume with Cargo. Preserve the
     # floor for the next child. A target-free run already budgets scratch.
     candidates = [
-        h for h in _pinned_hosts(_inventory_path(repo)) if purpose in h.gate_purposes
+        h
+        for h in _pinned_hosts(_inventory_path(repo))
+        if purpose in h.gate_purposes and (replay_host is None or h.name == replay_host)
     ]
+    if replay_host is not None and not candidates:
+        raise DriverError(f"base replay host {replay_host} is no longer eligible")
     facts: dict[str, dict] = {}
     scores = []
     with ThreadPoolExecutor(max_workers=max(1, len(candidates))) as executor:
@@ -567,6 +578,11 @@ def place_run(
             f"farm: no reachable eligible execution host: {json.dumps(report, sort_keys=True)}"
         )
     _, selected = min(scores)
+    if replay_host is not None and any(
+        facts[selected][key]
+        for key in ("wait_resources", "wait_target", "wait_integration")
+    ):
+        raise FarmHeld(f"base replay host {selected} is busy")
     report["selected"] = selected
     print(f"farm placement: {json.dumps(report, sort_keys=True)}", flush=True)
     return selected, report
@@ -899,6 +915,7 @@ class RemoteRun(NamedTuple):
     # the rest it ran as failed.
     passed: tuple[int, ...] = ()
     order: tuple[int, ...] = ()
+    host: str | None = None
 
     def log(self, ordinal: int) -> Path:
         """Locate a request's stream after scheduling and toolchain deferral."""
@@ -943,6 +960,7 @@ def run_remote_keep_going(
     purpose: FarmPurpose,
     limit: RunLimit = RunLimit(),
     base_replay: bool = False,
+    replay_host: str | None = None,
 ) -> RemoteRun:
     """Run independent gates on ``host`` after a failure: a red run
     returns its logs and failure so the caller attributes every failing test."""
@@ -954,6 +972,7 @@ def run_remote_keep_going(
         keep_going=True,
         purpose=purpose,
         base_replay=base_replay,
+        replay_host=replay_host,
         limit=limit,
     )
 
@@ -969,10 +988,13 @@ def _remote_run(
     expected_seconds: int | None = None,
     limit: RunLimit = RunLimit(),
     base_replay: bool = False,
+    replay_host: str | None = None,
 ) -> RemoteRun:
     from molt.disk_capacity import DiskCapacityError
 
-    host, placement = place_when_free(repo, purpose, gates, limit=limit)
+    host, placement = place_when_free(
+        repo, purpose, gates, limit=limit, replay_host=replay_host
+    )
     try:
         return _run_remote(
             repo,
@@ -1271,6 +1293,7 @@ def _run_remote(
         tuple(order[int(ordinal)] for ordinal in receipt.get("deferred", [])),
         tuple(order[int(ordinal)] for ordinal in receipt.get("passed", [])),
         tuple(order),
+        host,
     )
 
 

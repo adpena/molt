@@ -342,7 +342,11 @@ checkout of its exact upstream commit under the same landing deadline.
 The same worker controller writes both sides' observations. During pinned
 landing the worker runs the admitted driver's commit. The candidate tip
 supplies the Git bundle containing both revisions. The request explicitly
-marks a base replay, including when the base is the controller itself. A cached pass
+marks a base replay, including when the base is the controller itself.
+Replay keeps local gates local and admits remote gates only on the candidate's
+farm host. A busy host waits within the same deadline. An absent host stops
+the comparison. The verdict still checks the recorded target triple, Python
+version, backend profile and gate cells independently. A cached pass
 can serve a comparison only with its closed observation for the exact
 commit, gate and execution cell. A missing observation requires execution.
 

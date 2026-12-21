@@ -294,6 +294,7 @@ class GateRun:
     passed_logs: dict[str, Path] = field(default_factory=dict)
     exit_codes: dict[str, int | None] = field(default_factory=dict)
     failure: str | None = None
+    farm_host: str | None = None
 
     def log(self, gate: SelectedGate) -> Path:
         if path := self.passed_logs.get(display(gate.command)):
@@ -473,6 +474,8 @@ class Replay:
 
     gates: tuple[SelectedGate, ...]
     toolchain_root: Path
+    farm_host: str | None
+    local_gates: frozenset[SelectedGate]
 
     def __post_init__(self) -> None:
         if not self.gates:
@@ -519,8 +522,11 @@ def precheck_landing(
     farm_host = (
         None
         if mode in (PrecheckMode.ENROLL, PrecheckMode.DIAGNOSE)
+        or (isinstance(request, Replay) and request.farm_host is None)
         else farm_platform(repo, FarmPurpose.PRECHECK)
     )
+    if isinstance(request, Replay) and request.farm_host and farm_host is None:
+        raise DriverError(f"base replay host {request.farm_host} is unavailable")
     budget = budget or molt_dev_policy.PRECHECK_BUDGET
     base = merge_base(head, upstream, run_git=lambda args: git._run(args).stdout)
     recent = recent_postsubmit_failures(queue_paths(repo))
@@ -724,7 +730,9 @@ def precheck_landing(
 
         farm_foreign = config.foreign_cells(farm_host)
         remote = [gate for gate in trial if config.runs_on(gate, farm_foreign)]
-        if remote and (wait := _farm_wait(repo, remote)) is not None:
+        if isinstance(request, Replay):
+            remote = [gate for gate in remote if gate not in request.local_gates]
+        elif remote and (wait := _farm_wait(repo, remote)) is not None:
             # 2026-12-13: a precheck waited 39.5 minutes for room a 2.5-hour
             # postsubmit held, then failed a 7.4 s test. What this host can
             # run runs here; only gates bound to the farm's OS wait for it.
@@ -736,7 +744,11 @@ def precheck_landing(
         if remote:
             drv._assert_integration_source(git, head)
             if isinstance(request, Replay):
-                runner = partial(run_remote_keep_going, base_replay=True)
+                runner = partial(
+                    run_remote_keep_going,
+                    base_replay=True,
+                    replay_host=request.farm_host,
+                )
             else:
                 runner = run_remote_keep_going if mode.collect_all else run_remote
             try:
@@ -763,6 +775,10 @@ def precheck_landing(
                     f"{budget.seconds:g} s elapsed in farm try run: {exc}",
                 )
                 return finish(refusal)
+            if isinstance(request, Replay) and farm.deferred:
+                raise DriverError(
+                    f"base replay host {request.farm_host} refused a required toolchain"
+                )
             gate_seconds.extend(farm.seconds)
             ran = tuple(
                 remote[index]
@@ -779,7 +795,16 @@ def precheck_landing(
                 for index, gate in enumerate(remote)
                 if gate.changed_differential and gate in remote_passed
             }
-            runs.append(GateRun("try-run", farm.logs, ran, logs, failure=farm.failure))
+            runs.append(
+                GateRun(
+                    "try-run",
+                    farm.logs,
+                    ran,
+                    logs,
+                    failure=farm.failure,
+                    farm_host=farm.host,
+                )
+            )
             passed = (*passed, *remote_passed)
             # Gates whose toolchains the farm could not admit run here.
             trial = [*trial, *(remote[o] for o in farm.deferred)]

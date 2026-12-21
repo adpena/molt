@@ -270,7 +270,7 @@ def compare_selection(
     toolchain_root: Path,
     gates: Sequence[SelectedGate],
     failed: Sequence[SelectedGate],
-    outputs: Iterable[Path],
+    outputs: Iterable[tuple[Path, str | None]],
     incomplete: bool,
     advanced: Callable[[], bool],
     remaining_seconds: float,
@@ -290,7 +290,12 @@ def compare_selection(
     if any(g.static for g in failed):
         return Decision(Outcome.REFUSED, "a static check failed")
     trials = [gate for gate in gates if not gate.static]
-    after = tuple(u for root in outputs for u in recorded_units(root, head))
+    observed = [(u, host) for root, host in outputs for u in recorded_units(root, head)]
+    hosts = {host for _, host in observed if host is not None}
+    if len(hosts) > 1:
+        return Decision(Outcome.UNDECIDED, "candidate used multiple farm hosts")
+    local = {u.gate for u, host in observed if host is None}
+    after = tuple(u for u, _ in observed)
     if {u.gate for u in after if u.failures} != set(failed):
         return Decision(
             Outcome.UNDECIDED, "candidate failures lack complete observations"
@@ -380,7 +385,14 @@ def compare_selection(
                 head=base,
                 upstream=base,
                 session_id=session_id,
-                request=Replay(tuple(replay), toolchain_root),
+                request=Replay(
+                    tuple(replay),
+                    toolchain_root,
+                    next(iter(hosts), None),
+                    frozenset(
+                        part for part, gate in paired_gates.items() if gate in local
+                    ),
+                ),
                 budget=PrecheckBudget(seconds=remaining_seconds),
                 upstream_advanced=advanced,
             )
