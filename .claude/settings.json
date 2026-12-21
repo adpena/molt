@@ -12,5 +12,28 @@
         ]
       }
     ]
+  },
+  "permissions": {
+    "deny": [
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git push*--no-verify*)",
+      "Bash(git commit*--no-verify*)",
+      "Bash(git commit*--amend*)",
+      "Bash(git update-ref*refs/molt/last-green*)",
+      "Bash(sudo *)",
+      "Bash(brew *)",
+      "Bash(sample *)",
+      "Bash(spindump*)",
+      "Bash(xctrace*)",
+      "Bash(dtrace*)",
+      "Bash(fs_usage*)",
+      "Bash(lldb*)",
+      "Bash(gh workflow run*)",
+      "Bash(gh run cancel*)",
+      "Bash(gh secret*)",
+      "Bash(gh run download*)",
+      "Read(**/.env)"
+    ]
   }
 }

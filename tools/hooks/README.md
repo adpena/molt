@@ -9,7 +9,9 @@ up, not to stop it).
 `wiring.py` declares each hook (event, matcher, script, timeout);
 `tools/gen_claude_hooks.py` projects it into `.claude/settings.json`, which
 Claude Code reads, and `generators.py check` keeps the two equal. Edit the
-declaration, never the settings file.
+declaration, never the settings file. The same declaration supplies
+`permissions.deny`. Claude Code applies those permissions independently of
+the session digest. No Bash hook enforces them.
 
 | Event | Script | Job |
 |---|---|---|

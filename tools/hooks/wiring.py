@@ -46,6 +46,30 @@ HOOKS: tuple[HookCommand, ...] = (
 )
 
 
+# Permissions are enforced by the session, independently of hook execution.
+DENY: tuple[str, ...] = (
+    "Bash(git push --force*)",
+    "Bash(git push -f*)",
+    "Bash(git push*--no-verify*)",
+    "Bash(git commit*--no-verify*)",
+    "Bash(git commit*--amend*)",
+    "Bash(git update-ref*refs/molt/last-green*)",
+    "Bash(sudo *)",
+    "Bash(brew *)",
+    "Bash(sample *)",
+    "Bash(spindump*)",
+    "Bash(xctrace*)",
+    "Bash(dtrace*)",
+    "Bash(fs_usage*)",
+    "Bash(lldb*)",
+    "Bash(gh workflow run*)",
+    "Bash(gh run cancel*)",
+    "Bash(gh secret*)",
+    "Bash(gh run download*)",
+    "Read(**/.env)",
+)
+
+
 def settings_document() -> str:
     """The exact text of ``.claude/settings.json``."""
     events: dict[str, list[dict[str, object]]] = {}
@@ -57,5 +81,9 @@ def settings_document() -> str:
             {"type": "command", "command": hook.command, "timeout": hook.timeout_s}
         ]
         events.setdefault(hook.event, []).append(group)
-    document = {"$schema": SETTINGS_SCHEMA, "hooks": events}
+    document = {
+        "$schema": SETTINGS_SCHEMA,
+        "hooks": events,
+        "permissions": {"deny": DENY},
+    }
     return json.dumps(document, indent=2) + "\n"
