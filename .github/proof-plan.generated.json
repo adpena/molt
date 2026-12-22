@@ -6264,16 +6264,12 @@
         "tests/test_stdlib_badsyntax_data.py",
         "tests/test_stdlib_base64.py",
         "tests/test_stdlib_binascii.py",
-        "tests/test_stdlib_importlib_machinery.py",
         "tests/test_stdlib_intrinsic_registry.py",
         "tests/test_stdlib_package_bootstrap_surface.py",
-        "tests/test_stdlib_re.py",
         "tests/test_stdlib_sys_scalar_metadata.py",
-        "tests/test_stdlib_tempfile.py",
         "tests/test_stdlib_test_support_facade.py",
         "tests/test_stdlib_todo_burndown_fail_closed.py",
         "tests/test_stdlib_typing_lazy_once.py",
-        "tests/test_stdlib_zipfile_metadata_submodules.py",
         "tests/test_struct.py",
         "tests/test_surface_process_guard.py",
         "tests/test_table_drift_gate.py",
@@ -6521,16 +6517,12 @@
         "tests/test_stdlib_badsyntax_data.py",
         "tests/test_stdlib_base64.py",
         "tests/test_stdlib_binascii.py",
-        "tests/test_stdlib_importlib_machinery.py",
         "tests/test_stdlib_intrinsic_registry.py",
         "tests/test_stdlib_package_bootstrap_surface.py",
-        "tests/test_stdlib_re.py",
         "tests/test_stdlib_sys_scalar_metadata.py",
-        "tests/test_stdlib_tempfile.py",
         "tests/test_stdlib_test_support_facade.py",
         "tests/test_stdlib_todo_burndown_fail_closed.py",
         "tests/test_stdlib_typing_lazy_once.py",
-        "tests/test_stdlib_zipfile_metadata_submodules.py",
         "tests/test_struct.py",
         "tests/test_surface_process_guard.py",
         "tests/test_table_drift_gate.py",
@@ -9783,7 +9775,6 @@
       "local.runtime-profile-schema-authority.pytest": "none",
       "local.runtime-regex.0": "shared",
       "local.runtime-regex.1": "shared",
-      "local.runtime-regex.pytest": "shared",
       "local.runtime-vfs.0": "shared",
       "local.runtime-vfs.1": "shared",
       "local.runtime-vfs.pytest-select-0": "none",
@@ -9957,7 +9948,6 @@
       "local.runtime-profile-schema-authority.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_gen_runtime_profile_schema.py tests/test_runtime_profile_schema.py",
       "local.runtime-regex.0": "cargo test --locked --profile dev-fast -p molt-runtime-regex -p molt-python-codec -p molt-python-text -p molt-text-storage --no-default-features --no-fail-fast --lib -- regex:: text_storage_tests:: source_encoding:: codec_registry:: python_string_tests::",
       "local.runtime-regex.1": "python tests/molt_diff.py --compiler-profile dev --build-profile dev --stdlib-profile full --target native,wasm --jobs 1 --json tests/differential/basic/unicode_surrogate_handling.py tests/fixtures/unicode_surrogate_docstring.py tests/differential/stdlib/codecs_error_handlers_basic.py \"tests/differential/stdlib/re_*.py\"",
-      "local.runtime-regex.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_stdlib_re.py",
       "local.runtime-vfs.0": "cargo clippy --config 'build.warnings=\"deny\"' --locked -p molt-runtime-vfs --all-targets --all-features",
       "local.runtime-vfs.1": "cargo test --locked --profile dev-fast -p molt-runtime-vfs --all-features --no-fail-fast",
       "local.runtime-vfs.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_browser_vfs.py",
@@ -13385,8 +13375,7 @@
       {
         "command_ids": [
           "local.runtime-regex.0",
-          "local.runtime-regex.1",
-          "local.runtime-regex.pytest"
+          "local.runtime-regex.1"
         ],
         "description": "Typed regex parser/matcher and shared lossless text codec: one fast-profile Rust cohort, facade contracts and actual native/WASM CPython comparisons.",
         "gates": [
@@ -13409,16 +13398,12 @@
           "runtime/molt-discovery/src/closed_world/program/demand.rs",
           "runtime/molt-backend/src/backend_process/owner_scans/program/filesystem.rs",
           "src/molt/cli/module_graph.py",
-          "tests/test_stdlib_re.py",
           "tests/differential/basic/unicode_surrogate_handling.py",
           "tests/fixtures/unicode_surrogate_docstring.py",
           "tests/differential/stdlib/re_*.py",
           "tests/differential/stdlib/codecs_error_handlers_basic.py"
         ],
         "name": "runtime-regex",
-        "pytest": [
-          "tests/test_stdlib_re.py"
-        ],
         "toolchains": [
           "python",
           "uv",
@@ -14297,21 +14282,6 @@
         "wasm-opt"
       ],
       "local.runtime-regex.1": [
-        "python",
-        "uv",
-        "rustc",
-        "cargo",
-        "git",
-        "kache",
-        "node",
-        "ld.lld",
-        "llvm-strip",
-        "wasm-ld",
-        "wasm-tools",
-        "wasi-clang",
-        "wasm-opt"
-      ],
-      "local.runtime-regex.pytest": [
         "python",
         "uv",
         "rustc",
