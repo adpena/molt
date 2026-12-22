@@ -3,6 +3,7 @@ from molt.python_interpreter import readonly_bytecode_arguments
 
 import json
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -218,8 +219,8 @@ def test_runtime_boundary_is_enforced_for_both_source_roots(
 )
 def test_provider_that_imports_its_own_client_is_refused(
     tmp_path: Path,
-    monkeypatch,
-    capsys,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     provider: str,
     listed: bool,
     code: str | None,
@@ -246,7 +247,9 @@ def test_provider_that_imports_its_own_client_is_refused(
         )
     own_sources = module._provider_sources
 
-    def with_pinned(target):
+    def with_pinned(
+        target: check_stdlib_intrinsics.TargetPythonVersion,
+    ) -> Iterator[tuple[Path, Path]]:
         yield from own_sources(target)
         for name in ("between", "pair"):
             yield stdlib_root / f"{name}.py", pinned / f"{name}.py"
