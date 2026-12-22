@@ -20,6 +20,7 @@ pub(crate) enum SyntaxRefusalKind {
 pub(crate) enum BodyRefusalKind {
     ExecutionKind,
     DeclarationLayout,
+    AppCallableBindings,
     Statement,
     Expression,
     NonParameterRead,
@@ -141,15 +142,6 @@ pub(crate) enum SyntaxFactsStoreRead {
     Disabled,
     Absent,
     InvalidRecord,
-}
-
-/// Lexical eligibility for complete initialization before body lowering.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum InitializerShape {
-    Literal,
-    Ordered,
-    Unsupported,
 }
 
 /// Whether the admitted program can rebind a running function's fast locals through its frame. An unknown program uses may_write.
@@ -392,7 +384,6 @@ pub(crate) struct ModuleNamesFacts {
     pub(crate) needs_body_publication: bool,
     /// An import can write names absent from the initializer's lexical symbols.
     pub(crate) has_star_import: bool,
-    pub(crate) initializer: InitializerShape,
     /// The first line whose string literal names the isolate spawn intrinsic.
     pub(crate) isolate_spawn_line: Option<u32>,
     /// Undecorated top-level defs whose bodies only bind plainly. Sorted by source key, then name.
@@ -841,6 +832,8 @@ pub(crate) struct ProgramInitializerContext {
     pub(crate) function_prefix: String,
     pub(crate) filename: String,
     pub(crate) mode: ProgramInitializerMode,
+    /// This entry must publish its final host callable binding decisions.
+    pub(crate) requires_app_bindings: bool,
     pub(crate) package_directory: Option<String>,
     pub(crate) global_layout: Vec<String>,
     pub(crate) import_hook: ProgramImportHook,
@@ -879,6 +872,16 @@ pub(crate) struct ProgramInitializerResult {
     pub(crate) bodies: Vec<ProgramInitializerBody>,
     /// The initializer request parsed a source revision that the connection had not retained.
     pub(crate) source_parsed: bool,
+    /// Present, with no bodies, when the lowering refused the whole module. That module keeps its transitional lowering.
+    pub(crate) refusal: Option<ProgramModuleRefusal>,
+}
+
+/// The lowering's first refusal of a whole module: its kind and the refused node's line, 0 for the module itself (`ModuleInitializerRefusal`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramModuleRefusal {
+    pub(crate) reason: BodyRefusalKind,
+    pub(crate) line: u32,
 }
 
 /// An addressed executable body and its sparse assembly facts.

@@ -52,6 +52,7 @@ from molt.backend_protocol_generated import (
     ProgramInitializerBody,
     ProgramInitializerResult,
     ProgramInitializers,
+    ProgramModuleRefusal,
     ProgramFilesystemInputs,
     ProgramSourceAssessment,
     ProgramUndiagnosedSource,
@@ -521,6 +522,12 @@ class SyntaxFactsStats:
     )
     # Builtin loads whose binding a writer reaches: (module, name, writer).
     builtin_refusals: list[tuple[str, str, str]] = field(default_factory=list)
+    # Whole modules the Rust lowering initializes, and those it refused with
+    # the first refusal. A refused module keeps its transitional lowering.
+    initializers_owned: int = 0
+    initializer_refusals: list[tuple[str, ProgramModuleRefusal]] = field(
+        default_factory=list
+    )
 
     def payload(self) -> dict[str, object]:
         return {
@@ -552,6 +559,20 @@ class SyntaxFactsStats:
                 for module, name, writer in self.builtin_refusals
             ],
             **self._source_body_refusals(),
+            **self._initializer_refusals(),
+        }
+
+    def _initializer_refusals(self) -> dict[str, object]:
+        by_reason: dict[str, int] = {}
+        for _, refusal in self.initializer_refusals:
+            by_reason[refusal.reason] = by_reason.get(refusal.reason, 0) + 1
+        return {
+            "initializers_owned": self.initializers_owned,
+            "initializer_refusals": [
+                {"module": module, "reason": refusal.reason, "line": refusal.line}
+                for module, refusal in self.initializer_refusals
+            ],
+            "initializer_refusals_by_reason": dict(sorted(by_reason.items())),
         }
 
     def _source_body_refusals(self) -> dict[str, object]:
@@ -629,7 +650,6 @@ def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
         ),
         names.has_star_import,
         names.needs_body_publication,
-        names.initializer,
         _decode_publications(names.publications),
     )
 
@@ -1211,7 +1231,14 @@ class SyntaxFactsTable:
                 raise SyntaxFactsError(
                     "the compiler published an unrelated initializer"
                 )
+            if row.refusal is not None and row.bodies:
+                raise SyntaxFactsError("a refused initializer published bodies")
             seen.add(module)
+            if materialize is None:
+                if row.refusal is None:
+                    self.stats.initializers_owned += 1
+                else:
+                    self.stats.initializer_refusals.append((module, row.refusal))
         return store, published
 
     def publish_callables(

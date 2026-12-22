@@ -20,6 +20,7 @@ type SyntaxRefusalKind = Literal[
 type BodyRefusalKind = Literal[
     "execution_kind",
     "declaration_layout",
+    "app_callable_bindings",
     "statement",
     "expression",
     "non_parameter_read",
@@ -131,9 +132,6 @@ type NamespaceWriteConstruct = Literal[
 
 # Why one source's facts came from the store or were computed (a build diagnostic).
 type SyntaxFactsStoreRead = Literal["hit", "disabled", "absent", "invalid_record"]
-
-# Lexical eligibility for complete initialization before body lowering.
-type InitializerShape = Literal["literal", "ordered", "unsupported"]
 
 # Whether the admitted program can rebind a running function's fast locals through its frame. An unknown program uses may_write.
 type ProgramFrameLocals = Literal["stable", "may_write"]
@@ -327,7 +325,6 @@ class ModuleNamesFacts(
     needs_body_publication: bool
     # An import can write names absent from the initializer's lexical symbols.
     has_star_import: bool
-    initializer: InitializerShape
     # The first line whose string literal names the isolate spawn intrinsic.
     isolate_spawn_line: int | None
     # Undecorated top-level defs whose bodies only bind plainly. Sorted by source key, then name.
@@ -810,6 +807,8 @@ class ProgramInitializerContext(
     function_prefix: str
     filename: str
     mode: ProgramInitializerMode
+    # This entry must publish its final host callable binding decisions.
+    requires_app_bindings: bool
     package_directory: str | None
     global_layout: tuple[str, ...]
     import_hook: ProgramImportHook
@@ -851,6 +850,17 @@ class ProgramInitializerResult(
     bodies: tuple[ProgramInitializerBody, ...]
     # The initializer request parsed a source revision that the connection had not retained.
     source_parsed: bool
+    # Present, with no bodies, when the lowering refused the whole module. That module keeps its transitional lowering.
+    refusal: ProgramModuleRefusal | None
+
+
+class ProgramModuleRefusal(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The lowering's first refusal of a whole module: its kind and the refused node's line, 0 for the module itself (`ModuleInitializerRefusal`)."""
+
+    reason: BodyRefusalKind
+    line: int
 
 
 class ProgramInitializerBody(

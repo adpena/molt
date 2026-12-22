@@ -245,6 +245,10 @@ pub enum ModulePublicationRefusal {
 }
 
 impl ModuleInitializer {
+    pub fn has_callable_declarations(&self) -> bool {
+        !self.callable_declarations.0.is_empty()
+    }
+
     /// A retained source body may enter the current ordered program only
     /// when the registry decisions and global slots it used still agree.
     pub fn into_fragment(
@@ -334,6 +338,8 @@ impl ImportDependencies {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModuleInitializerRefusal {
     pub source: SourceKey,
+    /// The refused node's `lineno`, or 0 for a refusal of the module itself.
+    pub line: u32,
     pub reason: BodyRefusal,
 }
 
@@ -344,6 +350,7 @@ pub fn lower_module_initializer(
     let tree = source.tree();
     let refused = |id, reason| ModuleInitializerRefusal {
         source: tree.source_key(id),
+        line: tree.line(id),
         reason,
     };
     if input.module.is_empty() || input.symbol.is_empty() || input.filename.is_empty() {
@@ -1049,10 +1056,6 @@ mod tests {
                 TargetMinor::Py315,
             )
             .unwrap(),
-        );
-        assert_eq!(
-            source.initializer_shape(),
-            molt_discovery::module_names::InitializerShape::Ordered
         );
         let tree = source.tree();
         let Node::Module { body } = tree.node(Tree::ROOT) else {

@@ -1,6 +1,6 @@
 //! Complete source initializers for the ordinary module-body publisher.
 
-use super::{OwnerSession, wire};
+use super::{OwnerSession, source_bodies::refusal_kind, wire};
 use crate::backend_process::syntax_facts::{is_sha256, text_key, write_record_bytes};
 use molt_backend::source_bodies::{
     FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,
@@ -8,7 +8,6 @@ use molt_backend::source_bodies::{
     lower_module_initializer, reserve_code_symbols,
 };
 use molt_discovery::TargetMinor;
-use molt_discovery::module_names::InitializerShape;
 use molt_ir::addressed_program::{AddressedProgram, FunctionDigest};
 use molt_ir::content_digest::bytes_to_lower_hex;
 use molt_ir::deterministic_hash::HashMap;
@@ -168,7 +167,11 @@ impl ImportInputs {
 #[derive(Clone)]
 pub(super) enum InitializerOutcome {
     Published(Arc<PublishedInitializer>),
-    Refused(Arc<wire::ProgramInitializerReceipt>, ImportInputs),
+    Refused(
+        Arc<wire::ProgramInitializerReceipt>,
+        ImportInputs,
+        wire::ProgramModuleRefusal,
+    ),
 }
 
 pub(super) struct PublishedInitializer {
@@ -339,10 +342,6 @@ impl OwnerSession {
                 hook: selected.import_hook(module.import_hook),
             };
             let source = selected.source;
-            let shape = source.initializer_shape();
-            if shape == InitializerShape::Unsupported {
-                continue;
-            }
             if let Some(digest) = materialize
                 && let Some(held) = self.held_initializers.get(&module.module)
                 && held.publication.admits(&authority, imports)
@@ -357,6 +356,7 @@ impl OwnerSession {
                         wire_size: Some(publish_body(store, digest, &bytes)?),
                     }],
                     source_parsed,
+                    refusal: None,
                 });
                 continue;
             }
@@ -376,12 +376,19 @@ impl OwnerSession {
                             publication: authority,
                             bodies: prior.bodies.clone(),
                             source_parsed,
+                            refusal: None,
                         });
                         continue;
                     }
-                    Some(InitializerOutcome::Refused(previous, policy))
+                    Some(InitializerOutcome::Refused(previous, policy, refusal))
                         if *previous == authority && policy.matches(imports.hook, &fixed) =>
                     {
+                        results.push(wire::ProgramInitializerResult {
+                            publication: authority,
+                            bodies: Vec::new(),
+                            source_parsed,
+                            refusal: Some(refusal),
+                        });
                         continue;
                     }
                     _ => {}
@@ -389,31 +396,68 @@ impl OwnerSession {
             }
             let frame_locals_may_be_written =
                 module.frame_locals == wire::ProgramFrameLocals::MayWrite;
-            let Some(symbols) = reserve_code_symbols(&source, &module.function_prefix) else {
-                continue;
-            };
-            let code_symbols = symbols
-                .iter()
-                .map(|(site, symbol)| (*site, symbol.as_str()))
-                .collect();
-            let deletes = own_namespace_deletes(module)?;
-            let lowering = lowering_input(module, &code_symbols, imports, platform, &deletes);
-            let Ok(mut initializer) = lower_module_initializer(&source, lowering) else {
-                if request.hold_for_link {
-                    *selected
-                        .products
-                        .initializer
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(InitializerOutcome::Refused(
-                            Arc::new(authority),
-                            ImportInputs {
-                                hook: imports.hook,
-                                fixed: Arc::clone(&fixed),
-                            },
-                        ));
+            // The lowering's typed result is the only eligibility test: a
+            // refused module reports its first refusal once and keeps its
+            // transitional lowering.
+            let lowered = match reserve_code_symbols(&source, &module.function_prefix) {
+                None => Err(wire::ProgramModuleRefusal {
+                    reason: wire::BodyRefusalKind::DeclarationLayout,
+                    line: 0,
+                }),
+                Some(symbols) => {
+                    let code_symbols = symbols
+                        .iter()
+                        .map(|(site, symbol)| (*site, symbol.as_str()))
+                        .collect();
+                    let deletes = own_namespace_deletes(module)?;
+                    let lowering =
+                        lowering_input(module, &code_symbols, imports, platform, &deletes);
+                    lower_module_initializer(&source, lowering).map_err(|refusal| {
+                        wire::ProgramModuleRefusal {
+                            reason: refusal_kind(refusal.reason),
+                            line: refusal.line,
+                        }
+                    })
                 }
-                continue;
+            };
+            // The declaration set alone cannot establish a final public binding
+            // after decorators, deletion or rebinding. Keep the binding owner.
+            let lowered = lowered.and_then(|initializer| {
+                if module.requires_app_bindings && initializer.has_callable_declarations() {
+                    Err(wire::ProgramModuleRefusal {
+                        reason: wire::BodyRefusalKind::AppCallableBindings,
+                        line: 0,
+                    })
+                } else {
+                    Ok(initializer)
+                }
+            });
+            let mut initializer = match lowered {
+                Ok(initializer) => initializer,
+                Err(refusal) => {
+                    if request.hold_for_link {
+                        *selected
+                            .products
+                            .initializer
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            Some(InitializerOutcome::Refused(
+                                Arc::new(authority.clone()),
+                                ImportInputs {
+                                    hook: imports.hook,
+                                    fixed: Arc::clone(&fixed),
+                                },
+                                refusal.clone(),
+                            ));
+                    }
+                    results.push(wire::ProgramInitializerResult {
+                        publication: authority,
+                        bodies: Vec::new(),
+                        source_parsed,
+                        refusal: Some(refusal),
+                    });
+                    continue;
+                }
             };
             let namespace = initializer.namespace.clone();
             let declarations = std::mem::take(&mut initializer.callable_declarations);
@@ -493,6 +537,7 @@ impl OwnerSession {
                 publication: authority,
                 bodies,
                 source_parsed,
+                refusal: None,
             });
         }
         if request.hold_for_link {
@@ -521,6 +566,7 @@ mod tests {
                 function_prefix: format!("py.{module}."),
                 filename: format!("{module}.py"),
                 mode: wire::ProgramInitializerMode::Imported,
+                requires_app_bindings: false,
                 package_directory: None,
                 global_layout: vec!["value".to_owned()],
                 import_hook: wire::ProgramImportHook::ObserveFrame,
@@ -575,15 +621,6 @@ mod tests {
         let mut row = initializer(
             "provider",
             "def advance(value):\n    import objects\n    return value + 1\n",
-        );
-        assert_eq!(
-            molt_discovery::closed_world::program::ProgramSource::parse(
-                row.source.text.as_deref().unwrap(),
-                TargetMinor::Py315,
-            )
-            .unwrap()
-            .initializer_shape(),
-            InitializerShape::Ordered,
         );
         row.context.import_hook = wire::ProgramImportHook::Canonical;
         row.context.frame_locals = wire::ProgramFrameLocals::Stable;
@@ -669,6 +706,24 @@ mod tests {
         request.hold_for_link = true;
         assert_eq!(callable(&mut owners, &request).0, stable_digest);
         assert!(!owners.holds_initializer(&fixed_digest));
+
+        // A WASM host cannot export the code symbol after a public rebind.
+        // A cached script without the export obligation cannot prove that.
+        request.modules[0] = initializer(
+            "provider",
+            "def advance(value): return value + 1\nadvance = 0\n",
+        );
+        request.modules[0].context.mode = wire::ProgramInitializerMode::Script;
+        let _ = callable(&mut owners, &request);
+        request.modules[0].context.requires_app_bindings = true;
+        let result = owners
+            .publish_initializers(TargetMinor::Py315, None, Some(&request))
+            .unwrap();
+        assert!(result[0].bodies.is_empty());
+        assert_eq!(
+            result[0].refusal.as_ref().unwrap().reason,
+            wire::BodyRefusalKind::AppCallableBindings
+        );
     }
 
     #[test]
@@ -723,7 +778,14 @@ mod tests {
         let provider = &mut request.initializers.as_mut().unwrap().modules[0];
         provider.context.global_layout.push("value".into());
         let withdrawal = owners.settle_program(&request).unwrap();
-        assert!(withdrawal.initializers.is_empty());
+        assert!(matches!(
+            withdrawal.initializers.as_slice(),
+            [row] if row.bodies.is_empty()
+                && row.refusal == Some(wire::ProgramModuleRefusal {
+                    reason: wire::BodyRefusalKind::DeclarationLayout,
+                    line: 0,
+                })
+        ));
         assert!(!owners.holds_initializer(&replaced_digest));
     }
 }

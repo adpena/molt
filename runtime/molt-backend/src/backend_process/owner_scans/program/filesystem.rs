@@ -396,9 +396,7 @@ impl DiscoveredSources {
                         .collect(),
                     source: admitted_source.body_source(),
                     can_publish: source.products.declarations.needs_body_publication
-                        || (admitted_source.view.support_roots.is_empty()
-                            && source.products.declarations.initializer
-                                != wire::InitializerShape::Unsupported),
+                        || admitted_source.view.support_roots.is_empty(),
                     demanded_callables: keys.into_iter().map(source_key).collect(),
                     declarations: source.products.declarations.clone(),
                     resolver_context: source.resolver_context.clone(),

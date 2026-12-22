@@ -13,11 +13,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final
-
-if TYPE_CHECKING:
-    from molt.backend_protocol_generated import InitializerShape
-
+from typing import Final
 
 from molt.compiler_analysis.python_identity_catalog_generated import (
     MemberMask,
@@ -244,7 +240,6 @@ class SourceModuleNames:
     callable_candidates: tuple[tuple[PythonSourceKey, str], ...]
     has_star_import: bool
     needs_body_publication: bool
-    initializer: InitializerShape
     publications: SourceModulePublications
 
 

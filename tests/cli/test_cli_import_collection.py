@@ -12628,10 +12628,16 @@ def test_parallel_build_reuses_cached_lowering_across_parallel_builds(
     )
     entry = project / "main.py"
     entry.write_text(
-        "import alpha\nimport beta\nprint(alpha.VALUE + beta.VALUE)\n", encoding="utf-8"
+        "from __future__ import division\n"
+        "import alpha\nimport beta\nprint(alpha.VALUE + beta.VALUE)\n",
+        encoding="utf-8",
     )
-    (project / "alpha.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (project / "beta.py").write_text("VALUE = 2\n", encoding="utf-8")
+    (project / "alpha.py").write_text(
+        "from __future__ import division\nVALUE = 1\n", encoding="utf-8"
+    )
+    (project / "beta.py").write_text(
+        "from __future__ import division\nVALUE = 2\n", encoding="utf-8"
+    )
 
     build_state_root = tmp_path / "build-state"
     cache_root = tmp_path / "cache"
@@ -12774,13 +12780,18 @@ def test_parallel_build_reuses_dependent_cache_after_stable_interface_change(
     (project / "pyproject.toml").write_text(
         '[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
     )
-    entry = project / "main.py"
-    entry.write_text(
-        "import alpha\nimport beta\nprint(alpha.VALUE + beta.VALUE)\n", encoding="utf-8"
-    )
+    # Keep two Python dependents at the same depth even when Rust owns both leaves.
+    entry = project / "driver.py"
+    entry.write_text("import main\nimport peer\n", encoding="utf-8")
+    for module, op in (("main", "+"), ("peer", "-")):
+        (project / f"{module}.py").write_text(
+            "from __future__ import division\n"
+            f"import alpha\nimport beta\nprint(alpha.VALUE {op} beta.VALUE)\n",
+            encoding="utf-8",
+        )
     alpha = project / "alpha.py"
-    # Pattern matching keeps a Python worker control now that Rust lowers if.
-    prefix = "" if rust_initializers else "match 0:\n    case _:\n        "
+    # A non-annotation future feature requires the Python worker.
+    prefix = "" if rust_initializers else "from __future__ import division\n"
     alpha.write_text(f"{prefix}VALUE = 1\n", encoding="utf-8")
     (project / "beta.py").write_text(f"{prefix}VALUE = 2\n", encoding="utf-8")
 
@@ -12909,6 +12920,7 @@ def test_parallel_build_reuses_dependent_cache_after_stable_interface_change(
     else:
         assert worker_modes_by_module["alpha"] == "serial"
     assert worker_modes_by_module["main"] == "parallel_cache_hit"
+    assert worker_modes_by_module["peer"] == "parallel_cache_hit"
 
 
 @pytest.mark.usefixtures("host_syntax_facts")
@@ -12924,10 +12936,16 @@ def test_parallel_build_allows_scoped_type_facts(
     )
     entry = project / "main.py"
     entry.write_text(
-        "import alpha\nimport beta\nprint(alpha.VALUE + beta.VALUE)\n", encoding="utf-8"
+        "from __future__ import division\n"
+        "import alpha\nimport beta\nprint(alpha.VALUE + beta.VALUE)\n",
+        encoding="utf-8",
     )
-    (project / "alpha.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (project / "beta.py").write_text("VALUE = 2\n", encoding="utf-8")
+    (project / "alpha.py").write_text(
+        "from __future__ import division\nVALUE = 1\n", encoding="utf-8"
+    )
+    (project / "beta.py").write_text(
+        "from __future__ import division\nVALUE = 2\n", encoding="utf-8"
+    )
 
     build_state_root = tmp_path / "build-state"
     cache_root = tmp_path / "cache"

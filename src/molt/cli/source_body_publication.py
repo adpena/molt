@@ -148,6 +148,7 @@ def publish_callable_source(
         function_prefix=module_function_prefix(module),
         filename=filename,
         mode=mode,
+        requires_app_bindings=False,
         package_directory=None,
         global_layout=(),
         import_hook="observe_frame",
@@ -363,8 +364,9 @@ def read_module_initializer(
     except (OSError, ValueError, OverflowError, msgspec.DecodeError) as error:
         raise SourceBodyPublicationError(str(error)) from error
     if context.mode != "imported":
-        # Entry ownership currently admits only literal source. Its host
-        # export contract has one holder and no live callable to export.
+        # The host contract needs one carrier even for an empty export set.
+        if context.requires_app_bindings and declarations:
+            raise SourceBodyPublicationError("initializer lacks app callable bindings")
         metadata[context.symbol] = {"app_callable_bindings": []}
     counts = {
         "rust_modules": 1,
@@ -399,6 +401,7 @@ def publish_module_initializers(
     entry_module: str,
     target_python: TargetPythonVersion,
     *,
+    requires_app_bindings: bool,
     hold_for_link: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Collect complete initializers before offering modules to Python workers."""
@@ -449,6 +452,7 @@ def publish_module_initializers(
             function_prefix=module_function_prefix(module),
             filename=filename,
             mode=mode,
+            requires_app_bindings=requires_app_bindings and module == entry_module,
             package_directory=(
                 Path(filename).parent.as_posix()
                 if metadata.module_is_package_by_module[module]
@@ -464,9 +468,6 @@ def publish_module_initializers(
         if declaration.needs_body_publication:
             sources.append(ProgramCallableSource(source=source, context=context))
         if source.support_roots or module in native_modules:
-            continue
-        shape = declaration.initializer
-        if shape != "literal" and (shape != "ordered" or module == entry_module):
             continue
         if mode == "script" and "multiprocessing.spawn" in execution.known_modules:
             # Script metadata and the spawn guard still belong together.
@@ -493,7 +494,13 @@ def publish_module_initializers(
     if published is None:
         return {}
     store, records = published
-    ready = {record.publication.context.module: record for record in records}
+    # The lowering's typed result decides ownership. A refused module keeps
+    # its transitional lowering; the build diagnostic counts it by reason.
+    ready = {
+        record.publication.context.module: record
+        for record in records
+        if record.refusal is None
+    }
     for answer_row in table.publish_callables(
         target_python,
         execution.target_sys_platform,

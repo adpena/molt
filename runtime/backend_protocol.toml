@@ -17,7 +17,7 @@
 # operation, ...) are still hand-written on both sides; HF-994 migrates them
 # here. A compile job is already a schema type (`CompileJobRequest`).
 
-version = 54
+version = 55
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -40,6 +40,7 @@ doc = "Why Rust lowering refused a callable body: the first refusal its emitter 
 variants = [
   "execution_kind",
   "declaration_layout",
+  "app_callable_bindings",
   "statement",
   "expression",
   "non_parameter_read",
@@ -279,17 +280,11 @@ fields = [
   { name = "initializer_bindings", type = "[str]", doc = "Sorted module symbols that are assigned, imported or define a namespace." },
   { name = "needs_body_publication", type = "bool", doc = "The source may need callable bodies or shared immutable objects." },
   { name = "has_star_import", type = "bool", doc = "An import can write names absent from the initializer's lexical symbols." },
-  { name = "initializer", type = "InitializerShape" },
   { name = "isolate_spawn_line", type = "u32?", doc = "The first line whose string literal names the isolate spawn intrinsic." },
   { name = "callable_candidates", type = "[CallableCandidate]", doc = "Undecorated top-level defs whose bodies only bind plainly. Sorted by source key, then name." },
   { name = "transfer_owners", type = "[SourceKey]", doc = "Deferred source keys that may admit a complete deferred owner transfer." },
   { name = "publications", type = "ModulePublicationsFacts" },
 ]
-
-[[enum]]
-name = "InitializerShape"
-doc = "Lexical eligibility for complete initialization before body lowering."
-variants = ["literal", "ordered", "unsupported"]
 
 [[struct]]
 name = "StringBound"
@@ -692,6 +687,7 @@ fields = [
   { name = "function_prefix", type = "str" },
   { name = "filename", type = "str" },
   { name = "mode", type = "ProgramInitializerMode" },
+  { name = "requires_app_bindings", type = "bool", doc = "This entry must publish its final host callable binding decisions." },
   { name = "package_directory", type = "str?" },
   { name = "global_layout", type = "[str]" },
   { name = "import_hook", type = "ProgramImportHook" },
@@ -740,6 +736,15 @@ fields = [
   { name = "publication", type = "ProgramInitializerReceipt" },
   { name = "bodies", type = "[ProgramInitializerBody]", doc = "The initializer first, followed by declared callable bodies in source order." },
   { name = "source_parsed", type = "bool", doc = "The initializer request parsed a source revision that the connection had not retained." },
+  { name = "refusal", type = "ProgramModuleRefusal?", doc = "Present, with no bodies, when the lowering refused the whole module. That module keeps its transitional lowering." },
+]
+
+[[struct]]
+name = "ProgramModuleRefusal"
+doc = "The lowering's first refusal of a whole module: its kind and the refused node's line, 0 for the module itself (`ModuleInitializerRefusal`)."
+fields = [
+  { name = "reason", type = "BodyRefusalKind" },
+  { name = "line", type = "u32" },
 ]
 
 [[struct]]

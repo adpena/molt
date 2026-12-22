@@ -579,6 +579,7 @@ fn context(
         module: row.name.clone(),
         filename: filename.clone(),
         mode,
+        requires_app_bindings: false,
         package_directory,
         symbol: format!("pyinit.{spelling}"),
         function_prefix: format!("py.{spelling}."),

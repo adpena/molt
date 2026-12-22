@@ -64,21 +64,19 @@ def test_one_wave_describes_every_expected_source(tmp_path: Path) -> None:
     # `global Y` declares Y in the module table without assigning it there.
     assert a.initializer_bindings == {"os", "X", "f"}
     assert not a.has_star_import
-    assert a.initializer == "ordered"
     assert a.callable_candidates == ()
     b = table.names(sources["b"], PY315)
     assert b is not None and "self" not in b.universe and "super" in b.universe
     c = table.names(sources["c"], PY315)
     assert c is not None and {"alpha", "beta", "doc"} <= c.universe
-    assert c.has_star_import and c.initializer == "unsupported"
+    assert c.has_star_import
     literal = table.names(sources["literal"], PY315)
-    assert literal is not None and literal.initializer == "literal"
+    assert literal is not None
     assert not literal.needs_body_publication
-    # Literal initializers skip import analysis. Tuple sites still reach
-    # the source publisher, which owns constant sharing.
+    # Tuple sites reach the source publisher, which owns constant sharing.
     for key in ("immutable_tuple", "mutable_tuple"):
         names = table.names(sources[key], PY315)
-        assert names is not None and names.initializer == "literal"
+        assert names is not None
         assert names.needs_body_publication
     # Answers come from the table: no further wave, and one decoded value per
     # source, so every premise built from a universe shares one frozenset.

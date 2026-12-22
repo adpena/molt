@@ -16,7 +16,7 @@ use crate::closed_world::scan::{
 use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeKind, ScopeTree, Storage};
 use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
 use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInputs};
-use crate::module_names::{InitializerShape, ModuleFunction, initializer_shape};
+use crate::module_names::ModuleFunction;
 use crate::tree::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use crate::{ParseRefusal, PythonString, TargetMinor, canonical, lower, parse_module, symtable};
 
@@ -56,7 +56,6 @@ pub struct ProgramSource {
     target: TargetMinor,
     tree: Tree,
     code_metadata: symtable::CodeMetadata,
-    initializer_shape: OnceLock<InitializerShape>,
     scopes: OnceLock<Arc<ScopeTree>>,
     table: OnceLock<ModuleTable>,
     owners: OnceLock<owners::OwnerIndex>,
@@ -180,7 +179,6 @@ pub struct ProgramSyntax {
     target: TargetMinor,
     tree: Tree,
     symbols: Result<symtable::SymbolTable, symtable::SymtableError>,
-    initializer_shape: OnceLock<InitializerShape>,
 }
 
 /// A source after canonical rewriting, before support selection or lowering.
@@ -204,7 +202,6 @@ impl ProgramSyntax {
             target,
             tree,
             symbols,
-            initializer_shape: OnceLock::new(),
         })
     }
 
@@ -365,12 +362,9 @@ impl ProgramSyntax {
     }
 
     pub fn declarations(&self) -> Result<crate::ModuleNames, &symtable::SymtableError> {
-        self.symbols.as_ref().map(|symbols| {
-            let shape = *self
-                .initializer_shape
-                .get_or_init(|| initializer_shape(&self.tree));
-            crate::module_names::from_symbols(&self.tree, symbols, shape)
-        })
+        self.symbols
+            .as_ref()
+            .map(|symbols| crate::module_names::from_symbols(&self.tree, symbols))
     }
 
     /// The same lexical result used by declarations and the canonical source.
@@ -426,7 +420,6 @@ impl CanonicalProgramSyntax {
 
     fn prune_support(&mut self, roots: &[Box<str>]) -> Result<(), Vec<Box<str>>> {
         crate::support_slice::prune_support_slice(&mut self.0.tree, roots)?;
-        self.0.initializer_shape = OnceLock::new();
         Ok(())
     }
 
@@ -435,14 +428,12 @@ impl CanonicalProgramSyntax {
             target,
             tree,
             symbols,
-            initializer_shape,
         } = self.0;
         match symbols {
             Ok(symbols) => Ok(ProgramSource {
                 target,
                 tree,
                 code_metadata: symbols.into_code_metadata(),
-                initializer_shape,
                 scopes: OnceLock::new(),
                 table: OnceLock::new(),
                 owners: OnceLock::new(),
@@ -528,13 +519,6 @@ impl ProgramSource {
 
     pub fn future_annotations(&self) -> bool {
         self.tree.future_annotations()
-    }
-
-    /// Lowering consumes the same lexical admission as the syntax response.
-    pub fn initializer_shape(&self) -> InitializerShape {
-        *self
-            .initializer_shape
-            .get_or_init(|| initializer_shape(&self.tree))
     }
 
     /// The owners of the source's evaluator code objects (annotation and
@@ -766,9 +750,6 @@ impl ProgramSource {
         policy: &UnitPolicy<'_>,
         reads: &PolicyReadLog,
     ) -> LoweringImportInventory {
-        if self.initializer_shape() == InitializerShape::Literal {
-            return LoweringImportInventory::default();
-        }
         let table = self.table();
         let mut evaluation = ModuleEvaluation::observing(self.tree(), table, policy, Some(reads));
         lowering_import_inventory(self.tree(), table, &mut evaluation, context)

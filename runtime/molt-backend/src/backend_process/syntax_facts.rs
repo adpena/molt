@@ -20,9 +20,7 @@ use super::owner_scans::{OwnerSession, PreparedSource};
 use molt_discovery::closed_world::program::{
     CanonicalProgramSyntax, CodegenRefusal, ProgramSource, ProgramSourceRefusal, ProgramSyntax,
 };
-use molt_discovery::module_names::{
-    ImportedName, InitializerShape, ModuleFunction, ModulePublications,
-};
+use molt_discovery::module_names::{ImportedName, ModuleFunction, ModulePublications};
 use molt_discovery::namespace_summary::{
     NamespaceSummary, WriteConstruct, WriteRow, WriteSite, namespace_summary,
 };
@@ -33,12 +31,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::protocol::schema_generated::{
-    BorrowRequirement, CallableCandidate, InitializerShape as WireInitializerShape,
-    ModuleFunctionFacts, ModuleNamesFacts, ModulePublicationsFacts, ModuleSyntaxFacts,
-    NamePremises, NamespaceSummaryFacts, NamespaceWriteConstruct, NamespaceWriteRow,
-    SourceFromImport, SourceImportAlias, SourceKey, SourceQualifiedCall, StringBound,
-    SyntaxFactsRequest, SyntaxFactsResponse, SyntaxFactsResult, SyntaxFactsSource,
-    SyntaxFactsStoreRead, SyntaxRefusal, SyntaxRefusalKind, UnicodeEncodeErrorArgs,
+    BorrowRequirement, CallableCandidate, ModuleFunctionFacts, ModuleNamesFacts,
+    ModulePublicationsFacts, ModuleSyntaxFacts, NamePremises, NamespaceSummaryFacts,
+    NamespaceWriteConstruct, NamespaceWriteRow, SourceFromImport, SourceImportAlias, SourceKey,
+    SourceQualifiedCall, StringBound, SyntaxFactsRequest, SyntaxFactsResponse, SyntaxFactsResult,
+    SyntaxFactsSource, SyntaxFactsStoreRead, SyntaxRefusal, SyntaxRefusalKind,
+    UnicodeEncodeErrorArgs,
 };
 
 impl From<&CodegenRefusal> for SyntaxRefusal {
@@ -453,17 +451,11 @@ fn compute(
             (None, Some(refusal), None)
         }
     };
-    let retain = names.as_ref().is_some_and(|names| {
-        names.needs_body_publication
-            || !names.transfer_owners.is_empty()
-            || names.initializer != InitializerShape::Unsupported
-    });
+    // Every module with declarations is an initializer candidate: the
+    // lowering's own refusal, not a lexical pre-filter, decides ownership.
     let mut syntax = syntax.into_canonical();
     let names = names.map(|names| canonical_declarations(&syntax, names));
-    let mut selected = names
-        .as_ref()
-        .filter(|_| retain || !source.support_roots.is_empty())
-        .cloned();
+    let mut selected = names.clone();
     if select_declarations(&mut syntax, &source.support_roots, selected.as_mut()).is_err() {
         return (record(names, None, refusal, reads), None);
     }
@@ -615,11 +607,6 @@ fn names_facts(names: ModuleNames, publications: ModulePublications) -> ModuleNa
             .collect(),
         needs_body_publication: names.needs_body_publication,
         has_star_import: names.has_star_import,
-        initializer: match names.initializer {
-            InitializerShape::Literal => WireInitializerShape::Literal,
-            InitializerShape::Ordered => WireInitializerShape::Ordered,
-            InitializerShape::Unsupported => WireInitializerShape::Unsupported,
-        },
         isolate_spawn_line: names.isolate_spawn_line,
         callable_candidates: names
             .callable_candidates
