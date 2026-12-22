@@ -10950,6 +10950,10 @@ name = "deque_ne"
 path = "crate::builtins::collections::deque::deque_ne"
 
 [[runtime_callable]]
+name = "deque_new"
+path = "crate::builtins::collections::deque::deque_new"
+
+[[runtime_callable]]
 name = "deque_pop"
 path = "crate::builtins::collections::deque::deque_pop"
 
@@ -11000,6 +11004,10 @@ path = "crate::builtins::collections::ordered_dict::ordered_dict_clear"
 [[runtime_callable]]
 name = "ordered_dict_copy"
 path = "crate::builtins::collections::ordered_dict::ordered_dict_copy"
+
+[[runtime_callable]]
+name = "ordered_dict_delitem"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_delitem"
 
 [[runtime_callable]]
 name = "ordered_dict_eq"
@@ -11080,6 +11088,10 @@ path = "crate::builtins::collections::ordered_dict::ordered_dict_ror"
 [[runtime_callable]]
 name = "ordered_dict_setdefault"
 path = "crate::builtins::collections::ordered_dict::ordered_dict_setdefault"
+
+[[runtime_callable]]
+name = "ordered_dict_setitem"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_setitem"
 
 [[runtime_callable]]
 name = "ordered_dict_update"

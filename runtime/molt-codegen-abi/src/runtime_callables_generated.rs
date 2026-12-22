@@ -145,6 +145,7 @@ pub enum RuntimeCallable {
     deque_maxlen = 0xFFFFFF6CBE630914,
     deque_mul = 0xFFFFFFFD143661F6,
     deque_ne = 0xFFFFFF76B3DAFF65,
+    deque_new = 0xFFFFFF7B0B62D7C1,
     deque_pop = 0xFFFFFF3EA30A577B,
     deque_popleft = 0xFFFFFFA70D85C333,
     deque_reduce = 0xFFFFFF914E27E062,
@@ -3194,6 +3195,7 @@ pub enum RuntimeCallable {
     object_str_slot = 0xFFFFFF712C46FFE3,
     ordered_dict_clear = 0xFFFFFF73155B84EB,
     ordered_dict_copy = 0xFFFFFFB1C613563A,
+    ordered_dict_delitem = 0xFFFFFF8DEBB8C1F0,
     ordered_dict_eq = 0xFFFFFF15C1F55DEE,
     ordered_dict_fromkeys = 0xFFFFFF8B122F3513,
     ordered_dict_init = 0xFFFFFFF5B40D04B8,
@@ -3214,6 +3216,7 @@ pub enum RuntimeCallable {
     ordered_dict_reversed = 0xFFFFFF6315F0410A,
     ordered_dict_ror = 0xFFFFFF62319A9538,
     ordered_dict_setdefault = 0xFFFFFF8EDAAABC66,
+    ordered_dict_setitem = 0xFFFFFF8BCE99826D,
     ordered_dict_update = 0xFFFFFF88E639AE3E,
     ordered_dict_values = 0xFFFFFFE6EC548C33,
     ordered_dict_view_iter = 0xFFFFFF09D88DA67F,
@@ -3523,6 +3526,7 @@ const _: () = {
     assert!(RuntimeCallable::deque_maxlen.key() == runtime_callable_key("deque_maxlen"));
     assert!(RuntimeCallable::deque_mul.key() == runtime_callable_key("deque_mul"));
     assert!(RuntimeCallable::deque_ne.key() == runtime_callable_key("deque_ne"));
+    assert!(RuntimeCallable::deque_new.key() == runtime_callable_key("deque_new"));
     assert!(RuntimeCallable::deque_pop.key() == runtime_callable_key("deque_pop"));
     assert!(RuntimeCallable::deque_popleft.key() == runtime_callable_key("deque_popleft"));
     assert!(RuntimeCallable::deque_reduce.key() == runtime_callable_key("deque_reduce"));
@@ -6572,6 +6576,7 @@ const _: () = {
     assert!(RuntimeCallable::object_str_slot.key() == runtime_callable_key("object_str_slot"));
     assert!(RuntimeCallable::ordered_dict_clear.key() == runtime_callable_key("ordered_dict_clear"));
     assert!(RuntimeCallable::ordered_dict_copy.key() == runtime_callable_key("ordered_dict_copy"));
+    assert!(RuntimeCallable::ordered_dict_delitem.key() == runtime_callable_key("ordered_dict_delitem"));
     assert!(RuntimeCallable::ordered_dict_eq.key() == runtime_callable_key("ordered_dict_eq"));
     assert!(RuntimeCallable::ordered_dict_fromkeys.key() == runtime_callable_key("ordered_dict_fromkeys"));
     assert!(RuntimeCallable::ordered_dict_init.key() == runtime_callable_key("ordered_dict_init"));
@@ -6592,6 +6597,7 @@ const _: () = {
     assert!(RuntimeCallable::ordered_dict_reversed.key() == runtime_callable_key("ordered_dict_reversed"));
     assert!(RuntimeCallable::ordered_dict_ror.key() == runtime_callable_key("ordered_dict_ror"));
     assert!(RuntimeCallable::ordered_dict_setdefault.key() == runtime_callable_key("ordered_dict_setdefault"));
+    assert!(RuntimeCallable::ordered_dict_setitem.key() == runtime_callable_key("ordered_dict_setitem"));
     assert!(RuntimeCallable::ordered_dict_update.key() == runtime_callable_key("ordered_dict_update"));
     assert!(RuntimeCallable::ordered_dict_values.key() == runtime_callable_key("ordered_dict_values"));
     assert!(RuntimeCallable::ordered_dict_view_iter.key() == runtime_callable_key("ordered_dict_view_iter"));

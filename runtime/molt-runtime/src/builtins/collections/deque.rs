@@ -422,7 +422,8 @@ fn position(py: &PyToken<'_>, deque: *mut Deque, key: u64) -> Option<usize> {
 pub(crate) fn class(py: &PyToken<'_>) -> u64 {
     let slot = |name, callable, arity| fixed(name, Kind::WrapperDescriptor, callable, arity);
     let method = |name, callable, arity| fixed(name, Kind::MethodDescriptor, callable, arity);
-    let methods: [Method<'static>; 37] = [
+    let methods: [Method<'static>; 38] = [
+        variadic(NameId::DunderNew, Kind::Constructor, fn_ref!(deque_new)).with_owner_context(),
         variadic(
             NameId::DunderInit,
             Kind::WrapperDescriptor,
@@ -490,6 +491,17 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
         },
     )
 }
+
+// `deque.__new__` ignores its arguments: `__init__` reads them.
+attached!(deque_new, py, (owner, args, kwargs), {
+    let class = NativeArguments::read(py, "__new__", args, kwargs)
+        .and_then(|call| call.new_receiver(py, owner))
+        .and_then(|class| obj_from_bits(class).as_ptr());
+    match class {
+        Some(class) => unsafe { alloc_instance_for_class(py, class) },
+        None => none(),
+    }
+});
 
 attached!(deque_init, py, (args, kwargs), {
     let Some(call) = NativeArguments::read(py, "deque", args, kwargs) else {

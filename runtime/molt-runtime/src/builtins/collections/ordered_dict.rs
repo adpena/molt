@@ -17,8 +17,8 @@ use crate::builtins::types::{
 use crate::object::ObjectShapeId;
 use crate::object::iterable::OwnedIterator;
 use crate::object::ops::{
-    DictEnd, dict_backing_bits, dict_find_entry, dict_first_row, dict_last_row, dict_layout_epoch,
-    dict_move_row, dict_remove_at, dict_remove_last, dict_set_in_place,
+    DictEnd, dict_backing_bits, dict_find_entry_with_hash, dict_first_row, dict_last_row,
+    dict_layout_epoch, dict_move_row, dict_remove_at, dict_remove_last,
     dict_set_with_hash_in_place, dict_structural_epoch, dict_update_set_via_store,
 };
 use crate::object::ops_compare::builtin_families::BuiltinComparison;
@@ -27,6 +27,7 @@ use crate::object::ops_dict::{DictSnapshotKind, allocate_view, dict_snapshot};
 use crate::object::ops_format::{ReprGuard, dict_repr_slot, string_obj_bytes};
 use crate::*;
 use molt_codegen_abi::{DictionaryViewKind, DictionaryViewPayload};
+use molt_runtime_core::OwnedRuntimeValue;
 use molt_scalar::comparison::RichCompareOp;
 
 const MUTATED: &str = "OrderedDict mutated during iteration";
@@ -135,13 +136,34 @@ impl Receiver {
 
     /// `self[key] = value`. A subclass can override `__setitem__`.
     fn store(self, py: &PyToken<'_>, exact: bool, key: u64, value: u64) -> bool {
-        unsafe {
-            if exact {
-                dict_set_in_place(py, self.dict, key, value)
-            } else {
-                dict_update_set_via_store(py, self.bits, key, value)
-            }
+        if exact {
+            self.set(py, key, value)
+        } else {
+            unsafe { dict_update_set_via_store(py, self.bits, key, value) }
         }
+    }
+
+    /// CPython's `PyODict_SetItem` hashes the key itself, so a hash error keeps
+    /// its own text.
+    fn set(self, py: &PyToken<'_>, key: u64, value: u64) -> bool {
+        let hash = hash_bits(py, key);
+        hash != u64::MAX && unsafe { dict_set_with_hash_in_place(py, self.dict, key, value, hash) }
+    }
+
+    /// Removes `key` and returns its value, held. `None` when it is absent or
+    /// an error is pending. CPython's `PyODict_DelItem` and `pop` hash the key
+    /// themselves, as `PyODict_SetItem` does.
+    fn take<'a>(self, py: &'a PyToken<'_>, key: u64) -> Option<OwnedRuntimeValue<'a>> {
+        let hash = hash_bits(py, key);
+        if hash == u64::MAX {
+            return None;
+        }
+        let row = unsafe { dict_find_entry_with_hash(py, self.dict, key, hash) }.ok()??;
+        let value = unsafe { dict_entries(self.dict) }[row].value;
+        inc_ref_bits(py, value);
+        let value = owned(py, value);
+        drop(unsafe { dict_remove_at(py, self.dict, row) });
+        Some(value)
     }
 }
 
@@ -149,13 +171,15 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
     let slot = |name, callable, arity| fixed(name, Kind::WrapperDescriptor, callable, arity);
     let method = |name, callable, arity| fixed(name, Kind::MethodDescriptor, callable, arity);
     let named = |name, callable| variadic(name, Kind::MethodDescriptor, callable);
-    let methods: [Method<'static>; 21] = [
+    let methods: [Method<'static>; 23] = [
         variadic(
             NameId::DunderInit,
             Kind::WrapperDescriptor,
             fn_ref!(ordered_dict_init),
         ),
         slot(NameId::DunderRepr, fn_ref!(ordered_dict_repr), 1),
+        slot(NameId::DunderSetitem, fn_ref!(ordered_dict_setitem), 3),
+        slot(NameId::DunderDelitem, fn_ref!(ordered_dict_delitem), 2),
         slot(NameId::DunderIter, fn_ref!(ordered_dict_iter), 1),
         slot(NameId::DunderEq, fn_ref!(ordered_dict_eq), 2),
         slot(NameId::DunderNe, fn_ref!(ordered_dict_ne), 2),
@@ -235,7 +259,11 @@ fn view_class(py: &PyToken<'_>, kind: DictionaryViewKind) -> u64 {
             native_module: None,
             layout_size: std::mem::size_of::<DictionaryViewPayload>() as i64,
             instance_shape: None,
-            native_slots: None,
+            native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
+                allows_dict: false,
+                allows_weakref: false,
+                variable_sized: false,
+            }),
         },
         |owner, dict| configure_runtime_class_methods(py, owner, dict, &methods),
     )
@@ -484,6 +512,23 @@ macro_rules! clinic {
     }};
 }
 
+attached!(ordered_dict_setitem, py, (bits, key, value), {
+    if let Some(target) = Receiver::admit(py, bits) {
+        let _ = target.set(py, key, value);
+    }
+    none()
+});
+
+attached!(ordered_dict_delitem, py, (bits, key), {
+    if let Some(target) = Receiver::admit(py, bits)
+        && target.take(py, key).is_none()
+        && !exception_pending(py)
+    {
+        return raise_key_error_with_key(py, key);
+    }
+    none()
+});
+
 attached!(ordered_dict_setdefault, py, (args, kwargs), {
     clinic!(
         py,
@@ -519,8 +564,15 @@ attached!(ordered_dict_pop, py, (args, kwargs), {
         Some(key),
         default,
     ]| {
-        let default = default.unwrap_or_else(|| missing_bits(py));
-        crate::molt_dict_pop_method_attached_body(py, target.bits, key, default)
+        match (target.take(py, key), default) {
+            (Some(value), _) => value.into_bits(),
+            (None, _) if exception_pending(py) => none(),
+            (None, Some(default)) => {
+                inc_ref_bits(py, default);
+                default
+            }
+            (None, None) => raise_key_error_with_key(py, key),
+        }
     })
 });
 
@@ -598,7 +650,11 @@ attached!(ordered_dict_move_to_end, py, (args, kwargs), {
             if unsafe { dict_entries(target.dict) }[at_end].key == key {
                 return none();
             }
-            let row = match unsafe { dict_find_entry(py, target.dict, key) } {
+            let hash = hash_bits(py, key);
+            if hash == u64::MAX {
+                return none();
+            }
+            let row = match unsafe { dict_find_entry_with_hash(py, target.dict, key, hash) } {
                 Ok(Some(row)) => row,
                 Ok(None) => return raise_key_error_with_key(py, key),
                 Err(()) => return none(),

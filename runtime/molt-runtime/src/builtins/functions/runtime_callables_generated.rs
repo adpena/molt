@@ -98,6 +98,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::collections::deque::deque_maxlen;
     pub(crate) use crate::builtins::collections::deque::deque_mul;
     pub(crate) use crate::builtins::collections::deque::deque_ne;
+    pub(crate) use crate::builtins::collections::deque::deque_new;
     pub(crate) use crate::builtins::collections::deque::deque_pop;
     pub(crate) use crate::builtins::collections::deque::deque_popleft;
     pub(crate) use crate::builtins::collections::deque::deque_reduce;
@@ -111,6 +112,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::collections::deque::deque_setitem;
     pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_clear;
     pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_copy;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_delitem;
     pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_eq;
     pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_fromkeys;
     pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_init;
@@ -131,6 +133,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_reversed;
     pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_ror;
     pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_setdefault;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_setitem;
     pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_update;
     pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_values;
     pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_view_iter;
