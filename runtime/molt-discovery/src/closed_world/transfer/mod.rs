@@ -110,8 +110,9 @@ pub struct UnitPolicy<'p> {
     pub code_rebinding: CodeRebinding<'p>,
 }
 
-/// Non-callback premises of a local solve. Preserve all exact inputs; only
-/// the callback premise can change under a validated read certificate.
+/// Non-callback premises of a local solve. Preserve all exact inputs. The
+/// callback premise, the feature-dependent results and the graph's member
+/// writes can change under a validated read certificate.
 #[derive(PartialEq, Eq)]
 pub(super) struct UnitPolicyInputs {
     canonical_imports: bool,
@@ -140,6 +141,8 @@ impl UnitPolicyInputs {
     ) -> Self {
         let mut inputs = Self::from(policy);
         inputs.normal_none_intrinsics &= reads.normal_results();
+        inputs.callback_member_writes &= reads.member_reads();
+        inputs.entry_invalid_members &= reads.member_reads();
         inputs
     }
 
@@ -158,12 +161,15 @@ impl UnitPolicyInputs {
             ) => prior.as_deref() == opaque_activation_sources,
             _ => false,
         };
+        // Compare only the bits the reads consulted. Either side may hold
+        // the full premise: an observation masks its own copy already.
+        let members = reads.member_reads();
+        let results = reads.normal_results();
         self.canonical_imports == policy.canonical_imports
             && self.noncanonical_imports == policy.noncanonical_imports
-            && self.callback_member_writes == policy.callback_member_writes
-            && self.entry_invalid_members == policy.entry_invalid_members
-            && self.normal_none_intrinsics
-                == (policy.normal_none_intrinsics & reads.normal_results())
+            && self.callback_member_writes & members == policy.callback_member_writes & members
+            && self.entry_invalid_members & members == policy.entry_invalid_members & members
+            && self.normal_none_intrinsics & results == policy.normal_none_intrinsics & results
             && self.foreign_writes_builtins == policy.foreign_writes_builtins
             && self.target_minor == policy.target_minor
             && self.target_sys_platform.as_deref() == policy.target_sys_platform
@@ -607,9 +613,11 @@ struct SolvedScope {
     /// The calls of source callables this scope's evaluation makes
     /// (`source_calls`), joined per site.
     calls: HashMap<SourceKey, SourceCall>,
-    /// The member name of each call this scope dispatches by name, and its
-    /// call row (`publish_member_call`).
-    member_calls: HashMap<SourceKey, Box<str>>,
+    /// The member name and the selecting attribute of each call this scope
+    /// dispatches by name, and its call row (`publish_member_call`).
+    member_calls: HashMap<SourceKey, (Box<str>, SourceKey, Vec<SourceKey>)>,
+    /// Each exact `super` call's classes (`super_classes`).
+    supers: HashMap<SourceKey, Vec<SourceKey>>,
     member_call_rows: HashMap<SourceKey, SourceCall>,
     /// Each `await` or `yield from` of a source value, with that value's
     /// origins (`source_completions`).
@@ -922,6 +930,7 @@ impl<'a> Evaluator<'a> {
                 classes: HashMap::new(),
                 calls: HashMap::new(),
                 member_calls: HashMap::new(),
+                supers: HashMap::new(),
                 member_call_rows: HashMap::new(),
                 completions: HashMap::new(),
                 class_escapes: Vec::new(),
@@ -977,6 +986,7 @@ impl<'a> Evaluator<'a> {
             self.runtime_values.clear();
             self.calls.clear();
             self.member_calls.clear();
+            self.supers.clear();
             self.member_call_rows.clear();
             self.completions.clear();
             self.deferred_rows.clear();
@@ -1524,6 +1534,8 @@ pub struct SourceAttribute {
 pub struct SourceClass {
     pub source: SourceKey,
     pub bases: Vec<SourceKey>,
+    /// The source origins of an explicit `metaclass=` argument.
+    pub metaclass: Vec<SourceKey>,
     pub members: Vec<(Box<str>, Option<Vec<SourceKey>>)>,
     pub definitions: Vec<SourceKey>,
     /// The `def` and `class` statements of the body itself, with the names
@@ -1535,14 +1547,14 @@ pub struct SourceClass {
 
 /// How a source call's argument reaches the callee: by position, by
 /// keyword, or after an unpacked operand (`PythonSourceArgument` name).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Selector {
     Position(usize),
     Keyword(Box<str>),
 }
 
 /// A bounded call proof (`PythonSourceCallDispatch`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CallDispatch {
     Open,
     SourceFunction,
@@ -1563,7 +1575,7 @@ impl CallDispatch {
 
 /// A call of a source callable (`PythonSourceCall`), with its argument
 /// facts bound by the analysis; each key set in key order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SourceCall {
     pub owner: SourceKey,
     pub callees: Vec<SourceKey>,
@@ -1579,9 +1591,15 @@ pub struct SourceCall {
 
 /// A call `receiver.member(...)` whose receiver may be an instance: the
 /// member name the program dispatches on, and the call's argument row.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MemberCall {
     pub member: Box<str>,
+    /// The `receiver.member` expression: its value holds the callees the
+    /// receiver's origins select.
+    pub selection: SourceKey,
+    /// When the receiver is exactly `super(...)`: the classes after which
+    /// the MRO is searched for the member.
+    pub supers: Vec<SourceKey>,
     pub call: SourceCall,
 }
 
@@ -2311,6 +2329,12 @@ impl<'a> ModuleEvaluation<'a> {
         Some(evaluator.expression(&mut self.results, node))
     }
 
+    pub(super) fn import_succeeded(&self, block: super::cfg::BlockId) -> bool {
+        self.evaluators[&ScopeId::MODULE]
+            .callback
+            .import_succeeded(block)
+    }
+
     /// The static truth of a module- or class-body expression, when known.
     pub fn truth(&mut self, node: NodeId) -> Option<bool> {
         let fact = self.fact(node)?;
@@ -2584,7 +2608,7 @@ impl<'a> ModuleEvaluation<'a> {
         scopes: &std::collections::HashSet<ScopeId>,
     ) -> Vec<MemberCall> {
         let mut calls: HashMap<SourceKey, SourceCall> = HashMap::new();
-        let mut names: HashMap<SourceKey, Box<str>> = HashMap::new();
+        let mut names: HashMap<SourceKey, (Box<str>, SourceKey, Vec<SourceKey>)> = HashMap::new();
         for evaluator in self.unit_evaluators(scopes) {
             for call in evaluator.member_call_rows.values() {
                 if region.is_none_or(|region| contains(region, call.owner)) {
@@ -2597,9 +2621,14 @@ impl<'a> ModuleEvaluation<'a> {
         }
         let mut rows: Vec<MemberCall> = calls
             .into_values()
-            .map(|call| MemberCall {
-                member: names[&call.owner].clone(),
-                call,
+            .map(|call| {
+                let (member, selection, supers) = names[&call.owner].clone();
+                MemberCall {
+                    member,
+                    selection,
+                    supers,
+                    call,
+                }
             })
             .collect();
         rows.sort_by_key(|row| row.call.owner);

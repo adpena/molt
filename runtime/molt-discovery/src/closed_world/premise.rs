@@ -14,18 +14,20 @@
 //! outside a scan view's universe (the view does not say whether other code
 //! writes it).
 
+use super::cfg::BlockId;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::catalog_generated::FEATURE_DEPENDENT_NONE_INTRINSICS;
 use crate::symbol::{LocalSymbol, LocalSymbols};
-use molt_python_identity::IdentityMask;
+use molt_python_identity::{IdentityMask, MemberMask};
 
 /// The module globals a callback may rebind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallbackWritable {
     writes: CallbackWrites,
+    successful_imports: Option<Arc<[BlockId]>>,
     foreign: Option<HashSet<LocalSymbol>>,
 }
 
@@ -44,6 +46,7 @@ enum CallbackWrites {
 impl CallbackWritable {
     pub const ALL: Self = Self {
         writes: CallbackWrites::All,
+        successful_imports: None,
         foreign: None,
     };
 
@@ -67,6 +70,7 @@ impl CallbackWritable {
         };
         Self {
             writes,
+            successful_imports: None,
             foreign: foreign.map(|names| names.iter().copied().collect()),
         }
     }
@@ -98,8 +102,25 @@ impl CallbackWritable {
         self.answer(CallbackQuestion::MayRebind(name))
     }
 
+    /// A changed provider or hook reopens the exceptional edge under
+    /// the same read certificate as a changed binding.
+    pub fn set_successful_imports(&mut self, blocks: Vec<BlockId>) -> bool {
+        if self.successful_imports() == blocks {
+            return false;
+        }
+        self.successful_imports = (!blocks.is_empty()).then(|| blocks.into());
+        true
+    }
+
+    pub fn successful_imports(&self) -> &[BlockId] {
+        self.successful_imports.as_deref().unwrap_or_default()
+    }
+
     fn answer(&self, question: CallbackQuestion) -> bool {
         match (&self.writes, question) {
+            (_, CallbackQuestion::ImportSucceeded(block)) => {
+                self.successful_imports().contains(&block)
+            }
             (_, CallbackQuestion::ForeignWrite(name)) => self
                 .foreign
                 .as_ref()
@@ -123,6 +144,7 @@ impl CallbackWritable {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum CallbackQuestion {
+    ImportSucceeded(BlockId),
     ForeignWrite(LocalSymbol),
     MayRebind(LocalSymbol),
     ExplicitSlot(LocalSymbol),
@@ -136,11 +158,18 @@ pub(super) struct PolicyReads {
     // A settled answer and the evaluator it resumes share immutable reads.
     namespace: Arc<[(CallbackQuestion, bool)]>,
     normal_results: IdentityMask,
+    /// The canonical members whose validity the evaluation asked about.
+    /// Only these bits of the graph's member writes reach its answer.
+    members: MemberMask,
 }
 
 impl PolicyReads {
     pub(super) fn normal_results(&self) -> IdentityMask {
         self.normal_results
+    }
+
+    pub(super) fn member_reads(&self) -> MemberMask {
+        self.members
     }
 
     /// Foreign-slot membership is the only part of a bounded local premise
@@ -152,7 +181,9 @@ impl PolicyReads {
                 CallbackQuestion::ForeignWrite(name)
                 | CallbackQuestion::MayRebind(name)
                 | CallbackQuestion::ExplicitSlot(name) => Some(name),
-                CallbackQuestion::Unrestricted | CallbackQuestion::ForeignUnrestricted => None,
+                CallbackQuestion::ImportSucceeded(_)
+                | CallbackQuestion::Unrestricted
+                | CallbackQuestion::ForeignUnrestricted => None,
             })
     }
 
@@ -168,6 +199,7 @@ struct PendingReads {
     parameter_read: bool,
     namespace: HashMap<CallbackQuestion, bool>,
     normal_results: IdentityMask,
+    members: MemberMask,
 }
 
 #[derive(Default)]
@@ -182,6 +214,7 @@ impl PolicyReadLog {
         let mut retained = self.0.borrow_mut();
         retained.namespace.extend(reads.namespace.iter().copied());
         retained.normal_results |= reads.normal_results;
+        retained.members |= reads.members;
     }
 
     pub(super) fn finish(self) -> PolicyReads {
@@ -189,6 +222,7 @@ impl PolicyReadLog {
         PolicyReads {
             namespace: pending.namespace.into_iter().collect(),
             normal_results: pending.normal_results,
+            members: pending.members,
         }
     }
 }
@@ -203,6 +237,10 @@ pub(super) struct PolicyReader<'a> {
 impl<'a> PolicyReader<'a> {
     pub(super) fn new(premise: &'a CallbackWritable, reads: Option<&'a PolicyReadLog>) -> Self {
         Self { premise, reads }
+    }
+
+    pub(super) fn import_succeeded(self, block: BlockId) -> bool {
+        self.read(CallbackQuestion::ImportSucceeded(block))
     }
 
     pub(super) fn observe_parameter(self) {
@@ -249,6 +287,14 @@ impl<'a> PolicyReader<'a> {
             log.0.borrow_mut().normal_results |= exact_callee;
         }
         supplied.intersects(exact_callee)
+    }
+
+    /// Record the canonical members a validity question names. The
+    /// caller must see no other bits of the policy's member masks.
+    pub(super) fn observe_members(self, members: MemberMask) {
+        if let Some(log) = self.reads {
+            log.0.borrow_mut().members |= members;
+        }
     }
 
     fn read(self, question: CallbackQuestion) -> bool {

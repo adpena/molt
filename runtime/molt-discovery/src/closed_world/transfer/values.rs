@@ -691,6 +691,20 @@ impl<'a> Evaluator<'a> {
                         results.make(fields)
                     }
                 };
+                // A settled class statement knows whether its value is exactly
+                // the class it creates (`class_result`). A creation it could
+                // not follow keeps the unknown identity.
+                let exact = PythonIdentity::USER_CLASS.mask();
+                let mask = match self.tree.node(node) {
+                    Node::ClassDef { decorator_list, .. }
+                        if self.classes_final
+                            && decorator_list.is_empty()
+                            && results.get(result).identities == exact =>
+                    {
+                        exact
+                    }
+                    _ => mask,
+                };
                 let mut fields = results.fields_of(result);
                 fields.identities = mask;
                 result = results.make(fields);
@@ -1083,9 +1097,16 @@ impl<'a> Evaluator<'a> {
         member: &str,
         at: EventRef,
     ) -> IdentityMask {
-        let members = self.invalid_members_at(at);
+        let rows = canonical_member_identities(member);
+        let asked = rows
+            .iter()
+            .filter(|(owner, ..)| base.intersects(owner.mask()))
+            .fold(MemberMask::EMPTY, |asked, &(_, _, guard)| {
+                asked | guard.mask()
+            });
+        let members = self.invalid_members_at(at, asked);
         let mut value = IdentityMask::EMPTY;
-        for &(owner, identity, guard) in canonical_member_identities(member) {
+        for &(owner, identity, guard) in rows {
             if base.intersects(owner.mask()) {
                 value |= guarded_member_identity(members, base, owner, identity, guard);
             }
@@ -1137,10 +1158,9 @@ impl<'a> Evaluator<'a> {
                 star_clean: true,
             };
             let (mut identities, result) = (resolution.identities, resolution.result);
-            let members = self.invalid_members_at(at);
             let mut fallback = match var.name.catalog().and_then(Symbol::builtin) {
                 Some((identity, guard)) => guarded_member_identity(
-                    members,
+                    self.invalid_members_at(at, guard.mask()),
                     PythonIdentity::BUILTINS_MODULE.mask(),
                     PythonIdentity::BUILTINS_MODULE,
                     identity,
@@ -1219,10 +1239,9 @@ impl<'a> Evaluator<'a> {
         }
         let bound = identities != UNBOUND_IDENTITY;
         if identities.intersects(UNBOUND_IDENTITY) {
-            let members = self.invalid_members_at(at);
             let mut fallback = match var.name.catalog().and_then(Symbol::builtin) {
                 Some((identity, guard)) => guarded_member_identity(
-                    members,
+                    self.invalid_members_at(at, guard.mask()),
                     PythonIdentity::BUILTINS_MODULE.mask(),
                     PythonIdentity::BUILTINS_MODULE,
                     identity,

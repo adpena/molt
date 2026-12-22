@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{
     Declaration, FunctionKind, LoweringImportInventory, ModuleContext, ScanUnit, SourceAllExports,
-    UnitScan, lowering_import_inventory, scan_unit,
+    UnitBody, UnitScan, lowering_import_inventory, scan_unit,
 };
 use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeKind, ScopeTree, Storage};
 use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
@@ -27,11 +27,11 @@ mod demand;
 mod demand_flow;
 mod schedule;
 mod settled;
-use demand::DemandTransfers;
 pub use demand::{
     DemandDiscovery, DemandError, DemandOwner, MappingOwner, MappingWrite, OpenDemand,
     ReceiverFacts,
 };
+use demand::{DemandTransfers, OpenSolve};
 pub use schedule::{LoweringPlan, LoweringSchedule, LoweringStage};
 pub use settled::{
     CatalogAction, PendingProvider, ProviderSequence, SettledProgram, SettledSource,
@@ -40,7 +40,7 @@ pub use settled::{
 mod owners;
 pub(crate) use owners::owner_transfer_kind;
 pub use owners::{
-    OwnerEvaluationCache, OwnerQuery, OwnerQueryError, OwnerTransferKind, SolveEvent,
+    DemandWork, OwnerEvaluationCache, OwnerQuery, OwnerQueryError, OwnerTransferKind, SolveEvent,
 };
 
 mod publication;
@@ -884,9 +884,9 @@ impl SourceAdmission {
 }
 
 /// One unit's scan and the catalog outcome of each import candidate.
-#[derive(Debug, PartialEq, Eq)]
-pub struct UnitDiscovery {
-    scan: Arc<UnitScan>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitDiscovery<S = UnitScan> {
+    scan: Arc<S>,
     admissions: Vec<SourceAdmission>,
     star_children: Vec<(String, SourceAdmission)>,
 }
@@ -900,7 +900,9 @@ impl UnitDiscovery {
     pub(super) fn admission_count(&self) -> usize {
         self.admissions.len()
     }
+}
 
+impl<S: std::ops::Deref<Target = UnitBody>> UnitDiscovery<S> {
     /// The candidates in scan order. An admitted candidate schedules a
     /// source scan. The original sites retain runtime import obligations.
     pub fn candidates(&self) -> impl Iterator<Item = (&str, SourceAdmission)> + '_ {
@@ -918,14 +920,34 @@ impl UnitDiscovery {
 }
 
 /// A captured activation and the exact local definition it invokes.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContextualCallDiscovery {
     pub definition: NodeId,
     pub unit: UnitDiscovery,
 }
 
+/// Only import observations escape a demanded unit. Receiver writes
+/// enter the current solve when the unit is observed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReachedOwner {
+    protocol: bool,
+    candidates: Box<[(Box<str>, SourceAdmission)]>,
+}
+
+impl<S: std::ops::Deref<Target = UnitBody>> UnitDiscovery<S> {
+    fn settle(self) -> ReachedOwner {
+        ReachedOwner {
+            protocol: self.scan.uses_runtime_import_protocol,
+            candidates: self
+                .candidates()
+                .map(|(name, answer)| (name.into(), answer))
+                .collect(),
+        }
+    }
+}
+
 /// A reached module's initializer and the function bodies it can activate.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleDiscovery {
     pub initializer: UnitDiscovery,
     /// The defining nodes belong to this module's canonical tree.
@@ -933,31 +955,35 @@ pub struct ModuleDiscovery {
     /// Captured activations keyed by call node in this module's tree.
     pub contextual_calls: BTreeMap<NodeId, ContextualCallDiscovery>,
     /// Bodies reached by a program demand outside their initializer.
-    pub demanded: BTreeMap<DemandOwner, UnitDiscovery>,
+    pub demanded: BTreeMap<DemandOwner, ReachedOwner>,
     /// An indirect importer can require runtime machinery even if no
     /// module name was statically bound at the call.
     indirect: Option<BTreeMap<String, SourceAdmission>>,
 }
 
 impl ModuleDiscovery {
-    /// Bodies with an execution witness in this settled revision.
-    pub fn reached_units(&self) -> impl Iterator<Item = &UnitDiscovery> {
+    fn local_units(&self) -> impl Iterator<Item = &UnitDiscovery> {
         std::iter::once(&self.initializer)
             .chain(self.owners.values())
             .chain(self.contextual_calls.values().map(|call| &call.unit))
-            .chain(self.demanded.values())
     }
 
     pub fn uses_runtime_import_protocol(&self) -> bool {
         self.indirect.is_some()
             || self
-                .reached_units()
+                .local_units()
                 .any(|unit| unit.scan.uses_runtime_import_protocol)
+            || self.demanded.values().any(|unit| unit.protocol)
     }
 
     pub fn candidates(&self) -> impl Iterator<Item = (&str, SourceAdmission)> + '_ {
-        self.reached_units()
+        self.local_units()
             .flat_map(UnitDiscovery::candidates)
+            .chain(self.demanded.values().flat_map(|unit| {
+                unit.candidates
+                    .iter()
+                    .map(|(name, answer)| (name.as_ref(), *answer))
+            }))
             .chain(
                 self.indirect
                     .iter()
@@ -1210,6 +1236,7 @@ fn discover_with<'source>(
 
 pub type ProgramProviderReads = BTreeMap<ModuleId, BTreeMap<Box<str>, SourceAdmission>>;
 
+#[derive(Clone)]
 struct CatalogRead {
     answer: SourceAdmission,
     reached_by_import: bool,
@@ -1286,6 +1313,17 @@ fn provider_answer(
 /// publication and demand worklist read the same catalog.
 struct ReachedProgram<'catalog, 'source> {
     catalog: CatalogLookup<'catalog, 'source>,
+    scheduled: HashSet<ModuleId>,
+    queue: VecDeque<ModuleId>,
+    discovered: BTreeMap<ModuleId, ModuleDiscovery>,
+    publications: HashMap<ModuleId, Arc<publication::InitializerPublication>>,
+}
+
+/// The reached graph without its catalog. An open demand solve keeps it
+/// between the waves of one provider sequence and reopens it against the
+/// next, wider catalog.
+#[derive(Default)]
+struct ReachedState {
     scheduled: HashSet<ModuleId>,
     queue: VecDeque<ModuleId>,
     discovered: BTreeMap<ModuleId, ModuleDiscovery>,
@@ -1454,17 +1492,40 @@ impl<'modules, 'source, 'policy> ProgramCatalog<'modules, 'source, 'policy> {
 
     fn holds_reads(&self, reads: &CatalogReads) -> bool {
         reads.iter().all(|(&importer, names)| {
-            names.iter().all(|(name, read)| {
-                provider_answer(
-                    &self.names,
-                    &self.leaf_names,
-                    &self.providers,
-                    self.require_provider_read,
-                    importer,
-                    name,
-                ) == read.answer
-            })
+            names
+                .iter()
+                .all(|(name, read)| self.answer(importer, name) == read.answer)
         })
+    }
+
+    /// A wider catalog may answer a pending read. Every other answer must
+    /// hold. `Some(true)` when a pending read now has an answer.
+    fn refines_reads(&self, reads: &CatalogReads) -> Option<bool> {
+        let mut refined = false;
+        for (&importer, names) in reads {
+            for (name, read) in names {
+                let answer = self.answer(importer, name);
+                if answer == read.answer {
+                    continue;
+                }
+                if read.answer != SourceAdmission::RequiresResolver {
+                    return None;
+                }
+                refined = true;
+            }
+        }
+        Some(refined)
+    }
+
+    fn answer(&self, importer: ModuleId, name: &str) -> SourceAdmission {
+        provider_answer(
+            &self.names,
+            &self.leaf_names,
+            &self.providers,
+            self.require_provider_read,
+            importer,
+            name,
+        )
     }
 }
 impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
@@ -1473,24 +1534,81 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
         roots: &[ModuleId],
         reads: Option<&'catalog mut CatalogReads>,
     ) -> Result<Self, ProgramInputError> {
-        let mut scheduled = HashSet::with_capacity(roots.len());
-        let mut queue = VecDeque::new();
-        for &root in roots {
-            if !catalog.modules.contains_key(&root) {
-                return Err(ProgramInputError::UnknownRoot(root));
-            }
-            if scheduled.insert(root) {
-                queue.push_back(root);
-            }
-        }
+        let mut program = Self::reopen(catalog, ReachedState::default(), reads);
+        program.add_roots(&catalog.modules, roots)?;
+        Ok(program)
+    }
 
-        Ok(Self {
+    fn reopen(
+        catalog: &'catalog ProgramCatalog<'_, 'source, '_>,
+        state: ReachedState,
+        reads: Option<&'catalog mut CatalogReads>,
+    ) -> Self {
+        let ReachedState {
+            scheduled,
+            queue,
+            discovered,
+            publications,
+        } = state;
+        Self {
             catalog: catalog.lookup(reads),
             scheduled,
             queue,
-            discovered: BTreeMap::new(),
-            publications: HashMap::new(),
-        })
+            discovered,
+            publications,
+        }
+    }
+
+    fn close(self) -> ReachedState {
+        ReachedState {
+            scheduled: self.scheduled,
+            queue: self.queue,
+            discovered: self.discovered,
+            publications: self.publications,
+        }
+    }
+
+    fn add_roots(
+        &mut self,
+        modules: &CatalogModules<'_, 'source, '_>,
+        roots: &[ModuleId],
+    ) -> Result<(), ProgramInputError> {
+        for &root in roots {
+            if !modules.contains_key(&root) {
+                return Err(ProgramInputError::UnknownRoot(root));
+            }
+            if self.scheduled.insert(root) {
+                self.queue.push_back(root);
+            }
+        }
+        Ok(())
+    }
+
+    /// A refined provider answer changes only admissions: the demand state
+    /// binds providers by reached name. Read every local unit's candidates
+    /// again into an empty read log, as a fresh solve over the same units.
+    fn readmit_local(
+        &mut self,
+        modules: &CatalogModules<'_, 'source, '_>,
+        evaluate: &mut impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
+    ) {
+        let mut discovered = std::mem::take(&mut self.discovered);
+        for (&id, module) in &mut discovered {
+            module.initializer =
+                self.admit(id, Arc::clone(&module.initializer.scan), modules, evaluate);
+            for unit in module.owners.values_mut() {
+                *unit = self.admit(id, Arc::clone(&unit.scan), modules, evaluate);
+            }
+            for call in module.contextual_calls.values_mut() {
+                call.unit = self.admit(id, Arc::clone(&call.unit.scan), modules, evaluate);
+            }
+            if let Some(indirect) = &mut module.indirect {
+                for (name, admission) in indirect.iter_mut() {
+                    *admission = self.admit_import(id, name);
+                }
+            }
+        }
+        self.discovered = discovered;
     }
 
     fn schedule_import(&mut self, importer: ModuleId, name: &str) -> SourceAdmission {
@@ -1542,13 +1660,13 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             .indirect = Some(admitted);
     }
 
-    fn admit(
+    fn admit<S: std::ops::Deref<Target = UnitBody>>(
         &mut self,
         importer: ModuleId,
-        scan: Arc<UnitScan>,
+        scan: Arc<S>,
         modules: &CatalogModules<'_, 'source, '_>,
         evaluate: &mut impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
-    ) -> UnitDiscovery {
+    ) -> UnitDiscovery<S> {
         let admissions = scan
             .imports
             .iter()
@@ -3331,6 +3449,53 @@ ref()",
     }
 
     #[test]
+    fn a_keyword_writer_selects_only_its_bound_positional_source_unless_packed() {
+        let target = TargetMinor::from_minor(15).unwrap();
+        let sources = [
+            concat!(
+                "from helper import relay\n",
+                "relay(relay, relay)\n",
+                "relay(*input())\n",
+                // Same arity, but only the second keyword double-binds a slot.
+                "relay(relay, right=relay)\n",
+                "relay(relay, left=relay)\n",
+                // Same binding as line 2. Both sites must reach the writer.
+                "relay(None, input())\n",
+            ),
+            "def put(*, dst): dst.value = 1\ndef relay(left, right): put(dst=right)\n",
+        ]
+        .map(|text| Arc::new(ProgramSource::parse(text, target).unwrap()));
+        let callback = closed_callback();
+        let policy = UnitPolicy {
+            target_minor: target.minor(),
+            ..premise_policy(&callback)
+        };
+        let modules = [("app", 0), ("helper", 1)].map(|(name, index)| ProgramModule {
+            name,
+            source: &sources[index],
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: false,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let result = ProgramScanCache::default()
+            .discover_demands(&modules, &[ModuleId(0)])
+            .unwrap();
+        let selected = result
+            .member_write_operands
+            .iter()
+            .filter(|(module, _, _)| *module == ModuleId(0))
+            .map(|(_, site, position)| (site.line, *position))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            selected,
+            BTreeSet::from([(2, 1), (3, 0), (5, 0), (5, 1), (6, 1)])
+        );
+    }
+
+    #[test]
     fn mapping_store_keeps_the_namespace_owner_through_two_calls() {
         let target = TargetMinor::from_minor(15).unwrap();
         let sources = [
@@ -3393,7 +3558,7 @@ ref()",
         let target = TargetMinor::from_minor(12).unwrap();
         let dialect = concat!(
             "import importlib\n",
-            "NAMES = ['spark', 'duckdb']\n",
+            "NAMES = ['spark', 'duckdb', 'sqlite']\n",
             "class _Dialect(type):\n",
             "    @classmethod\n",
             "    def _try_load(cls, key):\n",
@@ -3414,8 +3579,9 @@ ref()",
             "    return Expression()\n",
         );
         let texts = [
-            "from dialect import build\nbuild().sql(dialect=' spark ,opts')\n",
+            "from dialect import build\nbuild().sql(dialect=' spark ,opts')\nbuild().sql('sqlite')\n",
             dialect,
+            "",
             "",
             "",
             "",
@@ -3429,6 +3595,7 @@ ref()",
             ("plugins", 2),
             ("plugins.spark", 3),
             ("plugins.duckdb", 4),
+            ("plugins.sqlite", 5),
         ]
         .map(|(name, index)| ProgramModule {
             name,
@@ -3445,6 +3612,7 @@ ref()",
             .unwrap();
         assert!(result.modules.contains_key(&ModuleId(3)));
         assert!(!result.modules.contains_key(&ModuleId(4)));
+        assert!(result.modules.contains_key(&ModuleId(5)));
     }
 
     #[test]

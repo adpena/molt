@@ -1,11 +1,12 @@
 //! Positive callable producers and their consumers for one reached program.
 //! Registrations can precede a declaration, an actual or a returned value.
 use super::ModuleId;
-use super::demand::{MappingOwner, OpenDemand};
+use super::demand::{MappingOwner, MemberDispatch, OpenDemand};
 use crate::SourceKey;
-use crate::closed_world::incidences::Incidences;
+use crate::closed_world::incidences::{Incidences, OriginId};
+use indexmap::{IndexMap, IndexSet};
 use molt_python_identity::PythonIdentity;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 pub(super) type Callable = (ModuleId, SourceKey);
 
@@ -26,116 +27,219 @@ pub(super) enum Value {
     Source(ModuleId, SourceKey),
     Returned(Callable),
     Callee(usize),
-    /// The member a call dispatched by name selects on an instance: the
-    /// instance binds the member's first parameter.
-    Bound(usize),
+    /// Only the incoming origins are common. Each invocation remains
+    /// a distinct use, including its binding and site-local operands.
+    Member(MemberDispatch),
+    Bound(MemberDispatch),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Use {
     Forward(Value),
     InstanceLoss(SourceKey),
+    /// Invoke at a site whose callee value the flow proves.
     Invoke(usize),
-    /// Invoke at a site with the receiver bound to the first parameter.
+    /// Invoke a name-dispatched candidate with the receiver bound to the
+    /// first parameter.
     InvokeBound(usize),
+    /// Invoke a name-dispatched candidate as itself (a descriptor or a
+    /// class): the site's receiver does not prove it.
+    Dispatch(usize),
     Demand(OpenDemand),
     /// Select a member by name (`SourceDemands::selects`) on each origin.
     Select(usize),
+    /// Select a member by name on each class origin as on an instance of
+    /// it: a class selecting a member of its metaclass.
+    SelectInstance(usize),
+    /// Select a member by name after each class origin in its MRO, as
+    /// `super()` does (`SourceDemands::select_super`).
+    SelectSuper(usize),
     /// A live class inherits from each origin.
     Base,
     /// A `getattr` with an unproved name may select each origin's builtins
     /// environment into the element source.
     BuiltinsEnvironment(ModuleId, SourceKey),
 }
+// All IDs are local to one solve. No slot is reused while a pending
+// rectangle can refer to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct RowId(u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct UseId(u32);
+
+fn index(i: usize) -> u32 {
+    u32::try_from(i).expect("discovery relation exceeds u32 address space")
+}
+
+#[derive(Default)]
+struct Row {
+    inputs: Incidences<UseId>,
+    queued: bool,
+}
+
 #[derive(Default)]
 pub(super) struct CallableFlow {
-    values: HashMap<Value, Incidences<Origin, Use>>,
-    queue: VecDeque<Value>,
-    queued: HashSet<Value>,
+    values: IndexMap<Value, Row>,
+    origins: IndexSet<Origin>,
+    uses: IndexSet<Use>,
+    // Forward targets are resolved once, at edge insertion.
+    forwards: Vec<Option<RowId>>,
+    queue: VecDeque<RowId>,
+    effects: VecDeque<Delivery>,
 }
+
+/// Consecutive origins sent to one terminal. The terminal is evaluated only
+/// after all forwarding has closed, even across cycles and late registrations.
+struct Delivery {
+    row: RowId,
+    usage: UseId,
+    origins: std::ops::Range<u32>,
+}
+
 impl CallableFlow {
+    fn row(&mut self, value: Value) -> RowId {
+        let entry = self.values.entry(value);
+        let id = RowId(index(entry.index()));
+        entry.or_default();
+        id
+    }
+
     pub(super) fn publish(&mut self, value: Value, origin: Callable) {
         self.produce(value, Origin::Callable(origin));
     }
 
     pub(super) fn produce(&mut self, value: Value, origin: Origin) {
-        if self.values.entry(value).or_default().publish(origin) && self.queued.insert(value) {
-            self.queue.push_back(value);
+        let id = self.row(value);
+        let origin = OriginId(index(self.origins.insert_full(origin).0));
+        let row = &mut self.values[id.0 as usize];
+        if row.inputs.publish(origin) && !std::mem::replace(&mut row.queued, true) {
+            self.queue.push_back(id);
         }
-    }
-    pub(super) fn register(&mut self, value: Value, usage: Use) {
-        if self.values.entry(value).or_default().demand(usage) && self.queued.insert(value) {
-            self.queue.push_back(value);
-        }
-    }
-    /// A callable instance may also occupy the callee slot.
-    pub(super) fn sole_callee(&self, site: usize, target: Callable) -> bool {
-        self.values
-            .get(&Value::Callee(site))
-            .is_some_and(|row| row.candidates().copied().eq([Origin::Callable(target)]))
     }
 
-    pub(super) fn instances(&self, value: Value) -> impl Iterator<Item = Callable> + '_ {
+    pub(super) fn register(&mut self, value: Value, usage: Use) {
+        let id = self.row(value);
+        let (i, inserted) = self.uses.insert_full(usage);
+        if inserted {
+            let target = if let Use::Forward(next) = usage {
+                Some(self.row(next))
+            } else {
+                None
+            };
+            self.forwards.push(target);
+        }
+        let row = &mut self.values[id.0 as usize];
+        if row.inputs.demand(UseId(index(i))) && !std::mem::replace(&mut row.queued, true) {
+            self.queue.push_back(id);
+        }
+    }
+
+    fn candidates(&self, value: Value) -> impl Iterator<Item = &Origin> {
         self.values
             .get(&value)
             .into_iter()
-            .flat_map(Incidences::candidates)
-            .filter_map(|origin| match origin {
-                Origin::Instance(key) => Some(*key),
-                Origin::Callable(_)
-                | Origin::BoundMethod(_)
-                | Origin::Mapping(..)
-                | Origin::Runtime(_)
-                | Origin::Import(_) => None,
-            })
+            .flat_map(|r| r.inputs.candidates())
+            .map(|id| &self.origins[id.0 as usize])
+    }
+    /// A callable instance may also occupy the callee slot.
+    pub(super) fn sole_callee(&self, callee: Value, target: Callable) -> bool {
+        self.candidates(callee)
+            .copied()
+            .eq([Origin::Callable(target)])
+    }
+
+    pub(super) fn instances(&self, value: Value) -> impl Iterator<Item = Callable> + '_ {
+        self.candidates(value).filter_map(|origin| match origin {
+            Origin::Instance(key) => Some(*key),
+            Origin::Callable(_)
+            | Origin::BoundMethod(_)
+            | Origin::Mapping(..)
+            | Origin::Runtime(_)
+            | Origin::Import(_) => None,
+        })
     }
 
     pub(super) fn mappings(
         &self,
         value: Value,
     ) -> impl Iterator<Item = (MappingOwner, ModuleId, SourceKey)> + '_ {
-        self.values
-            .get(&value)
-            .into_iter()
-            .flat_map(Incidences::candidates)
-            .filter_map(|origin| match *origin {
-                Origin::Mapping(target, module, source) => Some((target, module, source)),
-                Origin::Callable(_)
-                | Origin::Instance(_)
-                | Origin::BoundMethod(_)
-                | Origin::Runtime(_)
-                | Origin::Import(_) => None,
-            })
+        self.candidates(value).filter_map(|origin| match *origin {
+            Origin::Mapping(target, module, source) => Some((target, module, source)),
+            Origin::Callable(_)
+            | Origin::Instance(_)
+            | Origin::BoundMethod(_)
+            | Origin::Runtime(_)
+            | Origin::Import(_) => None,
+        })
     }
 
     /// The callable declarations published at a value so far.
     pub(super) fn origins(&self, value: Value) -> impl Iterator<Item = &Callable> {
-        self.values
-            .get(&value)
-            .into_iter()
-            .flat_map(Incidences::candidates)
-            .filter_map(|origin| match origin {
-                Origin::Callable(key) => Some(key),
-                Origin::Instance(_)
-                | Origin::BoundMethod(_)
-                | Origin::Mapping(..)
-                | Origin::Runtime(_)
-                | Origin::Import(_) => None,
-            })
+        self.candidates(value).filter_map(|origin| match origin {
+            Origin::Callable(key) => Some(key),
+            Origin::Instance(_)
+            | Origin::BoundMethod(_)
+            | Origin::Mapping(..)
+            | Origin::Runtime(_)
+            | Origin::Import(_) => None,
+        })
     }
 
-    pub(super) fn drain(&mut self, effects: &mut Vec<(Origin, Use)>) {
-        let mut joined = Vec::new();
-        while let Some(value) = self.queue.pop_front() {
-            self.queued.remove(&value);
-            self.values
-                .get_mut(&value)
-                .expect("queued value")
-                .drain(|origin, usage| joined.push((*origin, *usage)));
-            for (origin, usage) in joined.drain(..) {
-                match usage {
-                    Use::Forward(next) => self.produce(next, origin),
-                    Use::InstanceLoss(_) if !matches!(origin, Origin::Instance(_)) => {}
-                    _ => effects.push((origin, usage)),
+    /// Finish the forward closure before exposing a terminal to the caller.
+    /// Effects can add either input; those arrivals start the next wave.
+    pub(super) fn next_effect(&mut self) -> Option<(Origin, Use)> {
+        let mut runs = Vec::new();
+        loop {
+            while let Some(delivery) = self.effects.front_mut() {
+                let Some(offset) = delivery.origins.next() else {
+                    self.effects.pop_front();
+                    continue;
+                };
+                let id = self.values[delivery.row.0 as usize]
+                    .inputs
+                    .candidate(offset as usize);
+                let origin = self.origins[id.0 as usize];
+                let usage = self.uses[delivery.usage.0 as usize];
+                if !matches!(usage, Use::InstanceLoss(_)) || matches!(origin, Origin::Instance(_)) {
+                    return Some((origin, usage));
+                }
+            }
+            if self.queue.is_empty() {
+                return None;
+            }
+            while let Some(id) = self.queue.pop_front() {
+                let row = &mut self.values[id.0 as usize];
+                row.queued = false;
+                for rect in row.inputs.take_delta() {
+                    if rect.candidates.is_empty() {
+                        continue;
+                    }
+                    runs.clear();
+                    for d in rect.demands {
+                        let usage = *self.values[id.0 as usize].inputs.usage(d);
+                        if let Some(next) = self.forwards[usage.0 as usize] {
+                            if next == id {
+                                continue;
+                            }
+                            let [(_, source), (_, target)] = self
+                                .values
+                                .get_disjoint_indices_mut([id.0 as usize, next.0 as usize])
+                                .expect("distinct registered flow rows");
+                            if runs.is_empty() {
+                                source.inputs.runs(rect.candidates.clone(), &mut runs);
+                            }
+                            if target.inputs.receive(&source.inputs, &runs)
+                                && !std::mem::replace(&mut target.queued, true)
+                            {
+                                self.queue.push_back(next);
+                            }
+                        } else {
+                            self.effects.push_back(Delivery {
+                                row: id,
+                                usage,
+                                origins: index(rect.candidates.start)..index(rect.candidates.end),
+                            });
+                        }
+                    }
                 }
             }
         }

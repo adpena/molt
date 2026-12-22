@@ -100,8 +100,21 @@ impl<'a> Evaluator<'a> {
             .any(|(identities, data)| {
                 *identities != object && data.source_origins == results.empty_keys
             });
+        // The explicit metaclass: a class attribute missing from the class
+        // and its bases is looked up on it (`type.__getattribute__`).
+        let metaclass: Vec<SourceKey> = keywords
+            .iter()
+            .zip(&argument_data[bases.len()..])
+            .filter(|(keyword, _)| {
+                matches!(
+                    self.tree.node(**keyword),
+                    Node::Keyword { arg: Some(name), .. } if &**name == "metaclass"
+                )
+            })
+            .flat_map(|(_, data)| results.keys(data.source_origins).iter().copied())
+            .collect();
         let Some(mut body) = self.class_body(results, definition) else {
-            self.record_class(definition, base_origins, Vec::new(), true);
+            self.record_class(definition, base_origins, metaclass, Vec::new(), true);
             return (results.unknown, records, false);
         };
         let class_scope = body.scope;
@@ -151,7 +164,7 @@ impl<'a> Evaluator<'a> {
         let nested = std::mem::take(&mut body.classes);
         self.classes.extend(nested);
         let open = unknown_base || !keywords.is_empty() || decorated || body.dynamic_namespace;
-        self.record_class(definition, base_origins, members, open);
+        self.record_class(definition, base_origins, metaclass, members, open);
         let held = PythonIdentity::INERT_VALUE.mask()
             | PythonIdentity::STATIC_FALSE.mask()
             | PythonIdentity::USER_FUNCTION.mask()
@@ -325,7 +338,14 @@ impl<'a> Evaluator<'a> {
                 .iter()
                 .any(|(_, resolution)| results.get(resolution.result).exposes_module_globals);
         let mut fields = results.fields();
-        fields.identities = PythonIdentity::USER_CLASS.mask() | OTHER_IDENTITY;
+        // With `type` as metaclass and no decorator the statement binds
+        // exactly the class it creates; otherwise `__new__` of a metaclass or
+        // a decorator may bind anything.
+        fields.identities = if plain_preparation && !decorated {
+            PythonIdentity::USER_CLASS.mask()
+        } else {
+            PythonIdentity::USER_CLASS.mask() | OTHER_IDENTITY
+        };
         fields.source_origins = results.intern_keys(vec![key]);
         fields.deferred = results.intern_deferred(crate::closed_world::deferred::sorted(deferred));
         fields.exposed_deferred =
@@ -346,6 +366,7 @@ impl<'a> Evaluator<'a> {
         &mut self,
         definition: NodeId,
         mut bases: Vec<SourceKey>,
+        mut metaclass: Vec<SourceKey>,
         members: Vec<(Box<str>, Option<Vec<SourceKey>>)>,
         open: bool,
     ) {
@@ -380,12 +401,15 @@ impl<'a> Evaluator<'a> {
         defined.sort_by_key(|(_, key)| *key);
         bases.sort();
         bases.dedup();
+        metaclass.sort();
+        metaclass.dedup();
         let source = self.tree.source_key(definition);
         self.classes.insert(
             source,
             SourceClass {
                 source,
                 bases,
+                metaclass,
                 members,
                 definitions,
                 defined,

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::marker::PhantomData;
 mod namespace;
 mod native_support;
+mod qualified;
 use molt_discovery::closed_world::scan::LoweringImportRequirement;
 use molt_discovery::namespace_graph::ImportRedirects;
 use std::path::{Path, PathBuf};
@@ -1928,7 +1929,11 @@ impl DiscoveryStage<'_> {
         platform: Option<&str>,
         source_policy: &mut impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
     ) -> Result<(), String> {
+        let mut readers = Vec::new();
         while let Some(importer) = self.work.pop_front() {
+            if !qualified::suites(&importer).is_empty() {
+                readers.push(importer.name.clone());
+            }
             let policy = importer.policy(target, platform);
             for unit in session
                 .filesystem
@@ -1959,6 +1964,13 @@ impl DiscoveryStage<'_> {
                 }
             }
         }
+        qualified::update(
+            self,
+            readers,
+            &ImportRedirects::default(),
+            true,
+            session.revisions.profile.as_ref(),
+        )?;
         Ok(())
     }
 }
@@ -3128,9 +3140,25 @@ pub(super) fn discover(
                     WorkResult::Computed,
                 )
                 .emit(&stream),
-                SolveEvent::Demand { catalog } => CompilerEvent::new(
+                SolveEvent::Demand { catalog, work } => CompilerEvent::new(
                     CompilerStage::Demand,
-                    Unit::Demand { catalog },
+                    Unit::Demand {
+                        catalog,
+                        reached: work.reached,
+                        solves: work.solves,
+                        rounds: work.rounds,
+                        unit_visits: work.unit_visits,
+                        propagation_us: work.propagation_us,
+                        local_us: work.local_us,
+                        initializer_us: work.initializer_us,
+                        owner_us: work.owner_us,
+                        owner_evaluations: work.owner_evaluations,
+                        contextual_evaluations: work.contextual_evaluations,
+                        carry_us: work.carry_us,
+                        capture_us: work.capture_us,
+                        finish_us: work.finish_us,
+                        profile_us: work.profile_us,
+                    },
                     elapsed,
                     WorkResult::Computed,
                 )
@@ -3405,7 +3433,13 @@ pub(super) fn discover(
         let scope = (stage.native_artifacts.len(), stage.sources.len());
         if scope.0 != 0 && native_premise != Some(scope) {
             let start = Instant::now();
-            namespace::close(&mut stage, &support_roots, &mut reached_writes, None)?;
+            namespace::close(
+                &mut stage,
+                &support_roots,
+                &mut reached_writes,
+                None,
+                session.revisions.profile.as_ref(),
+            )?;
             work.namespace_passes += 1;
             work.namespace_us += start.elapsed().as_micros() as u64;
             native_premise = Some(scope);
@@ -3537,6 +3571,7 @@ pub(super) fn discover(
             &support_roots,
             &mut reached_writes,
             Some(&answer),
+            session.revisions.profile.as_ref(),
         )?;
         work.namespace_passes += 1;
         work.namespace_us += start.elapsed().as_micros() as u64;
@@ -3661,6 +3696,13 @@ pub(super) fn discover(
         work.distinct_units = evaluation.distinct_units;
         work.propagation_us = evaluation.propagation_us;
         work.initializer_us = evaluation.initializer_us;
+        work.owner_us = evaluation.owner_us;
+        work.owner_evaluations = evaluation.owner_evaluations;
+        work.contextual_evaluations = evaluation.contextual_evaluations;
+        work.carry_us = evaluation.carry_us;
+        work.capture_us = evaluation.capture_us;
+        work.finish_us = evaluation.finish_us;
+        work.profile_us = evaluation.profile_us;
         work.local_solves = session.filesystem.scans.local_solves() - local_solves;
         work.local_us = session.filesystem.scans.local_us() - local_us;
         work.demand_solves = session.filesystem.scans.demand_solves() - before;

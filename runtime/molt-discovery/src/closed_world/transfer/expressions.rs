@@ -291,7 +291,7 @@ impl<'a> Evaluator<'a> {
                         })
                     && self.point_of(node).is_some_and(|at| {
                         !self
-                            .invalid_members_at(at)
+                            .invalid_members_at(at, PythonMember::SYS_PLATFORM.mask())
                             .maybe
                             .intersects(PythonMember::SYS_PLATFORM.mask())
                     })

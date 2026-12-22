@@ -186,7 +186,7 @@ impl<'a> Evaluator<'a> {
     pub(super) fn canonical_imports_available(&self, at: EventRef) -> bool {
         self.policy.canonical_imports
             && !self
-                .invalid_members_at(at)
+                .invalid_members_at(at, PythonMember::IMPORT_HOOKS.mask())
                 .maybe
                 .intersects(PythonMember::IMPORT_HOOKS.mask())
     }
@@ -250,7 +250,7 @@ impl<'a> Evaluator<'a> {
                         index: index as u32,
                     };
                     return !self
-                        .invalid_members_at(at)
+                        .invalid_members_at(at, PythonMember::BUILTINS_BUILD_CLASS.mask())
                         .maybe
                         .intersects(PythonMember::BUILTINS_BUILD_CLASS.mask());
                 }
@@ -399,14 +399,17 @@ impl<'a> Evaluator<'a> {
             })
     }
 
-    pub(super) fn invalid_members_at(&self, at: EventRef) -> InvalidMembers {
+    /// Which of `asked` may be invalid just before event `at`. The answer
+    /// holds no other bit, so the recorded question certifies every use.
+    pub(super) fn invalid_members_at(&self, at: EventRef, asked: MemberMask) -> InvalidMembers {
+        self.callback.observe_members(asked);
         let tainted = self.tainted_before(at);
         let mut maybe = self.policy.entry_invalid_members;
         if tainted {
             maybe |= self.policy.callback_member_writes;
         }
         InvalidMembers {
-            maybe,
+            maybe: maybe & asked,
             definitely: MemberMask::EMPTY,
         }
     }

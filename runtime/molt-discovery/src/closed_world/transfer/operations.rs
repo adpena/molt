@@ -762,9 +762,17 @@ impl<'a> Evaluator<'a> {
             return;
         };
         if let Some(call) = self.source_call_row(results, node, callee, args, keywords, arguments) {
+            let supers = match tree.node(*func) {
+                Node::Attribute { value, .. } => self
+                    .supers
+                    .get(&tree.source_key(*value))
+                    .cloned()
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
             self.member_calls
                 .entry(call.owner)
-                .or_insert_with(|| attr.clone());
+                .or_insert_with(|| (attr.clone(), tree.source_key(*func), supers));
             publish_call(&mut self.member_call_rows, call);
         }
     }
@@ -1113,6 +1121,42 @@ impl<'a> Evaluator<'a> {
             deferred: Vec::new(),
             projected: true,
         })
+    }
+
+    /// The classes a `super` call searches after: the class whose body
+    /// encloses this `def` for `super()`, or the first operand's source
+    /// origins for `super(C, x)`. Empty for any other shape.
+    pub(super) fn super_classes(
+        &self,
+        results: &Results,
+        args: &[NodeId],
+        keywords: &[NodeId],
+        arguments: &[Fact],
+    ) -> Vec<SourceKey> {
+        use crate::closed_world::scope::ScopeKind;
+        if !keywords.is_empty()
+            || args
+                .iter()
+                .any(|argument| matches!(self.tree.node(*argument), Node::Starred { .. }))
+        {
+            return Vec::new();
+        }
+        match args.len() {
+            0 => {
+                let scopes = &self.table.scopes;
+                if scopes.scope(self.scope).kind != ScopeKind::Function {
+                    return Vec::new();
+                }
+                std::iter::successors(Some(self.scope), |&scope| scopes.scope(scope).parent)
+                    .find(|&scope| scopes.scope(scope).kind == ScopeKind::Class)
+                    .map(|scope| vec![self.tree.source_key(scopes.scope(scope).node)])
+                    .unwrap_or_default()
+            }
+            2 => results
+                .keys(results.get(arguments[0].result).source_origins)
+                .to_vec(),
+            _ => Vec::new(),
+        }
     }
 
     /// `super().name` in a `def` (`_super_receiver_origins`): when the callee

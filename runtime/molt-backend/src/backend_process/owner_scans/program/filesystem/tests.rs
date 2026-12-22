@@ -1702,3 +1702,101 @@ fn indexed_members_follow_the_selected_package_and_respect_startup_precedence() 
         FilesystemProvider::Absent
     );
 }
+
+#[test]
+fn guarded_import_reopens_when_a_binding_or_provider_changes() {
+    let workspace = tempfile::tempdir().unwrap();
+    let cwd = fs::canonicalize(workspace.path()).unwrap();
+    let entry = cwd.join("app.py");
+    let provider = cwd.join("provider.py");
+    let client = cwd.join("client.py");
+    fs::write(&entry, "import client\n").unwrap();
+    fs::write(
+        &client,
+        "try:\n    try:\n        from provider import left, right\n    except ImportError:\n        import fallback\nexcept ValueError:\n    import outer_handler\n",
+    )
+    .unwrap();
+    fs::write(cwd.join("fallback.py"), "seen=True\n").unwrap();
+    fs::write(cwd.join("outer_handler.py"), "seen=True\n").unwrap();
+    fs::write(&provider, "left=1\nright=2\n").unwrap();
+    let target = TargetMinor::Py315;
+    let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+    let mut session = OwnerSession::default();
+    let run = |session: &mut OwnerSession,
+               resolver: &mut FilesystemResolver,
+               prior: Option<&DiscoveredSources>| {
+        discover(
+            session,
+            resolver,
+            DiscoveryRequest {
+                support: SupportRoots::default(),
+                plan: &SearchPlan::new(vec![cwd.clone()]),
+                entries: vec![DiscoveryEntry::File(entry.clone())],
+                target,
+                platform: None,
+                prior,
+                fixed: &BTreeMap::new(),
+                admission: &SourceAdmissionPolicy::default(),
+                sdk_sources: SdkSources::Checkout(None),
+                plan_lowering: false,
+                diagnostic_authority: [0; 32],
+            },
+            |name, _, _| Ok(Some(unsealed(name))),
+            |_| panic!("valid sources must never need a diagnostic"),
+        )
+        .unwrap()
+    };
+
+    let environment = molt_ir::backend_environment::BackendEnvironment::default();
+    let profile = cwd.join("profile.jsonl");
+    environment.begin_profile(&profile).unwrap();
+    session.revisions.profile = environment.profile().cloned();
+    let reaches = |answer: &DiscoveredSources| {
+        answer
+            .program
+            .demand()
+            .modules
+            .contains_key(&answer.sources["fallback"].input.id)
+    };
+    let mut answer = run(&mut session, &mut resolver, None);
+    assert!(!reaches(&answer));
+    assert!(
+        answer
+            .program
+            .demand()
+            .modules
+            .contains_key(&answer.sources["outer_handler"].input.id)
+    );
+    for (source, expected) in [
+        ("left=1\n", true),
+        ("import unverified_dependency\nleft=1\nright=2\n", true),
+        ("left=1\nright=2\nraise ImportError\n", true),
+        ("left=1\nright=2\nglobals().pop('right',None)\n", true),
+        (
+            "from _intrinsics import require_intrinsic as require\nleft=1\nright=require('molt_abc_init')\nglobals().pop('require',None)\n",
+            false,
+        ),
+        ("left=1\nright=2\n", false),
+    ] {
+        fs::write(&provider, source).unwrap();
+        resolver
+            .synchronize(std::slice::from_ref(&provider))
+            .unwrap();
+        answer = run(&mut session, &mut resolver, Some(&answer));
+        assert_eq!(reaches(&answer), expected, "{source}");
+    }
+    fs::write(
+        &entry,
+        "import provider\ndel provider.right\nimport client\n",
+    )
+    .unwrap();
+    resolver.synchronize(std::slice::from_ref(&entry)).unwrap();
+    assert!(reaches(&run(&mut session, &mut resolver, Some(&answer))));
+    environment.profile().unwrap().finish().unwrap();
+    assert!(fs::read_to_string(profile).unwrap().lines().any(|line| {
+        let event: serde_json::Value = serde_json::from_str(line).unwrap();
+        event["result"] == "refused"
+            && line.contains("unverified_dependency")
+            && line.contains("client")
+    }));
+}

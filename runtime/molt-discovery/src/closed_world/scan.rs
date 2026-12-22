@@ -17,7 +17,7 @@
 
 use crate::SourceKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::catalog_generated::{
     IMPORT_CALLABLE_IDENTITIES, ImportArgumentRole, ImportBehavior, ImportCallable,
@@ -429,6 +429,35 @@ pub(super) struct InitializerFlow {
 /// What one scan unit's execution imports and declares.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnitScan {
+    pub(super) body: Arc<UnitBody>,
+    /// The calls whose receiver may be an instance, which the program
+    /// dispatches by member name, in key order.
+    pub member_calls: Vec<Arc<MemberCall>>,
+    /// The calls of source callables in the unit's region, in key order
+    /// (`source_values.calls`).
+    pub calls: Vec<Arc<SourceCall>>,
+    /// What each call of a source callable would import if it were an
+    /// import callable, in evaluation order (`source_values.call_imports`).
+    pub call_imports: Vec<CallImport>,
+    /// The demands the unit's execution makes of source values
+    /// (`source_demands`). A set: the consumer joins each incidence once and
+    /// drains to a fixed point, so the order carries no meaning.
+    pub demands: Arc<[SourceDemand]>,
+}
+
+impl std::ops::Deref for UnitScan {
+    type Target = UnitBody;
+
+    fn deref(&self) -> &Self::Target {
+        &self.body
+    }
+}
+
+/// Body facts apart from contextual call and demand columns. Their
+/// equality is checked independently because a new argument can change
+/// a call without changing the rest of the transfer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnitBody {
     pub imports: Vec<String>,
     /// A reachable call may invoke the runtime import protocol.
     pub uses_runtime_import_protocol: bool,
@@ -452,9 +481,6 @@ pub struct UnitScan {
     /// The member facts of each class statement executed in the unit's
     /// region, in key order.
     pub classes: Vec<SourceClass>,
-    /// The calls whose receiver may be an instance, which the program
-    /// dispatches by member name, in key order.
-    pub member_calls: Vec<MemberCall>,
     /// Each evaluated expression in the unit's region that may be a source
     /// callable, with those identities, in key order
     /// (`source_values.callables`).
@@ -468,9 +494,6 @@ pub struct UnitScan {
     /// The member writes the unit's execution makes on a source receiver,
     /// in evaluation order (`source_values.attribute_writes`).
     pub attribute_writes: Vec<AttributeWrite>,
-    /// The calls of source callables in the unit's region, in key order
-    /// (`source_values.calls`).
-    pub calls: Vec<SourceCall>,
     /// Exact local callees of reachable initializer sites, in evaluation order.
     pub local_calls: Vec<LocalFunctionCall>,
     pub(super) initializer_flow: Option<InitializerFlow>,
@@ -480,19 +503,12 @@ pub struct UnitScan {
     /// Each `await` or `yield from` of a source value in the unit's region,
     /// with that value's origins, in key order (`source_values.completions`).
     pub completions: Vec<(SourceKey, Vec<SourceKey>)>,
-    /// What each call of a source callable would import if it were an
-    /// import callable, in evaluation order (`source_values.call_imports`).
-    pub call_imports: Vec<CallImport>,
-    /// The demands the unit's execution makes of source values
-    /// (`source_demands`). A set: the consumer joins each incidence once and
-    /// drains to a fixed point, so the order carries no meaning.
-    pub demands: Vec<SourceDemand>,
 }
 
 /// One demand of a source value (`_SourceValueDemand`): why the value's
 /// deferred code may run, with the call's operand count, the scanned owner
 /// and the argument call that reaches it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SourceDemand {
     pub source: SourceKey,
     pub phase: DemandPhase,
@@ -595,7 +611,15 @@ pub(super) fn reachable_blocks(cfg: &Cfg, evaluation: &mut ModuleEvaluation<'_>)
         }
         let data = &cfg.blocks[block.index()];
         if let Some(handler) = data.exception {
-            work.push(handler);
+            // A disjoint exception bypasses the inner handlers, but can still
+            // reach an outer handler, finally suite or context manager exit.
+            let target = cfg
+                .import_suites
+                .iter()
+                .find(|suite| suite.dispatch == handler)
+                .filter(|_| evaluation.import_succeeded(handler))
+                .map_or(handler, |suite| suite.unhandled);
+            work.push(target);
         }
         match &data.terminator {
             Terminator::Branch { test, then, orelse } => match evaluation.truth(*test) {
@@ -733,7 +757,7 @@ pub fn scan_unit(
         executed: &executed,
         evaluation,
         context,
-        out: UnitScan::default(),
+        out: UnitBody::default(),
     };
     match unit {
         ScanUnit::Module => {
@@ -835,13 +859,10 @@ pub fn scan_unit(
         ScanUnit::Owner(owner) => Some(tree.source_key(owner)),
     };
     out.attribute_writes = attribute_writes(tree, evaluation, &executed, &regions, owner_key);
-    out.call_imports = call_imports(tree, evaluation, reachable_calls);
+    let call_imports = call_imports(tree, evaluation, reachable_calls);
     evaluation.prepare_iterations(&scopes);
-    (
-        out.demands,
-        out.uses_runtime_import_protocol,
-        out.read_opaque,
-    ) = Demands {
+    let demands;
+    (demands, out.uses_runtime_import_protocol, out.read_opaque) = Demands {
         tree,
         table,
         evaluation,
@@ -881,14 +902,19 @@ pub fn scan_unit(
     out.runtime_values = evaluation.runtime_values(region, &scopes);
     out.classes = evaluation.source_classes(region, &scopes);
     out.elements = evaluation.source_elements(region, &scopes);
-    out.calls = evaluation.source_calls(region, &scopes);
-    out.member_calls = evaluation.source_member_calls(region, &scopes);
+    let calls: Vec<_> = evaluation
+        .source_calls(region, &scopes)
+        .into_iter()
+        .map(Arc::new)
+        .collect();
+    let member_calls: Vec<_> = evaluation
+        .source_member_calls(region, &scopes)
+        .into_iter()
+        .map(Arc::new)
+        .collect();
     out.reached_call_sites.retain(|site| {
-        out.calls
-            .binary_search_by_key(site, |call| call.owner)
-            .is_ok()
-            || out
-                .member_calls
+        calls.binary_search_by_key(site, |call| call.owner).is_ok()
+            || member_calls
                 .binary_search_by_key(site, |row| row.call.owner)
                 .is_ok()
     });
@@ -900,7 +926,13 @@ pub fn scan_unit(
         providers.observe(tree.node(node));
     }
     out.imports.extend(providers.names());
-    Some(out)
+    Some(UnitScan {
+        body: Arc::new(out),
+        calls,
+        member_calls,
+        call_imports,
+        demands,
+    })
 }
 
 #[derive(Default)]
@@ -987,7 +1019,7 @@ pub(super) fn lowering_import_inventory(
         executed: &included,
         evaluation,
         context,
-        out: UnitScan::default(),
+        out: UnitBody::default(),
     };
     let mut extra = BTreeSet::new();
     let mut obligations = BTreeMap::new();
@@ -1161,7 +1193,7 @@ impl Demands<'_, '_, '_> {
         mut self,
         regions: &[(NodeId, RegionPhase)],
         unit: ScanUnit,
-    ) -> (Vec<SourceDemand>, bool, bool) {
+    ) -> (Arc<[SourceDemand]>, bool, bool) {
         // A generator expression's clauses advance with its body, never
         // with the creation of the generator: their facts come first and
         // name no consumer.
@@ -1190,7 +1222,7 @@ impl Demands<'_, '_, '_> {
             ))
         });
         (
-            self.rows,
+            self.rows.into(),
             self.uses_runtime_import_protocol,
             self.read_opaque,
         )
@@ -2127,7 +2159,7 @@ struct Projector<'t, 'e, 'a> {
     executed: &'t HashSet<NodeId>,
     evaluation: &'e mut ModuleEvaluation<'a>,
     context: &'t ModuleContext<'t>,
-    out: UnitScan,
+    out: UnitBody,
 }
 
 impl Projector<'_, '_, '_> {

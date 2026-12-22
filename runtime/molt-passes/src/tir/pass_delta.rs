@@ -533,8 +533,24 @@ pub enum Unit<'a> {
         module: &'a str,
         context: usize,
     },
+    /// A settled demand wave: `reached` is the fixpoint size, every other
+    /// field is cumulative for the operation (`molt_discovery` `DemandWork`).
     Demand {
         catalog: u64,
+        reached: usize,
+        solves: usize,
+        rounds: usize,
+        unit_visits: usize,
+        propagation_us: u64,
+        local_us: u64,
+        initializer_us: u64,
+        owner_us: u64,
+        owner_evaluations: usize,
+        contextual_evaluations: usize,
+        carry_us: u64,
+        capture_us: u64,
+        finish_us: u64,
+        profile_us: u64,
     },
     Source {
         digest: &'a str,

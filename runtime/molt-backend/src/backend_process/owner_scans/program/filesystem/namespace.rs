@@ -127,6 +127,7 @@ pub(super) fn close(
     roots: &BTreeMap<SupportRole, BTreeSet<ModuleId>>,
     reached: &mut ReachedWrites,
     answer: Option<&SettledProgram>,
+    profile: Option<&molt_ir::backend_environment::ProfileStream>,
 ) -> Result<Option<ImportRedirects>, String> {
     let sources = &stage.sources;
     let resolve = |name: &str| sources.get(name).map(|source| source.input.id);
@@ -308,6 +309,7 @@ pub(super) fn close(
         }
     }
     let none = BTreeSet::new();
+    let mut readers = Vec::new();
     let mut changed = false;
     let mut redirects = writes.redirects().clone();
     for (name, source) in &mut stage.sources {
@@ -338,7 +340,11 @@ pub(super) fn close(
         premise.namespace_reflected |= roots
             .get(&SupportRole::Explicit)
             .is_some_and(|external| external.contains(&id));
+        if !input.callback.successful_imports().is_empty() {
+            readers.push(name.clone());
+        }
         if input.premise.admit(premise) {
+            let held = input.callback.successful_imports().to_vec();
             changed = true;
             input.callback = CallbackWritable::from_spelled_premise(
                 &input.source.table().names,
@@ -346,6 +352,7 @@ pub(super) fn close(
                 None,
                 input.namespace.own_writes.as_deref(),
             );
+            input.callback.set_successful_imports(held);
         }
         let namespace = &input.namespace;
         if namespace.own_writes.is_none() {
@@ -366,6 +373,7 @@ pub(super) fn close(
             .insert((ImportKey::Unbounded, native.clone(), Vec::new()));
         redirects.import_hook_writers.insert(native);
     }
+    changed |= super::qualified::update(stage, readers, &redirects, false, profile)?;
     Ok((!changed).then_some(redirects))
 }
 

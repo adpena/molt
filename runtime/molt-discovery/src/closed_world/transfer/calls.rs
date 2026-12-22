@@ -233,6 +233,14 @@ impl<'a> Evaluator<'a> {
         let mut fact = semantics.fact;
         // A call's value is not its callee: a source callee makes the call a
         // source of its own (`_publish_source_call`).
+        // `super()` or `super(C, x)`: the classes after which the MRO is
+        // searched, for a member call on its value.
+        if callee.identities == PythonIdentity::BUILTIN_SUPER.mask() {
+            let classes = self.super_classes(results, args, keywords, &published);
+            if !classes.is_empty() {
+                self.supers.insert(key, classes);
+            }
+        }
         let mut super_modelled = false;
         if callee_data.source_origins == results.empty_keys {
             if let Some(result) = self.super_receiver(results, node, callee, fact.result) {

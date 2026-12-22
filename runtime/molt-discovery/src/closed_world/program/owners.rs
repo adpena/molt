@@ -172,7 +172,28 @@ pub enum OwnerQueryError {
 /// The observer cannot provide an answer or extend the lifetime of any tree.
 pub enum SolveEvent<'a> {
     Initializer { module: &'a str, context: usize },
-    Demand { catalog: u64 },
+    Demand { catalog: u64, work: DemandWork },
+}
+
+/// Cumulative work of the operation when a demand wave settles. Clocks are
+/// disjoint: owner evaluation excludes the initializer solves it starts.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DemandWork {
+    /// Modules in the settled fixpoint (not cumulative).
+    pub reached: usize,
+    pub solves: usize,
+    pub rounds: usize,
+    pub unit_visits: usize,
+    pub propagation_us: u64,
+    pub local_us: u64,
+    pub initializer_us: u64,
+    pub owner_us: u64,
+    pub owner_evaluations: usize,
+    pub contextual_evaluations: usize,
+    pub carry_us: u64,
+    pub capture_us: u64,
+    pub finish_us: u64,
+    pub profile_us: u64,
 }
 
 type Observer = dyn Fn(SolveEvent<'_>, std::time::Duration) + Send + Sync;
@@ -243,6 +264,19 @@ pub struct OwnerEvaluationCache {
     pub tree_intern: u64,
     pub unit_visits: usize,
     pub distinct_units: usize,
+    /// Demanded owner rows evaluated on a transfer-cache miss: wall time
+    /// without the initializer solves inside it, and counts.
+    pub owner_us: u64,
+    pub owner_evaluations: usize,
+    pub contextual_evaluations: usize,
+    /// Checking and resuming an open solve at a wave (`carry_us`).
+    pub carry_us: u64,
+    /// Capturing a wave's source leases and reads (`capture_us`).
+    pub capture_us: u64,
+    /// Deriving a settled wave's must-facts (`finish_us`).
+    pub finish_us: u64,
+    /// Profile bookkeeping only: context ids and catalog keys (`profile_us`).
+    pub profile_us: u64,
     retained: HashMap<Option<ModuleId>, ResidentEvaluation>,
     contextual_solves: u64,
     contextual: HashMap<Option<ModuleId>, ResidentEvaluation>,
@@ -272,7 +306,9 @@ impl OwnerEvaluationCache {
     ) {
         self.initializer_us += elapsed.as_micros() as u64;
         if let Some(profile) = &mut self.profile {
+            let start = std::time::Instant::now();
             let context = profile.context(module, policy);
+            self.profile_us += start.elapsed().as_micros() as u64;
             (profile.observe)(
                 SolveEvent::Initializer {
                     module: module.name,
