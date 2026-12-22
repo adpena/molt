@@ -190,35 +190,9 @@ one** (owner, 2026-12-07). Every test file belongs to a cell that runs it. Give 
 changes adversarial review and follow up on findings. Read-only work has no proof quota.
 Prose and scratch need no new tests or apparatus.
 
-- **Proof selection.** One owner selects affected obligations under `tools/proof_plan.toml`
-  and `docs/agent/PROOF_QUEUE.md`. Inspect receipts first. Reuse only matching source,
-  tools, environment, workload and artifacts with proven process closure. Reconcile upstream
-  before long proofs and freeze inputs through receipt generation. Repeat or widen only
-  for changed inputs, new failure or uncovered obligations. Once development evidence suffices,
-  continue to handoff or landing. Mandatory landing and release gates run once.
-- **Execution.** Verify actual child prerequisites and validate mutations at their canonical
-  boundary. Reuse compatible producers and selectors. Avoid unrelated suites, cold targets
-  and competing Cargo writers. Measure before changing concurrency or coverage. On failure
-  stop dependent batches, retain evidence and classify product, harness, artifact drift or
-  unknown before retry. Resolve silence with live process, log, artifact or guard evidence.
-- **Commit and handoff.** Before each commit run `tools/consumer_gate.py run -- PATHS`
-  in the selected environment. It selects static gates, reached Rust lib tests and
-  first-hop importers (`-n auto --skip-slow`). Mark median ≥60 s tests `@pytest.mark.slow`
-  for postsubmit. For landing-ready handoff run
-  `tools/molt_dev.py land --repo <checkout> --precheck-only` and changed tests in the
-  runner's plain environment outside lane `env.sh`. Precheck can commit repairs but
-  queues nothing.
-- **Integration.** Follow `docs/ops/INTEGRATION.md` and `tools/molt_dev.py` for managed
-  lanes, landing and automatic retirement. Integrators using receipt reuse or bounded
-  pre-commit must name remaining obligations. Run required gates on the actual merge
-  candidate. CI qualifies releases. Keep trunk green with few lanes, short presubmit,
-  separate release gates and reverts within an hour.
-- **Completion.** Review scoped diffs, projections, diagnostics, failure paths, resources
-  and cleanup. Report what changed and what the evidence supports. Include identities,
-  affected siblings, exceptions, failures, unknowns, unverified cells and obligations
-  relevant to the claim. Distinguish implementation, verified cells and release acceptance.
-  Report submission, publication and retirement separately as observed. Align affected
-  README/onboarding, contracts, ledger and status with canonical matrices.
+Steps for proof selection, execution, commit, handoff, integration and completion are the
+`prove-and-land` skill (`.agents/skills/prove-and-land/SKILL.md`). A check ships with the case
+it must refuse.
 
 ## Development apparatus
 
@@ -269,24 +243,11 @@ decides independently of the untrusted finder.
 
 ## Dispatched work
 
-Only integrators dispatch. Workers never delegate. A worker holds at most two open or enrolled
-Changes; branch kinds, names and the cap are owned by `docs/design/landing_queue.md` §4a. Keep an owner
-on the highest-impact compiler path. Delegate independent work or review when it shortens
-that path after startup, build-slot and memory costs. Batch reads and proofs, avoid tiny
-assignments, duplicate proofs and overlapping writers and respect concurrency limits.
-The parent owns architecture and integration. One owner per ledger family, no copied facts.
-
-Honor the operator’s model and effort on dispatch and resume. Workers are Codex
-`gpt-6.3-astra` (owner, 2026-12-11): `medium` by default and `high` for more complex
-or foundational work, one worker at a time. No Claude subagents. Never use `ultra`.
-Claude follows the same evidence and custody rules.
-
-Use validated `DispatchBounds` via `tools/dispatch_prompt.py` and existing coordination
-records. `docs/ops/MULTI_AGENT_COORDINATION.md` owns brief review, budgets, proof families,
-parent-controlled expansion, stop conditions, class sweeps, interpreter custody and closure.
-The integrator runs Goldfish design review under `DESIGN_REVIEW` in
-`tools/subagent_contract.py`. Apply its one-line and already-reviewed exceptions.
-Workers close owned commands through the existing custody mechanism.
+Only integrators dispatch. Workers never delegate or spawn subagents. At most one Opus worker
+and one Codex worker run at a time (owner, 2026-12-21). Codex workers are `gpt-6.3-astra` at
+`medium` effort on the standard tier; the fast tier needs explicit owner authorization. Never
+use `ultra`. Claude follows the same evidence and custody rules. Briefing, bounds, review and
+closure steps are the `dispatch` skill (`.agents/skills/dispatch/SKILL.md`).
 
 ## Where to look
 

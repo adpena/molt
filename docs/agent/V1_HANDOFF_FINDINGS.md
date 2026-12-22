@@ -877,8 +877,8 @@ What the demos need, in dependency order:
    (HF-610, HF-611), runtime size (HF-869) and wasm32 compile latency
    (HF-861).
 
-Rules: a finding may close as "not now" with a written reason and its
-reopening condition; development apparatus only shrinks; shipping a release
+Rules: a finding ends as fixed in the change, proven wrong with evidence, or decided
+by the owner with a measured size; development apparatus only shrinks; shipping a release
 stays the owner's explicit decision. WASM and the Workers cell stay in the
 supported matrix.
 
