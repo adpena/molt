@@ -51,16 +51,9 @@ def pushed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (repo / ".githooks").mkdir()
     for name in ("pre-push", "molt-hook-launch.sh"):
         shutil.copy(REPO_ROOT / ".githooks" / name, repo / ".githooks" / name)
-    # The hook launches the checker by path in a whole checkout: carry the files
-    # that locate and bind it.
-    for relative in (
-        "pyproject.toml",
-        "src/molt/package_import_custody.py",
-        "tools/import_file.py",
-        "tools/landing_receipt.py",
-    ):
-        (repo / relative).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO_ROOT / relative, repo / relative)
+    # The checker binds the checkout its real path names, so link the live one
+    # instead of listing the files it needs.
+    (repo / "tools").symlink_to(REPO_ROOT / "tools", target_is_directory=True)
     # The repository is its own common checkout; its environment is this one.
     (repo / ".venv" / "bin").mkdir(parents=True)
     (repo / ".venv" / "bin" / "python").symlink_to(Path(sys.executable))
