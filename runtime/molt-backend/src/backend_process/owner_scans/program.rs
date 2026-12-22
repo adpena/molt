@@ -234,6 +234,7 @@ impl OwnerSession {
             member_writes: Bits::EMPTY,
             namespace_reflected: false,
             escape_writes: Vec::new(),
+            replaced_hooks: Vec::new(),
             instance_class_writer: None,
             cell_writer: None,
             frame_locals_writer: None,

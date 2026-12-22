@@ -25,6 +25,7 @@ mod activity;
 mod call_shapes;
 mod calls;
 mod classes;
+pub(crate) mod creation;
 mod expressions;
 mod operations;
 mod values;
@@ -58,6 +59,7 @@ use crate::facts::builtin_shapes::{
 use crate::facts::effects;
 use crate::facts::result::{Deferred, DemandPhase, ResultId, Results};
 use crate::symbol::LocalSymbol;
+pub use creation::{ImportedValue, SourceCreation, is_creation_hook};
 use molt_python_identity::{IdentityMask, MemberMask, PythonIdentity, PythonMember};
 
 /// No effects (`NO_EFFECTS`).
@@ -613,8 +615,8 @@ struct SolvedScope {
     /// For a generator expression body: the first iterable, which its
     /// definer evaluates and passes as the implicit argument `.0`.
     enclosing_facts: HashMap<NodeId, Fact>,
-    /// `inherited_plain_classes` once this body has settled.
-    inherited_classes: Option<HashMap<NodeId, bool>>,
+    /// `inherited_source_classes` once this body has settled.
+    inherited_classes: Option<HashMap<NodeId, Option<SourceCreation>>>,
     /// Whether this body's values have settled enough to create its
     /// classes (`class_result`).
     classes_final: bool,
@@ -622,9 +624,16 @@ struct SolvedScope {
     /// the inputs it was created from and what its creation records
     /// (`class_result`): a round whose inputs agree reuses it.
     class_results: HashMap<NodeId, ClassCreation>,
-    /// Whether each class an enclosing scope defines has a plain metaclass
+    /// The creation facts of each class an enclosing scope defines
     /// (`PythonSourceClass.plain_metaclass`), decided by its definer.
-    plain_classes: HashMap<NodeId, bool>,
+    source_classes: HashMap<NodeId, Option<SourceCreation>>,
+    /// The creation facts of each class this scope defines, once settled.
+    creations: HashMap<NodeId, Option<SourceCreation>>,
+    /// The bindings of this scope's reached statements, once settled.
+    writes: Option<std::sync::Arc<creation::ScopeWrites>>,
+    /// What this scope is now deciding: a branch test or a bound value may
+    /// ask for the same fact again, and that proves nothing.
+    solving: creation::Solving,
     /// For a class body: each captured global's later module bindings, which
     /// a function defined in the body may also see on activation.
     outer_futures: HashMap<LocalSymbol, Resolution>,
@@ -948,7 +957,10 @@ impl<'a> Evaluator<'a> {
                 inert_truth_conversions: HashSet::new(),
                 parameter_defaults: HashMap::new(),
                 enclosing_facts: HashMap::new(),
-                plain_classes: HashMap::new(),
+                source_classes: HashMap::new(),
+                creations: HashMap::new(),
+                writes: None,
+                solving: creation::Solving::default(),
                 class_results: HashMap::new(),
                 classes_final: false,
                 inherited_classes: None,
@@ -1404,7 +1416,7 @@ impl<'a> Evaluator<'a> {
                 entry_tainted,
             );
             body.enclosing_facts = enclosing_facts;
-            body.plain_classes = self.inherited_plain_classes(results);
+            body.source_classes = self.inherited_source_classes(results);
             body.solve(results);
             return Some(body);
         }
@@ -1459,7 +1471,7 @@ impl<'a> Evaluator<'a> {
                 body.parameter_defaults.insert(parameter, fact);
             }
         }
-        body.plain_classes = self.inherited_plain_classes(results);
+        body.source_classes = self.inherited_source_classes(results);
         body.solve(results);
         body
     }
@@ -1507,7 +1519,7 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        let plain = self.class_preparation_plain(results, definition);
+        let plain = self.class_preparation(results, definition).is_some();
         // The namespace's preparation decides its lookups from the start,
         // the decorators' identities and so the inert wrappers included.
         let mut body = Evaluator::new_scope(
@@ -1520,10 +1532,10 @@ impl<'a> Evaluator<'a> {
             entry_tainted,
         );
         body.dynamic_namespace = !plain;
-        body.reflects_class_namespace = body.body_reflects_namespace();
+        body.reflects_class_namespace = body.scope_reflects_namespace(scope);
         body.initializer_globals = self.initializer_globals;
         body.outer_futures = outer_futures;
-        body.plain_classes = self.inherited_plain_classes(results);
+        body.source_classes = self.inherited_source_classes(results);
         body.solve(results);
         Some(body)
     }
@@ -2112,6 +2124,15 @@ impl<'a> ModuleEvaluation<'a> {
             initializer_activation: retained.initializer_activation,
             all_exports: retained.all_exports,
         }
+    }
+
+    /// Each module global that can only hold a class whose creation facts
+    /// hold, with those facts.
+    pub(super) fn exported_classes(&mut self) -> Vec<(Box<str>, SourceCreation)> {
+        self.evaluators
+            .get_mut(&ScopeId::MODULE)
+            .expect("the module body")
+            .exported_classes(&mut self.results)
     }
 
     pub(super) fn all_exports(&mut self) -> crate::closed_world::exports::SourceAllExports {

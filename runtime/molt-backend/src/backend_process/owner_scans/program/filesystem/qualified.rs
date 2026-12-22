@@ -1,15 +1,17 @@
 //! Certify import-only suites at their resolved source slots. An ordinary
 //! import is still executed. Only its impossible handler is omitted.
 use super::{DiscoveryStage, ImportRedirects, Input, SourceAdmission, builtin_bindings};
-use molt_discovery::catalog_generated::compiler_intrinsic_callable;
+use molt_discovery::catalog_generated::{
+    CLASS_VALUE_READERS, compiler_intrinsic_callable, intrinsic_callable_identity,
+};
 use molt_discovery::closed_world::{
-    cfg::ImportSuite, scan::is_compiler_intrinsics_module, scope::ScopeId,
+    cfg::ImportSuite, scan::is_compiler_intrinsics_module, scope::ScopeId, transfer::ImportedValue,
 };
 use molt_discovery::namespace_summary::own_namespace_delete;
 use molt_discovery::{Node, NodeId, Tree};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_python_identity::{PythonIdentity, PythonMember, builtin_identity};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy)]
@@ -44,7 +46,7 @@ fn handler(input: &Input, node: NodeId) -> bool {
 // A leaf has no public import transaction, dynamic call, or reentrant
 // operation. Its only imported bindings are compiler-owned acquisitions.
 // A provider with an unproved dependency keeps the handler.
-fn exports(input: &Input) -> Result<BTreeSet<&str>, Refusal<'_>> {
+fn exports(input: &Input) -> Result<BTreeMap<&str, Option<PythonIdentity>>, Refusal<'_>> {
     if input.package
         || input.premise.code_rebinding
         || input.namespace.own_namespace_line != 0
@@ -61,7 +63,7 @@ fn exports(input: &Input) -> Result<BTreeSet<&str>, Refusal<'_>> {
         return Err(Refusal::Initializer);
     };
     let literal = |id| matches!(tree.node(id), Node::Constant { .. });
-    let mut names = BTreeSet::new();
+    let mut names = BTreeMap::new();
     let mut resolvers = BTreeSet::new();
     for &stmt in body {
         match tree.node(stmt) {
@@ -79,7 +81,7 @@ fn exports(input: &Input) -> Result<BTreeSet<&str>, Refusal<'_>> {
                     let binding = tree.import_binding(a);
                     if !compiler_intrinsic_callable(name)
                         .is_some_and(|c| c.identity == PythonIdentity::INTRINSICS_REQUIRE)
-                        || !names.insert(binding)
+                        || names.insert(binding, None).is_some()
                     {
                         return Err(Refusal::Initializer);
                     }
@@ -99,10 +101,13 @@ fn exports(input: &Input) -> Result<BTreeSet<&str>, Refusal<'_>> {
                 return Err(Refusal::Dependency(&input.name, name));
             }
             Node::Assign { targets, value, .. } => {
-                match tree.node(*value) {
-                    Node::Constant { .. } => {}
+                let entry = match tree.node(*value) {
+                    Node::Constant { .. } => None,
                     Node::List { elts, .. } | Node::Tuple { elts, .. }
-                        if elts.iter().copied().all(literal) => {}
+                        if elts.iter().copied().all(literal) =>
+                    {
+                        None
+                    }
                     Node::Call {
                         func,
                         args,
@@ -110,14 +115,19 @@ fn exports(input: &Input) -> Result<BTreeSet<&str>, Refusal<'_>> {
                     } if keywords.is_empty()
                         && matches!(tree.node(*func),Node::Name{id,..} if resolvers.contains(id.as_ref()))
                         && matches!(args.as_slice(),[key] if matches!(tree.node(*key),Node::Constant{value} if value.as_str().and_then(RuntimeFn::from_symbol).is_some())) =>
-                        {}
+                    {
+                        let Node::Constant { value } = tree.node(args[0]) else {
+                            return Err(Refusal::Initializer);
+                        };
+                        value.as_str().and_then(intrinsic_callable_identity)
+                    }
                     _ => return Err(Refusal::Initializer),
-                }
+                };
                 for &target in targets {
                     let Node::Name { id, .. } = tree.node(target) else {
                         return Err(Refusal::Initializer);
                     };
-                    if !names.insert(id.as_ref()) {
+                    if names.insert(id.as_ref(), entry).is_some() {
                         return Err(Refusal::Initializer);
                     }
                 }
@@ -204,7 +214,7 @@ fn qualify<'a>(
                 is_lazy: false,
             } => {
                 let bound = resolve(module)?;
-                if !names.iter().all(|&a|matches!(tree.node(a),Node::Alias{name,..} if bound.contains(name.as_ref()))) {return Err(Refusal::Export)}
+                if !names.iter().all(|&a|matches!(tree.node(a),Node::Alias{name,..} if bound.contains_key(name.as_ref()))) {return Err(Refusal::Export)}
             }
             Node::Import {
                 names,
@@ -347,6 +357,37 @@ pub(super) fn import_window(
     .then_some(StarImport::Reentrant(exports))
 }
 
+/// What one from-import binds: a class whose creation the provider's own
+/// scan proves, or the runtime entry the provider acquired by name.
+pub(super) fn imported_value(
+    stage: &DiscoveryStage<'_>,
+    reader: &Input,
+    site: &super::ValueImport,
+    classes: &[(
+        Box<str>,
+        molt_discovery::closed_world::transfer::SourceCreation,
+    )],
+) -> Option<ImportedValue> {
+    let provider = &stage.sources.get(&site.provider)?.input;
+    let hooks = PythonMember::BUILTINS_IMPORT.mask()
+        | PythonMember::IMPORT_HOOKS.mask()
+        | PythonMember::SYS_MODULES.mask();
+    if !matches!(stage.providers.get(&reader.id)?.get(site.provider.as_str())?, SourceAdmission::Admitted(id) if *id == provider.id)
+        || !reader.analysis.canonical_imports
+        || reader.premise.member_writes.intersects(hooks)
+    {
+        return None;
+    }
+    if let Some((_, class)) = classes.iter().find(|(name, _)| *name == site.member) {
+        return Some(ImportedValue::Class(*class));
+    }
+    let entry = (*exports(provider).ok()?.get(site.member.as_ref())?)?;
+    CLASS_VALUE_READERS
+        .iter()
+        .any(|(reader, _)| *reader == entry)
+        .then_some(ImportedValue::Entry(entry))
+}
+
 pub(super) fn suites(input: &Input) -> &[ImportSuite] {
     &input.source.table().graphs[ScopeId::MODULE.index()]
         .cfg()
@@ -372,6 +413,13 @@ pub(super) fn update(
             let before = sites.len();
             sites.retain(|(_, provider)| {
                 !redirects.redirects(provider) && !redirects.redirects(reader)
+            });
+            changed |= sites.len() != before;
+        }
+        for (reader, sites) in &mut stage.value_readers {
+            let before = sites.len();
+            sites.retain(|site| {
+                !redirects.redirects(&site.provider) && !redirects.redirects(reader)
             });
             changed |= sites.len() != before;
         }

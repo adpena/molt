@@ -50,8 +50,12 @@ impl<'a> Evaluator<'a> {
         }
         let object = PythonIdentity::BUILTIN_OBJECT.mask();
         let native_root = bases.is_empty() || (bases.len() == 1 && base_identities[0] == object);
-        let plain_preparation = self.class_preparation_plain(results, definition);
+        let creation = self.class_preparation(results, definition);
+        let plain_preparation = creation.is_some();
+        // A source metaclass may add its own constructor and attributes.
+        let source_metaclass = creation.is_some_and(|creation| creation.source_metaclass);
         let mut default_init_subclass = plain_preparation
+            && !source_metaclass
             && arguments
                 .iter()
                 .zip(
@@ -89,6 +93,23 @@ impl<'a> Evaluator<'a> {
                 );
             }
             records.extend(refs);
+        }
+        // Creation calls the explicit metaclass. A base's metaclass was
+        // called when the base was created.
+        for data in argument_data[bases.len()..]
+            .iter()
+            .filter(|_| source_metaclass)
+        {
+            records.extend(
+                results
+                    .keys(data.source_origins)
+                    .iter()
+                    .map(|&source| Deferred {
+                        source,
+                        phase: DemandPhase::Call,
+                        argument_call: None,
+                    }),
+            );
         }
         let base_origins: Vec<SourceKey> = argument_data[..bases.len()]
             .iter()
@@ -165,13 +186,21 @@ impl<'a> Evaluator<'a> {
             .collect();
         let nested = std::mem::take(&mut body.classes);
         self.classes.extend(nested);
-        let open = unknown_base || !keywords.is_empty() || decorated || body.dynamic_namespace;
+        let open = unknown_base || decorated || body.dynamic_namespace;
+        if let Some(creation) = creation {
+            let values: Vec<ResultId> = namespace
+                .iter()
+                .map(|(_, resolution)| resolution.result)
+                .collect();
+            records.extend(self.creation_reads(results, definition, creation.readers, &values));
+        }
         self.record_class(definition, base_origins, metaclass, members, open);
         let held = PythonIdentity::INERT_VALUE.mask()
             | PythonIdentity::STATIC_FALSE.mask()
             | PythonIdentity::USER_FUNCTION.mask()
             | PythonIdentity::RETAINED_CALLABLE_WRAPPER.mask();
         let plain_creation = default_init_subclass
+            && !source_metaclass
             && !decorated
             && !body.dynamic_namespace
             && namespace.iter().all(|(_, resolution)| {
@@ -236,7 +265,7 @@ impl<'a> Evaluator<'a> {
             .iter()
             .map(|data| data.instance_attribute_hooks)
             .collect();
-        let hooks_known = keywords.is_empty()
+        let hooks_known = !source_metaclass
             && !decorated
             && !unknown_descriptor
             && inherited.iter().all(Option::is_some);

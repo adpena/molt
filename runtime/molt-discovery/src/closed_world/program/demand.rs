@@ -1927,6 +1927,9 @@ pub struct ReceiverFacts {
     /// A class object escaped, or a write can change member selection on
     /// one of its instances. These are class sites, not deferred functions.
     pub exposed_classes: BTreeSet<SourceKey>,
+    /// Classes on which a reached write may store a name that class
+    /// creation selects (`is_creation_hook`).
+    pub replaced_hooks: BTreeSet<SourceKey>,
     /// (method, class statement), sorted.
     pub exact_receivers: Vec<(SourceKey, SourceKey)>,
     pub resolved_initializers: Vec<ResolvedInitializer>,
@@ -2669,6 +2672,7 @@ impl SourceDemands {
         for &origin in self.unfollowed.keys() {
             expose(origin);
         }
+        let mut hooks: BTreeSet<Callable> = BTreeSet::new();
         let mut written = indexmap::IndexSet::new();
         for &((id, key), ref names) in &self.writes {
             match names {
@@ -2685,11 +2689,29 @@ impl SourceDemands {
                     expose(receiver);
                 }
             }
+            if names.as_ref().is_none_or(|names| {
+                names
+                    .iter()
+                    .any(|name| crate::closed_world::transfer::is_creation_hook(name))
+            }) {
+                hooks.extend(
+                    self.flow
+                        .origins(Value::Source(id, key))
+                        .filter(|origin| self.classes.contains_key(*origin)),
+                );
+            }
         }
         for &(id, key) in &self.dictionaries {
             for receiver in self.flow.instances(Value::Source(id, key)) {
                 expose(receiver);
             }
+        }
+        for (module, source) in hooks {
+            receivers
+                .entry(module)
+                .or_default()
+                .replaced_hooks
+                .insert(source);
         }
         // Multiple possible callees may write the same argument. Expand
         // its sources once, even for cycles through keyword-only formals.

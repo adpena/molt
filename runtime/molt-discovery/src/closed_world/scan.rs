@@ -468,6 +468,9 @@ pub struct UnitBody {
     /// The module-level export proof shared by its initializer and owner scans.
     pub all_exports: SourceAllExports,
     pub star_modules: Vec<String>,
+    /// The module globals that can only hold a class whose creation facts
+    /// hold, in name-table order (a module initializer's unit).
+    pub classes_exported: Vec<(Box<str>, super::transfer::SourceCreation)>,
     pub bindings: Vec<SourceBinding>,
     pub sites: Vec<ImportSite>,
     /// In source-key order, the unit's owner first among equals.
@@ -621,9 +624,26 @@ pub fn package_relative_name(mut package: &str, level: usize, module: &str) -> O
     Some(base)
 }
 
+/// What a walk of one graph's edges asks of its evaluation.
+pub(super) trait FlowFacts {
+    fn test_truth(&mut self, test: NodeId) -> Option<bool>;
+    /// Whether the import-only suite that `handler` guards always succeeds.
+    fn suite_succeeded(&self, handler: super::cfg::BlockId) -> bool;
+}
+
+impl FlowFacts for ModuleEvaluation<'_> {
+    fn test_truth(&mut self, test: NodeId) -> Option<bool> {
+        self.truth(test)
+    }
+
+    fn suite_succeeded(&self, handler: super::cfg::BlockId) -> bool {
+        self.import_succeeded(handler)
+    }
+}
+
 /// The blocks of `cfg` reachable from its entry, with each conditional edge
 /// whose test has a static truth pruned to the taken side.
-pub(super) fn reachable_blocks(cfg: &Cfg, evaluation: &mut ModuleEvaluation<'_>) -> Vec<bool> {
+pub(super) fn reachable_blocks(cfg: &Cfg, evaluation: &mut impl FlowFacts) -> Vec<bool> {
     let mut seen = vec![false; cfg.blocks.len()];
     let mut work = vec![cfg.entry];
     while let Some(block) = work.pop() {
@@ -638,12 +658,12 @@ pub(super) fn reachable_blocks(cfg: &Cfg, evaluation: &mut ModuleEvaluation<'_>)
                 .import_suites
                 .iter()
                 .find(|suite| suite.dispatch == handler)
-                .filter(|_| evaluation.import_succeeded(handler))
+                .filter(|_| evaluation.suite_succeeded(handler))
                 .map_or(handler, |suite| suite.unhandled);
             work.push(target);
         }
         match &data.terminator {
-            Terminator::Branch { test, then, orelse } => match evaluation.truth(*test) {
+            Terminator::Branch { test, then, orelse } => match evaluation.test_truth(*test) {
                 Some(true) => work.push(*then),
                 Some(false) => work.push(*orelse),
                 None => work.extend([*then, *orelse]),
@@ -796,6 +816,9 @@ pub fn scan_unit(
     }
     let mut out = projector.out;
     out.all_exports = evaluation.all_exports();
+    if unit == ScanUnit::Module {
+        out.classes_exported = evaluation.exported_classes();
+    }
     out.declarations = declarations;
     out.function = function;
     let region = match unit {

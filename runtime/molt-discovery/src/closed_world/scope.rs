@@ -304,7 +304,7 @@ impl ScopeTree {
     }
 
     /// Whether `scope` binds `name` as its own local or namespace entry.
-    fn binds(&self, scope: ScopeId, name: &str) -> bool {
+    pub fn binds(&self, scope: ScopeId, name: &str) -> bool {
         self.scope(scope).declarations.bound.contains(name)
     }
 

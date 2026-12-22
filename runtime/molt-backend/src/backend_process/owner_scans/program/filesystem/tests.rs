@@ -1958,3 +1958,196 @@ fn initializer_selection_preserves_entry_and_reached_writers() {
         assert!(!answer.sources.contains_key(arm), "spurious {arm}");
     }
 }
+
+/// A metaclass that forwards its namespace to `type.__new__` leaves the
+/// body's functions dormant. Every other way creation can use the namespace
+/// or the new class reaches the method that is reached only that way.
+#[test]
+fn a_source_metaclass_reaches_only_what_creation_uses() {
+    const FORWARD: &str = "        cls = super().__new__(mcls, name, bases, space, **kwargs)\n        _abc_init(cls)\n        return cls\n";
+    const HEAD: &str = "from entries import _abc_init\nclass Meta(type):\n    def __new__(mcls, name, bases, space, /, **kwargs):\n";
+    const BODY: &str = "    def method(self): import observed\n";
+    let forward = format!("{HEAD}{FORWARD}");
+    let plain = format!("from meta import Meta\nclass C(metaclass=Meta):\n{BODY}");
+    let used = |creation: &str| (format!("{HEAD}{creation}{FORWARD}"), plain.clone());
+    let with_meta = |extra: &str| (format!("{forward}{extra}"), plain.clone());
+    let with_app = |app: String| (forward.clone(), app);
+    let cases = [
+        ("forwarded", with_meta(""), false),
+        ("instance", with_app(format!("{plain}C()\n")), false),
+        (
+            "subclass",
+            with_app(format!(
+                "from meta import Meta\nclass B(metaclass=Meta): pass\nclass C(B):\n{BODY}"
+            )),
+            false,
+        ),
+        (
+            "derived metaclass",
+            with_app(format!(
+                "from meta import Meta\nclass Sub(Meta):\n    def __new__(cls, name, bases, space):\n        if name != 'C': print(name)\n        return super().__new__(cls, name, bases, space)\nclass C(metaclass=Sub):\n{BODY}"
+            )),
+            false,
+        ),
+        (
+            "called method",
+            with_app(format!("{plain}C().method()\n")),
+            true,
+        ),
+        (
+            "namespace value",
+            used("        space['method'](None)\n"),
+            true,
+        ),
+        (
+            "namespace alias",
+            used("        kept = space\n        kept['method'](None)\n"),
+            true,
+        ),
+        (
+            "initializer",
+            with_meta("    def __init__(cls, name, bases, space): space['method'](None)\n"),
+            true,
+        ),
+        (
+            "prepared mapping",
+            with_meta(
+                "    @classmethod\n    def __prepare__(mcls, name, bases): return Space()\nclass Space(dict):\n    def __setitem__(self, key, value):\n        if callable(value): value(None)\n",
+            ),
+            true,
+        ),
+        (
+            "stored preparation",
+            with_meta(
+                "class Space(dict):\n    def __setitem__(self, key, value):\n        if callable(value): value(None)\nMeta.__prepare__ = lambda name, bases: Space()\n",
+            ),
+            true,
+        ),
+        (
+            "stored constructor",
+            with_meta(
+                "def create(mcls, name, bases, space):\n    space['method'](None)\n    return type.__new__(mcls, name, bases, space)\nMeta.__new__ = create\n",
+            ),
+            true,
+        ),
+        (
+            "other binding",
+            with_meta(
+                "def other(name, bases, space): space['method'](None)\ndef choose(): return other\nimport sys\nif sys.argv: Meta = choose()\n",
+            ),
+            true,
+        ),
+        (
+            "other base",
+            (
+                format!(
+                    "{forward}class Hook(type):\n    @classmethod\n    def __prepare__(mcls, name, bases): return Space()\nclass Space(dict):\n    def __setitem__(self, key, value):\n        if callable(value): value(None)\ndef choose(): return Hook('B', (), {{}})\n"
+                ),
+                format!(
+                    "from meta import choose\nclass B: pass\nimport sys\nif sys.argv: B = choose()\nclass C(B):\n{BODY}"
+                ),
+            ),
+            true,
+        ),
+        (
+            "own test",
+            with_app(format!(
+                "from meta import Meta\nif isinstance(object(), Meta): pass\nclass C(metaclass=Meta):\n{BODY}"
+            )),
+            false,
+        ),
+        (
+            "own value",
+            with_app(format!(
+                "from meta import Meta\nimport sys\nwhile sys.argv: Meta = isinstance(object(), Meta)\nclass C(metaclass=Meta):\n{BODY}"
+            )),
+            true,
+        ),
+        (
+            "star binding",
+            with_meta("from observed_meta import *\n"),
+            true,
+        ),
+        (
+            "subclass hook",
+            with_app(format!(
+                "from meta import Meta\nclass B(metaclass=Meta):\n    def __init_subclass__(cls): cls.method(None)\nclass C(B):\n{BODY}"
+            )),
+            true,
+        ),
+        (
+            "name hook",
+            with_app(format!(
+                "from meta import Meta\nclass Field:\n    def __set_name__(self, owner, name): owner.method(None)\nclass C(metaclass=Meta):\n    field = Field()\n{BODY}"
+            )),
+            true,
+        ),
+        (
+            "decorator",
+            with_app(format!(
+                "from meta import Meta\ndef use(cls):\n    cls.method(None)\n    return cls\n@use\nclass C(metaclass=Meta):\n{BODY}"
+            )),
+            true,
+        ),
+        (
+            "declared read",
+            with_app(
+                "from meta import Meta\nclass C(metaclass=Meta):\n    import answers as flag\n"
+                    .into(),
+            ),
+            true,
+        ),
+        (
+            "no declared read",
+            with_app("class C:\n    import answers as flag\n".into()),
+            false,
+        ),
+    ];
+    let target = TargetMinor::Py315;
+    let mut wrong = Vec::new();
+    for (case, (meta, app), expected) in cases {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let entry = cwd.join("app.py");
+        for (name, text) in [
+            ("app", app.as_str()),
+            ("meta", &meta),
+            (
+                "entries",
+                "from _intrinsics import require_intrinsic\n_abc_init = require_intrinsic('molt_abc_init')\n",
+            ),
+            ("observed", ""),
+            ("answers", "def __getattr__(name): import observed\n"),
+            (
+                "observed_meta",
+                "def Meta(name, bases, space): space['method'](None)\n",
+            ),
+        ] {
+            fs::write(cwd.join(format!("{name}.py")), text).unwrap();
+        }
+        let answer = discover(
+            &mut OwnerSession::default(),
+            &mut FilesystemResolver::new(&cwd, target).unwrap(),
+            DiscoveryRequest {
+                support: SupportRoots::default(),
+                plan: &SearchPlan::new(vec![cwd.clone()]),
+                entries: vec![DiscoveryEntry::File(entry)],
+                target,
+                platform: None,
+                prior: None,
+                fixed: &BTreeMap::new(),
+                admission: &SourceAdmissionPolicy::default(),
+                sdk_sources: SdkSources::Checkout(None),
+                plan_lowering: false,
+                diagnostic_authority: [0; 32],
+            },
+            |name, _, _| Ok(Some(unsealed(name))),
+            |_| panic!("valid sources must never need a diagnostic"),
+        )
+        .unwrap();
+        if answer.sources.contains_key("observed") != expected {
+            wrong.push(case);
+        }
+    }
+    assert!(wrong.is_empty(), "wrong reach: {wrong:?}");
+}

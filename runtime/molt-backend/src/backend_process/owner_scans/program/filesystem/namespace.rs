@@ -317,9 +317,18 @@ pub(super) fn close(
     // A definition whose value escapes or is exposed to code the solver
     // cannot follow may run under any activation.
     let mut opaque: BTreeMap<ModuleId, BTreeSet<SourceKey>> = BTreeMap::new();
+    // Code the solver cannot follow may hold an exposed class and store on
+    // it through any receiver.
+    let mut replaced: BTreeMap<ModuleId, BTreeSet<SourceKey>> = BTreeMap::new();
+    let stores_hook = writes.stores_creation_hook(native_code);
     if let Some(program) = answer {
         for (&id, facts) in &program.demand().receivers {
             opaque.entry(id).or_default().extend(&facts.exposed_classes);
+            let row = replaced.entry(id).or_default();
+            row.extend(&facts.replaced_hooks);
+            if stores_hook {
+                row.extend(&facts.exposed_classes);
+            }
         }
         for demand in &program.demand().open_demands {
             if matches!(demand.phase, DemandPhase::Escape | DemandPhase::Expose)
@@ -357,6 +366,7 @@ pub(super) fn close(
                 opaque_activation_sources: (!top(name)
                     .is_some_and(|top| native_packages.contains(&top)))
                 .then(|| opaque.remove(&id).unwrap_or_default().into_iter().collect()),
+                replaced_hooks: replaced.remove(&id).into_iter().flatten().collect(),
                 native_code,
             },
         );
@@ -378,7 +388,8 @@ pub(super) fn close(
                 None,
                 input.namespace.own_writes.as_deref(),
             )
-            .with_frame_locals_writer(input.premise.frame_locals_writer.is_some());
+            .with_frame_locals_writer(input.premise.frame_locals_writer.is_some())
+            .with_replaced_hooks(&input.premise.replaced_hooks);
             input.callback.set_successful_imports(held);
         }
         let namespace = &input.namespace;

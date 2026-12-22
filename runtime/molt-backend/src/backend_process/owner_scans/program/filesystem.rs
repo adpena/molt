@@ -1162,6 +1162,9 @@ struct DiscoveryStage<'prior> {
     /// Only reached star sites read their definer's export proof. Revisit
     /// those sites when settlement adds a provider or widens a writer.
     star_readers: BTreeMap<String, Vec<(molt_discovery::SourceKey, String)>>,
+    /// The reached from-imports of each initializer. Their providers prove
+    /// what they bind (`qualified::imported_value`).
+    value_readers: BTreeMap<String, Vec<ValueImport>>,
     entry_slots: BTreeSet<ModuleId>,
     external_entries: &'prior [ModuleName],
     entry_packages: BTreeSet<PathBuf>,
@@ -1963,6 +1966,22 @@ impl DiscoveryStage<'_> {
                 .scans
                 .initializer_units(&importer.module(&policy))
             {
+                self.value_readers
+                    .entry(importer.name.clone())
+                    .or_default()
+                    .extend(unit.bindings.iter().filter_map(|binding| {
+                        match (&binding.member, &*binding.bases) {
+                            (
+                                molt_discovery::closed_world::scan::ImportedMember::Name(member),
+                                [provider],
+                            ) => Some(ValueImport {
+                                alias: binding.alias,
+                                provider: provider.clone(),
+                                member: member.clone(),
+                            }),
+                            _ => None,
+                        }
+                    }));
                 // A preliminary scan cannot yet know which slots a star
                 // writes. Admit its providers first. The ordinary solver
                 // issues the remaining imports under the answered premise.
@@ -2043,8 +2062,61 @@ impl DiscoveryStage<'_> {
             true,
             session.revisions.profile.as_ref(),
         )?;
-        Ok(())
+        self.close_imported_values(session, target, platform)
     }
+
+    /// Give each from-import what its provider proves of the bound value.
+    /// A class header can name an imported class, so an answer can prove
+    /// the next provider's. The premise only widens within a revision, so
+    /// the answers settle.
+    fn close_imported_values(
+        &mut self,
+        session: &mut OwnerSession,
+        target: TargetMinor,
+        platform: Option<&str>,
+    ) -> Result<(), String> {
+        loop {
+            let mut changed = Vec::new();
+            for (name, sites) in &self.value_readers {
+                let reader = &self.sources.get(name).ok_or("missing import reader")?.input;
+                let mut values = Vec::new();
+                for site in sites {
+                    let Some(provider) = self.sources.get(&site.provider) else {
+                        continue;
+                    };
+                    let provider = &provider.input;
+                    let policy = provider.policy(target, platform, self.loader_name(provider));
+                    let module = provider.module(&policy);
+                    let Some(unit) = session.filesystem.scans.initializer_units(&module).next()
+                    else {
+                        continue;
+                    };
+                    values.extend(
+                        qualified::imported_value(self, reader, site, &unit.classes_exported)
+                            .map(|value| (site.alias, value)),
+                    );
+                }
+                changed.push((name.clone(), values));
+            }
+            let mut settled = true;
+            for (name, values) in changed {
+                let input =
+                    Arc::get_mut(&mut self.sources.get_mut(&name).expect("scheduled reader").input)
+                        .ok_or("import reader still held after initializer expansion")?;
+                settled &= !input.callback.set_imported(values);
+            }
+            if settled {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// One reached `from provider import member`.
+pub(super) struct ValueImport {
+    alias: molt_discovery::SourceKey,
+    provider: String,
+    member: Box<str>,
 }
 
 /// The compiler sets the program's target, search policy and each source's
@@ -3313,6 +3385,7 @@ pub(super) fn discover(
         work: VecDeque::new(),
         scheduled: BTreeSet::new(),
         star_readers: BTreeMap::new(),
+        value_readers: BTreeMap::new(),
         entry_slots: BTreeSet::new(),
         external_entries: support.explicit,
         entry_packages: BTreeSet::new(),

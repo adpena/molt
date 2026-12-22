@@ -15,6 +15,7 @@
 //! writes it).
 
 use super::cfg::BlockId;
+use super::transfer::ImportedValue;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -33,6 +34,11 @@ pub struct CallbackWritable {
     /// Whether reached code may write a frame's locals through the frame.
     /// `true` until the graph answers.
     frame_locals: bool,
+    /// What each from-import binds, where its provider proves it.
+    imported: Option<Arc<[(crate::SourceKey, ImportedValue)]>>,
+    /// Classes of this module on which reached code may store a name that
+    /// class creation selects.
+    replaced_hooks: Option<Arc<[crate::SourceKey]>>,
 }
 
 /// Exact export lists override the normal exclusion of private names.
@@ -72,6 +78,8 @@ impl CallbackWritable {
         successful_imports: None,
         foreign: None,
         frame_locals: true,
+        imported: None,
+        replaced_hooks: None,
     };
 
     /// Build the set from a premise's parts.
@@ -98,6 +106,8 @@ impl CallbackWritable {
             successful_imports: None,
             foreign: foreign.map(|names| names.iter().copied().collect()),
             frame_locals: true,
+            imported: None,
+            replaced_hooks: None,
         }
     }
 
@@ -143,6 +153,29 @@ impl CallbackWritable {
         }
         self.successful_imports = (!blocks.is_empty()).then(|| blocks.into());
         true
+    }
+
+    /// What each from-import binds. Rows with no proof are left out.
+    pub fn set_imported(&mut self, values: Vec<(crate::SourceKey, ImportedValue)>) -> bool {
+        if self.imported.as_deref().unwrap_or_default() == values {
+            return false;
+        }
+        self.imported = (!values.is_empty()).then(|| values.into());
+        true
+    }
+
+    fn imported(&self, alias: crate::SourceKey) -> Option<ImportedValue> {
+        self.imported
+            .iter()
+            .flat_map(|values| values.iter())
+            .find(|(site, _)| *site == alias)
+            .map(|(_, value)| *value)
+    }
+
+    #[must_use]
+    pub fn with_replaced_hooks(mut self, classes: &[crate::SourceKey]) -> Self {
+        self.replaced_hooks = (!classes.is_empty()).then(|| classes.into());
+        self
     }
 
     pub fn successful_imports(&self) -> &[BlockId] {
@@ -209,6 +242,11 @@ impl CallbackWritable {
                 .is_none_or(|foreign| foreign.contains(&name)),
             (_, CallbackQuestion::ForeignUnrestricted) => self.foreign.is_none(),
             (_, CallbackQuestion::FrameLocals) => self.frame_locals,
+            (_, CallbackQuestion::Imported(alias, value)) => self.imported(alias) == value,
+            (_, CallbackQuestion::HookReplaced(class)) => self
+                .replaced_hooks
+                .as_ref()
+                .is_some_and(|classes| classes.contains(&class)),
             (CallbackWrites::All, CallbackQuestion::ExplicitSlot(_))
             | (CallbackWrites::Bounded { .. }, CallbackQuestion::Unrestricted) => false,
             (CallbackWrites::All, _) => true,
@@ -236,6 +274,9 @@ enum CallbackQuestion {
     Unrestricted,
     ForeignUnrestricted,
     FrameLocals,
+    /// Whether the import binds exactly this proven value (or none).
+    Imported(crate::SourceKey, Option<ImportedValue>),
+    HookReplaced(crate::SourceKey),
 }
 
 /// Answers consumed by one local evaluation under a fixed tree/interner.
@@ -272,7 +313,9 @@ impl PolicyReads {
                 | CallbackQuestion::ImportSucceeded(_)
                 | CallbackQuestion::Unrestricted
                 | CallbackQuestion::ForeignUnrestricted
-                | CallbackQuestion::FrameLocals => None,
+                | CallbackQuestion::FrameLocals
+                | CallbackQuestion::Imported(..)
+                | CallbackQuestion::HookReplaced(_) => None,
             })
     }
 
@@ -348,6 +391,19 @@ impl<'a> PolicyReader<'a> {
     /// Whether code outside a frame may write its locals.
     pub(super) fn writes_frame_locals(self) -> bool {
         self.read(CallbackQuestion::FrameLocals)
+    }
+
+    /// What the from-import `alias` binds, when its provider proves it.
+    pub(super) fn imported(self, alias: crate::SourceKey) -> Option<ImportedValue> {
+        let value = self.premise.imported(alias);
+        self.read(CallbackQuestion::Imported(alias, value));
+        value
+    }
+
+    /// Whether reached code may replace a name that class creation selects
+    /// on a class of this module.
+    pub(super) fn creation_hook_replaced(self, class: crate::SourceKey) -> bool {
+        self.read(CallbackQuestion::HookReplaced(class))
     }
 
     pub(super) fn import_succeeded(self, block: BlockId) -> bool {

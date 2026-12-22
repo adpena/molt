@@ -233,6 +233,9 @@ pub struct NamespacePremise {
     pub opaque_activation_sources: Option<Vec<SourceKey>>,
     pub namespace_reflected: bool,
     pub code_rebinding: bool,
+    /// Classes of this module on which reached code may store a name that
+    /// class creation selects.
+    pub replaced_hooks: Vec<SourceKey>,
     /// Names stored through an escaped value of this module, each with its
     /// first writer, sorted by name.
     pub escape_writes: Vec<(Box<str>, Site)>,
@@ -306,6 +309,7 @@ impl NamespacePremise {
             &mut self.noncanonical_imports,
             incoming.noncanonical_imports,
         );
+        changed |= union(&mut self.replaced_hooks, incoming.replaced_hooks);
         changed |= open(
             &mut self.opaque_activation_sources,
             incoming.opaque_activation_sources,
@@ -320,6 +324,7 @@ pub struct PremiseInputs<'a> {
     pub children: &'a BTreeSet<Box<str>>,
     pub noncanonical_imports: &'a BTreeSet<Box<str>>,
     pub opaque_activation_sources: Option<Vec<SourceKey>>,
+    pub replaced_hooks: Vec<SourceKey>,
     /// A native extension's C code can perform any write.
     pub native_code: bool,
 }
@@ -340,6 +345,8 @@ pub struct GraphWrites<K> {
     member_stores: BTreeMap<Box<str>, Site>,
     local_definition_stores: BTreeMap<Box<str>, Site>,
     computed_member_writes: BTreeMap<IdentityWrite, Site>,
+    /// A member store on an unresolved receiver may name a creation hook.
+    stores_creation_hook: bool,
     /// Targets whose module value escapes; `None` when an unknown one does.
     escaped: Option<BTreeSet<K>>,
     frame_locals: Option<Site>,
@@ -365,6 +372,7 @@ impl<K> Default for GraphWrites<K> {
             member_stores: BTreeMap::new(),
             local_definition_stores: BTreeMap::new(),
             computed_member_writes: BTreeMap::new(),
+            stores_creation_hook: false,
             escaped: Some(BTreeSet::new()),
             frame_locals: None,
             redirects: ImportRedirects::default(),
@@ -477,6 +485,7 @@ impl<K: Ord + Clone> GraphWrites<K> {
                 }
             }
             WriteConstruct::ComputedMemberStore => {
+                self.stores_creation_hook = true;
                 for identity in IdentityWrite::ALL {
                     if row
                         .key_bound
@@ -489,6 +498,8 @@ impl<K: Ord + Clone> GraphWrites<K> {
             }
             WriteConstruct::MemberStore => {
                 if let Some(name) = name {
+                    self.stores_creation_hook |=
+                        crate::closed_world::transfer::is_creation_hook(name);
                     keep_first(&mut self.member_stores, name.into(), site);
                 }
             }
@@ -679,6 +690,12 @@ impl<K: Ord + Clone> GraphWrites<K> {
         })
     }
 
+    /// Whether a reached member store on a receiver the summary cannot name
+    /// may replace a name that class creation selects.
+    pub fn stores_creation_hook(&self, native_code: bool) -> bool {
+        self.stores_creation_hook || native_code
+    }
+
     /// The premise of `target`, a module the graph admitted.
     pub fn premise(&self, target: &K, inputs: PremiseInputs<'_>) -> NamespacePremise {
         let native = inputs.native_code.then_some(Writer::NativeExtension);
@@ -740,6 +757,7 @@ impl<K: Ord + Clone> GraphWrites<K> {
                 .as_ref()
                 .is_none_or(|reflected| reflected.contains(target)),
             code_rebinding: self.code_rebinding || inputs.native_code,
+            replaced_hooks: inputs.replaced_hooks,
             escape_writes: escape_writes.into_iter().collect(),
             instance_class_writer: stored(IdentityWrite::InstanceClass).or(native.clone()),
             cell_writer: stored(IdentityWrite::CellContents)
