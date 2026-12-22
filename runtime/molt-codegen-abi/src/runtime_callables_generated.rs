@@ -764,6 +764,7 @@ pub enum RuntimeCallable {
     molt_codeop_compile = 0xFFFFFFB5DFACCB5F,
     molt_codeop_compile_command = 0xFFFFFF6A2A9BE23F,
     molt_collections_abc_runtime_types = 0xFFFFFFAC4D925DBB,
+    molt_collections_tuplegetter_type = 0xFFFFFF9A3B9288D7,
     molt_compare_digest = 0xFFFFFF05442394CD,
     molt_compatibility_error = 0xFFFFFF51856A03A5,
     molt_compile_builtin = 0xFFFFFF93BE68727C,
@@ -3270,6 +3271,15 @@ pub enum RuntimeCallable {
     tuple_richcompare_le = 0xFFFFFFC6FDCBC36F,
     tuple_richcompare_lt = 0xFFFFFFD64CA61756,
     tuple_richcompare_ne = 0xFFFFFFDC42EE2CB6,
+    tuplegetter_delete = 0xFFFFFF33A9301427,
+    tuplegetter_doc_delete = 0xFFFFFF0A00D419EA,
+    tuplegetter_doc_get = 0xFFFFFFAF9B347F0B,
+    tuplegetter_doc_set = 0xFFFFFF76F852A391,
+    tuplegetter_get = 0xFFFFFF1652E084F5,
+    tuplegetter_new = 0xFFFFFFE4A9BACB04,
+    tuplegetter_reduce = 0xFFFFFF45ABC38748,
+    tuplegetter_repr = 0xFFFFFF9BFB4E1CEA,
+    tuplegetter_set = 0xFFFFFFAA344F639D,
     type_delattr = 0xFFFFFF968CB27DA5,
     type_setattr = 0xFFFFFFADE609A750,
     unicode_decode_str = 0xFFFFFFA9AE2E3342,
@@ -4094,6 +4104,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_codeop_compile.key() == runtime_callable_key("molt_codeop_compile"));
     assert!(RuntimeCallable::molt_codeop_compile_command.key() == runtime_callable_key("molt_codeop_compile_command"));
     assert!(RuntimeCallable::molt_collections_abc_runtime_types.key() == runtime_callable_key("molt_collections_abc_runtime_types"));
+    assert!(RuntimeCallable::molt_collections_tuplegetter_type.key() == runtime_callable_key("molt_collections_tuplegetter_type"));
     assert!(RuntimeCallable::molt_compare_digest.key() == runtime_callable_key("molt_compare_digest"));
     assert!(RuntimeCallable::molt_compatibility_error.key() == runtime_callable_key("molt_compatibility_error"));
     assert!(RuntimeCallable::molt_compile_builtin.key() == runtime_callable_key("molt_compile_builtin"));
@@ -6600,6 +6611,15 @@ const _: () = {
     assert!(RuntimeCallable::tuple_richcompare_le.key() == runtime_callable_key("tuple_richcompare_le"));
     assert!(RuntimeCallable::tuple_richcompare_lt.key() == runtime_callable_key("tuple_richcompare_lt"));
     assert!(RuntimeCallable::tuple_richcompare_ne.key() == runtime_callable_key("tuple_richcompare_ne"));
+    assert!(RuntimeCallable::tuplegetter_delete.key() == runtime_callable_key("tuplegetter_delete"));
+    assert!(RuntimeCallable::tuplegetter_doc_delete.key() == runtime_callable_key("tuplegetter_doc_delete"));
+    assert!(RuntimeCallable::tuplegetter_doc_get.key() == runtime_callable_key("tuplegetter_doc_get"));
+    assert!(RuntimeCallable::tuplegetter_doc_set.key() == runtime_callable_key("tuplegetter_doc_set"));
+    assert!(RuntimeCallable::tuplegetter_get.key() == runtime_callable_key("tuplegetter_get"));
+    assert!(RuntimeCallable::tuplegetter_new.key() == runtime_callable_key("tuplegetter_new"));
+    assert!(RuntimeCallable::tuplegetter_reduce.key() == runtime_callable_key("tuplegetter_reduce"));
+    assert!(RuntimeCallable::tuplegetter_repr.key() == runtime_callable_key("tuplegetter_repr"));
+    assert!(RuntimeCallable::tuplegetter_set.key() == runtime_callable_key("tuplegetter_set"));
     assert!(RuntimeCallable::type_delattr.key() == runtime_callable_key("type_delattr"));
     assert!(RuntimeCallable::type_setattr.key() == runtime_callable_key("type_setattr"));
     assert!(RuntimeCallable::unicode_decode_str.key() == runtime_callable_key("unicode_decode_str"));

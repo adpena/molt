@@ -331,6 +331,7 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_codeop_compile",
     "molt_codeop_compile_command",
     "molt_collections_abc_runtime_types",
+    "molt_collections_tuplegetter_type",
     "molt_compare_digest",
     "molt_compatibility_error",
     "molt_compile_builtin",

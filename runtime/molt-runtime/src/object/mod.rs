@@ -4044,6 +4044,9 @@ pub(crate) unsafe fn object_shape_visit_owned_edges(
             ObjectShapeLifecycleFamily::Functools => {
                 crate::builtins::functools::functools_visit_owned_edges(shape, ptr, visit);
             }
+            ObjectShapeLifecycleFamily::Collections => {
+                crate::builtins::collections::visit_owned_edges(shape, ptr, visit);
+            }
             ObjectShapeLifecycleFamily::Contextvars => {
                 crate::builtins::contextvars::contextvars_visit_owned_edges(shape, ptr, visit);
             }
@@ -4132,6 +4135,11 @@ pub(crate) unsafe fn object_shape_clear_cycle_edges(
             }
             ObjectShapeLifecycleFamily::Functools => {
                 crate::builtins::functools::functools_detach_owned_edges(shape, ptr, |bits| {
+                    detached_sink.detach_if_heap(bits)
+                });
+            }
+            ObjectShapeLifecycleFamily::Collections => {
+                crate::builtins::collections::detach_owned_edges(shape, ptr, |bits| {
                     detached_sink.detach_if_heap(bits)
                 });
             }

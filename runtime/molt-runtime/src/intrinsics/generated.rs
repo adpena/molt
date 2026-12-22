@@ -2692,6 +2692,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_collections_abc_runtime_types),
     },
     IntrinsicSpec {
+        name: "molt_collections_tuplegetter_type",
+        symbol: "molt_collections_tuplegetter_type",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_collections_tuplegetter_type),
+    },
+    IntrinsicSpec {
         name: "molt_compare_digest",
         symbol: "molt_compare_digest",
         arity: 2,
@@ -19085,4 +19093,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x2953ee04b001ea7c;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x9be678db3c5d3eca;

@@ -173,6 +173,9 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_generic_alias_new" => Some(crate::molt_generic_alias_new as *const ()),
         "molt_sys_set_version_info" => Some(crate::molt_sys_set_version_info as *const ()),
         "molt_trace_set_line" => Some(crate::molt_trace_set_line as *const ()),
+        "molt_collections_tuplegetter_type" => {
+            Some(crate::molt_collections_tuplegetter_type as *const ())
+        }
         "molt_types_bootstrap" => Some(crate::molt_types_bootstrap as *const ()),
         "molt_require_intrinsic_runtime" => {
             Some(crate::molt_require_intrinsic_runtime as *const ())

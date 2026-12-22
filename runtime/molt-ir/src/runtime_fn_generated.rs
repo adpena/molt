@@ -577,6 +577,7 @@ pub enum RuntimeFn {
     CodeopCompile,
     CodeopCompileCommand,
     CollectionsAbcRuntimeTypes,
+    CollectionsTuplegetterType,
     CompareDigest,
     CompatibilityError,
     CompileBuiltin,
@@ -3472,6 +3473,7 @@ impl RuntimeFn {
         Self::CodeopCompile,
         Self::CodeopCompileCommand,
         Self::CollectionsAbcRuntimeTypes,
+        Self::CollectionsTuplegetterType,
         Self::CompareDigest,
         Self::CompatibilityError,
         Self::CompileBuiltin,
@@ -5921,7 +5923,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2891;
+    pub const COUNT: usize = 2892;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -13391,6 +13393,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFAC4D925DBB,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_collections_tuplegetter_type",
+        linker_symbol: "molt_collections_tuplegetter_type__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF9A3B9288D7,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -54172,7 +54191,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "69fbd77dbea6e1407a3844fbb3271ef87e1de55d84e136d1b7c073b4da45502e";
+    "603fb1077dfa15ce03cea504f753c755d8ac023b1b16bb54a48176e04eb628e8";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

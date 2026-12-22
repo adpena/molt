@@ -163,6 +163,7 @@ OBJECT_SHAPE_FAMILIES = {
     "functools",
     "types",
     "itertools",
+    "collections",
     "contextvars",
     "io",
 }

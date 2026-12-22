@@ -12,6 +12,7 @@ pub(crate) mod class_builder;
 pub(crate) mod classes;
 pub(crate) mod codecs;
 pub(crate) mod codecs_ext;
+pub(crate) mod collections;
 pub(crate) mod compatibility_error;
 #[cfg(feature = "stdlib_compression")]
 pub(crate) mod compression_bridge;

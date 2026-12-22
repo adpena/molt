@@ -639,6 +639,7 @@ pub(crate) use crate::builtins::classes::{
 };
 pub use crate::builtins::codecs::*;
 pub use crate::builtins::codecs_ext::*;
+pub use crate::builtins::collections::*;
 pub use crate::builtins::concurrent::*;
 pub(crate) use crate::builtins::containers::{
     DictKeyKind, DictStorage, SetStorage, dict_entries, dict_keys, dict_len, dict_live_entries,

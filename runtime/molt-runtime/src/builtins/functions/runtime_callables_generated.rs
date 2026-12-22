@@ -57,6 +57,15 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::abc::molt_abc_update_abstractmethods;
     pub(crate) use crate::builtins::attributes::molt_code_positions;
     pub(crate) use crate::builtins::attributes::scalar_attrs::numeric_member_get;
+    pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_delete;
+    pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_doc_delete;
+    pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_doc_get;
+    pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_doc_set;
+    pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_get;
+    pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_new;
+    pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_reduce;
+    pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_repr;
+    pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_set;
     pub(crate) use crate::builtins::containers::dict_richcompare_eq;
     pub(crate) use crate::builtins::containers::dict_richcompare_ge;
     pub(crate) use crate::builtins::containers::dict_richcompare_gt;
@@ -1594,6 +1603,7 @@ macro_rules! attached_word_targets {
         CodeopCompile(a0, a1, a2, a3, a4) -> u64 = "molt_codeop_compile__molt_context_66fa900595616b00",
         CodeopCompileCommand(a0, a1, a2, a3) -> u64 = "molt_codeop_compile_command__molt_context_66fa900595616b00",
         CollectionsAbcRuntimeTypes() -> u64 = "molt_collections_abc_runtime_types__molt_context_66fa900595616b00",
+        CollectionsTuplegetterType() -> u64 = "molt_collections_tuplegetter_type__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_crypto")]
         CompareDigest(a0, a1) -> u64 = "molt_compare_digest__molt_context_66fa900595616b00",
         CompatibilityError(a0) -> u64 = "molt_compatibility_error__molt_context_66fa900595616b00",

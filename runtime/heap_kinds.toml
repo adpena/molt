@@ -1242,3 +1242,11 @@ family = "io"
 resource_slot0 = "none"
 class_fields = true
 object_new = true
+
+[[object_shape]]
+name = "COLLECTIONS_TUPLE_GETTER"
+id = 120
+family = "collections"
+resource_slot0 = "none"
+class_fields = false
+object_new = false

@@ -10789,6 +10789,42 @@ boundary_entries = [
 # Imported callable bodies with loader dependencies. Their existing imports
 # supply the executable entry and signature.
 [[runtime_callable]]
+name = "tuplegetter_delete"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_delete"
+
+[[runtime_callable]]
+name = "tuplegetter_doc_delete"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_doc_delete"
+
+[[runtime_callable]]
+name = "tuplegetter_doc_get"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_doc_get"
+
+[[runtime_callable]]
+name = "tuplegetter_doc_set"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_doc_set"
+
+[[runtime_callable]]
+name = "tuplegetter_get"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_get"
+
+[[runtime_callable]]
+name = "tuplegetter_new"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_new"
+
+[[runtime_callable]]
+name = "tuplegetter_reduce"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_reduce"
+
+[[runtime_callable]]
+name = "tuplegetter_repr"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_repr"
+
+[[runtime_callable]]
+name = "tuplegetter_set"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_set"
+
+[[runtime_callable]]
 name = "molt_copyreg_reduce_ex"
 runtime_roots = ["copyreg"]
 

@@ -205,10 +205,11 @@ pub enum ObjectShapeId {
     ItertoolsTeeBlock = 117,
     IoRwPair = 118,
     IoNewlineDecoder = 119,
+    CollectionsTupleGetter = 120,
 }
 
 impl ObjectShapeId {
-    pub const MAX_ID: u16 = 119;
+    pub const MAX_ID: u16 = 120;
 
     #[inline(always)]
     pub const fn from_u16(value: u16) -> Option<Self> {
@@ -282,6 +283,7 @@ impl ObjectShapeId {
             117 => Self::ItertoolsTeeBlock,
             118 => Self::IoRwPair,
             119 => Self::IoNewlineDecoder,
+            120 => Self::CollectionsTupleGetter,
             _ => return None,
         })
     }
@@ -359,6 +361,7 @@ impl ObjectShapeId {
             Self::ItertoolsTeeBlock => false,
             Self::IoRwPair => true,
             Self::IoNewlineDecoder => true,
+            Self::CollectionsTupleGetter => false,
         }
     }
 
@@ -373,6 +376,7 @@ impl ObjectShapeId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ObjectShapeLifecycleFamily {
     BoxedFields,
+    Collections,
     Contextvars,
     DictSubclass,
     Functools,
@@ -465,6 +469,7 @@ pub const fn object_shape_lifecycle_family(shape: ObjectShapeId) -> ObjectShapeL
         ObjectShapeId::ItertoolsTeeBlock => ObjectShapeLifecycleFamily::Itertools,
         ObjectShapeId::IoRwPair => ObjectShapeLifecycleFamily::Io,
         ObjectShapeId::IoNewlineDecoder => ObjectShapeLifecycleFamily::Io,
+        ObjectShapeId::CollectionsTupleGetter => ObjectShapeLifecycleFamily::Collections,
     }
 }
 
@@ -540,6 +545,7 @@ pub const fn object_shape_resource_slot(shape: ObjectShapeId) -> ObjectShapeReso
         ObjectShapeId::ItertoolsTeeBlock => ObjectShapeResourceSlot::None,
         ObjectShapeId::IoRwPair => ObjectShapeResourceSlot::None,
         ObjectShapeId::IoNewlineDecoder => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsTupleGetter => ObjectShapeResourceSlot::None,
     }
 }
 

@@ -1743,6 +1743,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_collections_tuplegetter_type",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_compare_digest",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -16269,6 +16274,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_collections_abc_runtime_types" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_collections_abc_runtime_types__molt_context_66fa900595616b00",
+        },
+        "molt_collections_tuplegetter_type" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_collections_tuplegetter_type__molt_context_66fa900595616b00",
         },
         "molt_compare_digest" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
