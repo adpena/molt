@@ -5,6 +5,12 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
         "molt_weakref_register" => Some(crate::molt_weakref_register as *const ()),
         "molt_weakref_reference_type" => Some(crate::molt_weakref_reference_type as *const ()),
+        "molt_weakref_proxy_type" => Some(crate::molt_weakref_proxy_type as *const ()),
+        "molt_weakref_callable_proxy_type" => {
+            Some(crate::molt_weakref_callable_proxy_type as *const ())
+        }
+        "molt_weakref_proxy" => Some(crate::molt_weakref_proxy as *const ()),
+        "molt_weakref_remove_dead" => Some(crate::molt_weakref_remove_dead as *const ()),
         "molt_weakref_get" => Some(crate::molt_weakref_get as *const ()),
         "molt_weakref_callback" => Some(crate::molt_weakref_callback as *const ()),
         "molt_weakref_peek" => Some(crate::molt_weakref_peek as *const ()),

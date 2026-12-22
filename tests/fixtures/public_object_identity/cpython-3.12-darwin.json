@@ -11737,6 +11737,12 @@
           "__qualname__": "ReferenceType",
           "kind": "type"
         },
+        "_remove_dead_weakref": {
+          "__module__": "_weakref",
+          "__name__": "_remove_dead_weakref",
+          "__qualname__": "_remove_dead_weakref",
+          "kind": "builtin_function_or_method"
+        },
         "getweakrefcount": {
           "__module__": "_weakref",
           "__name__": "getweakrefcount",

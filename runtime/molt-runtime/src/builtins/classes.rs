@@ -141,6 +141,8 @@ pub(crate) struct BuiltinClasses {
     pub(crate) generic_alias: u64,
     pub(crate) union_type: u64,
     pub(crate) reference_type: u64,
+    pub(crate) proxy_type: u64,
+    pub(crate) callable_proxy_type: u64,
 }
 
 impl BuiltinClasses {
@@ -166,7 +168,11 @@ impl BuiltinClasses {
             || class_bits == self.async_generator_athrow
     }
 
-    pub(crate) fn anchors(&self) -> [u64; 87] {
+    pub(crate) fn is_weak_proxy_class(&self, class: u64) -> bool {
+        class == self.proxy_type || class == self.callable_proxy_type
+    }
+
+    pub(crate) fn anchors(&self) -> [u64; 89] {
         [
             self.object,
             self.type_obj,
@@ -255,6 +261,8 @@ impl BuiltinClasses {
             self.generic_alias,
             self.union_type,
             self.reference_type,
+            self.proxy_type,
+            self.callable_proxy_type,
         ]
     }
 
@@ -512,6 +520,8 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let union_type = make_builtin_class(_py, union_type_class_name(_py));
     let reference_type = make_builtin_class(_py, "ReferenceType");
 
+    let proxy_type = make_builtin_class(_py, "ProxyType");
+    let callable_proxy_type = make_builtin_class(_py, "CallableProxyType");
     let all_classes = [
         object,
         type_obj,
@@ -600,6 +610,8 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         generic_alias,
         union_type,
         reference_type,
+        proxy_type,
+        callable_proxy_type,
     ];
     let valid = all_classes.iter().all(|&bits| {
         obj_from_bits(bits)
@@ -670,6 +682,16 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
                     P::SequenceContains,
                     P::SequenceInPlaceConcat,
                     P::SequenceInPlaceRepeat,
+                    P::MappingLength,
+                    P::MappingSubscript,
+                    P::MappingAssignSubscript,
+                ][..],
+            ),
+            (
+                &[proxy_type, callable_proxy_type][..],
+                &[
+                    P::SequenceLength,
+                    P::SequenceContains,
                     P::MappingLength,
                     P::MappingSubscript,
                     P::MappingAssignSubscript,
@@ -964,8 +986,13 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let _ = molt_class_set_base_attached_body(_py, property, object);
     let _ = molt_class_set_base_attached_body(_py, generic_alias, object);
     let _ = molt_class_set_base_attached_body(_py, union_type, object);
-    let _ = molt_class_set_base_attached_body(_py, reference_type, object);
+    for class in [reference_type, proxy_type, callable_proxy_type] {
+        let _ = molt_class_set_base_attached_body(_py, class, object);
+    }
     for (class_bits, type_id) in [
+        (reference_type, TYPE_ID_WEAKREF),
+        (proxy_type, TYPE_ID_WEAKREF),
+        (callable_proxy_type, TYPE_ID_WEAKREF),
         (list, TYPE_ID_LIST),
         (tuple, TYPE_ID_TUPLE),
         (str, TYPE_ID_STRING),
@@ -992,11 +1019,6 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
             .expect("validated wrapper class pointer");
         assert!(unsafe { crate::object::class_set_instance_type_id(class_ptr, type_id) });
     }
-    let reference_ptr = obj_from_bits(reference_type)
-        .as_ptr()
-        .expect("validated ReferenceType class pointer");
-    assert!(unsafe { crate::object::class_set_instance_type_id(reference_ptr, TYPE_ID_WEAKREF) });
-
     // CPython v3.12.0/v3.13.0/v3.14.0 native initializers and heap specs.
     // Cache/bank membership is custody, never semantic static/immutable policy.
     // Public io ABCs live in the lowered io module. The physical _io bases
@@ -1096,6 +1118,14 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         let overrides: &[(u64, crate::NameId, Option<&str>)] = &[
             (list, crate::NameId::DunderHash, None),
             (reference_type, crate::NameId::DunderModule, Some("weakref")),
+            (proxy_type, crate::NameId::DunderModule, Some("weakref")),
+            (
+                callable_proxy_type,
+                crate::NameId::DunderModule,
+                Some("weakref"),
+            ),
+            (proxy_type, crate::NameId::DunderHash, None),
+            (callable_proxy_type, crate::NameId::DunderHash, None),
             (generic_alias, crate::NameId::DunderModule, Some("types")),
         ];
         for &(bits, name, value) in overrides {
@@ -1291,6 +1321,8 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         generic_alias,
         union_type,
         reference_type,
+        proxy_type,
+        callable_proxy_type,
     };
     builtins.assert_anchor_family_live("publication");
     Some(builtins)
@@ -1548,6 +1580,22 @@ pub(crate) fn class_name_for_error(class_bits: u64) -> String {
     }
 }
 
+/// The class's `tp_name`, which names a native class with its module. Bytes, so
+/// a lone surrogate stays.
+pub(crate) fn class_tp_name(py: &PyToken<'_>, class_bits: u64) -> Vec<u8> {
+    use crate::object::ops_format::{format_class_name_bytes, string_obj_bytes};
+    obj_from_bits(class_bits)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) } == TYPE_ID_TYPE)
+        .and_then(|ptr| {
+            let name = unsafe { crate::object::class_storage::class_c_name_bits(py, ptr) }.ok()?;
+            let bytes = string_obj_bytes(obj_from_bits(name));
+            dec_ref_bits(py, name);
+            bytes
+        })
+        .unwrap_or_else(|| format_class_name_bytes(class_bits))
+}
+
 /// CPython's `%T` (`_PyType_GetFullyQualifiedName`): a static type shows its
 /// `tp_name`; a heap type shows `module.qualname`, without the module when it
 /// is `builtins`, `__main__` or not a str. Bytes, so a lone surrogate stays.
@@ -1560,7 +1608,7 @@ pub(crate) fn class_fully_qualified_name(py: &PyToken<'_>, class_bits: u64) -> V
         if object_type_id(ptr) != TYPE_ID_TYPE
             || !crate::object::class_storage::class_is_heap_type(ptr)
         {
-            return format_class_name_bytes(class_bits);
+            return class_tp_name(py, class_bits);
         }
         let qualname_bits = crate::object::layout::class_qualname_bits(ptr);
         let qualname = (qualname_bits != 0)

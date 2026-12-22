@@ -22,6 +22,44 @@ pub unsafe extern "C" fn molt_weakref_new(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_weakref_new_attached_body(_py, class_bits, target_bits, callback_bits)
 }
+#[unsafe(export_name = "molt_weakref_proxy_type__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_weakref_proxy_type(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_weakref_proxy_type,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_weakref_proxy_type_attached_body(_py)
+}
+#[unsafe(export_name = "molt_weakref_callable_proxy_type__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_weakref_callable_proxy_type(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_weakref_callable_proxy_type,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_weakref_callable_proxy_type_attached_body(_py)
+}
+#[unsafe(export_name = "molt_weakref_proxy__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_weakref_proxy(__context: u64, target: u64, callback: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_weakref_proxy);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_weakref_proxy_attached_body(_py, target, callback)
+}
+#[unsafe(export_name = "molt_weakref_remove_dead__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_weakref_remove_dead(__context: u64, dict: u64, key: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_weakref_remove_dead,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_weakref_remove_dead_attached_body(_py, dict, key)
+}
 #[unsafe(export_name = "molt_weakref_call__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_weakref_call(__context: u64, self_bits: u64) -> u64 {

@@ -65,6 +65,10 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_atexit_ncallbacks": ("molt_atexit_ncallbacks", 0),
     "molt_weakref_register": ("molt_weakref_register", 3),
     "molt_weakref_reference_type": ("molt_weakref_reference_type", 0),
+    "molt_weakref_proxy_type": ("molt_weakref_proxy_type", 0),
+    "molt_weakref_callable_proxy_type": ("molt_weakref_callable_proxy_type", 0),
+    "molt_weakref_proxy": ("molt_weakref_proxy", 2),
+    "molt_weakref_remove_dead": ("molt_weakref_remove_dead", 2),
     "molt_weakref_get": ("molt_weakref_get", 1),
     "molt_weakref_callback": ("molt_weakref_callback", 1),
     "molt_weakref_peek": ("molt_weakref_peek", 1),
@@ -2427,7 +2431,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xba4d67df47b3c333
-INTRINSIC_MANIFEST_FINGERPRINT = 0x590568e76643297d
+INTRINSIC_MANIFEST_FINGERPRINT = 0x433833f100d13830
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

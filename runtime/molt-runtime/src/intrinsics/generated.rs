@@ -18420,6 +18420,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_weakcontainer_take),
     },
     IntrinsicSpec {
+        name: "molt_weakref_callable_proxy_type",
+        symbol: "molt_weakref_callable_proxy_type",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_weakref_callable_proxy_type),
+    },
+    IntrinsicSpec {
         name: "molt_weakref_callback",
         symbol: "molt_weakref_callback",
         arity: 1,
@@ -18440,7 +18448,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         symbol: "molt_weakref_count",
         arity: 1,
         defaults: &[],
-        public: None,
+        public: Some(super::public_objects_generated::PublicObjectId::WeakrefCount),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_weakref_count),
     },
     IntrinsicSpec {
@@ -18468,6 +18476,22 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_weakref_peek),
     },
     IntrinsicSpec {
+        name: "molt_weakref_proxy",
+        symbol: "molt_weakref_proxy",
+        arity: 2,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::WeakrefProxy),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_weakref_proxy),
+    },
+    IntrinsicSpec {
+        name: "molt_weakref_proxy_type",
+        symbol: "molt_weakref_proxy_type",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_weakref_proxy_type),
+    },
+    IntrinsicSpec {
         name: "molt_weakref_reference_type",
         symbol: "molt_weakref_reference_type",
         arity: 0,
@@ -18480,7 +18504,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         symbol: "molt_weakref_refs",
         arity: 1,
         defaults: &[],
-        public: None,
+        public: Some(super::public_objects_generated::PublicObjectId::WeakrefRefs),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_weakref_refs),
     },
     IntrinsicSpec {
@@ -18490,6 +18514,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_weakref_register),
+    },
+    IntrinsicSpec {
+        name: "molt_weakref_remove_dead",
+        symbol: "molt_weakref_remove_dead",
+        arity: 2,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::WeakrefRemoveDead),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_weakref_remove_dead),
     },
     IntrinsicSpec {
         name: "molt_wrapper_member_delete",
@@ -18973,4 +19005,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x590568e76643297d;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x433833f100d13830;

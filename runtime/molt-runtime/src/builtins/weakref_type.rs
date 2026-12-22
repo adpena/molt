@@ -1,8 +1,4 @@
-//! Runtime-native `_weakref.ReferenceType` object-model authority.
-//!
-//! Construction, exact callback-free interning, subtype allocation, and the
-//! core protocol live here.  The Python `weakref` module builds containers and
-//! proxy/finalize policy on top; it does not manufacture the heap kind.
+//! Native weak reference and weak proxy constructors and reference descriptors.
 
 use crate::RuntimeName;
 use crate::{BuiltinExc, NameId};
@@ -11,12 +7,11 @@ use molt_obj_model::MoltObject;
 use crate::builtins::attributes::attr_lookup_ptr;
 use crate::builtins::classes::builtin_classes;
 use crate::builtins::type_ops::type_of_bits;
-use crate::call::class_init::alloc_instance_for_class;
+use crate::call::class_init::alloc_native_instance_for_class;
 use crate::{
     TYPE_ID_STRING, TYPE_ID_WEAKREF, alloc_string, dec_ref_bits, exception_pending, inc_ref_bits,
-    int_bits_from_i64, molt_weakref_find_nocallback_attached_body,
-    molt_weakref_register_attached_body, obj_from_bits, object_type_id, raise_exception,
-    string_obj_to_owned, type_name,
+    int_bits_from_i64, obj_from_bits, object_type_id, raise_exception, string_obj_to_owned,
+    type_name,
 };
 
 fn referent_name(_py: &crate::PyToken<'_>, target_ptr: *mut u8) -> Result<Option<String>, ()> {
@@ -38,6 +33,7 @@ fn weakref_receiver(_py: &crate::PyToken<'_>, self_bits: u64, method: NameId) ->
     let self_obj = obj_from_bits(self_bits);
     if let Some(ptr) = self_obj.as_ptr()
         && unsafe { object_type_id(ptr) } == TYPE_ID_WEAKREF
+        && !builtin_classes(_py).is_weak_proxy_class(unsafe { crate::object_class_bits(ptr) })
     {
         return Some(ptr);
     }
@@ -123,38 +119,121 @@ pub(crate) fn molt_weakref_new_attached_body(
         ) else {
             return MoltObject::none().bits();
         };
-        if class_bits == builtins.reference_type && obj_from_bits(callback_bits).is_none() {
-            let cached = molt_weakref_find_nocallback_attached_body(_py, target_bits);
-            if !obj_from_bits(cached).is_none() || exception_pending(_py) {
-                return cached;
-            }
-        }
-        let instance_bits = unsafe { alloc_instance_for_class(_py, class_ptr) };
-        let Some(instance_ptr) = obj_from_bits(instance_bits).as_ptr() else {
-            return instance_bits;
+        new_registered(_py, class_ptr, target_bits, callback_bits)
+    })
+}
+
+pub(crate) fn molt_weakref_proxy_type_attached_body(py: &crate::PyToken<'_>) -> u64 {
+    crate::with_attached_entry_nopanic!(py, py, {
+        let class = builtin_classes(py).proxy_type;
+        inc_ref_bits(py, class);
+        class
+    })
+}
+
+pub(crate) fn molt_weakref_callable_proxy_type_attached_body(py: &crate::PyToken<'_>) -> u64 {
+    crate::with_attached_entry_nopanic!(py, py, {
+        let class = builtin_classes(py).callable_proxy_type;
+        inc_ref_bits(py, class);
+        class
+    })
+}
+
+pub(crate) fn molt_weakref_proxy_attached_body(
+    py: &crate::PyToken<'_>,
+    target: u64,
+    callback: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(py, py, {
+        let classes = builtin_classes(py);
+        let class = if crate::builtins::callable::is_callable_impl(py, target) {
+            classes.callable_proxy_type
+        } else {
+            classes.proxy_type
         };
-        if unsafe { object_type_id(instance_ptr) } != TYPE_ID_WEAKREF {
-            dec_ref_bits(_py, instance_bits);
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::SystemError,
-                "ReferenceType allocation did not produce the WEAKREF heap kind",
-            );
+        if exception_pending(py) {
+            return MoltObject::none().bits();
         }
-        let registered =
-            molt_weakref_register_attached_body(_py, instance_bits, target_bits, callback_bits);
-        if exception_pending(_py) || obj_from_bits(registered).as_bool() != Some(true) {
-            dec_ref_bits(_py, instance_bits);
-            if exception_pending(_py) {
-                return MoltObject::none().bits();
+        let ptr = obj_from_bits(class)
+            .as_ptr()
+            .expect("initialized proxy class");
+        new_registered(py, ptr, target, callback)
+    })
+}
+
+fn new_registered(
+    _py: &crate::PyToken<'_>,
+    class_ptr: *mut u8,
+    target_bits: u64,
+    callback_bits: u64,
+) -> u64 {
+    if obj_from_bits(callback_bits).is_none() {
+        let cached = crate::object::weakref::weakref_find_basic(
+            _py,
+            target_bits,
+            MoltObject::from_ptr(class_ptr).bits(),
+        );
+        if !obj_from_bits(cached).is_none() || exception_pending(_py) {
+            return cached;
+        }
+    }
+    let instance_bits = unsafe { alloc_native_instance_for_class(_py, class_ptr) };
+    let Some(instance_ptr) = obj_from_bits(instance_bits).as_ptr() else {
+        return instance_bits;
+    };
+    if unsafe { object_type_id(instance_ptr) } != TYPE_ID_WEAKREF {
+        dec_ref_bits(_py, instance_bits);
+        return raise_exception::<_>(
+            _py,
+            BuiltinExc::SystemError,
+            "weak handle allocation did not produce the WEAKREF heap kind",
+        );
+    }
+    use crate::object::weakref::{WeakRegistration, register_weakref};
+    let result = register_weakref(_py, instance_bits, target_bits, callback_bits);
+    let replacement = match result {
+        Some(WeakRegistration::Inserted) => return instance_bits,
+        Some(WeakRegistration::Existing(bits)) => bits,
+        None => MoltObject::none().bits(),
+        Some(WeakRegistration::AlreadyRegistered) => raise_exception::<_>(
+            _py,
+            BuiltinExc::SystemError,
+            "weakref registration was not unique",
+        ),
+    };
+    dec_ref_bits(_py, instance_bits);
+    replacement
+}
+
+pub(crate) fn molt_weakref_remove_dead_attached_body(
+    py: &crate::PyToken<'_>,
+    dict: u64,
+    key: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(py, py, {
+        let storage = match crate::object::ops::dict_backing_bits(py, dict) {
+            Ok(Some(storage)) => storage,
+            Ok(None) => {
+                return raise_exception::<_>(
+                    py,
+                    BuiltinExc::TypeError,
+                    &format!(
+                        "_remove_dead_weakref() argument 1 must be dict, not {}",
+                        if obj_from_bits(dict).is_none() {
+                            "None".to_owned()
+                        } else {
+                            crate::object::ops::protocol_type_name(py, dict, 50)
+                        }
+                    ),
+                );
             }
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::SystemError,
-                "weakref registration was not unique",
-            );
-        }
-        instance_bits
+            Err(()) => return MoltObject::none().bits(),
+        };
+        let ptr = obj_from_bits(storage)
+            .as_ptr()
+            .expect("validated dict storage");
+        unsafe { crate::object::ops::dict_remove_dead_weakref(py, ptr, key) };
+        MoltObject::none().bits()
     })
 }
 

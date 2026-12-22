@@ -851,6 +851,10 @@ pub(crate) use crate::object::ops_string::{utf8_cache_forget, utf8_codepoint_cou
 pub use crate::object::ops_vec::*;
 pub(crate) use crate::object::type_ids::*;
 pub(crate) use crate::object::weakref::weakref_clear_for_ptr;
+#[cfg(test)]
+pub(crate) use crate::object::weakref::{
+    molt_weakref_find_nocallback_attached_body, molt_weakref_register_attached_body,
+};
 pub(crate) use crate::object::{
     Buffer2D, ClassEdgeOwnership, HEADER_FLAG_BLOCK_ON, HEADER_FLAG_CANCEL_PENDING,
     HEADER_FLAG_CORO_RUNNING, HEADER_FLAG_CORO_STARTED, HEADER_FLAG_FUNC_REQUIRES_BINDER,
@@ -974,13 +978,17 @@ pub use {
 };
 pub use {
     crate::builtins::weakref_type::molt_weakref_call,
+    crate::builtins::weakref_type::molt_weakref_callable_proxy_type,
     crate::builtins::weakref_type::molt_weakref_callback_get,
     crate::builtins::weakref_type::molt_weakref_eq,
     crate::builtins::weakref_type::molt_weakref_hash,
     crate::builtins::weakref_type::molt_weakref_init,
     crate::builtins::weakref_type::molt_weakref_ne,
     crate::builtins::weakref_type::molt_weakref_new,
+    crate::builtins::weakref_type::molt_weakref_proxy,
+    crate::builtins::weakref_type::molt_weakref_proxy_type,
     crate::builtins::weakref_type::molt_weakref_reference_type,
+    crate::builtins::weakref_type::molt_weakref_remove_dead,
     crate::builtins::weakref_type::molt_weakref_repr,
 };
 pub use {
@@ -1015,10 +1023,6 @@ pub use {
     crate::object::weakref::molt_weakref_find_nocallback, crate::object::weakref::molt_weakref_get,
     crate::object::weakref::molt_weakref_peek, crate::object::weakref::molt_weakref_refs,
     crate::object::weakref::molt_weakref_register,
-};
-pub(crate) use {
-    crate::object::weakref::molt_weakref_find_nocallback_attached_body,
-    crate::object::weakref::molt_weakref_register_attached_body,
 };
 #[cfg(feature = "stdlib_regex")]
 pub use {

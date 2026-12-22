@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 import inspect
 import json
 from pathlib import Path
 import sys
 import tempfile
+from types import ModuleType
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -27,18 +29,35 @@ bind_repository_imports(__file__)
 from tools.command_execution import CommandExecutor  # noqa: E402
 
 
-def identities(module):
+@cache
+def declared_private_names() -> tuple[tuple[str, str], ...]:
+    """Declarations select additional observations, never their expected values."""
+    from tools.public_objects import load_public_objects
+
+    return tuple(
+        (module, name)
+        for identity in load_public_objects().values()
+        for binding in identity.publication_bindings
+        for module, _, name in (binding.rpartition("."),)
+        if name.startswith("_")
+    )
+
+
+def identities(
+    module: ModuleType, declared: tuple[str, ...] = ()
+) -> dict[str, dict[str, str | None]]:
     names = set(name for name in dir(module) if not name.startswith("_"))
     names.update(getattr(module, "__all__", ()))
+    names.update(declared)
     if module.__name__ == "builtins":
         names.update(("__build_class__", "__import__", "__debug__"))
     if module.__name__ == "copyreg":
         names.update(("__newobj__", "__newobj_ex__", "_reconstructor", "_reduce_ex"))
-    rows = {}
+    rows: dict[str, dict[str, str | None]] = {}
     for name in sorted(names):
         try:
             value = getattr(module, name)
-            row = {"kind": type(value).__name__}
+            row: dict[str, str | None] = {"kind": type(value).__name__}
             for attribute in ("__name__", "__qualname__", "__module__"):
                 item = getattr(value, attribute, None)
                 row[attribute] = item if isinstance(item, str) else None
@@ -79,7 +98,11 @@ def probe_source(modules, *, host=False):
     """One observation algorithm with each runtime's normal builtin startup."""
     import textwrap
 
-    source = "import json\n" + inspect.getsource(identities) + "\n_census = {}\n"
+    source = (
+        "import json\nfrom types import ModuleType\n"
+        + inspect.getsource(identities)
+        + "\n_census = {}\n"
+    )
     if host:
         # -S excludes editable installs and user/site packages. Restore only
         # CPython's normal builtin objects through their canonical publisher;
@@ -99,9 +122,12 @@ def probe_source(modules, *, host=False):
     for module in modules:
         if not all(part.isidentifier() for part in module.split(".")):
             raise ValueError("probe module must be a dotted identifier")
+        extra = tuple(
+            name for owner, name in declared_private_names() if owner == module
+        )
         observation = (
             f"try:\n    import {module} as _census_module\n"
-            f"    _census[{module!r}] = {{'objects': identities(_census_module)}}\n"
+            f"    _census[{module!r}] = {{'objects': identities(_census_module, {extra!r})}}\n"
             "except BaseException as _error:\n"
             f"    _census[{module!r}] = {{'error': type(_error).__name__ + ': ' + str(_error)}}\n"
         )

@@ -224,6 +224,9 @@ macro_rules! native_method_families {
      ordinary { $( $field:ident => $lookup:path, $publish:path; )* }) => {
         fn declared_method(py: &PyToken<'_>, class: u64, name: crate::NameId) -> Result<Option<u64>, ()> {
             let classes = builtin_classes(py);
+            if classes.is_weak_proxy_class(class) {
+                return crate::builtins::weakproxy::method_bits(py, class, name);
+            }
             $(if class == classes.$iterator {
                 if let Some(method) = native_iterator_method_bits(py, class, name)? {
                     return Ok(Some(method));
@@ -235,6 +238,9 @@ macro_rules! native_method_families {
         }
         fn publish_declared_methods(py: &PyToken<'_>, class: u64) -> bool {
             let classes = builtin_classes(py);
+            if classes.is_weak_proxy_class(class) {
+                return crate::builtins::weakproxy::publish_methods(py, class);
+            }
             $(if class == classes.$iterator {
                 if !publish_native_iterator_methods(py, class) { return false; }
                 return native_method_families!(@publish py $(, $iter_publish)?);

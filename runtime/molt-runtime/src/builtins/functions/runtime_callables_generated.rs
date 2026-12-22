@@ -352,6 +352,76 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::sentinel::sentinel_repr;
     pub(crate) use crate::builtins::types::sentinel::sentinel_ror;
     pub(crate) use crate::builtins::types::sentinel::sentinel_set;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_abs;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_add;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_and;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_bool;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_bytes;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_call;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_contains;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_delattr;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_delitem;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_divmod;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_eq;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_float;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_floordiv;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_ge;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_getattribute;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_getitem;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_gt;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_iadd;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_iand;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_ifloordiv;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_ilshift;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_imatmul;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_imod;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_imul;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_index;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_int;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_invert;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_ior;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_ipow;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_irshift;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_isub;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_iter;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_itruediv;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_ixor;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_le;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_len;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_lshift;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_lt;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_matmul;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_mod;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_mul;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_ne;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_neg;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_next;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_or;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_pos;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_pow;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_radd;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rand;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rdivmod;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_repr;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_reversed;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rfloordiv;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rlshift;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rmatmul;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rmod;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rmul;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_ror;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rpow;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rrshift;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rshift;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rsub;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rtruediv;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_rxor;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_setattr;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_setitem;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_str;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_sub;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_truediv;
+    pub(crate) use crate::builtins::weakproxy::weakproxy_xor;
     pub(crate) use crate::builtins::weakref_type::weakref_new_method;
     pub(crate) use crate::c_api::molt_api::molt_capi_method_dispatch;
     pub(crate) use crate::dict_clear_method;
@@ -4528,6 +4598,7 @@ macro_rules! attached_word_targets {
         WeakcontainerStoreProbe(a0, a1, a2, a3) -> u64 = "molt_weakcontainer_store_probe__molt_context_66fa900595616b00",
         WeakcontainerTake(a0, a1, a2, a3) -> u64 = "molt_weakcontainer_take__molt_context_66fa900595616b00",
         WeakrefCall(a0) -> u64 = "molt_weakref_call__molt_context_66fa900595616b00",
+        WeakrefCallableProxyType() -> u64 = "molt_weakref_callable_proxy_type__molt_context_66fa900595616b00",
         WeakrefCallback(a0) -> u64 = "molt_weakref_callback__molt_context_66fa900595616b00",
         WeakrefCallbackGet(a0, a1) -> u64 = "molt_weakref_callback_get__molt_context_66fa900595616b00",
         WeakrefCount(a0) -> u64 = "molt_weakref_count__molt_context_66fa900595616b00",
@@ -4539,9 +4610,12 @@ macro_rules! attached_word_targets {
         WeakrefNe(a0, a1) -> u64 = "molt_weakref_ne__molt_context_66fa900595616b00",
         WeakrefNew(a0, a1, a2) -> u64 = "molt_weakref_new__molt_context_66fa900595616b00",
         WeakrefPeek(a0) -> u64 = "molt_weakref_peek__molt_context_66fa900595616b00",
+        WeakrefProxy(a0, a1) -> u64 = "molt_weakref_proxy__molt_context_66fa900595616b00",
+        WeakrefProxyType() -> u64 = "molt_weakref_proxy_type__molt_context_66fa900595616b00",
         WeakrefReferenceType() -> u64 = "molt_weakref_reference_type__molt_context_66fa900595616b00",
         WeakrefRefs(a0) -> u64 = "molt_weakref_refs__molt_context_66fa900595616b00",
         WeakrefRegister(a0, a1, a2) -> u64 = "molt_weakref_register__molt_context_66fa900595616b00",
+        WeakrefRemoveDead(a0, a1) -> u64 = "molt_weakref_remove_dead__molt_context_66fa900595616b00",
         WeakrefRepr(a0) -> u64 = "molt_weakref_repr__molt_context_66fa900595616b00",
         WrapperMemberDelete(a0, a1) -> u64 = "molt_wrapper_member_delete__molt_context_66fa900595616b00",
         WrapperMemberGet(a0, a1) -> u64 = "molt_wrapper_member_get__molt_context_66fa900595616b00",

@@ -15,26 +15,17 @@ import sys
 from tests.stdlib_intrinsic_registry import install_registry
 
 
-class ReferenceType:
-    def __init__(self, obj):
-        self.obj = obj
-
-    def __call__(self):
-        return self.obj
-
-
-def getweakrefcount(obj):
-    return 7
-
-
-def getweakrefs(obj):
-    return [("ref", obj)]
+import _weakref as oracle
 
 
 install_registry({{
-    "molt_weakref_count": lambda obj: 7,
-    "molt_weakref_refs": getweakrefs,
-    "molt_weakref_reference_type": lambda: ReferenceType,
+    "molt_weakref_count": oracle.getweakrefcount,
+    "molt_weakref_refs": oracle.getweakrefs,
+    "molt_weakref_reference_type": lambda: oracle.ReferenceType,
+    "molt_weakref_proxy_type": lambda: oracle.ProxyType,
+    "molt_weakref_callable_proxy_type": lambda: oracle.CallableProxyType,
+    "molt_weakref_proxy": oracle.proxy,
+    "molt_weakref_remove_dead": oracle._remove_dead_weakref,
 }})
 
 
@@ -61,9 +52,8 @@ checks = {{
     "anchor_hidden": "molt_weakref_count" not in _private.__dict__,
     "behavior": (
         _private.ref is _private.ReferenceType
-        and _private.ref("x")() == "x"
-        and _private.getweakrefcount("x") == 7
-        and _private.getweakrefs("x") == [("ref", "x")]
+        and all(getattr(_private, name) is getattr(oracle, name) for name, _, _ in rows)
+        and _private._remove_dead_weakref is oracle._remove_dead_weakref
     ),
 }}
 for key in sorted(checks):
@@ -93,9 +83,12 @@ def _run_probe() -> tuple[list[tuple[str, str, str]], dict[str, str]]:
 def test__weakref_public_surface_matches_expected_shape() -> None:
     rows, checks = _run_probe()
     assert rows == [
+        ("CallableProxyType", "type", "True"),
+        ("ProxyType", "type", "True"),
         ("ReferenceType", "type", "True"),
-        ("getweakrefcount", "function", "True"),
-        ("getweakrefs", "function", "True"),
+        ("getweakrefcount", "builtin_function_or_method", "True"),
+        ("getweakrefs", "builtin_function_or_method", "True"),
+        ("proxy", "builtin_function_or_method", "True"),
         ("ref", "type", "True"),
     ]
     assert checks == {"anchor_hidden": "True", "behavior": "True"}

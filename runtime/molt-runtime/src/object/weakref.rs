@@ -176,6 +176,10 @@ fn object_is_weakref_slot(weak_ptr: *mut u8) -> bool {
     (unsafe { crate::object_type_id(weak_ptr) }) == crate::TYPE_ID_WEAKREF
 }
 
+fn registered_target_is_retiring(flags: u32) -> bool {
+    flags & (super::HEADER_FLAG_REVIVAL_WINDOW | super::HEADER_FLAG_DEALLOCATING) != 0
+}
+
 /// Upgrade a raw registry link to one ordinary owned reference.
 ///
 /// `registry` is the storage-lifetime token: weakref-object teardown removes
@@ -192,7 +196,7 @@ fn try_retain_registered_ptr(_registry: &WeakRefRegistry, registered_ptr: *mut u
     }
     let header = unsafe { header_from_obj_ptr(registered_ptr) };
     let flags = unsafe { (*header).load_synchronized_flags() };
-    if flags & (super::HEADER_FLAG_REVIVAL_WINDOW | super::HEADER_FLAG_DEALLOCATING) != 0 {
+    if registered_target_is_retiring(flags) {
         return None;
     }
     let bits = MoltObject::from_ptr(registered_ptr).bits();
@@ -643,6 +647,21 @@ fn weakref_resolve_target_ptr(registry: &WeakRefRegistry, weak_slot: PtrSlot) ->
     (!entry.target.0.is_null()).then_some(entry.target.0)
 }
 
+/// Only inspect a registered target while its weak handle is kept alive by the
+/// caller. This check never retains or releases a target during a dict commit.
+pub(crate) fn weakref_is_dead(py: &PyToken<'_>, ptr: *mut u8) -> bool {
+    let registry = runtime_state(py).weakrefs.lock().unwrap();
+    let Some(target) = weakref_resolve_target_ptr(&registry, PtrSlot(ptr)) else {
+        return true;
+    };
+    // Terminal release can precede registry detachment. The lock protects
+    // header storage throughout this observation. No borrowed target escapes.
+    let header = unsafe { &*header_from_obj_ptr(target) };
+    let flags = header.load_synchronized_flags();
+    registered_target_is_retiring(flags)
+        || (flags & super::HEADER_FLAG_IMMORTAL == 0 && header.ref_count_snapshot() == 0)
+}
+
 fn target_is_retiring_runtime_class(target_ptr: *mut u8) -> bool {
     unsafe {
         crate::object_type_id(target_ptr) == crate::TYPE_ID_TYPE
@@ -744,7 +763,7 @@ fn weakref_snapshot_for_target(_py: &PyToken<'_>, target_ptr: *mut u8) -> Result
         if ref_slots.len() > out.capacity() {
             continue;
         }
-        for weak_slot in ref_slots {
+        for weak_slot in ref_slots.iter().rev() {
             let weak_ptr = weak_slot.0;
             if weak_ptr.is_null() {
                 continue;
@@ -764,42 +783,82 @@ fn weakref_snapshot_for_target(_py: &PyToken<'_>, target_ptr: *mut u8) -> Result
 }
 
 pub(crate) fn molt_weakref_find_nocallback_attached_body(
-    _py: &crate::PyToken<'_>,
+    py: &crate::PyToken<'_>,
     target_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(target_ptr) = obj_from_bits(target_bits).as_ptr() else {
-            return MoltObject::none().bits();
-        };
-        // Constructor interning must not bypass the same admission boundary as
-        // fresh registration, even before existing target links are detached.
-        if target_is_retiring_runtime_class(target_ptr) {
-            return MoltObject::none().bits();
-        }
-        let registry = runtime_state(_py).weakrefs.lock().unwrap();
-        let target_slot = PtrSlot(target_ptr);
-        if let Some(ref_slots) = registry.by_target.get(&target_slot) {
-            for weak_slot in ref_slots {
-                if weak_slot.0.is_null()
-                    || unsafe { crate::object_type_id(weak_slot.0) } != crate::TYPE_ID_WEAKREF
-                    || unsafe { crate::object_class_bits(weak_slot.0) }
-                        != crate::builtins::classes::builtin_classes(_py).reference_type
-                {
-                    continue;
-                }
-                let Some(entry) = registry.by_ref.get(weak_slot) else {
-                    continue;
-                };
-                if entry.target == target_slot
-                    && obj_from_bits(entry.callback_bits).is_none()
-                    && let Some(weak_bits) = try_retain_registered_ptr(&registry, weak_slot.0)
-                {
-                    return weak_bits;
-                }
-            }
-        }
-        MoltObject::none().bits()
+    crate::with_attached_entry_nopanic!(py, py, {
+        weakref_find_basic(py, target_bits, crate::builtin_classes(py).reference_type)
     })
+}
+
+// Store basic handles at the tail, so reverse traversal gives CPython's
+// ref, proxy, newest-to-oldest callback order. A new ordinary registration
+// moves at most two slots and callback teardown keeps its existing order.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum Registration {
+    Ordinary,
+    Proxy,
+    Reference,
+}
+
+fn registration(
+    classes: &crate::builtins::classes::BuiltinClasses,
+    class: u64,
+    callback: u64,
+) -> Registration {
+    if obj_from_bits(callback).is_none() {
+        if class == classes.reference_type {
+            return Registration::Reference;
+        }
+        if classes.is_weak_proxy_class(class) {
+            return Registration::Proxy;
+        }
+    }
+    Registration::Ordinary
+}
+
+pub(crate) fn weakref_find_basic(py: &PyToken<'_>, target_bits: u64, class: u64) -> u64 {
+    let none = MoltObject::none().bits();
+    let Some(target_ptr) = obj_from_bits(target_bits).as_ptr() else {
+        return none;
+    };
+    if target_is_retiring_runtime_class(target_ptr) {
+        return none;
+    }
+    let classes = crate::builtin_classes(py);
+    let wanted = registration(classes, class, none);
+    let registry = runtime_state(py).weakrefs.lock().unwrap();
+    retain_basic(&registry, classes, PtrSlot(target_ptr), wanted).unwrap_or(none)
+}
+
+// The speculative constructor lookup and the registry commit use the same
+// ordering. A concurrent or reentrant constructor can win during allocation.
+fn retain_basic(
+    registry: &WeakRefRegistry,
+    classes: &crate::builtins::classes::BuiltinClasses,
+    target: PtrSlot,
+    wanted: Registration,
+) -> Option<u64> {
+    if wanted == Registration::Ordinary {
+        return None;
+    }
+    for slot in registry.by_target.get(&target)?.iter().rev() {
+        let entry = &registry.by_ref[slot];
+        let kind = registration(
+            classes,
+            unsafe { crate::object_class_bits(slot.0) },
+            entry.callback_bits,
+        );
+        if kind < wanted {
+            break;
+        }
+        if kind == wanted
+            && let Some(bits) = try_retain_registered_ptr(registry, slot.0)
+        {
+            return Some(bits);
+        }
+    }
+    None
 }
 
 pub(crate) fn molt_weakref_refs_attached_body(_py: &crate::PyToken<'_>, target_bits: u64) -> u64 {
@@ -849,7 +908,7 @@ pub(crate) fn molt_weakref_count_attached_body(_py: &crate::PyToken<'_>, target_
     })
 }
 
-/// Return the first registered weak reference to `target_bits` as an owned
+/// Return the head of the public weak reference list to `target_bits` as an owned
 /// handle, or None when no live reference exists. This is the managed
 /// `__weakref__` descriptor primitive; it deliberately avoids materializing
 /// the public `getweakrefs()` list.
@@ -862,7 +921,7 @@ pub(crate) fn weakref_head_for_target(_py: &PyToken<'_>, target_bits: u64) -> u6
     let Some(ref_slots) = registry.by_target.get(&target_slot) else {
         return MoltObject::none().bits();
     };
-    for weak_slot in ref_slots {
+    for weak_slot in ref_slots.iter().rev() {
         if weak_slot.0.is_null() {
             continue;
         }
@@ -886,126 +945,170 @@ pub(crate) fn molt_weakref_register_attached_body(
     callback_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(weak_ptr) = obj_from_bits(weak_bits).as_ptr() else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "weakref must be an object");
-        };
-        if unsafe { WeakrefHash::get(weak_ptr) }.is_none() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "weakref must be a ReferenceType",
-            );
-        }
-        let weak_slot = PtrSlot(weak_ptr);
-        if runtime_state(_py)
-            .weakrefs
-            .lock()
-            .unwrap()
-            .by_ref
-            .contains_key(&weak_slot)
-        {
-            return MoltObject::from_bool(false).bits();
-        }
-        let Some(target_ptr) = obj_from_bits(target_bits).as_ptr() else {
-            let type_label = type_name(_py, obj_from_bits(target_bits)).into_owned();
-            let msg = format!("cannot create weak reference to '{type_label}' object");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        };
-        let supports_weakrefs = object_supports_weakrefs(_py, target_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        if !supports_weakrefs {
-            let type_label = type_name(_py, obj_from_bits(target_bits)).into_owned();
-            let msg = format!("cannot create weak reference to '{type_label}' object");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        }
-        if unsafe { (*header_from_obj_ptr(target_ptr)).load_synchronized_flags() }
-            & super::HEADER_FLAG_DEALLOCATING
-            != 0
-        {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ReferenceError,
-                "cannot create weak reference to deallocating object",
-            );
-        }
-        if target_is_retiring_runtime_class(target_ptr) {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ReferenceError,
-                "cannot create weak reference to retiring runtime type",
-            );
-        }
-        let target_slot = PtrSlot(target_ptr);
-        let mut prepared_target_list = Vec::new();
-        if prepared_target_list.try_reserve_exact(1).is_err() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::MemoryError,
-                "weakref registration failed",
-            );
-        }
-        prepared_target_list.push(weak_slot);
-        if !obj_from_bits(callback_bits).is_none() {
-            inc_ref_bits(_py, callback_bits);
-        }
-        let registration = {
-            let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-            if registry.by_ref.contains_key(&weak_slot) {
-                Err(WeakRefRegisterFailure::AlreadyRegistered)
-            } else if registry.by_ref.try_reserve(1).is_err()
-                || registry.by_target.try_reserve(1).is_err()
-                || registry
-                    .by_target
-                    .get_mut(&target_slot)
-                    .is_some_and(|list| list.try_reserve(1).is_err())
-            {
-                Err(WeakRefRegisterFailure::OutOfMemory)
-            } else {
-                registry.by_ref.insert(
-                    weak_slot,
-                    WeakRefEntry {
-                        target: target_slot,
-                        callback_bits,
-                        container_cookie: None,
-                    },
-                );
-                if let Some(list) = registry.by_target.get_mut(&target_slot) {
-                    list.push(weak_slot);
-                } else {
-                    registry.by_target.insert(target_slot, prepared_target_list);
-                }
-                Ok(())
+        match register_weakref(_py, weak_bits, target_bits, callback_bits) {
+            Some(WeakRegistration::Inserted) => MoltObject::from_bool(true).bits(),
+            Some(WeakRegistration::AlreadyRegistered) => MoltObject::from_bool(false).bits(),
+            Some(WeakRegistration::Existing(bits)) => {
+                dec_ref_bits(_py, bits);
+                MoltObject::from_bool(false).bits()
             }
-        };
-        match registration {
-            Ok(()) => {}
-            Err(failure) => {
-                if !obj_from_bits(callback_bits).is_none() {
-                    dec_ref_bits(_py, callback_bits);
-                }
-                return match failure {
-                    WeakRefRegisterFailure::AlreadyRegistered => {
-                        MoltObject::from_bool(false).bits()
-                    }
-                    WeakRefRegisterFailure::OutOfMemory => raise_exception::<_>(
-                        _py,
-                        BuiltinExc::MemoryError,
-                        "weakref registration failed",
-                    ),
-                };
-            }
+            None => MoltObject::none().bits(),
         }
-        // Publish sticky header facts only after the registry transaction has
-        // committed. Failed initialization must not make an arbitrary object
-        // enter weakref-specific deallocation.
-        unsafe {
-            (*header_from_obj_ptr(target_ptr)).fetch_or_flags(super::HEADER_FLAG_HAS_WEAKREF);
-            (*header_from_obj_ptr(weak_ptr)).fetch_or_flags(super::HEADER_FLAG_IS_WEAKREF);
-        }
-        MoltObject::from_bool(true).bits()
     })
+}
+
+pub(crate) enum WeakRegistration {
+    Inserted,
+    AlreadyRegistered,
+    Existing(u64),
+}
+
+pub(crate) fn register_weakref(
+    _py: &PyToken<'_>,
+    weak_bits: u64,
+    target_bits: u64,
+    callback_bits: u64,
+) -> Option<WeakRegistration> {
+    let Some(weak_ptr) = obj_from_bits(weak_bits).as_ptr() else {
+        return raise_exception::<_>(_py, BuiltinExc::TypeError, "weakref must be an object");
+    };
+    if unsafe { WeakrefHash::get(weak_ptr) }.is_none() {
+        return raise_exception::<_>(
+            _py,
+            BuiltinExc::TypeError,
+            "weakref must be a ReferenceType",
+        );
+    }
+    let weak_slot = PtrSlot(weak_ptr);
+    if runtime_state(_py)
+        .weakrefs
+        .lock()
+        .unwrap()
+        .by_ref
+        .contains_key(&weak_slot)
+    {
+        return Some(WeakRegistration::AlreadyRegistered);
+    }
+    let Some(target_ptr) = obj_from_bits(target_bits).as_ptr() else {
+        let type_label = type_name(_py, obj_from_bits(target_bits)).into_owned();
+        let msg = format!("cannot create weak reference to '{type_label}' object");
+        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+    };
+    let supports_weakrefs = object_supports_weakrefs(_py, target_bits);
+    if exception_pending(_py) {
+        return None;
+    }
+    if !supports_weakrefs {
+        let type_label = type_name(_py, obj_from_bits(target_bits)).into_owned();
+        let msg = format!("cannot create weak reference to '{type_label}' object");
+        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+    }
+    if unsafe { (*header_from_obj_ptr(target_ptr)).load_synchronized_flags() }
+        & super::HEADER_FLAG_DEALLOCATING
+        != 0
+    {
+        return raise_exception::<_>(
+            _py,
+            BuiltinExc::ReferenceError,
+            "cannot create weak reference to deallocating object",
+        );
+    }
+    if target_is_retiring_runtime_class(target_ptr) {
+        return raise_exception::<_>(
+            _py,
+            BuiltinExc::ReferenceError,
+            "cannot create weak reference to retiring runtime type",
+        );
+    }
+    let target_slot = PtrSlot(target_ptr);
+    let mut prepared_target_list = Vec::new();
+    if prepared_target_list.try_reserve_exact(1).is_err() {
+        return raise_exception::<_>(_py, BuiltinExc::MemoryError, "weakref registration failed");
+    }
+    prepared_target_list.push(weak_slot);
+    if !obj_from_bits(callback_bits).is_none() {
+        inc_ref_bits(_py, callback_bits);
+    }
+    let classes = crate::builtin_classes(_py);
+    let kind = registration(
+        classes,
+        unsafe { crate::object_class_bits(weak_ptr) },
+        callback_bits,
+    );
+    let registration = {
+        let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
+        if registry.by_ref.contains_key(&weak_slot) {
+            Err(WeakRefRegisterFailure::AlreadyRegistered)
+        } else if let Some(bits) = retain_basic(&registry, classes, target_slot, kind) {
+            // Only callback-free handles can be shared.
+            return Some(WeakRegistration::Existing(bits));
+        } else if registry.by_ref.try_reserve(1).is_err()
+            || registry.by_target.try_reserve(1).is_err()
+            || registry
+                .by_target
+                .get_mut(&target_slot)
+                .is_some_and(|list| list.try_reserve(1).is_err())
+        {
+            Err(WeakRefRegisterFailure::OutOfMemory)
+        } else {
+            registry.by_ref.insert(
+                weak_slot,
+                WeakRefEntry {
+                    target: target_slot,
+                    callback_bits,
+                    container_cookie: None,
+                },
+            );
+            let WeakRefRegistry {
+                by_ref, by_target, ..
+            } = &mut *registry;
+            if let Some(list) = by_target.get_mut(&target_slot) {
+                let mut index = list.len();
+                while index > 0 {
+                    let slot = list[index - 1];
+                    let other = registration(
+                        classes,
+                        unsafe { crate::object_class_bits(slot.0) },
+                        by_ref[&slot].callback_bits,
+                    );
+                    if other <= kind {
+                        break;
+                    }
+                    index -= 1;
+                }
+                list.insert(index, weak_slot);
+            } else {
+                registry.by_target.insert(target_slot, prepared_target_list);
+            }
+            Ok(())
+        }
+    };
+    match registration {
+        Ok(()) => {}
+        Err(failure) => {
+            if !obj_from_bits(callback_bits).is_none() {
+                dec_ref_bits(_py, callback_bits);
+            }
+            return match failure {
+                WeakRefRegisterFailure::AlreadyRegistered => {
+                    Some(WeakRegistration::AlreadyRegistered)
+                }
+                WeakRefRegisterFailure::OutOfMemory => raise_exception::<_>(
+                    _py,
+                    BuiltinExc::MemoryError,
+                    "weakref registration failed",
+                ),
+            };
+        }
+    }
+    // Publish sticky header facts only after the registry transaction has
+    // committed. Failed initialization must not make an arbitrary object
+    // enter weakref-specific deallocation.
+    unsafe {
+        (*header_from_obj_ptr(target_ptr)).fetch_or_flags(super::HEADER_FLAG_HAS_WEAKREF);
+        (*header_from_obj_ptr(weak_ptr)).fetch_or_flags(super::HEADER_FLAG_IS_WEAKREF);
+    }
+    Some(WeakRegistration::Inserted)
 }
 
 /// A cached hash stays readable after referent death. Each call that starts
@@ -1698,6 +1801,22 @@ mod tests {
                 ),
                 crate::MoltObject::from_bool(true).bits(),
             );
+
+            // Simulate another constructor winning between lookup and
+            // registration. Only its handle may be visible in the snapshot.
+            let contender = unsafe { crate::alloc_instance_for_class(_py, reference_type_ptr) };
+            let Some(super::WeakRegistration::Existing(winner)) = super::register_weakref(
+                _py,
+                contender,
+                target_bits,
+                crate::MoltObject::none().bits(),
+            ) else {
+                panic!("duplicate basic registration");
+            };
+            assert_eq!(winner, weak_bits);
+            assert_eq!(unsafe { (*weak_header).ref_count_snapshot() }, 2);
+            crate::dec_ref_bits(_py, contender);
+            crate::dec_ref_bits(_py, winner);
 
             let owned_target = weakref_peek_owned(_py, weak_bits).expect("live target pin");
             assert_eq!(owned_target, target_bits);

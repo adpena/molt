@@ -1931,3 +1931,40 @@ module = "_operator"
 bindings = ["_operator.indexOf"]
 producer = "compiled"
 publisher = "_operator.indexOf"
+
+[object.molt_weakref_count]
+kind = "builtin_function_or_method"
+name = "getweakrefcount"
+qualname = "getweakrefcount"
+module = "_weakref"
+bindings = ["_weakref.getweakrefcount"]
+[object.molt_weakref_count.call]
+posonly = ["object"]
+
+[object.molt_weakref_refs]
+kind = "builtin_function_or_method"
+name = "getweakrefs"
+qualname = "getweakrefs"
+module = "_weakref"
+bindings = ["_weakref.getweakrefs"]
+[object.molt_weakref_refs.call]
+posonly = ["object"]
+
+[object.molt_weakref_proxy]
+kind = "builtin_function_or_method"
+name = "proxy"
+qualname = "proxy"
+module = "_weakref"
+bindings = ["_weakref.proxy"]
+[object.molt_weakref_proxy.call]
+posonly = ["object", "callback"]
+defaults = ["None"]
+
+[object.molt_weakref_remove_dead]
+kind = "builtin_function_or_method"
+name = "_remove_dead_weakref"
+qualname = "_remove_dead_weakref"
+module = "_weakref"
+bindings = ["_weakref._remove_dead_weakref"]
+[object.molt_weakref_remove_dead.call]
+posonly = ["dct", "key"]

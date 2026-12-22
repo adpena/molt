@@ -256,6 +256,10 @@ pub(crate) enum PublicObjectId {
     SelectPoll,
     OperatorCall,
     OperatorIndexOf,
+    WeakrefCount,
+    WeakrefRefs,
+    WeakrefProxy,
+    WeakrefRemoveDead,
 }
 impl PublicObjectId {
     pub(crate) const fn identity(self) -> PublicObjectIdentity {
@@ -1712,6 +1716,30 @@ impl PublicObjectId {
                 qualname: crate::NameId::Indexof,
                 module: crate::NameId::Operator,
             },
+            Self::WeakrefCount => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Getweakrefcount,
+                qualname: crate::NameId::Getweakrefcount,
+                module: crate::NameId::WeakrefModule,
+            },
+            Self::WeakrefRefs => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Getweakrefs,
+                qualname: crate::NameId::Getweakrefs,
+                module: crate::NameId::WeakrefModule,
+            },
+            Self::WeakrefProxy => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Proxy,
+                qualname: crate::NameId::Proxy,
+                module: crate::NameId::WeakrefModule,
+            },
+            Self::WeakrefRemoveDead => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::RemoveDeadWeakref,
+                qualname: crate::NameId::RemoveDeadWeakref,
+                module: crate::NameId::WeakrefModule,
+            },
         }
     }
     pub(crate) fn identity_at(self, py: &crate::PyToken<'_>) -> PublicObjectIdentity {
@@ -2565,6 +2593,10 @@ impl PublicObjectId {
             Self::SelectPoll => None,
             Self::OperatorCall => None,
             Self::OperatorIndexOf => None,
+            Self::WeakrefCount => None,
+            Self::WeakrefRefs => None,
+            Self::WeakrefProxy => None,
+            Self::WeakrefRemoveDead => None,
         }
     }
     pub(crate) fn call_signature(self, python_314: bool) -> Option<PublicSignatureSpec> {
@@ -2659,6 +2691,46 @@ impl PublicObjectId {
                 vararg: false,
                 varkw: false,
                 defaults: &[super::generated::IntrinsicDefaultValue::Missing],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::WeakrefCount => Some(PublicSignatureSpec {
+                arity: 1,
+                positional: &[b"object"],
+                posonly: 1,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::WeakrefRefs => Some(PublicSignatureSpec {
+                arity: 1,
+                positional: &[b"object"],
+                posonly: 1,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::WeakrefProxy => Some(PublicSignatureSpec {
+                arity: 2,
+                positional: &[b"object", b"callback"],
+                posonly: 2,
+                vararg: false,
+                varkw: false,
+                defaults: &[super::generated::IntrinsicDefaultValue::None],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::WeakrefRemoveDead => Some(PublicSignatureSpec {
+                arity: 2,
+                positional: &[b"dct", b"key"],
+                posonly: 2,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
                 kwonly: &[],
                 kwdefaults: &[],
             }),

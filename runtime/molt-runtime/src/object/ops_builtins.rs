@@ -62,7 +62,10 @@ pub use {
 };
 pub(crate) use {
     ops_builtins_constructors::molt_bool_builtin_attached_body,
+    ops_builtins_constructors::molt_float_builtin_attached_body,
+    ops_builtins_constructors::molt_int_builtin_attached_body,
     ops_builtins_constructors::molt_list_builtin_attached_body,
+    ops_builtins_constructors::molt_str_builtin_attached_body,
 };
 
 // Cached debug/trace flags. Reading env vars on every call op (via libc

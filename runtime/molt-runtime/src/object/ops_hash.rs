@@ -784,7 +784,8 @@ fn hash_frozenset(_py: &PyToken<'_>, ptr: *mut u8) -> i64 {
 }
 
 fn hash_unhashable(_py: &PyToken<'_>, obj: MoltObject) -> i64 {
-    let name = type_name(_py, obj);
+    let name = crate::builtins::classes::class_tp_name(_py, type_of_bits(_py, obj.bits()));
+    let name = String::from_utf8_lossy(&name);
     let msg = format!("unhashable type: '{name}'");
     raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
     -1
@@ -1105,10 +1106,7 @@ unsafe fn hash_from_dunder(_py: &PyToken<'_>, obj: MoltObject, obj_ptr: *mut u8)
             if default_type_hashable {
                 return None;
             }
-            let name = type_name(_py, obj);
-            let msg = format!("unhashable type: '{name}'");
-            raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
-            return Some(-1);
+            return Some(hash_unhashable(_py, obj));
         }
         let res_bits = call_callable0(_py, call_bits);
         dec_ref_bits(_py, call_bits);
@@ -1257,7 +1255,9 @@ pub(crate) fn note_hash_context(py: &PyToken<'_>, key_bits: u64, ctx: HashContex
         return;
     }
     let message = crate::builtins::exceptions::format_exception_message(py, exception_ptr);
-    let name = type_name(py, obj_from_bits(key_bits));
+    let class = type_of_bits(py, key_bits);
+    let name = crate::builtins::classes::class_fully_qualified_name(py, class);
+    let name = String::from_utf8_lossy(&name);
     crate::clear_exception(py);
     raise_exception::<()>(
         py,
@@ -1292,12 +1292,7 @@ pub(crate) fn ensure_hashable(_py: &PyToken<'_>, key_bits: u64, ctx: HashContext
             if declaration == HashDeclaration::Disabled
                 || (declaration == HashDeclaration::Builtin && is_unhashable_type(type_id))
             {
-                let name = type_name(_py, obj);
-                raise_exception::<()>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    &format!("unhashable type: '{name}'"),
-                );
+                hash_unhashable(_py, obj);
                 note_hash_context(_py, key_bits, ctx);
                 return false;
             }

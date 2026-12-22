@@ -3733,6 +3733,7 @@ macro_rules! attached_symbol {
     ("molt_weakcontainer_store_probe") => { "molt_weakcontainer_store_probe__molt_context_66fa900595616b00" };
     ("molt_weakcontainer_take") => { "molt_weakcontainer_take__molt_context_66fa900595616b00" };
     ("molt_weakref_call") => { "molt_weakref_call__molt_context_66fa900595616b00" };
+    ("molt_weakref_callable_proxy_type") => { "molt_weakref_callable_proxy_type__molt_context_66fa900595616b00" };
     ("molt_weakref_callback") => { "molt_weakref_callback__molt_context_66fa900595616b00" };
     ("molt_weakref_callback_get") => { "molt_weakref_callback_get__molt_context_66fa900595616b00" };
     ("molt_weakref_count") => { "molt_weakref_count__molt_context_66fa900595616b00" };
@@ -3744,9 +3745,12 @@ macro_rules! attached_symbol {
     ("molt_weakref_ne") => { "molt_weakref_ne__molt_context_66fa900595616b00" };
     ("molt_weakref_new") => { "molt_weakref_new__molt_context_66fa900595616b00" };
     ("molt_weakref_peek") => { "molt_weakref_peek__molt_context_66fa900595616b00" };
+    ("molt_weakref_proxy") => { "molt_weakref_proxy__molt_context_66fa900595616b00" };
+    ("molt_weakref_proxy_type") => { "molt_weakref_proxy_type__molt_context_66fa900595616b00" };
     ("molt_weakref_reference_type") => { "molt_weakref_reference_type__molt_context_66fa900595616b00" };
     ("molt_weakref_refs") => { "molt_weakref_refs__molt_context_66fa900595616b00" };
     ("molt_weakref_register") => { "molt_weakref_register__molt_context_66fa900595616b00" };
+    ("molt_weakref_remove_dead") => { "molt_weakref_remove_dead__molt_context_66fa900595616b00" };
     ("molt_weakref_repr") => { "molt_weakref_repr__molt_context_66fa900595616b00" };
     ("molt_wrapper_member_delete") => { "molt_wrapper_member_delete__molt_context_66fa900595616b00" };
     ("molt_wrapper_member_get") => { "molt_wrapper_member_get__molt_context_66fa900595616b00" };

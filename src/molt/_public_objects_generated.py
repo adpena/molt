@@ -896,6 +896,27 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_operator_index_of": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "indexOf", "indexOf", "_operator"
     ),
+    "molt_weakref_count": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "getweakrefcount",
+        "getweakrefcount",
+        "_weakref",
+    ),
+    "molt_weakref_refs": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "getweakrefs",
+        "getweakrefs",
+        "_weakref",
+    ),
+    "molt_weakref_proxy": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "proxy", "proxy", "_weakref"
+    ),
+    "molt_weakref_remove_dead": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_remove_dead_weakref",
+        "_remove_dead_weakref",
+        "_weakref",
+    ),
 }
 
 # Public bindings whose call with exactly the intrinsic's positional arity is a
@@ -1111,5 +1132,13 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
     ),
     "molt_functools_reduce": PublicCallSignature(
         ("function", "iterable"), ("initial",), ("Missing",), (), (), None, None
+    ),
+    "molt_weakref_count": PublicCallSignature(("object",), (), (), (), (), None, None),
+    "molt_weakref_refs": PublicCallSignature(("object",), (), (), (), (), None, None),
+    "molt_weakref_proxy": PublicCallSignature(
+        ("object", "callback"), (), ("None",), (), (), None, None
+    ),
+    "molt_weakref_remove_dead": PublicCallSignature(
+        ("dct", "key"), (), (), (), (), None, None
     ),
 }

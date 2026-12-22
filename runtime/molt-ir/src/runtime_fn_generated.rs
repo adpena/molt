@@ -2929,6 +2929,7 @@ pub enum RuntimeFn {
     WeakcontainerStoreProbe,
     WeakcontainerTake,
     WeakrefCall,
+    WeakrefCallableProxyType,
     WeakrefCallback,
     WeakrefCallbackGet,
     WeakrefCount,
@@ -2940,9 +2941,12 @@ pub enum RuntimeFn {
     WeakrefNe,
     WeakrefNew,
     WeakrefPeek,
+    WeakrefProxy,
+    WeakrefProxyType,
     WeakrefReferenceType,
     WeakrefRefs,
     WeakrefRegister,
+    WeakrefRemoveDead,
     WeakrefRepr,
     WrapperMemberDelete,
     WrapperMemberGet,
@@ -5810,6 +5814,7 @@ impl RuntimeFn {
         Self::WeakcontainerStoreProbe,
         Self::WeakcontainerTake,
         Self::WeakrefCall,
+        Self::WeakrefCallableProxyType,
         Self::WeakrefCallback,
         Self::WeakrefCallbackGet,
         Self::WeakrefCount,
@@ -5821,9 +5826,12 @@ impl RuntimeFn {
         Self::WeakrefNe,
         Self::WeakrefNew,
         Self::WeakrefPeek,
+        Self::WeakrefProxy,
+        Self::WeakrefProxyType,
         Self::WeakrefReferenceType,
         Self::WeakrefRefs,
         Self::WeakrefRegister,
+        Self::WeakrefRemoveDead,
         Self::WeakrefRepr,
         Self::WrapperMemberDelete,
         Self::WrapperMemberGet,
@@ -5893,7 +5901,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2877;
+    pub const COUNT: usize = 2881;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -52405,6 +52413,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_weakref_callable_proxy_type",
+        linker_symbol: "molt_weakref_callable_proxy_type__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF5743A29FDC,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_weakref_callback",
         linker_symbol: "molt_weakref_callback__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
@@ -52592,6 +52617,40 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_weakref_proxy",
+        linker_symbol: "molt_weakref_proxy__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 2,
+        param_types: PARAMS_WW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF75B577757B,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: Some(RuntimeReleaseObserver::WeakReference(&[0])),
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_weakref_proxy_type",
+        linker_symbol: "molt_weakref_proxy_type__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFA76694D5A1,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_weakref_reference_type",
         linker_symbol: "molt_weakref_reference_type__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
@@ -52640,6 +52699,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: Some(RuntimeReleaseObserver::WeakReference(&[1])),
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_weakref_remove_dead",
+        linker_symbol: "molt_weakref_remove_dead__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 2,
+        param_types: PARAMS_WW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF8D98819018,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
@@ -53906,7 +53982,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "ff0184df84200c296f6a4b1507d5900c755caa141e9003b575a9d08d75d4f964";
+    "8c458fb6870b68536ba4db751c52776dc5ccf51ac199a7dbdf3bbc229d29ffee";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

@@ -3068,6 +3068,26 @@ pub(crate) unsafe fn dict_remove_identity_with_hash_deferred<'a, 'py>(
     }
 }
 
+/// Hash and equality may reenter the dictionary. Test the value from the
+/// final probe, then retire the row before dropping either detached edge.
+pub(crate) unsafe fn dict_remove_dead_weakref(py: &PyToken<'_>, ptr: *mut u8, key: u64) {
+    unsafe {
+        let Ok(Some(probe)) = dict_writable_row(py, ptr, key, None, None) else {
+            return;
+        };
+        let value = dict_entries(ptr)[probe.row].value;
+        let Some(weak) = obj_from_bits(value)
+            .as_ptr()
+            .filter(|weak| object_type_id(*weak) == crate::TYPE_ID_WEAKREF)
+        else {
+            return raise_exception::<()>(py, BuiltinExc::TypeError, "not a weakref");
+        };
+        if crate::object::weakref::weakref_is_dead(py, weak) {
+            drop(dict_remove_row(py, ptr, probe));
+        }
+    }
+}
+
 unsafe fn dict_delete_deferred<'a, 'py>(
     py: &'a PyToken<'py>,
     ptr: *mut u8,
@@ -3076,6 +3096,22 @@ unsafe fn dict_delete_deferred<'a, 'py>(
     expected: Option<u64>,
 ) -> Result<Option<DetachedDictReferences<'a, 'py>>, ()> {
     unsafe {
+        Ok(dict_writable_row(py, ptr, key, hash, expected)?
+            .map(|probe| dict_remove_row(py, ptr, probe)))
+    }
+}
+
+/// The owning interpreter serializes this probe and the following commit.
+/// Hash and equality can re-enter before the probe returns. No callback or
+/// allocation separates the final identity check from the row mutation.
+unsafe fn dict_writable_row(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    key: u64,
+    hash: Option<u64>,
+    expected: Option<u64>,
+) -> Result<Option<HashProbe>, ()> {
+    unsafe {
         if !dict_require_writable(py, ptr) {
             return Err(());
         }
@@ -3083,13 +3119,8 @@ unsafe fn dict_delete_deferred<'a, 'py>(
             Some(hash) => hash,
             None => dict_key_hash(py, key).ok_or(())?,
         };
-        let Some(probe) = dict_probe_with_hash(py, ptr, key, hash)? else {
-            return Ok(None);
-        };
-        if expected.is_some_and(|bits| dict_entries(ptr)[probe.row].value != bits) {
-            return Ok(None);
-        }
-        Ok(Some(dict_remove_row(py, ptr, probe)))
+        Ok(dict_probe_with_hash(py, ptr, key, hash)?
+            .filter(|probe| expected.is_none_or(|bits| dict_entries(ptr)[probe.row].value == bits)))
     }
 }
 

@@ -3062,6 +3062,7 @@ pub enum RuntimeCallable {
     molt_weakcontainer_store_probe = 0xFFFFFF860F84BED8,
     molt_weakcontainer_take = 0xFFFFFFD87F6F5877,
     molt_weakref_call = 0xFFFFFF53F4E8BE47,
+    molt_weakref_callable_proxy_type = 0xFFFFFF5743A29FDC,
     molt_weakref_callback = 0xFFFFFFA66E5A5502,
     molt_weakref_callback_get = 0xFFFFFFFAC47E2560,
     molt_weakref_count = 0xFFFFFFA2DD7AA15C,
@@ -3073,9 +3074,12 @@ pub enum RuntimeCallable {
     molt_weakref_ne = 0xFFFFFF1661B5A48E,
     molt_weakref_new = 0xFFFFFF06597A8F3F,
     molt_weakref_peek = 0xFFFFFF5B110C1A2C,
+    molt_weakref_proxy = 0xFFFFFF75B577757B,
+    molt_weakref_proxy_type = 0xFFFFFFA76694D5A1,
     molt_weakref_reference_type = 0xFFFFFF9EBE339FFC,
     molt_weakref_refs = 0xFFFFFFDB5D2119B5,
     molt_weakref_register = 0xFFFFFF926E4375D0,
+    molt_weakref_remove_dead = 0xFFFFFF8D98819018,
     molt_weakref_repr = 0xFFFFFF03B54136AD,
     molt_wrapper_member_delete = 0xFFFFFF064FCC330C,
     molt_wrapper_member_get = 0xFFFFFFB06FA53655,
@@ -3234,6 +3238,76 @@ pub enum RuntimeCallable {
     view_rxor_slot = 0xFFFFFFED69C6FFF3,
     view_sub_slot = 0xFFFFFF1AFCF26004,
     view_xor_slot = 0xFFFFFF954F721D9D,
+    weakproxy_abs = 0xFFFFFFEFE102593B,
+    weakproxy_add = 0xFFFFFF02DCFFF513,
+    weakproxy_and = 0xFFFFFFAC98AB76E8,
+    weakproxy_bool = 0xFFFFFFC2E3A741C8,
+    weakproxy_bytes = 0xFFFFFFF24090D88D,
+    weakproxy_call = 0xFFFFFF85A63DFFC0,
+    weakproxy_contains = 0xFFFFFFF480E71FCC,
+    weakproxy_delattr = 0xFFFFFF34ED038896,
+    weakproxy_delitem = 0xFFFFFF30FE3AD8DB,
+    weakproxy_divmod = 0xFFFFFF37470E9995,
+    weakproxy_eq = 0xFFFFFF6C5D2986F6,
+    weakproxy_float = 0xFFFFFF4509684273,
+    weakproxy_floordiv = 0xFFFFFF02981D49BE,
+    weakproxy_ge = 0xFFFFFF324908E870,
+    weakproxy_getattribute = 0xFFFFFFB7509D3F52,
+    weakproxy_getitem = 0xFFFFFF882D53929B,
+    weakproxy_gt = 0xFFFFFF2EB67620E2,
+    weakproxy_iadd = 0xFFFFFF30B56CCFE8,
+    weakproxy_iand = 0xFFFFFFE446702B85,
+    weakproxy_ifloordiv = 0xFFFFFF1DB143F0D9,
+    weakproxy_ilshift = 0xFFFFFFD0D1237763,
+    weakproxy_imatmul = 0xFFFFFFB936F843EE,
+    weakproxy_imod = 0xFFFFFFD22ADC5699,
+    weakproxy_imul = 0xFFFFFFFB0BD53C2A,
+    weakproxy_index = 0xFFFFFF50CBA43A8D,
+    weakproxy_int = 0xFFFFFFA02E825C67,
+    weakproxy_invert = 0xFFFFFF9FCAFC512D,
+    weakproxy_ior = 0xFFFFFF675B58FDD5,
+    weakproxy_ipow = 0xFFFFFF6CF29A86BF,
+    weakproxy_irshift = 0xFFFFFFDA55803F99,
+    weakproxy_isub = 0xFFFFFF6782C7EC55,
+    weakproxy_iter = 0xFFFFFF02E8BBBD69,
+    weakproxy_itruediv = 0xFFFFFF0B8114D237,
+    weakproxy_ixor = 0xFFFFFF752DA15439,
+    weakproxy_le = 0xFFFFFF0EE52096B8,
+    weakproxy_len = 0xFFFFFF7F9D40BCE8,
+    weakproxy_lshift = 0xFFFFFF51F066D67A,
+    weakproxy_lt = 0xFFFFFF2594EBDC70,
+    weakproxy_matmul = 0xFFFFFF5D68C767FD,
+    weakproxy_mod = 0xFFFFFF64A25739FF,
+    weakproxy_mul = 0xFFFFFF0CD731DA89,
+    weakproxy_ne = 0xFFFFFFE493FC1E00,
+    weakproxy_neg = 0xFFFFFF26CFEC0504,
+    weakproxy_next = 0xFFFFFF196918C00E,
+    weakproxy_or = 0xFFFFFF80EE811DC6,
+    weakproxy_pos = 0xFFFFFF2137BC0CE1,
+    weakproxy_pow = 0xFFFFFFA186F587EF,
+    weakproxy_radd = 0xFFFFFFCDE284F3A6,
+    weakproxy_rand = 0xFFFFFF7B68051A4F,
+    weakproxy_rdivmod = 0xFFFFFF3747EF75CC,
+    weakproxy_repr = 0xFFFFFFA541C14349,
+    weakproxy_reversed = 0xFFFFFF10EF3A26DE,
+    weakproxy_rfloordiv = 0xFFFFFF1B1D381859,
+    weakproxy_rlshift = 0xFFFFFFEFE28B5E36,
+    weakproxy_rmatmul = 0xFFFFFF15D485FC80,
+    weakproxy_rmod = 0xFFFFFF23692411E9,
+    weakproxy_rmul = 0xFFFFFF9E6DF08D70,
+    weakproxy_ror = 0xFFFFFF1C2B334430,
+    weakproxy_rpow = 0xFFFFFF0A1552B4B5,
+    weakproxy_rrshift = 0xFFFFFFDF78B34B4C,
+    weakproxy_rshift = 0xFFFFFF15D50B6171,
+    weakproxy_rsub = 0xFFFFFFD1D0307800,
+    weakproxy_rtruediv = 0xFFFFFFE40378E721,
+    weakproxy_rxor = 0xFFFFFF66534FF8DE,
+    weakproxy_setattr = 0xFFFFFFD40F898262,
+    weakproxy_setitem = 0xFFFFFFAB0389ADAC,
+    weakproxy_str = 0xFFFFFF620500ACE7,
+    weakproxy_sub = 0xFFFFFFCC68C85417,
+    weakproxy_truediv = 0xFFFFFF117C7023AB,
+    weakproxy_xor = 0xFFFFFF6EB62162D4,
     weakref_new_method = 0xFFFFFF8F0E71C65E,
 }
 
@@ -6267,6 +6341,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_weakcontainer_store_probe.key() == runtime_callable_key("molt_weakcontainer_store_probe"));
     assert!(RuntimeCallable::molt_weakcontainer_take.key() == runtime_callable_key("molt_weakcontainer_take"));
     assert!(RuntimeCallable::molt_weakref_call.key() == runtime_callable_key("molt_weakref_call"));
+    assert!(RuntimeCallable::molt_weakref_callable_proxy_type.key() == runtime_callable_key("molt_weakref_callable_proxy_type"));
     assert!(RuntimeCallable::molt_weakref_callback.key() == runtime_callable_key("molt_weakref_callback"));
     assert!(RuntimeCallable::molt_weakref_callback_get.key() == runtime_callable_key("molt_weakref_callback_get"));
     assert!(RuntimeCallable::molt_weakref_count.key() == runtime_callable_key("molt_weakref_count"));
@@ -6278,9 +6353,12 @@ const _: () = {
     assert!(RuntimeCallable::molt_weakref_ne.key() == runtime_callable_key("molt_weakref_ne"));
     assert!(RuntimeCallable::molt_weakref_new.key() == runtime_callable_key("molt_weakref_new"));
     assert!(RuntimeCallable::molt_weakref_peek.key() == runtime_callable_key("molt_weakref_peek"));
+    assert!(RuntimeCallable::molt_weakref_proxy.key() == runtime_callable_key("molt_weakref_proxy"));
+    assert!(RuntimeCallable::molt_weakref_proxy_type.key() == runtime_callable_key("molt_weakref_proxy_type"));
     assert!(RuntimeCallable::molt_weakref_reference_type.key() == runtime_callable_key("molt_weakref_reference_type"));
     assert!(RuntimeCallable::molt_weakref_refs.key() == runtime_callable_key("molt_weakref_refs"));
     assert!(RuntimeCallable::molt_weakref_register.key() == runtime_callable_key("molt_weakref_register"));
+    assert!(RuntimeCallable::molt_weakref_remove_dead.key() == runtime_callable_key("molt_weakref_remove_dead"));
     assert!(RuntimeCallable::molt_weakref_repr.key() == runtime_callable_key("molt_weakref_repr"));
     assert!(RuntimeCallable::molt_wrapper_member_delete.key() == runtime_callable_key("molt_wrapper_member_delete"));
     assert!(RuntimeCallable::molt_wrapper_member_get.key() == runtime_callable_key("molt_wrapper_member_get"));
@@ -6439,5 +6517,75 @@ const _: () = {
     assert!(RuntimeCallable::view_rxor_slot.key() == runtime_callable_key("view_rxor_slot"));
     assert!(RuntimeCallable::view_sub_slot.key() == runtime_callable_key("view_sub_slot"));
     assert!(RuntimeCallable::view_xor_slot.key() == runtime_callable_key("view_xor_slot"));
+    assert!(RuntimeCallable::weakproxy_abs.key() == runtime_callable_key("weakproxy_abs"));
+    assert!(RuntimeCallable::weakproxy_add.key() == runtime_callable_key("weakproxy_add"));
+    assert!(RuntimeCallable::weakproxy_and.key() == runtime_callable_key("weakproxy_and"));
+    assert!(RuntimeCallable::weakproxy_bool.key() == runtime_callable_key("weakproxy_bool"));
+    assert!(RuntimeCallable::weakproxy_bytes.key() == runtime_callable_key("weakproxy_bytes"));
+    assert!(RuntimeCallable::weakproxy_call.key() == runtime_callable_key("weakproxy_call"));
+    assert!(RuntimeCallable::weakproxy_contains.key() == runtime_callable_key("weakproxy_contains"));
+    assert!(RuntimeCallable::weakproxy_delattr.key() == runtime_callable_key("weakproxy_delattr"));
+    assert!(RuntimeCallable::weakproxy_delitem.key() == runtime_callable_key("weakproxy_delitem"));
+    assert!(RuntimeCallable::weakproxy_divmod.key() == runtime_callable_key("weakproxy_divmod"));
+    assert!(RuntimeCallable::weakproxy_eq.key() == runtime_callable_key("weakproxy_eq"));
+    assert!(RuntimeCallable::weakproxy_float.key() == runtime_callable_key("weakproxy_float"));
+    assert!(RuntimeCallable::weakproxy_floordiv.key() == runtime_callable_key("weakproxy_floordiv"));
+    assert!(RuntimeCallable::weakproxy_ge.key() == runtime_callable_key("weakproxy_ge"));
+    assert!(RuntimeCallable::weakproxy_getattribute.key() == runtime_callable_key("weakproxy_getattribute"));
+    assert!(RuntimeCallable::weakproxy_getitem.key() == runtime_callable_key("weakproxy_getitem"));
+    assert!(RuntimeCallable::weakproxy_gt.key() == runtime_callable_key("weakproxy_gt"));
+    assert!(RuntimeCallable::weakproxy_iadd.key() == runtime_callable_key("weakproxy_iadd"));
+    assert!(RuntimeCallable::weakproxy_iand.key() == runtime_callable_key("weakproxy_iand"));
+    assert!(RuntimeCallable::weakproxy_ifloordiv.key() == runtime_callable_key("weakproxy_ifloordiv"));
+    assert!(RuntimeCallable::weakproxy_ilshift.key() == runtime_callable_key("weakproxy_ilshift"));
+    assert!(RuntimeCallable::weakproxy_imatmul.key() == runtime_callable_key("weakproxy_imatmul"));
+    assert!(RuntimeCallable::weakproxy_imod.key() == runtime_callable_key("weakproxy_imod"));
+    assert!(RuntimeCallable::weakproxy_imul.key() == runtime_callable_key("weakproxy_imul"));
+    assert!(RuntimeCallable::weakproxy_index.key() == runtime_callable_key("weakproxy_index"));
+    assert!(RuntimeCallable::weakproxy_int.key() == runtime_callable_key("weakproxy_int"));
+    assert!(RuntimeCallable::weakproxy_invert.key() == runtime_callable_key("weakproxy_invert"));
+    assert!(RuntimeCallable::weakproxy_ior.key() == runtime_callable_key("weakproxy_ior"));
+    assert!(RuntimeCallable::weakproxy_ipow.key() == runtime_callable_key("weakproxy_ipow"));
+    assert!(RuntimeCallable::weakproxy_irshift.key() == runtime_callable_key("weakproxy_irshift"));
+    assert!(RuntimeCallable::weakproxy_isub.key() == runtime_callable_key("weakproxy_isub"));
+    assert!(RuntimeCallable::weakproxy_iter.key() == runtime_callable_key("weakproxy_iter"));
+    assert!(RuntimeCallable::weakproxy_itruediv.key() == runtime_callable_key("weakproxy_itruediv"));
+    assert!(RuntimeCallable::weakproxy_ixor.key() == runtime_callable_key("weakproxy_ixor"));
+    assert!(RuntimeCallable::weakproxy_le.key() == runtime_callable_key("weakproxy_le"));
+    assert!(RuntimeCallable::weakproxy_len.key() == runtime_callable_key("weakproxy_len"));
+    assert!(RuntimeCallable::weakproxy_lshift.key() == runtime_callable_key("weakproxy_lshift"));
+    assert!(RuntimeCallable::weakproxy_lt.key() == runtime_callable_key("weakproxy_lt"));
+    assert!(RuntimeCallable::weakproxy_matmul.key() == runtime_callable_key("weakproxy_matmul"));
+    assert!(RuntimeCallable::weakproxy_mod.key() == runtime_callable_key("weakproxy_mod"));
+    assert!(RuntimeCallable::weakproxy_mul.key() == runtime_callable_key("weakproxy_mul"));
+    assert!(RuntimeCallable::weakproxy_ne.key() == runtime_callable_key("weakproxy_ne"));
+    assert!(RuntimeCallable::weakproxy_neg.key() == runtime_callable_key("weakproxy_neg"));
+    assert!(RuntimeCallable::weakproxy_next.key() == runtime_callable_key("weakproxy_next"));
+    assert!(RuntimeCallable::weakproxy_or.key() == runtime_callable_key("weakproxy_or"));
+    assert!(RuntimeCallable::weakproxy_pos.key() == runtime_callable_key("weakproxy_pos"));
+    assert!(RuntimeCallable::weakproxy_pow.key() == runtime_callable_key("weakproxy_pow"));
+    assert!(RuntimeCallable::weakproxy_radd.key() == runtime_callable_key("weakproxy_radd"));
+    assert!(RuntimeCallable::weakproxy_rand.key() == runtime_callable_key("weakproxy_rand"));
+    assert!(RuntimeCallable::weakproxy_rdivmod.key() == runtime_callable_key("weakproxy_rdivmod"));
+    assert!(RuntimeCallable::weakproxy_repr.key() == runtime_callable_key("weakproxy_repr"));
+    assert!(RuntimeCallable::weakproxy_reversed.key() == runtime_callable_key("weakproxy_reversed"));
+    assert!(RuntimeCallable::weakproxy_rfloordiv.key() == runtime_callable_key("weakproxy_rfloordiv"));
+    assert!(RuntimeCallable::weakproxy_rlshift.key() == runtime_callable_key("weakproxy_rlshift"));
+    assert!(RuntimeCallable::weakproxy_rmatmul.key() == runtime_callable_key("weakproxy_rmatmul"));
+    assert!(RuntimeCallable::weakproxy_rmod.key() == runtime_callable_key("weakproxy_rmod"));
+    assert!(RuntimeCallable::weakproxy_rmul.key() == runtime_callable_key("weakproxy_rmul"));
+    assert!(RuntimeCallable::weakproxy_ror.key() == runtime_callable_key("weakproxy_ror"));
+    assert!(RuntimeCallable::weakproxy_rpow.key() == runtime_callable_key("weakproxy_rpow"));
+    assert!(RuntimeCallable::weakproxy_rrshift.key() == runtime_callable_key("weakproxy_rrshift"));
+    assert!(RuntimeCallable::weakproxy_rshift.key() == runtime_callable_key("weakproxy_rshift"));
+    assert!(RuntimeCallable::weakproxy_rsub.key() == runtime_callable_key("weakproxy_rsub"));
+    assert!(RuntimeCallable::weakproxy_rtruediv.key() == runtime_callable_key("weakproxy_rtruediv"));
+    assert!(RuntimeCallable::weakproxy_rxor.key() == runtime_callable_key("weakproxy_rxor"));
+    assert!(RuntimeCallable::weakproxy_setattr.key() == runtime_callable_key("weakproxy_setattr"));
+    assert!(RuntimeCallable::weakproxy_setitem.key() == runtime_callable_key("weakproxy_setitem"));
+    assert!(RuntimeCallable::weakproxy_str.key() == runtime_callable_key("weakproxy_str"));
+    assert!(RuntimeCallable::weakproxy_sub.key() == runtime_callable_key("weakproxy_sub"));
+    assert!(RuntimeCallable::weakproxy_truediv.key() == runtime_callable_key("weakproxy_truediv"));
+    assert!(RuntimeCallable::weakproxy_xor.key() == runtime_callable_key("weakproxy_xor"));
     assert!(RuntimeCallable::weakref_new_method.key() == runtime_callable_key("weakref_new_method"));
 };

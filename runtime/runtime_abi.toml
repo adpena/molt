@@ -12775,6 +12775,286 @@ name = "view_xor_slot"
 path = "crate::object::ops_arith::native_slots::view_xor_slot"
 
 [[runtime_callable]]
+name = "weakproxy_call"
+path = "crate::builtins::weakproxy::weakproxy_call"
+
+[[runtime_callable]]
+name = "weakproxy_repr"
+path = "crate::builtins::weakproxy::weakproxy_repr"
+
+[[runtime_callable]]
+name = "weakproxy_bool"
+path = "crate::builtins::weakproxy::weakproxy_bool"
+
+[[runtime_callable]]
+name = "weakproxy_str"
+path = "crate::builtins::weakproxy::weakproxy_str"
+
+[[runtime_callable]]
+name = "weakproxy_iter"
+path = "crate::builtins::weakproxy::weakproxy_iter"
+
+[[runtime_callable]]
+name = "weakproxy_next"
+path = "crate::builtins::weakproxy::weakproxy_next"
+
+[[runtime_callable]]
+name = "weakproxy_len"
+path = "crate::builtins::weakproxy::weakproxy_len"
+
+[[runtime_callable]]
+name = "weakproxy_int"
+path = "crate::builtins::weakproxy::weakproxy_int"
+
+[[runtime_callable]]
+name = "weakproxy_float"
+path = "crate::builtins::weakproxy::weakproxy_float"
+
+[[runtime_callable]]
+name = "weakproxy_index"
+path = "crate::builtins::weakproxy::weakproxy_index"
+
+[[runtime_callable]]
+name = "weakproxy_abs"
+path = "crate::builtins::weakproxy::weakproxy_abs"
+
+[[runtime_callable]]
+name = "weakproxy_neg"
+path = "crate::builtins::weakproxy::weakproxy_neg"
+
+[[runtime_callable]]
+name = "weakproxy_pos"
+path = "crate::builtins::weakproxy::weakproxy_pos"
+
+[[runtime_callable]]
+name = "weakproxy_invert"
+path = "crate::builtins::weakproxy::weakproxy_invert"
+
+[[runtime_callable]]
+name = "weakproxy_bytes"
+path = "crate::builtins::weakproxy::weakproxy_bytes"
+
+[[runtime_callable]]
+name = "weakproxy_reversed"
+path = "crate::builtins::weakproxy::weakproxy_reversed"
+
+[[runtime_callable]]
+name = "weakproxy_getattribute"
+path = "crate::builtins::weakproxy::weakproxy_getattribute"
+
+[[runtime_callable]]
+name = "weakproxy_setattr"
+path = "crate::builtins::weakproxy::weakproxy_setattr"
+
+[[runtime_callable]]
+name = "weakproxy_delattr"
+path = "crate::builtins::weakproxy::weakproxy_delattr"
+
+[[runtime_callable]]
+name = "weakproxy_contains"
+path = "crate::builtins::weakproxy::weakproxy_contains"
+
+[[runtime_callable]]
+name = "weakproxy_getitem"
+path = "crate::builtins::weakproxy::weakproxy_getitem"
+
+[[runtime_callable]]
+name = "weakproxy_setitem"
+path = "crate::builtins::weakproxy::weakproxy_setitem"
+
+[[runtime_callable]]
+name = "weakproxy_delitem"
+path = "crate::builtins::weakproxy::weakproxy_delitem"
+
+[[runtime_callable]]
+name = "weakproxy_eq"
+path = "crate::builtins::weakproxy::weakproxy_eq"
+
+[[runtime_callable]]
+name = "weakproxy_ne"
+path = "crate::builtins::weakproxy::weakproxy_ne"
+
+[[runtime_callable]]
+name = "weakproxy_lt"
+path = "crate::builtins::weakproxy::weakproxy_lt"
+
+[[runtime_callable]]
+name = "weakproxy_le"
+path = "crate::builtins::weakproxy::weakproxy_le"
+
+[[runtime_callable]]
+name = "weakproxy_gt"
+path = "crate::builtins::weakproxy::weakproxy_gt"
+
+[[runtime_callable]]
+name = "weakproxy_ge"
+path = "crate::builtins::weakproxy::weakproxy_ge"
+
+[[runtime_callable]]
+name = "weakproxy_add"
+path = "crate::builtins::weakproxy::weakproxy_add"
+
+[[runtime_callable]]
+name = "weakproxy_radd"
+path = "crate::builtins::weakproxy::weakproxy_radd"
+
+[[runtime_callable]]
+name = "weakproxy_iadd"
+path = "crate::builtins::weakproxy::weakproxy_iadd"
+
+[[runtime_callable]]
+name = "weakproxy_sub"
+path = "crate::builtins::weakproxy::weakproxy_sub"
+
+[[runtime_callable]]
+name = "weakproxy_rsub"
+path = "crate::builtins::weakproxy::weakproxy_rsub"
+
+[[runtime_callable]]
+name = "weakproxy_isub"
+path = "crate::builtins::weakproxy::weakproxy_isub"
+
+[[runtime_callable]]
+name = "weakproxy_mul"
+path = "crate::builtins::weakproxy::weakproxy_mul"
+
+[[runtime_callable]]
+name = "weakproxy_rmul"
+path = "crate::builtins::weakproxy::weakproxy_rmul"
+
+[[runtime_callable]]
+name = "weakproxy_imul"
+path = "crate::builtins::weakproxy::weakproxy_imul"
+
+[[runtime_callable]]
+name = "weakproxy_matmul"
+path = "crate::builtins::weakproxy::weakproxy_matmul"
+
+[[runtime_callable]]
+name = "weakproxy_rmatmul"
+path = "crate::builtins::weakproxy::weakproxy_rmatmul"
+
+[[runtime_callable]]
+name = "weakproxy_imatmul"
+path = "crate::builtins::weakproxy::weakproxy_imatmul"
+
+[[runtime_callable]]
+name = "weakproxy_mod"
+path = "crate::builtins::weakproxy::weakproxy_mod"
+
+[[runtime_callable]]
+name = "weakproxy_rmod"
+path = "crate::builtins::weakproxy::weakproxy_rmod"
+
+[[runtime_callable]]
+name = "weakproxy_imod"
+path = "crate::builtins::weakproxy::weakproxy_imod"
+
+[[runtime_callable]]
+name = "weakproxy_divmod"
+path = "crate::builtins::weakproxy::weakproxy_divmod"
+
+[[runtime_callable]]
+name = "weakproxy_rdivmod"
+path = "crate::builtins::weakproxy::weakproxy_rdivmod"
+
+[[runtime_callable]]
+name = "weakproxy_lshift"
+path = "crate::builtins::weakproxy::weakproxy_lshift"
+
+[[runtime_callable]]
+name = "weakproxy_rlshift"
+path = "crate::builtins::weakproxy::weakproxy_rlshift"
+
+[[runtime_callable]]
+name = "weakproxy_ilshift"
+path = "crate::builtins::weakproxy::weakproxy_ilshift"
+
+[[runtime_callable]]
+name = "weakproxy_rshift"
+path = "crate::builtins::weakproxy::weakproxy_rshift"
+
+[[runtime_callable]]
+name = "weakproxy_rrshift"
+path = "crate::builtins::weakproxy::weakproxy_rrshift"
+
+[[runtime_callable]]
+name = "weakproxy_irshift"
+path = "crate::builtins::weakproxy::weakproxy_irshift"
+
+[[runtime_callable]]
+name = "weakproxy_and"
+path = "crate::builtins::weakproxy::weakproxy_and"
+
+[[runtime_callable]]
+name = "weakproxy_rand"
+path = "crate::builtins::weakproxy::weakproxy_rand"
+
+[[runtime_callable]]
+name = "weakproxy_iand"
+path = "crate::builtins::weakproxy::weakproxy_iand"
+
+[[runtime_callable]]
+name = "weakproxy_xor"
+path = "crate::builtins::weakproxy::weakproxy_xor"
+
+[[runtime_callable]]
+name = "weakproxy_rxor"
+path = "crate::builtins::weakproxy::weakproxy_rxor"
+
+[[runtime_callable]]
+name = "weakproxy_ixor"
+path = "crate::builtins::weakproxy::weakproxy_ixor"
+
+[[runtime_callable]]
+name = "weakproxy_or"
+path = "crate::builtins::weakproxy::weakproxy_or"
+
+[[runtime_callable]]
+name = "weakproxy_ror"
+path = "crate::builtins::weakproxy::weakproxy_ror"
+
+[[runtime_callable]]
+name = "weakproxy_ior"
+path = "crate::builtins::weakproxy::weakproxy_ior"
+
+[[runtime_callable]]
+name = "weakproxy_floordiv"
+path = "crate::builtins::weakproxy::weakproxy_floordiv"
+
+[[runtime_callable]]
+name = "weakproxy_rfloordiv"
+path = "crate::builtins::weakproxy::weakproxy_rfloordiv"
+
+[[runtime_callable]]
+name = "weakproxy_ifloordiv"
+path = "crate::builtins::weakproxy::weakproxy_ifloordiv"
+
+[[runtime_callable]]
+name = "weakproxy_truediv"
+path = "crate::builtins::weakproxy::weakproxy_truediv"
+
+[[runtime_callable]]
+name = "weakproxy_rtruediv"
+path = "crate::builtins::weakproxy::weakproxy_rtruediv"
+
+[[runtime_callable]]
+name = "weakproxy_itruediv"
+path = "crate::builtins::weakproxy::weakproxy_itruediv"
+
+[[runtime_callable]]
+name = "weakproxy_pow"
+path = "crate::builtins::weakproxy::weakproxy_pow"
+
+[[runtime_callable]]
+name = "weakproxy_rpow"
+path = "crate::builtins::weakproxy::weakproxy_rpow"
+
+[[runtime_callable]]
+name = "weakproxy_ipow"
+path = "crate::builtins::weakproxy::weakproxy_ipow"
+
+[[runtime_callable]]
 name = "weakref_new_method"
 path = "crate::builtins::weakref_type::weakref_new_method"
 
