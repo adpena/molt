@@ -739,10 +739,14 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
         str(LEDGER_PATH): (
             f"## Open\n\n| HF-1 | feature | retired-test `{gone}::test_gone`. "
             f"retired-test `{gone}::test_obsolete` deleted with `{owner}`. "
+            rf"retired-test `{gone}::test_pattern[a\|b]` deleted with `{owner}`. "
             f"retired-test `{old}` renamed to `{new}` with the same assertions. |\n"
         ),
         owner: "def value(): return 1\n",
         gone: (
+            "import pytest\n"
+            "@pytest.mark.parametrize('x', ['a|b'])\n"
+            "def test_pattern(x):\n    from molt.retired import value\n    assert value() == x\n"
             "def test_gone():\n    from molt.retired import value\n    assert value() == 1\n"
             "def test_unrelated():\n    pass\n"
             "def test_obsolete():\n    from molt.retired import value\n    assert value()\n"
@@ -804,6 +808,18 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
             [candidate],
             [gate] if failing else [],
         )
+
+    # A deleted command leaves no candidate unit. Only the exact parameter
+    # in the prior ruling can discharge its uncalled setup failure.
+    for pattern, expected in (
+        ("a|b", admission.Outcome.LANDED),
+        (r"a\|b", admission.Outcome.UNDECIDED),
+    ):
+        node = f"{gone}::test_pattern[{pattern}]"
+        error = admission.FailureId(FailureKind.TEST, node, "arm", None)
+        unit = admission.Unit(gate, "arm", frozenset({error}), frozenset())
+        decision = admission._compare_observations(git, base, head, {}, [unit], [], [])
+        assert decision.outcome is expected
 
     losses = frozenset([*removed, *kept, old])
     refusal = admission._compare_observations(
