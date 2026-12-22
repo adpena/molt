@@ -383,6 +383,7 @@ def compare_selection(
     """Measure the same affected work on the pinned parent, never on a moving ref."""
     from tools.molt_dev_policy import (
         PrecheckBudget,
+        changed_test_files,
         landing_gate_config,
         red_failure_gates,
         uncovered_red_failures,
@@ -437,22 +438,7 @@ def compare_selection(
         )
 
     def changed(status: str) -> set[str]:
-        return set(
-            git._run(
-                [
-                    "diff",
-                    "--no-renames",
-                    "--name-only",
-                    f"--diff-filter={status}",
-                    "-z",
-                    base,
-                    head,
-                    "--",
-                    "tests/test_*.py",
-                    "tests/**/test_*.py",
-                ]
-            ).stdout.split("\0")
-        ) - {""}
+        return changed_test_files(git, base, head, status)
 
     added = set() if approval else changed("A")
     paired_gates: dict[SelectedGate, SelectedGate] = {}

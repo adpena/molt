@@ -2010,6 +2010,26 @@ def collect_red_tests(git: Git, head: str, names: Sequence[str]) -> TestCollecti
     return TestCollection(collected.absent.union(removed), collected.broken)
 
 
+def changed_test_files(git: Git, base: str, head: str, status: str) -> set[str]:
+    """The test files ``head`` changed over ``base`` with a diff status in ``status``."""
+    return set(
+        git._run(
+            [
+                "diff",
+                "--no-renames",
+                "--name-only",
+                f"--diff-filter={status}",
+                "-z",
+                base,
+                head,
+                "--",
+                "tests/test_*.py",
+                "tests/**/test_*.py",
+            ]
+        ).stdout.split("\0")
+    ) - {""}
+
+
 def red_failure_gates(
     failures: Sequence[MainFailure], config: GateConfig, *, upstream_commit: str
 ) -> list[SelectedGate]:
@@ -2206,6 +2226,21 @@ def select_landing_gates(
         )
         if programs:
             gates.append(changed_differential_gate(programs, mode))
+    # A comparison replays each modified test file whole on the base. Run it
+    # on the candidate too, or every base pass in it lacks a partner.
+    if comparison and upstream is not None and trigger_paths is None:
+        modified = uncovered_red_failures(
+            [
+                MainFailure(FailureKind.TEST, path)
+                for path in sorted(changed_test_files(git, upstream, commit, "M"))
+            ],
+            gates,
+        )
+        gates.extend(
+            gate
+            for gate in red_failure_gates(modified, config, upstream_commit=upstream)
+            if gate not in gates
+        )
     try:
         gates = [
             replace(
