@@ -114,6 +114,20 @@ namespace/captured-alias identity, omission versus explicit None, precedence,
 keyword subclasses, callback exceptions and diagnostic rendering. A staged
 source change alone does not establish native or WASM conformance.
 
+### Published C functions
+
+A function that `public_objects.toml` publishes with a `.call` signature rejects
+a wrong argument list with the text of the parser that the pinned C function
+calls. The signature alone does not decide that text: `METH_FASTCALL` covers two
+texts. `tools/cpython_census/call_conventions.py` reads the module's method
+table and the C functions at the pinned revision, and writes
+`config/pinned_call_conventions/<module>.json`. A file covers the whole method
+table and depends on the pinned source only. The intrinsic generator refuses a
+declared signature that the C function does not have. A release without a
+captured source, and a C function that writes its own text, keep the Python
+function text; HF-1401 lists them. These files are derived state. They move to
+build-time derivation together with the other generated projections.
+
 - **Parameter kinds** (Python terminology):
   - **pos-only**: positional-only (before `/`)
   - **pos-or-kw**: positional-or-keyword

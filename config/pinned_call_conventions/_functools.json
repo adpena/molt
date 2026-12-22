@@ -1,0 +1,22 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "_functools",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Modules/_functoolsmodule.c": "a6d1b83984bcfa5cc4e3c63ea1fbb3ddbea2901e", "Modules/clinic/_functoolsmodule.c.h": "9c79e6430413bf830856992bd685ed5edb70d5e2"},
+   "functions": {
+    "cmp_to_key": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["mycmp"]}],
+    "reduce": [{"convention": "unpack_tuple", "minimum": 2, "maximum": 3}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Modules/_functoolsmodule.c": "1ab230218124a46096c8508ac0f299f1db075503", "Modules/clinic/_functoolsmodule.c.h": "5f350c864f057b09440c4fea4cc1c3fc04ab697d"},
+   "functions": {
+    "cmp_to_key": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["mycmp"]}],
+    "reduce": [{"convention": "keywords", "minimum": 2, "maximum": 3, "keywords": ["", "", "initial"]}]
+   }
+  }
+ }
+}

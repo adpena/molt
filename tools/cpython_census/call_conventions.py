@@ -2,9 +2,11 @@
 
 A builtin's argument-count text comes from the parser its C function calls, not
 from its signature: `METH_FASTCALL` alone covers two texts. `capture` reads the
-module's method table and the C function it names in a checkout at the pinned
-revision and writes `config/public_call_conventions.json`. `load_conventions`
-reads that file and refuses a declared signature that CPython does not have.
+module's whole method table and the C functions it names in checkouts at the
+pinned revisions, and writes one file for each module. A file depends on the
+pinned source only, so two changes that add public rows merge without a new
+capture. `load_conventions` reads the files and refuses a declared signature
+that CPython does not have.
 """
 
 from __future__ import annotations
@@ -34,8 +36,8 @@ from tools.public_objects import (  # noqa: E402
     load_public_objects,
 )
 
-RECEIPT = _REPO_ROOT / "config/public_call_conventions.json"
-SCHEMA = "molt.public-call-conventions.v1"
+RECEIPTS = _REPO_ROOT / "config/pinned_call_conventions"
+SCHEMA = "molt.pinned-call-conventions.v1"
 COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_PROOF")
 
 
@@ -175,8 +177,8 @@ _ENTRY = re.compile(
 )
 
 
-def _table_entries(text: str, table: str, name: str) -> set[tuple[str, str]]:
-    """Every (C function, flags) variant that the table gives to `name`."""
+def _table_entries(text: str, table: str) -> dict[str, set[tuple[str, str]]]:
+    """Each name of the table to its (C function, flags) variants."""
     declaration = re.search(
         rf"\bPyMethodDef\s+{re.escape(table)}\s*\[\]\s*=\s*\{{", text
     )
@@ -187,11 +189,12 @@ def _table_entries(text: str, table: str, name: str) -> set[tuple[str, str]]:
         body += "\n".join(
             re.findall(rf"^#\s*define {macro}\b((?:[^\n]*\\\n)*[^\n]*)", text, re.M)
         ).replace("\\\n", " ")
-    return {
-        (re.findall(r"\w+", entry["target"])[-1], re.sub(r"\s", "", entry["flags"]))
-        for entry in _ENTRY.finditer(body)
-        if entry["name"] == name
-    }
+    entries: dict[str, set[tuple[str, str]]] = {}
+    for entry in _ENTRY.finditer(body):
+        function = re.findall(r"\w+", entry["target"])[-1]
+        flags = re.sub(r"\s", "", entry["flags"])
+        entries.setdefault(entry["name"], set()).add((function, flags))
+    return entries
 
 
 def _function_bodies(text: str, function: str) -> list[str]:
@@ -255,105 +258,141 @@ def _pinned_text(root: Path, relative: str, blobs: dict[str, str]) -> str:
     return _without_comments((root / relative).read_text(encoding="utf-8"))
 
 
-def _capture_release(root: Path, minor: int, revision: str) -> dict:
+def _shape_row(shape: CallShape) -> dict:
+    row: dict = {"convention": shape.convention.value}
+    if shape.minimum is not None:
+        row |= {"minimum": shape.minimum, "maximum": shape.maximum}
+    if shape.keywords:
+        row["keywords"] = list(shape.keywords)
+    return row
+
+
+def _capture_release(root: Path, revision: str, wanted: set[str]) -> dict[str, dict]:
+    """Each wanted module that the release defines to its parsers."""
     head = _git(root, "rev-parse", "HEAD")
     if head != revision:
         raise ValueError(f"{root} is at {head}, not at the pin {revision}")
-    rows = public_rows(minor)
-    wanted = {module for module, _, _ in rows.values()}
-    owners: dict[str, tuple[Path, str]] = {}
+    modules: dict[str, dict] = {}
     for directory in ("Modules", "Python"):
         for path in sorted((root / directory).glob("*.c")):
             text = path.read_text(encoding="utf-8")
             if "PyModuleDef" not in text:
                 continue
-            text = _without_comments(text)
-            for module, table in _module_methods(text).items():
-                if module in wanted:
-                    if module in owners:
-                        raise ValueError(f"two C definitions of module {module}")
-                    owners[module] = (path, table)
-    if wanted - owners.keys():
-        raise ValueError(f"no C definition of {sorted(wanted - owners.keys())}")
-    blobs: dict[str, str] = {}
-    sources = {}
-    for module, (path, table) in owners.items():
-        text = _pinned_text(root, path.relative_to(root).as_posix(), blobs)
-        clinic = path.parent / "clinic" / f"{path.name}.h"
-        if clinic.is_file():
-            text += "\n" + _pinned_text(
-                root, clinic.relative_to(root).as_posix(), blobs
-            )
-        sources[module] = (text, table)
-    captured = {}
-    for runtime, (module, name, _signature) in sorted(rows.items()):
-        text, table = sources[module]
-        shapes = {
-            _shape(body, flags)
-            for function, flags in _table_entries(text, table, name)
-            for body in _function_bodies(text, function)
-        }
-        if len({shape.convention for shape in shapes}) != 1:
-            raise ValueError(f"{module}.{name}: no single convention in {shapes}")
-        captured[runtime] = [
-            {
-                "convention": shape.convention.value,
-                **(
-                    {"minimum": shape.minimum, "maximum": shape.maximum}
-                    if shape.minimum is not None
-                    else {}
-                ),
-                **({"keywords": list(shape.keywords)} if shape.keywords else {}),
-            }
-            for shape in sorted(shapes, key=repr)
+            for module, table in _module_methods(_without_comments(text)).items():
+                if module not in wanted:
+                    continue
+                if module in modules:
+                    raise ValueError(f"two C definitions of module {module}")
+                blobs: dict[str, str] = {}
+                source = _pinned_text(root, path.relative_to(root).as_posix(), blobs)
+                clinic = path.parent / "clinic" / f"{path.name}.h"
+                if clinic.is_file():
+                    source += "\n" + _pinned_text(
+                        root, clinic.relative_to(root).as_posix(), blobs
+                    )
+                functions = {}
+                for name, variants in sorted(_table_entries(source, table).items()):
+                    shapes = {
+                        _shape(body, flags)
+                        for function, flags in variants
+                        for body in _function_bodies(source, function)
+                    } or {CallShape(CallConvention.OWN_TEXT)}
+                    functions[name] = [
+                        _shape_row(shape) for shape in sorted(shapes, key=repr)
+                    ]
+                modules[module] = {
+                    "revision": revision,
+                    "blobs": blobs,
+                    "functions": functions,
+                }
+    return modules
+
+
+def render(module: str, releases: Mapping[str, dict]) -> str:
+    """One function on one line, so a text merge joins by function."""
+    lines = [
+        "{",
+        f' "schema": {json.dumps(SCHEMA)},',
+        f' "module": {json.dumps(module)},',
+        ' "releases": {',
+    ]
+    for index, (release, captured) in enumerate(sorted(releases.items())):
+        functions = sorted(captured["functions"].items())
+        lines += [
+            f"  {json.dumps(release)}: {{",
+            f'   "revision": {json.dumps(captured["revision"])},',
+            f'   "blobs": {json.dumps(captured["blobs"], sort_keys=True)},',
+            '   "functions": {',
+            ",\n".join(
+                f"    {json.dumps(name)}: {json.dumps(shapes)}"
+                for name, shapes in functions
+            ),
+            "   }",
+            "  }" + ("," if index + 1 < len(releases) else ""),
         ]
+    return "\n".join([*lines, " }", "}", ""])
+
+
+def capture(roots: list[Path], modules: list[str]) -> dict[Path, str]:
+    pins = load_cpython_sources()
+    tags = {source.tag: source for source in pins.values()}
+    wanted = {path.stem for path in RECEIPTS.glob("*.json")} | set(modules)
+    for release in pins:
+        wanted |= {row[0] for row in public_rows(_minor(release)).values()}
+    releases: dict[str, dict[str, dict]] = {}
+    for root in roots:
+        source = tags.get(root.name)
+        if source is None:
+            raise ValueError(f"{root}: name the checkout after its pinned tag")
+        for module, captured in _capture_release(root, source.revision, wanted).items():
+            releases.setdefault(module, {})[source.python] = captured
+    if absent := wanted - releases.keys():
+        raise ValueError(f"no C definition of {sorted(absent)}")
     return {
-        "revision": revision,
-        "blobs": dict(sorted(blobs.items())),
-        "functions": captured,
+        RECEIPTS / f"{module}.json": render(module, captured)
+        for module, captured in releases.items()
     }
 
 
-def capture(roots: list[Path]) -> dict:
-    pins = {source.tag: source for source in load_cpython_sources().values()}
-    releases = {}
-    for root in roots:
-        source = pins.get(root.name)
-        if source is None:
-            raise ValueError(f"{root}: name the checkout after its pinned tag")
-        minor = int(source.python.split(".")[1])
-        releases[source.python] = _capture_release(root, minor, source.revision)
-    return {"schema": SCHEMA, "releases": dict(sorted(releases.items()))}
+def _minor(release: str) -> int:
+    return int(release.partition(".")[2])
 
 
-def load_conventions(
-    path: Path = RECEIPT,
-) -> Mapping[str, Mapping[str, CallConvention | None]]:
-    """Release to runtime name to convention; None for a release without a capture."""
-    document = json.loads(path.read_text(encoding="utf-8"))
-    if document.get("schema") != SCHEMA:
-        raise ValueError(f"{path}: unknown schema")
-    result: dict[str, dict[str, CallConvention | None]] = {}
-    problems = []
+def load_receipts() -> dict[str, dict[str, dict]]:
+    """Release to module to capture; refuse a file that the tool did not write."""
     pins = load_cpython_sources()
-    if document["releases"].keys() - pins.keys():
-        raise ValueError(f"{path}: a release has no pin")
-    for release, pin in pins.items():
-        rows = public_rows(int(release.split(".")[1]))
-        captured = document["releases"].get(release)
+    result: dict[str, dict[str, dict]] = {}
+    for path in sorted(RECEIPTS.glob("*.json")):
+        text = path.read_text(encoding="utf-8")
+        document = json.loads(text)
+        module, releases = document["module"], document["releases"]
+        if path.stem != module or text != render(module, releases):
+            raise ValueError(f"{path}: capture it again")
+        for release, captured in releases.items():
+            if release not in pins or captured["revision"] != pins[release].revision:
+                raise ValueError(
+                    f"{path}: {release} is not at its pin; capture it again"
+                )
+            result.setdefault(release, {})[module] = captured
+    return result
+
+
+def load_conventions() -> Mapping[str, Mapping[str, CallConvention | None]]:
+    """Release to runtime name to convention; None for a release without a capture."""
+    result: dict[str, dict[str, CallConvention | None]] = {}
+    receipts = load_receipts()
+    problems = []
+    for release in load_cpython_sources():
+        rows = public_rows(_minor(release))
+        captured = receipts.get(release)
         if captured is None:
             result[release] = dict.fromkeys(rows)
             continue
-        if captured["revision"] != pin.revision:
-            raise ValueError(f"{path}: {release} is not at its pin; capture it again")
-        functions = captured["functions"]
-        if functions.keys() != rows.keys():
-            raise ValueError(
-                f"{path}: {release} needs a new capture for "
-                f"{sorted(functions.keys() ^ rows.keys())}"
-            )
         result[release] = {}
         for runtime, (module, name, signature) in rows.items():
+            if module not in captured:
+                problems.append(f"{module} on {release} has no capture")
+                continue
             shapes = [
                 CallShape(
                     CallConvention(row["convention"]),
@@ -361,13 +400,16 @@ def load_conventions(
                     row.get("maximum"),
                     tuple(row.get("keywords", ())),
                 )
-                for row in functions[runtime]
+                for row in captured[module]["functions"].get(name, ())
             ]
-            if not any(shape.admits(signature) for shape in shapes):
+            if len({shape.convention for shape in shapes}) != 1 or not any(
+                shape.admits(signature) for shape in shapes
+            ):
                 problems.append(
                     f"{runtime}: {module}.{name} on {release} is {shapes}, "
                     f"not {signature}"
                 )
+                continue
             result[release][runtime] = shapes[0].convention
     if problems:
         raise ValueError(
@@ -379,15 +421,13 @@ def load_conventions(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", nargs="+", type=Path, metavar="CHECKOUT")
+    parser.add_argument("--module", action="append", default=[])
     arguments = parser.parse_args(argv)
     if arguments.capture:
-        RECEIPT.write_text(
-            json.dumps(
-                capture([root.resolve() for root in arguments.capture]), indent=2
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        RECEIPTS.mkdir(exist_ok=True)
+        roots = [root.resolve() for root in arguments.capture]
+        for path, text in capture(roots, arguments.module).items():
+            path.write_text(text, encoding="utf-8")
     load_conventions()
     return 0
 

@@ -19,7 +19,7 @@ class BuiltinBindingPolicy(IntEnum):
     # constructor protocols (tags 2 through 6); identity is generated for Rust.
     CLINIC_NAMED = 1
     POSITIONAL_RANGE = 7
-    # Derived from the pinned C function (config/public_call_conventions.json).
+    # Derived from the pinned C function (config/pinned_call_conventions).
     PARSE_STACK = 8
     VARIADIC = 9
     UNPACK_TUPLE = 10

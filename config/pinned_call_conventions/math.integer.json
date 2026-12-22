@@ -1,0 +1,18 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "math.integer",
+ "releases": {
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Modules/clinic/mathintegermodule.c.h": "29c2a0ac902ea39fea07bfd91f3620982f14a49a", "Modules/mathintegermodule.c": "6d35c825349e45145a6a5b45cea1a3cab3ec5f69"},
+   "functions": {
+    "comb": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "factorial": [{"convention": "one_object"}],
+    "gcd": [{"convention": "variadic"}],
+    "isqrt": [{"convention": "one_object"}],
+    "lcm": [{"convention": "variadic"}],
+    "perm": [{"convention": "positional", "minimum": 1, "maximum": 2}]
+   }
+  }
+ }
+}
