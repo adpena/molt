@@ -5,7 +5,7 @@
 
 ## Policy
 - Every stdlib module and submodule has exactly one status, derived from its own source and its proven imports by `src/molt/stdlib_intrinsic_policy.py`.
-- Intrinsic status rests on the intrinsics a module reads, not on the ones it requires. A module reads an intrinsic when it loads or exports the module-level name bound to it, requires it inside a function or class body, consumes it in an expression, or another stdlib module imports that private binding by name.
+- Intrinsic status rests on the intrinsics a module reads, not on the ones it requires. A module reads an intrinsic when it loads or exports the module-level name bound to it (a public name, an `__all__` entry or the name `public_objects.toml` registers for it), requires it inside a function or class body, consumes it in an expression, or another stdlib module imports that private binding by name.
 - A requirement nothing reads is a gate failure, never backing: a discarded `_require_intrinsic(...)` statement or a private binding no module loads. Intrinsics that exist only to make a module count (readiness anchors) are not admitted.
 - Intrinsic resolver calls must name a literal `molt_*` intrinsic directly. Name wrappers are rejected because they hide reads from the audit; callable validation may wrap the resolved value.
 - `intrinsic-backed`: reads intrinsics and is attested as full CPython 3.12+ coverage. `intrinsic-partial`: reads intrinsics without that attestation, or carries a stdlib progress marker.
@@ -17,9 +17,9 @@
 - Each audit scan reports all failed gates. `--json-out` preserves diagnostics on failure and marks incomplete analysis explicitly; `--update-doc` publishes this document only after all gates pass.
 
 ## Progress Summary (Generated)
-- Total audited modules: `785`
+- Total audited modules: `786`
 - `intrinsic-backed`: `16`
-- `intrinsic-partial`: `34`
+- `intrinsic-partial`: `35`
 - `intrinsic-support`: `0`
 - `python-compiled`: `735`
 - `stub`: `0`
@@ -119,6 +119,7 @@
 - `fcntl`
 - `gc`
 - `marshal`
+- `posix`
 - `sys`
 - `typing_extensions`
 - `unicodedata`
