@@ -227,3 +227,7 @@ print("cycle collected", probe() is None, queue() is None)
 big = deque(range(1000))
 big.rotate(333)
 print("big", big[0], big[999], sum(big), len(big), big.index(332))
+# CPython names the type by tp_name; the subclass has no module in it.
+attempt("object new", lambda: object.__new__(deque))
+attempt("object new subclass", lambda: object.__new__(Sub))
+print("own new", deque.__new__(deque, 5), type(deque.__new__(Sub)) is Sub)

@@ -5,6 +5,7 @@
 
 import _weakref
 import gc
+import _collections
 from _collections import OrderedDict, defaultdict
 
 
@@ -168,3 +169,16 @@ probe = _weakref.ref(node)
 del node
 gc.collect()
 print("cycle collected", probe() is None)
+
+names = sorted(name for name in vars(_collections) if name[:2] != "__")
+print("names", names, hasattr(_collections, "__all__"))
+# The types are spelled out: a name read at run time would open every attribute.
+for kind in (
+    OrderedDict,
+    defaultdict,
+    _collections.deque,
+    _collections._deque_iterator,
+    _collections._deque_reverse_iterator,
+    _collections._tuplegetter,
+):
+    attempt(repr(kind), lambda: object.__new__(kind))
