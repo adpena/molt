@@ -2155,7 +2155,7 @@ impl OwnerSession {
             let root = roots
                 .stdlib()
                 .ok_or("SDK search requires the selected stdlib root")?;
-            apply_sdk_search(&mut search, root, policy, target)?;
+            apply_sdk_search(&mut search, root, policy, target, &roots)?;
         }
         let absent = absent_sdk_roots(target)?;
         for alias in &input.aliases {
@@ -2735,6 +2735,7 @@ fn apply_sdk_search(
     sdk: &Path,
     policy: &wire::ProgramSdkSearch,
     target: TargetMinor,
+    roots: &RootTable,
 ) -> Result<(), String> {
     let toolchain = module_name(&policy.toolchain_package)?;
     let tests = module_name(&policy.regression_package)?;
@@ -2786,6 +2787,22 @@ fn apply_sdk_search(
         .parent()
         .and_then(Path::parent)
         .ok_or("SDK is missing its toolchain source directory")?;
+    // An automatic project src can coincide with the compiler distribution.
+    // Only an independently admitted external directory (e.g. site-packages)
+    // supplies unrelated packages. Neither grants the compiler's children.
+    let subtree = |name| (name, SearchExtent::Subtree);
+    let mut program_first = plan.default_roots().to_vec();
+    program_first.retain(|root| root != sources);
+    match roots
+        .index_of(sources)
+        .map(|index| roots.root(index))
+        .transpose()?
+    {
+        Some((wire::ProgramRootKind::External, _)) => plan
+            .restrict_packages([subtree(toolchain.clone())], program_first.clone())
+            .map_err(|error| error.to_string())?,
+        _ => plan.remove_default_root(sources),
+    }
     let mut sdk_first = vec![sdk.to_path_buf()];
     sdk_first.extend(
         plan.default_roots()
@@ -2793,17 +2810,12 @@ fn apply_sdk_search(
             .filter(|root| *root != sdk)
             .cloned(),
     );
-    let mut program_first: Vec<_> = plan
-        .default_roots()
-        .iter()
-        .filter(|root| *root != sources)
-        .cloned()
-        .collect();
     program_first.push(sources.to_path_buf());
-    let subtree = |name| (name, SearchExtent::Subtree);
-    let members = module_names(&policy.toolchain_members)?;
-    let allowed = std::iter::once((toolchain.clone(), SearchExtent::Module))
-        .chain(members.iter().map(|member| subtree(toolchain.join(member))));
+    let allowed = std::iter::once((toolchain.clone(), SearchExtent::Module)).chain(
+        module_names(&policy.guest_sources)?
+            .into_iter()
+            .map(subtree),
+    );
     let without_sdk: Vec<_> = plan
         .default_roots()
         .iter()

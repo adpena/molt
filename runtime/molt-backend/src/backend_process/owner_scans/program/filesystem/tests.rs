@@ -1363,18 +1363,55 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
     }
     fs::write(project.join("process_support.py"), "pass\n").unwrap();
 
-    let mut plan = SearchPlan::new(vec![project.clone(), legacy.clone(), sdk.clone()]);
+    // A checkout can offer both the distribution and the program's src.
+    // Its independently packaged libraries remain available, its host
+    // startup module and undeclared compiler internals do not.
+    fs::create_dir(tools.join("unpublished")).unwrap();
+    fs::write(tools.join("unpublished/__init__.py"), "pass\n").unwrap();
+    fs::create_dir(tools.join("library")).unwrap();
+    fs::write(tools.join("library/__init__.py"), "pass\n").unwrap();
+    fs::write(tools.join("library/member.py"), "pass\n").unwrap();
+    fs::write(tools.join("startup.py"), "pass\n").unwrap();
+    let mut plan = SearchPlan::new(vec![
+        project.clone(),
+        tools.clone(),
+        legacy.clone(),
+        sdk.clone(),
+    ]);
     let policy = wire::ProgramSdkSearch {
         stdlib_modules: vec!["sealed".into()],
         extension_modules: vec!["optional".into()],
         toolchain_package: "distribution".into(),
-        toolchain_members: vec!["public".into()],
+        guest_sources: vec!["distribution.public".into(), "library".into()],
         regression_package: "suite".into(),
         regression_data: "suite.fixtures".into(),
         use_checkout_tests: false,
     };
     let target = TargetMinor::Py315;
-    apply_sdk_search(&mut plan, &sdk, &policy, target).unwrap();
+    let distribution = |kind| {
+        RootTable::new(&[wire::ProgramRoot {
+            path: tools.to_str().unwrap().into(),
+            kind,
+        }])
+        .unwrap()
+    };
+    let mut installed = plan.clone();
+    apply_sdk_search(
+        &mut installed,
+        &sdk,
+        &policy,
+        target,
+        &distribution(wire::ProgramRootKind::External),
+    )
+    .unwrap();
+    apply_sdk_search(
+        &mut plan,
+        &sdk,
+        &policy,
+        target,
+        &distribution(wire::ProgramRootKind::Program),
+    )
+    .unwrap();
     fs::write(package.join("__init__.py"), "pass\n").unwrap();
     fs::write(package.join("public.py"), "pass\n").unwrap();
     fs::write(package.join("private.py"), "pass\n").unwrap();
@@ -1386,7 +1423,28 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
         file,
         is_package: false,
     };
+    let site = resolver.search_plan(&installed);
+    assert_eq!(
+        site.resolve("startup").unwrap(),
+        source(tools.join("startup.py"))
+    );
+    assert_eq!(
+        site.resolve("distribution.private").unwrap(),
+        FilesystemProvider::Absent
+    );
     let search = resolver.search_plan(&plan);
+    assert_eq!(
+        search.resolve("unpublished").unwrap(),
+        FilesystemProvider::Absent
+    );
+    assert_eq!(
+        search.resolve("startup").unwrap(),
+        FilesystemProvider::Absent
+    );
+    assert_eq!(
+        search.resolve("library.member").unwrap(),
+        source(tools.join("library/member.py"))
+    );
     assert_eq!(
         search.resolve("distribution").unwrap(),
         FilesystemProvider::Source {

@@ -108,7 +108,7 @@ impl fmt::Display for LookupError {
 #[derive(Clone, Copy, Debug)]
 struct RootOrder(usize);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SearchExtent {
     Module,
     Subtree,
@@ -120,7 +120,7 @@ pub enum SearchExtent {
 #[derive(Clone, Debug)]
 pub struct SearchPlan {
     default: Vec<PathBuf>,
-    packages: BTreeMap<ModuleName, (RootOrder, SearchExtent)>,
+    packages: BTreeMap<(ModuleName, SearchExtent), RootOrder>,
     orders: Vec<Vec<PathBuf>>,
     aliases: Vec<(ModuleName, PathBuf)>,
     withheld: BTreeSet<ModuleName>,
@@ -149,12 +149,18 @@ impl SearchPlan {
         self.withheld.iter()
     }
 
+    /// Scope a directory before deriving per-package orders. Its files
+    /// remain addressable by the explicit scopes that own them.
+    pub fn remove_default_root(&mut self, directory: &Path) {
+        self.default.retain(|root| root != directory);
+    }
+
     pub fn default_roots(&self) -> &[PathBuf] {
         &self.default
     }
 
     pub fn package_roots(&self) -> impl Iterator<Item = (&str, SearchExtent, &[PathBuf])> {
-        self.packages.iter().map(|(name, (order, extent))| {
+        self.packages.iter().map(|((name, extent), order)| {
             (name.as_str(), *extent, self.orders[order.0].as_slice())
         })
     }
@@ -288,12 +294,14 @@ impl SearchPlan {
         let order = RootOrder(self.orders.len());
         self.orders.push(roots);
         for (scope, extent) in names {
-            match self.packages.entry(scope) {
+            match self.packages.entry((scope, extent)) {
                 std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert((order, extent));
+                    slot.insert(order);
                 }
                 std::collections::btree_map::Entry::Occupied(slot) => {
-                    return Err(LookupError::InvalidPackageRule(slot.key().as_str().into()));
+                    return Err(LookupError::InvalidPackageRule(
+                        slot.key().0.as_str().into(),
+                    ));
                 }
             }
         }
@@ -463,7 +471,7 @@ impl FilesystemResolver {
             packages: plan
                 .packages
                 .iter()
-                .map(|(name, order)| (name.as_str(), *order))
+                .map(|((name, extent), order)| ((name.as_str(), *extent), *order))
                 .collect(),
             orders: plan.orders.iter().map(|roots| self.search(roots)).collect(),
             aliases: plan
@@ -493,7 +501,7 @@ impl FilesystemResolver {
 
 pub struct PlannedSearch<'db> {
     default: FilesystemSearch<'db>,
-    packages: BTreeMap<&'db str, (RootOrder, SearchExtent)>,
+    packages: BTreeMap<(&'db str, SearchExtent), RootOrder>,
     orders: Vec<FilesystemSearch<'db>>,
     aliases: BTreeMap<&'db str, FilesystemSearch<'db>>,
     withheld: BTreeSet<&'db str>,
@@ -535,13 +543,16 @@ impl PlannedSearch<'_> {
         if matches!(alias, FilesystemProvider::Source { .. }) {
             return Ok(alias);
         }
-        let standard = package_prefixes(name)
-            .find_map(|scope| {
-                self.packages
-                    .get(scope)
-                    .filter(|(_, extent)| scope == name || *extent == SearchExtent::Subtree)
+        // A package initializer can have a narrower grant than its children
+        // or vice versa. An exact grant never admits any descendant.
+        let standard = self
+            .packages
+            .get(&(name, SearchExtent::Module))
+            .or_else(|| {
+                package_prefixes(name)
+                    .find_map(|scope| self.packages.get(&(scope, SearchExtent::Subtree)))
             })
-            .map(|(order, _)| &self.orders[order.0])
+            .map(|order| &self.orders[order.0])
             .unwrap_or(&self.default)
             .resolve(name)?;
         Ok(

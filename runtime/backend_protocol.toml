@@ -17,7 +17,7 @@
 # operation, ...) are still hand-written on both sides; HF-994 migrates them
 # here. A compile job is already a schema type (`CompileJobRequest`).
 
-version = 53
+version = 54
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -807,7 +807,8 @@ fields = [
   { name = "stdlib_modules", type = "[str]" },
   { name = "extension_modules", type = "[str]" },
   { name = "toolchain_package", type = "str" },
-  { name = "toolchain_members", type = "[str]" },
+  # Fully qualified module or package roots shipped for guest use.
+  { name = "guest_sources", type = "[str]" },
   { name = "regression_package", type = "str" },
   { name = "regression_data", type = "str" },
   { name = "use_checkout_tests", type = "bool" },

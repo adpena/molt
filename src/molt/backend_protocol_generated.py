@@ -911,7 +911,7 @@ class ProgramSdkSearch(
     stdlib_modules: tuple[str, ...]
     extension_modules: tuple[str, ...]
     toolchain_package: str
-    toolchain_members: tuple[str, ...]
+    guest_sources: tuple[str, ...]
     regression_package: str
     regression_data: str
     use_checkout_tests: bool

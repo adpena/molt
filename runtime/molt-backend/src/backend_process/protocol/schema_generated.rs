@@ -933,7 +933,7 @@ pub(crate) struct ProgramSdkSearch {
     pub(crate) stdlib_modules: Vec<String>,
     pub(crate) extension_modules: Vec<String>,
     pub(crate) toolchain_package: String,
-    pub(crate) toolchain_members: Vec<String>,
+    pub(crate) guest_sources: Vec<String>,
     pub(crate) regression_package: String,
     pub(crate) regression_data: String,
     pub(crate) use_checkout_tests: bool,

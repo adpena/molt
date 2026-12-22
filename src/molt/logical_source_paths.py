@@ -10,7 +10,7 @@ module's source location in an emitted artifact.
   reports the file it imported. Moving the program changes its paths, as it
   does under CPython.
 - A toolchain-owned module (a file of the compiler's own ``molt`` package: the
-  bundled stdlib, ``molt.gpu``, ``molt.lib`` and ``molt`` itself) reports its
+  bundled stdlib, ``molt.gpu``, ``molt._version`` and ``molt`` itself) reports its
   place in that package below ``TOOLCHAIN_ROOT``, not the checkout, worktree or
   installed distribution that holds it. rustc reports
   ``/rustc/<commit>/library/...`` for std in the same way, and Go's
@@ -57,7 +57,7 @@ def is_stdlib_logical_path(path: str) -> bool:
 class ToolchainPackageRoot:
     """The resolved ``molt`` package directory of one compiler's sources.
 
-    Every module file inside it (the bundled stdlib, ``molt.gpu``, ``molt.lib``
+    Every module file inside it (the bundled stdlib, ``molt.gpu``, ``molt._version``
     and the ``molt`` package itself) is toolchain-owned. The CLI builds this
     once per module graph (``molt.cli.module_resolution``).
     """

@@ -3627,6 +3627,16 @@ stdlib coverage matrix records compatibility results. The graph must retain
 the negative lookup when an optional SDK provider is absent. Provider
 insertion and withdrawal must invalidate the affected import even when the
 application source is unchanged.
+Protocol 58 uses the distribution's runtime-owned source declarations for
+guest lookup. The compiler package grants its initializer. Each fully
+qualified guest source grants its own subtree, including sibling libraries.
+These are lookup permissions. Only a demand admits a provider. Remove the
+distribution directory from automatic project search before deriving SDK
+orders. A shared external site-packages root still serves unrelated packages.
+A module scope takes precedence over a subtree at the same name, so granting
+the initializer never exposes private children. Both scopes enter the
+resolver identity. Program packages keep precedence over toolchain sources.
+
 Protected package roots apply to the complete package, including absent
 children. A native artifact, runtime-supplied module or target exclusion can
 satisfy the existing catalog without opening a source path. For an installed

@@ -406,8 +406,8 @@ def _filesystem_inputs(
             stdlib_modules=tuple(sorted(stdlib_allowlist)),
             extension_modules=tuple(sorted(CPYTHON_C_MODULES[target_python.short])),
             toolchain_package="molt",
-            toolchain_members=tuple(
-                root.name
+            guest_sources=tuple(
+                ".".join(root.relative_to(toolchain_sources).with_suffix("").parts)
                 for root in _module_resolution._runtime_owned_module_roots(stdlib_root)
             ),
             regression_package="test",
