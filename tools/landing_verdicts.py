@@ -187,7 +187,7 @@ class RetirementRefusal(StrEnum):
     AMBIGUOUS = "conflicting retirement proofs"
     NO_REASON = "row lacks an approved deletion or rename reason"
     BROKEN = "file did not collect"
-    PRESENT = "case still collects but did not pass on the original command and cell"
+    NOT_COMPARED = "NOT COMPARED: case still collects without a result on the original command and cell"
     REPLACEMENT = "replacement did not pass on the original command and cell"
 
 
@@ -209,7 +209,7 @@ def absent_tests(
     outcomes: dict[str, Retirement | RetirementRefusal] = {
         name: RetirementRefusal.BROKEN
         if name.partition("::")[0] in collected.broken
-        else RetirementRefusal.PRESENT
+        else RetirementRefusal.NOT_COMPARED
         for name in missing_passes - absent
     }
     if not absent:
@@ -564,7 +564,7 @@ def _compare_observations(
             for name, reason in sorted(refused.items())
         ]
         return Decision(
-            Outcome.UNDECIDED, "unproved test retirements:\n" + "\n".join(reasons)
+            Outcome.UNDECIDED, "incomplete test comparison:\n" + "\n".join(reasons)
         )
 
     absent = {

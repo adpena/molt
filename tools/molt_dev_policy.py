@@ -526,6 +526,7 @@ class GateConfig:
     # The revision the change applies to; with it, presubmit refines a touched
     # module to the definitions the change touches (``direct_readers``).
     change_base: str | None = None
+    comparison: bool = False
     # Mechanical repairs, in order; `land` applies them before its precheck.
     repair: list[str] = field(default_factory=list)
     # One graph selection per request: the gates it selects and the receipt
@@ -712,6 +713,7 @@ class GateConfig:
             mode,
             tuple(recent_failures),
             self.change_base,
+            self.comparison,
             self.selection,
         )
         if key not in self._graph_selections:
@@ -747,6 +749,7 @@ class GateConfig:
             foreign_cells=self.foreign_cells(*(self.selection or ())),
             controller_foreign=self.foreign_cells(),
             base=self.change_base,
+            comparison=self.comparison,
             observations=(
                 ObservedTestInputs(
                     observation_directory(
@@ -2108,6 +2111,7 @@ def select_landing_gates(
     diff_base: str | None = None,
     trigger_paths: list[str] | None = None,
     fail_fast: bool = True,
+    comparison: bool = False,
     execution: tuple[ExecutionIdentity, ...] | None = None,
 ) -> tuple[str, GateConfig, list[str], list[SelectedGate], list[GateRule]]:
     """The policy, touched paths and bound gates of ``commit`` over ``upstream``.
@@ -2149,6 +2153,7 @@ def select_landing_gates(
     # The selected commit's tree, read through Git objects: what executes.
     config.dependency_graph = lambda: cached_graph(repo, commit=commit)
     config.fail_fast = fail_fast
+    config.comparison = comparison
     # Postsubmit (no upstream) selects every tracked input; nothing to refine.
     config.change_base = upstream
 

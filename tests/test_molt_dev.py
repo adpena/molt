@@ -819,7 +819,8 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     assert old not in refusal.detail
     assert f"{removed[0]}: row lacks an approved" in refusal.detail
     assert all(f"{node}: no retired-test row" in refusal.detail for node in removed[1:])
-    assert f"{kept[0]}: case still collects" in refusal.detail
+    assert f"{kept[0]}: NOT COMPARED" in refusal.detail
+    assert compare(new, None, failing=True).outcome is admission.Outcome.REFUSED
     assert f"{kept[1]}: file did not collect" in refusal.detail
 
     assert compare(removed[0], new).outcome is admission.Outcome.UNDECIDED

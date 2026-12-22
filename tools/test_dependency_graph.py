@@ -2681,6 +2681,7 @@ def graph_selection(
     controller_foreign: frozenset[str] = frozenset(),
     observations: ObservedTestInputs | None = None,
     base: str | None = None,
+    comparison: bool = False,
 ) -> GraphSelection:
     """``base``, the revision the change applies to, lets presubmit refine a
     changed module to the definitions it touches (``direct_readers``)."""
@@ -2708,7 +2709,13 @@ def graph_selection(
                 for target in readers.data_readers
                 if "::" in target and target in recent_nodes
             )
-            own = frozenset(readers.importers)
+            # Comparison replays this selection on the parent. An edited
+            # file may have lost nodes, so collect the entire file on both
+            # sides, keeping node precision for readers outside the diff.
+            own = frozenset(
+                target.partition("::")[0] if comparison else target
+                for target in readers.importers
+            )
             selected = tuple(
                 dict.fromkeys(
                     (

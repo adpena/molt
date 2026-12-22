@@ -367,7 +367,11 @@ fall into groups of at most two. Each stride closes under its own guard.
 Every attempt recollects the base, and every executed stride checks the
 same inventory digest. All strides must report before comparison. The
 5,400 second deadline applies to each attempt.
-Include the base tests of deleted files and the old cases in edited files.
+Build one selection for both sides. In comparison, select each edited test
+file in full before grouping graph targets into commands. Only the base
+runs deleted files. A case still collected without a matching execution
+is NOT COMPARED and blocks admission. Only an absent ID can enter the
+retirement proof. Outside comparison, keep isolated body selection.
 An unrelated postsubmit failure does not expand the selection. Main moving
 invalidates the comparison.
 
