@@ -53,7 +53,7 @@ pub(crate) unsafe fn alloc_instance_for_class(_py: &PyToken<'_>, class_ptr: *mut
             || classes.is_weak_proxy_class(class_bits)
             || class_bits == classes.encoding_map
     }) {
-        let name = class_name_for_error(class_bits);
+        let name = crate::builtins::classes::class_tp_name_text(_py, class_bits);
         return raise_exception::<_>(
             _py,
             BuiltinExc::TypeError,

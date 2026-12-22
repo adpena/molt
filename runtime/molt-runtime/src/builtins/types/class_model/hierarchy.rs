@@ -80,7 +80,7 @@ pub(crate) fn prepare_class_base_layout(
                 return Err(());
             }
             if crate::object::class_is_not_base(_py, base_ptr) {
-                let name = class_name_for_error(base);
+                let name = crate::builtins::classes::class_tp_name_text(_py, base);
                 raise_exception::<()>(
                     _py,
                     BuiltinExc::TypeError,

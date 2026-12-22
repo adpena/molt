@@ -784,8 +784,7 @@ fn hash_frozenset(_py: &PyToken<'_>, ptr: *mut u8) -> i64 {
 }
 
 fn hash_unhashable(_py: &PyToken<'_>, obj: MoltObject) -> i64 {
-    let name = crate::builtins::classes::class_tp_name(_py, type_of_bits(_py, obj.bits()));
-    let name = String::from_utf8_lossy(&name);
+    let name = crate::builtins::classes::class_tp_name_text(_py, type_of_bits(_py, obj.bits()));
     let msg = format!("unhashable type: '{name}'");
     raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
     -1

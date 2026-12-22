@@ -1596,6 +1596,11 @@ pub(crate) fn class_tp_name(py: &PyToken<'_>, class_bits: u64) -> Vec<u8> {
         .unwrap_or_else(|| format_class_name_bytes(class_bits))
 }
 
+/// [`class_tp_name`] as text for a message.
+pub(crate) fn class_tp_name_text(py: &PyToken<'_>, class_bits: u64) -> String {
+    String::from_utf8_lossy(&class_tp_name(py, class_bits)).into_owned()
+}
+
 /// CPython's `%T` (`_PyType_GetFullyQualifiedName`): a static type shows its
 /// `tp_name`; a heap type shows `module.qualname`, without the module when it
 /// is `builtins`, `__main__` or not a str. Bytes, so a lone surrogate stays.
