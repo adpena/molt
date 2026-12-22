@@ -7,6 +7,7 @@ tests/differential/stdlib/_io_base_defaults.py
 tests/differential/stdlib/_io_provider_names.py
 tests/differential/stdlib/_opcode_basic.py
 tests/differential/stdlib/_weakref_proxy.py
+tests/differential/stdlib/abc_abstract_value_reads.py
 tests/differential/stdlib/abc_basic.py
 tests/differential/stdlib/abc_subclasshook_return_contract.py
 tests/differential/stdlib/abc_update_abstractmethods_intrinsic.py
