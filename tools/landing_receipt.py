@@ -38,6 +38,16 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
 
+# The pre-push hook launches this file by path, so tools/ and not the
+# repository is on sys.path until this binding.
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from tools.import_file import bind_repository_imports  # noqa: E402
+
+bind_repository_imports(__file__)
+
 SCHEMA = "molt.landing-receipt.v1"
 STORE = Path("molt") / "landing-receipts"
 # The landing queue keeps its results this long (molt_dev_queue.RESULT_DAYS).
