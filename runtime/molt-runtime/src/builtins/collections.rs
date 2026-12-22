@@ -21,12 +21,14 @@ macro_rules! attached {
     };
 }
 
+pub(crate) mod default_dict;
 pub(crate) mod deque;
 pub(crate) mod tuplegetter;
 
 /// The runtime holds one reference to each class once a program asks for it.
 #[derive(Default)]
 pub(crate) struct CollectionsRuntimeState {
+    default_dict: AtomicU64,
     deque: AtomicU64,
     deque_iterator: AtomicU64,
     deque_reverse_iterator: AtomicU64,
@@ -34,8 +36,9 @@ pub(crate) struct CollectionsRuntimeState {
 }
 
 impl CollectionsRuntimeState {
-    pub(crate) fn slots(&self) -> [&AtomicU64; 4] {
+    pub(crate) fn slots(&self) -> [&AtomicU64; 5] {
         [
+            &self.default_dict,
             &self.deque,
             &self.deque_iterator,
             &self.deque_reverse_iterator,
@@ -47,6 +50,9 @@ impl CollectionsRuntimeState {
 pub(crate) unsafe fn visit_owned_edges(shape: ObjectShapeId, ptr: *mut u8, visit: impl FnMut(u64)) {
     unsafe {
         match shape {
+            // A plain dict subclass has no words of its own here.
+            ObjectShapeId::DictSubclass => {}
+            ObjectShapeId::CollectionsDefaultDict => default_dict::visit(ptr, visit),
             ObjectShapeId::CollectionsDeque => deque::visit(ptr, visit),
             ObjectShapeId::CollectionsDequeIterator
             | ObjectShapeId::CollectionsDequeReverseIterator => deque::visit_iterator(ptr, visit),
@@ -64,6 +70,8 @@ pub(crate) unsafe fn detach_owned_edges(
 ) {
     unsafe {
         match shape {
+            ObjectShapeId::DictSubclass => {}
+            ObjectShapeId::CollectionsDefaultDict => default_dict::detach(ptr, detach),
             ObjectShapeId::CollectionsDeque => deque::detach(ptr, detach),
             ObjectShapeId::CollectionsDequeIterator
             | ObjectShapeId::CollectionsDequeReverseIterator => deque::detach_iterator(ptr, detach),
@@ -71,6 +79,17 @@ pub(crate) unsafe fn detach_owned_edges(
             _ => unreachable!("non-collections object shape"),
         }
     }
+}
+
+/// The native payload of `bits` when its object has this shape.
+fn shaped<T>(bits: u64, shape: ObjectShapeId) -> Option<*mut T> {
+    crate::obj_from_bits(bits)
+        .as_ptr()
+        .filter(|&ptr| unsafe {
+            crate::object_type_id(ptr) == crate::TYPE_ID_OBJECT
+                && crate::object::object_shape_id(ptr) == shape
+        })
+        .map(|ptr| ptr.cast())
 }
 
 fn none() -> u64 {
@@ -128,6 +147,12 @@ fn heap_layout<T>(shape: ObjectShapeId, subclassable: bool) -> RuntimeClassLayou
             variable_sized: false,
         }),
     }
+}
+
+pub(crate) fn molt_collections_defaultdict_type_attached_body(py: &PyToken<'_>) -> u64 {
+    crate::with_attached_entry_nopanic!(py, py, {
+        crate::state::cache::retain_cached_result(py, default_dict::class(py))
+    })
 }
 
 pub(crate) fn molt_collections_deque_type_attached_body(py: &PyToken<'_>) -> u64 {

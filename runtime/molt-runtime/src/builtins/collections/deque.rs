@@ -6,7 +6,7 @@
 //! while Python code can run.
 use std::collections::VecDeque;
 
-use super::{Method, fixed, heap_layout, none, object_bits, owned, variadic};
+use super::{Method, fixed, heap_layout, none, object_bits, owned, shaped, variadic};
 use crate::builtins::classes::class_name_for_error;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::methods::not_implemented_bits;
@@ -18,6 +18,7 @@ use crate::builtins::types::{
     configure_runtime_class_methods, init_cached_runtime_class_configured,
 };
 use crate::object::ObjectShapeId;
+use crate::object::class_storage::class_install_pattern_flags;
 use crate::object::iterable::OwnedIterator;
 use crate::object::ops_arith::native_slots::SequenceConcatKind;
 use crate::object::ops_compare::{
@@ -25,6 +26,7 @@ use crate::object::ops_compare::{
 };
 use crate::object::ops_sys::runtime_target_minor;
 use crate::*;
+use molt_cpython_abi::abi_types::Py_TPFLAGS_SEQUENCE;
 use molt_scalar::comparison::RichCompareOp;
 
 const MUTATED: &str = "deque mutated during iteration";
@@ -87,15 +89,6 @@ pub(super) unsafe fn detach_iterator(ptr: *mut u8, mut detach: impl FnMut(u64)) 
     if deque != 0 {
         detach(deque);
     }
-}
-
-fn shaped<T>(bits: u64, shape: ObjectShapeId) -> Option<*mut T> {
-    obj_from_bits(bits)
-        .as_ptr()
-        .filter(|&ptr| unsafe {
-            object_type_id(ptr) == TYPE_ID_OBJECT && crate::object::object_shape_id(ptr) == shape
-        })
-        .map(|ptr| ptr.cast())
 }
 
 fn deque_ptr(bits: u64) -> Option<*mut Deque> {
@@ -487,6 +480,10 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
         "deque",
         heap_layout::<Deque>(ObjectShapeId::CollectionsDeque, true),
         |owner, dict| {
+            // CPython sets Py_TPFLAGS_SEQUENCE, so `case [a, b]` accepts a deque.
+            if let Some(class) = obj_from_bits(owner).as_ptr() {
+                unsafe { class_install_pattern_flags(class, Py_TPFLAGS_SEQUENCE) };
+            }
             configure_runtime_class_methods(py, owner, dict, &methods)
                 && publish_getter(py, owner, dict, NameId::Maxlen, fn_ref!(deque_maxlen))
                 && crate::builtins::types::set_class_method(py, dict, NameId::DunderHash, none())

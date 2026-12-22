@@ -104,6 +104,16 @@ pub enum RuntimeCallable {
     complex_rpow_slot = 0xFFFFFF81B9EFC668,
     complex_rsub_slot = 0xFFFFFF9CEA113E1E,
     complex_sub_slot = 0xFFFFFF40F076E2F9,
+    defaultdict_copy = 0xFFFFFFD344E5BE5D,
+    defaultdict_delete_factory = 0xFFFFFF0483C8B17E,
+    defaultdict_factory = 0xFFFFFFD71D1AD18A,
+    defaultdict_init = 0xFFFFFF0801797AC3,
+    defaultdict_missing = 0xFFFFFFE417E81132,
+    defaultdict_or = 0xFFFFFF880EBC9ACD,
+    defaultdict_reduce = 0xFFFFFF18A2DB8069,
+    defaultdict_repr = 0xFFFFFF42D5FE7F42,
+    defaultdict_ror = 0xFFFFFF13C47104FB,
+    defaultdict_set_factory = 0xFFFFFF544DE0BC59,
     deque_add = 0xFFFFFFAD3D0BC3C1,
     deque_append = 0xFFFFFF8A85520AC2,
     deque_appendleft = 0xFFFFFF35CF4F2DC4,
@@ -806,6 +816,7 @@ pub enum RuntimeCallable {
     molt_codeop_compile = 0xFFFFFFB5DFACCB5F,
     molt_codeop_compile_command = 0xFFFFFF6A2A9BE23F,
     molt_collections_abc_runtime_types = 0xFFFFFFAC4D925DBB,
+    molt_collections_defaultdict_type = 0xFFFFFF2900F120A8,
     molt_collections_deque_iterator_type = 0xFFFFFF1E6B169A22,
     molt_collections_deque_reverse_iterator_type = 0xFFFFFFAA84953668,
     molt_collections_deque_type = 0xFFFFFFAE854C83D7,
@@ -3489,6 +3500,16 @@ const _: () = {
     assert!(RuntimeCallable::complex_rpow_slot.key() == runtime_callable_key("complex_rpow_slot"));
     assert!(RuntimeCallable::complex_rsub_slot.key() == runtime_callable_key("complex_rsub_slot"));
     assert!(RuntimeCallable::complex_sub_slot.key() == runtime_callable_key("complex_sub_slot"));
+    assert!(RuntimeCallable::defaultdict_copy.key() == runtime_callable_key("defaultdict_copy"));
+    assert!(RuntimeCallable::defaultdict_delete_factory.key() == runtime_callable_key("defaultdict_delete_factory"));
+    assert!(RuntimeCallable::defaultdict_factory.key() == runtime_callable_key("defaultdict_factory"));
+    assert!(RuntimeCallable::defaultdict_init.key() == runtime_callable_key("defaultdict_init"));
+    assert!(RuntimeCallable::defaultdict_missing.key() == runtime_callable_key("defaultdict_missing"));
+    assert!(RuntimeCallable::defaultdict_or.key() == runtime_callable_key("defaultdict_or"));
+    assert!(RuntimeCallable::defaultdict_reduce.key() == runtime_callable_key("defaultdict_reduce"));
+    assert!(RuntimeCallable::defaultdict_repr.key() == runtime_callable_key("defaultdict_repr"));
+    assert!(RuntimeCallable::defaultdict_ror.key() == runtime_callable_key("defaultdict_ror"));
+    assert!(RuntimeCallable::defaultdict_set_factory.key() == runtime_callable_key("defaultdict_set_factory"));
     assert!(RuntimeCallable::deque_add.key() == runtime_callable_key("deque_add"));
     assert!(RuntimeCallable::deque_append.key() == runtime_callable_key("deque_append"));
     assert!(RuntimeCallable::deque_appendleft.key() == runtime_callable_key("deque_appendleft"));
@@ -4191,6 +4212,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_codeop_compile.key() == runtime_callable_key("molt_codeop_compile"));
     assert!(RuntimeCallable::molt_codeop_compile_command.key() == runtime_callable_key("molt_codeop_compile_command"));
     assert!(RuntimeCallable::molt_collections_abc_runtime_types.key() == runtime_callable_key("molt_collections_abc_runtime_types"));
+    assert!(RuntimeCallable::molt_collections_defaultdict_type.key() == runtime_callable_key("molt_collections_defaultdict_type"));
     assert!(RuntimeCallable::molt_collections_deque_iterator_type.key() == runtime_callable_key("molt_collections_deque_iterator_type"));
     assert!(RuntimeCallable::molt_collections_deque_reverse_iterator_type.key() == runtime_callable_key("molt_collections_deque_reverse_iterator_type"));
     assert!(RuntimeCallable::molt_collections_deque_type.key() == runtime_callable_key("molt_collections_deque_type"));

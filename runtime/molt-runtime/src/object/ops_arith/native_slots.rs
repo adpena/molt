@@ -302,7 +302,7 @@ pub(crate) extern "C" fn bytearray_imul_slot(__context: u64, value: u64, count: 
 /// Keep the original boxed operands for callbacks; admission neither acquires
 /// backing storage nor probes a mapping protocol. This is the same sealed
 /// storage criterion as the declaring dict comparison family.
-fn admits_dict_union_operand(value: u64) -> bool {
+pub(crate) fn admits_dict_union_operand(value: u64) -> bool {
     obj_from_bits(value).as_ptr().is_some_and(|ptr| unsafe {
         object_type_id(ptr) == TYPE_ID_DICT
             || crate::object::layout::dict_subclass_storage_slot(ptr).is_some()

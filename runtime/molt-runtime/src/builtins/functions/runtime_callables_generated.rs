@@ -57,6 +57,16 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::abc::molt_abc_update_abstractmethods;
     pub(crate) use crate::builtins::attributes::molt_code_positions;
     pub(crate) use crate::builtins::attributes::scalar_attrs::numeric_member_get;
+    pub(crate) use crate::builtins::collections::default_dict::defaultdict_copy;
+    pub(crate) use crate::builtins::collections::default_dict::defaultdict_delete_factory;
+    pub(crate) use crate::builtins::collections::default_dict::defaultdict_factory;
+    pub(crate) use crate::builtins::collections::default_dict::defaultdict_init;
+    pub(crate) use crate::builtins::collections::default_dict::defaultdict_missing;
+    pub(crate) use crate::builtins::collections::default_dict::defaultdict_or;
+    pub(crate) use crate::builtins::collections::default_dict::defaultdict_reduce;
+    pub(crate) use crate::builtins::collections::default_dict::defaultdict_repr;
+    pub(crate) use crate::builtins::collections::default_dict::defaultdict_ror;
+    pub(crate) use crate::builtins::collections::default_dict::defaultdict_set_factory;
     pub(crate) use crate::builtins::collections::deque::deque_add;
     pub(crate) use crate::builtins::collections::deque::deque_append;
     pub(crate) use crate::builtins::collections::deque::deque_appendleft;
@@ -1645,6 +1655,7 @@ macro_rules! attached_word_targets {
         CodeopCompile(a0, a1, a2, a3, a4) -> u64 = "molt_codeop_compile__molt_context_66fa900595616b00",
         CodeopCompileCommand(a0, a1, a2, a3) -> u64 = "molt_codeop_compile_command__molt_context_66fa900595616b00",
         CollectionsAbcRuntimeTypes() -> u64 = "molt_collections_abc_runtime_types__molt_context_66fa900595616b00",
+        CollectionsDefaultdictType() -> u64 = "molt_collections_defaultdict_type__molt_context_66fa900595616b00",
         CollectionsDequeIteratorType() -> u64 = "molt_collections_deque_iterator_type__molt_context_66fa900595616b00",
         CollectionsDequeReverseIteratorType() -> u64 = "molt_collections_deque_reverse_iterator_type__molt_context_66fa900595616b00",
         CollectionsDequeType() -> u64 = "molt_collections_deque_type__molt_context_66fa900595616b00",

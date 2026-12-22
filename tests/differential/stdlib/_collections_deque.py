@@ -125,6 +125,18 @@ class Doubled(deque):
             yield item * 2
 
 
+match deque([1, 2, 3]):
+    case {}:
+        print("pattern mapping")
+    case [first, *rest]:
+        print("pattern sequence", first, rest)
+    case _:
+        print("pattern none")
+match Doubled([1]):
+    case [only]:
+        print("pattern subclass", only)
+    case _:
+        print("pattern subclass none")
 print("reflected operand", a + Right(), a * Right())
 w = Doubled([1, 2])
 print("own iteration", w, w == deque([2, 4]), w < deque([2, 5]), w[0], deque([0]) + w)

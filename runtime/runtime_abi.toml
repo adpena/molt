@@ -10789,6 +10789,46 @@ boundary_entries = [
 # Imported callable bodies with loader dependencies. Their existing imports
 # supply the executable entry and signature.
 [[runtime_callable]]
+name = "defaultdict_copy"
+path = "crate::builtins::collections::default_dict::defaultdict_copy"
+
+[[runtime_callable]]
+name = "defaultdict_delete_factory"
+path = "crate::builtins::collections::default_dict::defaultdict_delete_factory"
+
+[[runtime_callable]]
+name = "defaultdict_factory"
+path = "crate::builtins::collections::default_dict::defaultdict_factory"
+
+[[runtime_callable]]
+name = "defaultdict_init"
+path = "crate::builtins::collections::default_dict::defaultdict_init"
+
+[[runtime_callable]]
+name = "defaultdict_missing"
+path = "crate::builtins::collections::default_dict::defaultdict_missing"
+
+[[runtime_callable]]
+name = "defaultdict_or"
+path = "crate::builtins::collections::default_dict::defaultdict_or"
+
+[[runtime_callable]]
+name = "defaultdict_reduce"
+path = "crate::builtins::collections::default_dict::defaultdict_reduce"
+
+[[runtime_callable]]
+name = "defaultdict_repr"
+path = "crate::builtins::collections::default_dict::defaultdict_repr"
+
+[[runtime_callable]]
+name = "defaultdict_ror"
+path = "crate::builtins::collections::default_dict::defaultdict_ror"
+
+[[runtime_callable]]
+name = "defaultdict_set_factory"
+path = "crate::builtins::collections::default_dict::defaultdict_set_factory"
+
+[[runtime_callable]]
 name = "deque_add"
 path = "crate::builtins::collections::deque::deque_add"
 

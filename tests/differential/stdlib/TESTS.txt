@@ -3,6 +3,7 @@
 # One test path per line, repo-root-relative.
 
 tests/differential/stdlib/_bisect_basic.py
+tests/differential/stdlib/_collections_defaultdict.py
 tests/differential/stdlib/_collections_deque.py
 tests/differential/stdlib/_collections_tuplegetter.py
 tests/differential/stdlib/_io_base_defaults.py

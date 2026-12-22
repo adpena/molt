@@ -2692,6 +2692,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_collections_abc_runtime_types),
     },
     IntrinsicSpec {
+        name: "molt_collections_defaultdict_type",
+        symbol: "molt_collections_defaultdict_type",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_collections_defaultdict_type),
+    },
+    IntrinsicSpec {
         name: "molt_collections_deque_iterator_type",
         symbol: "molt_collections_deque_iterator_type",
         arity: 0,
@@ -19117,4 +19125,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xdbe18c21bd37229f;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xb3e3980d939bc811;

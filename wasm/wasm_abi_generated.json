@@ -5570,6 +5570,10 @@
       "context": "Attached",
       "physical_symbol": "molt_collections_abc_runtime_types__molt_context_66fa900595616b00"
     },
+    "molt_collections_defaultdict_type": {
+      "context": "Attached",
+      "physical_symbol": "molt_collections_defaultdict_type__molt_context_66fa900595616b00"
+    },
     "molt_collections_deque_iterator_type": {
       "context": "Attached",
       "physical_symbol": "molt_collections_deque_iterator_type__molt_context_66fa900595616b00"
@@ -19169,6 +19173,7 @@
     "codeop_compile": "molt_codeop_compile__molt_context_66fa900595616b00",
     "codeop_compile_command": "molt_codeop_compile_command__molt_context_66fa900595616b00",
     "collections_abc_runtime_types": "molt_collections_abc_runtime_types__molt_context_66fa900595616b00",
+    "collections_defaultdict_type": "molt_collections_defaultdict_type__molt_context_66fa900595616b00",
     "collections_deque_iterator_type": "molt_collections_deque_iterator_type__molt_context_66fa900595616b00",
     "collections_deque_reverse_iterator_type": "molt_collections_deque_reverse_iterator_type__molt_context_66fa900595616b00",
     "collections_deque_type": "molt_collections_deque_type__molt_context_66fa900595616b00",
@@ -21887,6 +21892,7 @@
     "molt_codeop_compile__molt_context_66fa900595616b00": "molt_codeop_compile__molt_context_66fa900595616b00",
     "molt_codeop_compile_command__molt_context_66fa900595616b00": "molt_codeop_compile_command__molt_context_66fa900595616b00",
     "molt_collections_abc_runtime_types__molt_context_66fa900595616b00": "molt_collections_abc_runtime_types__molt_context_66fa900595616b00",
+    "molt_collections_defaultdict_type__molt_context_66fa900595616b00": "molt_collections_defaultdict_type__molt_context_66fa900595616b00",
     "molt_collections_deque_iterator_type__molt_context_66fa900595616b00": "molt_collections_deque_iterator_type__molt_context_66fa900595616b00",
     "molt_collections_deque_reverse_iterator_type__molt_context_66fa900595616b00": "molt_collections_deque_reverse_iterator_type__molt_context_66fa900595616b00",
     "molt_collections_deque_type__molt_context_66fa900595616b00": "molt_collections_deque_type__molt_context_66fa900595616b00",

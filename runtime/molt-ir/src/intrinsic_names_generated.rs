@@ -331,6 +331,7 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_codeop_compile",
     "molt_codeop_compile_command",
     "molt_collections_abc_runtime_types",
+    "molt_collections_defaultdict_type",
     "molt_collections_deque_iterator_type",
     "molt_collections_deque_reverse_iterator_type",
     "molt_collections_deque_type",

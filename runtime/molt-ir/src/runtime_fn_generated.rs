@@ -577,6 +577,7 @@ pub enum RuntimeFn {
     CodeopCompile,
     CodeopCompileCommand,
     CollectionsAbcRuntimeTypes,
+    CollectionsDefaultdictType,
     CollectionsDequeIteratorType,
     CollectionsDequeReverseIteratorType,
     CollectionsDequeType,
@@ -3476,6 +3477,7 @@ impl RuntimeFn {
         Self::CodeopCompile,
         Self::CodeopCompileCommand,
         Self::CollectionsAbcRuntimeTypes,
+        Self::CollectionsDefaultdictType,
         Self::CollectionsDequeIteratorType,
         Self::CollectionsDequeReverseIteratorType,
         Self::CollectionsDequeType,
@@ -5929,7 +5931,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2895;
+    pub const COUNT: usize = 2896;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -13399,6 +13401,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFAC4D925DBB,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_collections_defaultdict_type",
+        linker_symbol: "molt_collections_defaultdict_type__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF2900F120A8,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -54248,7 +54267,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "2eed92f5a1a24a1ad5f47acd9048801af79990a7abb7572910c55ff6266ce6ec";
+    "d6deb136183a2ab3c8d9ce04bef54bf140d41caa42874f3a3c4353340d16a64e";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

@@ -253,39 +253,84 @@ pub(crate) fn native_descriptor_class(py: &PyToken<'_>, flavor: NativeDescriptor
 
 /// Construct an immutable descriptor from already-materialized runtime
 /// callables. None is the only absent-callback sentinel; raw zero is rejected.
-/// Publishes a read-only attribute that `callable` computes.
+/// The runtime functions behind one attribute.
+#[derive(Clone, Copy)]
+pub(crate) struct AttributeCallbacks {
+    pub(crate) getter: crate::builtins::functions::RuntimeCallableRef,
+    /// The setter and the deleter. Absent for a read-only attribute.
+    pub(crate) writers: Option<[crate::builtins::functions::RuntimeCallableRef; 2]>,
+}
+
+/// Publishes a read-only attribute that `getter` computes.
 pub(crate) fn publish_getter(
     py: &PyToken<'_>,
     owner: u64,
     dict: *mut u8,
     name: NameId,
-    callable: crate::builtins::functions::RuntimeCallableRef,
+    getter: crate::builtins::functions::RuntimeCallableRef,
+) -> bool {
+    publish_attribute(
+        py,
+        owner,
+        dict,
+        name,
+        NativeDescriptorFlavor::GetSet,
+        NativeDescriptorSelector::NoSelector,
+        AttributeCallbacks {
+            getter,
+            writers: None,
+        },
+    )
+}
+
+pub(crate) fn publish_attribute(
+    py: &PyToken<'_>,
+    owner: u64,
+    dict: *mut u8,
+    name: NameId,
+    flavor: NativeDescriptorFlavor,
+    operation: NativeDescriptorSelector,
+    callbacks: AttributeCallbacks,
 ) -> bool {
     use crate::state::names::RuntimeName;
     let own = |bits| unsafe {
         molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py.core_token(), bits)
     };
-    let getter = crate::builtins::methods::alloc_builtin_function(py, callable, 2);
-    if getter == 0 || exception_pending(py) {
+    let absent = || own(MoltObject::none().bits());
+    let function = |callable, arity| {
+        let bits = crate::builtins::methods::alloc_builtin_function(py, callable, arity);
+        (bits != 0 && !exception_pending(py)).then(|| own(bits))
+    };
+    let Some(getter) = function(callbacks.getter, 2) else {
         return false;
-    }
-    let getter = own(getter);
+    };
+    let (setter, deleter) = match callbacks.writers {
+        None => (absent(), absent()),
+        Some([setter, deleter]) => {
+            let Some(setter) = function(setter, 3) else {
+                return false;
+            };
+            let Some(deleter) = function(deleter, 2) else {
+                return false;
+            };
+            (setter, deleter)
+        }
+    };
     let key = name.bits(py);
     if key == 0 {
         return false;
     }
-    let absent = MoltObject::none().bits();
     let descriptor = alloc_native_descriptor(
         py,
         NativeDescriptorSpec {
-            flavor: NativeDescriptorFlavor::GetSet,
-            operation: NativeDescriptorSelector::NoSelector,
+            flavor,
+            operation,
             owner,
             name: key,
-            doc: absent,
+            doc: MoltObject::none().bits(),
             getter: getter.bits(),
-            setter: absent,
-            deleter: absent,
+            setter: setter.bits(),
+            deleter: deleter.bits(),
         },
     );
     if exception_pending(py) {

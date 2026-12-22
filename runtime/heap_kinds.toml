@@ -1274,3 +1274,12 @@ family = "collections"
 resource_slot0 = "none"
 class_fields = false
 object_new = false
+
+[[object_shape]]
+name = "COLLECTIONS_DEFAULT_DICT"
+id = 124
+family = "dict_subclass"
+extends = "DICT_SUBCLASS"
+resource_slot0 = "none"
+class_fields = true
+object_new = false
