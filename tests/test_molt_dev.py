@@ -7149,8 +7149,12 @@ def test_integrate_full_push_and_confirm(
 
 @pytest.mark.parametrize("needs_rebase", [False, True])
 def test_integrate_dry_run_mutates_nothing(
-    drv, origin_and_clone, monkeypatch, needs_rebase, capsys
-):
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    needs_rebase: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     origin, work = origin_and_clone
     _commit_file(work, "src/molt/d.py", "d = 1\n", "feat: d")
     if needs_rebase:
