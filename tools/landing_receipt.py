@@ -12,8 +12,8 @@ without one (`check-push`). A receipt is an unsigned local file: it guards
 against mistakes, not against an adversary. See docs/design/landing_queue.md,
 section 9.
 
-The module is stdlib-only: the pre-push hook runs it before any project
-environment is selected.
+The module needs only the stdlib and its own checkout: the pre-push hook runs
+it before any project environment is selected.
 
 Run:
     python tools/landing_receipt.py check-push <remote-name> <remote-url> < refs
