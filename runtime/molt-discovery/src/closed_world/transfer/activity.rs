@@ -383,11 +383,15 @@ impl<'a> Evaluator<'a> {
     /// Whether a class-namespace access at `at` may meet a custom mapping,
     /// or a key a callback added since the body began. A callback holds the
     /// body's own dictionary only through a frame whose locals it writes, or
-    /// when the body itself reflects its namespace.
+    /// when the body itself reflects its namespace. The graph inventories
+    /// frame-locals writers from 3.13 on (PEP 667); a class frame exposed
+    /// its dictionary before that too.
     pub(super) fn class_namespace_open(&self, at: EventRef) -> bool {
         self.dynamic_namespace
             || (self.tainted_locally_before(at)
-                && (self.reflects_class_namespace || self.callback.writes_frame_locals()))
+                && (self.reflects_class_namespace
+                    || self.policy.target_minor < 13
+                    || self.callback.writes_frame_locals()))
     }
 
     /// Whether the body names a builtin that yields or runs code in the

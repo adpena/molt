@@ -2453,7 +2453,7 @@ impl<'t> Collector<'t> {
             _ if attribute.is_none_or(|attribute| namespace_accessor(attribute).is_some()) => {
                 let (is_module, module) = self.module_receiver(args[0]);
                 if is_module && module.as_deref() == Some("builtins") {
-                    self.escaped_namespace_builtin(site);
+                    self.escaped_frame_reader(site);
                 }
             }
             _ => {}
@@ -2501,7 +2501,24 @@ impl<'t> Collector<'t> {
             );
             return;
         }
+        if builtin == PythonIdentity::BUILTIN_GLOBALS {
+            self.escaped_namespace_builtin(site);
+        } else {
+            self.escaped_frame_reader(site);
+        }
+    }
+
+    /// An escaped `locals` or `vars`: a call without operands returns the
+    /// calling frame's own mapping, a class body's dictionary included.
+    fn escaped_frame_reader(&mut self, site: Site) {
         self.escaped_namespace_builtin(site);
+        self.record(
+            None,
+            None,
+            WriteConstruct::FrameLocals,
+            site,
+            RecordExtra::default(),
+        );
     }
 
     /// A namespace builtin whose result this traversal cannot follow (an
@@ -3603,6 +3620,30 @@ pub fn namespace_summary(
         own_reflection_line: collector.own_reflection_line,
         own_namespace_line: collector.own_namespace_line,
         own_namespace_deletes,
+    }
+}
+
+/// Whoever receives `locals` or `vars` can call it without operands and
+/// write the calling frame, a class body's dictionary included. `globals`
+/// never answers with a frame's locals.
+#[test]
+fn an_escaped_frame_reader_is_a_frame_locals_writer() {
+    use crate::closed_world::program::ProgramSource;
+    for (text, writes) in [
+        ("hook(locals)\n", true),
+        ("hook(vars)\n", true),
+        ("hook(globals)\n", false),
+    ] {
+        let source = ProgramSource::parse(text, TargetMinor::Py315).unwrap();
+        let summary = namespace_summary(source.tree(), None, TargetMinor::Py315);
+        assert_eq!(
+            summary
+                .foreign_writes
+                .iter()
+                .any(|row| matches!(row.construct, WriteConstruct::FrameLocals)),
+            writes,
+            "{text}"
+        );
     }
 }
 

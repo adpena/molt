@@ -80,9 +80,6 @@ impl MemberKind {
     }
 }
 
-/// The hook of a class subscription.
-const CLASS_GETITEM: &str = "__class_getitem__";
-
 /// What binds a callee's first parameter at a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Binding {
@@ -1092,7 +1089,8 @@ impl SourceDemands {
                 .iter()
                 .filter(|(name, _)| {
                     // Only a subscription runs it (`subscribe_class`).
-                    crate::namespace_summary::is_dunder(name) && &**name != CLASS_GETITEM
+                    crate::namespace_summary::is_dunder(name)
+                        && &**name != molt_codegen_abi::NameId::DunderClassGetitem.as_str()
                 })
                 .map(|(_, key)| *key)
                 .collect(),
@@ -2353,7 +2351,9 @@ impl SourceDemands {
     /// can run it; constructing `C` cannot.
     fn subscribe_class(&mut self, origin: Callable) {
         let target = Value::ClassItem(origin);
-        let name = self.names.intern(CLASS_GETITEM);
+        let name = self
+            .names
+            .intern(molt_codegen_abi::NameId::DunderClassGetitem.as_str());
         let select = self.select(name, target);
         self.flow
             .register(Value::Source(origin.0, origin.1), Use::Select(select));

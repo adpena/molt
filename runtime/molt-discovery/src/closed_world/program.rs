@@ -2713,22 +2713,26 @@ ref()",
     /// code writes a frame's locals or the body hands its namespace out.
     #[test]
     fn a_callback_reaches_a_class_namespace_only_through_its_frame() {
-        for (call, writer, runs) in [
-            ("hook.run()", false, false),
-            ("hook.run()", true, true),
-            ("hook.run(locals())", false, true),
-            ("hook.run(vars())", false, true),
+        for (minor, call, writer, runs) in [
+            (15, "hook.run()", false, false),
+            (15, "hook.run()", true, true),
+            (15, "hook.run(locals())", false, true),
+            (15, "hook.run(vars())", false, true),
+            (12, "hook.run()", false, true),
         ] {
             let callback = closed_callback().with_frame_locals_writer(writer);
             let policy = UnitPolicy {
                 native_class_preparation: true,
+                target_minor: minor,
                 ..premise_policy(&callback)
             };
             let text = format!(
                 "import hook\nclass Owner:\n    {call}\n    def method(self): import observed\n"
             );
             let sources = [text.as_str(), ""].map(|text| {
-                Arc::new(ProgramSource::parse(text, TargetMinor::from_minor(12).unwrap()).unwrap())
+                Arc::new(
+                    ProgramSource::parse(text, TargetMinor::from_minor(minor).unwrap()).unwrap(),
+                )
             });
             let modules = [("app", 0), ("observed", 1)].map(|(name, index)| ProgramModule {
                 name,
@@ -2746,7 +2750,7 @@ ref()",
             assert_eq!(
                 answer.modules.contains_key(&ModuleId(1)),
                 runs,
-                "{call} {writer}"
+                "{minor} {call} {writer}"
             );
         }
     }

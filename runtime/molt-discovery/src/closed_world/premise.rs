@@ -208,9 +208,7 @@ impl CallbackWritable {
                 .as_ref()
                 .is_none_or(|foreign| foreign.contains(&name)),
             (_, CallbackQuestion::ForeignUnrestricted) => self.foreign.is_none(),
-            // An unresolved reflection of the namespace builtins is a write
-            // of any name and leaves `foreign` open.
-            (_, CallbackQuestion::FrameLocals) => self.frame_locals || self.foreign.is_none(),
+            (_, CallbackQuestion::FrameLocals) => self.frame_locals,
             (CallbackWrites::All, CallbackQuestion::ExplicitSlot(_))
             | (CallbackWrites::Bounded { .. }, CallbackQuestion::Unrestricted) => false,
             (CallbackWrites::All, _) => true,
