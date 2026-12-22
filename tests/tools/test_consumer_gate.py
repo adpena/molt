@@ -595,18 +595,27 @@ def test_run_against_a_base_gates_a_committed_stack(
 
 
 def test_a_failing_static_gate_blocks_the_receipt_before_any_test(repo, monkeypatch):
-    seen = _graph(monkeypatch, ("tests/test_lib.py",))
-    failing = 'python -c "import sys; sys.exit(3)"'
-    monkeypatch.setattr(
-        consumer_gate,
-        "_selected",
-        lambda *_: ((SelectedGate(failing, ("python",)),), None),
-    )
-    (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
+    # The plan is an input to test selection. Refuse an unreadable plan
+    # before executing anything selected by it.
+    from tools import molt_dev_controller
 
-    assert consumer_gate.run(repo, ["lib.py"], pytest_args=[]) == 1
-    assert seen == []  # no importer test ran
-    assert consumer_gate.check(repo, ["lib.py"]) == 1
+    seen = _graph(monkeypatch, ("tests/test_lib.py",))
+    plan = "tools/proof_plan.toml"
+    (repo / plan).write_text("invalid", encoding="utf-8")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    monkeypatch.setattr(consumer_gate, "_selected", lambda *_: ((), None))
+    monkeypatch.setattr(
+        molt_dev_controller, "main_controller_plan_error", lambda *_: "invalid plan"
+    )
+
+    assert consumer_gate.run(repo, [plan], pytest_args=[]) == 1
+    assert seen == []
+    tree = consumer_gate.commit_tree(repo, [plan])
+    receipt = json.loads(
+        consumer_gate.receipt_path(repo, tree).read_text(encoding="utf-8")
+    )
+    assert receipt["failed_static_gates"] == ["invalid plan"]
+    assert consumer_gate.check(repo, [plan]) == 1
 
 
 def test_a_passing_run_records_its_static_gates(repo, monkeypatch):
@@ -1282,6 +1291,43 @@ def test_a_scoped_or_legacy_receipt_cannot_prove_a_whole_importer_file(
         assert not proven(
             _pytest_gate("--skip-slow", "tests/test_lib.py::test_unselected")
         )
+
+
+def test_a_failing_commit_gate_still_runs_and_names_the_importers(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _graph(monkeypatch, ("tests/test_lib.py",))
+    static = 'python -c "raise SystemExit(3)"'
+    later = 'python -c "raise SystemExit(5)"'
+    failing = 'python -c "import sys; sys.exit(4)"'
+    monkeypatch.setattr(
+        consumer_gate,
+        "_selected",
+        lambda *_: (
+            (
+                SelectedGate(static, ("python",)),
+                SelectedGate(failing, ("python", "cargo"), commit=True),
+                SelectedGate(later, ("python", "cargo"), commit=True),
+            ),
+            None,
+        ),
+    )
+    (repo / "tests/test_lib.py").write_text(
+        "def test_value():\n    assert False\n", encoding="utf-8"
+    )
+    (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
+    tree = consumer_gate.commit_tree(repo, ["lib.py"])
+
+    assert consumer_gate.run(repo, ["lib.py"], pytest_args=[]) == 1
+    assert seen == [["lib.py"]]
+    receipt = json.loads(
+        consumer_gate.receipt_path(repo, tree).read_text(encoding="utf-8")
+    )
+    assert receipt["status"] == "failure"
+    assert receipt["failed_static_gates"] == [static]
+    assert receipt["failed_commit_gates"] == [failing, later]
+    assert receipt["failed_tests"] == ["tests/test_lib.py::test_value"]
+    assert consumer_gate.proven_gates(repo, tree) is None
 
 
 def test_a_failing_commit_gate_blocks_the_receipt_and_no_receipt_proves_one(

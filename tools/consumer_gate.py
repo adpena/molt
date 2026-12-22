@@ -339,7 +339,6 @@ def run_commit_gates(
             root,
             [display(gate.command) for gate in gates],
             label="commit gate",
-            fail_fast=True,
         )
     from tools import molt_dev as drv
     from tools.molt_dev_policy import LandingMode
@@ -351,10 +350,10 @@ def run_commit_gates(
             root, baseline, requires_python=needed
         ),
     )
-    if prepared.deferred:
-        for item in prepared.deferred:
-            print(f"consumer-gate: commit gate: {item.diagnostic()}", file=sys.stderr)
-        return [display(item.command.command) for item in prepared.deferred]
+    failures = []
+    for item in prepared.deferred:
+        print(f"consumer-gate: commit gate: {item.diagnostic()}", file=sys.stderr)
+        failures.append(display(item.command.command))
     results = gate_result_cache.cache_directory(
         Path(_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     )
@@ -406,7 +405,8 @@ def run_commit_gates(
             sys.stderr.write(stderr.read_text(encoding="utf-8", errors="replace"))
             sys.stderr.flush()
             if returncode != 0:
-                return [shown]
+                failures.append(shown)
+                continue
             if key is not None:
                 gate_result_cache.record_pass(
                     key,
@@ -416,7 +416,7 @@ def run_commit_gates(
                     gate_logs(gate, stdout),
                     results,
                 )
-    return []
+    return failures
 
 
 def run_static_gates(
@@ -424,7 +424,6 @@ def run_static_gates(
     commands: list[str],
     *,
     label: str = "static gate",
-    fail_fast: bool = False,
 ) -> list[str]:
     """Run each gate command in the checkout; return the commands that failed."""
     import shlex
@@ -438,8 +437,6 @@ def run_static_gates(
         print(f"consumer-gate: {label}: {command}", flush=True)
         if _COMMANDS.run(argv, cwd=root, env=environment).returncode != 0:
             failed.append(command)
-            if fail_fast:
-                break
     return failed
 
 
@@ -723,21 +720,6 @@ def format_failures(root: Path, changed: Sequence[str]) -> list[str]:
     ]
 
 
-def first_checks(
-    root: Path,
-    changed: Sequence[str],
-) -> str | None:
-    """Check formatting before selecting readers through the landing graph."""
-    started = time.monotonic()
-    if failed := format_failures(root, changed):
-        return (
-            "consumer-gate: unformatted changed files (`python tools/molt_dev.py "
-            "fix` repairs them):\n" + "\n".join(f"  {command}" for command in failed)
-        )
-    print(f"consumer-gate: format checked in {time.monotonic() - started:.1f} s")
-    return None
-
-
 def presubmit_pytest_argv(tests: Sequence[str], config: GateConfig | None) -> list[str]:
     """The pytest session as presubmit makes it: the landing's own formatter
     (``local_pytest_argv``: ``-n auto``, the tests' declared worker memory)
@@ -835,7 +817,14 @@ def run(
 
     report: Path | None = None
 
-    def refuse(message: str, **failed: list[str]) -> int:
+    # Selected checks read the checkout. A failure does not remove the
+    # inputs of the other gates or the importer tests.
+    failures: dict[str, list[str]] = {}
+    messages: list[str] = []
+    slow_refusals: list[str] = []
+
+    def refuse(message: str = "", **failed: list[str]) -> int:
+        message = "\n".join([*messages, message] if message else messages)
         # The failure receipt names what failed; it proves nothing.
         path = _write_receipt(
             root,
@@ -846,6 +835,7 @@ def run(
                 "base": base,
                 "changed": changed,
                 "status": "failure",
+                **failures,
                 **failed,
                 "junit": str(report)
                 if report is not None and report.is_file()
@@ -881,22 +871,27 @@ def run(
     )
     needs = importer_needs(root, config)
     build_owners = needs.builds
-    if failure := first_checks(root, changed):
-        return refuse(failure)
-    print(f"consumer-gate: {len(statics)} static gate(s) the landing selects")
-    failed = run_static_gates(root, statics)
-    if failed:
-        return refuse(
-            "consumer-gate: static gates failed:\n"
-            + "\n".join(f"  {command}" for command in failed),
-            failed_static_gates=failed,
+    started = time.monotonic()
+    formatting = format_failures(root, changed)
+    if formatting:
+        messages.append(
+            "consumer-gate: unformatted changed files (repair with `python tools/molt_dev.py fix`)"
         )
-    failed = run_commit_gates(root, commit_gates, config, tree=tree, exact=exact)
-    if failed:
-        return refuse(
+    print(f"consumer-gate: format checked in {time.monotonic() - started:.1f} s")
+    print(f"consumer-gate: {len(statics)} static gate(s) the landing selects")
+    failed_static = formatting + run_static_gates(root, statics)
+    if failed_static:
+        failures["failed_static_gates"] = failed_static
+        messages.append(
+            "consumer-gate: static gates failed:\n"
+            + "\n".join(f"  {command}" for command in failed_static)
+        )
+    failed_commit = run_commit_gates(root, commit_gates, config, tree=tree, exact=exact)
+    if failed_commit:
+        failures["failed_commit_gates"] = failed_commit
+        messages.append(
             "consumer-gate: commit gates failed:\n"
-            + "\n".join(f"  {command}" for command in failed),
-            failed_commit_gates=failed,
+            + "\n".join(f"  {command}" for command in failed_commit)
         )
     readers = graph.direct_readers(changed, before=git_blob_reader(root, base))
     landing_built = {
@@ -1057,12 +1052,10 @@ def run(
             if seconds >= SLOW_TEST_REFUSE_S and _case_in_paths(name, paths)
         ]
         if refused:
-            print(
+            slow_refusals.append(
                 f"consumer-gate: {len(refused)} unmarked test(s) this change "
-                f"touches ran {SLOW_TEST_REFUSE_S:.0f} s or more; no receipt",
-                file=sys.stderr,
+                f"touches ran {SLOW_TEST_REFUSE_S:.0f} s or more"
             )
-            return 1
 
     # Use the landing's bounded importer cohorts. One 854-file command
     # charged every worker 4 GiB and expired twice before writing JUnit.
@@ -1077,7 +1070,7 @@ def run(
             )
         else:
             shards = [run_now]
-    built = False
+    prebuild_status: int | None = None
     reports_local: list[Path] = []
     for index, shard in enumerate(shards):
         started = time.monotonic()
@@ -1110,15 +1103,23 @@ def run(
             # Explicit pytest arguments are a caller's own session.
             from tools.molt_dev_policy import backend_prebuild_command
 
-            if pytest_args is None and not built and pytest_needs_backend(graph, shard):
+            if (
+                pytest_args is None
+                and prebuild_status != 0
+                and pytest_needs_backend(graph, shard)
+            ):
+                if prebuild_status is not None:
+                    failures["owed_importers"].extend(shard)
+                    continue
                 prebuild = [sys.executable, *backend_prebuild_command()[1:]]
-                if _COMMANDS.run(prebuild, cwd=root, env=env).returncode != 0:
-                    return refuse(
+                prebuild_status = _COMMANDS.run(prebuild, cwd=root, env=env).returncode
+                if prebuild_status != 0:
+                    messages.append(
                         "consumer-gate: the backend prebuild failed: "
-                        + shlex.join(prebuild),
-                        failed_tests=[],
+                        + shlex.join(prebuild)
                     )
-                built = True
+                    failures.setdefault("owed_importers", []).extend(shard)
+                    continue
             argv = [*argv, f"--junitxml={report}"]
             importer_argv.extend(argv if len(shards) == 1 else [shlex.join(argv)])
             if verbose:
@@ -1134,12 +1135,13 @@ def run(
                     != 0
                 )
             except subprocess.TimeoutExpired:
-                return refuse(
+                messages.append(
                     f"consumer-gate: importer tests ran past {IMPORTER_RUN_TIMEOUT_S} s "
                     "and were stopped (a hang: the faulthandler stacks above name "
-                    "the test)",
-                    failed_tests=[],
+                    "the test)"
                 )
+                failures.setdefault("owed_importers", []).extend(shard)
+                continue
             cases = _slow_cases(report)
             slow_cases.extend(cases)
             for name, seconds in cases:
@@ -1164,11 +1166,13 @@ def run(
         if failed:
             # An unreadable rerun report names no ids; the receipt still names
             # every failed test the first report holds.
-            return refuse(
-                "consumer-gate: importer tests failed",
-                failed_tests=[t for t in still_failing if t not in preexisting]
-                or list(_failed_node_ids(root, report) or ()),
+            if "failed_tests" not in failures:
+                messages.append("consumer-gate: importer tests failed")
+            failures.setdefault("failed_tests", []).extend(
+                [t for t in still_failing if t not in preexisting]
+                or list(_failed_node_ids(root, report) or ())
             )
+            continue
         try:
             refused = _slow_alone(
                 root,
@@ -1180,16 +1184,15 @@ def run(
                 env,
             )
         except DriverError as exc:
-            print(f"consumer-gate: {exc}, no receipt", file=sys.stderr)
-            return 1
+            slow_refusals.append(f"consumer-gate: {exc}")
+            continue
         if refused:
-            print(
+            slow_refusals.append(
                 f"consumer-gate: {len(refused)} unmarked test(s) this change "
                 f"touches ran {SLOW_TEST_REFUSE_S:.0f} s or more, and "
-                f"{SLOW_TEST_S:.0f} s or more again alone; no receipt",
-                file=sys.stderr,
+                f"{SLOW_TEST_S:.0f} s or more again alone"
             )
-            return 1
+            continue
         if key is not None and not flaky_reruns and not preexisting:
             gate_result_cache.record_pass(
                 key,
@@ -1199,6 +1202,11 @@ def run(
                 {"junit.xml": report},
                 results,
             )
+    if failures:
+        return refuse("\n".join(slow_refusals))
+    if slow_refusals:
+        print("\n".join(slow_refusals) + "; no receipt", file=sys.stderr)
+        return 1
     if len(reports_local) > 1:
         import xml.etree.ElementTree as ET
 
