@@ -10577,11 +10577,12 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
         _junit_report(report, {one: first, two: "failed"})
         if first in {"setup", "teardown"}:
             report.write_text(
-                report.read_text().replace(
+                report.read_text(encoding="utf-8").replace(
                     "</testcase>",
                     f"""<error message='failed on {first} with "ImportError"'/></testcase>""",
                     1,
-                )
+                ),
+                encoding="utf-8",
             )
         if change:
             report.write_text(
