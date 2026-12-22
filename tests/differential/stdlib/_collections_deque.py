@@ -181,6 +181,16 @@ for name in ("count", "index", "remove", "__contains__"):
 for name in ("count", "index", "remove", "__contains__"):
     d = deque([Compare(lambda: d.__setitem__(1, "new")), "old"])
     print("replaced during", name, getattr(d, name)("new"), len(d))
+
+
+def refuse():
+    raise ValueError("comparison failed")
+
+
+for name in ("count", "index", "remove", "__contains__"):
+    d = deque([0, Compare(refuse), 2])
+    attempt("failing " + name, lambda: getattr(d, name)(5))
+    print(len(d), d[0], d[2])
 d = deque()
 d.extend([1, Compare(d.pop, True), 3])
 attempt("mutating equal remove", lambda: d.remove(object()))

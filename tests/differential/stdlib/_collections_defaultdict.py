@@ -131,6 +131,22 @@ d = defaultdict(fills)
 print("factory stores", d["x"], dict(d))
 
 
+class Counter:
+    def __call__(self):
+        return 42
+
+
+factory = Counter()
+probe = _weakref.ref(factory)
+d = defaultdict(factory)
+del factory
+gc.collect()
+print("only the dict owns the factory", probe() is d.default_factory, d[7], dict(d))
+del d
+gc.collect()
+print("factory released", probe() is None)
+
+
 class Node:
     pass
 
