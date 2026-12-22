@@ -293,9 +293,6 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "host_python.py": _BUILD,
         "process_spawn.py": _BUILD,
         "source_root.py": _BUILD,
-        # Managed interpreter discovery supplies the root only. The target,
-        # selected member and verified source bytes already key the graph.
-        "uv_environment.py": _BUILD,
     }
 )
 del _P, _BUILD
