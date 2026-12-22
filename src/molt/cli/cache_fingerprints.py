@@ -243,7 +243,7 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "native_target_shape.py": _P,
         # GPU_PYTHON_BODY_REFERENCES in frontend/lowering/gpu_kernel_descriptor.py.
         "gpu/__init__.py": _FrontendInputRole.REFERENCE,
-        "stdlib/struct.py": _FrontendInputRole.REFERENCE,
+        "stdlib/_struct.py": _FrontendInputRole.REFERENCE,
         "__init__.py": _FrontendInputRole.PACKAGE,
         "cli/__init__.py": _FrontendInputRole.PACKAGE,
         "cli/cache_fingerprints.py": _FrontendInputRole.IDENTITY,

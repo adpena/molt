@@ -45,8 +45,8 @@ GPU_PYTHON_BODY_REFERENCES: dict[str, tuple[str, dict[str, str]]] = {
         "gpu/__init__.py",
         {"Buffer.__getitem__": "buffer_get", "Buffer.__setitem__": "buffer_set"},
     ),
-    "struct": (
-        "stdlib/struct.py",
+    "_struct": (
+        "stdlib/_struct.py",
         {
             "pack_into": "struct_pack_into",
             "unpack_from": "struct_unpack_from",
