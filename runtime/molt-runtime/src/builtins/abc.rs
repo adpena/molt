@@ -237,6 +237,9 @@ fn new_empty_tuple_bits(_py: &crate::PyToken<'_>) -> u64 {
     }
 }
 
+/// `_PyObject_IsAbstract`: one read of `__isabstractmethod__`. The function
+/// wrappers and `property` answer it for what they hold, so no other
+/// attribute of the value is observed.
 fn is_abstract_value(_py: &crate::PyToken<'_>, value_bits: u64) -> Result<bool, u64> {
     if obj_from_bits(value_bits).is_none() {
         return Ok(false);
@@ -250,76 +253,7 @@ fn is_abstract_value(_py: &crate::PyToken<'_>, value_bits: u64) -> Result<bool, 
     if exception_pending(_py) {
         return Err(MoltObject::none().bits());
     }
-    if truthy_owned(_py, is_abs)? {
-        return Ok(true);
-    }
-    let func_bits = get_attr_default(
-        _py,
-        value_bits,
-        crate::NameId::DunderFunc,
-        MoltObject::none().bits(),
-    );
-    if exception_pending(_py) {
-        return Err(MoltObject::none().bits());
-    }
-    if !obj_from_bits(func_bits).is_none() {
-        let func_abs = get_attr_default(
-            _py,
-            func_bits,
-            crate::NameId::DunderIsabstractmethod,
-            MoltObject::none().bits(),
-        );
-        if exception_pending(_py) {
-            dec_ref_bits(_py, func_bits);
-            return Err(MoltObject::none().bits());
-        }
-        let func_is_abstract = match truthy_owned(_py, func_abs) {
-            Ok(value) => value,
-            Err(err) => {
-                dec_ref_bits(_py, func_bits);
-                return Err(err);
-            }
-        };
-        dec_ref_bits(_py, func_bits);
-        if func_is_abstract {
-            return Ok(true);
-        }
-    }
-    for accessor in [
-        crate::NameId::Fget,
-        crate::NameId::Fset,
-        crate::NameId::Fdel,
-    ] {
-        let acc_bits = get_attr_default(_py, value_bits, accessor, MoltObject::none().bits());
-        if exception_pending(_py) {
-            return Err(MoltObject::none().bits());
-        }
-        if obj_from_bits(acc_bits).is_none() {
-            continue;
-        }
-        let acc_abs = get_attr_default(
-            _py,
-            acc_bits,
-            crate::NameId::DunderIsabstractmethod,
-            MoltObject::none().bits(),
-        );
-        if exception_pending(_py) {
-            dec_ref_bits(_py, acc_bits);
-            return Err(MoltObject::none().bits());
-        }
-        let acc_is_abstract = match truthy_owned(_py, acc_abs) {
-            Ok(value) => value,
-            Err(err) => {
-                dec_ref_bits(_py, acc_bits);
-                return Err(err);
-            }
-        };
-        dec_ref_bits(_py, acc_bits);
-        if acc_is_abstract {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    truthy_owned(_py, is_abs)
 }
 
 fn mro_contains(subclass_bits: u64, needle_bits: u64) -> bool {
@@ -412,123 +346,79 @@ fn abc_register_direct_subclass_with_bases(
     Ok(())
 }
 
-fn class_lookup_mro_attr(
-    _py: &crate::PyToken<'_>,
-    cls_bits: u64,
-    name_bits: u64,
-) -> Result<u64, u64> {
-    let Some(cls_ptr) = maybe_ptr_from_bits(cls_bits) else {
-        return Ok(MoltObject::none().bits());
-    };
-    unsafe {
-        if object_type_id(cls_ptr) == TYPE_ID_TYPE {
-            let dict_bits = class_dict_bits(cls_ptr);
-            if let Some(dict_ptr) = maybe_ptr_from_bits(dict_bits)
-                && object_type_id(dict_ptr) == TYPE_ID_DICT
-                && let Some(value_bits) = dict_get_in_place(_py, dict_ptr, name_bits)
-                    .map_err(|()| MoltObject::none().bits())?
-            {
-                return Ok(value_bits);
-            }
-        }
-    }
-
-    for base_bits in class_mro_vec(cls_bits) {
-        if base_bits == cls_bits {
-            continue;
-        }
-        let Some(base_ptr) = maybe_ptr_from_bits(base_bits) else {
-            continue;
-        };
-        unsafe {
-            if object_type_id(base_ptr) != TYPE_ID_TYPE {
-                continue;
-            }
-            let dict_bits = class_dict_bits(base_ptr);
-            let Some(dict_ptr) = maybe_ptr_from_bits(dict_bits) else {
-                continue;
-            };
-            if object_type_id(dict_ptr) != TYPE_ID_DICT {
-                continue;
-            }
-            if let Some(value_bits) = dict_get_in_place(_py, dict_ptr, name_bits)
-                .map_err(|()| MoltObject::none().bits())?
-            {
-                return Ok(value_bits);
-            }
-        }
-    }
-    Ok(MoltObject::none().bits())
-}
-
+/// `compute_abstract_methods`: the class's own entries first, then each
+/// abstract name of a base, read from the class through its descriptors.
 fn abc_collect_abstractmethods_frozenset(
     _py: &crate::PyToken<'_>,
     cls_bits: u64,
 ) -> Result<u64, u64> {
+    let none = MoltObject::none().bits();
     let abstracts_bits = crate::molt_set_new_attached_body(_py, 0);
     if obj_from_bits(abstracts_bits).is_none() {
-        return Err(MoltObject::none().bits());
+        return Err(none);
     }
+    let collected = abc_add_abstract_names(_py, cls_bits, abstracts_bits).and_then(|()| {
+        let frozen = unsafe { crate::frozenset_from_iter_bits(_py, abstracts_bits) };
+        match frozen {
+            Some(bits) if !exception_pending(_py) => Ok(bits),
+            _ => Err(none),
+        }
+    });
+    dec_ref_bits(_py, abstracts_bits);
+    collected
+}
 
-    let cls_ptr = maybe_ptr_from_bits(cls_bits).ok_or_else(|| MoltObject::none().bits())?;
+fn abc_add_abstract_names(
+    _py: &crate::PyToken<'_>,
+    cls_bits: u64,
+    abstracts_bits: u64,
+) -> Result<(), u64> {
+    let none = MoltObject::none().bits();
+    let cls_ptr = maybe_ptr_from_bits(cls_bits).ok_or(none)?;
+    if let Some(dict_ptr) = maybe_ptr_from_bits(unsafe { class_dict_bits(cls_ptr) })
+        && unsafe { object_type_id(dict_ptr) } == TYPE_ID_DICT
+    {
+        let entries = unsafe {
+            crate::object::ops_dict::dict_snapshot(
+                _py,
+                dict_ptr,
+                crate::object::ops_dict::DictSnapshotKind::Entries,
+            )
+        }
+        .ok_or(none)?;
+        for pair in entries.as_chunks::<2>().0 {
+            if is_abstract_value(_py, pair[1])? {
+                set_add(_py, abstracts_bits, pair[0])?;
+            }
+        }
+    }
     let bases_bits = unsafe { class_bases_bits(cls_ptr) };
     for base_bits in class_bases_vec(bases_bits) {
-        let base_abstracts = get_attr_default(
-            _py,
-            base_bits,
-            crate::NameId::DunderAbstractmethods,
-            MoltObject::none().bits(),
-        );
+        let base_abstracts =
+            get_attr_default(_py, base_bits, crate::NameId::DunderAbstractmethods, none);
         if exception_pending(_py) {
-            return Err(MoltObject::none().bits());
+            return Err(none);
         }
         if obj_from_bits(base_abstracts).is_none() {
             continue;
         }
-        let iter_result = for_each_iter_value(_py, base_abstracts, |name_bits| {
-            let value_bits = class_lookup_mro_attr(_py, cls_bits, name_bits)?;
-            if is_abstract_value(_py, value_bits)? {
+        let visited = for_each_iter_value(_py, base_abstracts, |name_bits| {
+            let value_bits =
+                crate::molt_getattr_builtin_attached_body(_py, cls_bits, name_bits, none);
+            if exception_pending(_py) {
+                return Err(none);
+            }
+            let is_abstract = is_abstract_value(_py, value_bits);
+            dec_ref_bits(_py, value_bits);
+            if is_abstract? {
                 set_add(_py, abstracts_bits, name_bits)?;
             }
             Ok(IterVisit::Continue)
         });
         dec_ref_bits(_py, base_abstracts);
-        iter_result?;
+        visited?;
     }
-
-    let dict_bits = unsafe { class_dict_bits(cls_ptr) };
-    if let Some(dict_ptr) = maybe_ptr_from_bits(dict_bits) {
-        unsafe {
-            if object_type_id(dict_ptr) == TYPE_ID_DICT {
-                let entries = crate::object::ops_dict::dict_snapshot(
-                    _py,
-                    dict_ptr,
-                    crate::object::ops_dict::DictSnapshotKind::Entries,
-                )
-                .ok_or_else(|| {
-                    dec_ref_bits(_py, abstracts_bits);
-                    MoltObject::none().bits()
-                })?;
-                for pair in entries.chunks(2) {
-                    if pair.len() < 2 {
-                        continue;
-                    }
-                    if is_abstract_value(_py, pair[1])? {
-                        set_add(_py, abstracts_bits, pair[0])?;
-                    }
-                }
-            }
-        }
-    }
-
-    let frozen_bits = unsafe {
-        crate::frozenset_from_iter_bits(_py, abstracts_bits).unwrap_or(MoltObject::none().bits())
-    };
-    dec_ref_bits(_py, abstracts_bits);
-    if obj_from_bits(frozen_bits).is_none() && exception_pending(_py) {
-        return Err(MoltObject::none().bits());
-    }
-    Ok(frozen_bits)
+    Ok(())
 }
 
 fn abc_init_impl(_py: &crate::PyToken<'_>, cls_bits: u64) -> Result<(), u64> {
