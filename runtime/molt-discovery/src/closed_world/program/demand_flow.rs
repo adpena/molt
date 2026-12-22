@@ -25,6 +25,9 @@ pub(super) enum Origin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Value {
     Source(ModuleId, SourceKey),
+    Registry(crate::symbol::Symbol),
+    RegistryRead,
+    RegistryWrite,
     Returned(Callable),
     Callee(usize),
     /// Only the incoming origins are common. Each invocation remains
@@ -47,6 +50,10 @@ pub(super) enum Use {
     Demand(OpenDemand),
     /// Select a member by name (`SourceDemands::selects`) on each origin.
     Select(usize),
+    /// Transfer a stored value to each resolved module field.
+    Store(usize),
+    /// Computed member or dictionary observation on this receiver.
+    OpenMembers,
     /// Select a member by name on each class origin as on an instance of
     /// it: a class selecting a member of its metaclass.
     SelectInstance(usize),

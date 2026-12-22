@@ -404,7 +404,10 @@ impl<K: Ord + Clone> GraphWrites<K> {
         let module = row.module.as_deref();
         let redirects = &mut self.redirects;
         match row.construct {
-            WriteConstruct::Attribute | WriteConstruct::Setattr | WriteConstruct::Namespace
+            WriteConstruct::Attribute
+            | WriteConstruct::Setattr
+            | WriteConstruct::Namespace
+            | WriteConstruct::Forward { .. }
                 if name.is_none_or(|name| IMPORT_SPEC_ATTRIBUTES.contains(&name)) =>
             {
                 redirects.spec_writers.insert((
@@ -548,6 +551,7 @@ impl<K: Ord + Clone> GraphWrites<K> {
             WriteConstruct::Attribute
             | WriteConstruct::Setattr
             | WriteConstruct::Namespace
+            | WriteConstruct::Forward { .. }
             | WriteConstruct::ImportHooks => {
                 let written = canonical_member_writes_of(module, name);
                 self.members |= written;

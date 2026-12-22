@@ -622,6 +622,7 @@ impl OwnerSession {
             }),
             target_minor: target.minor(),
             target_sys_platform: request.target_sys_platform.as_deref(),
+            imported_as: None,
             native_class_preparation: true,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,

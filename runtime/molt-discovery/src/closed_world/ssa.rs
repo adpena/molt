@@ -89,6 +89,7 @@ pub enum ValueDef {
     Clobber {
         effect: EventRef,
         prev: ValueId,
+        var: VarId,
         memory: bool,
     },
     /// No path reaches the read (an unreachable block).
@@ -193,7 +194,7 @@ struct Builder<'c> {
     /// The first effect successor of each previous value. A clobber ID
     /// cannot be zero because it is allocated after its predecessor.
     first_clobbers: Vec<Option<NonZeroU32>>,
-    other_clobbers: HashMap<(EventRef, ValueId, bool), ValueId>,
+    other_clobbers: HashMap<(EventRef, ValueId, VarId), ValueId>,
     entries: HashMap<VarId, ValueId>,
     unreachable: Option<ValueId>,
     replaced: Vec<Option<ValueId>>,
@@ -714,27 +715,28 @@ impl Builder<'_> {
         value
     }
 
-    fn clobber(&mut self, effect: EventRef, prev: ValueId, memory: bool) -> ValueId {
+    fn clobber(&mut self, effect: EventRef, prev: ValueId, var: VarId) -> ValueId {
         let first = self.first_clobbers[prev.index()];
         if let Some(index) = first {
             let value = ValueId(index.get());
             if matches!(self.values[value.index()],
-                ValueDef::Clobber { effect: prior, memory: was_memory, .. }
-                if effect == prior && memory == was_memory)
+                ValueDef::Clobber { effect: prior, var: prior_var, .. }
+                if effect == prior && var == prior_var)
             {
                 return value;
             }
-            if let Some(&value) = self.other_clobbers.get(&(effect, prev, memory)) {
+            if let Some(&value) = self.other_clobbers.get(&(effect, prev, var)) {
                 return value;
             }
         }
         let value = self.new_value(ValueDef::Clobber {
             effect,
             prev,
-            memory,
+            var,
+            memory: self.vars[var.index()].is_memory(),
         });
         if first.is_some() {
-            self.other_clobbers.insert((effect, prev, memory), value);
+            self.other_clobbers.insert((effect, prev, var), value);
         } else {
             self.first_clobbers[prev.index()] =
                 Some(NonZeroU32::new(value.0).expect("the predecessor already has an ID"));
@@ -753,7 +755,6 @@ impl Builder<'_> {
                 Some((defined, value)) if *defined == var => Some((at, *value)),
                 _ => None,
             });
-        let memory = self.vars[var.index()].is_memory();
         let (start, mut value) = match last_def {
             Some((at, value)) => (at + 1, value),
             None => (0, self.read_at_entry(block, var)),
@@ -768,7 +769,7 @@ impl Builder<'_> {
                 block,
                 index: self.effects[block.index()][index],
             };
-            value = self.clobber(effect, value, memory);
+            value = self.clobber(effect, value, var);
         }
         value
     }

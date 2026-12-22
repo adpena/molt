@@ -36,6 +36,11 @@ pub enum WriteConstruct {
     Attribute,
     Setattr,
     Namespace,
+    /// A namespace passed to a positional operand. Outside a closed
+    /// program query it still permits a write of any key.
+    Forward {
+        position: usize,
+    },
     ImportHooks,
     ImportBinding,
     GuardedImport,
@@ -55,7 +60,7 @@ impl WriteConstruct {
         match self {
             Self::Attribute => "attribute",
             Self::Setattr => "setattr",
-            Self::Namespace => "namespace",
+            Self::Namespace | Self::Forward { .. } => "namespace",
             Self::ImportHooks => "import_hooks",
             Self::ImportBinding => "import_binding",
             Self::GuardedImport => "guarded_import",
@@ -649,9 +654,118 @@ fn mapping_observation(tree: &Tree, value: NodeId, parent: Option<NodeId>) -> bo
 
 type MappingSlot = (NodeId, Box<str>);
 
+/// A terminal mapping use. A key expression is in the consumer's tree, not
+/// necessarily the acquiring function. Retain the source of an open use too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MappingSink {
+    Read(NodeId, Option<NodeId>),
+    Forward(NodeId, usize),
+    Key(NodeId, NodeId),
+    Update(NodeId),
+    Open(NodeId),
+}
+
+impl MappingSink {
+    fn at(tree: &Tree, value: NodeId, parent: Option<NodeId>) -> Self {
+        let Some(parent) = parent else {
+            return Self::Open(value);
+        };
+        match tree.node(parent) {
+            Node::Subscript {
+                value: receiver,
+                slice,
+                ctx,
+            } if *receiver == value => {
+                if *ctx == Ctx::Load {
+                    Self::Read(parent, Some(*slice))
+                } else {
+                    Self::Key(parent, *slice)
+                }
+            }
+            Node::Call { func, args, .. } if *func != value => {
+                match args.iter().position(|&arg| arg == value) {
+                    Some(index) if !args[..index].iter().any(|&arg| is_starred(tree, arg)) => {
+                        Self::Forward(parent, index)
+                    }
+                    _ => Self::Open(parent),
+                }
+            }
+            Node::Compare {
+                left,
+                ops,
+                comparators,
+            } if comparators.as_slice() == [value]
+                && matches!(ops.as_slice(), [CmpOp::In | CmpOp::NotIn]) =>
+            {
+                Self::Read(parent, Some(*left))
+            }
+            Node::Attribute {
+                value: receiver,
+                attr,
+                ..
+            } if *receiver == value => {
+                if let Some(call) = tree.parent(parent)
+                    && let Some((func, args, _)) = call_parts(tree, call)
+                    && func == parent
+                {
+                    if mapping_read(attr) {
+                        let key = (DictLookup::from_source(attr) == Some(DictLookup::Get))
+                            .then(|| args.first().copied())
+                            .flatten();
+                        return Self::Read(call, key);
+                    }
+                    match mapping_write_scope(attr) {
+                        Some(MappingWriteScope::Update) => return Self::Update(call),
+                        Some(MappingWriteScope::Key) if !args.is_empty() => {
+                            return Self::Key(call, args[0]);
+                        }
+                        _ => {}
+                    }
+                }
+                Self::Open(parent)
+            }
+            _ => Self::Open(parent),
+        }
+    }
+}
+
+/// Terminal effects of one mapping operand. Unknown keys range over the
+/// entire namespace. A forward stays opaque until its binding is proved.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MappingUse {
+    Read(SourceKey, Option<StringSet>),
+    Write(SourceKey, Option<StringSet>),
+    Forward(SourceKey, usize),
+    Escape(SourceKey),
+}
+
+impl MappingSink {
+    fn effect(self, tree: &Tree) -> MappingUse {
+        let keys = |node| match string_spelling(tree, NameArg::Expr(node)) {
+            Spelling::Exact(name) => Some(StringSet::exact(name)),
+            Spelling::OneOf(set) => Some(set),
+            _ => None,
+        };
+        match self {
+            Self::Read(site, key) => MappingUse::Read(tree.source_key(site), key.and_then(keys)),
+            Self::Key(site, key) => MappingUse::Write(tree.source_key(site), keys(key)),
+            Self::Update(call) => MappingUse::Write(
+                tree.source_key(call),
+                literal_mapping_update_keys(tree, call, false).map(|keys| StringSet {
+                    names: keys.into_iter().collect(),
+                    premises: SetPremises::default(),
+                }),
+            ),
+            Self::Forward(call, index) => MappingUse::Forward(tree.source_key(call), index),
+            Self::Open(site) => MappingUse::Escape(tree.source_key(site)),
+        }
+    }
+}
+
 /// `_MappingFlow`: which names a function writes through, to a fixed point
 /// over the module's own functions.
-struct MappingFlow {
+pub struct MappingFlow<'tree> {
+    tree: &'tree Tree,
     scopes: HashMap<NodeId, Option<NodeId>>,
     scope_bindings: HashMap<NodeId, HashSet<Box<str>>>,
     functions: HashMap<Box<str>, NodeId>,
@@ -659,11 +773,37 @@ struct MappingFlow {
     /// Builtins a module binding or `global` declaration rebinds; every
     /// builtin when the module star-imports.
     shadowed: Option<IdentityMask>,
-    written: HashSet<MappingSlot>,
+    sinks: HashMap<MappingSlot, BTreeSet<MappingSink>>,
     loads: Vec<NodeId>,
 }
 
-impl MappingFlow {
+impl<'tree> MappingFlow<'tree> {
+    /// Query a formal in the same tree as the binding. Absence means no
+    /// positional binding was proved, distinct from an empty effect set.
+    pub fn parameter(&self, owner: NodeId, index: usize) -> Option<BTreeSet<MappingUse>> {
+        let Node::FunctionDef { args, .. } = self.tree.node(owner) else {
+            return None;
+        };
+        let Node::Arguments {
+            posonlyargs, args, ..
+        } = self.tree.node(*args)
+        else {
+            return None;
+        };
+        let formal = *posonlyargs.iter().chain(args).nth(index)?;
+        let Node::Arg { arg, .. } = self.tree.node(formal) else {
+            return None;
+        };
+        Some(
+            self.sinks
+                .get(&(owner, arg.clone()))
+                .into_iter()
+                .flatten()
+                .map(|sink| sink.effect(self.tree))
+                .collect(),
+        )
+    }
+
     fn is_scope(tree: &Tree, node: NodeId) -> bool {
         matches!(
             tree.node(node),
@@ -706,7 +846,7 @@ impl MappingFlow {
         }
     }
 
-    fn new(tree: &Tree) -> Self {
+    pub fn new(tree: &'tree Tree) -> Self {
         let mut scopes = HashMap::new();
         let mut scope_bindings: HashMap<NodeId, HashSet<Box<str>>> = HashMap::new();
         let mut directives: HashMap<NodeId, HashSet<Box<str>>> = HashMap::new();
@@ -812,15 +952,16 @@ impl MappingFlow {
             shadowed = Some(rebound);
         }
         let mut flow = Self {
+            tree,
             scopes,
             scope_bindings,
             functions,
             mapping_readers,
             shadowed,
-            written: HashSet::new(),
+            sinks: HashMap::new(),
             loads,
         };
-        flow.written = flow.solve(tree, &flow.loads, &directives);
+        flow.sinks = flow.solve(tree, &flow.loads, &directives);
         flow
     }
 
@@ -1055,25 +1196,50 @@ impl MappingFlow {
         None
     }
 
-    fn use_writes(&self, tree: &Tree, value: NodeId, parent: Option<NodeId>) -> bool {
+    fn sinks_for(
+        &self,
+        tree: &Tree,
+        value: NodeId,
+        parent: Option<NodeId>,
+    ) -> BTreeSet<MappingSink> {
         match self.write_dependencies(tree, value, parent) {
-            None => true,
-            Some(dependencies) => dependencies.iter().any(|slot| self.written.contains(slot)),
+            None => BTreeSet::from([MappingSink::at(tree, value, parent)]),
+            Some(deps) if deps.is_empty() => {
+                BTreeSet::from([Self::observation(tree, value, parent)])
+            }
+            Some(deps) => deps
+                .iter()
+                .filter_map(|slot| self.sinks.get(slot))
+                .flatten()
+                .copied()
+                .collect(),
         }
     }
 
-    /// `_solve`.
+    fn observation(tree: &Tree, value: NodeId, parent: Option<NodeId>) -> MappingSink {
+        match MappingSink::at(tree, value, parent) {
+            read @ MappingSink::Read(..) => read,
+            _ => MappingSink::Read(parent.unwrap_or(value), None),
+        }
+    }
+
+    fn escape_writes(&self, tree: &Tree, value: NodeId, parent: Option<NodeId>) -> bool {
+        self.sinks_for(tree, value, parent)
+            .iter()
+            .any(|sink| !matches!(sink, MappingSink::Read(..)))
+    }
+
     fn solve(
         &self,
         tree: &Tree,
         loads: &[NodeId],
         directives: &HashMap<NodeId, HashSet<Box<str>>>,
-    ) -> HashSet<MappingSlot> {
-        let mut written: HashSet<MappingSlot> = HashSet::new();
+    ) -> HashMap<MappingSlot, BTreeSet<MappingSink>> {
+        let mut pending = Vec::new();
         for (&scope, names) in directives {
             if is_function(tree, scope) {
                 for name in names {
-                    written.insert((scope, name.clone()));
+                    pending.push(((scope, name.clone()), MappingSink::Open(scope)));
                 }
             }
         }
@@ -1090,7 +1256,14 @@ impl MappingFlow {
             if is_function(tree, scope) {
                 match self.write_dependencies(tree, node, tree.parent(node)) {
                     None => {
-                        written.insert(slot.clone());
+                        pending
+                            .push((slot.clone(), MappingSink::at(tree, node, tree.parent(node))));
+                    }
+                    Some(dependencies) if dependencies.is_empty() => {
+                        pending.push((
+                            slot.clone(),
+                            Self::observation(tree, node, tree.parent(node)),
+                        ));
                     }
                     Some(dependencies) => {
                         for dependency in dependencies {
@@ -1110,145 +1283,37 @@ impl MappingFlow {
                 scope = outer;
                 slot = (scope, id.into());
                 if is_function(tree, scope) {
-                    written.insert(slot.clone());
+                    pending.push((slot.clone(), MappingSink::Open(node)));
                 }
             }
         }
-        let mut pending: Vec<MappingSlot> = written.iter().cloned().collect();
-        while let Some(slot) = pending.pop() {
-            if let Some(slot_consumers) = consumers.get(&slot) {
-                for consumer in slot_consumers {
-                    if written.insert(consumer.clone()) {
-                        pending.push(consumer.clone());
-                    }
-                }
+        let mut sinks: HashMap<MappingSlot, BTreeSet<MappingSink>> = HashMap::new();
+        while let Some((slot, sink)) = pending.pop() {
+            if sinks.entry(slot.clone()).or_default().insert(sink)
+                && let Some(users) = consumers.get(&slot)
+            {
+                pending.extend(users.iter().cloned().map(|user| (user, sink)));
             }
         }
-        written
+        sinks
     }
 
-    fn escape_writes(&self, tree: &Tree, value: NodeId, parent: Option<NodeId>) -> bool {
-        self.use_writes(tree, value, parent)
-    }
-
-    /// `escape_keys`: empty when no use writes, the literal keys a local
-    /// alias writes, else `None`.
+    /// Alias stores and bound formal arguments use the same fixed point.
+    /// A single unresolved consumer keeps the whole acquisition open.
     fn escape_keys(
         &self,
         tree: &Tree,
         value: NodeId,
         parent: Option<NodeId>,
     ) -> Option<BTreeSet<Box<str>>> {
-        if !self.use_writes(tree, value, parent) {
-            return Some(BTreeSet::new());
-        }
-        let parent_id = parent?;
-        if let Node::Attribute {
-            value: subject,
-            attr,
-            ..
-        } = tree.node(parent_id)
-            && *subject == value
-            && mapping_write_scope(attr) == Some(MappingWriteScope::Update)
-            && let Some(call) = tree.parent(parent_id)
-            && call_parts(tree, call).is_some_and(|(func, _, _)| func == parent_id)
-        {
-            return literal_mapping_update_keys(tree, call, false)
-                .map(|keys| keys.into_iter().collect());
-        }
-        let Node::Assign {
-            targets,
-            value: assigned,
-            ..
-        } = tree.node(parent_id)
-        else {
-            return None;
-        };
-        if *assigned != value || targets.len() != 1 {
-            return None;
-        }
-        let target = name_id(tree, targets[0])?;
-        let function = self.enclosing(tree, parent_id)?;
-        if self.scope(parent_id) != Some(function) {
-            return None;
-        }
-        self.alias_keys(tree, function, target)
-    }
-
-    /// `_alias_keys`.
-    fn alias_keys(&self, tree: &Tree, function: NodeId, name: &str) -> Option<BTreeSet<Box<str>>> {
         let mut keys = BTreeSet::new();
-        let mut assignments = 0;
-        for node in tree.walk(function) {
-            match tree.node(node) {
-                Node::Global { names } | Node::Nonlocal { names }
-                    if names.iter().any(|item| &**item == name) =>
-                {
-                    return None;
+        for sink in self.sinks_for(tree, value, parent) {
+            match sink.effect(tree) {
+                MappingUse::Read(..) => {}
+                MappingUse::Write(_, Some(set)) if set.premises.is_unconditional() => {
+                    keys.extend(set.names)
                 }
-                Node::Name { id, ctx } if &**id == name => {
-                    if self.scope(node) != Some(function) {
-                        return None;
-                    }
-                    if !matches!(ctx, Ctx::Load) {
-                        assignments += 1;
-                        if assignments > 1 || !matches!(ctx, Ctx::Store) {
-                            return None;
-                        }
-                        continue;
-                    }
-                    let parent = tree.parent(node);
-                    if let Some(parent_id) = parent {
-                        match tree.node(parent_id) {
-                            Node::Subscript {
-                                value: subject,
-                                slice,
-                                ctx,
-                            } if *subject == node => {
-                                if matches!(ctx, Ctx::Load) {
-                                    continue;
-                                }
-                                keys.insert(literal_string(tree, Some(*slice))?.into());
-                                continue;
-                            }
-                            Node::Attribute {
-                                value: subject,
-                                attr,
-                                ..
-                            } if *subject == node => {
-                                if let Some(call) = tree.parent(parent_id)
-                                    && let Some((func, args, _)) = call_parts(tree, call)
-                                    && func == parent_id
-                                {
-                                    if mapping_read(attr) {
-                                        continue;
-                                    }
-                                    let scope = mapping_write_scope(attr);
-                                    if scope == Some(MappingWriteScope::Key)
-                                        && let Some(&first) = args.first()
-                                        && let Some(key) = literal_string(tree, Some(first))
-                                    {
-                                        keys.insert(key.into());
-                                        continue;
-                                    }
-                                    if scope == Some(MappingWriteScope::Update)
-                                        && let Some(update) =
-                                            literal_mapping_update_keys(tree, call, false)
-                                    {
-                                        keys.extend(update);
-                                        continue;
-                                    }
-                                }
-                                return None;
-                            }
-                            _ => {}
-                        }
-                    }
-                    if self.use_writes(tree, node, parent) {
-                        return None;
-                    }
-                }
-                _ => {}
+                _ => return None,
             }
         }
         Some(keys)
@@ -1326,6 +1391,7 @@ struct Site {
 }
 
 type WriteKey = (
+    SourceKey,
     Option<Box<str>>,
     Option<Box<str>>,
     WriteConstruct,
@@ -1364,7 +1430,7 @@ struct Collector<'t> {
     own_reflection_line: u32,
     own_namespace_line: u32,
     own_namespace_deletes: Vec<OwnNamespaceDeleteRow>,
-    mapping_flow: Option<MappingFlow>,
+    mapping_flow: Option<MappingFlow<'t>>,
     local_definitions: HashMap<(NodeId, Box<str>), bool>,
     write_index: HashMap<WriteKey, usize>,
     writes: Vec<WriteRow>,
@@ -1676,6 +1742,7 @@ impl<'t> Collector<'t> {
                 if let Some(parent) = site.parent
                     && let Node::AugAssign { target, op, .. } = tree.node(parent)
                     && *target == site.node
+                    && !self.star_local_names.contains(&site.node)
                 {
                     self.star_hook_use(site, inplace_method(*op));
                 }
@@ -1717,7 +1784,10 @@ impl<'t> Collector<'t> {
             }
             _ => return,
         };
-        if self.star_receiver_root(value).is_some() {
+        if self
+            .star_receiver_root(value)
+            .is_some_and(|root| !self.star_local_names.contains(&root))
+        {
             self.star_hook_use(
                 Site {
                     node: value,
@@ -1750,6 +1820,7 @@ impl<'t> Collector<'t> {
             return;
         }
         let key: WriteKey = (
+            self.tree.source_key(extra.node.unwrap_or(site.node)),
             module.clone(),
             name.clone(),
             construct,
@@ -3039,47 +3110,13 @@ impl<'t> Collector<'t> {
     /// `_namespace_use`.
     fn namespace_use(&mut self, site: Site, module: Option<Box<str>>) {
         self.reflection_use(site, module.clone());
-        let (writes, key) = self.item_write(site);
+        let (writes, _) = self.item_write(site);
         if !writes {
-            return;
-        }
-        let name = literal_string(self.tree, key).map(Box::from);
-        if name.is_none()
-            && let Some(key) = key
-            && let Spelling::OneOf(set) = string_spelling(self.tree, NameArg::Expr(key))
-        {
-            for name in set.names {
-                self.record(
-                    module.clone(),
-                    Some(name),
-                    WriteConstruct::Namespace,
-                    site,
-                    RecordExtra {
-                        name_premises: Some(set.premises.clone()),
-                        ..RecordExtra::default()
-                    },
-                );
-            }
-            return;
-        }
-        if name.is_none()
-            && let Some(keys) = self.escape_keys(site)
-        {
-            for key in keys {
-                self.record(
-                    module.clone(),
-                    Some(key),
-                    WriteConstruct::Namespace,
-                    site,
-                    RecordExtra::default(),
-                );
-            }
             return;
         }
         let tree = self.tree;
         let (value, parent, _) = Self::consumer(tree, site);
-        if name.is_none()
-            && let Some(parent) = parent
+        if let Some(parent) = parent
             && let Some((func, args, _)) = call_parts(tree, parent)
             && let Node::Attribute { attr, .. } = tree.node(func)
             && mapping_write_scope(attr) == Some(MappingWriteScope::Update)
@@ -3107,16 +3144,53 @@ impl<'t> Collector<'t> {
             );
             return;
         }
-        self.record(
-            module,
-            name,
-            WriteConstruct::Namespace,
-            site,
-            RecordExtra::default(),
-        );
+        for sink in self.mapping_flow().sinks_for(tree, value, parent) {
+            let (consumer, set) = match sink.effect(tree) {
+                MappingUse::Read(..) => continue,
+                MappingUse::Write(consumer, set) => (consumer, set),
+                MappingUse::Forward(call, position) => {
+                    self.record(
+                        module.clone(),
+                        None,
+                        WriteConstruct::Forward { position },
+                        site,
+                        RecordExtra {
+                            source_site: Some(call),
+                            ..RecordExtra::default()
+                        },
+                    );
+                    continue;
+                }
+                MappingUse::Escape(consumer) => (consumer, None),
+            };
+            let mut emit = |name, premises| {
+                self.record(
+                    module.clone(),
+                    name,
+                    WriteConstruct::Namespace,
+                    site,
+                    RecordExtra {
+                        source_site: Some(consumer),
+                        name_premises: premises,
+                        ..RecordExtra::default()
+                    },
+                )
+            };
+            match set {
+                None => emit(None, None),
+                Some(set) => {
+                    for name in set.names {
+                        emit(
+                            Some(name),
+                            (!set.premises.is_unconditional()).then(|| set.premises.clone()),
+                        );
+                    }
+                }
+            }
+        }
     }
 
-    fn mapping_flow(&mut self) -> &MappingFlow {
+    fn mapping_flow(&mut self) -> &MappingFlow<'t> {
         if self.mapping_flow.is_none() {
             self.mapping_flow = Some(MappingFlow::new(self.tree));
         }
@@ -3504,4 +3578,75 @@ pub fn namespace_summary(
         own_namespace_line: collector.own_namespace_line,
         own_namespace_deletes,
     }
+}
+
+#[test]
+fn forwarded_mapping_keeps_the_writer_keys_until_an_opaque_use() {
+    use crate::closed_world::program::ProgramSource;
+    for (effect, expected) in [
+        (
+            "alias.setdefault('a', 0)\n    mapping['b'] = 1",
+            vec![Some("a"), Some("b")],
+        ),
+        ("alias[key] = 1", vec![None]),
+        (
+            "alias['a'] = 0\n    unknown(mapping)",
+            vec![None, Some("a")],
+        ),
+    ] {
+        let text = format!(
+            "def sink(mapping):\n    alias = mapping\n    {effect}\ndef caller(frame):\n    ns = frame.f_globals\n    sink(ns)\n"
+        );
+        let source = ProgramSource::parse(&text, TargetMinor::Py312).unwrap();
+        let summary = namespace_summary(source.tree(), None, TargetMinor::Py312);
+        let mut names = summary
+            .foreign_writes
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.construct,
+                    WriteConstruct::Namespace | WriteConstruct::Forward { .. }
+                )
+            })
+            .map(|row| row.name.as_deref())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(names, expected, "{effect}");
+        let tree = source.tree();
+        let Node::Module { body } = tree.node(Tree::ROOT) else {
+            unreachable!()
+        };
+        let effects = MappingFlow::new(tree).parameter(body[0], 0).unwrap();
+        for row in summary.foreign_writes.iter().filter(|row| {
+            matches!(
+                row.construct,
+                WriteConstruct::Namespace | WriteConstruct::Forward { .. }
+            )
+        }) {
+            assert!(effects.iter().any(|effect| match effect {
+                MappingUse::Write(site, _)
+                | MappingUse::Forward(site, _)
+                | MappingUse::Escape(site) => Some(*site) == row.source_site,
+                MappingUse::Read(..) => false,
+            }));
+        }
+    }
+    let source = ProgramSource::parse(
+        "def inspect(d):\n    a=d.get('first')\n    b=d['second']\n    return (a,b)\n",
+        TargetMinor::Py312,
+    )
+    .unwrap();
+    let tree = source.tree();
+    let Node::Module { body } = tree.node(Tree::ROOT) else {
+        unreachable!()
+    };
+    let effects = MappingFlow::new(tree).parameter(body[0], 0).unwrap();
+    let reads = effects
+        .iter()
+        .map(|effect| match effect {
+            MappingUse::Read(_, Some(keys)) => keys.exact_name(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(reads, [Some("first"), Some("second")]);
 }

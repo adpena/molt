@@ -494,6 +494,11 @@ pub struct UnitBody {
     /// The member writes the unit's execution makes on a source receiver,
     /// in evaluation order (`source_values.attribute_writes`).
     pub attribute_writes: Vec<AttributeWrite>,
+    /// Origins whose namespace is observed without a finite member name.
+    pub open_members: Vec<SourceKey>,
+    /// Reads and stores of the runtime module registry, including aliases.
+    pub registry: Vec<RegistryAccess>,
+    pub(super) unary_invocations: Vec<(SourceKey, MappingOperand)>,
     /// Exact local callees of reachable initializer sites, in evaluation order.
     pub local_calls: Vec<LocalFunctionCall>,
     pub(super) initializer_flow: Option<InitializerFlow>,
@@ -538,8 +543,24 @@ pub struct AttributeWrite {
     pub owner: Option<SourceKey>,
     /// The receiver's source origins, in key order.
     pub receivers: Vec<SourceKey>,
+    /// Direct values assigned to this field, consumed when its name is selected.
+    pub stored: Vec<SourceKey>,
     /// The member names, when finite.
     pub names: Option<Vec<Box<str>>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistryAccess {
+    Read(Option<Box<str>>, SourceKey),
+    Write(Option<Box<str>>, Vec<SourceKey>),
+}
+
+/// The operand of an exact unary observation cannot escape via the
+/// return value. A second, unresolved execution loses the proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MappingOperand {
+    Observed,
+    Open,
 }
 
 pub fn is_compiler_intrinsics_module(module: &str) -> bool {
@@ -814,6 +835,24 @@ pub fn scan_unit(
             None
         }
     });
+    for (site, func) in reachable_calls.clone() {
+        if let Node::Call { args, keywords, .. } = tree.node(site)
+            && let [arg] = args.as_slice()
+            && keywords.is_empty()
+            && !matches!(tree.node(*arg), Node::Starred { .. })
+        {
+            let callee = evaluation.identities(func);
+            let effect = if callee.count() == 1
+                && callee
+                    .intersects(crate::catalog_generated::BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES)
+            {
+                MappingOperand::Observed
+            } else {
+                MappingOperand::Open
+            };
+            out.unary_invocations.push((tree.source_key(site), effect));
+        }
+    }
     out.reached_call_sites = reachable_calls
         .clone()
         .map(|(site, _)| tree.source_key(site))
@@ -871,6 +910,10 @@ pub fn scan_unit(
         owner: owner_key,
         opaque,
         rows: Vec::new(),
+        writes: &mut out.attribute_writes,
+        open_members: &mut out.open_members,
+        registry: &mut out.registry,
+        imports: &out.bindings,
         read_opaque: false,
         uses_runtime_import_protocol: false,
     }
@@ -1185,6 +1228,10 @@ struct Demands<'t, 'e, 'a> {
     opaque: Option<&'t [SourceKey]>,
     read_opaque: bool,
     rows: Vec<SourceDemand>,
+    writes: &'e mut [AttributeWrite],
+    open_members: &'e mut Vec<SourceKey>,
+    registry: &'e mut Vec<RegistryAccess>,
+    imports: &'e [SourceBinding],
     uses_runtime_import_protocol: bool,
 }
 
@@ -1309,6 +1356,7 @@ impl Demands<'_, '_, '_> {
         if view.exposes_module_globals && !matches!(phase, DemandPhase::Read | DemandPhase::Factory)
         {
             let module = self.tree.source_key(Tree::ROOT);
+            self.open_members.push(module);
             self.row(module, DemandPhase::Expose, None);
         }
     }
@@ -1318,6 +1366,70 @@ impl Demands<'_, '_, '_> {
     fn publishes(&self, node: NodeId, name: &str) -> bool {
         let declarations = &self.table.scopes.scope(self.table.owner(node)).declarations;
         declarations.globals.contains(name) || declarations.nonlocals.contains(name)
+    }
+
+    fn registry_key(&mut self, key: NodeId) -> Option<Box<str>> {
+        match self.evaluation.value(key)? {
+            Scalar::Str(text) => text.as_utf8().map(Into::into),
+            _ => None,
+        }
+    }
+
+    /// Route direct stores through the receiver, retaining the ordinary
+    /// publication for containers, unknown receivers and composite targets.
+    fn store(&mut self, statement: NodeId, target: NodeId, value: NodeId) {
+        if !self.publishes_target(statement, target) {
+            return;
+        }
+        if let Node::Subscript {
+            value: owner,
+            slice,
+            ..
+        } = self.tree.node(target)
+            && self
+                .evaluation
+                .identities(*owner)
+                .intersects(PythonIdentity::SYS_MODULES.mask())
+            && let Some(view) = self.evaluation.demand_view(value)
+        {
+            let key = self.registry_key(*slice);
+            let direct = key.is_some()
+                && !view.origins.is_empty()
+                && view.origins == view.exposed
+                && !view.exposes_module_globals
+                && self.evaluation.identities(*owner) == PythonIdentity::SYS_MODULES.mask();
+            self.registry.push(RegistryAccess::Write(key, view.origins));
+            if direct {
+                return;
+            }
+        }
+        if matches!(self.tree.node(target), Node::Attribute { .. })
+            && let Some(write) = self
+                .writes
+                .iter_mut()
+                .find(|w| w.source == self.tree.source_key(target))
+            && let Some(view) = self.evaluation.demand_view(value)
+        {
+            write.stored = view.origins;
+            // Import aliases resolve through the provider graph. Non-module
+            // receivers can invoke setters and expose the value immediately.
+            if write.receivers.iter().all(|r| {
+                r.kind == SourceKind::Alias
+                    && self.imports.iter().any(|binding| {
+                        binding.alias == *r && binding.member == ImportedMember::Module
+                    })
+            }) && !write.stored.is_empty()
+                && write.stored == view.exposed
+                && !view.exposes_module_globals
+                && !view
+                    .exposed_deferred
+                    .iter()
+                    .any(|d| d.phase == DemandPhase::Escape)
+            {
+                return;
+            }
+        }
+        self.demand(value, DemandPhase::Escape, true, None);
     }
 
     /// `publishes_target`.
@@ -1348,6 +1460,34 @@ impl Demands<'_, '_, '_> {
         let data = tree.node(node);
         if (data.is_stmt() || matches!(data, Node::Call { .. })) && !self.may_execute(node) {
             return;
+        }
+        if let Node::Subscript {
+            value,
+            slice,
+            ctx: crate::tree::Ctx::Load,
+        } = data
+            && self
+                .evaluation
+                .identities(*value)
+                .intersects(PythonIdentity::SYS_MODULES.mask())
+        {
+            let key = self.registry_key(*slice);
+            self.registry
+                .push(RegistryAccess::Read(key, tree.source_key(node)));
+        }
+        if let Node::Call { func, args, .. } = data
+            && let Some(&receiver) = args.first()
+        {
+            let callee = self.evaluation.identities(*func);
+            let open = callee.intersects(PythonIdentity::BUILTIN_VARS.mask())
+                || (callee.intersects(
+                    PythonIdentity::BUILTIN_GETATTR.mask() | PythonIdentity::BUILTIN_HASATTR.mask(),
+                ) && args.get(1).is_some_and(|&arg| {
+                    !matches!(self.evaluation.value(arg), Some(Scalar::Str(_)))
+                }));
+            if open && let Some((origins, _)) = self.evaluation.origins(receiver) {
+                self.open_members.extend(origins);
+            }
         }
         // The statement's or expression's recorded executions; the call
         // visit below owns the invocation demand.
@@ -1433,19 +1573,16 @@ impl Demands<'_, '_, '_> {
                 }
             }
             Node::Assign { targets, value, .. } => {
-                if targets
-                    .iter()
-                    .any(|&target| self.publishes_target(node, target))
-                {
-                    self.demand(*value, DemandPhase::Escape, true, None);
+                for &target in targets {
+                    self.store(node, target, *value);
                 }
             }
             Node::AnnAssign {
                 target,
                 value: Some(value),
                 ..
-            }
-            | Node::AugAssign { target, value, .. } => {
+            } => self.store(node, *target, *value),
+            Node::AugAssign { target, value, .. } => {
                 if self.publishes_target(node, *target) {
                     self.demand(*value, DemandPhase::Escape, true, None);
                 }
@@ -1894,6 +2031,7 @@ fn attribute_writes(
             source: tree.source_key(node),
             owner,
             receivers,
+            stored: Vec::new(),
             names,
         };
         if !writes.contains(&write) {

@@ -60,7 +60,12 @@ impl Input {
         }
     }
 
-    fn policy<'a>(&'a self, target: TargetMinor, platform: Option<&'a str>) -> UnitPolicy<'a> {
+    fn policy<'a>(
+        &'a self,
+        target: TargetMinor,
+        platform: Option<&'a str>,
+        imported_as: Option<&'a str>,
+    ) -> UnitPolicy<'a> {
         UnitPolicy {
             callback: &self.callback,
             canonical_imports: self.analysis.canonical_imports,
@@ -75,6 +80,7 @@ impl Input {
             }),
             target_minor: target.minor(),
             target_sys_platform: platform,
+            imported_as,
             native_class_preparation: self.analysis.native_class_preparation,
             activation_arguments: &[],
             code_rebinding: if self.premise.code_rebinding {

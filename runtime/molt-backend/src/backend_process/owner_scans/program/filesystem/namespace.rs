@@ -21,12 +21,12 @@ use molt_python_identity::PythonMember;
 
 // Source slots can be sparse after edits. Within one source the scan
 // owns a dense, immutable row order for the entire discovery revision.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 enum Reach {
     #[default]
     Dormant,
     Reached,
-    WritableEscape,
+    WritableEscape(BTreeSet<Option<Box<str>>>),
 }
 
 #[derive(Default)]
@@ -92,15 +92,19 @@ impl ReachedWrites {
                                     // An escape is a write only where `close`
                                     // writes its shadow: the demand proved the
                                     // escaped operand reaches a member write.
-                                    WriteConstruct::ModuleEscape
-                                        if !matches!(reach, Reach::WritableEscape) =>
-                                    {
-                                        false
-                                    }
+                                    WriteConstruct::ModuleEscape => match reach {
+                                        Reach::WritableEscape(keys) => {
+                                            row.module.is_some()
+                                                && keys.iter().any(|key| {
+                                                    imports(row.module.as_deref(), key.as_deref())
+                                                })
+                                        }
+                                        _ => false,
+                                    },
                                     WriteConstruct::Attribute
                                     | WriteConstruct::Setattr
                                     | WriteConstruct::Namespace
-                                    | WriteConstruct::ModuleEscape => {
+                                    | WriteConstruct::Forward { .. } => {
                                         row.module.is_some()
                                             && imports(
                                                 row.module.as_deref(),
@@ -201,19 +205,39 @@ pub(super) fn close(
             for (row, reach) in rows.iter().zip(seen.iter_mut()) {
                 if module.is_some() && row.source_owner.is_none_or(|owner| owners.contains(&owner))
                 {
+                    // Only an agreed observation of this exact positional
+                    // operand can discharge a lexical mapping forward.
+                    if matches!(reach, Reach::Dormant)
+                        && let WriteConstruct::Forward { position: 0 } = row.construct
+                        && let Some(call) = row.source_site
+                        && program
+                            .demand()
+                            .observed_mappings
+                            .contains(&(input.id, call))
+                    {
+                        continue;
+                    }
                     if matches!(reach, Reach::Dormant) {
                         *reach = Reach::Reached;
                     }
                     if matches!(
                         row.construct,
                         WriteConstruct::ModuleEscape | WriteConstruct::OwnModuleEscape
-                    ) && row.borrowed_if.iter().any(|&(call, position)| {
-                        program
-                            .demand()
-                            .member_write_operands
-                            .contains(&(input.id, call, position))
-                    }) {
-                        *reach = Reach::WritableEscape;
+                    ) {
+                        for &(call, position) in &row.borrowed_if {
+                            if let Some(names) = program
+                                .demand()
+                                .member_write_operands
+                                .get(&(input.id, call, position))
+                            {
+                                match reach {
+                                    Reach::WritableEscape(keys) => {
+                                        keys.extend(names.iter().cloned())
+                                    }
+                                    _ => *reach = Reach::WritableEscape(names.clone()),
+                                }
+                            }
+                        }
                     }
                 }
                 // A wider scan may lose the path that exposed this writer.
@@ -223,20 +247,22 @@ pub(super) fn close(
                     continue;
                 }
                 writes.add((&input.name, &input.id), row, resolve);
-                if matches!(reach, Reach::WritableEscape) {
-                    let shadow = WriteRow {
-                        module: if matches!(row.construct, WriteConstruct::OwnModuleEscape) {
-                            Some(input.name.as_str().into())
-                        } else {
-                            row.module.clone()
-                        },
-                        name: None,
-                        construct: WriteConstruct::Setattr,
-                        borrowed_if: Vec::new(),
-                        name_premises: None,
-                        ..row.clone()
-                    };
-                    writes.add((&input.name, &input.id), &shadow, resolve);
+                if let Reach::WritableEscape(names) = reach {
+                    for name in names.iter() {
+                        let shadow = WriteRow {
+                            module: if matches!(row.construct, WriteConstruct::OwnModuleEscape) {
+                                Some(input.name.as_str().into())
+                            } else {
+                                row.module.clone()
+                            },
+                            name: name.clone(),
+                            construct: WriteConstruct::Setattr,
+                            borrowed_if: Vec::new(),
+                            name_premises: None,
+                            ..row.clone()
+                        };
+                        writes.add((&input.name, &input.id), &shadow, resolve);
+                    }
                 }
             }
         }

@@ -295,6 +295,17 @@ impl<'a> Evaluator<'a> {
             ValueDef::Entry(var) => {
                 let var = ssa.var(var);
                 match (self.scope == ScopeId::MODULE, var.storage) {
+                    (true, Storage::Global)
+                        if var.name.catalog() == Some(crate::symbol::sym::DUNDER_NAME)
+                            && let Some(name) = self.policy.imported_as =>
+                    {
+                        Resolution {
+                            identities: PythonIdentity::INERT_VALUE.mask(),
+                            result: results.scalar(crate::value::Scalar::Str(name.into()), false),
+                            clean: true,
+                            star_clean: true,
+                        }
+                    }
                     (false, Storage::Global | Storage::Cell(_)) => {
                         self.entries.get(&var.name).copied().unwrap_or(Resolution {
                             identities: UNBOUND_IDENTITY,
@@ -405,6 +416,7 @@ impl<'a> Evaluator<'a> {
             ValueDef::Clobber {
                 effect,
                 prev,
+                var,
                 memory,
             } => {
                 let mut prev = self.resolve(results, prev);
@@ -427,6 +439,8 @@ impl<'a> Evaluator<'a> {
                     event(self.table, self.scope, effect),
                     Event::Effect { node, .. }
                         if matches!(self.tree.node(*node), Node::Alias { name, .. } if &**name == "*")
+                        && (ssa.var(var).storage != Storage::Global ||
+                            self.callback.star_writes(self.tree.source_key(*node), ssa.var(var).name, &self.table.names))
                 );
                 Resolution {
                     clean: prev.clean && !active,

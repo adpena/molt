@@ -1159,7 +1159,11 @@ struct DiscoveryStage<'prior> {
     resolved: BTreeMap<Box<str>, ProviderSelection>,
     work: VecDeque<Arc<Input>>,
     scheduled: BTreeSet<ModuleId>,
+    /// Only reached star sites read their definer's export proof. Revisit
+    /// those sites when settlement adds a provider or widens a writer.
+    star_readers: BTreeMap<String, Vec<(molt_discovery::SourceKey, String)>>,
     entry_slots: BTreeSet<ModuleId>,
+    external_entries: &'prior [ModuleName],
     entry_packages: BTreeSet<PathBuf>,
     closed_native_imports: BTreeSet<ModuleId>,
     /// Pinned CPython members whose runtime imports are resolved.
@@ -1175,6 +1179,18 @@ struct DiscoveryStage<'prior> {
 }
 
 impl DiscoveryStage<'_> {
+    /// Reflection can observe a namespace. It cannot change the initial
+    /// binding supplied by the loader. Subsequent writes use the SSA
+    /// clobber and callback premises, even when the key is computed.
+    fn loader_name<'a>(&self, input: &'a Input) -> Option<&'a str> {
+        (!self.entry_slots.contains(&input.id)
+            && !self
+                .external_entries
+                .iter()
+                .any(|entry| entry.as_str() == input.name))
+        .then_some(input.name.as_str())
+    }
+
     fn with_catalog<T>(
         &mut self,
         target: TargetMinor,
@@ -1184,7 +1200,14 @@ impl DiscoveryStage<'_> {
         let policies = self
             .sources
             .values()
-            .map(|source| (&source.input, source.input.policy(target, platform)))
+            .map(|source| {
+                (
+                    &source.input,
+                    source
+                        .input
+                        .policy(target, platform, self.loader_name(&source.input)),
+                )
+            })
             .collect::<Vec<_>>();
         let modules = policies
             .iter()
@@ -1934,13 +1957,34 @@ impl DiscoveryStage<'_> {
             if !qualified::suites(&importer).is_empty() {
                 readers.push(importer.name.clone());
             }
-            let policy = importer.policy(target, platform);
+            let policy = importer.policy(target, platform, self.loader_name(&importer));
             for unit in session
                 .filesystem
                 .scans
                 .initializer_units(&importer.module(&policy))
             {
-                for name in &unit.imports {
+                // A preliminary scan cannot yet know which slots a star
+                // writes. Admit its providers first. The ordinary solver
+                // issues the remaining imports under the answered premise.
+                let names = if unit.star_modules.is_empty() {
+                    &unit.imports
+                } else {
+                    for binding in &unit.bindings {
+                        if matches!(
+                            binding.member,
+                            molt_discovery::closed_world::scan::ImportedMember::All
+                        ) && let [base] = binding.bases.as_slice()
+                            && unit.star_modules.contains(base)
+                        {
+                            self.star_readers
+                                .entry(importer.name.clone())
+                                .or_default()
+                                .push((binding.alias, base.clone()));
+                        }
+                    }
+                    &unit.star_modules
+                };
+                for name in names {
                     for candidate in import_ancestors(name).chain(std::iter::once(name.as_str())) {
                         match self.resolve(
                             session,
@@ -1963,6 +2007,27 @@ impl DiscoveryStage<'_> {
                     }
                 }
             }
+        }
+        for (name, sites) in &self.star_readers {
+            let answers: Vec<_> = sites
+                .iter()
+                .filter_map(|(alias, base)| {
+                    let provider = &self.sources.get(base)?.input;
+                    let policy = provider.policy(target, platform, self.loader_name(provider));
+                    let scan = session
+                        .filesystem
+                        .scans
+                        .initializer_units(&provider.module(&policy))
+                        .next()?;
+                    Some((*alias, scan.all_exports.clone()))
+                })
+                .collect();
+            let input =
+                Arc::get_mut(&mut self.sources.get_mut(name).expect("scheduled reader").input)
+                    .ok_or("star importer still held after initializer expansion")?;
+            input
+                .callback
+                .set_star_exports(&input.source.table().names, &answers);
         }
         qualified::update(
             self,
@@ -3240,7 +3305,9 @@ pub(super) fn discover(
         resolved: BTreeMap::new(),
         work: VecDeque::new(),
         scheduled: BTreeSet::new(),
+        star_readers: BTreeMap::new(),
         entry_slots: BTreeSet::new(),
+        external_entries: support.explicit,
         entry_packages: BTreeSet::new(),
         closed_native_imports: BTreeSet::new(),
         closed_upstream_imports: BTreeSet::new(),

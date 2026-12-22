@@ -98,6 +98,8 @@ pub struct UnitPolicy<'p> {
     pub target_minor: u8,
     /// The target `sys.platform`, when the build fixes it.
     pub target_sys_platform: Option<&'p str>,
+    /// Name supplied at module entry for a known import.
+    pub imported_as: Option<&'p str>,
     /// Molt prepares a class with no bases or keywords natively
     /// (`PythonClassPreparation.MOLT_NATIVE`).
     pub native_class_preparation: bool,
@@ -123,6 +125,7 @@ pub(super) struct UnitPolicyInputs {
     foreign_writes_builtins: bool,
     target_minor: u8,
     target_sys_platform: Option<String>,
+    imported_as: Option<String>,
     native_class_preparation: bool,
     activation_arguments: Vec<(NodeId, Box<str>)>,
     code_rebinding: CodeRebindingInputs,
@@ -173,6 +176,7 @@ impl UnitPolicyInputs {
             && self.foreign_writes_builtins == policy.foreign_writes_builtins
             && self.target_minor == policy.target_minor
             && self.target_sys_platform.as_deref() == policy.target_sys_platform
+            && self.imported_as.as_deref() == policy.imported_as
             && self.native_class_preparation == policy.native_class_preparation
             && self.activation_arguments == policy.activation_arguments
             && code_rebinding_holds
@@ -191,6 +195,7 @@ impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
             foreign_writes_builtins,
             target_minor,
             target_sys_platform,
+            imported_as,
             native_class_preparation,
             activation_arguments,
             code_rebinding,
@@ -212,6 +217,7 @@ impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
             foreign_writes_builtins,
             target_minor,
             target_sys_platform: target_sys_platform.map(str::to_owned),
+            imported_as: imported_as.map(str::to_owned),
             native_class_preparation,
             activation_arguments: activation_arguments.to_vec(),
             code_rebinding,

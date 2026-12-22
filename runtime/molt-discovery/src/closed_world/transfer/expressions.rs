@@ -423,6 +423,14 @@ impl<'a> Evaluator<'a> {
                         result,
                     };
                 }
+                let result = if owner
+                    .identities
+                    .intersects(PythonIdentity::SYS_MODULES.mask())
+                {
+                    with_origin(results, result, source)
+                } else {
+                    result
+                };
                 let (effects, result) = self.subscription(results, node, owner, index, result);
                 Fact {
                     effects,

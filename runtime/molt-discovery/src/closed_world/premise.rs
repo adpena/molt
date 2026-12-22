@@ -27,8 +27,17 @@ use molt_python_identity::{IdentityMask, MemberMask};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallbackWritable {
     writes: CallbackWrites,
+    stars: Vec<(crate::SourceKey, StarExports)>,
     successful_imports: Option<Arc<[BlockId]>>,
     foreign: Option<HashSet<LocalSymbol>>,
+}
+
+/// Exact export lists override the normal exclusion of private names.
+/// No row for an alias means its provider has not proved either case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StarExports {
+    Public,
+    Listed(HashSet<LocalSymbol>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +55,7 @@ enum CallbackWrites {
 impl CallbackWritable {
     pub const ALL: Self = Self {
         writes: CallbackWrites::All,
+        stars: Vec::new(),
         successful_imports: None,
         foreign: None,
     };
@@ -70,6 +80,7 @@ impl CallbackWritable {
         };
         Self {
             writes,
+            stars: Vec::new(),
             successful_imports: None,
             foreign: foreign.map(|names| names.iter().copied().collect()),
         }
@@ -116,8 +127,42 @@ impl CallbackWritable {
         self.successful_imports.as_deref().unwrap_or_default()
     }
 
+    pub fn set_star_exports(
+        &mut self,
+        names: &LocalSymbols,
+        exports: &[(crate::SourceKey, super::scan::SourceAllExports)],
+    ) -> bool {
+        use super::scan::SourceAllExports;
+        let stars: Vec<_> = exports
+            .iter()
+            .filter_map(|(alias, answer)| {
+                let bound = match answer {
+                    SourceAllExports::Known(keys) => {
+                        StarExports::Listed(keys.iter().filter_map(|key| names.find(key)).collect())
+                    }
+                    SourceAllExports::Absent => StarExports::Public,
+                    SourceAllExports::Unknown(_) | SourceAllExports::Incomplete => return None,
+                };
+                Some((*alias, bound))
+            })
+            .collect();
+        if self.stars == stars {
+            return false;
+        }
+        self.stars = stars;
+        true
+    }
+
     fn answer(&self, question: CallbackQuestion) -> bool {
         match (&self.writes, question) {
+            (_, CallbackQuestion::Star(alias, name, private)) => self
+                .stars
+                .iter()
+                .find(|(site, _)| *site == alias)
+                .is_none_or(|(_, exports)| match exports {
+                    StarExports::Public => !private,
+                    StarExports::Listed(names) => names.contains(&name),
+                }),
             (_, CallbackQuestion::ImportSucceeded(block)) => {
                 self.successful_imports().contains(&block)
             }
@@ -144,6 +189,7 @@ impl CallbackWritable {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum CallbackQuestion {
+    Star(crate::SourceKey, LocalSymbol, bool),
     ImportSucceeded(BlockId),
     ForeignWrite(LocalSymbol),
     MayRebind(LocalSymbol),
@@ -178,7 +224,8 @@ impl PolicyReads {
         self.namespace
             .iter()
             .filter_map(|&(question, _)| match question {
-                CallbackQuestion::ForeignWrite(name)
+                CallbackQuestion::Star(_, name, _)
+                | CallbackQuestion::ForeignWrite(name)
                 | CallbackQuestion::MayRebind(name)
                 | CallbackQuestion::ExplicitSlot(name) => Some(name),
                 CallbackQuestion::ImportSucceeded(_)
@@ -237,6 +284,19 @@ pub(super) struct PolicyReader<'a> {
 impl<'a> PolicyReader<'a> {
     pub(super) fn new(premise: &'a CallbackWritable, reads: Option<&'a PolicyReadLog>) -> Self {
         Self { premise, reads }
+    }
+
+    pub(super) fn star_writes(
+        self,
+        site: crate::SourceKey,
+        name: LocalSymbol,
+        names: &LocalSymbols,
+    ) -> bool {
+        self.read(CallbackQuestion::Star(
+            site,
+            name,
+            names.get(name).starts_with('_'),
+        ))
     }
 
     pub(super) fn import_succeeded(self, block: BlockId) -> bool {

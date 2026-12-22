@@ -2106,6 +2106,7 @@ mod tests {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
+            imported_as: None,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
@@ -3483,9 +3484,20 @@ ref()",
         let result = ProgramScanCache::default()
             .discover_demands(&modules, &[ModuleId(0)])
             .unwrap();
+        assert!(
+            result
+                .member_write_operands
+                .iter()
+                .any(|((module, site, position), keys)| {
+                    *module == ModuleId(0)
+                        && site.line == 2
+                        && *position == 1
+                        && *keys == BTreeSet::from([Some("value".into())])
+                })
+        );
         let selected = result
             .member_write_operands
-            .iter()
+            .keys()
             .filter(|(module, _, _)| *module == ModuleId(0))
             .map(|(_, site, position)| (site.line, *position))
             .collect::<BTreeSet<_>>();
@@ -3805,6 +3817,7 @@ ref()",
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
+            imported_as: None,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,

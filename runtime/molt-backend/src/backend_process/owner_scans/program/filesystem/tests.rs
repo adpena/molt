@@ -1800,3 +1800,135 @@ fn guarded_import_reopens_when_a_binding_or_provider_changes() {
             && line.contains("client")
     }));
 }
+
+#[test]
+fn initializer_selection_preserves_entry_and_reached_writers() {
+    let workspace = tempfile::tempdir().unwrap();
+    let cwd = fs::canonicalize(workspace.path()).unwrap();
+    let entry = cwd.join("entry.py");
+    fs::write(
+        &entry,
+        "if __name__ == '__main__': import entry_arm, entry\nelse: import imported_arm\nimport assigned, mapped, ordinary, late, holder, carried, hidden, public_name, unknown_name\nfrom setters import sink\nholder.provider = carried\nholder.provider.run()\ndef via_setter(): import setter_arm\nsink.callback = via_setter\n",
+    )
+    .unwrap();
+    fs::write(
+        cwd.join("assigned.py"),
+        "__name__ = '__main__'\nif __name__ == '__main__': import assigned_arm\n",
+    )
+    .unwrap();
+    fs::write(
+        cwd.join("mapped.py"),
+        "def write(key): globals()[key] = '__main__'\nwrite('__name__')\nif __name__ == '__main__': import mapped_arm\n",
+    ).unwrap();
+    fs::write(
+        cwd.join("ordinary.py"),
+        "tag = __name__\nif tag == '__main__': import dormant\nif tag == 'ordinary': import real\n",
+    )
+    .unwrap();
+    fs::write(
+        cwd.join("late.py"),
+        "import writer\nif __name__ == '__main__': from reopened import value\n",
+    )
+    .unwrap();
+    fs::write(
+        cwd.join("writer.py"),
+        "import late\nlate.__name__ = '__main__'\n",
+    )
+    .unwrap();
+    fs::write(cwd.join("reopened.py"), "value = 3\n").unwrap();
+    for (name, provider, exports, arm) in [
+        ("hidden", "implicit", "", "private_only"),
+        (
+            "public_name",
+            "explicit",
+            "__all__ = ['__name__']\n",
+            "explicit_arm",
+        ),
+        (
+            "unknown_name",
+            "dynamic",
+            "__all__ = list(('__name__',))\n",
+            "unknown_arm",
+        ),
+    ] {
+        fs::write(
+            cwd.join(format!("{name}.py")),
+            format!("from {provider} import *\nif __name__ == '__main__': import {arm}\n"),
+        )
+        .unwrap();
+        fs::write(
+            cwd.join(format!("{provider}.py")),
+            format!("__name__ = '__main__'\n{exports}"),
+        )
+        .unwrap();
+        fs::write(cwd.join(format!("{arm}.py")), "").unwrap();
+    }
+    fs::write(cwd.join("holder.py"), "def unused(): import unrelated\n").unwrap();
+    fs::write(
+        cwd.join("carried.py"),
+        "def run(): import selected\ndef unused(): import unselected\n",
+    )
+    .unwrap();
+    fs::write(
+        cwd.join("setters.py"),
+        "class Sink:\n    def __setattr__(self, key, callback): callback()\nsink = Sink()\n",
+    )
+    .unwrap();
+    for name in [
+        "unrelated",
+        "unselected",
+        "selected",
+        "setter_arm",
+        "explicit_arm",
+        "unknown_arm",
+        "entry_arm",
+        "imported_arm",
+        "assigned_arm",
+        "mapped_arm",
+        "dormant",
+        "real",
+        "copyreg",
+    ] {
+        fs::write(cwd.join(format!("{name}.py")), "").unwrap();
+    }
+    let target = TargetMinor::Py315;
+    let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+    let mut session = OwnerSession::default();
+    let answer = discover(
+        &mut session,
+        &mut resolver,
+        DiscoveryRequest {
+            support: SupportRoots::default(),
+            plan: &SearchPlan::new(vec![cwd.clone()]),
+            entries: vec![DiscoveryEntry::File(entry.clone())],
+            target,
+            platform: None,
+            prior: None,
+            fixed: &BTreeMap::new(),
+            admission: &SourceAdmissionPolicy::default(),
+            sdk_sources: SdkSources::Checkout(None),
+            plan_lowering: false,
+            diagnostic_authority: [0; 32],
+        },
+        |name, _, _| Ok(Some(unsealed(name))),
+        |_| panic!("valid sources must never need a diagnostic"),
+    )
+    .unwrap();
+    for arm in [
+        "selected",
+        "setter_arm",
+        "explicit_arm",
+        "unknown_arm",
+        "entry_arm",
+        "imported_arm",
+        "assigned_arm",
+        "mapped_arm",
+        "real",
+        "reopened",
+    ] {
+        assert!(answer.sources.contains_key(arm), "lost {arm}");
+    }
+    for arm in ["dormant", "unrelated", "unselected", "private_only"] {
+        assert!(!answer.sources.contains_key(arm), "spurious {arm}");
+    }
+}

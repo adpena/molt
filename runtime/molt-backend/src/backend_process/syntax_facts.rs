@@ -525,7 +525,9 @@ fn construct(construct: WriteConstruct) -> NamespaceWriteConstruct {
     match construct {
         WriteConstruct::Attribute => NamespaceWriteConstruct::Attribute,
         WriteConstruct::Setattr => NamespaceWriteConstruct::Setattr,
-        WriteConstruct::Namespace => NamespaceWriteConstruct::Namespace,
+        WriteConstruct::Namespace | WriteConstruct::Forward { .. } => {
+            NamespaceWriteConstruct::Namespace
+        }
         WriteConstruct::ImportHooks => NamespaceWriteConstruct::ImportHooks,
         WriteConstruct::ImportBinding => NamespaceWriteConstruct::ImportBinding,
         WriteConstruct::GuardedImport => NamespaceWriteConstruct::GuardedImport,

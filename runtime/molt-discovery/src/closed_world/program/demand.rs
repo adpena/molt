@@ -496,11 +496,14 @@ pub struct DemandDiscovery {
     pub modules: BTreeMap<ModuleId, ModuleDiscovery>,
     pub read_callables: BTreeSet<(ModuleId, SourceKey)>,
     pub open_demands: BTreeSet<OpenDemand>,
+    /// Unary mappings observed without exposing the operand in any execution.
+    pub observed_mappings: BTreeSet<(ModuleId, SourceKey)>,
     /// The positional operands `(caller, call, position)` that reach the
     /// receiver of a reached member write (`setattr`, `delattr`, an
     /// attribute store or delete) through bound formals. A module passed
     /// there does not stay borrowed.
-    pub member_write_operands: BTreeSet<(ModuleId, SourceKey, u32)>,
+    /// Each reached key is distinct. None denotes an unbounded writer.
+    pub member_write_operands: BTreeMap<Operand, BTreeSet<Option<Box<str>>>>,
     pub receivers: BTreeMap<ModuleId, ReceiverFacts>,
     pub mapping_writes: BTreeSet<MappingWrite>,
     pub runtime_calls: HashSet<molt_codegen_abi::RuntimeCallable>,
@@ -640,8 +643,6 @@ struct SourceDemands {
     /// selected by its callee.
     imports: Vec<(usize, usize, usize)>,
     runtime_calls: HashSet<molt_codegen_abi::RuntimeCallable>,
-    /// Pending import bindings drain when the provider is first reached.
-    unbound: HashMap<Symbol, Vec<(Value, Option<Symbol>)>>,
     /// A newly reached import sink wakes only sites that call it.
     callers: HashMap<Callable, Vec<Id<BindingPlan>>>,
     /// An edge to refine: the callee, the site, the binding and the variant.
@@ -666,6 +667,7 @@ struct SourceDemands {
     actuals: HashMap<Callable, Vec<(Id<BindingPlan>, usize)>>,
     /// Without a direct binding any operand may reach a writer.
     unbound_operands: BTreeSet<Operand>,
+    unary_invocations: HashMap<Callable, crate::closed_world::scan::MappingOperand>,
     /// Member selections: the name and the value that receives the member.
     selects: Vec<(Symbol, Value)>,
     select_ids: HashMap<(Symbol, Value), usize>,
@@ -685,6 +687,10 @@ struct SourceDemands {
     /// Classes available for dispatch at reached member calls.
     live: HashSet<Callable>,
     escaped_modules: HashSet<ModuleId>,
+    opened_modules: HashSet<ModuleId>,
+    module_implementers: HashMap<Symbol, HashSet<Callable>>,
+    stores: Vec<(Symbol, Callable)>,
+    module_stores: HashMap<ModuleId, HashMap<Symbol, HashSet<Callable>>>,
     /// Member-call edges whose callee the receiver's value flow selects:
     /// the only member edges that carry literal contexts (`refine`).
     proven: HashSet<(usize, Callable, Binding)>,
@@ -705,6 +711,16 @@ struct SourceDemands {
 impl SourceDemands {
     fn observe(&mut self, module: ModuleId, scan: &DemandInput) {
         self.unit_visits += 1;
+        for &(call, effect) in &scan.unary_invocations {
+            self.unary_invocations
+                .entry((module, call))
+                .and_modify(|current| {
+                    if *current != effect {
+                        *current = crate::closed_world::scan::MappingOperand::Open;
+                    }
+                })
+                .or_insert(effect);
+        }
         if let Some(function) = &scan.function {
             self.enter(module, function.owner);
             let result = Value::Returned((module, function.owner));
@@ -722,6 +738,19 @@ impl SourceDemands {
                 if identities.intersects(identity.mask()) {
                     self.flow
                         .produce(Value::Source(module, source), Origin::Import(identity));
+                }
+            }
+        }
+        for write in &scan.attribute_writes {
+            for &source in &write.stored {
+                for name in write.names.iter().flatten() {
+                    let id = self.stores.len();
+                    self.stores
+                        .push((self.names.intern(name), (module, source)));
+                    for &receiver in &write.receivers {
+                        self.flow
+                            .register(Value::Source(module, receiver), Use::Store(id));
+                    }
                 }
             }
         }
@@ -868,6 +897,33 @@ impl SourceDemands {
             self.flow
                 .publish(Value::Source(module, class.source), origin);
         }
+        for access in &scan.registry {
+            use crate::closed_world::scan::RegistryAccess;
+            match access {
+                RegistryAccess::Read(name, source) => {
+                    let slot = name.as_deref().map_or(Value::RegistryRead, |name| {
+                        Value::Registry(self.names.intern(name))
+                    });
+                    let read = Use::Forward(Value::Source(module, *source));
+                    self.flow.register(slot, read);
+                    self.flow.register(Value::RegistryWrite, read);
+                }
+                RegistryAccess::Write(name, sources) => {
+                    let slot = name.as_deref().map_or(Value::RegistryWrite, |name| {
+                        Value::Registry(self.names.intern(name))
+                    });
+                    for &source in sources {
+                        self.flow
+                            .register(Value::Source(module, source), Use::Forward(slot));
+                    }
+                    self.flow.register(slot, Use::Forward(Value::RegistryRead));
+                }
+            }
+        }
+        for &source in &scan.open_members {
+            self.flow
+                .register(Value::Source(module, source), Use::OpenMembers);
+        }
         for attribute in &scan.attributes {
             // A bound mutator can be saved, passed to a callback or used
             // after returning. Without a closed use set its key is unknown.
@@ -882,6 +938,10 @@ impl SourceDemands {
             let name = self.names.intern(&attribute.name);
             let select = self.select(name, Value::Source(module, attribute.source));
             for &receiver in &attribute.receivers {
+                if name == sym::DUNDER_DICT {
+                    self.flow
+                        .register(Value::Source(module, receiver), Use::OpenMembers);
+                }
                 self.flow
                     .register(Value::Source(module, receiver), Use::Select(select));
             }
@@ -945,6 +1005,14 @@ impl SourceDemands {
                 columns.push(dispatch);
                 for class in self.implementers.get(&name).cloned().unwrap_or_default() {
                     self.dispatch(dispatch, class);
+                }
+                for root in self
+                    .module_implementers
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_default()
+                {
+                    self.dispatch_module(root, dispatch);
                 }
             }
         }
@@ -1460,7 +1528,6 @@ impl SourceDemands {
             modules: inputs,
             publications,
             graph,
-            by_name,
             children,
             submodules,
             declarations,
@@ -1481,11 +1548,55 @@ impl SourceDemands {
                 }
             }
             if self.escaped_modules.contains(&parent) {
+                self.offer_module(members.root(parent), name);
+            }
+            if self.opened_modules.contains(&parent) {
                 self.escape_module(&members, child);
             }
         }
         self.bind_aliases(&members, &fresh);
         while let Some((origin, usage)) = self.flow.next_effect() {
+            if let Use::OpenMembers = usage {
+                if let Origin::Callable((module, key)) = origin
+                    && key.kind == SourceKind::Module
+                {
+                    self.open_module(&members, module);
+                }
+                continue;
+            }
+            if let Use::Store(id) = usage {
+                let (name, value) = self.stores[id];
+                if let Origin::Callable((module, key)) = origin
+                    && key.kind == SourceKind::Module
+                {
+                    if self
+                        .module_stores
+                        .entry(module)
+                        .or_default()
+                        .entry(name)
+                        .or_default()
+                        .insert(value)
+                    {
+                        for &target in self
+                            .module_selects
+                            .get(&(module, name))
+                            .into_iter()
+                            .flatten()
+                        {
+                            self.flow
+                                .register(Value::Source(value.0, value.1), Use::Forward(target));
+                        }
+                    }
+                    if self.escaped_modules.contains(&module) {
+                        self.offer_module(members.root(module), name);
+                    }
+                    if !self.opened_modules.contains(&module) {
+                        continue;
+                    }
+                }
+                self.expose_stored(value);
+                continue;
+            }
             if let Use::BuiltinsEnvironment(module, source) = usage {
                 // Modules, functions, bound methods and frames carry a
                 // builtins environment. A class or instance has none: an
@@ -1680,6 +1791,8 @@ impl SourceDemands {
                         Use::InstanceLoss(_)
                         | Use::Forward(_)
                         | Use::Select(_)
+                        | Use::Store(_)
+                        | Use::OpenMembers
                         | Use::SelectInstance(_)
                         | Use::SelectSuper(_)
                         | Use::Base
@@ -1722,10 +1835,7 @@ impl SourceDemands {
             if let Use::Demand(demand) = usage
                 && matches!(
                     demand.phase,
-                    DemandPhase::Escape
-                        | DemandPhase::Expose
-                        | DemandPhase::OpaqueArgument
-                        | DemandPhase::Mutate
+                    DemandPhase::Escape | DemandPhase::Expose | DemandPhase::OpaqueArgument
                 )
             {
                 self.escape_module(members, module);
@@ -1781,6 +1891,8 @@ impl SourceDemands {
             Use::InstanceLoss(_)
             | Use::Forward(_)
             | Use::Select(_)
+            | Use::Store(_)
+            | Use::OpenMembers
             | Use::SelectInstance(_)
             | Use::SelectSuper(_)
             | Use::Base
@@ -1963,8 +2075,6 @@ struct Members<'a, 'm> {
     modules: &'a CatalogModules<'m, 'm, 'm>,
     publications: &'a HashMap<ModuleId, Arc<InitializerPublication>>,
     graph: &'a BTreeMap<ModuleId, ModuleDiscovery>,
-    /// Each reached module by its dotted name.
-    by_name: HashMap<Symbol, ModuleId>,
     /// Each reached submodule by its parent and its last name component.
     children: HashMap<(ModuleId, Symbol), ModuleId>,
     /// Each reached module's reached submodules.
@@ -2006,6 +2116,17 @@ impl SourceDemands {
         names[*self.published[&module].get(&name)?].as_ref()
     }
 
+    fn expose_stored(&mut self, (module, source): Callable) {
+        self.activate(OpenDemand {
+            module,
+            source,
+            phase: DemandPhase::Expose,
+            argument_count: None,
+            enclosing_owner: None,
+            argument_call: None,
+        });
+    }
+
     fn select(&mut self, name: Symbol, target: Value) -> usize {
         let key = (name, target);
         if let Some(&id) = self.select_ids.get(&key) {
@@ -2023,18 +2144,17 @@ impl SourceDemands {
     fn bind_aliases(&mut self, members: &Members<'_, '_>, fresh: &Batches) {
         for &provider in fresh.keys() {
             let name = self.names.intern(members.modules[&provider].name);
-            if let Some(waiting) = self.unbound.remove(&name) {
-                for (target, member) in waiting {
-                    self.bind_provider(members.root(provider), target, member);
-                }
-            }
+            self.flow
+                .publish(Value::Registry(name), members.root(provider));
+            self.flow
+                .publish(Value::RegistryRead, members.root(provider));
         }
         for (index, variant, row) in std::mem::take(&mut self.imports) {
             let site = self.sites.get(index);
             let target = Value::Source(site.module, site.owner);
             let transfer = Arc::clone(&site.variant(variant).imports[row]);
             for base in &transfer.returned_modules {
-                self.bind_alias(members, base, target, None);
+                self.bind_alias(base, target, None);
             }
         }
         for (&id, batch) in fresh {
@@ -2046,36 +2166,23 @@ impl SourceDemands {
                         ImportedMember::Name(member) => Some(self.names.intern(member)),
                     };
                     for base in &binding.bases {
-                        self.bind_alias(members, base, target, member);
+                        self.bind_alias(base, target, member);
                     }
                 }
             }
         }
     }
 
-    fn bind_alias(
-        &mut self,
-        members: &Members<'_, '_>,
-        base: &str,
-        target: Value,
-        member: Option<Symbol>,
-    ) {
+    fn bind_alias(&mut self, base: &str, target: Value, member: Option<Symbol>) {
         let name = self.names.intern(base);
-        if let Some(&provider) = members.by_name.get(&name) {
-            self.bind_provider(members.root(provider), target, member);
-        } else {
-            self.unbound.entry(name).or_default().push((target, member));
-        }
-    }
-
-    fn bind_provider(&mut self, root: Callable, target: Value, member: Option<Symbol>) {
-        if let Some(name) = member {
-            let select = self.select(name, target);
-            self.flow
-                .register(Value::Source(root.0, root.1), Use::Select(select));
-        } else {
-            self.flow.publish(target, root);
-        }
+        // A reached registration can supply an import before or after its
+        // static provider arrives. Keep both positive origins.
+        let use_ = match member {
+            Some(field) => Use::Select(self.select(field, target)),
+            None => Use::Forward(target),
+        };
+        self.flow.register(Value::Registry(name), use_);
+        self.flow.register(Value::RegistryWrite, use_);
     }
 
     /// The members named `name` of one origin flow to the selection's value.
@@ -2085,6 +2192,16 @@ impl SourceDemands {
         let (module, source) = origin;
         match source.kind {
             SourceKind::Module => {
+                for &(owner, key) in self
+                    .module_stores
+                    .get(&module)
+                    .and_then(|m| m.get(&name))
+                    .into_iter()
+                    .flatten()
+                {
+                    self.flow
+                        .register(Value::Source(owner, key), Use::Forward(target));
+                }
                 self.module_selects
                     .entry((module, name))
                     .or_default()
@@ -2276,11 +2393,72 @@ impl SourceDemands {
         }
     }
 
-    /// A module object escapes: code the pass cannot follow may read any
-    /// member it publishes, including its submodules.
+    fn dispatch_module(&mut self, root: Callable, dispatch: MemberDispatch) {
+        let select = self.select(dispatch.name, Value::Member(dispatch));
+        self.flow
+            .register(Value::Source(root.0, root.1), Use::Select(select));
+    }
+
+    fn offer_module(&mut self, root: Callable, name: Symbol) {
+        if self
+            .module_implementers
+            .entry(name)
+            .or_default()
+            .insert(root)
+        {
+            for dispatch in self.dispatches.get(&name).cloned().unwrap_or_default() {
+                self.dispatch_module(root, dispatch);
+            }
+        }
+    }
+
+    /// An opaque receiver joins the same named calls as a live class.
+    /// Selection by a known receiver still goes straight to select_member.
     fn escape_module(&mut self, members: &Members<'_, '_>, module: ModuleId) {
         if !self.escaped_modules.insert(module) {
             return;
+        }
+        let names = self
+            .published
+            .get(&module)
+            .into_iter()
+            .flat_map(|m| m.keys())
+            .chain(
+                self.module_stores
+                    .get(&module)
+                    .into_iter()
+                    .flat_map(|m| m.keys()),
+            )
+            .copied()
+            .chain(
+                members
+                    .children
+                    .keys()
+                    .filter_map(|&(parent, name)| (parent == module).then_some(name)),
+            )
+            .collect::<Vec<_>>();
+        let root = members.root(module);
+        for name in names {
+            self.offer_module(root, name);
+        }
+    }
+
+    /// A computed selector can reach every field on its actual receiver.
+    /// Children are values: selecting one does not observe its dictionary.
+    fn open_module(&mut self, members: &Members<'_, '_>, module: ModuleId) {
+        if !self.opened_modules.insert(module) {
+            return;
+        }
+        for value in self
+            .module_stores
+            .get(&module)
+            .into_iter()
+            .flat_map(|m| m.values())
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>()
+        {
+            self.expose_stored(value);
         }
         let escape = |source| {
             Use::Demand(OpenDemand {
@@ -2398,7 +2576,7 @@ impl SourceDemands {
     fn member_writers(
         &self,
         receivers: &mut BTreeMap<ModuleId, ReceiverFacts>,
-    ) -> BTreeSet<Operand> {
+    ) -> BTreeMap<Operand, BTreeSet<Option<Box<str>>>> {
         let mut expose = |(module, source): Callable| {
             receivers
                 .entry(module)
@@ -2411,7 +2589,15 @@ impl SourceDemands {
         }
         let mut written = indexmap::IndexSet::new();
         for &((id, key), ref names) in &self.writes {
-            written.insert((id, key));
+            match names {
+                Some(keys) => written.extend(
+                    keys.iter()
+                        .map(|key_name| ((id, key), Some(key_name.as_ref()))),
+                ),
+                None => {
+                    written.insert(((id, key), None));
+                }
+            }
             for receiver in self.flow.instances(Value::Source(id, key)) {
                 if self.may_shadow(receiver, names.as_deref()) {
                     expose(receiver);
@@ -2425,12 +2611,16 @@ impl SourceDemands {
         }
         // Multiple possible callees may write the same argument. Expand
         // its sources once, even for cycles through keyword-only formals.
-        let mut answer = self.unbound_operands.clone();
+        let mut answer: BTreeMap<_, BTreeSet<Option<Box<str>>>> = self
+            .unbound_operands
+            .iter()
+            .map(|&operand| (operand, BTreeSet::from([None])))
+            .collect();
         let mut expanded = HashSet::new();
         let mut next = 0;
-        while let Some(value) = written.get_index(next) {
+        while let Some(&(value, key)) = written.get_index(next) {
             next += 1;
-            let Some(actuals) = self.actuals.get(value) else {
+            let Some(actuals) = self.actuals.get(&value) else {
                 continue;
             };
             for (site, index) in actuals.iter().flat_map(|&(plan, index)| {
@@ -2439,16 +2629,19 @@ impl SourceDemands {
                     .iter()
                     .map(move |&site| (site, index))
             }) {
-                if !expanded.insert((site, index)) {
+                if !expanded.insert((site, index, key)) {
                     continue;
                 }
                 let row = self.sites.get(site);
                 for variant in &row.variants {
                     let (_, sources, _) = &variant.call.arguments[index];
-                    written.extend(sources.iter().map(|&key| (row.module, key)));
+                    written.extend(sources.iter().map(|&source| ((row.module, source), key)));
                 }
                 if let Some(Selector::Position(position)) = &row.call().arguments[index].0 {
-                    answer.insert((row.module, row.owner, *position as u32));
+                    answer
+                        .entry((row.module, row.owner, *position as u32))
+                        .or_default()
+                        .insert(key.map(Into::into));
                 }
             }
         }
@@ -2998,6 +3191,13 @@ impl SourceDemands {
             read_callables: self.read.clone(),
             receivers,
             open_demands: self.open.clone(),
+            observed_mappings: self
+                .unary_invocations
+                .iter()
+                .filter_map(|(&site, &effect)| {
+                    (effect == crate::closed_world::scan::MappingOperand::Observed).then_some(site)
+                })
+                .collect(),
             member_write_operands,
         }
     }
