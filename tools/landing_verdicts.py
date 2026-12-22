@@ -113,6 +113,14 @@ class Decision:
     red: dict[str, object] | None = None
 
 
+def _resource_stop(failures: Iterable[FailureId]) -> Decision | None:
+    if any(isinstance(f.observation, ResourceObservation) for f in failures):
+        return Decision(
+            Outcome.UNDECIDED, "a candidate resource stop cannot match a base failure"
+        )
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Unit:
     gate: SelectedGate
@@ -301,11 +309,63 @@ def _base_parts(gate: SelectedGate, repo: Path, cases: int) -> Iterable[Selected
         )
 
 
+@dataclass(frozen=True, slots=True)
+class DifferentialChanges:
+    added: frozenset[str]
+    deleted: frozenset[str]
+    modified: frozenset[str]
+
+    @classmethod
+    def between(cls, git: Git, base: str, head: str) -> DifferentialChanges:
+        # No rename inference: a new path does not prove the old program.
+        fields = git._run(
+            [
+                "diff",
+                "--no-renames",
+                "--name-status",
+                "--diff-filter=ADM",
+                "-z",
+                base,
+                head,
+                "--",
+                "tests/differential/*.py",
+            ]
+        ).stdout.split("\0")
+        paths: dict[str, set[str]] = {"A": set(), "D": set(), "M": set()}
+        for status, path in zip(fields[0:-1:2], fields[1::2], strict=True):
+            paths[status].add(path)
+        return cls(frozenset(paths["A"]), frozenset(paths["D"]), frozenset(paths["M"]))
+
+    def loss(self, gates: Sequence[SelectedGate]) -> str | None:
+        if self.deleted:
+            return "deleted differential programs: " + ", ".join(sorted(self.deleted))
+        selected = {
+            name
+            for gate in gates
+            if gate.changed_differential
+            for name in gate.differential_programs
+        }
+        missing = (self.added | self.modified) - selected
+        if missing:
+            return "unrun differential programs: " + ", ".join(sorted(missing))
+        return None
+
+    def base_gate(self, gate: SelectedGate) -> SelectedGate | None:
+        programs = gate.differential_programs
+        present = tuple(path for path in programs if path not in self.added)
+        if not present:
+            return None
+        if present == programs:
+            return gate
+        return replace(gate, command=(*gate.argv[: -len(programs)], *present))
+
+
 def compare_selection(
     git: Git,
     *,
     base: str,
     head: str,
+    programs: DifferentialChanges,
     session_id: str,
     toolchain_root: Path,
     gates: Sequence[SelectedGate],
@@ -335,6 +395,29 @@ def compare_selection(
         return Decision(Outcome.UNDECIDED, "candidate used multiple farm hosts")
     local = {u.gate for u, host in observed if host is None}
     after = tuple(u for u, _ in observed)
+    if stop := _resource_stop(f for unit in after for f in unit.failures):
+        return stop
+    if loss := programs.loss(gates):
+        return Decision(Outcome.REFUSED, loss)
+    # A resolved pass includes the harness's checked expected outcome. A
+    # skipped or missing program supplies no pass, even on a green command.
+    for gate in trials:
+        if not gate.changed_differential:
+            continue
+        if gate in failed:
+            if programs.added.intersection(gate.differential_programs):
+                return Decision(
+                    Outcome.REFUSED,
+                    "changed differential cohort with new programs did not pass",
+                )
+            continue
+        passed = {case for u in after if u.gate == gate for case in u.passed_tests}
+        missing = set(gate.differential_programs) - passed
+        if missing:
+            return Decision(
+                Outcome.REFUSED,
+                "differential programs did not pass: " + ", ".join(sorted(missing)),
+            )
     if {u.gate for u in after if u.failures} != set(failed):
         return Decision(
             Outcome.UNDECIDED, "candidate failures lack complete observations"
@@ -362,7 +445,12 @@ def compare_selection(
     paired_gates: dict[SelectedGate, SelectedGate] = {}
     for gate in trials:
         parent = gate
-        if gate.pytest and added:
+        if gate.changed_differential:
+            existing = programs.base_gate(gate)
+            if existing is None:
+                continue
+            parent = existing
+        elif gate.pytest and added:
 
             def keep(arg: str) -> bool:
                 return arg.partition("::")[0] not in added
@@ -467,6 +555,19 @@ def _compare_observations(
     failed: Sequence[SelectedGate],
 ) -> Decision:
     from tools.molt_dev_queue import RedVerdict
+
+    # Strip the proven new paths from a mixed command for coverage only.
+    # A base timeout is keyed by that command and needs every old case.
+    replay_keys = {
+        candidate: gate
+        for gate, candidate in paired_gates.items()
+        if gate.changed_differential and gate != candidate
+    }
+
+    def coverage(unit: Unit) -> Unit:
+        if unit.gate in replay_keys and not unit.failures:
+            return replace(unit, gate=replay_keys[unit.gate])
+        return unit
 
     for gate, candidate in paired_gates.items():
         a = {u.cell for u in before if u.gate == gate}
@@ -574,7 +675,7 @@ def _compare_observations(
     for prior, paired, _ in pairs:
         for failure in prior.failures:
             if absent.get(failure.subject) is None and not any(
-                u.covers(failure) for u in paired
+                coverage(u).covers(failure) for u in paired
             ):
                 return Decision(
                     Outcome.UNDECIDED,
@@ -587,7 +688,7 @@ def _compare_observations(
         verdict=verdict,
         failed=failed,
         uncovered=(),
-        observations=after,
+        observations=map(coverage, after),
         absent=absent,
     )
 
@@ -642,10 +743,8 @@ def decide(
     remaining = frozenset(f for unit in units for f in unit.failures)
     if any(f.kind is FailureKind.TEST and f.subject in absent for f in remaining):
         return Decision(Outcome.UNDECIDED, "an absent test also reported a failure")
-    if any(isinstance(f.observation, ResourceObservation) for f in remaining):
-        return Decision(
-            Outcome.UNDECIDED, "a candidate resource stop cannot match a base failure"
-        )
+    if stop := _resource_stop(remaining):
+        return stop
     base_ids = {f.identity() for f in before}
     candidate_ids = {f.identity() for f in remaining}
     if candidate_ids - base_ids:

@@ -1626,7 +1626,12 @@ def _integrate_exclusive(
             )
 
     # --- step 5: gates (hazard 10) ------------------------------------------
-    from tools.landing_verdicts import Outcome, compare_selection, needs_comparison
+    from tools.landing_verdicts import (
+        DifferentialChanges,
+        Outcome,
+        compare_selection,
+        needs_comparison,
+    )
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
     from tools.cross_run import FarmPurpose
     from tools.trunk_landing import farm_platform
@@ -1874,6 +1879,9 @@ def _integrate_exclusive(
             ) as advanced:
                 decision = compare_selection(
                     git,
+                    programs=DifferentialChanges.between(
+                        git, upstream_before, selected_commit
+                    ),
                     base=upstream_before,
                     head=selected_commit,
                     session_id=args.session_id,

@@ -138,7 +138,9 @@ class LostPass(ValueError):
     """A complete corpus proved a regression against a passing program."""
 
 
-def native_results(source: Path, programs: set[str]) -> dict[str, dict]:
+def native_results(
+    source: Path, programs: set[str], *, require_passes: bool = False
+) -> dict[str, dict]:
     """Require exactly the selected programs, including explicit skips."""
     records = diff_results.load_rows(source)
     outcomes = diff_results.outcomes(records)
@@ -148,6 +150,12 @@ def native_results(source: Path, programs: set[str]) -> dict[str, dict]:
             f"({len(programs - outcomes.keys())} missing, "
             f"{len(outcomes.keys() - programs)} unexpected)"
         )
+    if require_passes:
+        missing = sorted(
+            name for name, result in outcomes.items() if result.status != "passed"
+        )
+        if missing:
+            raise ValueError(f"{source}: differential programs did not pass: {missing}")
     current = _keyed(source, records)
     backend = [row for row in records if row["record_type"] == "backend"]
     observed = {row["file"] for row in backend}

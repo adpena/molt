@@ -571,7 +571,7 @@ def _base_differentials(
 
 
 def _differential_regressions(
-    git: Git, base: str, precheck: PrecheckResult
+    git: Git, base: str, precheck: PrecheckResult, *, added: frozenset[str]
 ) -> list[str]:
     """Compare raw outcomes before a resolved pass can authorize publication."""
     from tools import keyed_results
@@ -583,8 +583,12 @@ def _differential_regressions(
             if gate.changed_differential and gate in precheck.passed:
                 path = gate_logs(gate, run.log(gate))["results.jsonl"]
                 candidate.update(
-                    keyed_results.native_results(path, set(gate.differential_programs))
+                    keyed_results.native_results(
+                        path, set(gate.differential_programs), require_passes=True
+                    )
                 )
+    # A newly admitted program has no keyed observation on the base.
+    candidate = {key: row for key, row in candidate.items() if row["file"] not in added}
     if not candidate:
         return []
     # Neither rule can reject an unpinned pass.
@@ -642,6 +646,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
     from tools.landing_receipt import LandingBackendCargoProfile
     from tools.landing_verdicts import (
         Decision,
+        DifferentialChanges,
         Outcome,
         compare_selection,
         needs_comparison,
@@ -818,6 +823,9 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 )
             gates = tuple(g for run in precheck.runs for g in run.gates)
             failed_gates = tuple(g for g in gates if g not in precheck.passed)
+            programs = DifferentialChanges.between(git, base, head)
+            if mode is not PrecheckMode.REPAIR and (loss := programs.loss(gates)):
+                return progress.stop(StopReason.CANDIDATE, loss)
             decision = Decision(Outcome.LANDED)
             red = None
             if mode is PrecheckMode.REPAIR:
@@ -831,6 +839,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 ) as advanced:
                     decision = compare_selection(
                         git,
+                        programs=programs,
                         base=base,
                         head=head,
                         session_id=session_id,
@@ -872,7 +881,9 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     + controller_repair_hint(git, base, head, controller),
                 )
             try:
-                regressions = _differential_regressions(git, base, precheck)
+                regressions = _differential_regressions(
+                    git, base, precheck, added=programs.added
+                )
             except (OSError, ValueError) as exc:
                 raise DriverError(f"unreadable differential evidence: {exc}") from exc
             if regressions:

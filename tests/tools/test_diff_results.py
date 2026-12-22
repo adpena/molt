@@ -200,8 +200,26 @@ def test_keyed_rows_hold_the_landing_rule(
             programs={"a.py", "b.py", "c.py"},
         )
     assert molt_dev_land_fast._differential_regressions(
-        Git(tmp_path), "upstream", precheck
+        Git(tmp_path), "upstream", precheck, added=frozenset()
     ) == ["a.py [native]: passes on base, fail here"]
+    # A newly pinned pass has no prior key. An existing program in
+    # the same batch still needs the full base comparison.
+    assert molt_dev_land_fast._differential_regressions(
+        Git(tmp_path), "upstream", precheck, added=frozenset({"b.py"})
+    ) == ["a.py [native]: passes on base, fail here"]
+    assert (
+        molt_dev_land_fast._differential_regressions(
+            Git(tmp_path),
+            "unseen",
+            precheck,
+            added=frozenset(
+                candidate_row["file"] for candidate_row in candidate.values()
+            ),
+        )
+        == []
+    )
+    with pytest.raises(ValueError, match="did not pass"):
+        keyed_results.native_results(source, {"a.py", "b.py"}, require_passes=True)
     with pytest.raises(keyed_results.LostPass, match="a.py"):
         keyed_results.publish_base(
             path,
@@ -219,5 +237,5 @@ def test_keyed_rows_hold_the_landing_rule(
     )
     with pytest.raises(ValueError, match="incomplete"):
         molt_dev_land_fast._differential_regressions(
-            Git(tmp_path), "upstream", precheck
+            Git(tmp_path), "upstream", precheck, added=frozenset()
         )

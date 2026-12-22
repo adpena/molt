@@ -9872,13 +9872,82 @@ def _remote_main(work: Path) -> str:
     return _git(work, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
 
 
+def test_differential_replay_requires_a_pass_for_each_new_program(
+    drv: ModuleType, origin_and_clone: tuple[Path, Path], tmp_path: Path
+) -> None:
+    from tools import landing_verdicts as admission
+    from tools.molt_dev_policy import LandingMode, changed_differential_gate
+
+    _, work = origin_and_clone
+    git = drv.Git(work)
+    base = git.head_sha()
+    name = "tests/differential/basic/new.py"
+    (work / name).parent.mkdir(parents=True, exist_ok=True)
+    (work / name).write_text("print(1)\n", encoding="utf-8")
+    _git(work, "add", "--", name)
+    _git(work, "commit", "-qm", "add a program")
+    head = git.head_sha()
+    mode = LandingMode.PRESUBMIT
+    gate = changed_differential_gate((name,), mode)
+    changes = admission.DifferentialChanges.between(git, base, head)
+    old = "tests/differential/basic/old.py"
+    mixed = changed_differential_gate((name, old), mode)
+    assert changes.base_gate(mixed) == changed_differential_gate((old,), mode)
+
+    def verdict(status: str) -> admission.Outcome:
+        deleted = status == "deleted"
+        before, after = (head, base) if deleted else (base, head)
+        directory = tmp_path / status
+        directory.mkdir()
+        passed = status not in {"fail", "timeout"}
+        if not deleted:
+            row = {"record_type": "test", "file": name, "resolved_status": status}
+            if status == "timeout":
+                row.update(resolved_status="fail", reason_tag="timeout")
+            (directory / "gate-001.stdout.jsonl").write_text(
+                json.dumps(row) + "\n", encoding="utf-8"
+            )
+            admission.record_unit(
+                gate,
+                1,
+                directory,
+                repo=work,
+                output=directory,
+                commit=after,
+                passed=passed,
+                returncode=0 if passed else 1,
+                pytest=False,
+                mode=mode,
+            )
+        return admission.compare_selection(
+            git,
+            base=before,
+            head=after,
+            programs=admission.DifferentialChanges.between(git, before, after),
+            session_id="programs",
+            toolchain_root=tmp_path,
+            gates=[] if deleted else [gate],
+            failed=[] if passed else [gate],
+            outputs=[(directory, None)],
+            incomplete=False,
+            advanced=lambda: False,
+            remaining_seconds=60,
+        ).outcome
+
+    assert verdict("pass") is admission.Outcome.LANDED
+    assert verdict("fail") is admission.Outcome.REFUSED
+    assert verdict("skip") is admission.Outcome.REFUSED
+    assert verdict("deleted") is admission.Outcome.REFUSED
+    assert verdict("timeout") is admission.Outcome.UNDECIDED
+
+
 def test_base_replay_refuses_toolchain_drift_before_running(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tools.landing_verdicts import Outcome, compare_selection
+    from tools.landing_verdicts import DifferentialChanges, Outcome, compare_selection
 
     _, work = origin_and_clone
     counter = tmp_path / "runs"
@@ -9907,6 +9976,7 @@ def test_base_replay_refuses_toolchain_drift_before_running(
         drv.Git(work),
         base=head,
         head=head,
+        programs=DifferentialChanges.between(drv.Git(work), head, head),
         session_id="drift",
         toolchain_root=candidate,
         gates=[SelectedGate(command, ("lane-tool",))],
