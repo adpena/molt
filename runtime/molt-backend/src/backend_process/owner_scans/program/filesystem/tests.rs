@@ -1983,6 +1983,13 @@ fn initializer_selection_preserves_entry_and_reached_writers() {
 /// or the new class reaches the method that is reached only that way.
 #[test]
 fn a_source_metaclass_reaches_only_what_creation_uses() {
+    /// A missed `Must` is a false proof. A reached `MustNot` is a lost
+    /// proof: the answer is still sound.
+    #[derive(Clone, Copy)]
+    enum Reach {
+        Must,
+        MustNot,
+    }
     const FORWARD: &str = "        cls = super().__new__(mcls, name, bases, space, **kwargs)\n        _abc_init(cls)\n        return cls\n";
     const HEAD: &str = "from entries import _abc_init, _abc_register\nclass Meta(type):\n    def __new__(mcls, name, bases, space, /, **kwargs):\n";
     const BODY: &str = "    def method(self): import observed\n";
@@ -2001,69 +2008,69 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
         )
     };
     let mut cases = vec![
-        ("forwarded", with_meta(""), false),
-        ("instance", with_app(format!("{plain}C()\n")), false),
+        ("forwarded", with_meta(""), Reach::MustNot),
+        ("instance", with_app(format!("{plain}C()\n")), Reach::MustNot),
         (
             "subclass",
             with_app(format!(
                 "from meta import Meta\nclass B(metaclass=Meta): pass\nclass C(B):\n{BODY}"
             )),
-            false,
+            Reach::MustNot,
         ),
         (
             "derived metaclass",
             with_app(format!(
                 "from meta import Meta\nclass Sub(Meta):\n    def __new__(cls, name, bases, space):\n        if name != 'C': print(name)\n        return super().__new__(cls, name, bases, space)\nclass C(metaclass=Sub):\n{BODY}"
             )),
-            false,
+            Reach::MustNot,
         ),
         (
             "called method",
             with_app(format!("{plain}C().method()\n")),
-            true,
+            Reach::Must,
         ),
         (
             "namespace value",
             used("        space['method'](None)\n"),
-            true,
+            Reach::Must,
         ),
         (
             "namespace alias",
             used("        kept = space\n        kept['method'](None)\n"),
-            true,
+            Reach::Must,
         ),
         (
             "initializer",
             with_meta("    def __init__(cls, name, bases, space): space['method'](None)\n"),
-            true,
+            Reach::Must,
         ),
         (
             "prepared mapping",
             with_meta(
                 "    @classmethod\n    def __prepare__(mcls, name, bases): return Space()\nclass Space(dict):\n    def __setitem__(self, key, value):\n        if callable(value): value(None)\n",
             ),
-            true,
+            Reach::Must,
         ),
         (
             "stored preparation",
             with_meta(
                 "class Space(dict):\n    def __setitem__(self, key, value):\n        if callable(value): value(None)\nMeta.__prepare__ = lambda name, bases: Space()\n",
             ),
-            true,
+            Reach::Must,
         ),
         (
             "stored constructor",
             with_meta(
                 "def create(mcls, name, bases, space):\n    space['method'](None)\n    return type.__new__(mcls, name, bases, space)\nMeta.__new__ = create\n",
             ),
-            true,
+            Reach::Must,
         ),
         (
             "other binding",
             with_meta(
                 "def other(name, bases, space): space['method'](None)\ndef choose(): return other\nimport sys\nif sys.argv: Meta = choose()\n",
             ),
-            true,
+            Reach::Must,
         ),
         (
             "other base",
@@ -2075,31 +2082,29 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
                     "from meta import choose\nclass B: pass\nimport sys\nif sys.argv: B = choose()\nclass C(B):\n{BODY}"
                 ),
             ),
-            true,
+            Reach::Must,
         ),
         (
             "own test",
             with_app(format!(
                 "from meta import Meta\nif isinstance(object(), Meta): pass\nclass C(metaclass=Meta):\n{BODY}"
             )),
-            false,
+            Reach::MustNot,
         ),
         (
             "own value",
             with_app(format!(
                 "from meta import Meta\nimport sys\nwhile sys.argv: Meta = isinstance(object(), Meta)\nclass C(metaclass=Meta):\n{BODY}"
             )),
-            true,
+            Reach::Must,
         ),
         (
             "metaclass method",
             (
                 format!("{forward}    def take(cls, other): return other\n"),
-                format!(
-                    "from meta import Meta\nclass C(metaclass=Meta):\n{BODY}C.take(int)\nC.take(str)\n"
-                ),
+                format!("from meta import Meta\nclass C(metaclass=Meta):\n{BODY}C.take(int)\nC.take(str)\n"),
             ),
-            false,
+            Reach::MustNot,
         ),
         (
             "receiver a callback restores",
@@ -2109,7 +2114,7 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
                     "from meta import Meta\nclass C(metaclass=Meta):\n{BODY}kept = C\ndef restore():\n    globals()['C'] = kept\nC.take(int)\nC.take(str)\n"
                 ),
             ),
-            false,
+            Reach::MustNot,
         ),
         (
             "receiver a callback replaces",
@@ -2117,7 +2122,7 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
                 "class D:\n    @staticmethod\n    def take(): import observed\nclass C:\n    @staticmethod\n    def take():\n        global C\n        C = D\nC.take()\nC.take()\n"
                     .into(),
             ),
-            true,
+            Reach::Must,
         ),
         (
             "metaclass method receiver",
@@ -2127,31 +2132,31 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
                 ),
                 format!("from meta import Derived\nclass C(metaclass=Derived):\n{BODY}C.take()\n"),
             ),
-            true,
+            Reach::Must,
         ),
         (
             "class method receiver",
             with_app(format!(
                 "class B:\n    @classmethod\n    def take(cls): return vars(cls)['method'](None)\nclass C(B):\n{BODY}C.take()\n"
             )),
-            true,
+            Reach::Must,
         ),
         (
             "other member",
             with_app(format!(
                 "class C:\n    @staticmethod\n    def other(): return None\n{BODY}C.other()\n"
             )),
-            false,
+            Reach::MustNot,
         ),
         (
             "registered",
             register("_abc_register(A, C)\nC.register(int)\n"),
-            false,
+            Reach::MustNot,
         ),
         (
             "registered result",
             register("made = _abc_register(A, C)\nmade.method(None)\n"),
-            true,
+            Reach::Must,
         ),
         (
             "subclass hook argument",
@@ -2161,7 +2166,7 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
                     "from meta import Meta\nclass A(metaclass=Meta):\n    @classmethod\n    def __subclasshook__(cls, other): return vars(other)['method'](None)\nclass C(metaclass=Meta):\n{BODY}from entries import _abc_register\n_abc_register(A, C)\n"
                 ),
             ),
-            true,
+            Reach::Must,
         ),
         (
             "subclass check argument",
@@ -2171,35 +2176,35 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
                 ),
                 register("_abc_register(A, C)\n").1,
             ),
-            true,
+            Reach::Must,
         ),
         (
             "constructor",
             with_app(format!(
                 "class C:\n    def __new__(cls): return super().__new__(cls)\n{BODY}C()\n"
             )),
-            false,
+            Reach::MustNot,
         ),
         (
             "inherited constructor",
             with_app(format!(
                 "class B:\n    def __new__(cls): return super().__new__(cls)\nclass C(B):\n    def __new__(cls): return super().__new__(cls)\n{BODY}C()\n"
             )),
-            false,
+            Reach::MustNot,
         ),
         (
             "constructor of an unknown base",
             with_app(format!(
                 "import sys\nclass C(getattr(sys, sys.argv[0])):\n    def __new__(cls): return super().__new__(cls)\n{BODY}C()\n"
             )),
-            true,
+            Reach::Must,
         ),
         (
             "constructor of a returned base",
             with_app(format!(
                 "import sys\ndef pick(): return getattr(sys, sys.argv[0])\nclass C(pick()):\n    def __new__(cls): return super().__new__(cls)\n{BODY}C()\n"
             )),
-            true,
+            Reach::Must,
         ),
         (
             "derived metaclass method",
@@ -2209,7 +2214,7 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
                 ),
                 "from meta import Derived\nclass C(metaclass=Derived): pass\n".into(),
             ),
-            false,
+            Reach::MustNot,
         ),
         (
             "declared read of a class",
@@ -2217,7 +2222,7 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
                 "from entries import _abc_init\nclass Flag:\n    @property\n    def __isabstractmethod__(self): import observed\nclass C: flag = Flag()\n_abc_init(C)\n"
                     .into(),
             ),
-            true,
+            Reach::Must,
         ),
         (
             "own member of a super call",
@@ -2225,7 +2230,64 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
                 "class B:\n    def take(self): return None\nclass C(B):\n    def take(self): import observed\n    def use(self): return super().take()\nC().use()\n"
                     .into(),
             ),
-            false,
+            Reach::MustNot,
+        ),
+        (
+            "derived member of a super call",
+            with_app(
+                "class B:\n    def take(self): return None\nclass C(B):\n    def use(self): return super().take()\nclass D(C):\n    def take(self): import observed\nD().use()\n"
+                    .into(),
+            ),
+            Reach::MustNot,
+        ),
+        (
+            "super call of an unknown subclass",
+            with_app(
+                "import sys\nclass C:\n    def use(self): return super().take()\nclass F:\n    def take(self): import observed\nF()\ngetattr(sys, sys.argv[0])(C, F)\n"
+                    .into(),
+            ),
+            Reach::Must,
+        ),
+        (
+            "super call of an unknown subclass of one class",
+            with_app(
+                "import sys\nclass C:\n    def use(self): return super().take()\nclass F:\n    def take(self): import observed\nF()\ngetattr(sys, sys.argv[0])(C)\n"
+                    .into(),
+            ),
+            Reach::MustNot,
+        ),
+        (
+            "super call beside an unknown base",
+            with_app(
+                "import sys\nclass C:\n    def use(self): return super().take()\nclass F:\n    def take(self): import observed\nsys.base = F\nclass D(C, getattr(sys, sys.argv[0])): pass\nD().use()\n"
+                    .into(),
+            ),
+            Reach::Must,
+        ),
+        (
+            "super call beside a base that another module stores",
+            with_app(
+                "import sys, stores\nclass C:\n    def use(self): return super().take()\nclass D(C, getattr(sys, sys.argv[0])): pass\nD().use()\n"
+                    .into(),
+            ),
+            Reach::Must,
+        ),
+        // No code of the program stores the class on `sys`.
+        (
+            "super call beside a base that cannot be the class",
+            with_app(
+                "import sys\nclass C:\n    def use(self): return super().take()\nclass F:\n    def take(self): import observed\nF()\nclass D(C, getattr(sys, sys.argv[0])): pass\nD().use()\n"
+                    .into(),
+            ),
+            Reach::MustNot,
+        ),
+        (
+            "super call of a made subclass",
+            with_app(
+                "class C:\n    def use(self): return super().take()\nclass F:\n    def take(self): import observed\nF()\ntype('D', (C, F), {})().use()\n"
+                    .into(),
+            ),
+            Reach::Must,
         ),
         (
             "sibling member of a super call",
@@ -2233,73 +2295,159 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
                 "class B:\n    def take(self): return None\nclass C(B):\n    def use(self): return super().take()\nclass D(B):\n    def take(self): import observed\nclass E(C, D): pass\nE().use()\n"
                     .into(),
             ),
-            true,
+            Reach::Must,
         ),
         (
             "constructor of a sibling base",
             with_app(format!(
                 "import sys\nclass E:\n    def __new__(cls): return super().__new__(cls)\nclass F(getattr(sys, sys.argv[0])): pass\nclass D(E, F):\n{BODY}D()\n"
             )),
-            true,
+            Reach::Must,
         ),
         (
             "constructor class",
             with_app(format!(
                 "class C:\n    def __new__(cls):\n        vars(cls)['method'](None)\n        return super().__new__(cls)\n{BODY}C()\n"
             )),
-            true,
+            Reach::Must,
         ),
         (
             "constructor base class",
             with_app(format!(
                 "class B:\n    def __new__(cls):\n        vars(cls)['method'](None)\n        return super().__new__(cls)\nclass C(B):\n    def __new__(cls): return super().__new__(cls)\n{BODY}C()\n"
             )),
-            true,
+            Reach::Must,
         ),
         (
             "constructor base argument",
             with_app(format!(
                 "class B:\n    def __new__(cls, use): use(None)\nclass C(B):\n    def __new__(cls, use): return super().__new__(cls, use)\n{BODY}C(vars(C)['method'])\n"
             )),
-            true,
+            Reach::Must,
         ),
         (
             "constructor result",
             with_app(format!(
                 "import sys\nclass C:\n    def __new__(cls):\n        made = super().__new__(cls)\n        use = getattr(sys, sys.argv[0])\n        use(made)\n        return made\n{BODY}C()\n"
             )),
-            true,
+            Reach::Must,
         ),
         (
             "metaclass order",
             with_meta("    def mro(cls):\n        import observed\n        return super().mro()\n"),
-            true,
+            Reach::Must,
         ),
         (
             "star binding",
             with_meta("from observed_meta import *\n"),
-            true,
+            Reach::Must,
         ),
         (
             "subclass hook",
             with_app(format!(
                 "from meta import Meta\nclass B(metaclass=Meta):\n    def __init_subclass__(cls): cls.method(None)\nclass C(B):\n{BODY}"
             )),
-            true,
+            Reach::Must,
+        ),
+        (
+            "method of a created class",
+            with_app(
+                "from meta import Meta\nclass B(metaclass=Meta): pass\nclass C(B):\n    def __eq__(self, other): import observed\n    def __init_subclass__(cls): import observed\n"
+                    .into(),
+            ),
+            Reach::MustNot,
+        ),
+        (
+            "method of an instance",
+            with_app(
+                "from meta import Meta\nclass C(metaclass=Meta):\n    def __eq__(self, other): import observed\nC()\n"
+                    .into(),
+            ),
+            Reach::Must,
+        ),
+        (
+            "sibling subclass hook",
+            with_app(
+                "class E:\n    def __init_subclass__(cls): super().__init_subclass__()\nclass F:\n    def __init_subclass__(cls): import observed\nclass D(E, F): pass\n"
+                    .into(),
+            ),
+            Reach::Must,
+        ),
+        (
+            "subclass hook of a made class",
+            with_app(
+                "from meta import Meta\nclass B(metaclass=Meta):\n    def __init_subclass__(cls): import observed\nMeta('D', (B,), {})\n"
+                    .into(),
+            ),
+            Reach::Must,
+        ),
+        (
+            "stored subclass hook",
+            with_app(
+                "from meta import Meta\nclass B(metaclass=Meta): pass\ndef hook(cls): import observed\nB.__init_subclass__ = classmethod(hook)\nclass C(B): pass\n"
+                    .into(),
+            ),
+            Reach::Must,
+        ),
+        (
+            "subject of an instance check",
+            with_app(
+                "from entries import _abc_instancecheck\nclass A: pass\nclass C:\n    def method(self): import observed\n_abc_instancecheck(A, C())\n"
+                    .into(),
+            ),
+            Reach::MustNot,
+        ),
+        (
+            "class given to an instance check",
+            with_app(
+                "from entries import _abc_instancecheck\nclass A:\n    def __subclasshook__(cls, other): other.method(None)\n    __subclasshook__ = classmethod(__subclasshook__)\nclass C:\n    def method(self): import observed\n_abc_instancecheck(A, C())\n"
+                    .into(),
+            ),
+            Reach::Must,
+        ),
+        (
+            "hook of an instance check",
+            with_app(
+                "from entries import _abc_instancecheck\nclass A:\n    @classmethod\n    def __subclasshook__(cls, other): import observed\n_abc_instancecheck(A, 1)\n"
+                    .into(),
+            ),
+            Reach::Must,
+        ),
+        (
+            "class property of a subject",
+            with_app(
+                "from entries import _abc_instancecheck\nclass A: pass\nclass C:\n    @property\n    def __class__(self): import observed\n_abc_instancecheck(A, C())\n"
+                    .into(),
+            ),
+            Reach::Must,
+        ),
+        ("unused method of a metaclass", with_app("class M(type):\n    def other(cls): import observed\nclass C(metaclass=M): pass\n".into()), Reach::MustNot),
+        ("order method of a metaclass", with_app("class M(type):\n    def mro(cls): import observed\nclass C(metaclass=M): pass\n".into()), Reach::Must),
+        ("instance through a metaclass call", with_app("class M(type):\n    def __call__(cls): return super().__call__()\nclass C(metaclass=M):\n    def method(self): import observed\nC().method()\n".into()), Reach::Must),
+        ("method called on a class", with_app("class M(type):\n    def other(cls): import observed\nclass C(metaclass=M): pass\nC.other()\n".into()), Reach::Must),
+        ("argument of an unknown result", with_app("import sys\nclass C:\n    def method(self): import observed\ngetattr(sys, sys.argv[0])(C)\n".into()), Reach::Must),
+        (
+            "check of a derived class",
+            (
+                format!("{forward}{REGISTER}"),
+                "from entries import _abc_register\nfrom meta import Meta\nclass A(metaclass=Meta): pass\nclass D(A):\n    @classmethod\n    def __subclasshook__(cls, other): import observed\n_abc_register(A, int)\n"
+                    .into(),
+            ),
+            Reach::Must,
         ),
         (
             "name hook",
             with_app(format!(
                 "from meta import Meta\nclass Field:\n    def __set_name__(self, owner, name): owner.method(None)\nclass C(metaclass=Meta):\n    field = Field()\n{BODY}"
             )),
-            true,
+            Reach::Must,
         ),
         (
             "decorator",
             with_app(format!(
                 "from meta import Meta\ndef use(cls):\n    cls.method(None)\n    return cls\n@use\nclass C(metaclass=Meta):\n{BODY}"
             )),
-            true,
+            Reach::Must,
         ),
         (
             "declared read",
@@ -2307,12 +2455,12 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
                 "from meta import Meta\nclass C(metaclass=Meta):\n    import answers as flag\n"
                     .into(),
             ),
-            true,
+            Reach::Must,
         ),
         (
             "no declared read",
             with_app("class C:\n    import answers as flag\n".into()),
-            false,
+            Reach::MustNot,
         ),
     ];
     // Only a test against a class runs the checks of its metaclass.
@@ -2320,86 +2468,98 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
         "{forward}{REGISTER}class Checked(Meta):\n    def __new__(cls, name, bases, space): return super().__new__(cls, name, bases, space)\n    def __instancecheck__(cls, value): import observed\n    def __subclasscheck__(cls, other): import observed\n"
     );
     for (case, usage, expected) in [
-        ("created only", "", false),
-        ("instance made", "C()\n", false),
-        ("name read", "C.__name__\n", false),
-        ("registering class", "C.register(int)\n", true),
-        ("instance test", "isinstance(1, C)\n", true),
-        ("subclass test", "issubclass(int, C)\n", true),
-        ("registered test", "_abc_register(C, int)\n", true),
-        ("tuple test", "isinstance(1, (int, C))\n", true),
+        ("created only", "", Reach::MustNot),
+        ("instance made", "C()\n", Reach::MustNot),
+        ("name read", "C.__name__\n", Reach::MustNot),
+        ("registering class", "C.register(int)\n", Reach::Must),
+        ("instance test", "isinstance(1, C)\n", Reach::Must),
+        ("subclass test", "issubclass(int, C)\n", Reach::Must),
+        ("registered test", "_abc_register(C, int)\n", Reach::Must),
+        ("tuple test", "isinstance(1, (int, C))\n", Reach::Must),
         (
             "inherited test",
             "class D(C): pass\nisinstance(1, D)\n",
-            true,
+            Reach::Must,
         ),
         (
             "derived metaclass test",
             "class Sub(Checked): pass\nclass D(metaclass=Sub): pass\nisinstance(1, D)\n",
-            true,
+            Reach::Must,
         ),
-        ("made test", "isinstance(1, Checked('D', (), {}))\n", true),
+        (
+            "made test",
+            "isinstance(1, Checked('D', (), {}))\n",
+            Reach::Must,
+        ),
         (
             "pattern test",
             "def use(value):\n    match value:\n        case C(): return 1\nuse(1)\n",
-            true,
+            Reach::Must,
         ),
         (
             "parameter test",
             "def use(kind): return isinstance(1, kind)\nuse(C)\n",
-            true,
+            Reach::Must,
         ),
         (
             "default test",
             "def use(kind=C): return isinstance(1, kind)\nuse()\n",
-            true,
+            Reach::Must,
         ),
         (
             "returned test",
             "def kind(): return C\nisinstance(1, kind())\n",
-            true,
+            Reach::Must,
         ),
         (
             "closure test",
             "def outer(kind):\n    def use(): return isinstance(1, kind)\n    return use\nouter(C)()\n",
-            true,
+            Reach::Must,
         ),
-        ("loop test", "for kind in (C,): isinstance(1, kind)\n", true),
-        ("list test", "kinds = [C]\nisinstance(1, kinds[0])\n", true),
+        (
+            "loop test",
+            "for kind in (C,): isinstance(1, kind)\n",
+            Reach::Must,
+        ),
+        (
+            "list test",
+            "kinds = [C]\nisinstance(1, kinds[0])\n",
+            Reach::Must,
+        ),
         (
             "appended test",
             "kinds = []\nkinds.append(C)\nisinstance(1, kinds[0])\n",
-            true,
+            Reach::Must,
         ),
         (
             "dictionary test",
             "kinds = {}\nkinds['a'] = C\nisinstance(1, kinds['a'])\n",
-            true,
+            Reach::Must,
         ),
         (
             "class attribute test",
             "class Holder: kind = C\nisinstance(1, Holder.kind)\n",
-            true,
+            Reach::Must,
         ),
         (
             "instance attribute test",
             "class Holder: pass\nholder = Holder()\nholder.kind = C\nisinstance(1, holder.kind)\n",
-            true,
+            Reach::Must,
         ),
         (
             "constructor test",
             "class Holder:\n    def __init__(self, kind): self.kind = kind\n    def use(self): return isinstance(1, self.kind)\nHolder(C).use()\n",
-            true,
+            Reach::Must,
         ),
         (
             "class of a value test",
             "def use(value): return isinstance(1, type(value))\nuse(C())\n",
-            true,
+            Reach::Must,
         ),
         (
             "class attribute of a value test",
             "def use(value): return isinstance(1, value.__class__)\nuse(C())\n",
-            true,
+            Reach::Must,
         ),
     ] {
         cases.push((
@@ -2413,8 +2573,351 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
             expected,
         ));
     }
+    // Class statements run `__new__` of their metaclass with their own name.
+    let named = format!(
+        "{forward}class Named(Meta):\n    def __new__(cls, name, bases, space):\n        if name != 'C': import observed\n        return super().__new__(cls, name, bases, space)\n"
+    );
+    for (case, usage, expected) in [
+        ("one created name", "", Reach::MustNot),
+        (
+            "two created names",
+            "class D(metaclass=Named): pass\n",
+            Reach::Must,
+        ),
+        ("name of a subclass", "class D(C): pass\n", Reach::Must),
+        (
+            "name of a derived metaclass",
+            "class Sub(Named): pass\nclass D(metaclass=Sub): pass\n",
+            Reach::Must,
+        ),
+        (
+            "name from a derived constructor",
+            "class Sub(Named):\n    def __new__(cls, name, bases, space): return super().__new__(cls, 'D', bases, space)\nclass C(metaclass=Sub): pass\n",
+            Reach::Must,
+        ),
+        ("called metaclass", "Named('D', (), {})\n", Reach::Must),
+        (
+            "called type of a class",
+            "type(C)('D', (), {})\n",
+            Reach::Must,
+        ),
+        (
+            "called class of a class",
+            "C.__class__('D', (), {})\n",
+            Reach::Must,
+        ),
+        (
+            "unknown holder of a class",
+            "import sys\ngetattr(sys, sys.argv[0])(C)\n",
+            Reach::Must,
+        ),
+        (
+            "unknown holder of a metaclass",
+            "import sys\ngetattr(sys, sys.argv[0])(Named)\n",
+            Reach::Must,
+        ),
+    ] {
+        cases.push((
+            case,
+            (
+                named.clone(),
+                format!("from meta import Named\nclass C(metaclass=Named): pass\n{usage}"),
+            ),
+            expected,
+        ));
+    }
+    // A class runs its `__new__` when it is called.
+    for (case, usage, expected) in [
+        ("defined constructor", "", Reach::MustNot),
+        (
+            "subclassed constructor",
+            "class D(C): pass\n",
+            Reach::MustNot,
+        ),
+        ("called constructor", "C()\n", Reach::Must),
+        (
+            "called inherited constructor",
+            "class D(C): pass\nD()\n",
+            Reach::Must,
+        ),
+        (
+            "called parameter",
+            "def use(kind): return kind()\nuse(C)\n",
+            Reach::Must,
+        ),
+        ("called element", "[C][0]()\n", Reach::Must),
+        ("mapped constructor", "list(map(C, [1]))\n", Reach::Must),
+        ("decorating class", "@C\ndef use(): pass\n", Reach::Must),
+    ] {
+        cases.push((
+            case,
+            (
+                String::new(),
+                format!("class C:\n    def __new__(cls, *args): import observed\n{usage}"),
+            ),
+            expected,
+        ));
+    }
+    // Each way in which a program gets back an object that the flow lost.
+    for (case, usage) in [
+        ("list item", "[C()][0].method()"),
+        ("dictionary value", "{'a': C()}['a'].method()"),
+        ("loop variable", "for x in [C()]: x.method()"),
+        ("unpacked value", "x, y = (C(), 1)\nx.method()"),
+        (
+            "computed attribute",
+            "class O: pass\no = O()\nsetattr(o, 'a', C())\no.a.method()",
+        ),
+        (
+            "instance dictionary",
+            "class O: pass\no = O()\no.a = C()\no.__dict__['a'].method()",
+        ),
+        (
+            "caught exception",
+            "class E(Exception, C): pass\ntry: raise E()\nexcept Exception as x: x.method()",
+        ),
+        (
+            "closure cell",
+            "def f():\n    v = C()\n    return lambda: v\nf()().method()",
+        ),
+        ("default argument", "def f(x=C()): x.method()\nf()"),
+        (
+            "decorator result",
+            "def d(f): return C()\n@d\ndef g(): pass\ng.method()",
+        ),
+        (
+            "context value",
+            "class W:\n    def __enter__(self): return C()\n    def __exit__(self, *a): pass\nwith W() as x: x.method()",
+        ),
+        (
+            "yielded value",
+            "def g(): yield C()\nfor x in g(): x.method()",
+        ),
+        (
+            "sent value",
+            "def g():\n    x = yield\n    x.method()\nh = g()\nnext(h)\nh.send(C())",
+        ),
+        (
+            "awaited value",
+            "async def a(): return C()\nasync def m(): (await a()).method()\nm().send(None)",
+        ),
+        ("star argument", "def f(*a): a[0].method()\nf(C())"),
+        ("keyword argument", "def f(**k): k['a'].method()\nf(a=C())"),
+        ("unpacked argument", "def f(x): x.method()\nf(*[C()])"),
+        (
+            "protocol result",
+            "class I:\n    def __getitem__(self, i): return C()\nI()[0].method()",
+        ),
+        (
+            "operator result",
+            "class I:\n    def __add__(self, o): return C()\n(I() + 1).method()",
+        ),
+        (
+            "property result",
+            "class I:\n    @property\n    def a(self): return C()\nI().a.method()",
+        ),
+        ("mapped value", "list(map(lambda v: v, [C()]))[0].method()"),
+        (
+            "callback result",
+            "list(map(lambda v: C(), [1]))[0].method()",
+        ),
+        (
+            "global of a function",
+            "def f():\n    global g\n    g = C()\nf()\ng.method()",
+        ),
+        ("module namespace", "c = C()\nglobals()['c'].method()"),
+        (
+            "local namespace",
+            "def f():\n    x = C()\n    locals()['x'].method()\nf()",
+        ),
+        ("matched value", "match [C()]:\n    case [x]: x.method()"),
+        (
+            "result of an unknown call",
+            "import sys\ndef make(): return C()\nmade = make()\ngetattr(sys, sys.argv[0])(made)\n",
+        ),
+        (
+            "argument of a provided function",
+            "import calls\ndef make(): return C()\nmade = make()\ncalls.provided(made)\n",
+        ),
+        (
+            "argument of a selected function",
+            "import calls\ndef make(): return C()\nmade = make()\ncalls.selected(made)\n",
+        ),
+        (
+            "computed list item",
+            "i = len(sys.argv) - 1\n[C(), 1][i].method()",
+        ),
+        (
+            "globals of another function",
+            "def f(): return globals()\nc = C()\nf()['c'].method()",
+        ),
+        ("variables of the module", "c = C()\nvars()['c'].method()"),
+        (
+            "member of a lost module",
+            "import calls\nm = [calls, 1][len(sys.argv) - 1]\nm.kept.method()",
+        ),
+        (
+            "argument of a module call",
+            "import calls\ndef make(): return C()\nmade = make()\ncalls.use(made, sys.argv[0])\n",
+        ),
+        ("value in a made container", "dict(a=C())['a'].method()"),
+        (
+            "module in a made container",
+            "import calls\nlist((calls, 1))[len(sys.argv) - 1].kept.method()",
+        ),
+        (
+            "key of a module mapping",
+            "import calls\ncalls.__dict__['kept'].method()",
+        ),
+        (
+            "variables of another module",
+            "import calls\nvars(calls)['kept'].method()",
+        ),
+        (
+            "computed key of a namespace",
+            "c = C()\nglobals()[sys.argv[0]].method()",
+        ),
+        (
+            "namespace in a variable",
+            "c = C()\nspace = globals()\nspace['c'].method()",
+        ),
+        (
+            "namespace that a function receives",
+            "c = C()\ndef f(space): return space['c']\nf(globals()).method()",
+        ),
+        (
+            "value that a namespace removes",
+            "c = C()\nglobals().pop('c').method()",
+        ),
+        (
+            "value stored under a key",
+            "globals()['c'] = C()\nc.method()",
+        ),
+        (
+            "value stored under a computed key",
+            "globals()[sys.argv[0]] = C()\nc.method()",
+        ),
+        (
+            "values that update a namespace",
+            "globals().update(c=C())\nc.method()",
+        ),
+        ("member of a module", "import calls\ncalls.kept.method()"),
+        (
+            "mapping of a lost module",
+            "import calls\nm = [calls, 1][len(sys.argv) - 1]\nm.__dict__['kept'].method()",
+        ),
+        (
+            "escaped mapping of a lost module",
+            "import calls\nm = [calls, 1][len(sys.argv) - 1]\nd = m.__dict__\nd['kept'].method()",
+        ),
+        (
+            "computed member of a lost module",
+            "import calls\nm = [calls, 1][len(sys.argv) - 1]\ngetattr(m, sys.argv[0]).method()",
+        ),
+        (
+            "class of a lost module",
+            "import calls\nm = [calls, 1][len(sys.argv) - 1]\nmade = m.Made\nmade()",
+        ),
+        (
+            "function of a lost module",
+            "import calls\nm = [calls, 1][len(sys.argv) - 1]\nload = m.load\nload()",
+        ),
+        (
+            "missing member of a lost module",
+            "import answers\nm = [answers, 1][len(sys.argv) - 1]\nm.missing",
+        ),
+        (
+            "function replaced under a computed key",
+            "def load(): pass\ndef other(): import observed\nglobals()[sys.argv[0]] = other\nload()",
+        ),
+        (
+            "function of a module replaced under a computed key",
+            "import calls\ndef other(): import observed\ncalls.__dict__[sys.argv[0]] = other\ncalls.plain()",
+        ),
+        (
+            "attribute that a native reader selects",
+            "import calls, getters\nm = [calls, 1][len(sys.argv) - 1]\ngetters.attrgetter('kept')(m).method()",
+        ),
+        (
+            "attribute that a native reader computes",
+            "import calls, getters\nm = [calls, 1][len(sys.argv) - 1]\ngetters.attrgetter(sys.argv[0])(m).method()",
+        ),
+        // An import runs native code. These are its calls into the program.
+        (
+            "finder on the meta path",
+            "class Finder:\n    def find_spec(self, name, path, target=None):\n        sys.meta_path.remove(self)\n        import observed\nsys.meta_path.insert(0, Finder())\nimport absent",
+        ),
+        (
+            "hook on the path hooks",
+            "def hook(path):\n    sys.path_hooks.remove(hook)\n    import observed\nsys.path_hooks.insert(0, hook)\nsys.path_importer_cache.clear()\nimport absent",
+        ),
+        (
+            "replaced import function",
+            "import builtins\nsaved = builtins.__import__\ndef hook(*args):\n    builtins.__import__ = saved\n    import observed\nbuiltins.__import__ = hook\nimport absent",
+        ),
+        (
+            "module that the program stores",
+            "sys.modules['stored'] = C()\nimport stored\nstored.method()",
+        ),
+        (
+            "value on the spec of a module",
+            "import calls\ncalls.__spec__.kept = C()\ncalls.__spec__.kept.method()",
+        ),
+        (
+            "package path that runs code",
+            "import calls\nclass Path(list):\n    def __iter__(self):\n        import observed\n        return super().__iter__()\ncalls.__path__ = Path()\nimport calls.absent",
+        ),
+        (
+            "function of a republished module",
+            "import facade\nfacade.use()",
+        ),
+        (
+            "function of a republished module by its second name",
+            "import facade, facade_boot\nfacade_boot.load()",
+        ),
+    ] {
+        cases.push((
+            case,
+            with_app(format!(
+                "import sys\nclass C:\n    def method(self): import observed\n{usage}\n"
+            )),
+            Reach::Must,
+        ));
+    }
+    // What a reader of a namespace does not get.
+    for (case, usage) in [
+        (
+            "names of a namespace",
+            "c = C()\nnames = [name for name in globals()]\nsys.argv[0].method()",
+        ),
+        (
+            "other key of a namespace",
+            "c = C()\nd = sys.argv\nglobals()['d'].method()",
+        ),
+        (
+            "stored key of a module mapping",
+            "import calls\ncalls.__dict__['x'] = 1\nsys.argv[0].method()",
+        ),
+        (
+            "other member of a lost module",
+            "import calls\nm = [calls, 1][len(sys.argv) - 1]\nm.selected.method()",
+        ),
+        (
+            "republished module that nothing calls",
+            "import facade, facade_boot",
+        ),
+    ] {
+        cases.push((
+            case,
+            with_app(format!(
+                "import sys\nclass C:\n    def method(self): import observed\n{usage}\n"
+            )),
+            Reach::MustNot,
+        ));
+    }
     let target = TargetMinor::Py315;
-    let mut wrong = Vec::new();
+    let mut missed = Vec::new();
+    let mut wide = Vec::new();
     for (case, (meta, app), expected) in cases {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
@@ -2424,12 +2927,29 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
             ("meta", &meta),
             (
                 "entries",
-                "from _intrinsics import require_intrinsic\n_abc_init = require_intrinsic('molt_abc_init')\n_abc_register = require_intrinsic('molt_abc_register')\n",
+                "from _intrinsics import require_intrinsic\n_abc_init = require_intrinsic('molt_abc_init')\n_abc_register = require_intrinsic('molt_abc_register')\n_abc_instancecheck = require_intrinsic('molt_abc_instancecheck')\n",
             ),
             ("observed", ""),
             // A call of an unknown value may copy one.
             ("copyreg", ""),
             ("answers", "def __getattr__(name): import observed\n"),
+            (
+                "calls",
+                "import sys\ndef use(x, name): getattr(x, name)()\ndef run(x): getattr(x, sys.argv[0])()\nselected = {1: run}[1]\ndef __getattr__(name): return run\nclass K:\n    def method(self): import observed\nkept = K()\nclass Made:\n    def __new__(cls): import observed\ndef load(): import observed\ndef plain(): pass\n",
+            ),
+            (
+                "stores",
+                "import sys\nclass F:\n    def take(self): import observed\nsys.other = F\n",
+            ),
+            (
+                "getters",
+                "from _intrinsics import require_intrinsic\nattrgetter = require_intrinsic('molt_operator_attrgetter_type')()\n",
+            ),
+            ("frozen", "def load(): import observed\n"),
+            (
+                "facade",
+                "import sys\ntry:\n    import frozen as boot\nexcept ImportError:\n    boot = None\nelse:\n    sys.modules['facade_boot'] = boot\ndef use(): return boot.load()\n",
+            ),
             (
                 "observed_meta",
                 "def Meta(name, bases, space): space['method'](None)\n",
@@ -2457,9 +2977,16 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
             |_| panic!("valid sources must never need a diagnostic"),
         )
         .unwrap();
-        if answer.sources.contains_key("observed") != expected {
-            wrong.push(case);
+        match (expected, answer.sources.contains_key("observed")) {
+            (Reach::Must, false) => missed.push(case),
+            (Reach::MustNot, true) => wide.push(case),
+            _ => {}
         }
     }
-    assert!(wrong.is_empty(), "wrong reach: {wrong:?}");
+    assert!(
+        missed.is_empty() && wide.is_empty(),
+        "missed {}: {missed:?}; wide {}: {wide:?}",
+        missed.len(),
+        wide.len()
+    );
 }
