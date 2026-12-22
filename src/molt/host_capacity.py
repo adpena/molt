@@ -734,6 +734,7 @@ class Lease:
     memory_bytes: int
     limit_bytes: int | None
     holder: str = ""
+    work: HostWorkClass | None = HostWorkClass.DEVELOPMENT
 
     @classmethod
     def from_grant(cls, record: Mapping[str, object]) -> Lease:
@@ -746,7 +747,10 @@ class Lease:
             or not isinstance(label, str)
         ):
             raise ValueError("invalid host work grant")
-        return cls(cpus, memory, None, label)
+        # A grant may outlive the controller that published it. An unknown
+        # holder cannot prove it is safe to share with a try run or build.
+        work = HostWorkClass(record["work"]) if "work" in record else None
+        return cls(cpus, memory, None, label, work)
 
 
 @dataclass(frozen=True, slots=True)
@@ -791,7 +795,12 @@ class HostBudget:
 
 
 def admit(
-    budget: HostBudget, demand: Demand, held: Sequence[Lease], *, holder: str = ""
+    budget: HostBudget,
+    demand: Demand,
+    held: Sequence[Lease],
+    *,
+    holder: str = "",
+    work: HostWorkClass = HostWorkClass.DEVELOPMENT,
 ) -> Lease | Refusal:
     """A lease for ``demand`` beside the ``held`` leases, or why it waits.
 
@@ -829,7 +838,17 @@ def admit(
         free_memory is not None and free_memory < demand.memory_floor_bytes
     ):
         return Refusal(demand, free_cpus, free_memory, tuple(held))
-    return Lease(cpus, demand.memory_for(cpus), free_memory, holder)
+    # A product build can consume its entire launch limit after a sibling
+    # starts. A try run cannot share that headroom in either arrival order.
+    products = (HostWorkClass.DEVELOPMENT, HostWorkClass.MEASUREMENT)
+    if any(
+        peer.work is None
+        or (work is HostWorkClass.TRY_RUN and peer.work in products)
+        or (work in products and peer.work is HostWorkClass.TRY_RUN)
+        for peer in held
+    ):
+        return Refusal(demand, free_cpus, free_memory, tuple(held))
+    return Lease(cpus, demand.memory_for(cpus), free_memory, holder, work)
 
 
 def _try_exclusive(handle: BinaryIO) -> bool:
@@ -1006,8 +1025,11 @@ def _publish_grant(lock: Path, lease: Lease) -> tuple[Path, BinaryIO]:
     directory = _grants_dir(lock)
     directory.mkdir(parents=True, exist_ok=True)
     name = f"{time.time_ns():020d}-{os.getpid()}-{secrets.token_hex(4)}"
+    if lease.work is None:
+        raise ValueError("a host work grant needs its work class")
     record = {
         "label": lease.holder,
+        "work": lease.work,
         "workers": lease.cpus,
         "memory_bytes": lease.memory_bytes,
     }
@@ -1036,7 +1058,7 @@ def _acquire_share(
     observe_budget: Callable[[], HostBudget],
     say: Callable[[str], None],
     clock: Callable[[], float],
-    rank: int,
+    work: HostWorkClass,
     check_wait: Callable[[], None] | None,
 ) -> tuple[Lease, tuple[Path, BinaryIO]]:
     """Acquire a fitting lease under the development-class lock.
@@ -1048,7 +1070,7 @@ def _acquire_share(
     every other admission out, as the one slot did.
     """
     queue = lock.with_suffix(".queue")
-    ticket, ticket_handle = _take_ticket(queue, rank)
+    ticket, ticket_handle = _take_ticket(queue, work.queue_rank)
     holder = f"{label} (pid {os.getpid()}, since {time.strftime('%H:%M:%S')})"
     try:
         started = reported = clock()
@@ -1065,7 +1087,11 @@ def _acquire_share(
                 try:
                     if _try_exclusive(handle):
                         verdict = admit(
-                            observed, demand, _live_grants(lock), holder=holder
+                            observed,
+                            demand,
+                            _live_grants(lock),
+                            holder=holder,
+                            work=work,
                         )
                         if isinstance(verdict, Lease):
                             return verdict, _publish_grant(lock, verdict)
@@ -1214,7 +1240,7 @@ def host_work_slot(
                 observe_budget or HostBudget.observe,
                 say,
                 clock,
-                rank,
+                work,
                 check_wait,
             )
         _HELD_SLOTS.add(slot)

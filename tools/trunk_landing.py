@@ -260,7 +260,7 @@ def placement_score(
     state: FarmState,
     *,
     numbered: bool,
-    integration: bool,
+    purpose: FarmPurpose,
     floor: int,
     scratch: int,
     memory: int,
@@ -272,7 +272,7 @@ def placement_score(
     occupied = len(state.busy_slots) if numbered else 0
     queued = state.queued if numbered else 0
     blocked = int(occupied >= host.max_workers or queued > 0)
-    wait_integration = int(integration and state.integration_holder is not None)
+    wait_integration = int(purpose.integration and state.integration_holder is not None)
     short = int(state.free_bytes < floor)
     reserve = reserve_bytes(state.memory_bytes)
     budget = HostBudget(
@@ -281,7 +281,11 @@ def placement_score(
         max(0, state.available_bytes - reserve),
     )
     # The largest minimum is the phase every viable host must admit.
-    grant = admit(budget, Demand(1, memory), state.leases) if memory else None
+    grant = (
+        admit(budget, Demand(1, memory), state.leases, work=purpose.work_class)
+        if memory
+        else None
+    )
     pressure = isinstance(grant, Refusal)
     # Compare occupied fractions in thousandths. A large build can fit
     # both hosts yet leave too little room for its parallel reader phases.
@@ -591,7 +595,7 @@ def place_run(
                     host,
                     state,
                     numbered=demand.shared or purpose is FarmPurpose.PRECHECK,
-                    integration=purpose.integration,
+                    purpose=purpose,
                     floor=floor,
                     scratch=transient,
                     memory=memory,

@@ -706,6 +706,25 @@ def test_elastic_host_work_uses_the_available_fraction() -> None:
     flexible = host_capacity.Demand(5, 2 * _GIB_BYTES, minimum_cpus=1)
 
     assert _share(host_capacity.admit(budget, flexible, held)) == (3, 6 * _GIB_BYTES)
+    work = host_capacity.HostWorkClass
+    unknown = host_capacity.Lease.from_grant(
+        {"workers": 1, "memory_bytes": 1, "label": "unknown"}
+    )
+    assert isinstance(
+        host_capacity.admit(budget, flexible, [unknown], work=work.TRY_RUN),
+        host_capacity.Refusal,
+    )
+    for product in (work.DEVELOPMENT, work.MEASUREMENT):
+        for first, second in ((product, work.TRY_RUN), (work.TRY_RUN, product)):
+            lease = host_capacity.admit(budget, flexible, (), work=first)
+            assert isinstance(lease, host_capacity.Lease)
+            assert _share(
+                host_capacity.admit(budget, flexible, [lease], work=first)
+            ) == (1, 2 * _GIB_BYTES)
+            assert isinstance(
+                host_capacity.admit(budget, flexible, [lease], work=second),
+                host_capacity.Refusal,
+            )
     fixed = host_capacity.Demand(5, 2 * _GIB_BYTES)
     assert isinstance(host_capacity.admit(budget, fixed, held), host_capacity.Refusal)
     crowded = [host_capacity.Lease(1, 11 * _GIB_BYTES, None)]
@@ -825,7 +844,16 @@ def test_two_moderate_gates_share_the_host_and_a_large_one_waits(
     ) as admission:
         assert beside == []  # admitted beside the other gate, never waiting
         assert _share(admission.lease) == nine
-    # A try run can use the available half even when it preferred more.
+    # The same capacity would admit an elastic request. The published
+    # development lease must still keep a landing try run out.
+    grants = host_capacity._live_grants(lock)
+    assert isinstance(
+        host_capacity.admit(
+            _BUDGET, _demand(1), grants, work=host_capacity.HostWorkClass.TRY_RUN
+        ),
+        host_capacity.Refusal,
+    )
+    # A development run can use the available half even when it preferred more.
     with host_capacity.host_work_slot(
         state,
         label="elastic landing try run",

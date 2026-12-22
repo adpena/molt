@@ -13945,7 +13945,7 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
         host,
         replace(room, free_bytes=85_596_336_128, busy_slots=(0,)),
         numbered=True,
-        integration=False,
+        purpose=trunk_landing.FarmPurpose.EXEC,
         floor=floor,
         scratch=scratch,
         memory=0,
