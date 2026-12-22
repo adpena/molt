@@ -347,7 +347,7 @@ def test_executor_count_reaches_actual_pytest_despite_operator_override(tmp_path
 
 
 def _select(
-    tmp_path: Path, name: str, *options: str
+    tmp_path: Path, name: str, *options: str, extra_source: str = ""
 ) -> tuple[int, dict[str, object] | None, str]:
     """Run a small cohort with the plugin; return (exit code, outcomes by node).
 
@@ -366,7 +366,7 @@ def _select(
         "def test_a():\n    pass\n"
         "def test_ab():\n    pass\n"
         "@pytest.mark.parametrize('value', ['x::y', 'z'])\n"
-        "def test_param(value):\n    pass\n",
+        "def test_param(value):\n    pass\n" + extra_source,
         encoding="utf-8",
     )
     environment = dict(os.environ)
@@ -426,6 +426,25 @@ def test_junit_names_each_test_by_its_collected_node_id(
     code, outcomes, output = _select(tmp_path, "all", *workers)
     assert code == 0, output
     assert outcomes is not None and set(outcomes) == ALL_NODES
+
+    from molt.pytest_junit import PytestOutcome, junit_results
+
+    code, _, output = _select(
+        tmp_path,
+        "setup",
+        *workers,
+        extra_source=(
+            "@pytest.fixture\ndef unavailable(): raise ImportError('missing')\n"
+            "def test_uncalled(unavailable): pass\n"
+        ),
+    )
+    assert code == 1, output
+    report = tmp_path / "setup.junit.xml"
+    with pytest.raises(ValueError, match="outside the test body"):
+        junit_results(report, require_complete=True)
+    results = junit_results(report, require_complete=True, allow_setup_errors=True)
+    uncalled = results["test_sel.py::test_uncalled"]
+    assert uncalled.outcome is PytestOutcome.FAILED and uncalled.failure is None
 
 
 @pytest.mark.parametrize("workers", [(), ("-n", "2")])

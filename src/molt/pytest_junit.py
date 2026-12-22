@@ -19,6 +19,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 NODE_ID_PROPERTY = "molt_nodeid"
+ERROR_PHASE_PROPERTY = "molt_error_phase"
 COLLECTED_PROPERTY = "molt_collected"
 
 
@@ -105,14 +106,19 @@ def junit_results(
     for case in tree.iter("testcase"):
         errors = case.findall("error")
         error = bool(errors)
+        phases = [
+            prop.get("value")
+            for prop in case.findall("./properties/property")
+            if prop.get("name") == ERROR_PHASE_PROPERTY
+        ]
         if (
             require_call_outcomes
-            and error
+            and (error or phases)
             and not (
                 allow_setup_errors
                 and require_complete
                 and len(errors) == 1
-                and errors[0].get("message", "").startswith('failed on setup with "')
+                and phases == ["setup"]
                 and case.find("failure") is None
                 and case.find("skipped") is None
             )

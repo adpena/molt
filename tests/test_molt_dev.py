@@ -10607,21 +10607,32 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     failures = main_failures((one, two), (), runs_pytest=lambda g: g.pytest)
 
     def observe(
-        commit: str, first: str, change: str = "", *, replay: bool = False
+        commit: str,
+        first: str,
+        change: str = "",
+        *,
+        replay: bool = False,
+        phases: tuple[str, ...] = (),
     ) -> tuple[admission.Unit, ...]:
         directory = tmp_path / commit
         directory.mkdir()
         report = molt_dev_gates.junit_path(directory, 1)
         _junit_report(report, {one: first, two: "failed"})
-        if first in {"setup", "teardown"}:
-            report.write_text(
-                report.read_text(encoding="utf-8").replace(
-                    "</testcase>",
-                    f"""<error message='failed on {first} with "ImportError"'/></testcase>""",
-                    1,
-                ),
-                encoding="utf-8",
+        if first in {"setup", "teardown"} or phases:
+            from molt.pytest_junit import ERROR_PHASE_PROPERTY
+
+            properties = "".join(
+                f"<property name='{ERROR_PHASE_PROPERTY}' value='{phase}'/>"
+                for phase in phases
             )
+            xml = report.read_text(encoding="utf-8").replace(
+                "</properties></testcase>", f"{properties}</properties></testcase>", 1
+            )
+            if first in {"setup", "teardown"}:
+                xml = xml.replace(
+                    "</testcase>", "<error message='ImportError'/></testcase>", 1
+                )
+            report.write_text(xml, encoding="utf-8")
         if change:
             report.write_text(
                 report.read_text(encoding="utf-8").replace(*change.split("/")),
@@ -10704,11 +10715,19 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     assert check((replace(fixed[0], cell="another"),)) is admission.Outcome.UNDECIDED
 
     # A named setup error is an obligation only. Teardown can hide a pass.
-    (setup,) = observe("setup_base", "setup", replay=True)
+    (setup,) = observe("setup_base", "setup", replay=True, phases=("setup",))
     assert one not in setup.passed_tests
     assert {f.subject for f in setup.failures if f.observation is None} == {one}
-    assert not observe("teardown_base", "teardown", replay=True)
-    assert not observe("setup_candidate", "setup")
+    assert not observe("setup_candidate", "setup", phases=("setup",))
+    assert not observe("missing_phase", "setup", replay=True)
+    assert not observe("missing_error", "passed", replay=True, phases=("setup",))
+    for phases in (
+        ("teardown",),
+        ("setup", "teardown"),
+        ("setup", "setup"),
+        ("unknown",),
+    ):
+        assert not observe("_".join(phases), "teardown", replay=True, phases=phases)
     verdict = queue.RedVerdict("base", failures, tuple(setup.failures))
     assert check((setup,)) is admission.Outcome.UNDECIDED
     assert check((original,)) is admission.Outcome.UNDECIDED
