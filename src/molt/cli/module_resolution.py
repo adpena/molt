@@ -687,10 +687,18 @@ STDLIB_SUBMODULE_ALIASES: dict[str, str] = {"math.integer": "_math_integer"}
 def _runtime_owned_module_roots(stdlib_root: Path | None = None) -> tuple[Path, ...]:
     stdlib_root = (stdlib_root or _stdlib_root_path()).resolve()
     package_root = stdlib_root.parent
+    sources = package_root.parent
+    # Guest support shipped in the same distribution. The source directory
+    # also contains host startup code and the compiler's private modules.
     return (
         stdlib_root,
+        package_root / "_version.py",
         package_root / "gpu",
-        package_root / "lib",
+        sources / "moltlib",
+        sources / "molt_buffer",
+        sources / "molt_cbor",
+        sources / "molt_json",
+        sources / "molt_msgpack",
     )
 
 

@@ -350,8 +350,9 @@ def test_premise_read_log_cuts_off_only_unchanged_scans(
     its answers hold, the full scan must equal the logged one; the cases must
     include a premise whose scan really changes, so the check is not vacuous."""
     import ast
+    import sys
 
-    from molt.cli.module_resolution import _stdlib_root_path
+    from molt.cli.module_graph import _upstream_lib
     from molt.compiler_analysis.python_import_scan import (
         ScanPremiseReads,
         _collect_imports_for_graph,
@@ -359,7 +360,12 @@ def test_premise_read_log_cuts_off_only_unchanged_scans(
     )
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
-    path = _stdlib_root_path() / relative
+    from molt.target_python import resolve_target_python_for_oracle
+
+    # The scanner consumes a real host AST. Use its grammar for the pinned
+    # Lib source, the namespace summary and every rescan.
+    target = resolve_target_python_for_oracle(sys.version_info[:2])
+    path = _upstream_lib(target).lib / relative
     text = path.read_text(encoding="utf-8")
     tree = ast.parse(text, filename=str(path))
     functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)][:3]
@@ -397,10 +403,15 @@ def test_premise_read_log_cuts_off_only_unchanged_scans(
             module,
             is_package,
             import_scan_mode="module_init",
+            target_python=target,
             source_owner=owner,
             namespace_premise=premise,
             ast_digest_admission=seeded_admission(
-                text, tree, module_name=module, is_package=is_package
+                text,
+                tree,
+                module_name=module,
+                is_package=is_package,
+                target_python=target,
             ),
         )
 
