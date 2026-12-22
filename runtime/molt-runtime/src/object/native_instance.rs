@@ -21,6 +21,7 @@ pub(crate) enum NativePayload {
     Bytearray,
     Set,
     Frozenset,
+    Frozendict,
     Complex,
     FileHandle,
 }
@@ -40,6 +41,7 @@ impl NativePayload {
             Self::Bytearray => classes.bytearray,
             Self::Set => classes.set,
             Self::Frozenset => classes.frozenset,
+            Self::Frozendict => classes.frozendict,
             Self::Complex => classes.complex,
             Self::FileHandle => unreachable!(),
         })
@@ -53,6 +55,7 @@ impl NativePayload {
             Self::Bytearray => TYPE_ID_BYTEARRAY,
             Self::Set => TYPE_ID_SET,
             Self::Frozenset => TYPE_ID_FROZENSET,
+            Self::Frozendict => TYPE_ID_FROZENDICT,
             Self::Complex => TYPE_ID_COMPLEX,
             Self::FileHandle => TYPE_ID_FILE_HANDLE,
         }
@@ -66,6 +69,7 @@ impl NativePayload {
             TYPE_ID_BYTEARRAY => Self::Bytearray,
             TYPE_ID_SET => Self::Set,
             TYPE_ID_FROZENSET => Self::Frozenset,
+            TYPE_ID_FROZENDICT => Self::Frozendict,
             TYPE_ID_COMPLEX => Self::Complex,
             TYPE_ID_FILE_HANDLE => Self::FileHandle,
             _ => return None,
@@ -80,6 +84,7 @@ impl NativePayload {
                 .checked_sub(size_of::<MoltHeader>()),
             Self::String => super::layout::StringStorage::payload_size(length),
             Self::Bytes => super::layout::InlineBytesStorage::payload_size(length),
+            Self::Frozendict => Some(size_of::<DictStorage>()),
             Self::Bytearray => Some(size_of::<super::layout::ByteArrayPayload>()),
             Self::Set | Self::Frozenset => Some(size_of::<SetStorage>()),
             Self::Complex => Some(size_of::<molt_codegen_abi::ComplexParts>()),
@@ -266,7 +271,10 @@ pub(crate) unsafe fn alloc_unpublished(
             if kind == NativePayload::FileHandle {
                 // Every concrete IO root retains its actual class identity.
                 super::ObjectAuxPreselection::ClassInline
-            } else if matches!(kind, NativePayload::Frozenset | NativePayload::Tuple) {
+            } else if matches!(
+                kind,
+                NativePayload::Frozenset | NativePayload::Frozendict | NativePayload::Tuple
+            ) {
                 super::ObjectAuxPreselection::StateInline
             } else {
                 super::ObjectAuxPreselection::Default
@@ -276,6 +284,7 @@ pub(crate) unsafe fn alloc_unpublished(
             NativePayload::String
                 | NativePayload::Bytes
                 | NativePayload::Frozenset
+                | NativePayload::Frozendict
                 | NativePayload::Tuple
         ) {
             super::ObjectAuxPreselection::Sidecar // Hash state and class share existing sidecar.

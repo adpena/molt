@@ -298,7 +298,7 @@ pub(crate) extern "C" fn bytearray_imul_slot(__context: u64, value: u64, count: 
 /// storage criterion as the declaring dict comparison family.
 fn admits_dict_union_operand(value: u64) -> bool {
     obj_from_bits(value).as_ptr().is_some_and(|ptr| unsafe {
-        object_type_id(ptr) == TYPE_ID_DICT
+        is_dict_storage_type(object_type_id(ptr))
             || crate::object::layout::dict_subclass_storage_slot(ptr).is_some()
     })
 }
@@ -333,6 +333,39 @@ pub(super) fn dict_binary_exact(py: &PyToken<'_>, left: u64, right: u64) -> u64 
 fn dict_binary(py: &PyToken<'_>, left: u64, right: u64) -> u64 {
     if ![left, right].into_iter().all(admits_dict_union_operand) {
         return not_implemented_bits(py);
+    }
+    let lhs = obj_from_bits(left).as_ptr().unwrap();
+    if unsafe { object_type_id(lhs) } == TYPE_ID_FROZENDICT {
+        let rhs = obj_from_bits(right).as_ptr().unwrap();
+        let classes = builtin_classes(py);
+        let exact_right = type_of_bits(py, right);
+        if type_of_bits(py, left) == classes.frozendict {
+            let identity = unsafe {
+                if dict_len(lhs) == 0 && exact_right == classes.frozendict {
+                    Some(right)
+                } else if [classes.dict, classes.frozendict].contains(&exact_right)
+                    && dict_len(rhs) == 0
+                {
+                    Some(left)
+                } else {
+                    None
+                }
+            };
+            if let Some(bits) = identity {
+                inc_ref_bits(py, bits);
+                return bits;
+            }
+        }
+        let ptr = crate::object::builders::build_frozendict(py, classes.frozendict, |ptr| unsafe {
+            let target = crate::DictUpdateTarget::Storage(MoltObject::from_ptr(ptr).bits());
+            crate::dict_update_apply(py, target, left)
+                && crate::dict_update_apply(py, target, right)
+        });
+        return if ptr.is_null() {
+            MoltObject::none().bits()
+        } else {
+            MoltObject::from_ptr(ptr).bits()
+        };
     }
     dict_binary_join(
         py,

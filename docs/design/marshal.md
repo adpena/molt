@@ -162,13 +162,15 @@ Target 3.14 checks set size after callbacks, following its iterator-based source
 * Slice `:` writes only when both target >=3.14 and version >=5; otherwise
   writing raises the existing unmarshallable-object ValueError. The reader
   accepts it only on target >=3.14. Other tags are accepted regardless of writer
-  version. Target facts come from `runtime_target_python_info`. CPython 3.15
-  adds the frozendict record in format 6. Its reader path raises a diagnostic
-  until Molt has a managed frozendict producer. The default remains 5
-  (`8d27d9918d`). On Linux at `475212f792` the version loop in
-  `stdlib/marshal_wire_format.py` printed 3 through 5 in both TIR and
-  native execution. CPython 3.15 also printed version 6. HF-744 tracks
-  this gap with the managed type in HF-1165.
+  version. Target facts come from `runtime_target_python_info`. The CPython 3.15 default is 6.
+  A frozendict is a finite ordered map with structural equality. Format 6
+  writes the ordered key/value pairs with a distinct tag and the dict null
+  terminator. As in the pinned marshal.c (`w_ref`, `w_complete`,
+  `r_ref_reserve` and `r_ref_insert`), references are reserved until
+  construction finishes. A back-edge can see an ordinary dict in progress.
+  A frozendict back-edge must fail because Python cannot observe its mutable
+  intermediate. The reader seals the result before publishing a retained
+  reference. Targets before 3.15 reject the tag. See HF-744 and HF-1165.
 
 `runtime/runtime_abi.toml` owns the tag bytes, reference bit, long digit
 geometry and default version ranks. The Rust reader and writer use those

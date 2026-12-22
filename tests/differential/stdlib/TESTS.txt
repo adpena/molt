@@ -1491,6 +1491,7 @@ tests/differential/stdlib/lzma_basic.py
 tests/differential/stdlib/mailbox_basic.py
 tests/differential/stdlib/marshal_basic.py
 tests/differential/stdlib/marshal_edge_cases.py
+tests/differential/stdlib/marshal_frozendict.py
 tests/differential/stdlib/marshal_version_basic.py
 tests/differential/stdlib/marshal_wire_format.py
 tests/differential/stdlib/math_basic_more.py

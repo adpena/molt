@@ -107,12 +107,12 @@ unsafe extern "C" fn fx_dict_mutate(
 }
 unsafe extern "C" fn resolve_fixture_dict(
     bits: u64,
-    merge_source: u8,
+    mode: molt_cpython_abi::hooks::DictResolve,
 ) -> molt_cpython_abi::hooks::BorrowedHandleResult {
     if is_fixture_dict(bits) {
         molt_cpython_abi::hooks::BorrowedHandleResult::ok(bits)
     } else {
-        unsafe { support::fake_runtime::dict_resolve(bits, merge_source) }
+        unsafe { support::fake_runtime::dict_resolve(bits, mode) }
     }
 }
 

@@ -1358,7 +1358,11 @@ pub(crate) fn molt_types_simplenamespace_init_attached_body(
         if let Some(kwargs_ptr) = obj_from_bits(kwargs_bits).as_ptr() {
             unsafe {
                 if object_type_id(kwargs_ptr) == TYPE_ID_DICT
-                    && !dict_update_apply(_py, dict_bits, dict_update_set_in_place, kwargs_bits)
+                    && !dict_update_apply(
+                        _py,
+                        crate::DictUpdateTarget::Storage(dict_bits),
+                        kwargs_bits,
+                    )
                 {
                     dec_ref_bits(_py, dict_bits);
                     return MoltObject::none().bits();

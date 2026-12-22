@@ -14,6 +14,7 @@ pub(crate) fn owns_constructor_descriptors(py: &PyToken<'_>, class: u64) -> bool
     [
         b.list,
         b.dict,
+        b.frozendict,
         b.set,
         b.frozenset,
         b.tuple,
@@ -194,6 +195,37 @@ pub(crate) extern "C" fn dict_new(__context: u64, args: u64, kwargs: u64) -> u64
         } else {
             unsafe { crate::call::class_init::alloc_instance_for_class(py, class) }
         }
+    })
+}
+
+pub(crate) extern "C" fn frozendict_new(__context: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let Some(call) = Arguments::read(py, "constructor", args, kwargs) else {
+            return MoltObject::none().bits();
+        };
+        if !crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+            return raise_exception::<u64>(
+                py,
+                BuiltinExc::TypeError,
+                "frozendict requires Python 3.15",
+            );
+        }
+        let base = builtin_classes(py).frozendict;
+        let Some(class) = call.new_receiver(py, base) else {
+            return MoltObject::none().bits();
+        };
+        let Some(value) = call.positional_only(py, crate::builtins::classes::FROZENDICT_NAME, true)
+        else {
+            return MoltObject::none().bits();
+        };
+        let source = (value != missing_bits(py)).then_some(value);
+        pointer_bits(crate::object::builders::alloc_frozendict(
+            py,
+            class,
+            source,
+            call.keyword_pairs(),
+        ))
     })
 }
 
@@ -655,7 +687,7 @@ pub(crate) extern "C" fn dict_init(__context: u64, args: u64, kwargs: u64) -> u6
         inc_ref_bits(py, storage);
         let _storage = PtrDropGuard::new(py, obj_from_bits(storage).as_ptr().unwrap());
         if source != missing_bits(py)
-            && !unsafe { dict_update_apply(py, storage, dict_update_set_in_place, source) }
+            && !unsafe { dict_update_apply(py, crate::DictUpdateTarget::Storage(storage), source) }
         {
             return MoltObject::none().bits();
         }

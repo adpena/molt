@@ -8,7 +8,7 @@ use crate::builtins::numbers::{
     EmptySignedBytes, INT_BYTES_NEGATIVE_UNSIGNED, INT_BYTES_OK, bigint_from_bytes,
     index_integral_payload_bits, integral_payload_to_bytes,
 };
-use crate::object::ops::{range_components_bigint, range_len_bigint};
+use crate::object::ops::{dict_read_backing_bits, range_components_bigint, range_len_bigint};
 use crate::object::ops_string::utf8_codepoint_count_cached;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
@@ -1106,7 +1106,7 @@ fn len_impl(val: u64, builtin_only: bool) -> u64 {
                     if type_id == TYPE_ID_TUPLE {
                         return MoltObject::from_int(tuple_len(ptr) as i64).bits();
                     }
-                    if let Some(dict_bits) = match dict_backing_bits(_py, val) {
+                    if let Some(dict_bits) = match dict_read_backing_bits(_py, val) {
                         Ok(storage) => storage,
                         Err(()) => return MoltObject::none().bits(),
                     } {
@@ -1256,7 +1256,7 @@ pub(crate) fn molt_len_dict_attached_body(_py: &crate::PyToken<'_>, bits: u64) -
         if let Some(ptr) = obj.as_ptr() {
             unsafe {
                 if crate::object::iterable::builtin_receiver(_py, ptr)
-                    && let Some(dict_bits) = (match dict_backing_bits(_py, bits) {
+                    && let Some(dict_bits) = (match dict_read_backing_bits(_py, bits) {
                         Ok(storage) => storage,
                         Err(()) => return MoltObject::none().bits(),
                     })

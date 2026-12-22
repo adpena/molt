@@ -4,8 +4,8 @@ use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
 use crate::call::type_policy::{ObjectConstructorCall, object_constructor_extra_args_allowed};
+use crate::dict_update_apply;
 use crate::runtime_flags::{self, RuntimeFlag};
-use crate::{dict_update_apply, dict_update_set_in_place};
 use std::borrow::Cow;
 
 /// Builtin binders read a borrowed view of the call's argument vector; the
@@ -707,12 +707,20 @@ unsafe fn bind_builtin_dict_update(_py: &PyToken<'_>, args: &CallArgumentView<'_
             let dict_obj = obj_from_bits(dict_bits);
             let complete = if let Some(dict_ptr) = dict_obj.as_ptr() {
                 if object_type_id(dict_ptr) == TYPE_ID_DICT {
-                    dict_update_apply(_py, dict_bits, dict_update_set_in_place, other_bits)
+                    dict_update_apply(_py, crate::DictUpdateTarget::Storage(dict_bits), other_bits)
                 } else {
-                    dict_update_apply(_py, dict_bits, dict_update_set_via_store, other_bits)
+                    dict_update_apply(
+                        _py,
+                        crate::DictUpdateTarget::ItemAssignment(dict_bits),
+                        other_bits,
+                    )
                 }
             } else {
-                dict_update_apply(_py, dict_bits, dict_update_set_via_store, other_bits)
+                dict_update_apply(
+                    _py,
+                    crate::DictUpdateTarget::ItemAssignment(dict_bits),
+                    other_bits,
+                )
             };
             if !complete {
                 return MoltObject::none().bits();

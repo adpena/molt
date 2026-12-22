@@ -1183,7 +1183,7 @@ pub(crate) use molt_codegen_abi::HEADER_FLAG_FINALIZER_RAN;
 /// iterating over elements because they are all primitives (int/float/bool/None).
 pub(crate) use molt_codegen_abi::HEADER_FLAG_CONTAINS_REFS;
 /// Internal class field-offset dictionaries become immutable at class seal.
-pub(crate) use molt_codegen_abi::HEADER_FLAG_FROZEN_LAYOUT_MAP;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_FROZEN_DICT_STORAGE;
 pub(crate) use molt_codegen_abi::HEADER_FLAG_INTERNED;
 
 /// Compiler-owned boxed-word allocation (`molt_alloc` or its scalar arena

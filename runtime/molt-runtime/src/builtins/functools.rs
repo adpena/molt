@@ -23,10 +23,9 @@ use crate::builtins::types::{
 use crate::{
     PyToken, TYPE_ID_DICT, TYPE_ID_TUPLE, alloc_string, alloc_tuple, builtin_classes,
     call_callable2, class_dict_bits, dec_ref_bits, dict_get_in_place, dict_set_in_place,
-    dict_update_apply, dict_update_set_in_place, exception_pending, inc_ref_bits, init_atomic_bits,
-    is_truthy, issubclass_runtime, molt_is_callable_attached_body,
-    molt_set_attr_name_attached_body, obj_from_bits, object_class_bits, object_type_id,
-    raise_exception, to_i64, type_of_bits,
+    dict_update_apply, exception_pending, inc_ref_bits, init_atomic_bits, is_truthy,
+    issubclass_runtime, molt_is_callable_attached_body, molt_set_attr_name_attached_body,
+    obj_from_bits, object_class_bits, object_type_id, raise_exception, to_i64, type_of_bits,
 };
 
 /// The runtime-owned functools objects: the keyword marker and the three
@@ -470,7 +469,11 @@ pub(crate) fn molt_functools_partial_call_attached_body(
             }
             if kwargs_bits != 0 && !obj_from_bits(kwargs_bits).is_none() {
                 let completed = unsafe {
-                    dict_update_apply(_py, copy_bits, dict_update_set_in_place, kwargs_bits)
+                    dict_update_apply(
+                        _py,
+                        crate::DictUpdateTarget::Storage(copy_bits),
+                        kwargs_bits,
+                    )
                 };
                 if !completed {
                     dec_ref_bits(_py, copy_bits);

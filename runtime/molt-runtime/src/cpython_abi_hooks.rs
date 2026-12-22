@@ -1259,12 +1259,18 @@ unsafe extern "C" fn hook_alloc_dict() -> u64 {
     })
 }
 
-unsafe extern "C" fn hook_dict_resolve(bits: u64, merge_source: u8) -> BorrowedHandleResult {
+unsafe extern "C" fn hook_dict_resolve(
+    bits: u64,
+    mode: molt_cpython_abi::hooks::DictResolve,
+) -> BorrowedHandleResult {
+    use molt_cpython_abi::hooks::DictResolve;
     with_gil(|py| {
-        let result = if merge_source == 0 {
-            crate::object::ops::dict_backing_bits(py, bits)
-        } else {
-            unsafe { crate::object::mapping_merge::direct_dict(py, bits) }
+        let result = match mode {
+            DictResolve::Mutable => crate::object::ops::dict_backing_bits(py, bits),
+            DictResolve::ReadOnly => crate::object::ops::dict_read_backing_bits(py, bits),
+            DictResolve::MergeSource => unsafe {
+                crate::object::mapping_merge::direct_dict(py, bits)
+            },
         };
         match result {
             Ok(Some(bits)) => BorrowedHandleResult::ok(bits),
@@ -1319,7 +1325,7 @@ unsafe extern "C" fn hook_dict_get(
         let Some(ptr) = obj.as_ptr() else {
             return BorrowedHandleResult::missing();
         };
-        if unsafe { object_type_id(ptr) } != TYPE_ID_DICT {
+        if !crate::is_dict_storage_type(unsafe { object_type_id(ptr) }) {
             return BorrowedHandleResult::missing();
         }
         let value = match hash_source {
@@ -1367,7 +1373,7 @@ unsafe extern "C" fn hook_dict_len(bits: u64) -> usize {
         Some(p) => p,
         None => return 0,
     };
-    if unsafe { object_type_id(ptr) } != TYPE_ID_DICT {
+    if !crate::is_dict_storage_type(unsafe { object_type_id(ptr) }) {
         return 0;
     }
     unsafe { dict_len(ptr) }
@@ -1405,7 +1411,7 @@ unsafe extern "C" fn hook_dict_next(
         let Some(ptr) = MoltObject::from_bits(dict_bits).as_ptr() else {
             return 0;
         };
-        if object_type_id(ptr) != TYPE_ID_DICT {
+        if !crate::is_dict_storage_type(object_type_id(ptr)) {
             return 0;
         }
         let mut cursor = *position;
@@ -5982,6 +5988,16 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                     );
                 }
             }
+        }
+        if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
+            unsafe {
+                runtime.bind_static_class(
+                    _py,
+                    (&raw mut molt_cpython_abi::abi_types::PyFrozenDict_Type).cast::<PyObject>(),
+                    builtins.frozendict,
+                    true,
+                )
+            };
         }
         for (kind, exception) in molt_cpython_abi::abi_types::exc_singletons() {
             let class_bits = crate::exception_class_bits(_py, kind);

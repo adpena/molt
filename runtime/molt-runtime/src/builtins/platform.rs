@@ -562,8 +562,7 @@ fn source_extension_merge_module_dict(
     let completed = unsafe {
         crate::object::ops_dict::dict_update_apply(
             _py,
-            MoltObject::from_ptr(namespace_ptr).bits(),
-            crate::object::ops_dict::dict_update_set_in_place,
+            crate::DictUpdateTarget::Storage(MoltObject::from_ptr(namespace_ptr).bits()),
             module_dict_bits,
         )
     };

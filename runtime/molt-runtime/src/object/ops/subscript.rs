@@ -993,7 +993,7 @@ pub(crate) fn index_impl(
                         }
                     };
                 }
-                if let Some(dict_bits) = match dict_backing_bits(_py, obj_bits) {
+                if let Some(dict_bits) = match dict_read_backing_bits(_py, obj_bits) {
                     Ok(storage) => storage,
                     Err(()) => return Err(()),
                 } {
@@ -1011,6 +1011,7 @@ pub(crate) fn index_impl(
                         return Ok(val);
                     }
                     if !object_is_exact_builtin_dict(_py, ptr)
+                        && type_of_bits(_py, obj_bits) != builtin_classes(_py).frozendict
                         && let Some(call_bits) = match crate::builtins::attr::lookup_special_method(
                             _py,
                             obj_bits,
@@ -2365,7 +2366,7 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                     };
                 }
                 let type_id = object_type_id(ptr);
-                if let Some(dict_bits) = match dict_backing_bits(_py, container_bits) {
+                if let Some(dict_bits) = match dict_read_backing_bits(_py, container_bits) {
                     Ok(storage) => storage,
                     Err(()) => return MoltObject::none().bits(),
                 } {

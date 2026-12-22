@@ -853,6 +853,7 @@ fn native_format_base(py: &PyToken<'_>, obj: MoltObject) -> Option<u64> {
         TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL => classes.list,
         TYPE_ID_TUPLE => classes.tuple,
         TYPE_ID_DICT => classes.dict,
+        TYPE_ID_FROZENDICT => classes.frozendict,
         TYPE_ID_SET => classes.set,
         TYPE_ID_FROZENSET => classes.frozenset,
         TYPE_ID_MODULE => classes.module,
@@ -1113,11 +1114,28 @@ unsafe fn dict_repr_contents(
     storage: *mut u8,
 ) -> FormatOutput {
     unsafe {
+        let frozen = object_type_id(storage) == TYPE_ID_FROZENDICT;
+        let mut out = if frozen {
+            let mut out =
+                FormatBuffer::from(type_name(py, MoltObject::from_ptr(receiver)).as_ref());
+            out.push('(');
+            if dict_len(storage) == 0 {
+                out.push(')');
+                return out.into();
+            }
+            out
+        } else {
+            FormatBuffer::from("")
+        };
         let guard = ReprGuard::new(py, receiver);
         if !guard.active() {
-            return "{...}".into();
+            out.push_str("{...}");
+            if frozen {
+                out.push(')');
+            }
+            return out.into();
         }
-        let mut out = FormatBuffer::from("{");
+        out.push('{');
         let mut idx = 0;
         let mut first = true;
         while let Some(row) = dict_next_entry(storage, &mut idx) {
@@ -1149,6 +1167,9 @@ unsafe fn dict_repr_contents(
             }
         }
         out.push('}');
+        if frozen {
+            out.push(')');
+        }
         out.into()
     }
 }
@@ -1157,7 +1178,7 @@ pub(crate) extern "C" fn dict_repr_slot(__context: u64, bits: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let backing = match crate::object::ops::dict_backing_bits(py, bits) {
+        let backing = match crate::object::ops::dict_read_backing_bits(py, bits) {
             Ok(Some(backing)) => backing,
             Err(()) => return MoltObject::none().bits(),
             Ok(None) => {
@@ -1625,7 +1646,7 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 out.push(')');
                 return out.into();
             }
-            if type_id == TYPE_ID_DICT {
+            if crate::is_dict_storage_type(type_id) {
                 return dict_repr_contents(_py, ptr, ptr);
             }
             if type_id == TYPE_ID_SET {
@@ -1691,7 +1712,7 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 let dict_bits = dict_view_dict_bits(ptr);
                 let dict_obj = obj_from_bits(dict_bits);
                 if let Some(dict_ptr) = dict_obj.as_ptr()
-                    && object_type_id(dict_ptr) == TYPE_ID_DICT
+                    && crate::is_dict_storage_type(object_type_id(dict_ptr))
                 {
                     let Some(pairs) = super::ops_dict::dict_snapshot(
                         _py,

@@ -18,6 +18,9 @@ pub(crate) enum MergeOutcome {
 /// The original object remains the protocol receiver on the slow path.
 pub(crate) unsafe fn direct_dict(py: &PyToken<'_>, source: u64) -> Result<Option<u64>, ()> {
     let class = type_of_bits(py, source);
+    if class == builtin_classes(py).frozendict {
+        return Ok(Some(source));
+    }
     if class == builtin_classes(py).dict {
         return super::ops::dict_backing_bits(py, source);
     }

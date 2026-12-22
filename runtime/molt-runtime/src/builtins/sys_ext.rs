@@ -509,7 +509,7 @@ pub(crate) fn molt_sys_getsizeof_attached_body(
                 let len = unsafe { crate::builtins::containers::tuple_len(ptr) } as i64;
                 40 + len * 8 // CPython tuple: 40 + 8 per element
             }
-            TYPE_ID_DICT => {
+            TYPE_ID_DICT | crate::TYPE_ID_FROZENDICT => {
                 let len = unsafe { crate::builtins::containers::dict_len(ptr) } as i64;
                 64 + len * 3 * 8 // CPython dict: ~64 + 3*8 per entry (hash, key, value)
             }

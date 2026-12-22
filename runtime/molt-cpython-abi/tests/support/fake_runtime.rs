@@ -481,7 +481,10 @@ pub unsafe extern "C" fn module_get_dict(module: u64) -> BorrowedHandleResult {
         _ => BorrowedHandleResult::error(),
     }
 }
-pub unsafe extern "C" fn dict_resolve(bits: u64, _: u8) -> BorrowedHandleResult {
+pub unsafe extern "C" fn dict_resolve(
+    bits: u64,
+    _: molt_cpython_abi::hooks::DictResolve,
+) -> BorrowedHandleResult {
     if VALUES
         .lock()
         .unwrap()
@@ -542,7 +545,7 @@ pub unsafe extern "C" fn dict_mutate(
     context: *mut std::ffi::c_void,
 ) -> i32 {
     if !matches!(
-        unsafe { dict_resolve(dict, 0) }.decode(),
+        unsafe { dict_resolve(dict, molt_cpython_abi::hooks::DictResolve::Mutable) }.decode(),
         molt_cpython_abi::hooks::DecodedHandleResult::Ok(_)
     ) {
         unsafe {

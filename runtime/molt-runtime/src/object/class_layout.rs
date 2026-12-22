@@ -841,7 +841,7 @@ impl<'guard> PreparedLayout<'guard> {
             super::ops::dict_publish_staged(py, self.namespace, self.staged_namespace);
             if let Some(map) = self.projection {
                 (*super::header_from_obj_ptr(map))
-                    .fetch_or_flags(super::HEADER_FLAG_FROZEN_LAYOUT_MAP);
+                    .fetch_or_flags(super::HEADER_FLAG_FROZEN_DICT_STORAGE);
             }
             self.record_owner.release();
             super::layout::class_set_field_layout_owned(class, self.record);
@@ -1169,7 +1169,7 @@ pub(crate) unsafe fn prepare<'guard>(
         // in a staged exact dictionary; seal publishes it without releases.
         let map = if let Some(bits) = original {
             if (*super::header_from_obj_ptr(original_ptr.unwrap()))
-                .has_flag(super::HEADER_FLAG_FROZEN_LAYOUT_MAP)
+                .has_flag(super::HEADER_FLAG_FROZEN_DICT_STORAGE)
             {
                 raise_exception::<()>(
                     py,

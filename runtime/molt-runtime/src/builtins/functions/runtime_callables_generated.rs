@@ -63,6 +63,17 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::containers::dict_richcompare_le;
     pub(crate) use crate::builtins::containers::dict_richcompare_lt;
     pub(crate) use crate::builtins::containers::dict_richcompare_ne;
+    pub(crate) use crate::builtins::containers::dict_sizeof_method;
+    pub(crate) use crate::builtins::containers::frozendict_copy_method;
+    pub(crate) use crate::builtins::containers::frozendict_fromkeys_method;
+    pub(crate) use crate::builtins::containers::frozendict_getnewargs_method;
+    pub(crate) use crate::builtins::containers::frozendict_hash_slot;
+    pub(crate) use crate::builtins::containers::frozendict_richcompare_eq;
+    pub(crate) use crate::builtins::containers::frozendict_richcompare_ge;
+    pub(crate) use crate::builtins::containers::frozendict_richcompare_gt;
+    pub(crate) use crate::builtins::containers::frozendict_richcompare_le;
+    pub(crate) use crate::builtins::containers::frozendict_richcompare_lt;
+    pub(crate) use crate::builtins::containers::frozendict_richcompare_ne;
     pub(crate) use crate::builtins::containers::frozenset_richcompare_eq;
     pub(crate) use crate::builtins::containers::frozenset_richcompare_ge;
     pub(crate) use crate::builtins::containers::frozenset_richcompare_gt;
@@ -367,6 +378,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::native_constructors::dict_init;
     pub(crate) use crate::builtins::types::native_constructors::dict_new;
     pub(crate) use crate::builtins::types::native_constructors::float_new;
+    pub(crate) use crate::builtins::types::native_constructors::frozendict_new;
     pub(crate) use crate::builtins::types::native_constructors::frozenset_new;
     pub(crate) use crate::builtins::types::native_constructors::function_new;
     pub(crate) use crate::builtins::types::native_constructors::int_new;

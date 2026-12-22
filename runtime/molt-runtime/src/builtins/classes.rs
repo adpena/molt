@@ -79,6 +79,7 @@ pub(crate) struct BuiltinClasses {
     pub(crate) dict_values: u64,
     pub(crate) set: u64,
     pub(crate) frozenset: u64,
+    pub(crate) frozendict: u64,
     pub(crate) range: u64,
     pub(crate) slice: u64,
     pub(crate) memoryview: u64,
@@ -172,7 +173,7 @@ impl BuiltinClasses {
         class == self.proxy_type || class == self.callable_proxy_type
     }
 
-    pub(crate) fn anchors(&self) -> [u64; 89] {
+    pub(crate) fn anchors(&self) -> [u64; 90] {
         [
             self.object,
             self.type_obj,
@@ -199,6 +200,7 @@ impl BuiltinClasses {
             self.dict_values,
             self.set,
             self.frozenset,
+            self.frozendict,
             self.range,
             self.slice,
             self.memoryview,
@@ -457,6 +459,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let dict_values = make_builtin_class(_py, "dict_values");
     let set = make_builtin_class(_py, "set");
     let frozenset = make_builtin_class(_py, "frozenset");
+    let frozendict = make_builtin_class(_py, FROZENDICT_NAME);
     let range = make_builtin_class(_py, "range");
     let slice = make_builtin_class(_py, "slice");
     let memoryview = make_builtin_class(_py, "memoryview");
@@ -548,6 +551,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         dict_values,
         set,
         frozenset,
+        frozendict,
         range,
         slice,
         memoryview,
@@ -727,6 +731,10 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
                 ][..],
             ),
             (
+                &[frozendict][..],
+                &[P::SequenceContains, P::MappingLength, P::MappingSubscript][..],
+            ),
+            (
                 &[set, frozenset, dict_keys, dict_items][..],
                 &[P::SequenceLength, P::SequenceContains][..],
             ),
@@ -782,6 +790,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
             (code, crate::TYPE_ID_CODE),
             (set, crate::TYPE_ID_SET),
             (frozenset, crate::TYPE_ID_FROZENSET),
+            (frozendict, crate::TYPE_ID_FROZENDICT),
             (memoryview, crate::TYPE_ID_MEMORYVIEW),
             (generic_alias, crate::TYPE_ID_GENERIC_ALIAS),
         ] {
@@ -811,6 +820,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         tuple,
         set,
         frozenset,
+        frozendict,
         range,
         slice,
         memoryview,
@@ -921,6 +931,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let _ = molt_class_set_base_attached_body(_py, dict_values, object);
     let _ = molt_class_set_base_attached_body(_py, set, object);
     let _ = molt_class_set_base_attached_body(_py, frozenset, object);
+    let _ = molt_class_set_base_attached_body(_py, frozendict, object);
     let _ = molt_class_set_base_attached_body(_py, range, object);
     let _ = molt_class_set_base_attached_body(_py, slice, object);
     let _ = molt_class_set_base_attached_body(_py, memoryview, object);
@@ -1000,6 +1011,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         (bytearray, TYPE_ID_BYTEARRAY),
         (set, TYPE_ID_SET),
         (frozenset, TYPE_ID_FROZENSET),
+        (frozendict, crate::TYPE_ID_FROZENDICT),
         (complex, TYPE_ID_COMPLEX),
         (module, TYPE_ID_MODULE),
         (classmethod, TYPE_ID_CLASSMETHOD),
@@ -1064,6 +1076,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
             dict_values,
             set,
             frozenset,
+            frozendict,
             range,
             slice,
             memoryview,
@@ -1177,6 +1190,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         dict,
         set,
         frozenset,
+        frozendict,
         io_base,
         raw_io_base,
         buffered_io_base,
@@ -1259,6 +1273,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         dict_values,
         set,
         frozenset,
+        frozendict,
         range,
         slice,
         memoryview,
@@ -1533,6 +1548,8 @@ pub(crate) fn is_builtin_class_bits(_py: &PyToken<'_>, bits: u64) -> bool {
     })
 }
 
+pub(crate) const FROZENDICT_NAME: &str = BuiltinTypeTag::FrozenDict.public_name().unwrap();
+
 pub(crate) fn builtin_type_bits(_py: &PyToken<'_>, tag: BuiltinTypeTag) -> Option<u64> {
     let builtins = builtin_classes(_py);
     match tag {
@@ -1549,6 +1566,9 @@ pub(crate) fn builtin_type_bits(_py: &PyToken<'_>, tag: BuiltinTypeTag) -> Optio
         BuiltinTypeTag::Dict => Some(builtins.dict),
         BuiltinTypeTag::Set => Some(builtins.set),
         BuiltinTypeTag::FrozenSet => Some(builtins.frozenset),
+        BuiltinTypeTag::FrozenDict => {
+            (crate::object::ops_sys::runtime_target_minor(_py) >= 15).then_some(builtins.frozendict)
+        }
         BuiltinTypeTag::Range => Some(builtins.range),
         BuiltinTypeTag::Slice => Some(builtins.slice),
         BuiltinTypeTag::MemoryView => Some(builtins.memoryview),
@@ -1726,12 +1746,14 @@ pub(crate) fn slot_result_subclass_warning(
 // namespace projection. Internal runtime types must never leak into builtins.
 macro_rules! builtin_class_names {
     (public { $( $public:literal => $public_field:ident ),* $(,)? }
+     tagged { $( $name:ident => $tag:ident ),* $(,)? }
      versioned { $( $versioned:literal => ($minor:literal, $factory:path) ),* $(,)? }
      internal { $( $internal:literal => $internal_field:ident ),* $(,)? }) => {
         pub(crate) fn builtin_class_bits_from_name(py: &PyToken<'_>, name: &str) -> Option<u64> {
             let builtins = builtin_classes(py);
             let bits = match name {
                 $( $public => builtins.$public_field, )*
+                $( $name => builtin_type_bits(py, BuiltinTypeTag::$tag)?, )*
                 $( $versioned if crate::object::ops_sys::runtime_target_minor(py) >= $minor => $factory(py), )*
                 $( $internal => builtins.$internal_field, )*
                 _ => return None,
@@ -1744,7 +1766,7 @@ macro_rules! builtin_class_names {
         }
 
         pub(crate) fn is_public_builtin_class_name(name: &str) -> bool {
-            matches!(name, $( $public )|* $( | $versioned )*)
+            matches!(name, $( $public )|* $( | $name )* $( | $versioned )*)
         }
 
         /// Borrowed anchors: the destination dictionary acquires its own refs.
@@ -1753,7 +1775,10 @@ macro_rules! builtin_class_names {
         {
             let builtins = builtin_classes(py);
             let minor = crate::object::ops_sys::runtime_target_minor(py);
-            [$( ($public, builtins.$public_field), )*].into_iter().chain(
+            [$( ($public, builtins.$public_field), )*].into_iter()
+                .chain([$( ($name, BuiltinTypeTag::$tag), )*].into_iter()
+                    .filter_map(move |(name, tag)| builtin_type_bits(py, tag).map(|bits| (name, bits))))
+                .chain(
                 [$( ($versioned, $minor, $factory as fn(&PyToken<'_>) -> u64), )*]
                     .into_iter()
                     .filter(move |&(_, minimum, _)| minor >= minimum)
@@ -1796,6 +1821,7 @@ builtin_class_names! {
         "staticmethod" => staticmethod,
         "property" => property,
     }
+    tagged { FROZENDICT_NAME => FrozenDict }
     versioned {
         "sentinel" => (15, crate::builtins::types::sentinel::sentinel_class),
     }

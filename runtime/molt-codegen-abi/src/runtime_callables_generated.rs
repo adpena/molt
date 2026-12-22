@@ -140,6 +140,7 @@ pub enum RuntimeCallable {
     dict_richcompare_ne = 0xFFFFFFB707045BD2,
     dict_ror_slot = 0xFFFFFF223AC43FD9,
     dict_setdefault_method = 0xFFFFFFFACB9860A6,
+    dict_sizeof_method = 0xFFFFFF79699D66FB,
     dict_update_method = 0xFFFFFF13272F07F5,
     dict_values_length = 0xFFFFFF0532438DB7,
     dict_values_method = 0xFFFFFF72211391D5,
@@ -177,6 +178,17 @@ pub enum RuntimeCallable {
     float_truediv_slot = 0xFFFFFF386AC9B862,
     formatter_field_name_next = 0xFFFFFFEFDB7A54AE,
     formatter_parse_next = 0xFFFFFF0DE2ABC816,
+    frozendict_copy_method = 0xFFFFFF5BE32FA562,
+    frozendict_fromkeys_method = 0xFFFFFFE4E2A99A15,
+    frozendict_getnewargs_method = 0xFFFFFF17003818F7,
+    frozendict_hash_slot = 0xFFFFFF2232F10C3D,
+    frozendict_new = 0xFFFFFF373ECBCA05,
+    frozendict_richcompare_eq = 0xFFFFFF8EFBEA50F7,
+    frozendict_richcompare_ge = 0xFFFFFF21FE3A10C1,
+    frozendict_richcompare_gt = 0xFFFFFFEBA4D1DDE6,
+    frozendict_richcompare_le = 0xFFFFFF31CD959B67,
+    frozendict_richcompare_lt = 0xFFFFFFA17CECE4B9,
+    frozendict_richcompare_ne = 0xFFFFFF776D46F0C3,
     frozenset_new = 0xFFFFFFB1E59D3CB2,
     frozenset_richcompare_eq = 0xFFFFFF61CD3AAF86,
     frozenset_richcompare_ge = 0xFFFFFF846B5C72E2,
@@ -3470,6 +3482,7 @@ const _: () = {
     assert!(RuntimeCallable::dict_richcompare_ne.key() == runtime_callable_key("dict_richcompare_ne"));
     assert!(RuntimeCallable::dict_ror_slot.key() == runtime_callable_key("dict_ror_slot"));
     assert!(RuntimeCallable::dict_setdefault_method.key() == runtime_callable_key("dict_setdefault_method"));
+    assert!(RuntimeCallable::dict_sizeof_method.key() == runtime_callable_key("dict_sizeof_method"));
     assert!(RuntimeCallable::dict_update_method.key() == runtime_callable_key("dict_update_method"));
     assert!(RuntimeCallable::dict_values_length.key() == runtime_callable_key("dict_values_length"));
     assert!(RuntimeCallable::dict_values_method.key() == runtime_callable_key("dict_values_method"));
@@ -3507,6 +3520,17 @@ const _: () = {
     assert!(RuntimeCallable::float_truediv_slot.key() == runtime_callable_key("float_truediv_slot"));
     assert!(RuntimeCallable::formatter_field_name_next.key() == runtime_callable_key("formatter_field_name_next"));
     assert!(RuntimeCallable::formatter_parse_next.key() == runtime_callable_key("formatter_parse_next"));
+    assert!(RuntimeCallable::frozendict_copy_method.key() == runtime_callable_key("frozendict_copy_method"));
+    assert!(RuntimeCallable::frozendict_fromkeys_method.key() == runtime_callable_key("frozendict_fromkeys_method"));
+    assert!(RuntimeCallable::frozendict_getnewargs_method.key() == runtime_callable_key("frozendict_getnewargs_method"));
+    assert!(RuntimeCallable::frozendict_hash_slot.key() == runtime_callable_key("frozendict_hash_slot"));
+    assert!(RuntimeCallable::frozendict_new.key() == runtime_callable_key("frozendict_new"));
+    assert!(RuntimeCallable::frozendict_richcompare_eq.key() == runtime_callable_key("frozendict_richcompare_eq"));
+    assert!(RuntimeCallable::frozendict_richcompare_ge.key() == runtime_callable_key("frozendict_richcompare_ge"));
+    assert!(RuntimeCallable::frozendict_richcompare_gt.key() == runtime_callable_key("frozendict_richcompare_gt"));
+    assert!(RuntimeCallable::frozendict_richcompare_le.key() == runtime_callable_key("frozendict_richcompare_le"));
+    assert!(RuntimeCallable::frozendict_richcompare_lt.key() == runtime_callable_key("frozendict_richcompare_lt"));
+    assert!(RuntimeCallable::frozendict_richcompare_ne.key() == runtime_callable_key("frozendict_richcompare_ne"));
     assert!(RuntimeCallable::frozenset_new.key() == runtime_callable_key("frozenset_new"));
     assert!(RuntimeCallable::frozenset_richcompare_eq.key() == runtime_callable_key("frozenset_richcompare_eq"));
     assert!(RuntimeCallable::frozenset_richcompare_ge.key() == runtime_callable_key("frozenset_richcompare_ge"));

@@ -695,7 +695,9 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
                 visit_class_shaped_values(py, ptr, visit);
             }
             HeapLifecycleHandler::Tuple => visit_tuple_items(ptr, visit),
-            HeapLifecycleHandler::Dict => visit_dict_rows(ptr, visit),
+            HeapLifecycleHandler::Dict | HeapLifecycleHandler::Frozendict => {
+                visit_dict_rows(ptr, visit)
+            }
             HeapLifecycleHandler::Set | HeapLifecycleHandler::Frozenset => {
                 let rows = crate::set_entries_ptr(ptr);
                 if !rows.is_null() {
@@ -996,7 +998,7 @@ pub(crate) unsafe fn visit_bare_container_values<V: FnMut(u64)>(
         match object_type_id(ptr) {
             super::TYPE_ID_LIST => visit_list_items(ptr, visit),
             super::TYPE_ID_TUPLE => visit_tuple_items(ptr, visit),
-            super::TYPE_ID_DICT => visit_dict_rows(ptr, visit),
+            super::TYPE_ID_DICT | super::TYPE_ID_FROZENDICT => visit_dict_rows(ptr, visit),
             _ => return false,
         }
     }
@@ -1113,7 +1115,9 @@ pub(crate) unsafe fn detached_resource_count(ptr: *mut u8) -> usize {
             HeapLifecycleHandler::List => {
                 usize::from(!unsafe { super::layout::seq_vec_ptr(ptr) }.is_null())
             }
-            HeapLifecycleHandler::Dict => usize::from(!unsafe { crate::dict_keys(ptr) }.is_null()),
+            HeapLifecycleHandler::Dict | HeapLifecycleHandler::Frozendict => {
+                usize::from(!unsafe { crate::dict_keys(ptr) }.is_null())
+            }
             HeapLifecycleHandler::Set | HeapLifecycleHandler::Frozenset => {
                 usize::from(!unsafe { crate::set_entries_ptr(ptr) }.is_null())
             }
@@ -1262,6 +1266,9 @@ pub(crate) unsafe fn terminal_retirement(
             {
                 TerminalRetirement::ReleaseInPlace
             }
+            Some(HeapLifecycleHandler::Frozendict) if class_bits == 0 => {
+                TerminalRetirement::ReleaseInPlace
+            }
             Some(
                 HeapLifecycleHandler::Tuple
                 | HeapLifecycleHandler::Callargs
@@ -1338,7 +1345,7 @@ pub(crate) unsafe fn release_owned_in_place(py: &PyToken<'_>, ptr: *mut u8) {
                 }
             }
             super::TYPE_ID_OBJECT => release_plain_instance_in_place(py, ptr),
-            super::TYPE_ID_DICT => {
+            super::TYPE_ID_DICT | super::TYPE_ID_FROZENDICT => {
                 if let Some(rows) = detach_dict_entries(py, ptr) {
                     for row in rows.iter().filter(|row| row.hash.is_some()) {
                         crate::dec_ref_bits(py, row.key);
@@ -1668,6 +1675,15 @@ unsafe fn detach_dict_entries(
     }
 }
 
+unsafe fn detach_dict_storage(py: &PyToken<'_>, ptr: *mut u8, sink: &mut DetachedEdgeSink) {
+    if let Some(entries) = unsafe { detach_dict_entries(py, ptr) } {
+        sink.detach_resource(DetachedResource::DictEntries {
+            entries,
+            preceding_edges: sink.edges.len(),
+        });
+    }
+}
+
 pub(crate) unsafe fn clear_cycle_edges_with_sink(
     py: &PyToken<'_>,
     ptr: *mut u8,
@@ -1724,14 +1740,7 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
                 // when native prefix allocation failed before publication.
                 clear_class_shaped_edges(py, ptr, sink);
             }
-            HeapLifecycleHandler::Dict => {
-                if let Some(detached) = detach_dict_entries(py, ptr) {
-                    sink.detach_resource(DetachedResource::DictEntries {
-                        entries: detached,
-                        preceding_edges: sink.edges.len(),
-                    });
-                }
-            }
+            HeapLifecycleHandler::Dict => detach_dict_storage(py, ptr, sink),
             HeapLifecycleHandler::Set => {
                 let rows = crate::set_entries_ptr(ptr);
                 let table = crate::set_table_ptr(ptr);
@@ -1917,6 +1926,7 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
             | HeapLifecycleHandler::Memoryview
             | HeapLifecycleHandler::Super
             | HeapLifecycleHandler::Frozenset
+            | HeapLifecycleHandler::Frozendict
             | HeapLifecycleHandler::Enumerate
             | HeapLifecycleHandler::CallIter
             | HeapLifecycleHandler::Reversed
@@ -2001,6 +2011,7 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
                     sink.detach_if_heap(bits)
                 });
             }
+            HeapLifecycleHandler::Frozendict => detach_dict_storage(py, ptr, sink),
             HeapLifecycleHandler::Frozenset => {
                 let rows = crate::set_entries_ptr(ptr);
                 let table = crate::set_table_ptr(ptr);

@@ -630,6 +630,7 @@ pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
             TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL => builtins.list,
             TYPE_ID_TUPLE => builtins.tuple,
             TYPE_ID_DICT => builtins.dict,
+            TYPE_ID_FROZENDICT => builtins.frozendict,
             TYPE_ID_DICT_KEYS_VIEW => builtins.dict_keys,
             TYPE_ID_DICT_ITEMS_VIEW => builtins.dict_items,
             TYPE_ID_DICT_VALUES_VIEW => builtins.dict_values,

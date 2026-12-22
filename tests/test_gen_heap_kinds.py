@@ -56,7 +56,7 @@ def test_inventory_preserves_active_ids_and_retires_holes() -> None:
     ]
     dense = [row["id"] for row in kinds if row["id"] >= 200]
     assert dense == [
-        value for value in range(200, 263) if value not in (205, 215, 217, 220, 231)
+        value for value in range(200, 264) if value not in (205, 215, 217, 220, 231)
     ]
     assert next(row for row in kinds if row["name"] == "CELL")["id"] == 258
     by_name = {row["name"]: row for row in kinds}
@@ -65,7 +65,8 @@ def test_inventory_preserves_active_ids_and_retires_holes() -> None:
     assert by_name["FRAME_BINDINGS"]["id"] == 259
     assert by_name["CONTEXT_BITMAP_NODE"]["id"] == 260
     assert by_name["CONTEXT_COLLISION_NODE"]["id"] == 261
-    assert kinds[-1]["name"] == "ENCODING_MAP"
+    assert kinds[-1]["name"] == "FROZENDICT"
+    assert by_name["FROZENDICT"]["id"] == 263
     assert by_name["ENCODING_MAP"]["id"] == 262
     assert by_name["ENCODING_MAP"]["edges"] == "none"
 

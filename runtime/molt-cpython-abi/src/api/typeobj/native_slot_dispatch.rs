@@ -1248,3 +1248,23 @@ pub(crate) const fn builtin_number_table<Owner: number_owner::DeclaringBuiltin>(
     }
     table
 }
+
+/// Install the builtin immutable mapping's declared protocol slots.
+pub(crate) unsafe fn install_frozendict_slots() {
+    use crate::abi_types::{
+        PyFrozenDict_Type, PyMappingMethods, PyNumberMethods, PySequenceMethods,
+    };
+    static mut MAPPING: PyMappingMethods = unsafe { std::mem::zeroed() };
+    static mut SEQUENCE: PySequenceMethods = unsafe { std::mem::zeroed() };
+    static mut NUMBER: PyNumberMethods = unsafe { std::mem::zeroed() };
+
+    unsafe {
+        MAPPING.mp_length = Some(crate::api::mapping::PyDict_Size);
+        MAPPING.mp_subscript = Some(subscript);
+        SEQUENCE.sq_contains = Some(contains);
+        NUMBER.nb_or = Some(binary::<{ ts::Py_nb_or.as_abi() }>);
+        PyFrozenDict_Type.tp_as_mapping = (&raw mut MAPPING).cast();
+        PyFrozenDict_Type.tp_as_sequence = (&raw mut SEQUENCE).cast();
+        PyFrozenDict_Type.tp_as_number = (&raw mut NUMBER).cast();
+    }
+}

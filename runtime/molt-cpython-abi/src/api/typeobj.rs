@@ -3494,6 +3494,8 @@ pub unsafe extern "C" fn PyDescr_NAME(descr: *mut PyObject) -> *mut PyObject {
 
 pub(crate) use native_slot_dispatch::{builtin_number_table, number_owner};
 
+pub(crate) use native_slot_dispatch::install_frozendict_slots;
+
 /// Install the shared physical descriptor lifecycle and typed wrapper slots.
 ///
 /// # Safety

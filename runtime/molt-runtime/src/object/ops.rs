@@ -70,8 +70,8 @@ pub(crate) use dict_set_tables::{
     dict_set_inline_int_in_place, dict_set_with_hash_in_place, dict_setdefault_in_place,
     dict_setdefault_method, dict_setdefault_with_hash_in_place, dict_update_method,
     dict_update_set_via_store, dict_usable_capacity, dict_values_method, exact_string_bytes,
-    set_add_in_place, set_add_with_hash_in_place, set_clear_in_place, set_copy_into_empty,
-    set_del_in_place, set_del_with_hash_in_place, set_find_entry,
+    populate_dict_fromkeys, set_add_in_place, set_add_with_hash_in_place, set_clear_in_place,
+    set_copy_into_empty, set_del_in_place, set_del_with_hash_in_place, set_find_entry,
     set_find_entry_in_place_with_hash, set_pin_next, set_pop_owned, set_publish_staged,
 };
 pub(super) use dict_set_tables::{concat_bytes_like, fill_repeated_bytes, simd_bytes_eq};
@@ -1902,6 +1902,17 @@ unsafe fn dict_subclass_storage_bits(py: &PyToken<'_>, ptr: *mut u8) -> Result<O
 /// Returned backing bits are borrowed from the original receiver. Completion
 /// depends on the actual storage operation, never an admitted prior exception.
 /// Exact dictionaries retain their boxed identity without registering it again.
+pub(crate) fn dict_read_backing_bits(py: &PyToken<'_>, bits: u64) -> Result<Option<u64>, ()> {
+    if obj_from_bits(bits)
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_FROZENDICT })
+    {
+        Ok(Some(bits))
+    } else {
+        dict_backing_bits(py, bits)
+    }
+}
+
 pub(crate) fn dict_backing_bits(py: &PyToken<'_>, bits: u64) -> Result<Option<u64>, ()> {
     let Some(ptr) = obj_from_bits(bits).as_ptr() else {
         return Ok(None);
@@ -2153,7 +2164,7 @@ pub(crate) fn truth_value(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()
             if type_id == TYPE_ID_TUPLE {
                 return Ok(tuple_len(ptr) > 0);
             }
-            if type_id == TYPE_ID_DICT {
+            if is_dict_storage_type(type_id) {
                 return Ok(dict_len(ptr) > 0);
             }
             if type_id == TYPE_ID_SET {
@@ -2252,6 +2263,7 @@ pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str>
                 TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL => Cow::Borrowed("list"),
                 TYPE_ID_TUPLE => Cow::Borrowed("tuple"),
                 TYPE_ID_DICT => Cow::Borrowed("dict"),
+                TYPE_ID_FROZENDICT => Cow::Borrowed(crate::builtins::classes::FROZENDICT_NAME),
                 TYPE_ID_DICT_KEYS_VIEW => Cow::Borrowed("dict_keys"),
                 TYPE_ID_DICT_VALUES_VIEW => Cow::Borrowed("dict_values"),
                 TYPE_ID_DICT_ITEMS_VIEW => Cow::Borrowed("dict_items"),

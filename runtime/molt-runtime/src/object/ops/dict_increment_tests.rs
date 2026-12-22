@@ -559,7 +559,7 @@ fn increment_scalar_result_respects_inline_carrier_boundary() {
 }
 
 #[test]
-fn increment_lanes_never_mutate_frozen_layout_maps() {
+fn increment_lanes_never_mutate_frozen_dict_storages() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         for lane in 0..4 {
@@ -569,7 +569,7 @@ fn increment_lanes_never_mutate_frozen_layout_maps() {
             let ptr = obj_from_bits(dictionary).as_ptr().unwrap();
             unsafe {
                 (*header_from_obj_ptr(ptr))
-                    .fetch_or_flags(crate::object::HEADER_FLAG_FROZEN_LAYOUT_MAP);
+                    .fetch_or_flags(crate::object::HEADER_FLAG_FROZEN_DICT_STORAGE);
             }
             let one = MoltObject::from_int(1).bits();
             if lane == 0 {

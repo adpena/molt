@@ -3,8 +3,7 @@ use crate::BuiltinExc;
 use crate::exception_pending;
 use crate::{
     MoltObject, PyToken, TYPE_ID_FROZENSET, TYPE_ID_LIST, TYPE_ID_SET, TYPE_ID_TUPLE, dec_ref_bits,
-    dict_update_apply, dict_update_set_in_place, obj_from_bits, object_type_id, raise_exception,
-    usize_from_bits,
+    dict_update_apply, obj_from_bits, object_type_id, raise_exception, usize_from_bits,
 };
 
 pub(crate) fn molt_dict_new_attached_body(_py: &crate::PyToken<'_>, capacity_bits: u64) -> u64 {
@@ -103,7 +102,8 @@ pub(crate) fn molt_dict_from_obj_attached_body(_py: &crate::PyToken<'_>, obj_bit
         if obj_from_bits(dict_bits).is_none() {
             return MoltObject::none().bits();
         }
-        if !unsafe { dict_update_apply(_py, dict_bits, dict_update_set_in_place, obj_bits) } {
+        if !unsafe { dict_update_apply(_py, crate::DictUpdateTarget::Storage(dict_bits), obj_bits) }
+        {
             dec_ref_bits(_py, dict_bits);
             return MoltObject::none().bits();
         }

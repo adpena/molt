@@ -1187,6 +1187,18 @@ shape = "fixed"
 drop = "none"
 metrics = "none"
 
+[[kind]]
+name = "FROZENDICT"
+id = 263
+layout = "dict"
+edges = "dynamic"
+cycle = "dynamic"
+track = "dict_dynamic"
+weakref = "deny"
+shape = "fixed"
+drop = "dict"
+metrics = "dict"
+
 [[object_shape]]
 name = "CONTEXT"
 id = 76

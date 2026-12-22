@@ -2,7 +2,7 @@
 
 use crate::abi_types::{Py_ssize_t, PyObject};
 use crate::bridge::{GLOBAL_BRIDGE, RuntimeValue};
-use crate::hooks::hooks_or_stubs;
+use crate::hooks::{DictResolve, hooks_or_stubs};
 #[cfg(test)]
 use molt_lang_obj_model::MoltObject;
 use std::os::raw::c_int;
@@ -11,7 +11,7 @@ use std::ptr;
 /// Resolve the runtime's single dict storage authority, retaining its error.
 fn resolve_dict(
     op: *mut PyObject,
-    merge_source: bool,
+    mode: DictResolve,
 ) -> Result<Option<u64>, crate::ErrorIndicatorSet> {
     if op.is_null() {
         return Ok(None);
@@ -19,8 +19,7 @@ fn resolve_dict(
     let Some(handle) = GLOBAL_BRIDGE.molt_handle_for_pyobj(op) else {
         return Ok(None);
     };
-    match unsafe { (hooks_or_stubs().dict_resolve)(handle.bits(), u8::from(merge_source)) }.decode()
-    {
+    match unsafe { (hooks_or_stubs().dict_resolve)(handle.bits(), mode) }.decode() {
         crate::hooks::DecodedHandleResult::Ok(bits) => Ok(Some(bits)),
         crate::hooks::DecodedHandleResult::Missing => Ok(None),
         crate::hooks::DecodedHandleResult::Error => {
@@ -38,7 +37,27 @@ fn bad_dict_argument() {
 }
 
 fn require_dict(op: *mut PyObject) -> Option<u64> {
-    match resolve_dict(op, false) {
+    match resolve_dict(op, DictResolve::Mutable) {
+        Ok(Some(bits)) => Some(bits),
+        Ok(None) => {
+            if unsafe { PyFrozenDict_Check(op) } != 0 {
+                unsafe {
+                    crate::api::errors::PyErr_SetString(
+                        (&raw mut crate::abi_types::PyExc_TypeError).cast(),
+                        c"frozendict is immutable".as_ptr(),
+                    );
+                }
+            } else {
+                bad_dict_argument();
+            }
+            None
+        }
+        Err(crate::ErrorIndicatorSet) => None,
+    }
+}
+
+fn require_dict_storage(op: *mut PyObject, mode: DictResolve) -> Option<u64> {
+    match resolve_dict(op, mode) {
         Ok(Some(bits)) => Some(bits),
         Ok(None) => {
             bad_dict_argument();
@@ -245,7 +264,7 @@ pub unsafe extern "C" fn PyDict_Merge(
         return -1;
     }
     // ── Native-dict fast path: iterate `other` via the O(1) cursor. ──
-    let source_backing = match resolve_dict(other, true) {
+    let source_backing = match resolve_dict(other, DictResolve::MergeSource) {
         Ok(backing) => backing,
         Err(crate::ErrorIndicatorSet) => return -1,
     };
@@ -501,7 +520,7 @@ pub(crate) unsafe fn dict_get_with_hash(
         bad_dict_argument();
         return Err(crate::ErrorIndicatorSet);
     }
-    let Some(dict_bits) = require_dict(op) else {
+    let Some(dict_bits) = require_dict_storage(op, DictResolve::ReadOnly) else {
         return Err(crate::ErrorIndicatorSet);
     };
     let Some(key_value) = (unsafe { RuntimeValue::acquire(key) }) else {
@@ -729,7 +748,7 @@ pub unsafe extern "C" fn PyDict_Size(op: *mut PyObject) -> Py_ssize_t {
     // a non-dict / NULL yields -1 with SystemError, never a fabricated 0 (which
     // `PyDict_Merge` used to read as "empty", silently treating a non-dict as
     // mergeable).
-    match require_dict(op) {
+    match require_dict_storage(op, DictResolve::ReadOnly) {
         Some(bits) => {
             let h = hooks_or_stubs();
             unsafe { (h.dict_len)(bits) as Py_ssize_t }
@@ -759,7 +778,7 @@ pub unsafe extern "C" fn PyDict_Next(
     if index < 0 {
         return 0;
     }
-    let dict_bits = match resolve_dict(op, false) {
+    let dict_bits = match resolve_dict(op, DictResolve::ReadOnly) {
         Ok(Some(bits)) => bits,
         Ok(None) | Err(crate::ErrorIndicatorSet) => return 0,
     };
@@ -862,6 +881,46 @@ pub unsafe extern "C" fn PyDict_CheckExact(op: *mut PyObject) -> c_int {
     }
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyFrozenDict_New(iterable: *mut PyObject) -> *mut PyObject {
+    if !crate::hooks::target_python_version().at_least(3, 15) {
+        bad_dict_argument();
+        return ptr::null_mut();
+    }
+    let ty = (&raw mut crate::abi_types::PyFrozenDict_Type).cast();
+    if iterable.is_null() {
+        unsafe { crate::api::object::PyObject_CallNoArgs(ty) }
+    } else {
+        unsafe { crate::api::object::PyObject_CallOneArg(ty, iterable) }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyFrozenDict_Check(op: *mut PyObject) -> c_int {
+    unsafe {
+        crate::bridge::is_semantic_instance_of(op, &raw mut crate::abi_types::PyFrozenDict_Type)
+            as c_int
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyFrozenDict_CheckExact(op: *mut PyObject) -> c_int {
+    unsafe {
+        crate::bridge::is_exact_semantic_type(op, &raw mut crate::abi_types::PyFrozenDict_Type)
+            as c_int
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyAnyDict_Check(op: *mut PyObject) -> c_int {
+    unsafe { PyDict_Check(op) | PyFrozenDict_Check(op) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyAnyDict_CheckExact(op: *mut PyObject) -> c_int {
+    unsafe { PyDict_CheckExact(op) | PyFrozenDict_CheckExact(op) }
+}
+
 /// Dict's declaring slot validates dict peers and equality operations before
 /// invoking the runtime dict comparison authority. Native foreign dict storage
 /// is not admitted by this ABI's dict accessors; keep that failure explicit.
@@ -871,30 +930,40 @@ pub unsafe extern "C" fn molt_dict_richcompare(
     w: *mut PyObject,
     op: c_int,
 ) -> *mut PyObject {
+    unsafe { anydict_richcompare(&raw mut crate::abi_types::PyDict_Type, v, w, op) }
+}
+
+pub(crate) unsafe extern "C" fn molt_frozendict_richcompare(
+    v: *mut PyObject,
+    w: *mut PyObject,
+    op: c_int,
+) -> *mut PyObject {
+    unsafe { anydict_richcompare(&raw mut crate::abi_types::PyFrozenDict_Type, v, w, op) }
+}
+
+unsafe fn anydict_richcompare(
+    owner: *mut crate::abi_types::PyTypeObject,
+    v: *mut PyObject,
+    w: *mut PyObject,
+    op: c_int,
+) -> *mut PyObject {
     use molt_scalar::comparison::RichCompareOp;
     if !RichCompareOp::from_i32(op).is_some_and(RichCompareOp::is_equality)
-        || unsafe { PyDict_Check(v) } == 0
-        || unsafe { PyDict_Check(w) } == 0
+        || !unsafe { crate::bridge::is_semantic_instance_of(v, owner) }
+        || unsafe { PyAnyDict_Check(w) } == 0
     {
         let ni = &raw mut crate::abi_types::Py_NotImplementedSentinel;
         unsafe { crate::api::refcount::Py_INCREF(ni) };
         return ni;
     }
     let _runtime_gil = crate::hooks::RuntimeGilGuard::ensure();
-    let Some(left) = require_dict(v) else {
+    let Some(left) = require_dict_storage(v, DictResolve::ReadOnly) else {
         return ptr::null_mut();
     };
-    let Some(right) = require_dict(w) else {
+    let Some(right) = require_dict_storage(w, DictResolve::ReadOnly) else {
         return ptr::null_mut();
     };
-    unsafe {
-        crate::api::typeobj::declaring_richcompare(
-            &raw mut crate::abi_types::PyDict_Type,
-            left,
-            right,
-            op,
-        )
-    }
+    unsafe { crate::api::typeobj::declaring_richcompare(owner, left, right, op) }
 }
 /// Dispatch a dict-iteration op through the runtime dict authority.
 ///
@@ -902,7 +971,13 @@ pub unsafe extern "C" fn molt_dict_richcompare(
 /// silent data loss — every `dict.copy()`, `.keys()`, `.values()` from an
 /// extension came back empty. Route to the runtime, which reads the real dict.
 unsafe fn dict_op(op: crate::hooks::DictOp, dict: *mut PyObject) -> *mut PyObject {
-    let Some(bits) = require_dict(dict) else {
+    let mode = match op {
+        crate::hooks::DictOp::Keys | crate::hooks::DictOp::Values | crate::hooks::DictOp::Items => {
+            DictResolve::ReadOnly
+        }
+        _ => DictResolve::Mutable,
+    };
+    let Some(bits) = require_dict_storage(dict, mode) else {
         return ptr::null_mut();
     };
     unsafe { dispatch_dict_op(op, bits) }

@@ -10,6 +10,15 @@ pub enum SysLookupPolicy {
     PySysGetObject = 1,
 }
 
+/// Admission for dictionary storage. Only Mutable admits writes. MergeSource requires native iteration.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DictResolve {
+    Mutable = 0,
+    MergeSource = 1,
+    ReadOnly = 2,
+}
+
 /// Dictionary lookup chooses its hash source explicitly. Supplied hashes are
 /// signed Py_hash_t values widened to i64; no value is reserved as a sentinel.
 #[repr(u32)]
@@ -931,10 +940,10 @@ pub struct RuntimeHooks {
     pub alloc_dict: unsafe extern "C" fn() -> u64,
     /// Construct the canonical runtime mappingproxy; mapping is borrowed.
     pub mappingproxy_new: unsafe extern "C" fn(u64) -> OwnedHandleResult,
-    /// Resolve borrowed exact backing storage for dicts and managed dict subtypes.
-    /// Missing means not a dict (or, with merge_source=1, overridden __iter__).
+    /// Resolve borrowed dictionary storage under the requested access mode.
+    /// Missing means an inadmissible receiver or overridden iteration for MergeSource.
     /// Error preserves the original lazy-backing allocation/storage exception.
-    pub dict_resolve: unsafe extern "C" fn(bits: u64, merge_source: u8) -> BorrowedHandleResult,
+    pub dict_resolve: unsafe extern "C" fn(bits: u64, mode: DictResolve) -> BorrowedHandleResult,
     /// Set/delete through the canonical deferred dictionary transaction. The
     /// optional callback publishes derived native facts after storage commit
     /// and before displaced key/value ownership can run Python finalizers.
@@ -1656,7 +1665,7 @@ pub const RUNTIME_HOOKS_ABI_VERSION: u32 = 98;
 
 impl RuntimeHookTableIdentity {
     pub const CURRENT: Self = Self(molt_codegen_abi::fingerprint_words([
-        0x0abd534d28c2e67c,
+        0x4c7a0e3ad27d35ea,
         molt_codegen_abi::NameId::ABI_FINGERPRINT,
         molt_codegen_abi::GENERATED_OBJECT_ABI_FACTS.fingerprint(),
         molt_codegen_abi::MOLT_REFCOUNT_ATOMIC as u64,

@@ -12,7 +12,11 @@ use crate::BuiltinExc;
 
 /// All libmolt C dict operations share the runtime's tri-state backing query.
 pub(super) fn c_dict_pointer(py: &PyToken<'_>, dict: u64) -> Option<*mut u8> {
-    match crate::object::ops::dict_backing_bits(py, dict) {
+    c_dict_storage(py, crate::object::ops::dict_backing_bits(py, dict))
+}
+
+fn c_dict_storage(py: &PyToken<'_>, storage: Result<Option<u64>, ()>) -> Option<*mut u8> {
+    match storage {
         Ok(Some(bits)) => obj_from_bits(bits).as_ptr(),
         Ok(None) => {
             raise_exception::<()>(
@@ -31,7 +35,9 @@ pub(super) fn c_dict_pointer(py: &PyToken<'_>, dict: u64) -> Option<*mut u8> {
 pub extern "C" fn PyDict_GetItem(dict: u64, key: u64) -> u64 {
     molt_cpython_abi::api::errors::with_preserved_error(|| {
         crate::with_gil_entry_nopanic!(_py, {
-            let Some(ptr) = c_dict_pointer(_py, dict) else {
+            let Some(ptr) =
+                c_dict_storage(_py, crate::object::ops::dict_read_backing_bits(_py, dict))
+            else {
                 return 0;
             };
             unsafe { dict_get_in_place(_py, ptr, key).ok().flatten().unwrap_or(0) }
@@ -303,7 +309,9 @@ fn mapping_method_as_list(o: u64, name: &std::ffi::CStr) -> u64 {
 
 fn dict_output_as_list(dict: u64, kind: crate::object::ops_dict::DictSnapshotKind) -> u64 {
     crate::with_gil_entry_nopanic!(_py, {
-        let Some(storage) = c_dict_pointer(_py, dict) else {
+        let Some(storage) =
+            c_dict_storage(_py, crate::object::ops::dict_read_backing_bits(_py, dict))
+        else {
             return 0;
         };
         unsafe { crate::object::ops_dict::dict_snapshot_list(_py, storage, kind) }.unwrap_or(0)

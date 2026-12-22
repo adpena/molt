@@ -2,19 +2,203 @@ use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCall
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::{
     BIND_KIND_PACKED_BUILTIN, DictEntry, MoltObject, NameId, PyToken, SetEntry, TYPE_ID_DICT,
-    TYPE_ID_DICT_ITEMS_VIEW, TYPE_ID_DICT_KEYS_VIEW, TYPE_ID_FROZENSET, TYPE_ID_LIST_BOOL,
-    TYPE_ID_LIST_INT, TYPE_ID_SET, builtin_classes, builtin_func_bits,
+    TYPE_ID_DICT_ITEMS_VIEW, TYPE_ID_DICT_KEYS_VIEW, TYPE_ID_FROZENDICT, TYPE_ID_FROZENSET,
+    TYPE_ID_LIST_BOOL, TYPE_ID_LIST_INT, TYPE_ID_SET, builtin_classes, builtin_func_bits,
     builtin_func_bits_with_bind_kind, builtin_func_bits_with_defaults_tuple, obj_from_bits,
     object_type_id,
 };
 use molt_codegen_abi::{DictKeys, TABLE_TOMBSTONE};
 
+fn frozen_bits(ptr: *mut u8) -> u64 {
+    if ptr.is_null() {
+        MoltObject::none().bits()
+    } else {
+        MoltObject::from_ptr(ptr).bits()
+    }
+}
+
+pub(crate) extern "C" fn frozendict_hash_slot(__context: u64, bits: u64) -> u64 {
+    let attached = unsafe { PyToken::from_attached_context(__context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        let ptr = obj_from_bits(bits).as_ptr().expect("admitted frozendict");
+        let hash = crate::object::ops_hash::hash_frozendict(py, ptr);
+        if hash == -1 || crate::exception_pending(py) {
+            MoltObject::none().bits()
+        } else {
+            crate::builtins::numbers::int_bits_from_i64(py, hash)
+        }
+    })
+}
+
+pub(crate) extern "C" fn frozendict_copy_method(__context: u64, bits: u64) -> u64 {
+    let attached = unsafe { PyToken::from_attached_context(__context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        let class = builtin_classes(py).frozendict;
+        if crate::type_of_bits(py, bits) == class {
+            crate::inc_ref_bits(py, bits);
+            return bits;
+        }
+        frozen_bits(crate::object::builders::alloc_frozendict(
+            py,
+            class,
+            Some(bits),
+            [],
+        ))
+    })
+}
+
+pub(crate) extern "C" fn frozendict_getnewargs_method(__context: u64, bits: u64) -> u64 {
+    let attached = unsafe { PyToken::from_attached_context(__context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        let dict = unsafe { crate::call_callable1(py, builtin_classes(py).dict, bits) };
+        if crate::exception_pending(py) {
+            return MoltObject::none().bits();
+        }
+        let value = crate::builtins::exceptions::ExceptionValue::adopt(py, dict);
+        frozen_bits(crate::alloc_tuple(py, &[value.bits()]))
+    })
+}
+
+pub(crate) extern "C" fn frozendict_fromkeys_method(
+    __context: u64,
+    class: u64,
+    iterable: u64,
+    value: u64,
+) -> u64 {
+    let attached = unsafe { PyToken::from_attached_context(__context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        let base = builtin_classes(py).frozendict;
+        let initial = if class == base {
+            None
+        } else {
+            let bits = unsafe { crate::call_callable0(py, class) };
+            if crate::exception_pending(py) {
+                return MoltObject::none().bits();
+            }
+            Some(crate::builtins::exceptions::ExceptionValue::adopt(py, bits))
+        };
+        use crate::DictUpdateTarget;
+        use crate::object::ops::populate_dict_fromkeys;
+        if let Some(initial) = &initial
+            && !obj_from_bits(initial.bits())
+                .as_ptr()
+                .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_FROZENDICT })
+        {
+            let target = if crate::type_of_bits(py, initial.bits()) == builtin_classes(py).dict {
+                DictUpdateTarget::Storage(initial.bits())
+            } else {
+                DictUpdateTarget::ItemAssignment(initial.bits())
+            };
+            return if populate_dict_fromkeys(py, target, iterable, value) {
+                crate::inc_ref_bits(py, initial.bits());
+                initial.bits()
+            } else {
+                MoltObject::none().bits()
+            };
+        }
+        let ptr = crate::object::builders::build_frozendict(py, base, |ptr| unsafe {
+            let target = DictUpdateTarget::Storage(MoltObject::from_ptr(ptr).bits());
+            if let Some(initial) = &initial
+                && !crate::dict_update_apply(py, target, initial.bits())
+            {
+                return false;
+            }
+            populate_dict_fromkeys(py, target, iterable, value)
+        });
+        let bits = frozen_bits(ptr);
+        if ptr.is_null() || class == base {
+            return bits;
+        }
+        let populated = crate::builtins::exceptions::ExceptionValue::adopt(py, bits);
+        unsafe { crate::call_callable1(py, class, populated.bits()) }
+    })
+}
+
+pub(crate) extern "C" fn dict_sizeof_method(__context: u64, bits: u64) -> u64 {
+    let attached = unsafe { PyToken::from_attached_context(__context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        let ptr = obj_from_bits(bits).as_ptr().expect("admitted dict storage");
+        let bytes = unsafe {
+            let slots = dict_table_slots(ptr);
+            crate::object::total_size_from_header(ptr)
+                + if slots == 0 {
+                    0
+                } else {
+                    crate::object::dict_keys::block_bytes(slots)
+                        .expect("allocated dictionary block")
+                }
+        };
+        crate::builtins::numbers::int_bits_from_i64(py, bytes as i64)
+    })
+}
+
 pub(crate) fn is_set_like_type(type_id: u32) -> bool {
     type_id == TYPE_ID_SET || type_id == TYPE_ID_FROZENSET
 }
 
+pub(crate) const fn is_dict_storage_type(type_id: u32) -> bool {
+    matches!(type_id, TYPE_ID_DICT | TYPE_ID_FROZENDICT)
+}
+
 pub(crate) fn is_set_view_type(type_id: u32) -> bool {
     matches!(type_id, TYPE_ID_DICT_KEYS_VIEW | TYPE_ID_DICT_ITEMS_VIEW)
+}
+
+// Keep descriptor construction shared while each class owns publication order.
+macro_rules! dict_read_method {
+    ($py:ident, $owner:ident, DunderRepr) => {
+        dict_read_method!(@plain $py, $owner, DunderRepr, WrapperDescriptor, dict_repr_slot, 1, "($self, /)")
+    };
+    ($py:ident, $owner:ident, Keys) => {
+        dict_read_method!(@plain $py, $owner, Keys, MethodDescriptor, dict_keys_method, 1)
+    };
+    ($py:ident, $owner:ident, Values) => {
+        dict_read_method!(@plain $py, $owner, Values, MethodDescriptor, dict_values_method, 1)
+    };
+    ($py:ident, $owner:ident, Items) => {
+        dict_read_method!(@plain $py, $owner, Items, MethodDescriptor, dict_items_method, 1)
+    };
+    ($py:ident, $owner:ident, Get) => {
+        Some(builtin_func_bits_with_defaults_tuple(
+            $py,
+            NativeCallableSpec::declared(
+                NativeCallableKind::MethodDescriptor,
+                builtin_classes($py).$owner,
+                crate::NameId::Get,
+            )
+            .with_text_signature("($self, key, default=None, /)"),
+            fn_ref!(dict_get_method),
+            3,
+            &[MoltObject::none().bits()],
+        ))
+    };
+    ($py:ident, $owner:ident, DunderGetitem) => {
+        dict_read_method!(@plain $py, $owner, DunderGetitem, MethodDescriptor, molt_getitem_builtin, 2, "($self, key, /)")
+    };
+    ($py:ident, $owner:ident, DunderIter) => {
+        dict_read_method!(@plain $py, $owner, DunderIter, WrapperDescriptor, builtin_iter_slot, 1, "($self, /)")
+    };
+    ($py:ident, $owner:ident, DunderLen) => {
+        dict_read_method!(@plain $py, $owner, DunderLen, WrapperDescriptor, molt_len_builtin, 1, "($self, /)")
+    };
+    ($py:ident, $owner:ident, DunderContains) => {
+        dict_read_method!(@plain $py, $owner, DunderContains, MethodDescriptor, molt_contains_builtin, 2, "($self, key, /)")
+    };
+    ($py:ident, $owner:ident, DunderReversed) => {
+        dict_read_method!(@plain $py, $owner, DunderReversed, MethodDescriptor, molt_reversed_builtin, 1, "($self, /)")
+    };
+    (@plain $py:ident, $owner:ident, $name:ident, $kind:ident, $entry:ident, $arity:literal $(, $signature:literal)?) => {
+        Some(builtin_func_bits(
+            $py,
+            NativeCallableSpec::declared(
+                NativeCallableKind::$kind,
+                builtin_classes($py).$owner,
+                crate::NameId::$name,
+            )$(.with_text_signature($signature))?,
+            fn_ref!($entry),
+            $arity,
+        ))
+    };
 }
 
 crate::builtins::methods::native_method_table!(dict_method_bits, publish_dict_methods, _py, name, [],
@@ -30,12 +214,7 @@ crate::builtins::methods::native_method_table!(dict_method_bits, publish_dict_me
             _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).dict, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
             fn_ref!(dict_init),
         )),
-        crate::NameId::DunderRepr => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).dict, crate::NameId::DunderRepr).with_text_signature("($self, /)"),
-            fn_ref!(dict_repr_slot),
-            1,
-        )),
+        crate::NameId::DunderRepr => dict_read_method!(_py, dict, DunderRepr),
         crate::NameId::DunderOr => Some(builtin_func_bits(
             _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).dict, crate::NameId::DunderOr),
             fn_ref!(dict_or_slot), 2,
@@ -48,24 +227,9 @@ crate::builtins::methods::native_method_table!(dict_method_bits, publish_dict_me
             _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).dict, crate::NameId::DunderIor),
             fn_ref!(dict_ior_slot), 2,
         )),
-        crate::NameId::Keys => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).dict, crate::NameId::Keys),
-            fn_ref!(dict_keys_method),
-            1,
-        )),
-        crate::NameId::Values => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).dict, crate::NameId::Values),
-            fn_ref!(dict_values_method),
-            1,
-        )),
-        crate::NameId::Items => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).dict, crate::NameId::Items),
-            fn_ref!(dict_items_method),
-            1,
-        )),
+        crate::NameId::Keys => dict_read_method!(_py, dict, Keys),
+        crate::NameId::Values => dict_read_method!(_py, dict, Values),
+        crate::NameId::Items => dict_read_method!(_py, dict, Items),
         crate::NameId::Get => {
             if cfg!(target_arch = "wasm32")
                 && runtime_flags::enabled(RuntimeFlag::MOLT_WASM_DICT_METHOD_DEBUG)
@@ -75,14 +239,7 @@ crate::builtins::methods::native_method_table!(dict_method_bits, publish_dict_me
                     fn_key!(dict_get_method)
                 );
             }
-            let none = MoltObject::none().bits();
-            Some(builtin_func_bits_with_defaults_tuple(
-                _py,
-            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).dict, crate::NameId::Get).with_text_signature("($self, key, default=None, /)"),
-                fn_ref!(dict_get_method),
-                3,
-                &[none],
-            ))
+            dict_read_method!(_py, dict, Get)
         },
         crate::NameId::Pop => {
             let miss = crate::builtins::methods::missing_bits(_py);
@@ -158,12 +315,7 @@ crate::builtins::methods::native_method_table!(dict_method_bits, publish_dict_me
                 &[none],
             ))
         },
-        crate::NameId::DunderGetitem => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).dict, crate::NameId::DunderGetitem).with_text_signature("($self, key, /)"),
-            fn_ref!(molt_getitem_builtin),
-            2,
-        )),
+        crate::NameId::DunderGetitem => dict_read_method!(_py, dict, DunderGetitem),
         crate::NameId::DunderSetitem => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).dict, crate::NameId::DunderSetitem).with_text_signature("($self, key, value, /)"),
@@ -176,29 +328,60 @@ crate::builtins::methods::native_method_table!(dict_method_bits, publish_dict_me
             fn_ref!(molt_delitem_builtin_method),
             2,
         )),
-        crate::NameId::DunderIter => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).dict, crate::NameId::DunderIter).with_text_signature("($self, /)"),
-            fn_ref!(builtin_iter_slot),
-            1,
+        crate::NameId::DunderIter => dict_read_method!(_py, dict, DunderIter),
+        crate::NameId::DunderLen => dict_read_method!(_py, dict, DunderLen),
+        crate::NameId::DunderContains => dict_read_method!(_py, dict, DunderContains),
+        crate::NameId::DunderReversed => dict_read_method!(_py, dict, DunderReversed),
+
+});
+
+crate::builtins::methods::native_method_table!(frozendict_method_bits, publish_frozendict_methods, _py, name, [],
+    comparison: crate::object::ops_compare::builtin_families::BuiltinComparison::Frozendict => [frozendict_richcompare_eq, frozendict_richcompare_ne, frozendict_richcompare_lt, frozendict_richcompare_le, frozendict_richcompare_gt, frozendict_richcompare_ge], {
+}, {
+        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
+            _py, NativeCallableSpec::constructor(builtin_classes(_py).frozendict).with_text_signature("($type, *args, **kwargs)"),
+            fn_ref!(frozendict_new),
         )),
-        crate::NameId::DunderLen => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).dict, crate::NameId::DunderLen).with_text_signature("($self, /)"),
-            fn_ref!(molt_len_builtin),
-            1,
+        crate::NameId::DunderRepr => dict_read_method!(_py, frozendict, DunderRepr),
+        crate::NameId::Keys => dict_read_method!(_py, frozendict, Keys),
+        crate::NameId::Values => dict_read_method!(_py, frozendict, Values),
+        crate::NameId::Items => dict_read_method!(_py, frozendict, Items),
+        crate::NameId::Get => dict_read_method!(_py, frozendict, Get),
+        crate::NameId::DunderGetitem => dict_read_method!(_py, frozendict, DunderGetitem),
+        crate::NameId::DunderIter => dict_read_method!(_py, frozendict, DunderIter),
+        crate::NameId::DunderLen => dict_read_method!(_py, frozendict, DunderLen),
+        crate::NameId::DunderContains => dict_read_method!(_py, frozendict, DunderContains),
+        crate::NameId::DunderReversed => dict_read_method!(_py, frozendict, DunderReversed),
+        crate::NameId::DunderHash => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).frozendict, crate::NameId::DunderHash).with_text_signature("($self, /)"),
+            fn_ref!(frozendict_hash_slot), 1,
         )),
-        crate::NameId::DunderContains => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).dict, crate::NameId::DunderContains).with_text_signature("($self, key, /)"),
-            fn_ref!(molt_contains_builtin),
-            2,
+        crate::NameId::DunderOr => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).frozendict, crate::NameId::DunderOr).with_text_signature("($self, value, /)"),
+            fn_ref!(dict_or_slot), 2,
         )),
-        crate::NameId::DunderReversed => Some(builtin_func_bits(
+        crate::NameId::DunderRor => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).frozendict, crate::NameId::DunderRor).with_text_signature("($self, value, /)"),
+            fn_ref!(dict_ror_slot), 2,
+        )),
+        crate::NameId::Copy => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).frozendict, crate::NameId::Copy).with_text_signature("($self, /)"),
+            fn_ref!(frozendict_copy_method), 1,
+        )),
+        crate::NameId::DunderGetnewargs => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).frozendict, crate::NameId::DunderGetnewargs).with_text_signature("($self, /)"),
+            fn_ref!(frozendict_getnewargs_method), 1,
+        )),
+        crate::NameId::DunderSizeof => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).frozendict, crate::NameId::DunderSizeof).with_text_signature("($self, /)"),
+            fn_ref!(dict_sizeof_method), 1,
+        )),
+        crate::NameId::Fromkeys => Some(builtin_func_bits_with_defaults_tuple(
             _py,
-            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).dict, crate::NameId::DunderReversed).with_text_signature("($self, /)"),
-            fn_ref!(molt_reversed_builtin),
-            1,
+            NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, builtin_classes(_py).frozendict, crate::NameId::Fromkeys).with_text_signature("($type, iterable, value=None, /)"),
+            fn_ref!(frozendict_fromkeys_method),
+            3,
+            &[MoltObject::none().bits()],
         )),
 });
 
@@ -920,7 +1103,7 @@ pub(crate) unsafe fn dict_view_len(ptr: *mut u8) -> usize {
         let dict_bits = dict_view_dict_bits(ptr);
         let dict_obj = obj_from_bits(dict_bits);
         if let Some(dict_ptr) = dict_obj.as_ptr()
-            && object_type_id(dict_ptr) == TYPE_ID_DICT
+            && is_dict_storage_type(object_type_id(dict_ptr))
         {
             return dict_len(dict_ptr);
         }

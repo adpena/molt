@@ -137,7 +137,7 @@ schema = "molt-perf-methodology-v1"
 # (HF-1306), which can change namespace premises and so compiled code.
 # v241 admits proven own-namespace deletes (HF-1189), so modules that pop
 # their own globals keep static cells.
-version = 244
+version = 245
 content_sha256 = "f84837f3bdcf0048991544dba58b124d069f7bf80e0afa6fc9018c783d4e24c0"
 
 [[methodology]]

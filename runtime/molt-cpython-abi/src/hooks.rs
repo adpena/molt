@@ -856,7 +856,7 @@ unsafe extern "C" fn stub_mappingproxy_new(_: u64) -> OwnedHandleResult {
 unsafe extern "C" fn stub_alloc_dict() -> u64 {
     0
 }
-unsafe extern "C" fn stub_dict_resolve(_: u64, _: u8) -> BorrowedHandleResult {
+unsafe extern "C" fn stub_dict_resolve(_: u64, _: DictResolve) -> BorrowedHandleResult {
     BorrowedHandleResult::error()
 }
 unsafe extern "C" fn stub_dict_mutate(

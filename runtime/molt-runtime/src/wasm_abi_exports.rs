@@ -257,6 +257,7 @@ fn query_type_tag(bits: u64) -> BuiltinTypeTag {
             TYPE_ID_MEMORYVIEW => BuiltinTypeTag::MemoryView,
             TYPE_ID_SET => BuiltinTypeTag::Set,
             TYPE_ID_FROZENSET => BuiltinTypeTag::FrozenSet,
+            crate::TYPE_ID_FROZENDICT => BuiltinTypeTag::FrozenDict,
             TYPE_ID_COMPLEX => BuiltinTypeTag::Complex,
             TYPE_ID_BIGINT => BuiltinTypeTag::Int,
             TYPE_ID_FLOAT => BuiltinTypeTag::Float,
