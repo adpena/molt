@@ -384,6 +384,7 @@ TYPE_DELATTR = 211
 INTRINSIC_OPERATOR_METHODCALLER_TYPE = 212
 OPERATOR_METHODCALLER = 213
 OPERATOR_MODULE = 214
+INTRINSIC_ABC_INIT = 215
 
 # The attributes whose write changes an instance's type or a closure cell's
 # contents. A computed member store whose name may spell one writes that
@@ -573,6 +574,14 @@ attribute_read = { argument = 0, member = "__dict__" }
 name = "molt_namespace_entry_get"
 identity = "INTRINSIC_NAMESPACE_ENTRY_GET"
 namespace_entry_read = { owner = 0, name = 1, missing = 2 }
+
+# Creation of an abstract class reads this one attribute on each value of the
+# class namespace, and on each value an inherited abstract name selects. It
+# neither calls nor keeps the values. The read runs a descriptor of that name.
+[[intrinsic_callable]]
+name = "molt_abc_init"
+identity = "INTRINSIC_ABC_INIT"
+class_value_read = "__isabstractmethod__"
 
 [[intrinsic_callable]]
 name = "molt_dataclasses_init"
