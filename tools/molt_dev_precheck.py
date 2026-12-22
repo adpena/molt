@@ -543,6 +543,7 @@ def precheck_landing(
         extra=[],
         recent_failures=recent,
         fail_fast=not mode.collect_all,
+        comparison=mode is PrecheckMode.REPAIR,
         execution=farm_host,
     )
     # The same selection object that chose the gates (GateConfig memoizes it).

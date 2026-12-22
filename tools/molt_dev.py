@@ -1646,6 +1646,7 @@ def _integrate_exclusive(
         extra=list(args.extra_gate or []),
         recent_failures=recent_failures,
         fail_fast=not keep_going,
+        comparison=keep_going,
         execution=farm_host,
     )
     progress.source_commit = selected_commit

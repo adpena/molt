@@ -1893,6 +1893,11 @@ def test_subject(): assert value() == 5
         assert (
             graph_selection(graph, [path], commands, base="HEAD").selected == expected
         )
+        paired = graph_selection(graph, [path], commands, base="HEAD", comparison=True)
+        assert paired.selected == (path,)
+        assert [target for run in paired.run.values() for target in run.targets] == [
+            path
+        ]
         assert graph_selection(
             graph, [path], commands, mode=LandingMode.POSTSUBMIT, base="HEAD"
         ).selected == (path,)
