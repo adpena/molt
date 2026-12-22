@@ -56,6 +56,41 @@ pub struct ModuleTable {
 }
 
 impl ModuleTable {
+    /// A fast parameter reaching a store without an intervening assignment.
+    pub(super) fn formal_source(
+        &self,
+        tree: &Tree,
+        scope: ScopeId,
+        read: NodeId,
+    ) -> Option<SourceKey> {
+        use super::cfg::{Event, WriteSource};
+        use super::ssa::ValueDef;
+        let super::resolved::Resolved::Local { owner, .. } = self.resolution.get(read) else {
+            return None;
+        };
+        if owner != scope {
+            return None;
+        }
+        let graph = &self.graphs[scope.index()];
+        let ssa = graph.ssa();
+        let event = |at| super::transfer::event(self, scope, at);
+        let &(_, value) = ssa
+            .reads
+            .iter()
+            .find(|&&(at, _)| matches!(*event(at),Event::Read{node,..} if node==read))?;
+        let ValueDef::Write(at) = *ssa.value(value) else {
+            return None;
+        };
+        let Event::Write {
+            source: WriteSource::Parameter(node),
+            ..
+        } = *event(at)
+        else {
+            return None;
+        };
+        Some(tree.source_key(node))
+    }
+
     /// The scope whose code evaluates `node`: the nearest enclosing scope,
     /// except that a definition's enclosing expressions (decorators,
     /// defaults, bases, a generator expression's first iterable) run in the

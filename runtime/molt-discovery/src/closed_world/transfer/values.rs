@@ -640,6 +640,18 @@ impl<'a> Evaluator<'a> {
                         ..
                     } => {
                         let provider = module.as_deref().filter(|_| *level == 0);
+                        // The provider can prove which runtime entry its name
+                        // holds. A lazy import binds a proxy, not the entry.
+                        if !*is_lazy
+                            && let Some(ImportedValue::Entry(entry)) =
+                                self.callback.imported(self.tree.source_key(alias))
+                        {
+                            return Fact {
+                                effects: NO_EFFECTS,
+                                identities: entry.mask(),
+                                result: with_origin(results, unknown, self.tree.source_key(alias)),
+                            };
+                        }
                         let member = match provider {
                             Some(module) if is_compiler_intrinsics_module(module) => {
                                 match compiler_intrinsic_callable(name) {

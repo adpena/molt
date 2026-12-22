@@ -1,9 +1,7 @@
 //! Certify import-only suites at their resolved source slots. An ordinary
 //! import is still executed. Only its impossible handler is omitted.
 use super::{DiscoveryStage, ImportRedirects, Input, SourceAdmission, builtin_bindings};
-use molt_discovery::catalog_generated::{
-    CLASS_VALUE_READERS, compiler_intrinsic_callable, intrinsic_callable_identity,
-};
+use molt_discovery::catalog_generated::{compiler_intrinsic_callable, intrinsic_callable_identity};
 use molt_discovery::closed_world::{
     cfg::ImportSuite, scan::is_compiler_intrinsics_module, scope::ScopeId, transfer::ImportedValue,
 };
@@ -185,7 +183,13 @@ fn qualify<'a>(
             || redirects
                 .spec_writers
                 .iter()
-                .any(|(owner, _)| owner.as_deref().is_none_or(|n| n == module))
+                // The public import still performs the lock check. A
+                // boolean initialization flag cannot run a truth hook or
+                // change exports of the non-reentrant leaf proved below.
+                .any(|((owner, _), effect)| {
+                    owner.as_deref().is_none_or(|n| n == module)
+                        && *effect == molt_discovery::namespace_graph::SpecEffect::Unknown
+                })
             || reader
                 .premise
                 .noncanonical_imports
@@ -382,10 +386,7 @@ pub(super) fn imported_value(
         return Some(ImportedValue::Class(*class));
     }
     let entry = (*exports(provider).ok()?.get(site.member.as_ref())?)?;
-    CLASS_VALUE_READERS
-        .iter()
-        .any(|(reader, _)| *reader == entry)
-        .then_some(ImportedValue::Entry(entry))
+    Some(ImportedValue::Entry(entry))
 }
 
 pub(super) fn suites(input: &Input) -> &[ImportSuite] {

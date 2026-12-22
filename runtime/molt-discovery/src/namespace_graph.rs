@@ -78,6 +78,14 @@ pub enum ImportKey {
     Bound(StringBound),
 }
 
+/// Whether reading the changed spec can itself execute Python. Even an
+/// inert flag is a writer for closed import lowering (bedrock D2b).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpecEffect {
+    InitializationFlag,
+    Unknown,
+}
+
 /// The program's one answer to "can `import M` yield something other than
 /// the registry's `M`?" (bedrock §13, IC1). Every part is a sorted set, so
 /// equal facts compare equal.
@@ -93,7 +101,7 @@ pub struct ImportRedirects {
     /// completed whenever the import runs.
     pub guarded: BTreeSet<(ImportKey, ImportWriter, Vec<Box<str>>)>,
     /// Spec writers of one module, or of every module (`None`).
-    pub spec_writers: BTreeSet<(Option<Box<str>>, ImportWriter)>,
+    pub spec_writers: BTreeMap<(Option<Box<str>>, ImportWriter), SpecEffect>,
     /// Spec-attribute stores on receivers that are not syntactically modules.
     pub spec_member_stores: BTreeSet<ImportWriter>,
     /// Modules whose values escape; `None` when some value escapes unbounded.
@@ -109,7 +117,7 @@ impl Default for ImportRedirects {
             key_writers: BTreeSet::new(),
             bound_writers: BTreeSet::new(),
             guarded: BTreeSet::new(),
-            spec_writers: BTreeSet::new(),
+            spec_writers: BTreeMap::new(),
             spec_member_stores: BTreeSet::new(),
             escaped: Some(BTreeSet::new()),
             import_hook_writers: BTreeSet::new(),
@@ -423,20 +431,33 @@ impl<K: Ord + Clone> GraphWrites<K> {
             | WriteConstruct::Forward { .. }
                 if name.is_none_or(|name| IMPORT_SPEC_ATTRIBUTES.contains(&name)) =>
             {
-                redirects.spec_writers.insert((
-                    module.map(Into::into),
-                    import_writer(format!(
-                        "{} store of {}",
-                        row.construct.name(),
-                        name.unwrap_or("a name")
-                    )),
-                ));
+                redirects.spec_writers.insert(
+                    (
+                        module.map(Into::into),
+                        import_writer(format!(
+                            "{} store of {}",
+                            row.construct.name(),
+                            name.unwrap_or("a name")
+                        )),
+                    ),
+                    SpecEffect::Unknown,
+                );
             }
             WriteConstruct::MemberStore if name == Some(IMPORT_SPEC_INITIALIZING) => {
-                redirects.spec_writers.insert((
+                let key = (
                     None,
                     import_writer(format!("a {IMPORT_SPEC_INITIALIZING} store")),
-                ));
+                );
+                // Distinct writes may share a source line. One unknown
+                // value suffices to lose the proof for that location.
+                if row.stores_boolean {
+                    redirects
+                        .spec_writers
+                        .entry(key)
+                        .or_insert(SpecEffect::InitializationFlag);
+                } else {
+                    redirects.spec_writers.insert(key, SpecEffect::Unknown);
+                }
             }
             WriteConstruct::MemberStore
                 if name.is_some_and(|name| IMPORT_SPEC_ATTRIBUTES.contains(&name)) =>

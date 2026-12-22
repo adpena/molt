@@ -692,6 +692,7 @@ impl<'a> Evaluator<'a> {
                 intrinsic_result: IdentityMask::EMPTY,
                 arguments: vec![(Some(Selector::Position(0)), direct, exposed)],
                 argument_strings: vec![None],
+                imported_arguments: Vec::new(),
                 bound_update_keys: None,
                 unbound_update_keys: None,
                 dispatch: CallDispatch::Open,
@@ -842,6 +843,7 @@ impl<'a> Evaluator<'a> {
                     Node::Keyword { value, .. } => *value,
                     _ => keyword,
                 }));
+        let mut imported_arguments = Vec::new();
         for ((selector, argument), fact) in selectors.zip(nodes).zip(arguments) {
             let data = results.get(fact.result);
             let mut direct = results.keys(data.source_origins).to_vec();
@@ -864,6 +866,12 @@ impl<'a> Evaluator<'a> {
             for keys in [&mut direct, &mut exposed] {
                 keys.sort();
                 keys.dedup();
+            }
+            if !direct.is_empty()
+                && direct.iter().all(|key| key.kind == SourceKind::Alias)
+                && self.import_operand(results, argument, &direct)
+            {
+                imported_arguments.push(call_arguments.len());
             }
             call_arguments.push((selector, direct, exposed));
         }
@@ -911,6 +919,7 @@ impl<'a> Evaluator<'a> {
             intrinsic_result: self.intrinsic_acquisition(results, args, keywords, arguments),
             arguments: call_arguments,
             argument_strings: strings,
+            imported_arguments,
             bound_update_keys: literal_mapping_update_keys(tree, node, false),
             unbound_update_keys: literal_mapping_update_keys(tree, node, true),
             dispatch,

@@ -33,6 +33,10 @@ SourceDemandPhase = Literal[
     "protocol",
     "truth",
     "class_subscription",
+    "subclass_check",
+    "create",
+    "class_values",
+    "instance_check",
     "init_subclass",
     "descriptor",
     "mutate",
@@ -280,6 +284,8 @@ class PythonIdentity(IntFlag):
     OPERATOR_METHODCALLER = 1 << 213
     OPERATOR_MODULE = 1 << 214
     INTRINSIC_ABC_INIT = 1 << 215
+    INTRINSIC_ABC_REGISTER = 1 << 216
+    INTRINSIC_ABC_SUBCLASSCHECK = 1 << 217
 
 
 class PythonMember(IntFlag):
@@ -695,6 +701,8 @@ SOURCE_CALLABLE_IDENTITIES: Final[IdentityMask] = (
     int(PythonIdentity.INTRINSIC_OPERATOR_METHODCALLER_TYPE) |
     int(PythonIdentity.OPERATOR_METHODCALLER) |
     int(PythonIdentity.INTRINSIC_ABC_INIT) |
+    int(PythonIdentity.INTRINSIC_ABC_REGISTER) |
+    int(PythonIdentity.INTRINSIC_ABC_SUBCLASSCHECK) |
     0
 )
 
@@ -706,6 +714,8 @@ INTRINSIC_CALLABLE_IDENTITIES: Final[Mapping[str, PythonIdentity]] = MappingProx
         'molt_dataclasses_init_globals': PythonIdentity.INTRINSIC_DATACLASSES_INIT_GLOBALS,
         'molt_namespace_entry_get': PythonIdentity.INTRINSIC_NAMESPACE_ENTRY_GET,
         'molt_abc_init': PythonIdentity.INTRINSIC_ABC_INIT,
+        'molt_abc_register': PythonIdentity.INTRINSIC_ABC_REGISTER,
+        'molt_abc_subclasscheck': PythonIdentity.INTRINSIC_ABC_SUBCLASSCHECK,
         'molt_dataclasses_init': PythonIdentity.INTRINSIC_DATACLASSES_INIT,
         'molt_os_name': PythonIdentity.INTRINSIC_OS_NAME,
         'molt_module_import': PythonIdentity.INTRINSIC_MODULE_IMPORT,
@@ -891,6 +901,8 @@ ALL_INTRINSIC_CALLABLE_IDENTITIES: Final[IdentityMask] = (
     int(PythonIdentity.INTRINSIC_DATACLASSES_INIT_GLOBALS) |
     int(PythonIdentity.INTRINSIC_NAMESPACE_ENTRY_GET) |
     int(PythonIdentity.INTRINSIC_ABC_INIT) |
+    int(PythonIdentity.INTRINSIC_ABC_REGISTER) |
+    int(PythonIdentity.INTRINSIC_ABC_SUBCLASSCHECK) |
     int(PythonIdentity.INTRINSIC_DATACLASSES_INIT) |
     int(PythonIdentity.INTRINSIC_OS_NAME) |
     int(PythonIdentity.INTRINSIC_MODULE_IMPORT) |

@@ -501,6 +501,8 @@ pub struct UnitBody {
     pub open_members: Vec<SourceKey>,
     /// Reads and stores of the runtime module registry, including aliases.
     pub registry: Vec<RegistryAccess>,
+    /// Values stored directly into module slots by reached global statements.
+    pub(super) global_stores: Vec<(Box<str>, Vec<SourceKey>)>,
     pub(super) unary_invocations: Vec<(SourceKey, MappingOperand)>,
     /// Exact local callees of reachable initializer sites, in evaluation order.
     pub local_calls: Vec<LocalFunctionCall>,
@@ -523,6 +525,8 @@ pub struct SourceDemand {
     pub argument_count: Option<u32>,
     pub owner: Option<SourceKey>,
     pub argument_call: Option<SourceKey>,
+    /// The program can discharge this exposure by closing this call's targets.
+    pub(super) projected_call: Option<SourceKey>,
 }
 
 /// A conditional import plan of a source call and its returned-value
@@ -951,6 +955,7 @@ pub fn scan_unit(
         open_members: &mut out.open_members,
         dictionary_stores: &mut dictionary_stores,
         registry: &mut out.registry,
+        global_stores: &mut out.global_stores,
         imports: &out.bindings,
         read_opaque: false,
         uses_runtime_import_protocol: false,
@@ -1277,6 +1282,7 @@ struct Demands<'t, 'e, 'a> {
     open_members: &'e mut Vec<SourceKey>,
     dictionary_stores: &'e mut HashSet<SourceKey>,
     registry: &'e mut Vec<RegistryAccess>,
+    global_stores: &'e mut Vec<(Box<str>, Vec<SourceKey>)>,
     imports: &'e [SourceBinding],
     uses_runtime_import_protocol: bool,
 }
@@ -1312,6 +1318,7 @@ impl Demands<'_, '_, '_> {
                 row.argument_count,
                 row.owner,
                 row.argument_call,
+                row.projected_call,
             ))
         });
         (
@@ -1330,6 +1337,7 @@ impl Demands<'_, '_, '_> {
                     phase: deferred.phase,
                     argument_count: None,
                     owner,
+                    projected_call: None,
                     argument_call: deferred.argument_call,
                 });
             }
@@ -1342,6 +1350,7 @@ impl Demands<'_, '_, '_> {
             phase,
             argument_count,
             owner: self.owner,
+            projected_call: None,
             argument_call: None,
         });
     }
@@ -1426,6 +1435,19 @@ impl Demands<'_, '_, '_> {
     fn store(&mut self, statement: NodeId, target: NodeId, value: NodeId) {
         if !self.publishes_target(statement, target) {
             return;
+        }
+        if let Node::Name { id, .. } = self.tree.node(target)
+            && self
+                .table
+                .scopes
+                .scope(self.table.owner(statement))
+                .declarations
+                .globals
+                .contains(id)
+            && let Some(view) = self.evaluation.demand_view(value)
+            && !view.origins.is_empty()
+        {
+            self.global_stores.push((id.clone(), view.origins));
         }
         if let Node::Subscript {
             value: owner,
@@ -1545,16 +1567,26 @@ impl Demands<'_, '_, '_> {
         }
         // The statement's or expression's recorded executions; the call
         // visit below owns the invocation demand.
-        for deferred in
-            self.evaluation
-                .node_deferred(node, self.scopes, self.opaque, &mut self.read_opaque)
-        {
+        let mut projected = Vec::new();
+        let unconditional = self.evaluation.node_deferred(
+            node,
+            self.scopes,
+            self.opaque,
+            &mut self.read_opaque,
+            &mut projected,
+        );
+        for (deferred, projected_call) in unconditional.into_iter().map(|d| (d, None)).chain(
+            projected
+                .into_iter()
+                .map(|d| (d, Some(tree.source_key(node)))),
+        ) {
             if deferred.phase != DemandPhase::Call {
                 self.rows.push(SourceDemand {
                     source: deferred.source,
                     phase: deferred.phase,
                     argument_count: None,
                     owner: self.owner,
+                    projected_call,
                     argument_call: deferred.argument_call,
                 });
             }
@@ -1625,6 +1657,9 @@ impl Demands<'_, '_, '_> {
                 {
                     self.row(tree.source_key(node), DemandPhase::Expose, None);
                 }
+            }
+            Node::MatchClass { cls, .. } => {
+                self.demand(*cls, DemandPhase::InstanceCheck, false, None);
             }
             Node::Assign { targets, value, .. } => {
                 for &target in targets {

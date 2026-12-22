@@ -24,7 +24,7 @@ use molt_discovery::module_names::{
     ImportedName, InitializerShape, ModuleFunction, ModulePublications,
 };
 use molt_discovery::namespace_summary::{
-    NamespaceSummary, WriteConstruct, WriteRow, namespace_summary,
+    NamespaceSummary, WriteConstruct, WriteRow, WriteSite, namespace_summary,
 };
 use molt_discovery::symtable::SymtableErrorKind;
 use molt_discovery::{ModuleNames, TargetMinor};
@@ -549,7 +549,10 @@ fn write_row(row: WriteRow) -> NamespaceWriteRow {
         construct: construct(row.construct),
         line: row.line,
         source_owner: row.source_owner.map(source_key),
-        source_site: row.source_site.map(source_key),
+        source_site: match row.site {
+            Some(WriteSite::ImportBinding(site)) => Some(source_key(site)),
+            Some(WriteSite::Mapping(_)) | None => None,
+        },
         key_bound: row.key_bound.map(|bound| StringBound {
             prefix: bound.prefix.into(),
             suffix: bound.suffix.into(),
@@ -572,7 +575,8 @@ fn write_row(row: WriteRow) -> NamespaceWriteRow {
     }
 }
 
-fn namespace_facts(summary: NamespaceSummary) -> NamespaceSummaryFacts {
+fn namespace_facts(mut summary: NamespaceSummary) -> NamespaceSummaryFacts {
+    summary.project_write_effects();
     NamespaceSummaryFacts {
         own_names: summary
             .own_names

@@ -28,6 +28,7 @@ pub(super) struct ExitBinding {
     pub(super) declarations: Vec<SourceKey>,
     pub(super) reexports: Vec<FromImport>,
     pub(super) may_be_absent: bool,
+    pub(super) only_functions: bool,
 }
 
 /// Index of a from-import in this module initializer's scanned bindings.
@@ -109,6 +110,12 @@ pub(super) fn normal_exit(
                 .iter()
                 .filter_map(|origin| aliases.get(origin).copied())
                 .collect(),
+            only_functions: value.identities == PythonIdentity::USER_FUNCTION.mask()
+                && !value.origins.is_empty()
+                && value
+                    .origins
+                    .iter()
+                    .all(|key| key.kind == crate::SourceKind::FunctionDef),
             may_be_absent: value.identities.is_empty()
                 || value.identities.intersects(UNBOUND_IDENTITY),
         });

@@ -246,6 +246,18 @@ impl<'a> Evaluator<'a> {
                         fields.deferred = results.union_deferred(fields.deferred, escape);
                         result = results.make(fields);
                     }
+                    // A callback can bind a module slot after capture. Its direct
+                    // stores and an attribute read on the module share a location.
+                    if let Node::Name { id, .. } = self.tree.node(node)
+                        && fact.invalidated
+                        && var.storage == Storage::Global
+                        && self.table.resolution.global_writes(var.name).is_some()
+                    {
+                        let site = self.tree.source_key(node);
+                        let root = self.tree.source_key(Tree::ROOT);
+                        result = with_origin(results, result, site);
+                        publish_attribute(&mut self.attributes, site, id, &[root]);
+                    }
                     // An unbound or rebound name may raise `NameError`; a
                     // lookup in a mapping that may run Python reads object
                     // state through it.

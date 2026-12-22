@@ -229,10 +229,12 @@ pub enum PythonIdentity {
     OPERATOR_METHODCALLER = 213,
     OPERATOR_MODULE = 214,
     INTRINSIC_ABC_INIT = 215,
+    INTRINSIC_ABC_REGISTER = 216,
+    INTRINSIC_ABC_SUBCLASSCHECK = 217,
 }
 
 impl PythonIdentity {
-    pub const ALL: [Self; 215] = [
+    pub const ALL: [Self; 217] = [
         Self::IMPORTLIB_MODULE,
         Self::IMPORTLIB_IMPORT_MODULE,
         Self::IMPORTLIB_MACHINERY_MODULE,
@@ -448,6 +450,8 @@ impl PythonIdentity {
         Self::OPERATOR_METHODCALLER,
         Self::OPERATOR_MODULE,
         Self::INTRINSIC_ABC_INIT,
+        Self::INTRINSIC_ABC_REGISTER,
+        Self::INTRINSIC_ABC_SUBCLASSCHECK,
     ];
 
     /// The single-bit mask.
@@ -677,6 +681,8 @@ impl PythonIdentity {
             Self::OPERATOR_METHODCALLER => "OPERATOR_METHODCALLER",
             Self::OPERATOR_MODULE => "OPERATOR_MODULE",
             Self::INTRINSIC_ABC_INIT => "INTRINSIC_ABC_INIT",
+            Self::INTRINSIC_ABC_REGISTER => "INTRINSIC_ABC_REGISTER",
+            Self::INTRINSIC_ABC_SUBCLASSCHECK => "INTRINSIC_ABC_SUBCLASSCHECK",
         }
     }
 }

@@ -584,37 +584,21 @@ def _source_key(site: SourceKey) -> PythonSourceKey:
     return (site.line, site.col, site.end_line, site.end_col, site.kind)
 
 
+def _namespace_fields(value: object) -> object:
+    """Read positional cache fields in generated protocol order, including nested rows."""
+    if isinstance(value, msgspec.Struct):
+        value = msgspec.structs.astuple(value)
+    if isinstance(value, tuple):
+        return [_namespace_fields(field) for field in value]
+    return value
+
+
 def _decode_namespace(facts: NamespaceSummaryFacts) -> PythonNamespaceSummary:
     """Decode the Rust summary into the domain type through its one validator."""
     return PythonNamespaceSummary(
         None if facts.own_names is None else frozenset(facts.own_names),
         tuple(
-            decode_python_namespace_write(
-                [
-                    row.module,
-                    row.name,
-                    row.construct,
-                    row.line,
-                    _source_key(row.source_owner) if row.source_owner else None,
-                    _source_key(row.source_site) if row.source_site else None,
-                    None
-                    if row.key_bound is None
-                    else [
-                        row.key_bound.prefix,
-                        row.key_bound.suffix,
-                        row.key_bound.minimum,
-                    ],
-                    list(row.initialized),
-                    _source_key(row.key_source) if row.key_source else None,
-                    [
-                        [_source_key(item.call), item.position]
-                        for item in row.borrowed_if
-                    ],
-                    None
-                    if row.name_premises is None
-                    else [row.name_premises.local, list(row.name_premises.builtins)],
-                ]
-            )
+            decode_python_namespace_write(_namespace_fields(row))
             for row in facts.foreign_writes
         ),
         facts.own_reflection_line,

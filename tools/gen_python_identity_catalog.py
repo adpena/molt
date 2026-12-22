@@ -140,6 +140,7 @@ class IntrinsicCallable:
     native_initializer: str | None = None
     namespace_entry_read: tuple[int, int, int] | None = None
     class_value_read: str | None = None
+    subclass_check: str | None = None
     none_without_feature: str | None = None
     result_identity: str | None = None
     iterator_payload: IteratorPayload | None = None
@@ -696,6 +697,7 @@ def load_schema(
             {"name", "identity", "attribute_read"},
             {"name", "identity", "namespace_entry_read"},
             {"name", "identity", "class_value_read"},
+            {"name", "identity", "subclass_check"},
             {"name", "identity", "none_without_feature"},
             {"name", "identity", "native_initializer"},
             {"name", "identity"},
@@ -815,6 +817,12 @@ def load_schema(
             class_value_read = _name(class_value_read, "class value attribute")
             if producer.arity != 1:
                 raise SchemaError("class value reader takes exactly the class")
+        subclass_check = row.get("subclass_check")
+        if subclass_check is not None:
+            if subclass_check not in {"SUBCLASS", "ANSWER"}:
+                raise SchemaError("subclass check names its result")
+            if producer.arity != 2:
+                raise SchemaError("subclass check takes exactly two classes")
         native_initializer = row.get("native_initializer")
         if native_initializer is not None:
             _reference(native_initializer, set(raw_initializers), "native initializer")
@@ -889,6 +897,7 @@ def load_schema(
                 native_initializer,
                 namespace_entry_read,
                 class_value_read,
+                subclass_check,
                 missing_feature,
                 result_identity,
                 iterator_payload,
@@ -2200,6 +2209,18 @@ def render_discovery_rust(schema: Schema) -> str:
     lines.extend(
         f"    (PythonIdentity::{row.identity}, {json.dumps(row.class_value_read)}),\n"
         for row in readers
+    )
+    lines.append("];\n")
+    checks = [row for row in schema.intrinsic_callables if row.subclass_check]
+    lines.append(
+        "\n/// The exact intrinsic callables that run the subclass protocol of their two\n"
+        "/// class arguments, and whether they return the second one.\n"
+        f"pub const SUBCLASS_CHECKS: [(PythonIdentity, bool); {len(checks)}] = [\n"
+    )
+    lines.extend(
+        f"    (PythonIdentity::{row.identity}, "
+        f"{str(row.subclass_check == 'SUBCLASS').lower()}),\n"
+        for row in checks
     )
     lines.append("];\n")
     lines.append(

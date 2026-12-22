@@ -15,7 +15,7 @@ use molt_discovery::namespace_graph::{
     GraphWrites, ImportKey, ImportRedirects, ImportWriter, NamespacePremise, PremiseInputs, Writer,
     canonical_member_writes_of,
 };
-use molt_discovery::namespace_summary::{StringBound, WriteConstruct, WriteRow};
+use molt_discovery::namespace_summary::{StringBound, WriteConstruct, WriteRow, WriteSite};
 use molt_discovery::string_set::SetPremises;
 use molt_python_identity::PythonMember;
 
@@ -123,6 +123,29 @@ impl ReachedWrites {
     }
 }
 
+/// A certified import bypasses its handlers, including their type tests.
+/// A wider premise can revoke that certificate on the next solve. Only
+/// dormant writes may be excluded, so a later proof never erases history.
+fn bypassed(input: &super::super::Input, operation: Option<molt_discovery::NodeId>) -> bool {
+    let approved = input.callback.successful_imports();
+    if approved.is_empty() {
+        return false;
+    }
+    let tree = input.source.tree();
+    let mut current = operation;
+    while let Some(node) = current {
+        current = tree.parent(node);
+        if matches!(tree.node(node), molt_discovery::Node::ExceptHandler { .. })
+            && super::qualified::suites(input)
+                .iter()
+                .any(|suite| Some(suite.statement) == current && approved.contains(&suite.dispatch))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Evaluate the current source slots before planning any dormant body.
 /// The queue has drained, so no initializer still borrows an input. A
 /// previous revision shares immutable syntax, never the mutable policy.
@@ -174,7 +197,9 @@ pub(super) fn close(
                     module: Some(target.into()),
                     name,
                     line: mutation.site.line,
-                    source_site: Some(mutation.site),
+                    operation: None,
+                    stores_boolean: false,
+                    site: Some(WriteSite::Mapping(mutation.site)),
                     construct: WriteConstruct::Namespace,
                     source_owner: None,
                     key_bound: None,
@@ -205,11 +230,14 @@ pub(super) fn close(
             for (row, reach) in rows.iter().zip(seen.iter_mut()) {
                 if module.is_some() && row.source_owner.is_none_or(|owner| owners.contains(&owner))
                 {
+                    if matches!(reach, Reach::Dormant) && bypassed(input, row.operation) {
+                        continue;
+                    }
                     // Only an agreed observation of this exact positional
                     // operand can discharge a lexical mapping forward.
                     if matches!(reach, Reach::Dormant)
                         && let WriteConstruct::Forward { position: 0 } = row.construct
-                        && let Some(call) = row.source_site
+                        && let Some(WriteSite::Mapping(call)) = row.site
                         && program
                             .demand()
                             .observed_mappings
@@ -394,13 +422,16 @@ pub(super) fn close(
         }
         let namespace = &input.namespace;
         if namespace.own_writes.is_none() {
-            redirects.spec_writers.insert((
-                Some(name.as_str().into()),
-                ImportWriter {
-                    site: format!("{name}:{}", namespace.own_namespace_line.max(1)),
-                    construct: "write to an unknown global".into(),
-                },
-            ));
+            redirects.spec_writers.insert(
+                (
+                    Some(name.as_str().into()),
+                    ImportWriter {
+                        site: format!("{name}:{}", namespace.own_namespace_line.max(1)),
+                        construct: "write to an unknown global".into(),
+                    },
+                ),
+                molt_discovery::namespace_graph::SpecEffect::Unknown,
+            );
         }
     }
     if native_code {
@@ -523,7 +554,7 @@ pub(super) fn wire_redirects(redirects: &ImportRedirects) -> wire::ProgramImport
             .collect(),
         spec_writers: redirects
             .spec_writers
-            .iter()
+            .keys()
             .map(|(module, w)| wire::ProgramSpecWriter {
                 module: module.as_deref().map(str::to_owned),
                 writer: writer(w),

@@ -2598,6 +2598,55 @@ ref()",
     }
 
     #[test]
+    fn callback_exposure_joins_the_local_and_selected_module_function() {
+        for (body, extra, enters) in [
+            ("return arg", "", false),
+            ("arg()", "", true),
+            ("return arg", "    if flag: target = unknown()\n", true),
+            ("return arg", "    if flag: backend = unknown()\n", true),
+        ] {
+            let text = format!(
+                "import provider\nbackend = None\ndef install(value):\n    global backend\n    backend = value\ninstall(provider)\ndef run():\n    global backend\n    if backend is not None:\n        target = backend.consume\n    else:\n        def target(arg): return arg\n{extra}    def delayed(): import reached\n    target(delayed)\nrun()\n"
+            );
+            let names = ["entry", "provider", "reached"];
+            let sources = [text, format!("def consume(arg): {body}\n"), String::new()]
+                .map(|code| Arc::new(ProgramSource::parse(&code, TargetMinor::Py312).unwrap()));
+            let callback = CallbackWritable::from_spelled_premise(
+                &sources[0].table().names,
+                Some(&[]),
+                None,
+                Some(&["backend".into()]),
+            )
+            .with_frame_locals_writer(false);
+            let closed = closed_callback().with_frame_locals_writer(false);
+            let policies = [premise_policy(&callback), premise_policy(&closed)];
+            let modules: Vec<_> = names
+                .iter()
+                .zip(&sources)
+                .enumerate()
+                .map(|(index, (&name, source))| ProgramModule {
+                    name,
+                    source,
+                    context: ModuleContext {
+                        module_name: Some(name),
+                        is_package: false,
+                    },
+                    policy: &policies[usize::from(index != 0)],
+                    opaque_activation_sources: Some(&[]),
+                })
+                .collect();
+            let graph = ProgramScanCache::default()
+                .discover_demands(&modules, &[ENTRY])
+                .unwrap();
+            assert_eq!(
+                graph.modules.contains_key(&ModuleId(2)),
+                enters,
+                "{body}, {extra:?}"
+            );
+        }
+    }
+
+    #[test]
     fn module_dictionary_stores_do_not_call_unrelated_exports() {
         for (operation, reads) in [
             ("provider.__dict__.update(flag=True)", false),

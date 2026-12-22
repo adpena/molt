@@ -137,7 +137,7 @@ impl<'a> Evaluator<'a> {
             .flat_map(|(_, data)| results.keys(data.source_origins).iter().copied())
             .collect();
         let Some(mut body) = self.class_body(results, definition) else {
-            self.record_class(definition, base_origins, metaclass, Vec::new(), true);
+            self.record_class(definition, base_origins, metaclass, Vec::new(), true, false);
             return (results.unknown, records, false);
         };
         let class_scope = body.scope;
@@ -187,6 +187,8 @@ impl<'a> Evaluator<'a> {
         let nested = std::mem::take(&mut body.classes);
         self.classes.extend(nested);
         let open = unknown_base || decorated || body.dynamic_namespace;
+        // The preparation proof names each base's class.
+        let known_constructor = plain_preparation && !decorated && !body.dynamic_namespace;
         if let Some(creation) = creation {
             let values: Vec<ResultId> = namespace
                 .iter()
@@ -194,7 +196,14 @@ impl<'a> Evaluator<'a> {
                 .collect();
             records.extend(self.creation_reads(results, definition, creation.readers, &values));
         }
-        self.record_class(definition, base_origins, metaclass, members, open);
+        self.record_class(
+            definition,
+            base_origins,
+            metaclass,
+            members,
+            open,
+            known_constructor,
+        );
         let held = PythonIdentity::INERT_VALUE.mask()
             | PythonIdentity::STATIC_FALSE.mask()
             | PythonIdentity::USER_FUNCTION.mask()
@@ -413,6 +422,7 @@ impl<'a> Evaluator<'a> {
         mut metaclass: Vec<SourceKey>,
         members: Vec<(Box<str>, Option<Vec<SourceKey>>)>,
         open: bool,
+        known_constructor: bool,
     ) {
         use crate::closed_world::scope::ScopeKind;
         let scopes = &self.table.scopes;
@@ -458,6 +468,7 @@ impl<'a> Evaluator<'a> {
                 definitions,
                 defined,
                 open,
+                known_constructor,
             },
         );
     }

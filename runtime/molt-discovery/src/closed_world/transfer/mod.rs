@@ -1609,6 +1609,9 @@ pub struct SourceClass {
     /// facts cannot name its value.
     pub defined: Vec<(Box<str>, SourceKey)>,
     pub open: bool,
+    /// The facts name every `__new__` that the class has or takes from a base
+    /// with no source.
+    pub known_constructor: bool,
 }
 
 /// How a source call's argument reaches the callee: by position, by
@@ -1648,6 +1651,8 @@ pub struct SourceCall {
     pub intrinsic_result: IdentityMask,
     pub arguments: Vec<(Option<Selector>, Vec<SourceKey>, Vec<SourceKey>)>,
     pub argument_strings: Vec<Option<Box<str>>>,
+    /// Positions supplied exclusively by imports on every incoming SSA edge.
+    pub(super) imported_arguments: Vec<usize>,
     pub bound_update_keys: Option<Vec<Box<str>>>,
     pub unbound_update_keys: Option<Vec<Box<str>>>,
     pub dispatch: CallDispatch,
@@ -1683,6 +1688,9 @@ fn publish_call(calls: &mut HashMap<SourceKey, SourceCall>, call: SourceCall) {
     };
     union(&mut prior.callees, &call.callees);
     prior.intrinsic_result |= call.intrinsic_result;
+    prior
+        .imported_arguments
+        .retain(|i| call.imported_arguments.contains(i));
     if prior.dispatch != call.dispatch {
         prior.dispatch = CallDispatch::Open;
     }
@@ -1958,7 +1966,7 @@ fn blocks_after(cfg: &crate::closed_world::cfg::Cfg, from: BlockId) -> Vec<bool>
     seen
 }
 
-fn event(table: &ModuleTable, scope: ScopeId, at: EventRef) -> &Event {
+pub(super) fn event(table: &ModuleTable, scope: ScopeId, at: EventRef) -> &Event {
     &table.graphs[scope.index()].cfg().blocks[at.block.index()].events[at.index as usize]
 }
 
@@ -2596,6 +2604,7 @@ impl<'a> ModuleEvaluation<'a> {
         scopes: &std::collections::HashSet<ScopeId>,
         opaque: Option<&[SourceKey]>,
         read_opaque: &mut bool,
+        projected: &mut Vec<Deferred>,
     ) -> Vec<crate::facts::result::Deferred> {
         let mut refs: Vec<crate::facts::result::Deferred> = Vec::new();
         for evaluator in self.unit_evaluators(scopes) {
@@ -2612,6 +2621,15 @@ impl<'a> ModuleEvaluation<'a> {
                 let generic = opaque.is_none_or(|opaque| {
                     guarded.group.iter().any(|origin| opaque.contains(origin))
                 });
+                if !generic
+                    && guarded
+                        .group
+                        .iter()
+                        .any(|key| key.kind == SourceKind::Attribute)
+                {
+                    // The program must still prove the selected providers.
+                    projected.extend_from_slice(&guarded.opaque);
+                }
                 refs.extend(if generic {
                     &guarded.opaque
                 } else {

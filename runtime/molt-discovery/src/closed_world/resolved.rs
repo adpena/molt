@@ -68,11 +68,24 @@ impl BuiltinCandidate {
 
 /// The resolution column of one module, indexed by `NodeId`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Resolution(Vec<Resolved>);
+pub struct Resolution {
+    column: Vec<Resolved>,
+    /// All direct bindings of slots writable by another lexical scope.
+    /// An unaccounted store must keep the consumer open, even if that
+    /// store does not contribute a positive origin to callable flow.
+    globals: std::collections::HashMap<LocalSymbol, Vec<(ScopeId, super::cfg::WriteSource)>>,
+}
 
 impl Resolution {
     pub fn get(&self, node: NodeId) -> Resolved {
-        self.0[node.index()]
+        self.column[node.index()]
+    }
+
+    pub(super) fn global_writes(
+        &self,
+        name: LocalSymbol,
+    ) -> Option<&[(ScopeId, super::cfg::WriteSource)]> {
+        self.globals.get(&name).map(Vec::as_slice)
     }
 
     /// Fill the column from the graphs of every scope of the module.
@@ -83,10 +96,24 @@ impl Resolution {
         graphs: &[ScopeTable],
     ) -> Self {
         let mut column = vec![Resolved::NotName; tree.len()];
+        let mut globals: std::collections::HashMap<_, Vec<_>> = scopes
+            .nested_scopes(ScopeId::MODULE)
+            .iter()
+            .flat_map(|scope| &scope.declarations.globals)
+            .filter_map(|name| names.find(name))
+            .map(|slot| (slot, Vec::new()))
+            .collect();
         for (index, graph) in graphs.iter().enumerate() {
             let scope = ScopeId(index as u32);
             let class = class_first(scopes, scope);
             for event in graph.cfg().blocks.iter().flat_map(|block| &block.events) {
+                if let Event::Write { var, source, .. } = *event
+                    && var.storage == Storage::Global
+                    && source.binds()
+                    && let Some(writes) = globals.get_mut(&var.name)
+                {
+                    writes.push((scope, source));
+                }
                 let (var, node, load) = match *event {
                     Event::Read { var, node } => (var, node, true),
                     Event::Write { var, node, .. } | Event::Delete { var, node } => {
@@ -117,7 +144,7 @@ impl Resolution {
                 *slot = Resolved::NotEvaluated;
             }
         }
-        Self(column)
+        Self { column, globals }
     }
 }
 

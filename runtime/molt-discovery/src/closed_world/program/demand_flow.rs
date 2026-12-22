@@ -36,6 +36,11 @@ pub(super) enum Value {
     Bound(MemberDispatch),
     /// What subscribing this class calls: its `__class_getitem__`.
     ClassItem(Callable),
+    /// Each class that takes part in a subclass check: the other class that
+    /// a `__subclasscheck__` or `__subclasshook__` receives.
+    CheckedClass,
+    /// The members of a class that the runtime calls with no call site.
+    Implied(Callable),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Use {
@@ -59,6 +64,12 @@ pub(super) enum Use {
     /// Select a member by name on each class origin as on an instance of
     /// it: a class selecting a member of its metaclass.
     SelectInstance(usize),
+    /// Search a base for the `__new__` that makes an instance of a class
+    /// (`SourceDemands::creations`).
+    CreateThrough(usize),
+    /// Select a member by name on the metaclass of each class origin, which
+    /// the class header or a base names.
+    SelectMetaclass(usize),
     /// Select a member by name after each class origin in its MRO, as
     /// `super()` does (`SourceDemands::select_super`).
     SelectSuper(usize),
@@ -142,7 +153,7 @@ impl CallableFlow {
         }
     }
 
-    fn candidates(&self, value: Value) -> impl Iterator<Item = &Origin> {
+    pub(super) fn candidates(&self, value: Value) -> impl Iterator<Item = &Origin> {
         self.values
             .get(&value)
             .into_iter()

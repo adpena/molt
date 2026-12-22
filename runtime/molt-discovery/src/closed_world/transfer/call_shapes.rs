@@ -2,6 +2,7 @@
 //! shapes, `globals()` items and target properties.
 
 use super::*;
+use crate::catalog_generated::{CLASS_VALUE_READERS, SUBCLASS_CHECKS};
 
 impl<'a> Evaluator<'a> {
     /// CPython checks tuple classinfo recursively. Short-circuiting can
@@ -360,6 +361,63 @@ impl<'a> Evaluator<'a> {
             if results.get(arguments[0].result).exposes_module_globals {
                 semantics.deferred.push(module_escape(self.tree));
             }
+            return semantics;
+        }
+        if let Some(&(_, returns_subclass)) = SUBCLASS_CHECKS
+            .iter()
+            .find(|&&(entry, _)| Some(entry) == exact_callee)
+            && args.len() == 2
+            && plain_arguments
+        {
+            // The entry runs the subclass protocol of both classes and keeps
+            // neither. That protocol is Python code with its own demands.
+            let mut semantics = CallSemantics::of(
+                if returns_subclass {
+                    Fact {
+                        effects: NO_EFFECTS,
+                        ..arguments[1]
+                    }
+                } else {
+                    other(results)
+                },
+                UNKNOWN_PYTHON_EFFECTS,
+            );
+            semantics.protocol = Some(ArgumentSet::EMPTY);
+            semantics.projected = true;
+            for argument in arguments {
+                semantics.deferred.extend(
+                    results
+                        .keys(results.get(argument.result).source_origins)
+                        .iter()
+                        .map(|&source| Deferred {
+                            source,
+                            phase: DemandPhase::SubclassCheck,
+                            argument_call: None,
+                        }),
+                );
+            }
+            return semantics;
+        }
+        if one_plain_argument
+            && CLASS_VALUE_READERS
+                .iter()
+                .any(|&(entry, _)| Some(entry) == exact_callee)
+        {
+            // The entry reads one attribute of each namespace value and keeps
+            // neither the values nor the class.
+            let mut semantics = CallSemantics::of(other(results), UNKNOWN_PYTHON_EFFECTS);
+            semantics.protocol = Some(ArgumentSet::EMPTY);
+            semantics.projected = true;
+            semantics.deferred.extend(
+                results
+                    .keys(results.get(arguments[0].result).source_origins)
+                    .iter()
+                    .map(|&source| Deferred {
+                        source,
+                        phase: DemandPhase::ClassValues,
+                        argument_call: None,
+                    }),
+            );
             return semantics;
         }
         if exact_callee == Some(PythonIdentity::BUILTIN_TYPE) && one_plain_argument {

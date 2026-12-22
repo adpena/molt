@@ -27,7 +27,11 @@ use crate::closed_world::transfer::{
 use crate::facts::intern::{Id, Interner};
 use crate::symbol::{Symbol, Symbols, sym};
 use crate::tree::Tree;
+use molt_codegen_abi::NameId;
 use molt_python_identity::PythonIdentity;
+
+/// What a test against a class selects on its metaclass.
+const CLASS_TESTS: [NameId; 2] = [NameId::DunderInstancecheck, NameId::DunderSubclasscheck];
 
 /// What one origin of a class member is, which fixes what a call through
 /// an instance binds (design 78, 5.6).
@@ -112,6 +116,15 @@ struct ClassFacts {
     /// in name order.
     defined: Vec<(Symbol, SourceKey)>,
     open: bool,
+    known_constructor: bool,
+}
+
+/// An instance of `class` that a `super().__new__` call makes. `direct`: the
+/// member search follows every base searched so far (`select_super`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Creation {
+    class: Callable,
+    direct: bool,
 }
 
 impl ClassFacts {
@@ -216,6 +229,9 @@ impl DemandInput {
 pub(super) struct MemberDispatch {
     name: Symbol,
     descriptors: usize,
+    /// `super()` of this class: a class that comes after it supplies the
+    /// member, never the class itself.
+    after: Option<Callable>,
 }
 
 /// Keep the scan's canonical argument row, including the member name
@@ -620,9 +636,20 @@ struct Frontier {
     declarations: HashMap<Callable, Declaration>,
 }
 
+/// One member selection. A class receiver stays the same while the search
+/// follows its bases and its metaclass.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Selection {
+    name: Symbol,
+    target: Value,
+    receiver: Option<Callable>,
+}
+
 #[derive(Default)]
 struct SourceDemands {
     unit_visits: usize,
+    projected: BTreeMap<Callable, BTreeSet<OpenDemand>>,
+    projections: HashMap<Callable, Arc<UnitBody>>,
     flow: CallableFlow,
     /// Only projections that can mutate a mapping need joining after the
     /// positive source flow settles. The scan owns all receiver slices.
@@ -669,9 +696,12 @@ struct SourceDemands {
     unbound_operands: BTreeSet<Operand>,
     unary_invocations: HashMap<Callable, crate::closed_world::scan::MappingOperand>,
     /// Member selections: the name and the value that receives the member.
-    selects: Vec<(Symbol, Value)>,
-    select_ids: HashMap<(Symbol, Value), usize>,
+    selects: Vec<Selection>,
+    select_ids: HashMap<Selection, usize>,
     classes: HashMap<Callable, Arc<ClassFacts>>,
+    /// The class whose body defines each function.
+    enclosing: HashMap<Callable, Callable>,
+    creations: indexmap::IndexSet<Creation>,
     /// Each `classmethod` or `staticmethod` descriptor: what it binds and
     /// the functions it holds.
     descriptors: HashMap<Callable, (Binding, Vec<Callable>)>,
@@ -709,7 +739,7 @@ struct SourceDemands {
 }
 
 impl SourceDemands {
-    fn observe(&mut self, module: ModuleId, scan: &DemandInput) {
+    fn observe(&mut self, module: ModuleId, root: SourceKey, scan: &DemandInput) {
         self.unit_visits += 1;
         for &(call, effect) in &scan.unary_invocations {
             self.unary_invocations
@@ -739,6 +769,15 @@ impl SourceDemands {
                     self.flow
                         .produce(Value::Source(module, source), Origin::Import(identity));
                 }
+            }
+        }
+        for (name, sources) in &scan.global_stores {
+            for &source in sources {
+                let id = self.stores.len();
+                self.stores
+                    .push((self.names.intern(name), (module, source)));
+                self.flow
+                    .register(Value::Source(module, root), Use::Store(id));
             }
         }
         for write in &scan.attribute_writes {
@@ -892,6 +931,9 @@ impl SourceDemands {
             let origin = (module, class.source);
             if !self.classes.contains_key(&origin) {
                 let facts = Arc::new(self.class_facts(module, class));
+                for &definition in &facts.definitions {
+                    self.enclosing.insert((module, definition), origin);
+                }
                 self.classes.insert(origin, facts);
             }
             self.flow
@@ -967,6 +1009,10 @@ impl SourceDemands {
             let dispatch = MemberDispatch {
                 name,
                 descriptors: self.descriptors.len(),
+                after: match row.supers.as_slice() {
+                    &[class] => Some((module, class)),
+                    _ => None,
+                },
             };
             let Some(registered) =
                 self.sites
@@ -997,7 +1043,12 @@ impl SourceDemands {
             self.flow
                 .register(Value::Bound(dispatch), Use::InvokeBound(site));
             let columns = self.dispatches.entry(name).or_default();
-            if columns.last() != Some(&dispatch) {
+            if !columns
+                .iter()
+                .rev()
+                .take_while(|prior| prior.descriptors == dispatch.descriptors)
+                .any(|prior| *prior == dispatch)
+            {
                 columns.push(dispatch);
                 for class in self.implementers.get(&name).cloned().unwrap_or_default() {
                     self.dispatch(dispatch, class);
@@ -1021,6 +1072,15 @@ impl SourceDemands {
                 enclosing_owner: request.owner,
                 argument_call: request.argument_call,
             };
+            if let Some(site) = request.projected_call {
+                self.projections
+                    .insert((module, site), Arc::clone(&scan.body));
+                self.projected
+                    .entry((module, site))
+                    .or_default()
+                    .insert(demand);
+                continue;
+            }
             if let Some(owner) = request.owner
                 && !self.entered.contains(&(module, owner))
             {
@@ -1040,6 +1100,17 @@ impl SourceDemands {
         match self.descriptors.get(&(module, origin)) {
             Some(&(binding, _)) => MemberKind::of_descriptor(binding),
             None => MemberKind::of_definition(origin.kind),
+        }
+    }
+
+    /// The kind a member has under `name`. Class creation wraps a function
+    /// named `__new__` as a static method.
+    fn bound_kind(&self, member: Callable, name: Symbol) -> MemberKind {
+        match self.origin_kind(member.0, member.1) {
+            MemberKind::Function if self.names.get(name) == NameId::DunderNew.as_str() => {
+                MemberKind::StaticMethod
+            }
+            kind => kind,
         }
     }
 
@@ -1088,14 +1159,22 @@ impl SourceDemands {
                 .defined
                 .iter()
                 .filter(|(name, _)| {
-                    // Only a subscription runs it (`subscribe_class`).
+                    // A subscription runs the first (`subscribe_class`), a
+                    // test against a class the others (`test_class`).
                     crate::namespace_summary::is_dunder(name)
-                        && &**name != molt_codegen_abi::NameId::DunderClassGetitem.as_str()
+                        && ![
+                            NameId::DunderClassGetitem,
+                            NameId::DunderInstancecheck,
+                            NameId::DunderSubclasscheck,
+                        ]
+                        .iter()
+                        .any(|selected| **name == *selected.as_str())
                 })
                 .map(|(_, key)| *key)
                 .collect(),
             defined,
             open: class.open,
+            known_constructor: class.known_constructor,
         }
     }
 
@@ -1126,9 +1205,14 @@ impl SourceDemands {
     /// A call dispatched by `name` may select the member `name` of a live
     /// class: each origin flows to the callee its kind binds.
     fn dispatch(&mut self, dispatch: MemberDispatch, class: Callable) {
+        if dispatch.after == Some(class) {
+            return;
+        }
         let (module, _) = class;
         for origin in self.member_origins(class, dispatch.name) {
-            let callee = self.origin_kind(module, origin).instance_callee(dispatch);
+            let callee = self
+                .bound_kind((module, origin), dispatch.name)
+                .instance_callee(dispatch);
             self.flow
                 .register(Value::Source(module, origin), Use::Forward(callee));
         }
@@ -1295,7 +1379,7 @@ impl SourceDemands {
 
     fn activate(&mut self, demand: OpenDemand) {
         self.open.insert(demand);
-        if demand.argument_call.is_none() {
+        if demand.argument_call.is_none() || demand.phase == DemandPhase::Create {
             self.flow.register(
                 Value::Source(demand.module, demand.source),
                 Use::Demand(demand),
@@ -1537,7 +1621,7 @@ impl SourceDemands {
             let (_, root) = members.root(id);
             self.flow.publish(Value::Source(id, root), (id, root));
             for (scan, _) in batch {
-                self.observe(id, scan);
+                self.observe(id, root, scan);
             }
         }
         // A submodule that enters after its parent is a delta to every
@@ -1556,12 +1640,42 @@ impl SourceDemands {
             }
         }
         self.bind_aliases(&members, &fresh);
+        loop {
+            self.propagate(&members);
+            if self
+                .scheduled
+                .iter()
+                .any(|(id, owner)| !graph[id].demanded.contains_key(owner))
+                || !self.imports.is_empty()
+            {
+                break;
+            }
+            // Check at quiescence. Additional providers and later escapes can
+            // reopen a previously closed site. Once exposed it stays exposed.
+            let open: Vec<_> = self
+                .projected
+                .keys()
+                .copied()
+                .filter(|&site| !self.closed_projection(&members, site))
+                .collect();
+            if open.is_empty() {
+                break;
+            }
+            for site in open {
+                for demand in self.projected.remove(&site).unwrap() {
+                    self.activate(demand);
+                }
+            }
+        }
+    }
+
+    fn propagate(&mut self, members: &Members<'_, '_>) {
         while let Some((origin, usage)) = self.flow.next_effect() {
             if let Use::OpenMembers = usage {
                 if let Origin::Callable((module, key)) = origin
                     && key.kind == SourceKind::Module
                 {
-                    self.open_module(&members, module);
+                    self.open_module(members, module);
                 }
                 continue;
             }
@@ -1641,7 +1755,7 @@ impl SourceDemands {
                     }
                 }
                 Origin::Mapping(..) => {}
-                Origin::Callable(key) => self.apply(&members, key, usage),
+                Origin::Callable(key) => self.apply(members, key, usage),
                 Origin::BoundMethod(key) => {
                     if let Use::Invoke(site) = usage {
                         self.invoke(site, key, Binding::Instance, true, members.declarations);
@@ -1650,13 +1764,13 @@ impl SourceDemands {
                     } else if let Use::Demand(demand) = usage
                         && !matches!(demand.phase, DemandPhase::Read | DemandPhase::Factory)
                     {
-                        self.apply(&members, key, usage);
+                        self.apply(members, key, usage);
                     }
                 }
                 Origin::Instance(key) => {
                     let site = match usage {
                         Use::Select(select) => {
-                            let (name, target) = self.selects[select];
+                            let Selection { name, target, .. } = self.selects[select];
                             if name == sym::DUNDER_CLASS {
                                 // The inherited class descriptor can return the
                                 // receiver's class. Carry that origin through aliases
@@ -1668,6 +1782,21 @@ impl SourceDemands {
                             continue;
                         }
                         Use::InstanceLoss(site) => site,
+                        // The statement that created the class holds the reads
+                        // of its values (`creation_reads`), and `type.__new__`
+                        // receives those of any other call.
+                        Use::Demand(d) if d.phase == DemandPhase::ClassValues => continue,
+                        // An instance of a class that a metaclass call made.
+                        Use::Demand(d) if d.phase == DemandPhase::Create => {
+                            self.expose_class(&members, key, DemandPhase::OpaqueArgument);
+                            d.source
+                        }
+                        // A class that a call of its metaclass made.
+                        Use::Demand(d) if d.phase == DemandPhase::SubclassCheck => {
+                            self.flow.produce(Value::CheckedClass, origin);
+                            self.test_made_class(&members, key, NameId::DunderSubclasscheck);
+                            continue;
+                        }
                         Use::Demand(d)
                             if matches!(
                                 d.phase,
@@ -1676,7 +1805,10 @@ impl SourceDemands {
                                     | DemandPhase::OpaqueArgument
                             ) =>
                         {
-                            self.expose_class(&members, key, d.phase);
+                            self.expose_class(members, key, d.phase);
+                            for name in CLASS_TESTS {
+                                self.test_made_class(members, key, name);
+                            }
                             d.source
                         }
                         Use::Invoke(site) | Use::InvokeBound(site) | Use::Dispatch(site) => {
@@ -1695,6 +1827,205 @@ impl SourceDemands {
         while let Some((target, site, binding, variant)) = self.refinements.pop() {
             self.refine(target, site, binding, variant);
         }
+    }
+
+    /// Every callable selected by a successful arm must have an ordinary
+    /// binding plan. Missing members can only raise on a plain module with
+    /// no attribute hook. Reopened calls keep the original operand demand.
+    fn closed_projection(&self, members: &Members<'_, '_>, key: Callable) -> bool {
+        let (module, owner) = key;
+        let Some((id, _, site)) = self.sites.rows.get_full(&SiteKey {
+            module,
+            owner,
+            member: false,
+        }) else {
+            return false;
+        };
+        let body = &self.projections[&key];
+        if site.edges.is_empty()
+            || !site.imported.is_empty()
+            || site.edges.iter().any(|&(target, binding)| {
+                self.escaped.contains(&target)
+                    || self.bindings[&self.sites.binding(id, target, binding)]
+                        .operands
+                        .is_none()
+                    || members.modules[&target.0]
+                        .opaque_activation_sources
+                        .is_none_or(|opaque| opaque.contains(&target.1))
+            })
+        {
+            return false;
+        }
+        for variant in &site.variants {
+            for &callee in &variant.call.callees {
+                if callee.kind == SourceKind::FunctionDef {
+                    if !site.edges.contains(&((module, callee), Binding::Unbound)) {
+                        return false;
+                    }
+                    continue;
+                }
+                let Some(field) = body.attributes.iter().find(|a| a.source == callee) else {
+                    return false;
+                };
+                let [receiver] = field.receivers.as_slice() else {
+                    return false;
+                };
+                let Some(slot) = body.attributes.iter().find(|a| a.source == *receiver) else {
+                    return false;
+                };
+                if slot.receivers != [members.root(module).1] {
+                    return false;
+                }
+                let Some(name) = self.names.find(&field.name) else {
+                    return false;
+                };
+                let Some(slot_name) = self.names.find(&slot.name) else {
+                    return false;
+                };
+                let Some(writers) = self
+                    .module_stores
+                    .get(&module)
+                    .and_then(|rows| rows.get(&slot_name))
+                else {
+                    return false;
+                };
+                let input = members.modules[&module];
+                let table = input.source.table();
+                let Some(writes) = table
+                    .names
+                    .find(&slot.name)
+                    .and_then(|id| table.resolution.global_writes(id))
+                else {
+                    return false;
+                };
+                if !table.star_import_origins.is_empty() {
+                    return false;
+                }
+                for &(scope, write) in writes {
+                    use crate::closed_world::cfg::WriteSource;
+                    use crate::tree::{Constant, Node};
+                    let WriteSource::Value(rhs) = write else {
+                        return false;
+                    };
+                    if matches!(
+                        input.source.tree().node(rhs),
+                        Node::Constant {
+                            value: Constant::None
+                        }
+                    ) {
+                        continue;
+                    }
+                    let Some(parameter) = table.formal_source(input.source.tree(), scope, rhs)
+                    else {
+                        return false;
+                    };
+                    let owner = (
+                        module,
+                        input
+                            .source
+                            .tree()
+                            .source_key(table.scopes.scope(scope).node),
+                    );
+                    if self.escaped.contains(&owner)
+                        || !writers.contains(&(module, parameter))
+                        || members
+                            .declarations
+                            .get(&owner)
+                            .is_none_or(|decl| !decl.required.contains(&parameter))
+                        || self.callers.get(&owner).is_none_or(|plans| {
+                            plans
+                                .iter()
+                                .any(|plan| self.bindings[plan.index()].operands.is_none())
+                        })
+                    {
+                        return false;
+                    }
+                }
+                for &writer in writers {
+                    if !self.imported_actuals(writer) {
+                        return false;
+                    }
+                }
+                let mut receivers = self
+                    .flow
+                    .candidates(Value::Source(module, *receiver))
+                    .peekable();
+                if receivers.peek().is_none() {
+                    return false;
+                }
+                for origin in receivers {
+                    let Origin::Callable((provider, root)) = *origin else {
+                        return false;
+                    };
+                    if root.kind != SourceKind::Module
+                        || !self.closed_field(members, provider, name, site)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn imported_actuals(&self, writer: Callable) -> bool {
+        let Some(actuals) = self.actuals.get(&writer) else {
+            return false;
+        };
+        actuals.iter().all(|&(plan,index)| {
+            self.bindings[plan.index()].sites.iter().all(|&id| {
+                let site=self.sites.get(id);
+                site.variants.iter().all(|variant| {
+                    variant.call.imported_arguments.contains(&index) &&
+                    variant.call.arguments[index].1.iter().all(|&source| {
+                        let mut values=self.flow.candidates(Value::Source(site.module,source)).peekable();
+                        values.peek().is_some() && values.all(|value| matches!(value,Origin::Callable((_,root)) if root.kind==SourceKind::Module))
+                    })
+                })
+            })
+        })
+    }
+
+    fn closed_field(
+        &self,
+        members: &Members<'_, '_>,
+        provider: ModuleId,
+        name: Symbol,
+        site: &Site,
+    ) -> bool {
+        let Some((names, false)) = members.exit_binding(provider) else {
+            return false;
+        };
+        if self.binding(provider, names, sym::DUNDER_GETATTR).is_some()
+            || members.children.contains_key(&(provider, name))
+            || self
+                .module_stores
+                .get(&provider)
+                .is_some_and(|writes| writes.contains_key(&name))
+        {
+            return false;
+        }
+        let input = members.modules[&provider];
+        let policy = crate::closed_world::premise::PolicyReader::new(input.policy.callback, None);
+        let table = input.source.table();
+        if policy.is_unrestricted()
+            || table
+                .names
+                .find(self.names.get(name))
+                .is_some_and(|slot| policy.admits(slot))
+        {
+            return false;
+        }
+        let Some(binding) = self.binding(provider, names, name) else {
+            return true;
+        };
+        binding.only_functions
+            && binding.reexports.is_empty()
+            && !binding.declarations.is_empty()
+            && binding.declarations.iter().all(|&source| {
+                source.kind == SourceKind::FunctionDef
+                    && site.edges.contains(&((provider, source), Binding::Unbound))
+            })
     }
 
     /// `super()` searched after `class`: the member `name` of the first class
@@ -1724,11 +2055,68 @@ impl SourceDemands {
         }
     }
 
+    /// A class selects a member that it and its bases lack on its metaclass:
+    /// the class is the instance that the member binds. The search follows
+    /// the metaclass's own bases.
+    fn select_metaclass(&mut self, members: &Members<'_, '_>, metaclass: Callable, select: usize) {
+        let Selection {
+            name,
+            target,
+            receiver,
+        } = self.selects[select];
+        let Some(class) = self.classes.get(&metaclass).cloned() else {
+            return;
+        };
+        if class.member(name).is_none() && class.defined(name).next().is_none() {
+            for &base in &class.bases {
+                self.flow.register(
+                    Value::Source(metaclass.0, base),
+                    Use::SelectInstance(select),
+                );
+            }
+            return;
+        }
+        self.select_instance(metaclass, name, target);
+        if let Some(receiver) = receiver {
+            self.bind_class_receiver(members, metaclass, name, MemberKind::Function, receiver);
+        }
+    }
+
+    /// The class `receiver` selects `name`, which `owner` holds: each member
+    /// of `kind` takes the receiver as its first parameter.
+    fn bind_class_receiver(
+        &mut self,
+        members: &Members<'_, '_>,
+        owner: Callable,
+        name: Symbol,
+        kind: MemberKind,
+        receiver: Callable,
+    ) {
+        for member in self.member_origins(owner, name) {
+            let member = (owner.0, member);
+            if self.bound_kind(member, name) != kind {
+                continue;
+            }
+            let functions = match self.descriptors.get(&member) {
+                Some((_, held)) => held.clone(),
+                None => vec![member],
+            };
+            for function in functions {
+                if let Some(declaration) = members.declarations.get(&function)
+                    && let Some(&first) = declaration.positional.first()
+                {
+                    self.flow
+                        .publish(Value::Source(function.0, first), receiver);
+                }
+            }
+        }
+    }
+
     /// An instance of `class` selects member `name` into `target`: a
     /// function binds the instance; any other member is itself.
     fn select_instance(&mut self, class: Callable, name: Symbol, target: Value) {
         for member in self.member_origins(class, name) {
-            if self.origin_kind(class.0, member) == MemberKind::Function {
+            if self.bound_kind((class.0, member), name) == MemberKind::Function {
                 self.flow
                     .produce(target, Origin::BoundMethod((class.0, member)));
             } else {
@@ -1756,16 +2144,35 @@ impl SourceDemands {
                 return;
             }
             (MemberKind::Class, Use::SelectInstance(select)) => {
-                let (name, target) = self.selects[select];
-                self.select_instance(origin, name, target);
+                self.select_metaclass(members, origin, select);
                 return;
             }
             (MemberKind::Class, Use::SelectSuper(select)) => {
-                let (name, target) = self.selects[select];
+                let Selection { name, target, .. } = self.selects[select];
                 self.select_super(origin, name, target);
                 return;
             }
-            (_, Use::SelectInstance(_)) => return,
+            (_, Use::CreateThrough(creation)) => {
+                self.create_through(members, origin, creation);
+                return;
+            }
+            (MemberKind::Class, Use::SelectMetaclass(select)) => {
+                let Some(class) = self.classes.get(&origin).cloned() else {
+                    return;
+                };
+                for &metaclass in &class.metaclass {
+                    self.flow.register(
+                        Value::Source(module, metaclass),
+                        Use::SelectInstance(select),
+                    );
+                }
+                for &base in &class.bases {
+                    self.flow
+                        .register(Value::Source(module, base), Use::SelectMetaclass(select));
+                }
+                return;
+            }
+            (_, Use::SelectInstance(_) | Use::SelectMetaclass(_)) => return,
             (_, Use::SelectSuper(_)) => return,
             (_, Use::Base) => {
                 self.subclassed.insert(origin);
@@ -1799,6 +2206,8 @@ impl SourceDemands {
                         | Use::Store(_)
                         | Use::OpenMembers
                         | Use::SelectInstance(_)
+                        | Use::CreateThrough(_)
+                        | Use::SelectMetaclass(_)
                         | Use::SelectSuper(_)
                         | Use::Base
                         | Use::BuiltinsEnvironment(..) => {}
@@ -1819,6 +2228,10 @@ impl SourceDemands {
                 self.make_live(members, origin);
                 return;
             }
+            (MemberKind::Class, Use::Demand(demand)) if demand.phase == DemandPhase::Create => {
+                self.create_instance(members, origin, demand);
+                return;
+            }
             (MemberKind::Class, Use::Demand(demand)) => {
                 if matches!(
                     demand.phase,
@@ -1826,10 +2239,16 @@ impl SourceDemands {
                         | DemandPhase::Expose
                         | DemandPhase::OpaqueArgument
                         | DemandPhase::Mutate
+                        | DemandPhase::ClassValues
                 ) {
                     self.expose_class(members, origin, demand.phase);
                 } else if demand.phase == DemandPhase::ClassSubscription {
                     self.subscribe_class(origin);
+                } else if demand.phase == DemandPhase::SubclassCheck {
+                    self.flow.publish(Value::CheckedClass, origin);
+                    self.test_class(origin, NameId::DunderSubclasscheck);
+                } else if demand.phase == DemandPhase::InstanceCheck {
+                    self.test_class(origin, NameId::DunderInstancecheck);
                 }
                 if demand.phase != DemandPhase::Read {
                     self.make_live(members, origin);
@@ -1901,6 +2320,8 @@ impl SourceDemands {
             | Use::Store(_)
             | Use::OpenMembers
             | Use::SelectInstance(_)
+            | Use::CreateThrough(_)
+            | Use::SelectMetaclass(_)
             | Use::SelectSuper(_)
             | Use::Base
             | Use::BuiltinsEnvironment(..) => {
@@ -2138,7 +2559,15 @@ impl SourceDemands {
     }
 
     fn select(&mut self, name: Symbol, target: Value) -> usize {
-        let key = (name, target);
+        self.select_on(name, target, None)
+    }
+
+    fn select_on(&mut self, name: Symbol, target: Value, receiver: Option<Callable>) -> usize {
+        let key = Selection {
+            name,
+            target,
+            receiver,
+        };
         if let Some(&id) = self.select_ids.get(&key) {
             return id;
         }
@@ -2198,7 +2627,11 @@ impl SourceDemands {
     /// The members named `name` of one origin flow to the selection's value.
     /// An origin whose member the facts cannot name makes its owner live.
     fn select_member(&mut self, members: &Members<'_, '_>, origin: Callable, select: usize) {
-        let (name, target) = self.selects[select];
+        let Selection {
+            name,
+            target,
+            receiver,
+        } = self.selects[select];
         let (module, source) = origin;
         match source.kind {
             SourceKind::Module => {
@@ -2273,6 +2706,8 @@ impl SourceDemands {
                     self.make_live(members, origin);
                     return;
                 };
+                let receiver = receiver.unwrap_or(origin);
+                self.bind_class_receiver(members, origin, name, MemberKind::ClassMethod, receiver);
                 match class.member(name) {
                     Some(Member {
                         origins: Some(origins),
@@ -2299,8 +2734,8 @@ impl SourceDemands {
                         if class.open {
                             self.make_live(members, origin);
                         }
+                        let select = self.select_on(name, target, Some(receiver));
                         for &base in &class.bases {
-                            let select = self.select(name, target);
                             self.flow
                                 .register(Value::Source(module, base), Use::Select(select));
                         }
@@ -2382,6 +2817,9 @@ impl SourceDemands {
         }
         self.unfollowed.insert(origin, phase);
         self.subscribe_class(origin);
+        for name in CLASS_TESTS {
+            self.test_class(origin, name);
+        }
         if let Some(class) = self.classes.get(&origin) {
             for &source in &class.definitions {
                 if members.declarations.contains_key(&(origin.0, source)) {
@@ -2392,6 +2830,138 @@ impl SourceDemands {
                             arguments: Vec::new(),
                         },
                     ));
+                }
+            }
+        }
+    }
+
+    /// A test against `C` calls the check that its metaclass defines or
+    /// inherits. Creating or using `C` in any other way does not.
+    fn test_class(&mut self, origin: Callable, name: NameId) {
+        let target = Value::Implied(origin);
+        let name = self.names.intern(name.as_str());
+        let select = self.select_on(name, target, Some(origin));
+        self.flow.register(
+            Value::Source(origin.0, origin.1),
+            Use::SelectMetaclass(select),
+        );
+        self.demand_implied(origin);
+    }
+
+    /// The same test against a class that a call of its metaclass made.
+    fn test_made_class(&mut self, members: &Members<'_, '_>, metaclass: Callable, name: NameId) {
+        let target = Value::Implied(metaclass);
+        let name = self.names.intern(name.as_str());
+        let select = self.select(name, target);
+        self.select_metaclass(members, metaclass, select);
+        self.demand_implied(metaclass);
+    }
+
+    /// `super().__new__(cls)` in a method of a source class: the call makes
+    /// an instance of `class`. A native `__new__` runs none of its methods
+    /// but the `mro` of a metaclass; a source one is a call of its own; an
+    /// unknown one may do anything with the class.
+    fn create_instance(&mut self, members: &Members<'_, '_>, class: Callable, demand: OpenDemand) {
+        if let Some(call) = demand.argument_call {
+            self.flow
+                .produce(Value::Source(demand.module, call), Origin::Instance(class));
+        }
+        self.make_live(members, class);
+        let name = self.names.intern(NameId::Mro.as_str());
+        let target = Value::Implied(class);
+        let select = self.select(name, target);
+        self.flow
+            .register(Value::Source(class.0, class.1), Use::SelectInstance(select));
+        self.demand_implied(class);
+        let searched = demand
+            .enclosing_owner
+            .and_then(|owner| self.enclosing.get(&(demand.module, owner)).copied());
+        // The bases of `class` can hold siblings of the calling class.
+        match searched {
+            Some(searched) => {
+                for start in [searched, class] {
+                    let creation = Creation {
+                        class,
+                        direct: true,
+                    };
+                    self.create_after(members, start, creation);
+                }
+            }
+            None => self.expose_class(members, class, DemandPhase::OpaqueArgument),
+        }
+    }
+
+    /// Search the bases of `searched` for the `__new__` of `creation`.
+    fn create_after(&mut self, members: &Members<'_, '_>, searched: Callable, creation: Creation) {
+        let facts = self
+            .classes
+            .get(&searched)
+            .filter(|facts| facts.known_constructor)
+            .cloned();
+        let Some(facts) = facts else {
+            self.expose_class(members, creation.class, DemandPhase::OpaqueArgument);
+            return;
+        };
+        let direct = creation.direct && !facts.open && facts.bases.len() == 1;
+        let (index, _) = self.creations.insert_full(Creation {
+            class: creation.class,
+            direct,
+        });
+        for &base in &facts.bases {
+            self.flow
+                .register(Value::Source(searched.0, base), Use::CreateThrough(index));
+        }
+    }
+
+    fn create_through(&mut self, members: &Members<'_, '_>, base: Callable, creation: usize) {
+        let creation = self.creations[creation];
+        let name = self.names.intern(NameId::DunderNew.as_str());
+        let Some(facts) = self.classes.get(&base) else {
+            self.expose_class(members, creation.class, DemandPhase::OpaqueArgument);
+            return;
+        };
+        if facts.member(name).is_none() && facts.defined(name).next().is_none() {
+            self.create_after(members, base, creation);
+        } else if !creation.direct {
+            self.expose_class(members, creation.class, DemandPhase::OpaqueArgument);
+        }
+    }
+
+    /// The runtime calls each member that reaches `Value::Implied(class)`.
+    fn demand_implied(&mut self, class: Callable) {
+        self.flow.register(
+            Value::Implied(class),
+            Use::Demand(OpenDemand {
+                module: class.0,
+                source: class.1,
+                phase: DemandPhase::Expose,
+                argument_count: None,
+                enclosing_owner: None,
+                argument_call: None,
+            }),
+        );
+    }
+
+    /// The subclass protocol gives each checked class to the methods of a
+    /// live class that answer it: their second parameter.
+    fn bind_checked_classes(&mut self, members: &Members<'_, '_>, class: Callable) {
+        for name in [NameId::DunderSubclasscheck, NameId::DunderSubclasshook] {
+            let name = self.names.intern(name.as_str());
+            for member in self.member_origins(class, name) {
+                let member = (class.0, member);
+                let functions = match self.descriptors.get(&member) {
+                    Some((_, held)) => held.clone(),
+                    None => vec![member],
+                };
+                for function in functions {
+                    if let Some(declaration) = members.declarations.get(&function)
+                        && let Some(&subject) = declaration.positional.get(1)
+                    {
+                        self.flow.register(
+                            Value::CheckedClass,
+                            Use::Forward(Value::Source(function.0, subject)),
+                        );
+                    }
                 }
             }
         }
@@ -2410,15 +2980,35 @@ impl SourceDemands {
         for &definition in &class.definitions {
             if let Some(declaration) = members.declarations.get(&(module, definition)) {
                 if let Some(&receiver) = declaration.positional.first() {
-                    self.flow
-                        .produce(Value::Source(module, receiver), Origin::Instance(origin));
+                    // `__new__` and the implicit class methods take the class.
+                    let implicit = class
+                        .defined
+                        .iter()
+                        .find(|(_, key)| *key == definition)
+                        .is_some_and(|&(name, _)| {
+                            [
+                                NameId::DunderNew,
+                                NameId::DunderInitSubclass,
+                                NameId::DunderClassGetitem,
+                            ]
+                            .iter()
+                            .any(|bound| self.names.get(name) == bound.as_str())
+                        });
+                    if !implicit {
+                        self.flow
+                            .produce(Value::Source(module, receiver), Origin::Instance(origin));
+                    }
                     // A `classmethod` binds the class itself (or its subclass)
                     // to its first parameter.
-                    let class_bound = self.held.get(&(module, definition)).is_some_and(|held| {
-                        held.iter().any(|descriptor| {
-                            matches!(self.descriptors.get(descriptor), Some((Binding::Class, _)))
-                        })
-                    });
+                    let class_bound = implicit
+                        || self.held.get(&(module, definition)).is_some_and(|held| {
+                            held.iter().any(|descriptor| {
+                                matches!(
+                                    self.descriptors.get(descriptor),
+                                    Some((Binding::Class, _))
+                                )
+                            })
+                        });
                     if class_bound {
                         self.flow.publish(Value::Source(module, receiver), origin);
                     }
@@ -2467,6 +3057,7 @@ impl SourceDemands {
                 }
             }
         }
+        self.bind_checked_classes(members, origin);
         for &base in &class.bases {
             self.flow.register(Value::Source(module, base), Use::Base);
         }

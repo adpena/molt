@@ -98,6 +98,14 @@ impl StringBound {
 /// argument for a module value to stay local.
 pub type BorrowRequirement = (SourceKey, u32);
 
+/// Registry sites identify import bindings across the protocol. Mapping
+/// sinks identify local uses for the resident solver only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WriteSite {
+    ImportBinding(SourceKey),
+    Mapping(SourceKey),
+}
+
 /// `PythonNamespaceWrite`: one named write to a module namespace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WriteRow {
@@ -108,8 +116,14 @@ pub struct WriteRow {
     pub name: Option<Box<str>>,
     pub construct: WriteConstruct,
     pub line: u32,
+    /// Operation in this summary's tree. Graph-derived writes have
+    /// already been reached and need no lexical guard.
+    pub operation: Option<NodeId>,
+    /// True only for direct assignments of a literal bool. A computed
+    /// value may execute arbitrary code when the import protocol tests it.
+    pub stores_boolean: bool,
     pub source_owner: Option<SourceKey>,
-    pub source_site: Option<SourceKey>,
+    pub site: Option<WriteSite>,
     pub key_bound: Option<StringBound>,
     pub initialized: Vec<Box<str>>,
     pub key_source: Option<SourceKey>,
@@ -793,7 +807,7 @@ impl MappingSink {
 pub struct MappingFlow<'tree> {
     tree: &'tree Tree,
     scopes: HashMap<NodeId, Option<NodeId>>,
-    scope_bindings: HashMap<NodeId, HashSet<Box<str>>>,
+    scope_bindings: HashMap<NodeId, HashMap<Box<str>, u32>>,
     functions: HashMap<Box<str>, NodeId>,
     mapping_readers: IdentityMask,
     /// Builtins a module binding or `global` declaration rebinds; every
@@ -874,7 +888,7 @@ impl<'tree> MappingFlow<'tree> {
 
     pub fn new(tree: &'tree Tree) -> Self {
         let mut scopes = HashMap::new();
-        let mut scope_bindings: HashMap<NodeId, HashSet<Box<str>>> = HashMap::new();
+        let mut scope_bindings: HashMap<NodeId, HashMap<Box<str>, u32>> = HashMap::new();
         let mut directives: HashMap<NodeId, HashSet<Box<str>>> = HashMap::new();
         let mut loads: Vec<NodeId> = Vec::new();
         let mut bindings: HashMap<Box<str>, u32> = HashMap::new();
@@ -900,7 +914,10 @@ impl<'tree> MappingFlow<'tree> {
                 Some(scope) => {
                     let names = Self::bound_names(tree, node);
                     if !names.is_empty() {
-                        scope_bindings.entry(scope).or_default().extend(names);
+                        let counts = scope_bindings.entry(scope).or_default();
+                        for name in names {
+                            *counts.entry(name).or_default() += 1;
+                        }
                     }
                     if let Node::Global { names } | Node::Nonlocal { names } = tree.node(node) {
                         directives
@@ -922,10 +939,10 @@ impl<'tree> MappingFlow<'tree> {
                 tree.node(node),
                 Node::FunctionDef { .. } | Node::Lambda { .. }
             ) {
-                scope_bindings
-                    .entry(node)
-                    .or_default()
-                    .extend(Self::params(tree, node));
+                let counts = scope_bindings.entry(node).or_default();
+                for name in Self::params(tree, node) {
+                    *counts.entry(name).or_default() += 1;
+                }
             }
             let child_scope = if Self::is_scope(tree, node) {
                 Some(node)
@@ -935,17 +952,11 @@ impl<'tree> MappingFlow<'tree> {
             tree.node(node)
                 .for_each_child(|child| pending.push((child, child_scope)));
         }
-        let scope_bindings: HashMap<NodeId, HashSet<Box<str>>> = scope_bindings
-            .into_iter()
-            .map(|(scope, names)| {
-                let excluded = directives.get(&scope);
-                let names = names
-                    .into_iter()
-                    .filter(|name| excluded.is_none_or(|excluded| !excluded.contains(name)))
-                    .collect();
-                (scope, names)
-            })
-            .collect();
+        for (scope, names) in &directives {
+            if let Some(bound) = scope_bindings.get_mut(scope) {
+                bound.retain(|name, _| !names.contains(name));
+            }
+        }
         let mut functions = HashMap::new();
         if !has_star_import && let Node::Module { body } = tree.node(Tree::ROOT) {
             for &node in body {
@@ -1002,7 +1013,7 @@ impl<'tree> MappingFlow<'tree> {
     fn scope_binds(&self, scope: NodeId, name: &str) -> bool {
         self.scope_bindings
             .get(&scope)
-            .is_some_and(|names| names.contains(name))
+            .is_some_and(|names| names.contains_key(name))
     }
 
     fn local_consumers(
@@ -1417,12 +1428,11 @@ struct Site {
 }
 
 type WriteKey = (
-    SourceKey,
     Option<Box<str>>,
     Option<Box<str>>,
     WriteConstruct,
     Option<SourceKey>,
-    Option<SourceKey>,
+    Option<WriteSite>,
     Option<StringBound>,
     Vec<Box<str>>,
     Option<SourceKey>,
@@ -1430,11 +1440,42 @@ type WriteKey = (
     Option<SetPremises>,
 );
 
+impl WriteRow {
+    fn effect_key(&self) -> WriteKey {
+        (
+            self.module.clone(),
+            self.name.clone(),
+            self.construct,
+            self.source_owner,
+            self.site,
+            self.key_bound.clone(),
+            self.initialized.clone(),
+            self.key_source,
+            self.borrowed_if.clone(),
+            self.name_premises.clone(),
+        )
+    }
+}
+
+impl NamespaceSummary {
+    /// The solver guards each operation separately. The syntax cache records
+    /// the first occurrence of each effect per owner, in source order.
+    pub fn project_write_effects(&mut self) {
+        let mut seen = HashSet::new();
+        self.foreign_writes.retain_mut(|row| {
+            if matches!(row.site, Some(WriteSite::Mapping(_))) {
+                row.site = None;
+            }
+            seen.insert(row.effect_key())
+        });
+    }
+}
+
 /// Optional arguments of `_record`.
 #[derive(Default)]
 struct RecordExtra {
     node: Option<NodeId>,
-    source_site: Option<SourceKey>,
+    site: Option<WriteSite>,
     key_bound: Option<StringBound>,
     initialized: Vec<Box<str>>,
     key_source: Option<SourceKey>,
@@ -1458,7 +1499,7 @@ struct Collector<'t> {
     own_namespace_deletes: Vec<OwnNamespaceDeleteRow>,
     mapping_flow: Option<MappingFlow<'t>>,
     local_definitions: HashMap<(NodeId, Box<str>), bool>,
-    write_index: HashMap<WriteKey, usize>,
+    write_index: HashMap<(SourceKey, WriteKey), usize>,
     writes: Vec<WriteRow>,
     initialized_at: Option<HashMap<NodeId, Vec<Box<str>>>>,
     module_declarations: Option<lexical::Declarations>,
@@ -1768,7 +1809,6 @@ impl<'t> Collector<'t> {
                 if let Some(parent) = site.parent
                     && let Node::AugAssign { target, op, .. } = tree.node(parent)
                     && *target == site.node
-                    && !self.star_local_names.contains(&site.node)
                 {
                     self.star_hook_use(site, inplace_method(*op));
                 }
@@ -1810,10 +1850,8 @@ impl<'t> Collector<'t> {
             }
             _ => return,
         };
-        if self
-            .star_receiver_root(value)
-            .is_some_and(|root| !self.star_local_names.contains(&root))
-        {
+        // A local binding can still receive the imported object as an argument.
+        if self.star_receiver_root(value).is_some() {
             self.star_hook_use(
                 Site {
                     node: value,
@@ -1845,33 +1883,30 @@ impl<'t> Collector<'t> {
         if !site.executing {
             return;
         }
-        let key: WriteKey = (
-            self.tree.source_key(extra.node.unwrap_or(site.node)),
-            module.clone(),
-            name.clone(),
-            construct,
-            site.source_owner,
-            extra.source_site,
-            extra.key_bound.clone(),
-            extra.initialized.clone(),
-            extra.key_source,
-            extra.borrowed_if.clone(),
-            extra.name_premises.clone(),
-        );
         let line = self.tree.line(extra.node.unwrap_or(site.node));
         let row = WriteRow {
             module,
             name,
             construct,
             line,
+            operation: Some(site.node),
+            stores_boolean: site.parent.is_some_and(|parent| matches!(
+                self.tree.node(parent),
+                Node::Assign {targets, value, ..} if targets.contains(&site.node)
+                    && matches!(self.tree.node(*value), Node::Constant {value: Constant::True | Constant::False})
+            )),
             source_owner: site.source_owner,
-            source_site: extra.source_site,
+            site: extra.site,
             key_bound: extra.key_bound,
             initialized: extra.initialized,
             key_source: extra.key_source,
             borrowed_if: extra.borrowed_if,
             name_premises: extra.name_premises,
         };
+        let key = (
+            self.tree.source_key(extra.node.unwrap_or(site.node)),
+            row.effect_key(),
+        );
         match self.write_index.get(&key) {
             Some(&index) => {
                 if line < self.writes[index].line {
@@ -1894,6 +1929,16 @@ impl<'t> Collector<'t> {
         receiver: Option<NodeId>,
         name_premises: Option<SetPremises>,
     ) {
+        // A store replaces a function's body, whatever made the code object.
+        if &*name == "__code__" {
+            self.record(
+                None,
+                None,
+                WriteConstruct::Code,
+                site,
+                RecordExtra::default(),
+            );
+        }
         let conservative =
             IMPORT_SPEC_ATTRIBUTES.contains(&&*name) || &*name == IMPORT_SPEC_INITIALIZING;
         let construct = if let Some(receiver) = receiver
@@ -2117,7 +2162,16 @@ impl<'t> Collector<'t> {
 
     fn code_use(&mut self, site: Site) {
         let (value, parent, grandparent) = Self::consumer(self.tree, site);
-        if !self.code_metadata_use(value, parent, grandparent, true) {
+        // `type(code)` answers the class of the code object and keeps nothing.
+        let class_read = parent
+            .and_then(|parent| call_parts(self.tree, parent))
+            .is_some_and(|(func, args, keywords)| {
+                args == [value]
+                    && keywords.is_empty()
+                    && name_id(self.tree, func) == Some("type")
+                    && self.resolves_to_builtin(func)
+            });
+        if !class_read && !self.code_metadata_use(value, parent, grandparent, true) {
             self.record(
                 None,
                 None,
@@ -3198,7 +3252,7 @@ impl<'t> Collector<'t> {
                         WriteConstruct::Forward { position },
                         site,
                         RecordExtra {
-                            source_site: Some(call),
+                            site: Some(WriteSite::Mapping(call)),
                             ..RecordExtra::default()
                         },
                     );
@@ -3213,7 +3267,7 @@ impl<'t> Collector<'t> {
                     WriteConstruct::Namespace,
                     site,
                     RecordExtra {
-                        source_site: Some(consumer),
+                        site: Some(WriteSite::Mapping(consumer)),
                         name_premises: premises,
                         ..RecordExtra::default()
                     },
@@ -3323,6 +3377,31 @@ impl<'t> Collector<'t> {
         if let Some(name) = name {
             self.own_names.insert(name);
             return;
+        }
+        // A forwarded writer needs a graph binding proof. A rebound alias
+        // joins loads from different definitions, so it cannot bound the keys
+        // of this acquisition either. Read-only escapes need neither proof.
+        if self.escape_writes(site) {
+            let (value, parent, _) = Self::consumer(tree, site);
+            let bounded = match parent.map(|id| tree.node(id)) {
+                Some(Node::Call { .. }) => false,
+                Some(Node::Assign {
+                    targets,
+                    value: rhs,
+                    ..
+                }) if *rhs == value && targets.len() == 1 => {
+                    let flow = self.mapping_flow();
+                    flow.scope(targets[0])
+                        .and_then(|scope| flow.scope_bindings.get(&scope))
+                        .and_then(|names| names.get(name_id(tree, targets[0])?))
+                        == Some(&1)
+                }
+                _ => true,
+            };
+            if !bounded {
+                self.reflects_own_namespace(site.node);
+                return;
+            }
         }
         match self.escape_keys(site) {
             None => self.reflects_own_namespace(site.node),
@@ -3445,7 +3524,7 @@ impl<'t> Collector<'t> {
                 _ => site.node,
             },
         };
-        let source_site = Some(tree.source_key(operation));
+        let binding = WriteSite::ImportBinding(tree.source_key(operation));
         let spelled = string_spelling(tree, key);
         let key_source = match (&spelled, key) {
             (Spelling::Unknown | Spelling::OneOf(_), NameArg::Expr(node)) => {
@@ -3465,7 +3544,7 @@ impl<'t> Collector<'t> {
             WriteConstruct::ImportBinding,
             site,
             RecordExtra {
-                source_site,
+                site: Some(binding),
                 key_source,
                 key_bound,
                 ..RecordExtra::default()
@@ -3588,7 +3667,7 @@ fn source_order(row: &WriteRow) -> impl Ord + '_ {
         row.name.as_deref().unwrap_or(""),
         row.construct.name(),
         row.source_owner,
-        row.source_site,
+        row.site,
         row.key_source,
         row.key_bound
             .as_ref()
@@ -3693,7 +3772,7 @@ fn forwarded_mapping_keeps_the_writer_keys_until_an_opaque_use() {
             assert!(effects.iter().any(|effect| match effect {
                 MappingUse::Write(site, _)
                 | MappingUse::Forward(site, _)
-                | MappingUse::Escape(site) => Some(*site) == row.source_site,
+                | MappingUse::Escape(site) => Some(WriteSite::Mapping(*site)) == row.site,
                 MappingUse::Read(..) => false,
             }));
         }

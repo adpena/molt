@@ -1792,6 +1792,25 @@ fn guarded_import_reopens_when_a_binding_or_provider_changes() {
     .unwrap();
     resolver.synchronize(std::slice::from_ref(&entry)).unwrap();
     assert!(reaches(&run(&mut session, &mut resolver, Some(&answer))));
+    fs::write(&provider, "left=1\nright=2\n").unwrap();
+    for (value, expected) in [
+        ("False", false),
+        ("opaque()", true),
+        ("True", false),
+        ("False; spec._initializing = opaque()", true),
+    ] {
+        fs::write(
+            &entry,
+            format!("class Spec: pass\nspec=Spec()\ndef opaque(): return spec\nspec._initializing = {value}\nimport client\n"),
+        )
+        .unwrap();
+        resolver
+            .synchronize(&[entry.clone(), provider.clone()])
+            .unwrap();
+        answer = run(&mut session, &mut resolver, Some(&answer));
+        assert!(!answer.redirects.spec_writers.is_empty());
+        assert_eq!(answer.redirects.redirects("provider"), expected, "{value}");
+    }
     environment.profile().unwrap().finish().unwrap();
     assert!(fs::read_to_string(profile).unwrap().lines().any(|line| {
         let event: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -1965,14 +1984,23 @@ fn initializer_selection_preserves_entry_and_reached_writers() {
 #[test]
 fn a_source_metaclass_reaches_only_what_creation_uses() {
     const FORWARD: &str = "        cls = super().__new__(mcls, name, bases, space, **kwargs)\n        _abc_init(cls)\n        return cls\n";
-    const HEAD: &str = "from entries import _abc_init\nclass Meta(type):\n    def __new__(mcls, name, bases, space, /, **kwargs):\n";
+    const HEAD: &str = "from entries import _abc_init, _abc_register\nclass Meta(type):\n    def __new__(mcls, name, bases, space, /, **kwargs):\n";
     const BODY: &str = "    def method(self): import observed\n";
+    const REGISTER: &str = "    def register(cls, other): return _abc_register(cls, other)\n";
     let forward = format!("{HEAD}{FORWARD}");
     let plain = format!("from meta import Meta\nclass C(metaclass=Meta):\n{BODY}");
     let used = |creation: &str| (format!("{HEAD}{creation}{FORWARD}"), plain.clone());
     let with_meta = |extra: &str| (format!("{forward}{extra}"), plain.clone());
     let with_app = |app: String| (forward.clone(), app);
-    let cases = [
+    let register = |after: &str| {
+        (
+            format!("{forward}{REGISTER}"),
+            format!(
+                "from entries import _abc_register\nfrom meta import Meta\nclass A(metaclass=Meta): pass\nclass C(metaclass=Meta):\n{BODY}{after}"
+            ),
+        )
+    };
+    let mut cases = vec![
         ("forwarded", with_meta(""), false),
         ("instance", with_app(format!("{plain}C()\n")), false),
         (
@@ -2064,6 +2092,190 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
             true,
         ),
         (
+            "metaclass method",
+            (
+                format!("{forward}    def take(cls, other): return other\n"),
+                format!(
+                    "from meta import Meta\nclass C(metaclass=Meta):\n{BODY}C.take(int)\nC.take(str)\n"
+                ),
+            ),
+            false,
+        ),
+        (
+            "receiver a callback restores",
+            (
+                format!("{forward}    def take(cls, other): return other\n"),
+                format!(
+                    "from meta import Meta\nclass C(metaclass=Meta):\n{BODY}kept = C\ndef restore():\n    globals()['C'] = kept\nC.take(int)\nC.take(str)\n"
+                ),
+            ),
+            false,
+        ),
+        (
+            "receiver a callback replaces",
+            with_app(
+                "class D:\n    @staticmethod\n    def take(): import observed\nclass C:\n    @staticmethod\n    def take():\n        global C\n        C = D\nC.take()\nC.take()\n"
+                    .into(),
+            ),
+            true,
+        ),
+        (
+            "metaclass method receiver",
+            (
+                format!(
+                    "{forward}    def take(cls): return vars(cls)['method'](None)\nclass Derived(Meta): pass\n"
+                ),
+                format!("from meta import Derived\nclass C(metaclass=Derived):\n{BODY}C.take()\n"),
+            ),
+            true,
+        ),
+        (
+            "class method receiver",
+            with_app(format!(
+                "class B:\n    @classmethod\n    def take(cls): return vars(cls)['method'](None)\nclass C(B):\n{BODY}C.take()\n"
+            )),
+            true,
+        ),
+        (
+            "other member",
+            with_app(format!(
+                "class C:\n    @staticmethod\n    def other(): return None\n{BODY}C.other()\n"
+            )),
+            false,
+        ),
+        (
+            "registered",
+            register("_abc_register(A, C)\nC.register(int)\n"),
+            false,
+        ),
+        (
+            "registered result",
+            register("made = _abc_register(A, C)\nmade.method(None)\n"),
+            true,
+        ),
+        (
+            "subclass hook argument",
+            (
+                format!("{forward}{REGISTER}"),
+                format!(
+                    "from meta import Meta\nclass A(metaclass=Meta):\n    @classmethod\n    def __subclasshook__(cls, other): return vars(other)['method'](None)\nclass C(metaclass=Meta):\n{BODY}from entries import _abc_register\n_abc_register(A, C)\n"
+                ),
+            ),
+            true,
+        ),
+        (
+            "subclass check argument",
+            (
+                format!(
+                    "{forward}    def __subclasscheck__(cls, other): return vars(other)['method'](None)\n{REGISTER}"
+                ),
+                register("_abc_register(A, C)\n").1,
+            ),
+            true,
+        ),
+        (
+            "constructor",
+            with_app(format!(
+                "class C:\n    def __new__(cls): return super().__new__(cls)\n{BODY}C()\n"
+            )),
+            false,
+        ),
+        (
+            "inherited constructor",
+            with_app(format!(
+                "class B:\n    def __new__(cls): return super().__new__(cls)\nclass C(B):\n    def __new__(cls): return super().__new__(cls)\n{BODY}C()\n"
+            )),
+            false,
+        ),
+        (
+            "constructor of an unknown base",
+            with_app(format!(
+                "import sys\nclass C(getattr(sys, sys.argv[0])):\n    def __new__(cls): return super().__new__(cls)\n{BODY}C()\n"
+            )),
+            true,
+        ),
+        (
+            "constructor of a returned base",
+            with_app(format!(
+                "import sys\ndef pick(): return getattr(sys, sys.argv[0])\nclass C(pick()):\n    def __new__(cls): return super().__new__(cls)\n{BODY}C()\n"
+            )),
+            true,
+        ),
+        (
+            "derived metaclass method",
+            (
+                format!(
+                    "{forward}class Derived(Meta):\n    def __new__(cls, name, bases, space): return super().__new__(cls, name, bases, space)\n    def unused(cls): import observed\n"
+                ),
+                "from meta import Derived\nclass C(metaclass=Derived): pass\n".into(),
+            ),
+            false,
+        ),
+        (
+            "declared read of a class",
+            with_app(
+                "from entries import _abc_init\nclass Flag:\n    @property\n    def __isabstractmethod__(self): import observed\nclass C: flag = Flag()\n_abc_init(C)\n"
+                    .into(),
+            ),
+            true,
+        ),
+        (
+            "own member of a super call",
+            with_app(
+                "class B:\n    def take(self): return None\nclass C(B):\n    def take(self): import observed\n    def use(self): return super().take()\nC().use()\n"
+                    .into(),
+            ),
+            false,
+        ),
+        (
+            "sibling member of a super call",
+            with_app(
+                "class B:\n    def take(self): return None\nclass C(B):\n    def use(self): return super().take()\nclass D(B):\n    def take(self): import observed\nclass E(C, D): pass\nE().use()\n"
+                    .into(),
+            ),
+            true,
+        ),
+        (
+            "constructor of a sibling base",
+            with_app(format!(
+                "import sys\nclass E:\n    def __new__(cls): return super().__new__(cls)\nclass F(getattr(sys, sys.argv[0])): pass\nclass D(E, F):\n{BODY}D()\n"
+            )),
+            true,
+        ),
+        (
+            "constructor class",
+            with_app(format!(
+                "class C:\n    def __new__(cls):\n        vars(cls)['method'](None)\n        return super().__new__(cls)\n{BODY}C()\n"
+            )),
+            true,
+        ),
+        (
+            "constructor base class",
+            with_app(format!(
+                "class B:\n    def __new__(cls):\n        vars(cls)['method'](None)\n        return super().__new__(cls)\nclass C(B):\n    def __new__(cls): return super().__new__(cls)\n{BODY}C()\n"
+            )),
+            true,
+        ),
+        (
+            "constructor base argument",
+            with_app(format!(
+                "class B:\n    def __new__(cls, use): use(None)\nclass C(B):\n    def __new__(cls, use): return super().__new__(cls, use)\n{BODY}C(vars(C)['method'])\n"
+            )),
+            true,
+        ),
+        (
+            "constructor result",
+            with_app(format!(
+                "import sys\nclass C:\n    def __new__(cls):\n        made = super().__new__(cls)\n        use = getattr(sys, sys.argv[0])\n        use(made)\n        return made\n{BODY}C()\n"
+            )),
+            true,
+        ),
+        (
+            "metaclass order",
+            with_meta("    def mro(cls):\n        import observed\n        return super().mro()\n"),
+            true,
+        ),
+        (
             "star binding",
             with_meta("from observed_meta import *\n"),
             true,
@@ -2103,6 +2315,104 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
             false,
         ),
     ];
+    // Only a test against a class runs the checks of its metaclass.
+    let checks = format!(
+        "{forward}{REGISTER}class Checked(Meta):\n    def __new__(cls, name, bases, space): return super().__new__(cls, name, bases, space)\n    def __instancecheck__(cls, value): import observed\n    def __subclasscheck__(cls, other): import observed\n"
+    );
+    for (case, usage, expected) in [
+        ("created only", "", false),
+        ("instance made", "C()\n", false),
+        ("name read", "C.__name__\n", false),
+        ("registering class", "C.register(int)\n", true),
+        ("instance test", "isinstance(1, C)\n", true),
+        ("subclass test", "issubclass(int, C)\n", true),
+        ("registered test", "_abc_register(C, int)\n", true),
+        ("tuple test", "isinstance(1, (int, C))\n", true),
+        (
+            "inherited test",
+            "class D(C): pass\nisinstance(1, D)\n",
+            true,
+        ),
+        (
+            "derived metaclass test",
+            "class Sub(Checked): pass\nclass D(metaclass=Sub): pass\nisinstance(1, D)\n",
+            true,
+        ),
+        ("made test", "isinstance(1, Checked('D', (), {}))\n", true),
+        (
+            "pattern test",
+            "def use(value):\n    match value:\n        case C(): return 1\nuse(1)\n",
+            true,
+        ),
+        (
+            "parameter test",
+            "def use(kind): return isinstance(1, kind)\nuse(C)\n",
+            true,
+        ),
+        (
+            "default test",
+            "def use(kind=C): return isinstance(1, kind)\nuse()\n",
+            true,
+        ),
+        (
+            "returned test",
+            "def kind(): return C\nisinstance(1, kind())\n",
+            true,
+        ),
+        (
+            "closure test",
+            "def outer(kind):\n    def use(): return isinstance(1, kind)\n    return use\nouter(C)()\n",
+            true,
+        ),
+        ("loop test", "for kind in (C,): isinstance(1, kind)\n", true),
+        ("list test", "kinds = [C]\nisinstance(1, kinds[0])\n", true),
+        (
+            "appended test",
+            "kinds = []\nkinds.append(C)\nisinstance(1, kinds[0])\n",
+            true,
+        ),
+        (
+            "dictionary test",
+            "kinds = {}\nkinds['a'] = C\nisinstance(1, kinds['a'])\n",
+            true,
+        ),
+        (
+            "class attribute test",
+            "class Holder: kind = C\nisinstance(1, Holder.kind)\n",
+            true,
+        ),
+        (
+            "instance attribute test",
+            "class Holder: pass\nholder = Holder()\nholder.kind = C\nisinstance(1, holder.kind)\n",
+            true,
+        ),
+        (
+            "constructor test",
+            "class Holder:\n    def __init__(self, kind): self.kind = kind\n    def use(self): return isinstance(1, self.kind)\nHolder(C).use()\n",
+            true,
+        ),
+        (
+            "class of a value test",
+            "def use(value): return isinstance(1, type(value))\nuse(C())\n",
+            true,
+        ),
+        (
+            "class attribute of a value test",
+            "def use(value): return isinstance(1, value.__class__)\nuse(C())\n",
+            true,
+        ),
+    ] {
+        cases.push((
+            case,
+            (
+                checks.clone(),
+                format!(
+                    "from entries import _abc_register\nfrom meta import Checked\nclass C(metaclass=Checked): pass\n{usage}"
+                ),
+            ),
+            expected,
+        ));
+    }
     let target = TargetMinor::Py315;
     let mut wrong = Vec::new();
     for (case, (meta, app), expected) in cases {
@@ -2114,9 +2424,11 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
             ("meta", &meta),
             (
                 "entries",
-                "from _intrinsics import require_intrinsic\n_abc_init = require_intrinsic('molt_abc_init')\n",
+                "from _intrinsics import require_intrinsic\n_abc_init = require_intrinsic('molt_abc_init')\n_abc_register = require_intrinsic('molt_abc_register')\n",
             ),
             ("observed", ""),
+            // A call of an unknown value may copy one.
+            ("copyreg", ""),
             ("answers", "def __getattr__(name): import observed\n"),
             (
                 "observed_meta",
