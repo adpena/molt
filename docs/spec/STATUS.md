@@ -1480,7 +1480,7 @@ regression coverage, not an installed release receipt or other-platform proof.
 ## Compatibility Summary
 
 <!-- GENERATED:compat-summary:start -->
-- Stdlib lowering audit: `785` modules audited; `16` intrinsic-backed; `34` intrinsic-partial; `0` intrinsic-support; `735` python-compiled; `0` stub; `0` policy-gate.
+- Stdlib lowering audit: `786` modules audited; `16` intrinsic-backed; `35` intrinsic-partial; `0` intrinsic-support; `735` python-compiled; `0` stub; `0` policy-gate.
 - Platform availability metadata: `66` modules with explicit availability notes; `41` WASI-blocked; `37` Emscripten-blocked in CPython docs.
 - Deep evidence: see the stdlib intrinsics audit and platform availability matrices under `docs/spec/areas/compat/surfaces/stdlib/`.
 <!-- GENERATED:compat-summary:end -->
