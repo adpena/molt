@@ -613,11 +613,9 @@ impl<'a> Evaluator<'a> {
             let decorator = self.expression(results, expression);
             let mut wrappers = Vec::new();
             if function {
-                // A decorator that is not a proven wrapper receives the
-                // function as an argument to unknown code, and may still be
-                // `classmethod` or `staticmethod`: its successful builtin path
-                // publishes a descriptor that holds the function
-                // (`_possible_function_wrappers`).
+                // An unknown decorator may call the function immediately.
+                // A source decorator receives it through the application
+                // row below. Its body decides whether to call or hold it.
                 let data = results.get(subject);
                 let escaped: Vec<Deferred> = results
                     .keys(data.exposed_source_origins)
@@ -628,7 +626,18 @@ impl<'a> Evaluator<'a> {
                         argument_call: None,
                     })
                     .collect();
-                self.record_operation(definition, escaped);
+                if let Some(group) = GuardedRows::activation_group(results, decorator) {
+                    self.guarded_rows
+                        .entry(definition)
+                        .or_default()
+                        .push(GuardedRows {
+                            group,
+                            opaque: escaped,
+                            owned: Vec::new(),
+                        });
+                } else {
+                    self.record_operation(definition, escaped);
+                }
                 let origins = results.keys(results.get(subject).source_origins).to_vec();
                 for (identity, kind) in [
                     (
@@ -671,10 +680,7 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             callees.sort();
-            let site = SourceKey {
-                kind: SourceKind::DecoratorApply,
-                ..self.tree.source_key(expression)
-            };
+            let site = decorator_application(self.tree, expression);
             let data = results.get(subject);
             let mut direct = results.keys(data.source_origins).to_vec();
             let mut exposed = results.keys(data.exposed_source_origins).to_vec();

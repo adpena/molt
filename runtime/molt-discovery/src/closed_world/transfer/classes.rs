@@ -17,7 +17,7 @@ impl<'a> Evaluator<'a> {
         definition: NodeId,
     ) -> (ResultId, Vec<Deferred>, bool) {
         let mut records = Vec::new();
-        use crate::facts::result::{DEFAULT_CONSTRUCTOR, DEFAULT_INIT_SUBCLASS};
+        use crate::facts::result::{DEFAULT_CONSTRUCTOR, DEFAULT_INIT_SUBCLASS, NATIVE_CLASS};
         let Node::ClassDef {
             bases,
             keywords,
@@ -62,7 +62,9 @@ impl<'a> Evaluator<'a> {
                 )
                 .all(|(&argument, identities)| {
                     identities == Some(&object)
-                        || results.get(argument).class_call_proofs & DEFAULT_INIT_SUBCLASS != 0
+                        || results.get(argument).class_call_proofs
+                            & (DEFAULT_INIT_SUBCLASS | NATIVE_CLASS)
+                            != 0
                 });
         let argument_data: Vec<crate::facts::result::ResultData> = arguments
             .iter()
@@ -325,7 +327,11 @@ impl<'a> Evaluator<'a> {
         }
         let mut class_call_proofs = 0;
         if plain_creation {
-            if constructors.is_empty() {
+            // A native base other than `object` has its own constructor.
+            let native_base = argument_data
+                .iter()
+                .any(|data| data.class_call_proofs & NATIVE_CLASS != 0);
+            if constructors.is_empty() && !native_base {
                 class_call_proofs |= DEFAULT_CONSTRUCTOR;
             }
             if lookup("__init_subclass__").is_none() {
@@ -503,7 +509,7 @@ impl<'a> Evaluator<'a> {
         definition: NodeId,
         function: ResultId,
     ) -> Option<Fact> {
-        if !self.inert_decorations.contains(&definition) {
+        if !self.inert_wrappers.contains(&definition) {
             return None;
         }
         let Node::FunctionDef { decorator_list, .. } = self.tree.node(definition) else {
@@ -516,7 +522,20 @@ impl<'a> Evaluator<'a> {
             .find(|identity| identity.mask() == constructor)
             .and_then(crate::catalog_generated::builtin_return_capture)?;
         let owner = self.tree.source_key(decorator);
-        let origins = results.keys(results.get(function).source_origins).to_vec();
+        Some(self.wrapper_value(results, owner, wrapper, protocol, function))
+    }
+
+    /// The wrapper `owner` creates over `held`: its element reads `held`
+    /// through the wrapper's protocol, and holding it runs nothing.
+    pub(super) fn wrapper_value(
+        &mut self,
+        results: &mut Results,
+        owner: SourceKey,
+        wrapper: PythonIdentity,
+        protocol: ElementProtocol,
+        held: ResultId,
+    ) -> Fact {
+        let origins = results.keys(results.get(held).source_origins).to_vec();
         let read = ElementRead {
             source: owner,
             protocol,
@@ -528,11 +547,63 @@ impl<'a> Evaluator<'a> {
         fields.source_origins = results.intern_keys(vec![owner]);
         fields.deferred_complete = true;
         fields.evaluation_required = true;
-        Some(Fact {
+        Fact {
             effects: NO_EFFECTS,
             identities: wrapper.mask(),
             result: results.make(fields),
-        })
+        }
+    }
+
+    /// The same wrapper from a call, `classmethod(X)`: it holds `X` and
+    /// neither calls nor publishes it. Only a class or function statement's
+    /// own value, or a native class, is known to be the whole operand; any
+    /// other operand keeps the general call.
+    pub(super) fn wrapper_call(
+        &mut self,
+        results: &mut Results,
+        node: NodeId,
+        wrapper: PythonIdentity,
+        protocol: ElementProtocol,
+        operand: Fact,
+    ) -> Option<CallSemantics> {
+        use crate::effects_generated::{
+            PYTHON_EFFECT_ALLOCATES as ALLOCATES,
+            PYTHON_EFFECT_EXECUTES_ARBITRARY_PYTHON as EXECUTES_ARBITRARY_PYTHON,
+            PYTHON_EFFECT_INVOKES_DESCRIPTOR as INVOKES_DESCRIPTOR, PYTHON_EFFECT_RAISES as RAISES,
+            PYTHON_EFFECT_READS_OBJECT_STATE as READS_OBJECT_STATE,
+        };
+        use crate::facts::result::NATIVE_CLASS;
+        let data = results.get(operand.result).clone();
+        let native = data.class_call_proofs & NATIVE_CLASS != 0;
+        if protocol == ElementProtocol::Property {
+            // An instance read calls what a property holds.
+            return None;
+        }
+        let source = data.source_origins != results.empty_keys
+            && (operand.identities == PythonIdentity::USER_CLASS.mask()
+                || operand.identities == PythonIdentity::USER_FUNCTION.mask());
+        if !native && !source {
+            return None;
+        }
+        let owner = self.tree.source_key(node);
+        let fact = self.wrapper_value(results, owner, wrapper, protocol, operand.result);
+        // `functools_wraps` (funcobject.c) copies four attributes of the
+        // operand. `type` and `function` answer them; only a `__doc__` with
+        // its own `__get__` runs source, and the class creation or the store
+        // that bound such an object already published it.
+        let hooks = data
+            .attribute_hooks
+            .map(|hooks| results.deferred_set(hooks).to_vec());
+        let mut effects = ALLOCATES | READS_OBJECT_STATE | RAISES;
+        if !native && hooks.as_ref().is_none_or(|hooks| !hooks.is_empty()) {
+            effects |= INVOKES_DESCRIPTOR | EXECUTES_ARBITRARY_PYTHON;
+        }
+        let mut semantics = CallSemantics::of(fact, effects);
+        semantics.deferred = hooks.unwrap_or_default();
+        semantics.protocol = Some(ArgumentSet::EMPTY);
+        semantics.retained = ArgumentSet::ALL;
+        semantics.projected = true;
+        Some(semantics)
     }
 
     /// `_deferred_function_result`: a function object is the source of its

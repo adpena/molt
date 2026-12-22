@@ -363,6 +363,19 @@ pub(super) fn update(
     profile: Option<&molt_ir::backend_environment::ProfileStream>,
 ) -> Result<bool, String> {
     let mut changed = false;
+    if !seed {
+        // Each initializer contributes its star sites once. A reached
+        // redirect invalidates the provider's export table, or the return
+        // edge into the current reader. Keep even empty rows so the next
+        // initializer pass clears stale answers in the callback policy.
+        for (reader, sites) in &mut stage.star_readers {
+            let before = sites.len();
+            sites.retain(|(_, provider)| {
+                !redirects.redirects(provider) && !redirects.redirects(reader)
+            });
+            changed |= sites.len() != before;
+        }
+    }
     for name in readers {
         let reader = &stage.sources[&name].input;
         let mut approved = Vec::new();

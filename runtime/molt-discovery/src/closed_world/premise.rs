@@ -30,6 +30,9 @@ pub struct CallbackWritable {
     stars: Option<Arc<[(crate::SourceKey, StarExports)]>>,
     successful_imports: Option<Arc<[BlockId]>>,
     foreign: Option<HashSet<LocalSymbol>>,
+    /// Whether reached code may write a frame's locals through the frame.
+    /// `true` until the graph answers.
+    frame_locals: bool,
 }
 
 /// Exact export lists override the normal exclusion of private names.
@@ -68,6 +71,7 @@ impl CallbackWritable {
         stars: None,
         successful_imports: None,
         foreign: None,
+        frame_locals: true,
     };
 
     /// Build the set from a premise's parts.
@@ -93,7 +97,15 @@ impl CallbackWritable {
             stars: None,
             successful_imports: None,
             foreign: foreign.map(|names| names.iter().copied().collect()),
+            frame_locals: true,
         }
+    }
+
+    /// Whether the graph holds a writer of frame locals.
+    #[must_use]
+    pub fn with_frame_locals_writer(mut self, writer: bool) -> Self {
+        self.frame_locals = writer;
+        self
     }
 
     /// Resolve a graph premise against a source-owned, immutable name table.
@@ -196,6 +208,9 @@ impl CallbackWritable {
                 .as_ref()
                 .is_none_or(|foreign| foreign.contains(&name)),
             (_, CallbackQuestion::ForeignUnrestricted) => self.foreign.is_none(),
+            // An unresolved reflection of the namespace builtins is a write
+            // of any name and leaves `foreign` open.
+            (_, CallbackQuestion::FrameLocals) => self.frame_locals || self.foreign.is_none(),
             (CallbackWrites::All, CallbackQuestion::ExplicitSlot(_))
             | (CallbackWrites::Bounded { .. }, CallbackQuestion::Unrestricted) => false,
             (CallbackWrites::All, _) => true,
@@ -222,6 +237,7 @@ enum CallbackQuestion {
     ExplicitSlot(LocalSymbol),
     Unrestricted,
     ForeignUnrestricted,
+    FrameLocals,
 }
 
 /// Answers consumed by one local evaluation under a fixed tree/interner.
@@ -257,7 +273,8 @@ impl PolicyReads {
                 CallbackQuestion::ReentrantImport(_)
                 | CallbackQuestion::ImportSucceeded(_)
                 | CallbackQuestion::Unrestricted
-                | CallbackQuestion::ForeignUnrestricted => None,
+                | CallbackQuestion::ForeignUnrestricted
+                | CallbackQuestion::FrameLocals => None,
             })
     }
 
@@ -328,6 +345,11 @@ impl<'a> PolicyReader<'a> {
             name,
             names.get(name).starts_with('_'),
         ))
+    }
+
+    /// Whether code outside a frame may write its locals.
+    pub(super) fn writes_frame_locals(self) -> bool {
+        self.read(CallbackQuestion::FrameLocals)
     }
 
     pub(super) fn import_succeeded(self, block: BlockId) -> bool {

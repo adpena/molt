@@ -34,6 +34,8 @@ pub(super) enum Value {
     /// a distinct use, including its binding and site-local operands.
     Member(MemberDispatch),
     Bound(MemberDispatch),
+    /// What subscribing this class calls: its `__class_getitem__`.
+    ClassItem(Callable),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Use {

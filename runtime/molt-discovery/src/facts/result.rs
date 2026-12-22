@@ -200,6 +200,14 @@ pub struct Deferred {
 /// `ClassCallProof` bits.
 pub const DEFAULT_CONSTRUCTOR: u8 = 1;
 pub const DEFAULT_INIT_SUBCLASS: u8 = 2;
+/// The value is a class the runtime itself defines: its metaclass is `type`
+/// and it inherits `object.__init_subclass__`.
+pub const NATIVE_CLASS: u8 = 4;
+/// The value's type is a [`NATIVE_CLASS`].
+pub const NATIVE_INSTANCE: u8 = 8;
+/// The proofs a write to the class may end. Python code can write neither a
+/// native class nor the type of a native value.
+pub const MUTABLE_CLASS_PROOFS: u8 = DEFAULT_CONSTRUCTOR | DEFAULT_INIT_SUBCLASS;
 
 pub type KeySet = Id<Box<[SourceKey]>>;
 pub type DeferredSet = Id<Box<[Deferred]>>;

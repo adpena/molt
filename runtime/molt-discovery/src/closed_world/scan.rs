@@ -31,7 +31,7 @@ use crate::closed_world::scope::{ScopeId, ScopeKind};
 use crate::closed_world::table::ModuleTable;
 use crate::closed_world::transfer::{
     LoaderImportAnchor, MemberCall, ModuleEvaluation, SourceAttribute, SourceCall, SourceClass,
-    SourceElement, is_loaded,
+    SourceElement, decorator_application, is_loaded,
 };
 use crate::facts::result::DemandPhase;
 use crate::tree::{Node, NodeId, SourceKey, Tree};
@@ -825,16 +825,29 @@ pub fn scan_unit(
         unit == ScanUnit::Module,
         table.scopes.annotation_execution,
     );
-    let reachable_calls = regions.iter().filter_map(|&(site, phase)| {
-        if phase == RegionPhase::Evaluate
-            && executed.contains(&site)
-            && let Node::Call { func, .. } = tree.node(site)
-        {
-            Some((site, *func))
-        } else {
-            None
+    let mut calls = Vec::new();
+    for &(node, phase) in &regions {
+        match tree.node(node) {
+            Node::Call { func, .. }
+                if phase == RegionPhase::Evaluate && executed.contains(&node) =>
+            {
+                calls.push((node, *func));
+                out.reached_call_sites.push(tree.source_key(node));
+            }
+            // Applying a decorator is a call even for a bare name.
+            Node::ClassDef { decorator_list, .. } | Node::FunctionDef { decorator_list, .. }
+                if !decorator_list.is_empty() && executed.contains(&node) =>
+            {
+                out.reached_call_sites.extend(
+                    decorator_list
+                        .iter()
+                        .map(|&expression| decorator_application(tree, expression)),
+                );
+            }
+            _ => {}
         }
-    });
+    }
+    let reachable_calls = calls.iter().copied();
     for (site, func) in reachable_calls.clone() {
         if let Node::Call { args, keywords, .. } = tree.node(site)
             && let [arg] = args.as_slice()
@@ -857,10 +870,6 @@ pub fn scan_unit(
             out.unary_invocations.push((tree.source_key(site), effect));
         }
     }
-    out.reached_call_sites = reachable_calls
-        .clone()
-        .map(|(site, _)| tree.source_key(site))
-        .collect();
     out.reached_call_sites.sort_unstable();
     out.reached_call_sites.dedup();
     if unit == ScanUnit::Module {

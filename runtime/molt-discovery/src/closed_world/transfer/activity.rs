@@ -110,7 +110,7 @@ impl<'a> Evaluator<'a> {
             return false;
         }
         if kind != EffectKind::Import {
-            return !self.inert_decorations.contains(&node);
+            return !self.inert_wrappers.contains(&node);
         }
         let canonical_before = self.canonical_imports_available(at);
         match self.tree.node(node) {
@@ -209,12 +209,20 @@ impl<'a> Evaluator<'a> {
         let (bases, keywords) = (bases.clone(), keywords.clone());
         let object = PythonIdentity::BUILTIN_OBJECT.mask();
         let mut base_identities = Vec::with_capacity(bases.len());
+        let mut native_bases = Vec::with_capacity(bases.len());
         for base in &bases {
-            base_identities.push(if matches!(self.tree.node(*base), Node::Starred { .. }) {
-                None
+            let (identities, native) = if matches!(self.tree.node(*base), Node::Starred { .. }) {
+                (None, false)
             } else {
-                Some(self.expression(results, *base).identities)
-            });
+                let fact = self.expression(results, *base);
+                let proofs = results.get(fact.result).class_call_proofs;
+                (
+                    Some(fact.identities),
+                    proofs & crate::facts::result::NATIVE_CLASS != 0,
+                )
+            };
+            base_identities.push(identities);
+            native_bases.push(native);
         }
         let native_root =
             bases.is_empty() || (bases.len() == 1 && base_identities[0] == Some(object));
@@ -231,8 +239,9 @@ impl<'a> Evaluator<'a> {
         bases
             .iter()
             .zip(&base_identities)
-            .all(|(base, identities)| {
-                *identities == Some(object) || self.plain_class_value(results, *base)
+            .zip(&native_bases)
+            .all(|((base, identities), native)| {
+                *identities == Some(object) || *native || self.plain_class_value(results, *base)
             })
     }
 
@@ -369,6 +378,45 @@ impl<'a> Evaluator<'a> {
             }
         }
         true
+    }
+
+    /// Whether a class-namespace access at `at` may meet a custom mapping,
+    /// or a key a callback added since the body began. A callback holds the
+    /// body's own dictionary only through a frame whose locals it writes, or
+    /// when the body itself reflects its namespace.
+    pub(super) fn class_namespace_open(&self, at: EventRef) -> bool {
+        self.dynamic_namespace
+            || (self.tainted_locally_before(at)
+                && (self.reflects_class_namespace || self.callback.writes_frame_locals()))
+    }
+
+    /// Whether the body names a builtin that yields or runs code in the
+    /// calling frame's namespace. An alias of one is a reflection the
+    /// namespace graph reports (`escaped_namespace_builtin`).
+    pub(super) fn body_reflects_namespace(&self) -> bool {
+        const READERS: IdentityMask = LOCALS_READER_CALL_IDENTITIES
+            .union(PythonIdentity::BUILTIN_EVAL.mask())
+            .union(PythonIdentity::BUILTIN_EXEC.mask());
+        self.table.graphs[self.scope.index()]
+            .cfg()
+            .blocks
+            .iter()
+            .flat_map(|block| &block.events)
+            .any(|event| {
+                let Event::Effect { node, .. } = event else {
+                    return false;
+                };
+                let Node::Call { func, .. } = self.tree.node(*node) else {
+                    return false;
+                };
+                let (Node::Name { id: name, .. } | Node::Attribute { attr: name, .. }) =
+                    self.tree.node(*func)
+                else {
+                    return false;
+                };
+                molt_python_identity::builtin_identity(name)
+                    .is_some_and(|(identity, _)| identity.mask().intersects(READERS))
+            })
     }
 
     /// Whether a callback may have run in this body before event `at`.

@@ -80,6 +80,9 @@ impl MemberKind {
     }
 }
 
+/// The hook of a class subscription.
+const CLASS_GETITEM: &str = "__class_getitem__";
+
 /// What binds a callee's first parameter at a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Binding {
@@ -1087,7 +1090,11 @@ impl SourceDemands {
             implicit: class
                 .defined
                 .iter()
-                .filter_map(|(name, key)| crate::namespace_summary::is_dunder(name).then_some(*key))
+                .filter(|(name, _)| {
+                    // Only a subscription runs it (`subscribe_class`).
+                    crate::namespace_summary::is_dunder(name) && &**name != CLASS_GETITEM
+                })
+                .map(|(_, key)| *key)
                 .collect(),
             defined,
             open: class.open,
@@ -1768,12 +1775,16 @@ impl SourceDemands {
                 return;
             }
             (MemberKind::ClassMethod | MemberKind::StaticMethod, usage) => {
-                // A descriptor stands for the functions it holds: a call
-                // invokes them with its binding; any other use reaches them.
+                // A descriptor stands for what it holds: a call invokes a
+                // function with its binding; any other use reaches it.
                 let Some((binding, functions)) = self.descriptors.get(&origin).cloned() else {
                     return;
                 };
                 for function in functions {
+                    if self.origin_kind(function.0, function.1) == MemberKind::Class {
+                        self.use_held_class(function, usage);
+                        continue;
+                    }
                     match usage {
                         Use::Invoke(site) => {
                             self.invoke(site, function, binding, true, members.declarations);
@@ -1819,6 +1830,8 @@ impl SourceDemands {
                         | DemandPhase::Mutate
                 ) {
                     self.expose_class(members, origin, demand.phase);
+                } else if demand.phase == DemandPhase::ClassSubscription {
+                    self.subscribe_class(origin);
                 }
                 if demand.phase != DemandPhase::Read {
                     self.make_live(members, origin);
@@ -2312,6 +2325,51 @@ impl SourceDemands {
         }
     }
 
+    /// A use of a descriptor that holds a class. The native wrapper calls
+    /// what it holds when it is called and hands it out when it is exposed.
+    /// Holding, binding or releasing the wrapper does not run the class. The
+    /// binding shifts the constructor's arguments, so a call exposes the
+    /// class instead of adding a construction with known operands.
+    fn use_held_class(&mut self, class: Callable, usage: Use) {
+        let runs = match usage {
+            Use::Invoke(_) | Use::InvokeBound(_) | Use::Dispatch(_) => true,
+            Use::Demand(demand) => matches!(
+                demand.phase,
+                DemandPhase::Call
+                    | DemandPhase::Class
+                    | DemandPhase::Escape
+                    | DemandPhase::Expose
+                    | DemandPhase::OpaqueArgument
+            ),
+            _ => false,
+        };
+        if runs {
+            self.expose_stored(class);
+        }
+    }
+
+    /// `C[item]` calls the `__class_getitem__` that `C`, a base or its
+    /// metaclass supplies. A subscription of `C` or an opaque holder of `C`
+    /// can run it; constructing `C` cannot.
+    fn subscribe_class(&mut self, origin: Callable) {
+        let target = Value::ClassItem(origin);
+        let name = self.names.intern(CLASS_GETITEM);
+        let select = self.select(name, target);
+        self.flow
+            .register(Value::Source(origin.0, origin.1), Use::Select(select));
+        self.flow.register(
+            target,
+            Use::Demand(OpenDemand {
+                module: origin.0,
+                source: origin.1,
+                phase: DemandPhase::Expose,
+                argument_count: None,
+                enclosing_owner: None,
+                argument_call: None,
+            }),
+        );
+    }
+
     /// Only an opaque consumer can select an arbitrary member. Losing
     /// precision after an earlier construction must still wake its methods.
     fn expose_class(&mut self, members: &Members<'_, '_>, origin: Callable, phase: DemandPhase) {
@@ -2320,6 +2378,7 @@ impl SourceDemands {
             return;
         }
         self.unfollowed.insert(origin, phase);
+        self.subscribe_class(origin);
         if let Some(class) = self.classes.get(&origin) {
             for &source in &class.definitions {
                 if members.declarations.contains_key(&(origin.0, source)) {
@@ -2375,6 +2434,33 @@ impl SourceDemands {
                             arguments: Vec::new(),
                         },
                     ));
+                }
+            }
+        }
+        // A member descriptor may hold a function or class that the body
+        // names but does not define.
+        for &descriptor in class
+            .members
+            .iter()
+            .flat_map(|member| member.origins.iter().flatten())
+        {
+            let Some((binding, held)) = self.descriptors.get(&(module, descriptor)).cloned() else {
+                continue;
+            };
+            for function in held {
+                if class.definitions.binary_search(&function.1).is_ok() {
+                    continue;
+                }
+                if binding == Binding::Class
+                    && let Some(declaration) = members.declarations.get(&function)
+                    && let Some(&receiver) = declaration.positional.first()
+                {
+                    self.flow
+                        .publish(Value::Source(function.0, receiver), origin);
+                }
+                if class.open {
+                    // Unknown creation code receives the namespace.
+                    self.expose_stored((module, descriptor));
                 }
             }
         }

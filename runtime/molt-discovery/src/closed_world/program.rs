@@ -2535,6 +2535,13 @@ ref()",
     }
 
     fn closed_demands(texts: &[(&str, &str)]) -> DemandDiscovery {
+        demands_with_activation(texts, None)
+    }
+
+    fn demands_with_activation(
+        texts: &[(&str, &str)],
+        opaque: Option<&[SourceKey]>,
+    ) -> DemandDiscovery {
         let callback = closed_callback();
         let policy = premise_policy(&callback);
         let sources: Vec<_> = texts
@@ -2552,12 +2559,42 @@ ref()",
                     is_package: false,
                 },
                 policy: &policy,
-                opaque_activation_sources: None,
+                opaque_activation_sources: opaque,
             })
             .collect();
         ProgramScanCache::default()
             .discover_demands(&modules, &[ENTRY])
             .unwrap()
+    }
+
+    #[test]
+    fn decorator_activation_follows_the_function_argument() {
+        let texts = [
+            (
+                "entry",
+                concat!(
+                    "def hold(fn):\n",
+                    "    import applied\n",
+                    "    def later(): return fn()\n",
+                    "    return later\n",
+                    "def invoke(fn):\n",
+                    "    fn()\n",
+                    "    return fn\n",
+                    "@hold\n",
+                    "def unused(): import dormant\n",
+                    "@invoke\n",
+                    "def immediate(): import called\n",
+                ),
+            ),
+            ("applied", ""),
+            ("dormant", ""),
+            ("called", ""),
+        ];
+        let graph = demands_with_activation(&texts, Some(&[]));
+        assert!(graph.modules.contains_key(&ModuleId(1)));
+        assert!(!graph.modules.contains_key(&ModuleId(2)));
+        assert!(graph.modules.contains_key(&ModuleId(3)));
+        assert!(closed_demands(&texts).modules.contains_key(&ModuleId(2)));
     }
 
     #[test]
@@ -2623,6 +2660,94 @@ ref()",
             );
             let answer = closed_demands(&[("app", &text), ("observed", "")]);
             assert_eq!(answer.modules.contains_key(&ModuleId(1)), escapes, "{info}");
+        }
+    }
+
+    /// `classmethod(X)` holds `X`. Only a call through the wrapper, a class
+    /// subscription or an opaque holder runs what it holds.
+    #[test]
+    fn a_descriptor_runs_the_class_it_holds_only_when_it_is_called() {
+        let callback = closed_callback();
+        let policy = UnitPolicy {
+            native_class_preparation: true,
+            ..premise_policy(&callback)
+        };
+        let owner = "class Owner:\n    item = classmethod(Held)\n    plain = staticmethod(Held)\n    \
+                     __class_getitem__ = classmethod(Held)\n";
+        let method = "class Owner:\n    def __class_getitem__(cls, item): import observed\n";
+        for (body, usage, runs) in [
+            (owner, "Owner()", false),
+            (owner, "class Sub(Owner):\n    pass\nSub()", false),
+            (owner, "Owner[int]", true),
+            (owner, "class Sub(Owner):\n    pass\nSub[int]", true),
+            (owner, "Owner.item()", true),
+            (owner, "Owner().plain()", true),
+            (owner, "import opaque\nopaque.call(Owner)", true),
+            (method, "Owner()", false),
+            (method, "Owner[int]", true),
+        ] {
+            let text = format!(
+                "class Held:\n    def __new__(cls, *args): import observed\n{body}{usage}\n"
+            );
+            let sources = [text.as_str(), ""].map(|text| {
+                Arc::new(ProgramSource::parse(text, TargetMinor::from_minor(12).unwrap()).unwrap())
+            });
+            let modules = [("app", 0), ("observed", 1)].map(|(name, index)| ProgramModule {
+                name,
+                source: &sources[index],
+                context: ModuleContext {
+                    module_name: Some(name),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            });
+            let answer = ProgramScanCache::default()
+                .discover_demands(&modules, &[ModuleId(0)])
+                .unwrap();
+            assert_eq!(answer.modules.contains_key(&ModuleId(1)), runs, "{usage}");
+        }
+    }
+
+    /// A callback in a class body cannot reach the body's dictionary unless
+    /// code writes a frame's locals or the body hands its namespace out.
+    #[test]
+    fn a_callback_reaches_a_class_namespace_only_through_its_frame() {
+        for (call, writer, runs) in [
+            ("hook.run()", false, false),
+            ("hook.run()", true, true),
+            ("hook.run(locals())", false, true),
+            ("hook.run(vars())", false, true),
+        ] {
+            let callback = closed_callback().with_frame_locals_writer(writer);
+            let policy = UnitPolicy {
+                native_class_preparation: true,
+                ..premise_policy(&callback)
+            };
+            let text = format!(
+                "import hook\nclass Owner:\n    {call}\n    def method(self): import observed\n"
+            );
+            let sources = [text.as_str(), ""].map(|text| {
+                Arc::new(ProgramSource::parse(text, TargetMinor::from_minor(12).unwrap()).unwrap())
+            });
+            let modules = [("app", 0), ("observed", 1)].map(|(name, index)| ProgramModule {
+                name,
+                source: &sources[index],
+                context: ModuleContext {
+                    module_name: Some(name),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            });
+            let answer = ProgramScanCache::default()
+                .discover_demands(&modules, &[ModuleId(0)])
+                .unwrap();
+            assert_eq!(
+                answer.modules.contains_key(&ModuleId(1)),
+                runs,
+                "{call} {writer}"
+            );
         }
     }
 

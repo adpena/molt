@@ -309,18 +309,10 @@ impl<'a> Evaluator<'a> {
         // A call of proven source functions hands its arguments to the
         // call/formal graph unless the unit's premise makes one of those
         // functions' activation opaque: the unit chooses (`GuardedRows`).
-        let activation_group: Option<Vec<SourceKey>> = (protocol.is_none()
-            && callee.identities == PythonIdentity::USER_FUNCTION.mask())
-        .then(|| results.keys(callee_data.source_origins).to_vec())
-        .filter(|origins| {
-            !origins.is_empty()
-                && origins.iter().all(|origin| {
-                    matches!(
-                        origin.kind,
-                        SourceKind::FunctionDef | SourceKind::AsyncFunctionDef | SourceKind::Lambda
-                    )
-                })
-        });
+        let activation_group = protocol
+            .is_none()
+            .then(|| GuardedRows::activation_group(results, callee))
+            .flatten();
         let truth_test = callee.identities == PythonIdentity::BUILTIN_BOOL.mask()
             && semantics.specialization_valid
             && published.len() == 1;

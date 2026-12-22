@@ -98,6 +98,14 @@ impl<'a> Evaluator<'a> {
             }
             return semantics;
         }
+        if plain_arguments
+            && let [operand] = arguments
+            && let Some((wrapper, protocol)) =
+                exact_callee.and_then(crate::catalog_generated::builtin_return_capture)
+            && let Some(semantics) = self.wrapper_call(results, node, wrapper, protocol, *operand)
+        {
+            return semantics;
+        }
         let shaped = Self::shape_arguments(self.tree, args, keywords, arguments);
         if let Some((_, method)) = globals_keyed_call(self.tree, node)
             && let Some(fact) = self.globals_keyed_result(results, node, method, arguments)
@@ -357,7 +365,17 @@ impl<'a> Evaluator<'a> {
         if exact_callee == Some(PythonIdentity::BUILTIN_TYPE) && one_plain_argument {
             // `type(x)` reads the class edge of `x`'s header: it runs no
             // Python, cannot fail, and neither calls nor publishes `x`.
-            let mut semantics = CallSemantics::of(other(results), NO_EFFECTS);
+            use crate::facts::result::{Kind, NATIVE_CLASS, NATIVE_INSTANCE};
+            let operand = results.get(arguments[0].result);
+            let native =
+                operand.kind != Kind::Unknown || operand.class_call_proofs & NATIVE_INSTANCE != 0;
+            let mut class = other(results);
+            if native {
+                let mut fields = results.fields_of(class.result);
+                fields.class_call_proofs = NATIVE_CLASS;
+                class.result = results.make(fields);
+            }
+            let mut semantics = CallSemantics::of(class, NO_EFFECTS);
             semantics.protocol = Some(ArgumentSet::EMPTY);
             return semantics;
         }

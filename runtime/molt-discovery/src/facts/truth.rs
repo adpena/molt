@@ -15,7 +15,8 @@ use crate::value::{PyInt, Scalar};
 use molt_python_identity::{IdentityMask, PythonIdentity};
 
 use super::result::{
-    DeferredSet, Fields, Item, Items, Kind, KindSet, ResultData, ResultId, Results,
+    DeferredSet, Fields, Item, Items, Kind, KindSet, MUTABLE_CLASS_PROOFS, ResultData, ResultId,
+    Results,
 };
 
 /// Bounds checked before allocation: beyond them a fold forgets the
@@ -538,9 +539,11 @@ impl Results {
                     } else {
                         self.publication_shallow(current)
                     };
-                    if expire_mutable_elements && self.get(published).class_call_proofs != 0 {
+                    if expire_mutable_elements
+                        && self.get(published).class_call_proofs & MUTABLE_CLASS_PROOFS != 0
+                    {
                         let mut fields = self.fields_of(published);
-                        fields.class_call_proofs = 0;
+                        fields.class_call_proofs &= !MUTABLE_CLASS_PROOFS;
                         published = self.make(fields);
                     }
                     published_results.insert(identity, published);

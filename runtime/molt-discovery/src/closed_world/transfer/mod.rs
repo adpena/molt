@@ -344,6 +344,26 @@ struct GuardedRows {
     owned: Vec<Deferred>,
 }
 
+impl GuardedRows {
+    /// An ordinary call and an implicit decorator application hand their
+    /// operands to the same formal slots. Only a complete group of source
+    /// functions can replace the opaque exposure at this boundary.
+    fn activation_group(results: &Results, callee: Fact) -> Option<Vec<SourceKey>> {
+        if callee.identities != PythonIdentity::USER_FUNCTION.mask() {
+            return None;
+        }
+        let origins = results.keys(results.get(callee.result).source_origins);
+        (!origins.is_empty()
+            && origins.iter().all(|origin| {
+                matches!(
+                    origin.kind,
+                    SourceKind::FunctionDef | SourceKind::AsyncFunctionDef | SourceKind::Lambda
+                )
+            }))
+        .then(|| origins.to_vec())
+    }
+}
+
 /// One class statement's creation and the inputs it was made from.
 #[derive(Clone)]
 struct ClassCreation {
@@ -580,8 +600,10 @@ struct SolvedScope {
     /// For a class body: its namespace comes from an unproven `__prepare__`
     /// (`dynamic_class_namespace`), so every lookup it owns may call.
     dynamic_namespace: bool,
-    /// Decorated definitions whose decoration runs no code.
-    inert_decorations: std::collections::BTreeSet<NodeId>,
+    /// The class body names a reader of its own namespace.
+    reflects_class_namespace: bool,
+    /// Decorated definitions and calls that wrap their operand and run no code.
+    inert_wrappers: std::collections::BTreeSet<NodeId>,
     /// Conversion sites whose solved operand rules out Python dispatch
     /// and a finalizer when the temporary reference is released.
     inert_truth_conversions: HashSet<EventRef>,
@@ -921,7 +943,8 @@ impl<'a> Evaluator<'a> {
                 entry_tainted,
                 tainted_local: vec![false; graph.cfg().blocks.len()],
                 dynamic_namespace: false,
-                inert_decorations: std::collections::BTreeSet::new(),
+                reflects_class_namespace: false,
+                inert_wrappers: std::collections::BTreeSet::new(),
                 inert_truth_conversions: HashSet::new(),
                 parameter_defaults: HashMap::new(),
                 enclosing_facts: HashMap::new(),
@@ -999,12 +1022,12 @@ impl<'a> Evaluator<'a> {
             self.guarded_rows.clear();
             self.solve_activity();
             self.solve_values(results);
-            let inert = self.inert_decorations(results);
+            let inert = self.inert_wrappers(results);
             let truth_changed = self.refine_truth_activity(results);
-            if inert == self.inert_decorations && !truth_changed {
+            if inert == self.inert_wrappers && !truth_changed {
                 break;
             }
-            self.inert_decorations = inert;
+            self.inert_wrappers = inert;
             self.active.clear();
             self.memo.fill(None);
         }
@@ -1020,19 +1043,43 @@ impl<'a> Evaluator<'a> {
     /// runs no code when applied (`_fresh_function_wrapper_result`): one
     /// exact `property`, `classmethod` or `staticmethod` on a plain `def`
     /// whose defaults are literals (and, for the method wrappers, no
-    /// annotations).
-    fn inert_decorations(&mut self, results: &mut Results) -> std::collections::BTreeSet<NodeId> {
+    /// annotations). Also the calls of such a wrapper whose own solved
+    /// effects run no code (`wrapper_call`).
+    fn inert_wrappers(&mut self, results: &mut Results) -> std::collections::BTreeSet<NodeId> {
         let mut inert = std::collections::BTreeSet::new();
         let cfg = self.table.graphs[self.scope.index()].cfg();
-        let definitions: Vec<NodeId> = cfg
-            .blocks
-            .iter()
-            .flat_map(|block| &block.events)
-            .filter_map(|event| match event {
-                Event::Define { node } => Some(*node),
-                _ => None,
-            })
-            .collect();
+        let mut definitions = Vec::new();
+        let mut calls = Vec::new();
+        for event in cfg.blocks.iter().flat_map(|block| &block.events) {
+            match *event {
+                Event::Define { node } => definitions.push(node),
+                Event::Effect {
+                    node,
+                    kind: EffectKind::Operation,
+                } => {
+                    if let Node::Call { func, .. } = self.tree.node(node) {
+                        calls.push((node, *func));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (call, func) in calls {
+            let callee = self.expression(results, func).identities;
+            let wraps = PythonIdentity::ALL
+                .into_iter()
+                .find(|identity| identity.mask() == callee)
+                .is_some_and(|callee| {
+                    crate::catalog_generated::builtin_return_capture(callee).is_some()
+                });
+            if wraps
+                && self.expression(results, call).effects
+                    & crate::effects_generated::PYTHON_EFFECT_EXECUTES_ARBITRARY_PYTHON
+                    == NO_EFFECTS
+            {
+                inert.insert(call);
+            }
+        }
         for definition in definitions {
             let Node::FunctionDef {
                 decorator_list,
@@ -1473,6 +1520,7 @@ impl<'a> Evaluator<'a> {
             entry_tainted,
         );
         body.dynamic_namespace = !plain;
+        body.reflects_class_namespace = body.body_reflects_namespace();
         body.initializer_globals = self.initializer_globals;
         body.outer_futures = outer_futures;
         body.plain_classes = self.inherited_plain_classes(results);
@@ -1734,6 +1782,14 @@ struct ElementRead {
 pub fn contains(outer: SourceKey, inner: SourceKey) -> bool {
     (outer.line, outer.col) <= (inner.line, inner.col)
         && (inner.end_line, inner.end_col) <= (outer.end_line, outer.end_col)
+}
+
+/// Synthetic call identity shared by execution, transfer and class demand.
+pub(super) fn decorator_application(tree: &Tree, expression: NodeId) -> SourceKey {
+    SourceKey {
+        kind: SourceKind::DecoratorApply,
+        ..tree.source_key(expression)
+    }
 }
 
 /// `result` with `key` added to its source origins.
@@ -2224,7 +2280,9 @@ impl<'a> ModuleEvaluation<'a> {
             }
             let mut resolution = module.resolve(&self.results, value);
             let data = self.results.get(resolution.result);
-            if !data.recursively_stable || data.class_call_proofs != 0 {
+            if !data.recursively_stable
+                || data.class_call_proofs & crate::facts::result::MUTABLE_CLASS_PROOFS != 0
+            {
                 // Keep possible origins while dropping mutable contents and hook contracts.
                 resolution.result = self.results.without_value_facts(resolution.result);
             }

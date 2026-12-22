@@ -279,6 +279,10 @@ impl NamespacePremise {
             .take()
             .or(incoming.instance_class_writer);
         self.cell_writer = self.cell_writer.take().or(incoming.cell_writer);
+        // The site of a frame-locals writer is a publication fact. Its
+        // existence opens every class body a callback runs under.
+        let frame_locals =
+            self.frame_locals_writer.is_none() && incoming.frame_locals_writer.is_some();
         self.frame_locals_writer = self
             .frame_locals_writer
             .take()
@@ -292,7 +296,8 @@ impl NamespacePremise {
             || !self
                 .entry_member_writes
                 .contains(incoming.entry_member_writes)
-            || (!self.code_rebinding && incoming.code_rebinding);
+            || (!self.code_rebinding && incoming.code_rebinding)
+            || frame_locals;
         self.member_writes |= incoming.member_writes;
         self.entry_member_writes |= incoming.entry_member_writes;
         self.code_rebinding |= incoming.code_rebinding;

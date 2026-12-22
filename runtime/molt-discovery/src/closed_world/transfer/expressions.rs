@@ -431,7 +431,17 @@ impl<'a> Evaluator<'a> {
                 } else {
                     result
                 };
-                let (effects, result) = self.subscription(results, node, owner, index, result);
+                let (effects, mut result) = self.subscription(results, node, owner, index, result);
+                // Subscribing an exact builtin gives a native generic alias
+                // or raises.
+                if PythonIdentity::ALL.into_iter().any(|identity| {
+                    identity.mask() == owner.identities
+                        && crate::catalog_generated::builtin_guard_mask(identity).is_some()
+                }) {
+                    let mut fields = results.fields_of(result);
+                    fields.class_call_proofs |= crate::facts::result::NATIVE_INSTANCE;
+                    result = results.make(fields);
+                }
                 Fact {
                     effects,
                     identities,

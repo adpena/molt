@@ -1808,7 +1808,7 @@ fn initializer_selection_preserves_entry_and_reached_writers() {
     let entry = cwd.join("entry.py");
     fs::write(
         &entry,
-        "if __name__ == '__main__': import entry_arm, entry\nelse: import imported_arm\nimport assigned, mapped, ordinary, late, holder, carried, hidden, public_name, unknown_name\nfrom setters import sink\nholder.provider = carried\nholder.provider.run()\nimport cycle_reader, active_reader\ndef via_setter(): import setter_arm\nsink.callback = via_setter\n",
+        "if __name__ == '__main__': import entry_arm, entry\nelse: import imported_arm\nimport assigned, mapped, ordinary, late, holder, carried, hidden, public_name, unknown_name\nfrom setters import sink\nholder.provider = carried\nholder.provider.run()\nimport cycle_reader, active_reader\nimport sys, replacement\nsys.modules['redirected_provider'] = replacement\nimport redirected_reader\ndef via_setter(): import setter_arm\nsink.callback = via_setter\n",
     )
     .unwrap();
     fs::write(
@@ -1865,7 +1865,12 @@ fn initializer_selection_preserves_entry_and_reached_writers() {
     }
     // Deferred writes elsewhere must not affect an inert cycle. Calling
     // through a provider before it returns does open the very same window.
-    for (prefix, callback) in [("cycle", ""), ("active", "write()\n")] {
+    fs::write(
+        cwd.join("replacement.py"),
+        "__all__ = ['__name__']\n__name__ = '__main__'\n",
+    )
+    .unwrap();
+    for (prefix, callback) in [("cycle", ""), ("active", "write()\n"), ("redirected", "")] {
         fs::write(cwd.join(format!("{prefix}_reader.py")),format!(
             "def write():\n    global __name__\n    __name__ = '__main__'\nfrom {prefix}_provider import *\nif __name__ == '__main__': import {prefix}_arm\n"
         )).unwrap();
@@ -1939,6 +1944,7 @@ fn initializer_selection_preserves_entry_and_reached_writers() {
         "real",
         "reopened",
         "active_arm",
+        "redirected_arm",
     ] {
         assert!(answer.sources.contains_key(arm), "lost {arm}");
     }

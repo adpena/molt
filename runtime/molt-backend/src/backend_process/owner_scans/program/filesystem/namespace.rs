@@ -377,7 +377,8 @@ pub(super) fn close(
                 input.premise.foreign_writes.as_deref(),
                 None,
                 input.namespace.own_writes.as_deref(),
-            );
+            )
+            .with_frame_locals_writer(input.premise.frame_locals_writer.is_some());
             input.callback.set_successful_imports(held);
         }
         let namespace = &input.namespace;
