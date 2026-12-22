@@ -10789,6 +10789,174 @@ boundary_entries = [
 # Imported callable bodies with loader dependencies. Their existing imports
 # supply the executable entry and signature.
 [[runtime_callable]]
+name = "deque_add"
+path = "crate::builtins::collections::deque::deque_add"
+
+[[runtime_callable]]
+name = "deque_append"
+path = "crate::builtins::collections::deque::deque_append"
+
+[[runtime_callable]]
+name = "deque_appendleft"
+path = "crate::builtins::collections::deque::deque_appendleft"
+
+[[runtime_callable]]
+name = "deque_clear"
+path = "crate::builtins::collections::deque::deque_clear"
+
+[[runtime_callable]]
+name = "deque_contains"
+path = "crate::builtins::collections::deque::deque_contains"
+
+[[runtime_callable]]
+name = "deque_copy"
+path = "crate::builtins::collections::deque::deque_copy"
+
+[[runtime_callable]]
+name = "deque_count"
+path = "crate::builtins::collections::deque::deque_count"
+
+[[runtime_callable]]
+name = "deque_delitem"
+path = "crate::builtins::collections::deque::deque_delitem"
+
+[[runtime_callable]]
+name = "deque_eq"
+path = "crate::builtins::collections::deque::deque_eq"
+
+[[runtime_callable]]
+name = "deque_extend"
+path = "crate::builtins::collections::deque::deque_extend"
+
+[[runtime_callable]]
+name = "deque_extendleft"
+path = "crate::builtins::collections::deque::deque_extendleft"
+
+[[runtime_callable]]
+name = "deque_ge"
+path = "crate::builtins::collections::deque::deque_ge"
+
+[[runtime_callable]]
+name = "deque_getitem"
+path = "crate::builtins::collections::deque::deque_getitem"
+
+[[runtime_callable]]
+name = "deque_gt"
+path = "crate::builtins::collections::deque::deque_gt"
+
+[[runtime_callable]]
+name = "deque_iadd"
+path = "crate::builtins::collections::deque::deque_iadd"
+
+[[runtime_callable]]
+name = "deque_imul"
+path = "crate::builtins::collections::deque::deque_imul"
+
+[[runtime_callable]]
+name = "deque_index"
+path = "crate::builtins::collections::deque::deque_index"
+
+[[runtime_callable]]
+name = "deque_init"
+path = "crate::builtins::collections::deque::deque_init"
+
+[[runtime_callable]]
+name = "deque_insert"
+path = "crate::builtins::collections::deque::deque_insert"
+
+[[runtime_callable]]
+name = "deque_iter"
+path = "crate::builtins::collections::deque::deque_iter"
+
+[[runtime_callable]]
+name = "deque_iterator_iter"
+path = "crate::builtins::collections::deque::deque_iterator_iter"
+
+[[runtime_callable]]
+name = "deque_iterator_length_hint"
+path = "crate::builtins::collections::deque::deque_iterator_length_hint"
+
+[[runtime_callable]]
+name = "deque_iterator_new"
+path = "crate::builtins::collections::deque::deque_iterator_new"
+
+[[runtime_callable]]
+name = "deque_iterator_next"
+path = "crate::builtins::collections::deque::deque_iterator_next"
+
+[[runtime_callable]]
+name = "deque_iterator_reduce"
+path = "crate::builtins::collections::deque::deque_iterator_reduce"
+
+[[runtime_callable]]
+name = "deque_le"
+path = "crate::builtins::collections::deque::deque_le"
+
+[[runtime_callable]]
+name = "deque_len"
+path = "crate::builtins::collections::deque::deque_len"
+
+[[runtime_callable]]
+name = "deque_lt"
+path = "crate::builtins::collections::deque::deque_lt"
+
+[[runtime_callable]]
+name = "deque_maxlen"
+path = "crate::builtins::collections::deque::deque_maxlen"
+
+[[runtime_callable]]
+name = "deque_mul"
+path = "crate::builtins::collections::deque::deque_mul"
+
+[[runtime_callable]]
+name = "deque_ne"
+path = "crate::builtins::collections::deque::deque_ne"
+
+[[runtime_callable]]
+name = "deque_pop"
+path = "crate::builtins::collections::deque::deque_pop"
+
+[[runtime_callable]]
+name = "deque_popleft"
+path = "crate::builtins::collections::deque::deque_popleft"
+
+[[runtime_callable]]
+name = "deque_reduce"
+path = "crate::builtins::collections::deque::deque_reduce"
+
+[[runtime_callable]]
+name = "deque_remove"
+path = "crate::builtins::collections::deque::deque_remove"
+
+[[runtime_callable]]
+name = "deque_repr"
+path = "crate::builtins::collections::deque::deque_repr"
+
+[[runtime_callable]]
+name = "deque_reverse"
+path = "crate::builtins::collections::deque::deque_reverse"
+
+[[runtime_callable]]
+name = "deque_reverse_iterator_new"
+path = "crate::builtins::collections::deque::deque_reverse_iterator_new"
+
+[[runtime_callable]]
+name = "deque_reverse_iterator_next"
+path = "crate::builtins::collections::deque::deque_reverse_iterator_next"
+
+[[runtime_callable]]
+name = "deque_reversed"
+path = "crate::builtins::collections::deque::deque_reversed"
+
+[[runtime_callable]]
+name = "deque_rotate"
+path = "crate::builtins::collections::deque::deque_rotate"
+
+[[runtime_callable]]
+name = "deque_setitem"
+path = "crate::builtins::collections::deque::deque_setitem"
+
+[[runtime_callable]]
 name = "tuplegetter_delete"
 path = "crate::builtins::collections::tuplegetter::tuplegetter_delete"
 

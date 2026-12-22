@@ -253,6 +253,48 @@ pub(crate) fn native_descriptor_class(py: &PyToken<'_>, flavor: NativeDescriptor
 
 /// Construct an immutable descriptor from already-materialized runtime
 /// callables. None is the only absent-callback sentinel; raw zero is rejected.
+/// Publishes a read-only attribute that `callable` computes.
+pub(crate) fn publish_getter(
+    py: &PyToken<'_>,
+    owner: u64,
+    dict: *mut u8,
+    name: NameId,
+    callable: crate::builtins::functions::RuntimeCallableRef,
+) -> bool {
+    use crate::state::names::RuntimeName;
+    let own = |bits| unsafe {
+        molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py.core_token(), bits)
+    };
+    let getter = crate::builtins::methods::alloc_builtin_function(py, callable, 2);
+    if getter == 0 || exception_pending(py) {
+        return false;
+    }
+    let getter = own(getter);
+    let key = name.bits(py);
+    if key == 0 {
+        return false;
+    }
+    let absent = MoltObject::none().bits();
+    let descriptor = alloc_native_descriptor(
+        py,
+        NativeDescriptorSpec {
+            flavor: NativeDescriptorFlavor::GetSet,
+            operation: NativeDescriptorSelector::NoSelector,
+            owner,
+            name: key,
+            doc: absent,
+            getter: getter.bits(),
+            setter: absent,
+            deleter: absent,
+        },
+    );
+    if exception_pending(py) {
+        return false;
+    }
+    let descriptor = own(descriptor);
+    set_class_method(py, dict, name, descriptor.bits())
+}
+
 pub(crate) fn alloc_native_descriptor(py: &PyToken<'_>, spec: NativeDescriptorSpec) -> u64 {
     let Some(owner_ptr) = obj_from_bits(spec.owner).as_ptr() else {
         return raise_exception::<_>(

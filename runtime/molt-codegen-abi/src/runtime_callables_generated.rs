@@ -104,6 +104,48 @@ pub enum RuntimeCallable {
     complex_rpow_slot = 0xFFFFFF81B9EFC668,
     complex_rsub_slot = 0xFFFFFF9CEA113E1E,
     complex_sub_slot = 0xFFFFFF40F076E2F9,
+    deque_add = 0xFFFFFFAD3D0BC3C1,
+    deque_append = 0xFFFFFF8A85520AC2,
+    deque_appendleft = 0xFFFFFF35CF4F2DC4,
+    deque_clear = 0xFFFFFFA4015F37E9,
+    deque_contains = 0xFFFFFFA2F832DF1F,
+    deque_copy = 0xFFFFFFA5232B1EFB,
+    deque_count = 0xFFFFFF871C18BE6A,
+    deque_delitem = 0xFFFFFF373D90A198,
+    deque_eq = 0xFFFFFFE8C6914316,
+    deque_extend = 0xFFFFFF02639636F9,
+    deque_extendleft = 0xFFFFFF8E2FC643F5,
+    deque_ge = 0xFFFFFF9EC4D98208,
+    deque_getitem = 0xFFFFFF3051ED24FB,
+    deque_gt = 0xFFFFFFAA5BBD7274,
+    deque_iadd = 0xFFFFFFBAF558B572,
+    deque_imul = 0xFFFFFFCB6FF50F94,
+    deque_index = 0xFFFFFFD2508BDD2F,
+    deque_init = 0xFFFFFF9E68262053,
+    deque_insert = 0xFFFFFFE7519EA4DF,
+    deque_iter = 0xFFFFFFE0BCDFE3AB,
+    deque_iterator_iter = 0xFFFFFFE5D94B5F3B,
+    deque_iterator_length_hint = 0xFFFFFFDCC13238C1,
+    deque_iterator_new = 0xFFFFFF0349B18E8A,
+    deque_iterator_next = 0xFFFFFFD0768EE09C,
+    deque_iterator_reduce = 0xFFFFFFD128311BC2,
+    deque_le = 0xFFFFFFFD3F838B92,
+    deque_len = 0xFFFFFF6F77C2F2FD,
+    deque_lt = 0xFFFFFFBA769C50D7,
+    deque_maxlen = 0xFFFFFF6CBE630914,
+    deque_mul = 0xFFFFFFFD143661F6,
+    deque_ne = 0xFFFFFF76B3DAFF65,
+    deque_pop = 0xFFFFFF3EA30A577B,
+    deque_popleft = 0xFFFFFFA70D85C333,
+    deque_reduce = 0xFFFFFF914E27E062,
+    deque_remove = 0xFFFFFFFEC32E677D,
+    deque_repr = 0xFFFFFFCF0EF69668,
+    deque_reverse = 0xFFFFFFC6873DE630,
+    deque_reverse_iterator_new = 0xFFFFFFD40565DD93,
+    deque_reverse_iterator_next = 0xFFFFFF917A3318F2,
+    deque_reversed = 0xFFFFFFC3F68CF219,
+    deque_rotate = 0xFFFFFF71802CC378,
+    deque_setitem = 0xFFFFFF3875850939,
     dict_clear_method = 0xFFFFFFAEBFEE527D,
     dict_copy_method = 0xFFFFFF4707016554,
     dict_fromkeys_method = 0xFFFFFFEDB200D576,
@@ -764,6 +806,9 @@ pub enum RuntimeCallable {
     molt_codeop_compile = 0xFFFFFFB5DFACCB5F,
     molt_codeop_compile_command = 0xFFFFFF6A2A9BE23F,
     molt_collections_abc_runtime_types = 0xFFFFFFAC4D925DBB,
+    molt_collections_deque_iterator_type = 0xFFFFFF1E6B169A22,
+    molt_collections_deque_reverse_iterator_type = 0xFFFFFFAA84953668,
+    molt_collections_deque_type = 0xFFFFFFAE854C83D7,
     molt_collections_tuplegetter_type = 0xFFFFFF9A3B9288D7,
     molt_compare_digest = 0xFFFFFF05442394CD,
     molt_compatibility_error = 0xFFFFFF51856A03A5,
@@ -3444,6 +3489,48 @@ const _: () = {
     assert!(RuntimeCallable::complex_rpow_slot.key() == runtime_callable_key("complex_rpow_slot"));
     assert!(RuntimeCallable::complex_rsub_slot.key() == runtime_callable_key("complex_rsub_slot"));
     assert!(RuntimeCallable::complex_sub_slot.key() == runtime_callable_key("complex_sub_slot"));
+    assert!(RuntimeCallable::deque_add.key() == runtime_callable_key("deque_add"));
+    assert!(RuntimeCallable::deque_append.key() == runtime_callable_key("deque_append"));
+    assert!(RuntimeCallable::deque_appendleft.key() == runtime_callable_key("deque_appendleft"));
+    assert!(RuntimeCallable::deque_clear.key() == runtime_callable_key("deque_clear"));
+    assert!(RuntimeCallable::deque_contains.key() == runtime_callable_key("deque_contains"));
+    assert!(RuntimeCallable::deque_copy.key() == runtime_callable_key("deque_copy"));
+    assert!(RuntimeCallable::deque_count.key() == runtime_callable_key("deque_count"));
+    assert!(RuntimeCallable::deque_delitem.key() == runtime_callable_key("deque_delitem"));
+    assert!(RuntimeCallable::deque_eq.key() == runtime_callable_key("deque_eq"));
+    assert!(RuntimeCallable::deque_extend.key() == runtime_callable_key("deque_extend"));
+    assert!(RuntimeCallable::deque_extendleft.key() == runtime_callable_key("deque_extendleft"));
+    assert!(RuntimeCallable::deque_ge.key() == runtime_callable_key("deque_ge"));
+    assert!(RuntimeCallable::deque_getitem.key() == runtime_callable_key("deque_getitem"));
+    assert!(RuntimeCallable::deque_gt.key() == runtime_callable_key("deque_gt"));
+    assert!(RuntimeCallable::deque_iadd.key() == runtime_callable_key("deque_iadd"));
+    assert!(RuntimeCallable::deque_imul.key() == runtime_callable_key("deque_imul"));
+    assert!(RuntimeCallable::deque_index.key() == runtime_callable_key("deque_index"));
+    assert!(RuntimeCallable::deque_init.key() == runtime_callable_key("deque_init"));
+    assert!(RuntimeCallable::deque_insert.key() == runtime_callable_key("deque_insert"));
+    assert!(RuntimeCallable::deque_iter.key() == runtime_callable_key("deque_iter"));
+    assert!(RuntimeCallable::deque_iterator_iter.key() == runtime_callable_key("deque_iterator_iter"));
+    assert!(RuntimeCallable::deque_iterator_length_hint.key() == runtime_callable_key("deque_iterator_length_hint"));
+    assert!(RuntimeCallable::deque_iterator_new.key() == runtime_callable_key("deque_iterator_new"));
+    assert!(RuntimeCallable::deque_iterator_next.key() == runtime_callable_key("deque_iterator_next"));
+    assert!(RuntimeCallable::deque_iterator_reduce.key() == runtime_callable_key("deque_iterator_reduce"));
+    assert!(RuntimeCallable::deque_le.key() == runtime_callable_key("deque_le"));
+    assert!(RuntimeCallable::deque_len.key() == runtime_callable_key("deque_len"));
+    assert!(RuntimeCallable::deque_lt.key() == runtime_callable_key("deque_lt"));
+    assert!(RuntimeCallable::deque_maxlen.key() == runtime_callable_key("deque_maxlen"));
+    assert!(RuntimeCallable::deque_mul.key() == runtime_callable_key("deque_mul"));
+    assert!(RuntimeCallable::deque_ne.key() == runtime_callable_key("deque_ne"));
+    assert!(RuntimeCallable::deque_pop.key() == runtime_callable_key("deque_pop"));
+    assert!(RuntimeCallable::deque_popleft.key() == runtime_callable_key("deque_popleft"));
+    assert!(RuntimeCallable::deque_reduce.key() == runtime_callable_key("deque_reduce"));
+    assert!(RuntimeCallable::deque_remove.key() == runtime_callable_key("deque_remove"));
+    assert!(RuntimeCallable::deque_repr.key() == runtime_callable_key("deque_repr"));
+    assert!(RuntimeCallable::deque_reverse.key() == runtime_callable_key("deque_reverse"));
+    assert!(RuntimeCallable::deque_reverse_iterator_new.key() == runtime_callable_key("deque_reverse_iterator_new"));
+    assert!(RuntimeCallable::deque_reverse_iterator_next.key() == runtime_callable_key("deque_reverse_iterator_next"));
+    assert!(RuntimeCallable::deque_reversed.key() == runtime_callable_key("deque_reversed"));
+    assert!(RuntimeCallable::deque_rotate.key() == runtime_callable_key("deque_rotate"));
+    assert!(RuntimeCallable::deque_setitem.key() == runtime_callable_key("deque_setitem"));
     assert!(RuntimeCallable::dict_clear_method.key() == runtime_callable_key("dict_clear_method"));
     assert!(RuntimeCallable::dict_copy_method.key() == runtime_callable_key("dict_copy_method"));
     assert!(RuntimeCallable::dict_fromkeys_method.key() == runtime_callable_key("dict_fromkeys_method"));
@@ -4104,6 +4191,9 @@ const _: () = {
     assert!(RuntimeCallable::molt_codeop_compile.key() == runtime_callable_key("molt_codeop_compile"));
     assert!(RuntimeCallable::molt_codeop_compile_command.key() == runtime_callable_key("molt_codeop_compile_command"));
     assert!(RuntimeCallable::molt_collections_abc_runtime_types.key() == runtime_callable_key("molt_collections_abc_runtime_types"));
+    assert!(RuntimeCallable::molt_collections_deque_iterator_type.key() == runtime_callable_key("molt_collections_deque_iterator_type"));
+    assert!(RuntimeCallable::molt_collections_deque_reverse_iterator_type.key() == runtime_callable_key("molt_collections_deque_reverse_iterator_type"));
+    assert!(RuntimeCallable::molt_collections_deque_type.key() == runtime_callable_key("molt_collections_deque_type"));
     assert!(RuntimeCallable::molt_collections_tuplegetter_type.key() == runtime_callable_key("molt_collections_tuplegetter_type"));
     assert!(RuntimeCallable::molt_compare_digest.key() == runtime_callable_key("molt_compare_digest"));
     assert!(RuntimeCallable::molt_compatibility_error.key() == runtime_callable_key("molt_compatibility_error"));

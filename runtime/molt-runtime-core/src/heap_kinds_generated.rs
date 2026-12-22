@@ -206,10 +206,13 @@ pub enum ObjectShapeId {
     IoRwPair = 118,
     IoNewlineDecoder = 119,
     CollectionsTupleGetter = 120,
+    CollectionsDeque = 121,
+    CollectionsDequeIterator = 122,
+    CollectionsDequeReverseIterator = 123,
 }
 
 impl ObjectShapeId {
-    pub const MAX_ID: u16 = 120;
+    pub const MAX_ID: u16 = 123;
 
     #[inline(always)]
     pub const fn from_u16(value: u16) -> Option<Self> {
@@ -284,6 +287,9 @@ impl ObjectShapeId {
             118 => Self::IoRwPair,
             119 => Self::IoNewlineDecoder,
             120 => Self::CollectionsTupleGetter,
+            121 => Self::CollectionsDeque,
+            122 => Self::CollectionsDequeIterator,
+            123 => Self::CollectionsDequeReverseIterator,
             _ => return None,
         })
     }
@@ -362,6 +368,9 @@ impl ObjectShapeId {
             Self::IoRwPair => true,
             Self::IoNewlineDecoder => true,
             Self::CollectionsTupleGetter => false,
+            Self::CollectionsDeque => true,
+            Self::CollectionsDequeIterator => false,
+            Self::CollectionsDequeReverseIterator => false,
         }
     }
 
@@ -470,6 +479,9 @@ pub const fn object_shape_lifecycle_family(shape: ObjectShapeId) -> ObjectShapeL
         ObjectShapeId::IoRwPair => ObjectShapeLifecycleFamily::Io,
         ObjectShapeId::IoNewlineDecoder => ObjectShapeLifecycleFamily::Io,
         ObjectShapeId::CollectionsTupleGetter => ObjectShapeLifecycleFamily::Collections,
+        ObjectShapeId::CollectionsDeque => ObjectShapeLifecycleFamily::Collections,
+        ObjectShapeId::CollectionsDequeIterator => ObjectShapeLifecycleFamily::Collections,
+        ObjectShapeId::CollectionsDequeReverseIterator => ObjectShapeLifecycleFamily::Collections,
     }
 }
 
@@ -546,6 +558,9 @@ pub const fn object_shape_resource_slot(shape: ObjectShapeId) -> ObjectShapeReso
         ObjectShapeId::IoRwPair => ObjectShapeResourceSlot::None,
         ObjectShapeId::IoNewlineDecoder => ObjectShapeResourceSlot::None,
         ObjectShapeId::CollectionsTupleGetter => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsDeque => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsDequeIterator => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsDequeReverseIterator => ObjectShapeResourceSlot::None,
     }
 }
 

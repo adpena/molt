@@ -13,6 +13,11 @@ __all__ = ["OrderedDict"]
 
 _count_elements = _require_intrinsic("molt_dict_count_elements")
 _tuplegetter = _require_intrinsic("molt_collections_tuplegetter_type")()
+deque = _require_intrinsic("molt_collections_deque_type")()
+_deque_iterator = _require_intrinsic("molt_collections_deque_iterator_type")()
+_deque_reverse_iterator = _require_intrinsic(
+    "molt_collections_deque_reverse_iterator_type"
+)()
 
 _MOLT_ORDEREDDICT_NEW = _require_intrinsic("molt_ordereddict_new")
 _MOLT_ORDEREDDICT_FROM_PAIRS = _require_intrinsic("molt_ordereddict_from_pairs")

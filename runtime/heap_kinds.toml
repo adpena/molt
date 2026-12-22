@@ -1250,3 +1250,27 @@ family = "collections"
 resource_slot0 = "none"
 class_fields = false
 object_new = false
+
+[[object_shape]]
+name = "COLLECTIONS_DEQUE"
+id = 121
+family = "collections"
+resource_slot0 = "none"
+class_fields = true
+object_new = false
+
+[[object_shape]]
+name = "COLLECTIONS_DEQUE_ITERATOR"
+id = 122
+family = "collections"
+resource_slot0 = "none"
+class_fields = false
+object_new = false
+
+[[object_shape]]
+name = "COLLECTIONS_DEQUE_REVERSE_ITERATOR"
+id = 123
+family = "collections"
+resource_slot0 = "none"
+class_fields = false
+object_new = false

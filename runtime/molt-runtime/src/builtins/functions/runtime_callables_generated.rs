@@ -57,6 +57,48 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::abc::molt_abc_update_abstractmethods;
     pub(crate) use crate::builtins::attributes::molt_code_positions;
     pub(crate) use crate::builtins::attributes::scalar_attrs::numeric_member_get;
+    pub(crate) use crate::builtins::collections::deque::deque_add;
+    pub(crate) use crate::builtins::collections::deque::deque_append;
+    pub(crate) use crate::builtins::collections::deque::deque_appendleft;
+    pub(crate) use crate::builtins::collections::deque::deque_clear;
+    pub(crate) use crate::builtins::collections::deque::deque_contains;
+    pub(crate) use crate::builtins::collections::deque::deque_copy;
+    pub(crate) use crate::builtins::collections::deque::deque_count;
+    pub(crate) use crate::builtins::collections::deque::deque_delitem;
+    pub(crate) use crate::builtins::collections::deque::deque_eq;
+    pub(crate) use crate::builtins::collections::deque::deque_extend;
+    pub(crate) use crate::builtins::collections::deque::deque_extendleft;
+    pub(crate) use crate::builtins::collections::deque::deque_ge;
+    pub(crate) use crate::builtins::collections::deque::deque_getitem;
+    pub(crate) use crate::builtins::collections::deque::deque_gt;
+    pub(crate) use crate::builtins::collections::deque::deque_iadd;
+    pub(crate) use crate::builtins::collections::deque::deque_imul;
+    pub(crate) use crate::builtins::collections::deque::deque_index;
+    pub(crate) use crate::builtins::collections::deque::deque_init;
+    pub(crate) use crate::builtins::collections::deque::deque_insert;
+    pub(crate) use crate::builtins::collections::deque::deque_iter;
+    pub(crate) use crate::builtins::collections::deque::deque_iterator_iter;
+    pub(crate) use crate::builtins::collections::deque::deque_iterator_length_hint;
+    pub(crate) use crate::builtins::collections::deque::deque_iterator_new;
+    pub(crate) use crate::builtins::collections::deque::deque_iterator_next;
+    pub(crate) use crate::builtins::collections::deque::deque_iterator_reduce;
+    pub(crate) use crate::builtins::collections::deque::deque_le;
+    pub(crate) use crate::builtins::collections::deque::deque_len;
+    pub(crate) use crate::builtins::collections::deque::deque_lt;
+    pub(crate) use crate::builtins::collections::deque::deque_maxlen;
+    pub(crate) use crate::builtins::collections::deque::deque_mul;
+    pub(crate) use crate::builtins::collections::deque::deque_ne;
+    pub(crate) use crate::builtins::collections::deque::deque_pop;
+    pub(crate) use crate::builtins::collections::deque::deque_popleft;
+    pub(crate) use crate::builtins::collections::deque::deque_reduce;
+    pub(crate) use crate::builtins::collections::deque::deque_remove;
+    pub(crate) use crate::builtins::collections::deque::deque_repr;
+    pub(crate) use crate::builtins::collections::deque::deque_reverse;
+    pub(crate) use crate::builtins::collections::deque::deque_reverse_iterator_new;
+    pub(crate) use crate::builtins::collections::deque::deque_reverse_iterator_next;
+    pub(crate) use crate::builtins::collections::deque::deque_reversed;
+    pub(crate) use crate::builtins::collections::deque::deque_rotate;
+    pub(crate) use crate::builtins::collections::deque::deque_setitem;
     pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_delete;
     pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_doc_delete;
     pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_doc_get;
@@ -1603,6 +1645,9 @@ macro_rules! attached_word_targets {
         CodeopCompile(a0, a1, a2, a3, a4) -> u64 = "molt_codeop_compile__molt_context_66fa900595616b00",
         CodeopCompileCommand(a0, a1, a2, a3) -> u64 = "molt_codeop_compile_command__molt_context_66fa900595616b00",
         CollectionsAbcRuntimeTypes() -> u64 = "molt_collections_abc_runtime_types__molt_context_66fa900595616b00",
+        CollectionsDequeIteratorType() -> u64 = "molt_collections_deque_iterator_type__molt_context_66fa900595616b00",
+        CollectionsDequeReverseIteratorType() -> u64 = "molt_collections_deque_reverse_iterator_type__molt_context_66fa900595616b00",
+        CollectionsDequeType() -> u64 = "molt_collections_deque_type__molt_context_66fa900595616b00",
         CollectionsTuplegetterType() -> u64 = "molt_collections_tuplegetter_type__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_crypto")]
         CompareDigest(a0, a1) -> u64 = "molt_compare_digest__molt_context_66fa900595616b00",
