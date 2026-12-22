@@ -1078,6 +1078,7 @@ def _dry_run(git, repo: Path, *, head: str, base: str) -> int:
     Selection diffs the lane against its merge base with main, which is the
     lane's own change once main is merged in."""
     from tools.git_identity import merge_base
+    from tools.landing_verdicts import needs_comparison
     from tools.molt_dev_gates import display
     from tools.molt_dev_policy import left_to_postsubmit, select_landing_gates
 
@@ -1088,8 +1089,9 @@ def _dry_run(git, repo: Path, *, head: str, base: str) -> int:
     )
     _say(f"    merge: {merge}")
     fork = merge_base(head, base, run_git=lambda args: git._run(args).stdout)
+    comparison = needs_comparison(git, base)
     _policy, config, touched, gates, matched = select_landing_gates(
-        git, repo, head, fork, extra=[]
+        git, repo, head, fork, extra=[], comparison=comparison, fail_fast=not comparison
     )
     _say(
         f"    {len(touched)} touched path(s); matched rules: "

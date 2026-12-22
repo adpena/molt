@@ -7149,7 +7149,7 @@ def test_integrate_full_push_and_confirm(
 
 @pytest.mark.parametrize("needs_rebase", [False, True])
 def test_integrate_dry_run_mutates_nothing(
-    drv, origin_and_clone, monkeypatch, needs_rebase
+    drv, origin_and_clone, monkeypatch, needs_rebase, capsys
 ):
     origin, work = origin_and_clone
     _commit_file(work, "src/molt/d.py", "d = 1\n", "feat: d")
@@ -7176,6 +7176,24 @@ def test_integrate_dry_run_mutates_nothing(
     assert _git(work, "rev-parse", "origin/main").stdout.strip() == origin_before
     _assert_no_patch_diff_work(commands)
     assert not any(args[0] == "rebase" for args in commands)
+
+    # An unowned modified test runs whole during recovery, even if the
+    # ordinary selection contains no pytest gate.
+    from tools import molt_dev_land_fast, molt_dev_queue
+
+    path = "tests/test_changed.py"
+    _commit_file(work, path, "def test_x(): pass\n", "base witness")
+    base = git.head_sha()
+    _commit_file(work, path, "def test_x(): assert False\n", "change witness")
+    head = git.head_sha()
+    _git(work, "update-ref", molt_dev_queue.LAST_GREEN_REF, head_before)
+    capsys.readouterr()
+    assert molt_dev_land_fast._dry_run(git, work, head=head, base=base) == EXIT_OK
+    assert any(
+        "try-run" in line and "pytest" in line and line.endswith(path)
+        for line in capsys.readouterr().err.splitlines()
+    )
+    assert git.head_sha() == head
 
 
 @pytest.mark.parametrize("has_source", [False, True])
