@@ -2882,17 +2882,26 @@ impl<'t> Collector<'t> {
                     NameArg::Absent
                 };
                 if is_module {
-                    let spelled = match string_spelling(tree, name) {
-                        Spelling::Exact(name) => Some(name),
-                        _ => None,
+                    let (names, name_premises) = match string_spelling(tree, name) {
+                        Spelling::Exact(name) => (vec![Some(name)], None),
+                        Spelling::OneOf(set) => (
+                            set.names.into_iter().map(Some).collect(),
+                            Some(set.premises),
+                        ),
+                        Spelling::Bound(_) | Spelling::Unknown => (vec![None], None),
                     };
-                    self.record(
-                        module,
-                        spelled,
-                        WriteConstruct::Setattr,
-                        site,
-                        RecordExtra::default(),
-                    );
+                    for spelled in names {
+                        self.record(
+                            module.clone(),
+                            spelled,
+                            WriteConstruct::Setattr,
+                            site,
+                            RecordExtra {
+                                name_premises: name_premises.clone(),
+                                ..RecordExtra::default()
+                            },
+                        );
+                    }
                 } else {
                     self.member_store(name, site, Some(args[0]));
                 }

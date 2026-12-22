@@ -1459,9 +1459,15 @@ spelling. A finite set's `Bound` is the existing `StringBound` join of its
 members (common prefix, common suffix, least length), so a reader that takes
 only a bound keeps working.
 
-`string_spelling_with_facts` is the one producer
-(`molt-discovery/src/string_set.rs`). It gains a `OneOf` result. No second
-spelling function exists. A reader that cannot carry the set's premises (below)
+`StringSet` (`molt-discovery/src/string_set.rs`) is its one form. It has two
+producers. `string_spelling_with_facts` reads syntax before any value is
+solved, and gives a `OneOf` result. The closed world reads the solved value
+(`Results::closed_strings`): a join keeps the union of its members up to 32
+names, and one unknown side or a larger union is top. The largest set in pinned
+3.12.16 Lib has 15 names (40 sites). The largest in the differentials has 30
+(144 sites). The transfer checks the frame-locals premise itself
+(`CallbackWritable`), so a set of several names is top once the graph has such
+a writer. No second spelling function exists. A reader that cannot carry the set's premises (below)
 reads `OneOf` as `Unknown`; the match on `Spelling` names that arm, so no
 reader takes a set by accident. Every reader of a computed name reads it:
 
@@ -1469,9 +1475,12 @@ reader takes a set by accident. Every reader of a computed name reads it:
 | --- | --- | --- | --- |
 | Namespace-write key | `namespace_use`, `item_write` | literal only | `OneOf`: one named row per member |
 | `sys.modules` key, guarded import name | `import_binding`, `guarded_import` | `Exact`, `Bound` | unwired: reads `Unknown` (0 sites) |
-| `setattr`/`delattr` on a module | `"setattr" \| "delattr"` | `Exact` | unwired: reads `Unknown` (0 sites) |
+| `setattr`/`delattr` on a module | `"setattr" \| "delattr"` | `Exact` | `OneOf`: one named row per member |
+| `setattr`/`delattr` on another owner | `setattr_store`, `attribute_writes` | a literal | value set: one write per member |
+| Mapping element key | `Subscript`, `.get`, intrinsic entry reads | a literal | value set: one key set |
+| Import name | `import_call` | a literal, or names seen in one activation | value set: one graph root per member; the call stays bound at run time |
 | Computed member store | `member_store` | `Exact`, `Bound` | `OneOf`: one named store per member |
-| `getattr`/`hasattr`/`delattr` member name | `reflective_member_call` | the transfer's literal value | `OneOf`: one attribute selection per member, joined |
+| `getattr`/`hasattr`/`delattr` member name | `reflective_member_call` | the transfer's literal value | value set: one attribute selection per member, joined |
 
 Census (AST prototype of these rules; non-literal names only). Pinned Lib: 583
 files. `src/molt/stdlib`: 724. The 77-program corpus: 0 non-literal sites.

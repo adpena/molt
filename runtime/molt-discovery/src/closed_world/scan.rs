@@ -1843,10 +1843,9 @@ fn attribute_writes(
                 {
                     continue;
                 }
-                let names = match evaluation.value(args[1]) {
-                    Some(Scalar::Str(name)) => name.as_utf8().map(|name| vec![name.into()]),
-                    _ => None,
-                };
+                let names = evaluation
+                    .closed_names(args[1])
+                    .map(|set| set.names.into_iter().collect());
                 (args[0], names)
             }
             _ => continue,
@@ -2428,8 +2427,9 @@ impl Projector<'_, '_, '_> {
             Scalar::Str(name) => name.as_utf8(),
             _ => None,
         }) else {
+            // The call stays bound at run time. Each name it may ask for is
+            // one more graph root.
             if callable.behavior == ImportBehavior::Leaf
-                && self.evaluation.binds_activation_arguments()
                 && let Some(name) = bound.role(ImportArgumentRole::Name)
             {
                 self.out.imports.extend(absolute_import_name_witnesses(

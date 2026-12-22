@@ -434,7 +434,7 @@ impl Results {
             None
         };
         if !exact {
-            fields.string_witnesses = self.join_string_witnesses(current);
+            fields.strings = self.join_strings(current);
         }
         fields.kind = kind;
         fields.scalar_kinds = scalar_kinds;

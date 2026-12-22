@@ -376,7 +376,8 @@ impl<'a> Evaluator<'a> {
                     Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => text
                         .as_utf8()
                         .map(|text| crate::string_set::StringSet::exact(text.into())),
-                    _ => crate::string_set::string_set(self.tree, slice),
+                    _ => crate::string_set::string_set(self.tree, slice)
+                        .or_else(|| closed_names(results, self.callback, index.result)),
                 };
                 let source = self.tree.source_key(node);
                 // A store or delete target writes the mapping, a projection

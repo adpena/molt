@@ -2344,10 +2344,31 @@ mod tests {
     #[test]
     fn runtime_dependencies_follow_calls_through_bound_descriptors() {
         use molt_codegen_abi::RuntimeRoot;
-        let callback = closed_callback();
-        let policy = premise_policy(&callback);
-        for (text, expected) in [
+        let closed = closed_callback().with_frame_locals_writer(false);
+        let frame_writer = closed_callback().with_frame_locals_writer(true);
+        let two_names = "for name in ('real', 'imag'): getattr(object(), name)()";
+        for (callback, text, expected) in [
+            (&frame_writer, two_names, true),
+            (&frame_writer, "getattr(object(), 'real')()", false),
+        ]
+        .into_iter()
+        .chain([
             ("print('hello')", false),
+            // Every name of a closed set is selected, and no other.
+            (two_names, false),
+            (
+                "for name in ['real', 'imag']: getattr(object(), name)()",
+                false,
+            ),
+            (
+                "for name in ('real', '__reduce__'): getattr(object(), name)()",
+                true,
+            ),
+            // A changed list may hold any name.
+            (
+                "names = ['real']\nnames.append(input())\nfor name in names: getattr(object(), name)()",
+                true,
+            ),
             ("ref = object().__reduce__", false),
             ("object().__reduce_ex__(2)", true),
             (
@@ -2365,7 +2386,9 @@ ref()",
                 "def f(name): return getattr(object(), name)()\nf(input())",
                 true,
             ),
-        ] {
+        ].map(|(text, expected)| (&closed, text, expected)))
+        {
+            let policy = premise_policy(callback);
             let source =
                 Arc::new(ProgramSource::parse(text, TargetMinor::from_minor(12).unwrap()).unwrap());
             let module = ProgramModule {

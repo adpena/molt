@@ -907,8 +907,8 @@ impl<'a> Evaluator<'a> {
 
     /// `setattr(owner, "name", value)` through the exact builtin
     /// (`_call_semantics`): it mutates the owner's sources and, for a
-    /// literal member and a callee with no source origins, writes that
-    /// member on an exposed owner (`_member_store_demand`); an unknown
+    /// closed set of names and a callee with no source origins, writes those
+    /// members on an exposed owner (`_member_store_demand`); an unknown
     /// member may shadow any class attribute, so the owner's contents escape.
     pub(super) fn setattr_store(
         &mut self,
@@ -932,19 +932,24 @@ impl<'a> Evaluator<'a> {
                 argument_call: None,
             })
             .collect();
-        let member = args.get(1).and_then(|&name| match self.tree.node(name) {
-            Node::Constant {
-                value: crate::tree::Constant::Str(text),
-            } => text.as_utf8().map(Box::from),
-            _ => None,
-        });
+        let members = arguments
+            .get(1)
+            .filter(|_| {
+                args.len() > 1
+                    && !args[..2]
+                        .iter()
+                        .any(|&arg| matches!(self.tree.node(arg), Node::Starred { .. }))
+            })
+            .and_then(|name| closed_names(results, self.callback, name.result));
         let exposed = results.keys(data.exposed_source_origins).to_vec();
         let source_callee = results.get(callee.result).source_origins != results.empty_keys;
-        match member {
-            Some(member) if !source_callee => {
+        match members {
+            Some(members) if !source_callee => {
                 if !exposed.is_empty() {
                     let site = self.tree.source_key(node);
-                    publish_attribute(&mut self.attributes, site, &member, &exposed);
+                    for member in &members.names {
+                        publish_attribute(&mut self.attributes, site, member, &exposed);
+                    }
                     refs.push(Deferred {
                         source: site,
                         phase: DemandPhase::Mutate,
@@ -1026,12 +1031,7 @@ impl<'a> Evaluator<'a> {
             kind: SourceKind::CallMappingValue,
             ..site
         };
-        let key = match results.get(arguments[name].result).value.as_ref() {
-            Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => text
-                .as_utf8()
-                .map(|text| crate::string_set::StringSet::exact(text.into())),
-            _ => None,
-        };
+        let key = closed_names(results, self.callback, arguments[name].result);
         let read = ElementRead {
             source: selected,
             protocol: ElementProtocol::Subscript,
@@ -1084,12 +1084,7 @@ impl<'a> Evaluator<'a> {
             kind: SourceKind::CallMappingValue,
             ..self.tree.source_key(node)
         };
-        let key = match results.get(arguments[1].result).value.as_ref() {
-            Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => text
-                .as_utf8()
-                .map(|text| crate::string_set::StringSet::exact(text.into())),
-            _ => None,
-        };
+        let key = closed_names(results, self.callback, arguments[1].result);
         let origins = results.keys(results.get(owner).source_origins).to_vec();
         let read = ElementRead {
             source: selected,
@@ -1178,7 +1173,7 @@ impl<'a> Evaluator<'a> {
 
     /// `getattr`, `hasattr` or `delattr` on an owner (`_call_semantics`).
     ///
-    /// With a known member name, the call selects that member the way
+    /// With a closed set of member names, the call selects each member the way
     /// `obj.member` does: its `Call.attribute` projection publishes the
     /// selection on the owner's origins, an exact `getattr` yields the
     /// member's identities, and every `getattr` value is that projection,
@@ -1225,14 +1220,8 @@ impl<'a> Evaluator<'a> {
         let owners = results
             .keys(results.get(arguments[0].result).source_origins)
             .to_vec();
-        let member = match results.get(arguments[1].result).value.as_ref() {
-            Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(member))) => {
-                member.as_utf8().map(Box::<str>::from)
-            }
-            _ => None,
-        };
-        let member = match member {
-            Some(member) => member,
+        let members = match closed_names(results, self.callback, arguments[1].result) {
+            Some(members) => members.names,
             None => {
                 if !may_getattr {
                     return None;
@@ -1281,10 +1270,12 @@ impl<'a> Evaluator<'a> {
             kind: SourceKind::CallAttribute,
             ..site
         };
-        if may_getattr {
-            self.runtime_method(selected, &member);
+        for member in &members {
+            if may_getattr {
+                self.runtime_method(selected, member);
+            }
+            publish_attribute(&mut self.attributes, selected, member, &owners);
         }
-        publish_attribute(&mut self.attributes, selected, &member, &owners);
         // An exact reflector reads the owner's descriptors and its value is
         // the projection, not a source call.
         let mut effects = if exact {
@@ -1334,7 +1325,9 @@ impl<'a> Evaluator<'a> {
             .deferred
             .push(read_of(selected, DemandPhase::Read));
         let mut identities = match self.point_of(node) {
-            Some(at) if exact => self.member_value(arguments[0].identities, &member, at),
+            Some(at) if exact => members.iter().fold(IdentityMask::EMPTY, |value, member| {
+                value | self.member_value(arguments[0].identities, member, at)
+            }),
             _ => OTHER_IDENTITY,
         };
         let mut result = with_only_origin(results, results.unknown, selected);

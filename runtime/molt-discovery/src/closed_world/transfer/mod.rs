@@ -30,7 +30,7 @@ mod operations;
 mod values;
 
 use crate::SourceKind;
-use crate::string_set::StringSet;
+use crate::string_set::{SetPremises, StringSet};
 use std::collections::{HashMap, HashSet};
 
 use crate::catalog_generated::{
@@ -1677,6 +1677,28 @@ fn literal_mapping_update_keys(tree: &Tree, call: NodeId, unbound: bool) -> Opti
     Some(names.into_iter().collect())
 }
 
+/// The names a computed name may be, when the value facts close them.
+///
+/// Several names reach one use through a binding, and code that holds the
+/// frame may rebind it (`frame.f_locals`, PEP 667). Such a set holds only
+/// while the program has no frame-locals writer.
+fn closed_names(results: &Results, premise: PolicyReader<'_>, name: ResultId) -> Option<StringSet> {
+    let names: std::collections::BTreeSet<Box<str>> = results
+        .closed_strings(name)?
+        .iter()
+        .map(|text| text.as_utf8().map(Box::from))
+        .collect::<Option<_>>()?;
+    let local = names.len() > 1;
+    if local && premise.writes_frame_locals() {
+        return None;
+    }
+    let premises = SetPremises {
+        local,
+        ..SetPremises::default()
+    };
+    Some(StringSet { names, premises })
+}
+
 /// One element read the transfer projects: where, how and by which key.
 struct ElementRead {
     source: SourceKey,
@@ -1733,8 +1755,8 @@ fn source_element(
 }
 
 /// Record one element read with its owner's origins. A later read of the
-/// same element joins its origins; a key survives only while every read
-/// agrees on it.
+/// same element joins its origins and its key's names; one unknown key makes
+/// the key unknown.
 fn record_element(
     elements: &mut HashMap<SourceKey, SourceElement>,
     read: ElementRead,
@@ -1751,8 +1773,9 @@ fn record_element(
     row.origins.extend(origins);
     row.origins.sort();
     row.origins.dedup();
-    if row.key != read.key {
-        row.key = None;
+    match (&mut row.key, &read.key) {
+        (Some(known), Some(key)) => known.join(key),
+        _ => row.key = None,
     }
 }
 
@@ -2702,6 +2725,13 @@ impl<'a> ModuleEvaluation<'a> {
             .value
             .as_ref()
             .map(|key| key.0.clone())
+    }
+
+    /// Every name `node` may be, or `None` when it may be another value.
+    pub(crate) fn closed_names(&mut self, node: NodeId) -> Option<StringSet> {
+        let fact = self.fact(node)?;
+        let premise = self.evaluators[&self.table.owner(node)].callback;
+        closed_names(&self.results, premise, fact.result)
     }
 
     pub(crate) fn string_witnesses(&mut self, node: NodeId) -> Vec<crate::PythonString> {
