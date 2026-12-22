@@ -10461,7 +10461,7 @@ def test_comparison_cache_requires_the_closed_pass_on_its_own_commit(
     from tools.molt_dev_policy import LandingMode, red_test_gate
 
     node = "tests/test_example.py::test_value"
-    gate = red_test_gate([node])
+    gate = red_test_gate([node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml"))
     runtime = replace(
         _heavy_runtime(gates, tmp_path, [gate], None),
         result_cache=tmp_path / "cache",
@@ -10512,7 +10512,11 @@ def test_exact_base_cache_replays_only_closed_observations(
     from tools.molt_dev_policy import red_test_gate
 
     node = "tests/test_example.py::test_value"
-    (gate,) = landing_verdicts._base_parts(red_test_gate([node]), tmp_path, 1)
+    (gate,) = landing_verdicts._base_parts(
+        red_test_gate([node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")),
+        tmp_path,
+        1,
+    )
     assert gate.collection_command
     from tools import trunk_landing
 
@@ -10603,7 +10607,9 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     from tools.molt_dev_policy import LandingMode, main_failures, red_test_gate
 
     one, two = "tests/test_x.py::test_one", "tests/test_x.py::test_two"
-    gate = red_test_gate([one, two])
+    gate = red_test_gate(
+        [one, two], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")
+    )
     failures = main_failures((one, two), (), runs_pytest=lambda g: g.pytest)
 
     def observe(
@@ -18778,7 +18784,8 @@ def test_a_red_main_runs_its_uncovered_failing_tests_in_the_try_run() -> None:
         for test in ("tests/test_a.py::test_one", "tests/test_c.py::test_three[param]")
     )
     gate = molt_dev_policy.red_test_gate(
-        [failure.name for failure in molt_dev_policy.uncovered_red_failures(red, [])]
+        [failure.name for failure in molt_dev_policy.uncovered_red_failures(red, [])],
+        GateConfig.load(REPO_ROOT / "tools/proof_plan.toml"),
     )
     assert gate.try_run and gate.pytest
     assert molt_dev_policy.uncovered_red_failures(red, [gate]) == ()
@@ -19202,7 +19209,7 @@ toolchains = ["python", "cargo"]
     ]
     gates = policy.red_failure_gates(red, config, upstream_commit="0" * 40)
     assert [gate.command for gate in gates] == [
-        policy.red_test_gate(["tests/plain.py::test_x"]).command,
+        policy.red_test_gate(["tests/plain.py::test_x"], config).command,
         "python -m molt.cli build-pair",
         "python -m pytest -q tests/reader.py",
     ]

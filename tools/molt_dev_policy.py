@@ -1731,8 +1731,16 @@ def changed_differential_gate(
     )
 
 
-def red_test_gate(tests: Sequence[str]) -> SelectedGate:
+def red_test_gate(tests: Sequence[str], config: GateConfig) -> SelectedGate:
     """Run affected base tests that have no declared producer gate."""
+    from tools.molt_dev_gates import LOCAL_CARGO_GATE_BYTES
+    from tools.proof_plan import PYTEST_WORKER_MEMORY_OPTION
+
+    # Without a producer, each worker can start its own compiler tree.
+    # A single session floor admitted four such workers in 8 GiB.
+    unit = config.pytest_memory_units.memory_gb(
+        tests, build_floor_gb=LOCAL_CARGO_GATE_BYTES / 2**30
+    )
     return SelectedGate(
         command=(
             "python",
@@ -1741,7 +1749,7 @@ def red_test_gate(tests: Sequence[str]) -> SelectedGate:
             "-q",
             "-n",
             "auto",
-            "--molt-worker-memory-gb=1.75",
+            f"{PYTEST_WORKER_MEMORY_OPTION}={unit}",
             *tests,
         ),
         toolchains=DIFFERENTIAL_TOOLCHAINS,
@@ -2079,7 +2087,7 @@ def red_failure_gates(
             )
     rest = [test for test in tests if test not in owned]
     return [
-        *([red_test_gate(rest)] if rest else []),
+        *([red_test_gate(rest, config)] if rest else []),
         *dict.fromkeys(declared),
         *(failure.gate for failure in failures if failure.gate is not None),
     ]

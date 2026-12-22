@@ -914,6 +914,7 @@ def test_local_pytest_units_preserve_path_and_node_ownership_boundaries(
 def test_pytest_memory_units_read_the_declared_unit_and_targets(tmp_path) -> None:
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests/heavy.py").touch()
+    (tmp_path / "tests/build.py").touch()
     # A row declares its worker unit and targets as data (HF-179), so neither a
     # spelled option nor a separate option value can become a target: the
     # review's `--molt-worker-memory-gb 3 tests/x.py` grew a `3` node.
@@ -923,13 +924,24 @@ def test_pytest_memory_units_read_the_declared_unit_and_targets(tmp_path) -> Non
                 "argv": ["python", "-m", "pytest", "--deselect", "tests/light.py::t"],
                 "pytest": ["tests/heavy.py"],
                 "pytest_worker_memory_gb": 6.0,
+                "toolchains": ["python"],
+            },
+            {
+                "argv": ["python", "-m", "pytest"],
+                "pytest": ["tests/build.py"],
+                "toolchains": ["python", "cargo"],
+                "pytest_worker_memory_gb": 1.75,
             },
         ],
         root=tmp_path,
     )
+    assert units.memory_gb(["tests/build.py"], build_floor_gb=8) == 8
     default = proof_plan.host_capacity.DEFAULT_PYTEST_WORKER_MEMORY_GB
     assert default not in {3, 6}
     assert units.memory_gb(["tests/heavy.py"]) == 6
+    assert units.memory_gb(["tests/heavy.py::test_one"], build_floor_gb=8) == 6
+    assert units.memory_gb(["tests/unowned.py"], build_floor_gb=8) == 8
+    assert units.memory_gb(["tests"], build_floor_gb=8) == 8
     for target in ("tests/light.py::t", "3"):
         assert units.memory_gb([target]) == default, target
 
@@ -11140,7 +11152,7 @@ def test_executor_runs_ready_pytest_beside_cargo_gates_at_their_declared_demand(
 
 
 def test_executor_grants_a_pytest_command_its_demand_or_waits_for_it(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
 ) -> None:
     # 2026-12-08, molt-gate gate-028: an even split of the remaining memory
     # gave a 4-CPU pytest gate 4.83 GiB at 2.5 GiB per worker, so -n 1.
@@ -11181,23 +11193,22 @@ def test_executor_grants_a_pytest_command_its_demand_or_waits_for_it(
         == 0
     )
     granted = allocations[wide.id]
-    assert granted.memory_bytes == budget
-    cpus = granted.pytest_cpus
-    assert cpus is not None and cpus > 1
+    assert (granted.memory_bytes, granted.pytest_cpus) == (worker, 1)
+    allocations.clear()
     assert (
-        f"synthetic.wide launches alone with {budget} bytes, below its demand "
-        f"of {worker * cpus} bytes" in capsys.readouterr().err
-    )
-    assert (
-        proof_plan.host_capacity.worker_count_from_samples(
-            bytes_per_worker=worker,
-            headroom_bytes=0,
-            total_memory_bytes=budget,
-            available_memory_bytes=budget,
-            cpus=cpus,
+        _execute_synthetic_policy_commands(
+            plan,
+            (wide,),
+            tmp_path / "refused.json",
+            run,
+            granted_cpus=4,
+            granted_memory_bytes=worker - 1,
+            _pytest_worker_bytes=lambda _command: worker,
         )
-        == 1
+        != 0
     )
+    assert not allocations
+    assert "for one worker" in (tmp_path / "refused.json").read_text()
 
 
 def test_execution_memory_budget_preserves_the_parent_slice(

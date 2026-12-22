@@ -1070,6 +1070,8 @@ class _PytestMemoryNode:
     children: dict[str, _PytestMemoryNode] = dataclass_field(default_factory=dict)
     owned_gb: float | None = None
     maximum_gb: float = 0.0
+    cargo: bool | None = None
+    subtree_cargo: bool = False
 
 
 class PytestMemoryUnits:
@@ -1093,10 +1095,16 @@ class PytestMemoryUnits:
             # A row declares its targets and measured unit as data (HF-179);
             # nothing reads them back from argv, and no test is collected.
             unit = command.get("pytest_worker_memory_gb")
-            if unit is None:
+            if not command.get("pytest"):
                 continue
-            unit = float(unit)
-            for target in command.get("pytest", ()):
+            unit = float(unit or 0)
+            cargo = not command.get("toolchains") or (
+                CargoTargetAccess.resolve(
+                    command.get("toolchains", ()), command.get("cargo_target_access")
+                )
+                is not CargoTargetAccess.NONE
+            )
+            for target in command["pytest"]:
                 node = self._root
                 node.maximum_gb = max(node.maximum_gb, unit)
                 for component in _pytest_target_parts(target):
@@ -1105,26 +1113,37 @@ class PytestMemoryUnits:
                         child = node.children[component] = _PytestMemoryNode()
                     node = child
                     node.maximum_gb = max(node.maximum_gb, unit)
-                node.owned_gb = max(node.owned_gb or 0.0, unit)
+                    node.subtree_cargo |= cargo
+                node.cargo = cargo or bool(node.cargo)
+                if unit:
+                    node.owned_gb = max(node.owned_gb or 0.0, unit)
 
-    def memory_gb(self, targets: Iterable[str]) -> float:
+    def memory_gb(self, targets: Iterable[str], *, build_floor_gb: float = 0) -> float:
+        """A replay must budget a build per worker unless all owners rule it out."""
         maximum = 0.0
         default = host_capacity.DEFAULT_PYTEST_WORKER_MEMORY_GB
         for target in targets:
             node = self._root
             owned = node.owned_gb
+            cargo = node.cargo
             for component in _pytest_target_parts(target):
                 child = node.children.get(component)
                 if child is None:
                     maximum = max(maximum, default if owned is None else owned)
                     break
                 node = child
+                if node.cargo is not None:
+                    cargo = cargo or node.cargo
                 if node.owned_gb is not None:
                     owned = max(owned or 0.0, node.owned_gb)
             else:
                 maximum = max(
                     maximum, default if owned is None else owned, node.maximum_gb
                 )
+                if node.subtree_cargo:
+                    cargo = True
+            if cargo is not False:
+                maximum = max(maximum, build_floor_gb)
         return maximum or default
 
     def overlapping_requests(

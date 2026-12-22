@@ -376,7 +376,7 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
         Unit,
         _approved_comparison,
     )
-    from tools.molt_dev_policy import FailureKind, red_test_gate
+    from tools.molt_dev_policy import FailureKind, GateConfig, red_test_gate
 
     repo, _, initial = pushed
     ledger = repo / LEDGER_PATH
@@ -423,7 +423,7 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     with pytest.raises(ValueError):
         lr.OwnerApproval.read(repo, head, head, "HF-123")
     grant = lr.OwnerApproval.read(repo, base, head, "HF-123")
-    gate = red_test_gate(tests)
+    gate = red_test_gate(tests, GateConfig.load(REPO_ROOT / "tools/proof_plan.toml"))
 
     def observation(*failed: str, cell: str = "x86") -> Unit:
         return Unit(
