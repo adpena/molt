@@ -263,6 +263,13 @@ qualname = "format"
 module = "builtins"
 bindings = ["builtins.format"]
 
+[object.molt_io_open_code]
+kind = "builtin_function_or_method"
+name = "open_code"
+qualname = "open_code"
+module = "_io"
+bindings = ["_io.open_code"]
+
 [object.molt_functools_cmp_to_key]
 kind = "builtin_function_or_method"
 name = "cmp_to_key"

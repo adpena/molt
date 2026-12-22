@@ -224,24 +224,34 @@ pub(crate) extern "C" fn raw_io_base_readall(__context: u64, self_bits: u64) -> 
     })
 }
 
-/// CPython publishes this abstract default as METH_VARARGS: positional arity is
+/// CPython publishes the abstract defaults as METH_VARARGS: positional arity is
 /// intentionally unrestricted, while keywords are refused before the body.
+fn raw_abstract(py: &PyToken<'_>, name: crate::NameId, args: u64, kwargs: u64) -> u64 {
+    let Some(call) =
+        crate::builtins::native_arguments::NativeArguments::read(py, name.as_str(), args, kwargs)
+    else {
+        return MoltObject::none().bits();
+    };
+    if !call.keyword_view().is_empty() {
+        let message = format!("_RawIOBase.{}() takes no keyword arguments", name.as_str());
+        return raise_exception(py, BuiltinExc::TypeError, &message);
+    }
+    // `write` refuses exactly as `readinto` does: NotImplementedError, no text.
+    CompatibilityError::RawIoBaseReadinto.raise(py)
+}
+
 pub(crate) extern "C" fn raw_io_base_readinto(__context: u64, args: u64, kwargs: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(call) =
-            crate::builtins::native_arguments::NativeArguments::read(py, "readinto", args, kwargs)
-        else {
-            return MoltObject::none().bits();
-        };
-        if !call.keyword_view().is_empty() {
-            return raise_exception(
-                py,
-                BuiltinExc::TypeError,
-                "_RawIOBase.readinto() takes no keyword arguments",
-            );
-        }
-        CompatibilityError::RawIoBaseReadinto.raise(py)
+        raw_abstract(py, crate::NameId::Readinto, args, kwargs)
+    })
+}
+
+pub(crate) extern "C" fn raw_io_base_write(__context: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        raw_abstract(py, crate::NameId::Write, args, kwargs)
     })
 }

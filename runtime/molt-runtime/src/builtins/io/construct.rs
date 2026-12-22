@@ -88,11 +88,16 @@ pub(crate) fn molt_io_class_attached_body(_py: &crate::PyToken<'_>, name_bits: u
             "TextIOWrapper" => builtins.text_io_wrapper,
             "BytesIO" => builtins.bytes_io,
             "StringIO" => builtins.string_io,
+            "BufferedRWPair" => native_classes::rw_pair_class(_py),
+            "IncrementalNewlineDecoder" => native_classes::newline_decoder_class(_py),
             _ => {
                 let msg = format!("unknown io class '{name}'");
                 return raise_exception::<_>(_py, BuiltinExc::AttributeError, &msg);
             }
         };
+        if bits == 0 {
+            return MoltObject::none().bits();
+        }
         inc_ref_bits(_py, bits);
         bits
     })
@@ -586,25 +591,22 @@ pub(crate) fn molt_stringio_new_attached_body(
         {
             return MoltObject::none().bits();
         }
+        let Ok(newline) = stringio_newline(_py, newline_bits) else {
+            return MoltObject::none().bits();
+        };
         let initial = if obj_from_bits(initial_bits).is_none() {
             String::new()
         } else if let Some(text) = string_obj_to_owned(obj_from_bits(initial_bits)) {
             text
         } else {
             let type_name = class_name_for_error(type_of_bits(_py, initial_bits));
-            let msg = format!("initial_value must be str, not {type_name}");
+            let msg = format!("initial_value must be str or None, not {type_name}");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         };
-        let newline = match open_arg_newline(_py, newline_bits) {
-            Some(val) => Some(val),
-            None => Some("\n".to_string()),
-        };
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
+        let (stored, newlines) = stored_text(&initial, newline.as_deref());
         let state = Arc::new(MoltFileState {
             backend: Mutex::new(Some(MoltFileBackend::Text(MoltTextBackend {
-                data: initial.chars().collect(),
+                data: stored.chars().collect(),
                 pos: 0,
             }))),
             #[cfg(windows)]
@@ -635,9 +637,35 @@ pub(crate) fn molt_stringio_new_attached_body(
         if ptr.is_null() {
             MoltObject::none().bits()
         } else {
+            unsafe { (*file_handle_ptr(ptr)).newlines = newlines };
             MoltObject::from_ptr(ptr).bits()
         }
     })
+}
+
+/// StringIO's `newline`: an omitted one is a line feed, an explicit None is
+/// universal translation.
+fn stringio_newline(py: &PyToken<'_>, bits: u64) -> Result<Option<String>, u64> {
+    if bits == missing_bits(py) {
+        return Ok(Some("\n".to_owned()));
+    }
+    if obj_from_bits(bits).is_none() {
+        return Ok(None);
+    }
+    let Some(text) = string_obj_to_owned(obj_from_bits(bits)) else {
+        let found = class_name_for_error(type_of_bits(py, bits));
+        let message = format!("newline must be str or None, not {found}");
+        return Err(raise_exception(py, BuiltinExc::TypeError, &message));
+    };
+    if matches!(text.as_str(), "" | "\n" | "\r" | "\r\n") {
+        return Ok(Some(text));
+    }
+    let shown = crate::format_obj(py, obj_from_bits(bits));
+    if exception_pending(py) {
+        return Err(MoltObject::none().bits());
+    }
+    let message = format!("illegal newline value: {shown}");
+    Err(raise_exception(py, BuiltinExc::ValueError, &message))
 }
 
 pub(crate) fn molt_stringio_init_attached_body(

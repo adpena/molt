@@ -211,7 +211,7 @@ pub(in crate::builtins::io) fn decode_multibyte_text(
         combined.pop();
         handle.pending_byte = Some(b'\r');
     }
-    update_newlines_from_bytes(handle, &combined);
+    update_newlines(handle, &combined);
     if newline_is_none {
         Ok(translate_universal_newlines(&combined))
     } else {

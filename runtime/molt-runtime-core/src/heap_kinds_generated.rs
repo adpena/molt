@@ -203,10 +203,12 @@ pub enum ObjectShapeId {
     ItertoolsTee = 115,
     ItertoolsZipLongest = 116,
     ItertoolsTeeBlock = 117,
+    IoRwPair = 118,
+    IoNewlineDecoder = 119,
 }
 
 impl ObjectShapeId {
-    pub const MAX_ID: u16 = 117;
+    pub const MAX_ID: u16 = 119;
 
     #[inline(always)]
     pub const fn from_u16(value: u16) -> Option<Self> {
@@ -278,6 +280,8 @@ impl ObjectShapeId {
             115 => Self::ItertoolsTee,
             116 => Self::ItertoolsZipLongest,
             117 => Self::ItertoolsTeeBlock,
+            118 => Self::IoRwPair,
+            119 => Self::IoNewlineDecoder,
             _ => return None,
         })
     }
@@ -353,7 +357,16 @@ impl ObjectShapeId {
             Self::ItertoolsTee => false,
             Self::ItertoolsZipLongest => true,
             Self::ItertoolsTeeBlock => false,
+            Self::IoRwPair => true,
+            Self::IoNewlineDecoder => true,
         }
+    }
+
+    /// Whether `object.__new__` may allocate this payload: zeroed storage is
+    /// its state before `__init__`, and its class defines no `__new__`.
+    #[inline(always)]
+    pub const fn allows_object_new(self) -> bool {
+        matches!(self, Self::Plain | Self::IoRwPair | Self::IoNewlineDecoder)
     }
 }
 
@@ -363,6 +376,7 @@ pub enum ObjectShapeLifecycleFamily {
     Contextvars,
     DictSubclass,
     Functools,
+    Io,
     Itertools,
     Operator,
     Plain,
@@ -449,6 +463,8 @@ pub const fn object_shape_lifecycle_family(shape: ObjectShapeId) -> ObjectShapeL
         ObjectShapeId::ItertoolsTee => ObjectShapeLifecycleFamily::Itertools,
         ObjectShapeId::ItertoolsZipLongest => ObjectShapeLifecycleFamily::Itertools,
         ObjectShapeId::ItertoolsTeeBlock => ObjectShapeLifecycleFamily::Itertools,
+        ObjectShapeId::IoRwPair => ObjectShapeLifecycleFamily::Io,
+        ObjectShapeId::IoNewlineDecoder => ObjectShapeLifecycleFamily::Io,
     }
 }
 
@@ -522,6 +538,8 @@ pub const fn object_shape_resource_slot(shape: ObjectShapeId) -> ObjectShapeReso
         ObjectShapeId::ItertoolsTee => ObjectShapeResourceSlot::None,
         ObjectShapeId::ItertoolsZipLongest => ObjectShapeResourceSlot::None,
         ObjectShapeId::ItertoolsTeeBlock => ObjectShapeResourceSlot::None,
+        ObjectShapeId::IoRwPair => ObjectShapeResourceSlot::None,
+        ObjectShapeId::IoNewlineDecoder => ObjectShapeResourceSlot::None,
     }
 }
 

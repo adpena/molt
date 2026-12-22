@@ -112,6 +112,8 @@ macro_rules! define_types_runtime_state {
 }
 
 define_types_runtime_state! {
+    io_rw_pair_class,
+    io_newline_decoder_class,
     context_class,
     context_var_class,
     context_token_class,
@@ -261,6 +263,18 @@ pub(crate) fn init_cached_runtime_class_configured(
     layout: RuntimeClassLayout,
     configure: impl FnOnce(u64, *mut u8) -> bool,
 ) -> u64 {
+    let base = builtin_classes(_py).object;
+    init_cached_runtime_class_with_base(_py, slot, name, base, layout, configure)
+}
+
+pub(crate) fn init_cached_runtime_class_with_base(
+    _py: &PyToken<'_>,
+    slot: &AtomicU64,
+    name: &str,
+    base: u64,
+    layout: RuntimeClassLayout,
+    configure: impl FnOnce(u64, *mut u8) -> bool,
+) -> u64 {
     let RuntimeClassLayout {
         semantics,
         native_module,
@@ -303,10 +317,10 @@ pub(crate) fn init_cached_runtime_class_configured(
             return runtime_class_init_failed(_py, class_bits, name);
         }
 
-        let base_result = molt_class_set_base_attached_body(_py, class_bits, builtins.object);
+        let base_result = molt_class_set_base_attached_body(_py, class_bits, base);
         dec_ref_bits(_py, base_result);
         let bases = class_bases_vec(unsafe { class_bases_bits(class_ptr) });
-        if exception_pending(_py) || bases.as_slice() != [builtins.object] {
+        if exception_pending(_py) || bases.as_slice() != [base] {
             return runtime_class_init_failed(_py, class_bits, name);
         }
 
@@ -499,7 +513,7 @@ pub(crate) fn configure_runtime_class_methods(
 }
 
 #[must_use]
-fn set_class_method(
+pub(crate) fn set_class_method(
     _py: &PyToken<'_>,
     dict_ptr: *mut u8,
     name: crate::NameId,

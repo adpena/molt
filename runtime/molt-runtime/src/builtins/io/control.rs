@@ -380,8 +380,7 @@ pub(crate) fn molt_file_reconfigure_attached_body(
                 handle.pending_byte = None;
                 handle.text_pending_bytes.clear();
                 handle.text_pending_text.clear();
-                handle.newlines_mask = 0;
-                handle.newlines_len = 0;
+                handle.newlines = 0;
             }
             handle.newline = new_newline;
             handle.line_buffering = new_line_buffering;

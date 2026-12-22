@@ -1117,6 +1117,7 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_io_class",
     "molt_io_default_buffer_size",
     "molt_io_member_get",
+    "molt_io_open_code",
     "molt_io_text_encoding",
     "molt_io_wait",
     "molt_io_wait_new",

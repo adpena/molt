@@ -48,6 +48,7 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_glob" => Some(crate::molt_glob as *const ()),
         "molt_io_class" => Some(crate::molt_io_class as *const ()),
         "molt_io_default_buffer_size" => Some(crate::molt_io_default_buffer_size as *const ()),
+        "molt_io_open_code" => Some(crate::molt_io_open_code as *const ()),
         "molt_io_text_encoding" => Some(crate::molt_io_text_encoding as *const ()),
         "molt_io_member_get" => Some(crate::molt_io_member_get as *const ()),
         "molt_get_awaitable" => Some(crate::molt_get_awaitable as *const ()),

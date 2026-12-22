@@ -164,6 +164,7 @@ OBJECT_SHAPE_FAMILIES = {
     "types",
     "itertools",
     "contextvars",
+    "io",
 }
 OBJECT_SHAPE_RESOURCE_SLOTS = {"none", "io_socket", "websocket"}
 
@@ -312,6 +313,7 @@ def load_object_shapes(path: Path = TABLE) -> list[dict[str, object]]:
         family = row.get("family")
         resource_slot0 = row.get("resource_slot0")
         class_fields = row.get("class_fields")
+        object_new = row.get("object_new")
         if not isinstance(name, str) or re.fullmatch(r"[A-Z][A-Z0-9_]*", name) is None:
             raise ValueError(f"invalid object-shape name: {name!r}")
         if not isinstance(shape_id, int) or not (0 <= shape_id <= 0xFFFF):
@@ -323,6 +325,10 @@ def load_object_shapes(path: Path = TABLE) -> list[dict[str, object]]:
         if not isinstance(class_fields, bool):
             raise ValueError(
                 f"invalid object-shape class_fields for {name}: {class_fields!r}"
+            )
+        if not isinstance(object_new, bool):
+            raise ValueError(
+                f"invalid object-shape object_new for {name}: {object_new!r}"
             )
         if resource_slot0 not in OBJECT_SHAPE_RESOURCE_SLOTS:
             raise ValueError(
@@ -408,7 +414,18 @@ def render_object_shapes(shapes: list[dict[str, object]]) -> str:
             f"            Self::{_variant(str(row['name']).lower())} => "
             f"{str(row['class_fields']).lower()},\n"
         )
-    lines.append("        }\n    }\n}\n\n")
+    allocated = " | ".join(
+        f"Self::{_variant(str(row['name']).lower())}"
+        for row in shapes
+        if row["object_new"]
+    )
+    lines.append(
+        "        }\n    }\n\n"
+        "    /// Whether `object.__new__` may allocate this payload: zeroed storage is\n"
+        "    /// its state before `__init__`, and its class defines no `__new__`.\n"
+        "    #[inline(always)]\n    pub const fn allows_object_new(self) -> bool {\n"
+        f"        matches!(self, {allocated})\n    }}\n}}\n\n"
+    )
     lines.append(
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n"
         "pub enum ObjectShapeLifecycleFamily {\n"

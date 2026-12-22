@@ -781,13 +781,12 @@ pub(crate) fn molt_object_new_bound_attached_body(_py: &crate::PyToken<'_>, cls_
                 return MoltObject::none().bits();
             }
         }
-        let owns_plain_object_layout = unsafe {
+        let object_new_allocates = unsafe {
             crate::object::class_instance_type_id(cls_ptr) == TYPE_ID_OBJECT
-                && crate::object::class_instance_shape_id(cls_ptr)
-                    == crate::object::ObjectShapeId::Plain
+                && crate::object::class_instance_shape_id(cls_ptr).allows_object_new()
                 && intrinsic_layout_owner(_py, cls_ptr).is_none()
         };
-        if !owns_plain_object_layout {
+        if !object_new_allocates {
             let class_name = class_name_for_error(cls_bits);
             let msg =
                 format!("object.__new__({class_name}) is not safe, use {class_name}.__new__()");

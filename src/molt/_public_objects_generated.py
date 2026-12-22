@@ -170,6 +170,9 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_format_builtin": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "format", "format", "builtins"
     ),
+    "molt_io_open_code": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "open_code", "open_code", "_io"
+    ),
     "molt_functools_cmp_to_key": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
         "cmp_to_key",
@@ -955,6 +958,7 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "builtins.dir": "molt_dir_builtin",
     "builtins.divmod": "molt_divmod_builtin",
     "builtins.format": "molt_format_builtin",
+    "_io.open_code": "molt_io_open_code",
     "_functools.cmp_to_key": "molt_functools_cmp_to_key",
     "builtins.getattr": "molt_getattr_builtin",
     "builtins.globals": "molt_globals_builtin",

@@ -188,9 +188,7 @@ pub(super) fn alloc_file_handle_with_state(
         read_pos: 0,
         write_buf: Vec::new(),
         write_start: 0,
-        newlines_mask: 0,
-        newlines_len: 0,
-        newlines_seen: [0; 3],
+        newlines: 0,
     });
     if name_bits != 0 {
         inc_ref_bits(_py, name_bits);

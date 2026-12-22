@@ -53,6 +53,9 @@ pub enum RuntimeCallable {
     bool_invert_slot = 0xFFFFFF5193075D2F,
     bool_or_slot = 0xFFFFFF68E763D23E,
     bool_xor_slot = 0xFFFFFF2BEEA1E5D1,
+    buffered_base_readinto = 0xFFFFFF6D14A1EE1A,
+    buffered_base_readinto1 = 0xFFFFFF722F7F345A,
+    buffered_base_write = 0xFFFFFF0B6EF91C1F,
     buffered_reader_new_method = 0xFFFFFF807508AF8B,
     buffered_writer_new_method = 0xFFFFFF1718C57398,
     builtin_iter_slot = 0xFFFFFFACCF5BBDAC,
@@ -234,10 +237,24 @@ pub enum RuntimeCallable {
     int_truediv_slot = 0xFFFFFF7D7BE0D888,
     int_xor_slot = 0xFFFFFFEC179222DA,
     io_base_check_closed = 0xFFFFFFE2280CDD40,
+    io_base_check_readable = 0xFFFFFF036322BE83,
+    io_base_check_seekable = 0xFFFFFF19F9A6EEAA,
+    io_base_check_writable = 0xFFFFFFAF1A7E0124,
     io_base_close = 0xFFFFFF916C6A703B,
     io_base_exit = 0xFFFFFF699D832EED,
+    io_base_fileno = 0xFFFFFF587DF0AF17,
     io_base_finalize = 0xFFFFFF225F967DF1,
     io_base_flush = 0xFFFFFF89426FE60C,
+    io_base_isatty = 0xFFFFFF758BC22E2F,
+    io_base_iter = 0xFFFFFF4DD33835BA,
+    io_base_next = 0xFFFFFF6C444903B4,
+    io_base_readline = 0xFFFFFF973037F93F,
+    io_base_readlines = 0xFFFFFF1B49182A72,
+    io_base_seek = 0xFFFFFFF87FB6A4EC,
+    io_base_tell = 0xFFFFFFF08CFF273C,
+    io_base_truncate = 0xFFFFFFBCABEEE529,
+    io_base_unable = 0xFFFFFF503D38C128,
+    io_base_writelines = 0xFFFFFF5CF4076046,
     key_error_str = 0xFFFFFF0763F47D72,
     list_contains_slot = 0xFFFFFF086021E4EA,
     list_delitem_slot = 0xFFFFFF6AB5CCBD83,
@@ -1660,6 +1677,7 @@ pub enum RuntimeCallable {
     molt_io_class = 0xFFFFFFCD31CFA578,
     molt_io_default_buffer_size = 0xFFFFFF2523F11625,
     molt_io_member_get = 0xFFFFFF23132E281B,
+    molt_io_open_code = 0xFFFFFF93F7E0A689,
     molt_io_text_encoding = 0xFFFFFFC5629E3242,
     molt_io_wait = 0xFFFFFF24B147DFFE,
     molt_io_wait_new = 0xFFFFFF40E522E419,
@@ -3143,6 +3161,12 @@ pub enum RuntimeCallable {
     molt_zoneinfo_new = 0xFFFFFF14A90ECD8F,
     molt_zoneinfo_tzname = 0xFFFFFF27AB4600F9,
     molt_zoneinfo_utcoffset = 0xFFFFFF9C7F230F56,
+    newline_decoder_decode = 0xFFFFFF50831D62B0,
+    newline_decoder_getstate = 0xFFFFFF59D14D4122,
+    newline_decoder_init = 0xFFFFFF69A435B0D2,
+    newline_decoder_newlines = 0xFFFFFFEB63F7E42F,
+    newline_decoder_reset = 0xFFFFFF070A523556,
+    newline_decoder_setstate = 0xFFFFFFCE8DC89F4C,
     numeric_member_get = 0xFFFFFF6AE54A9701,
     object_repr_slot = 0xFFFFFFF5A0212958,
     object_str_slot = 0xFFFFFF712C46FFE3,
@@ -3156,7 +3180,21 @@ pub enum RuntimeCallable {
     raw_io_base_read = 0xFFFFFF2BC1A3A2A8,
     raw_io_base_readall = 0xFFFFFFD73490EF9A,
     raw_io_base_readinto = 0xFFFFFFC9F7B8FE71,
+    raw_io_base_write = 0xFFFFFFCC90F1B05F,
     reduce = 0xFFFFFFE87E0BAC9D,
+    rw_pair_close = 0xFFFFFF6AF75160C2,
+    rw_pair_closed = 0xFFFFFF4C3FA1E94C,
+    rw_pair_flush = 0xFFFFFFDF9957FE05,
+    rw_pair_init = 0xFFFFFF8C3990519B,
+    rw_pair_isatty = 0xFFFFFFEA7830CF1B,
+    rw_pair_peek = 0xFFFFFFD177F8AACB,
+    rw_pair_read = 0xFFFFFF27DFF8CBB7,
+    rw_pair_read1 = 0xFFFFFF1302FFD127,
+    rw_pair_readable = 0xFFFFFF6E5FF94F6E,
+    rw_pair_readinto = 0xFFFFFF8FBA1773D1,
+    rw_pair_readinto1 = 0xFFFFFF63F29E2B73,
+    rw_pair_writable = 0xFFFFFFD6F0028B7D,
+    rw_pair_write = 0xFFFFFFAF66C2C106,
     sentinel_copy = 0xFFFFFF340BDA9817,
     sentinel_deepcopy = 0xFFFFFF0B054B36F9,
     sentinel_delete = 0xFFFFFF01F1A6F3DE,
@@ -3202,12 +3240,16 @@ pub enum RuntimeCallable {
     str_richcompare_le = 0xFFFFFF0CC312CCCB,
     str_richcompare_lt = 0xFFFFFFBFF88E2129,
     str_richcompare_ne = 0xFFFFFF801C69CA60,
+    stream_base_read = 0xFFFFFF71D39C4DFA,
+    stream_base_read1 = 0xFFFFFF36B728778E,
     string_mod_slot = 0xFFFFFFBEADF5734C,
     string_str_slot = 0xFFFFFF993302F9A3,
     structseq_construct = 0xFFFFFF5AF88FF6B5,
     structseq_replace = 0xFFFFFFA4D16F9C8A,
     structseq_repr = 0xFFFFFF885263C56B,
     syntax_str = 0xFFFFFF49D87DC5F3,
+    text_base_readline = 0xFFFFFF5074C6AAD1,
+    text_base_write = 0xFFFFFF6D3B4AD2F9,
     tuple_contains_slot = 0xFFFFFF987E89366D,
     tuple_getitem_slot = 0xFFFFFF3B7F10D3C2,
     tuple_iter_slot = 0xFFFFFFDA6EC78E85,
@@ -3332,6 +3374,9 @@ const _: () = {
     assert!(RuntimeCallable::bool_invert_slot.key() == runtime_callable_key("bool_invert_slot"));
     assert!(RuntimeCallable::bool_or_slot.key() == runtime_callable_key("bool_or_slot"));
     assert!(RuntimeCallable::bool_xor_slot.key() == runtime_callable_key("bool_xor_slot"));
+    assert!(RuntimeCallable::buffered_base_readinto.key() == runtime_callable_key("buffered_base_readinto"));
+    assert!(RuntimeCallable::buffered_base_readinto1.key() == runtime_callable_key("buffered_base_readinto1"));
+    assert!(RuntimeCallable::buffered_base_write.key() == runtime_callable_key("buffered_base_write"));
     assert!(RuntimeCallable::buffered_reader_new_method.key() == runtime_callable_key("buffered_reader_new_method"));
     assert!(RuntimeCallable::buffered_writer_new_method.key() == runtime_callable_key("buffered_writer_new_method"));
     assert!(RuntimeCallable::builtin_iter_slot.key() == runtime_callable_key("builtin_iter_slot"));
@@ -3513,10 +3558,24 @@ const _: () = {
     assert!(RuntimeCallable::int_truediv_slot.key() == runtime_callable_key("int_truediv_slot"));
     assert!(RuntimeCallable::int_xor_slot.key() == runtime_callable_key("int_xor_slot"));
     assert!(RuntimeCallable::io_base_check_closed.key() == runtime_callable_key("io_base_check_closed"));
+    assert!(RuntimeCallable::io_base_check_readable.key() == runtime_callable_key("io_base_check_readable"));
+    assert!(RuntimeCallable::io_base_check_seekable.key() == runtime_callable_key("io_base_check_seekable"));
+    assert!(RuntimeCallable::io_base_check_writable.key() == runtime_callable_key("io_base_check_writable"));
     assert!(RuntimeCallable::io_base_close.key() == runtime_callable_key("io_base_close"));
     assert!(RuntimeCallable::io_base_exit.key() == runtime_callable_key("io_base_exit"));
+    assert!(RuntimeCallable::io_base_fileno.key() == runtime_callable_key("io_base_fileno"));
     assert!(RuntimeCallable::io_base_finalize.key() == runtime_callable_key("io_base_finalize"));
     assert!(RuntimeCallable::io_base_flush.key() == runtime_callable_key("io_base_flush"));
+    assert!(RuntimeCallable::io_base_isatty.key() == runtime_callable_key("io_base_isatty"));
+    assert!(RuntimeCallable::io_base_iter.key() == runtime_callable_key("io_base_iter"));
+    assert!(RuntimeCallable::io_base_next.key() == runtime_callable_key("io_base_next"));
+    assert!(RuntimeCallable::io_base_readline.key() == runtime_callable_key("io_base_readline"));
+    assert!(RuntimeCallable::io_base_readlines.key() == runtime_callable_key("io_base_readlines"));
+    assert!(RuntimeCallable::io_base_seek.key() == runtime_callable_key("io_base_seek"));
+    assert!(RuntimeCallable::io_base_tell.key() == runtime_callable_key("io_base_tell"));
+    assert!(RuntimeCallable::io_base_truncate.key() == runtime_callable_key("io_base_truncate"));
+    assert!(RuntimeCallable::io_base_unable.key() == runtime_callable_key("io_base_unable"));
+    assert!(RuntimeCallable::io_base_writelines.key() == runtime_callable_key("io_base_writelines"));
     assert!(RuntimeCallable::key_error_str.key() == runtime_callable_key("key_error_str"));
     assert!(RuntimeCallable::list_contains_slot.key() == runtime_callable_key("list_contains_slot"));
     assert!(RuntimeCallable::list_delitem_slot.key() == runtime_callable_key("list_delitem_slot"));
@@ -4939,6 +4998,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_io_class.key() == runtime_callable_key("molt_io_class"));
     assert!(RuntimeCallable::molt_io_default_buffer_size.key() == runtime_callable_key("molt_io_default_buffer_size"));
     assert!(RuntimeCallable::molt_io_member_get.key() == runtime_callable_key("molt_io_member_get"));
+    assert!(RuntimeCallable::molt_io_open_code.key() == runtime_callable_key("molt_io_open_code"));
     assert!(RuntimeCallable::molt_io_text_encoding.key() == runtime_callable_key("molt_io_text_encoding"));
     assert!(RuntimeCallable::molt_io_wait.key() == runtime_callable_key("molt_io_wait"));
     assert!(RuntimeCallable::molt_io_wait_new.key() == runtime_callable_key("molt_io_wait_new"));
@@ -6422,6 +6482,12 @@ const _: () = {
     assert!(RuntimeCallable::molt_zoneinfo_new.key() == runtime_callable_key("molt_zoneinfo_new"));
     assert!(RuntimeCallable::molt_zoneinfo_tzname.key() == runtime_callable_key("molt_zoneinfo_tzname"));
     assert!(RuntimeCallable::molt_zoneinfo_utcoffset.key() == runtime_callable_key("molt_zoneinfo_utcoffset"));
+    assert!(RuntimeCallable::newline_decoder_decode.key() == runtime_callable_key("newline_decoder_decode"));
+    assert!(RuntimeCallable::newline_decoder_getstate.key() == runtime_callable_key("newline_decoder_getstate"));
+    assert!(RuntimeCallable::newline_decoder_init.key() == runtime_callable_key("newline_decoder_init"));
+    assert!(RuntimeCallable::newline_decoder_newlines.key() == runtime_callable_key("newline_decoder_newlines"));
+    assert!(RuntimeCallable::newline_decoder_reset.key() == runtime_callable_key("newline_decoder_reset"));
+    assert!(RuntimeCallable::newline_decoder_setstate.key() == runtime_callable_key("newline_decoder_setstate"));
     assert!(RuntimeCallable::numeric_member_get.key() == runtime_callable_key("numeric_member_get"));
     assert!(RuntimeCallable::object_repr_slot.key() == runtime_callable_key("object_repr_slot"));
     assert!(RuntimeCallable::object_str_slot.key() == runtime_callable_key("object_str_slot"));
@@ -6435,7 +6501,21 @@ const _: () = {
     assert!(RuntimeCallable::raw_io_base_read.key() == runtime_callable_key("raw_io_base_read"));
     assert!(RuntimeCallable::raw_io_base_readall.key() == runtime_callable_key("raw_io_base_readall"));
     assert!(RuntimeCallable::raw_io_base_readinto.key() == runtime_callable_key("raw_io_base_readinto"));
+    assert!(RuntimeCallable::raw_io_base_write.key() == runtime_callable_key("raw_io_base_write"));
     assert!(RuntimeCallable::reduce.key() == runtime_callable_key("reduce"));
+    assert!(RuntimeCallable::rw_pair_close.key() == runtime_callable_key("rw_pair_close"));
+    assert!(RuntimeCallable::rw_pair_closed.key() == runtime_callable_key("rw_pair_closed"));
+    assert!(RuntimeCallable::rw_pair_flush.key() == runtime_callable_key("rw_pair_flush"));
+    assert!(RuntimeCallable::rw_pair_init.key() == runtime_callable_key("rw_pair_init"));
+    assert!(RuntimeCallable::rw_pair_isatty.key() == runtime_callable_key("rw_pair_isatty"));
+    assert!(RuntimeCallable::rw_pair_peek.key() == runtime_callable_key("rw_pair_peek"));
+    assert!(RuntimeCallable::rw_pair_read.key() == runtime_callable_key("rw_pair_read"));
+    assert!(RuntimeCallable::rw_pair_read1.key() == runtime_callable_key("rw_pair_read1"));
+    assert!(RuntimeCallable::rw_pair_readable.key() == runtime_callable_key("rw_pair_readable"));
+    assert!(RuntimeCallable::rw_pair_readinto.key() == runtime_callable_key("rw_pair_readinto"));
+    assert!(RuntimeCallable::rw_pair_readinto1.key() == runtime_callable_key("rw_pair_readinto1"));
+    assert!(RuntimeCallable::rw_pair_writable.key() == runtime_callable_key("rw_pair_writable"));
+    assert!(RuntimeCallable::rw_pair_write.key() == runtime_callable_key("rw_pair_write"));
     assert!(RuntimeCallable::sentinel_copy.key() == runtime_callable_key("sentinel_copy"));
     assert!(RuntimeCallable::sentinel_deepcopy.key() == runtime_callable_key("sentinel_deepcopy"));
     assert!(RuntimeCallable::sentinel_delete.key() == runtime_callable_key("sentinel_delete"));
@@ -6481,12 +6561,16 @@ const _: () = {
     assert!(RuntimeCallable::str_richcompare_le.key() == runtime_callable_key("str_richcompare_le"));
     assert!(RuntimeCallable::str_richcompare_lt.key() == runtime_callable_key("str_richcompare_lt"));
     assert!(RuntimeCallable::str_richcompare_ne.key() == runtime_callable_key("str_richcompare_ne"));
+    assert!(RuntimeCallable::stream_base_read.key() == runtime_callable_key("stream_base_read"));
+    assert!(RuntimeCallable::stream_base_read1.key() == runtime_callable_key("stream_base_read1"));
     assert!(RuntimeCallable::string_mod_slot.key() == runtime_callable_key("string_mod_slot"));
     assert!(RuntimeCallable::string_str_slot.key() == runtime_callable_key("string_str_slot"));
     assert!(RuntimeCallable::structseq_construct.key() == runtime_callable_key("structseq_construct"));
     assert!(RuntimeCallable::structseq_replace.key() == runtime_callable_key("structseq_replace"));
     assert!(RuntimeCallable::structseq_repr.key() == runtime_callable_key("structseq_repr"));
     assert!(RuntimeCallable::syntax_str.key() == runtime_callable_key("syntax_str"));
+    assert!(RuntimeCallable::text_base_readline.key() == runtime_callable_key("text_base_readline"));
+    assert!(RuntimeCallable::text_base_write.key() == runtime_callable_key("text_base_write"));
     assert!(RuntimeCallable::tuple_contains_slot.key() == runtime_callable_key("tuple_contains_slot"));
     assert!(RuntimeCallable::tuple_getitem_slot.key() == runtime_callable_key("tuple_getitem_slot"));
     assert!(RuntimeCallable::tuple_iter_slot.key() == runtime_callable_key("tuple_iter_slot"));

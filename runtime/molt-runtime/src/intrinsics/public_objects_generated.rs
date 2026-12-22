@@ -51,6 +51,7 @@ pub(crate) enum PublicObjectId {
     EnumerateBuiltin,
     FilterBuiltin,
     FormatBuiltin,
+    IoOpenCode,
     FunctoolsCmpToKey,
     FunctoolsPartialType,
     GetattrBuiltin,
@@ -485,6 +486,12 @@ impl PublicObjectId {
                 name: crate::NameId::Format,
                 qualname: crate::NameId::Format,
                 module: crate::NameId::Builtins,
+            },
+            Self::IoOpenCode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::OpenCode,
+                qualname: crate::NameId::OpenCode,
+                module: crate::NameId::Io,
             },
             Self::FunctoolsCmpToKey => PublicObjectIdentity {
                 kind: PublicObjectKind::BuiltinFunctionOrMethod,
@@ -1844,6 +1851,7 @@ pub(crate) const DIRECT_CALL_PUBLIC_OBJECTS: &[PublicObjectId] = &[
     PublicObjectId::DirBuiltin,
     PublicObjectId::DivmodBuiltin,
     PublicObjectId::FormatBuiltin,
+    PublicObjectId::IoOpenCode,
     PublicObjectId::FunctoolsCmpToKey,
     PublicObjectId::GetattrBuiltin,
     PublicObjectId::GlobalsBuiltin,
@@ -2044,6 +2052,7 @@ impl PublicObjectId {
             Self::EnumerateBuiltin => None,
             Self::FilterBuiltin => None,
             Self::FormatBuiltin => None,
+            Self::IoOpenCode => None,
             Self::FunctoolsCmpToKey => None,
             Self::FunctoolsPartialType => {
                 let callback: unsafe extern "C" fn(u64, u64, u64, u64) -> u64 =

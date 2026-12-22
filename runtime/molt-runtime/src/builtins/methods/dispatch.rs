@@ -202,11 +202,16 @@ fn io_constructor_bits(py: &PyToken<'_>, class: u64, is_new: bool) -> Option<u64
             &[none],
         )
     } else if class == b.string_io {
+        // Omission means a line feed; an explicit None is universal newlines.
+        let newline = missing_bits(py);
+        if obj_from_bits(newline).is_none() {
+            return Some(0);
+        }
         bind(
             fn_ref!(molt_stringio_new),
             fn_ref!(molt_stringio_init),
             &[receiver, b"initial_value", b"newline"],
-            &[none, none],
+            &[none, newline],
         )
     } else {
         None

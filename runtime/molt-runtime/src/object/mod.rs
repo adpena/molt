@@ -1126,9 +1126,8 @@ pub(crate) struct MoltFileHandle {
     pub(crate) read_pos: usize,
     pub(crate) write_buf: Vec<u8>,
     pub(crate) write_start: usize,
-    pub(crate) newlines_mask: u8,
-    pub(crate) newlines_len: u8,
-    pub(crate) newlines_seen: [u8; 3],
+    /// The `NEWLINE_KIND_*` bits read so far.
+    pub(crate) newlines: u8,
 }
 
 pub(crate) const NEWLINE_KIND_LF: u8 = 1;
@@ -4048,6 +4047,9 @@ pub(crate) unsafe fn object_shape_visit_owned_edges(
             ObjectShapeLifecycleFamily::Contextvars => {
                 crate::builtins::contextvars::contextvars_visit_owned_edges(shape, ptr, visit);
             }
+            ObjectShapeLifecycleFamily::Io => {
+                crate::builtins::io::io_visit_owned_edges(shape, ptr, visit);
+            }
             ObjectShapeLifecycleFamily::Types => {
                 crate::builtins::types::types_visit_owned_edges(shape, ptr, visit);
             }
@@ -4139,6 +4141,11 @@ pub(crate) unsafe fn object_shape_clear_cycle_edges(
                     ptr,
                     detached_sink,
                 );
+            }
+            ObjectShapeLifecycleFamily::Io => {
+                crate::builtins::io::io_detach_owned_edges(shape, ptr, |bits| {
+                    detached_sink.detach_if_heap(bits)
+                });
             }
             ObjectShapeLifecycleFamily::Types => {
                 crate::builtins::types::types_detach_owned_edges(shape, ptr, |bits| {

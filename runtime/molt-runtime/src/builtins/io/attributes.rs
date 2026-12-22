@@ -397,34 +397,7 @@ pub(super) unsafe fn io_member_value(
                 if !handle.text {
                     return None;
                 }
-                if handle.newlines_len == 0 {
-                    return Some(MoltObject::none().bits());
-                }
-                let mut values = Vec::new();
-                for index in 0..handle.newlines_len {
-                    let value = match handle.newlines_seen[index as usize] {
-                        NEWLINE_KIND_LF => b"\n".as_slice(),
-                        NEWLINE_KIND_CR => b"\r".as_slice(),
-                        NEWLINE_KIND_CRLF => b"\r\n".as_slice(),
-                        _ => unreachable!("invalid native IO newline kind"),
-                    };
-                    let value = alloc_string(py, value);
-                    if value.is_null() {
-                        for value in values {
-                            dec_ref_bits(py, value);
-                        }
-                        return None;
-                    }
-                    values.push(MoltObject::from_ptr(value).bits());
-                }
-                if values.len() == 1 {
-                    return Some(values[0]);
-                }
-                let result = alloc_tuple(py, &values);
-                for value in values {
-                    dec_ref_bits(py, value);
-                }
-                (!result.is_null()).then(|| MoltObject::from_ptr(result).bits())
+                newlines_value(py, handle.newlines)
             }
             IoOperation::LineBuffering => Some(MoltObject::from_bool(handle.line_buffering).bits()),
             IoOperation::WriteThrough => handle

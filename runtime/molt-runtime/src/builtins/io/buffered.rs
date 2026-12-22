@@ -375,6 +375,39 @@ pub(super) fn new(py: &PyToken<'_>, class: u64, readable: bool) -> u64 {
     }
 }
 
+/// What a stream may answer for itself.
+#[derive(Clone, Copy)]
+pub(super) enum Capability {
+    Readable,
+    Writable,
+    Seekable,
+}
+
+impl Capability {
+    /// The query method, and CPython's text for any answer but `True`.
+    pub(super) const fn row(self) -> (crate::NameId, &'static str) {
+        match self {
+            Self::Readable => (crate::NameId::Readable, "File or stream is not readable."),
+            Self::Writable => (crate::NameId::Writable, "File or stream is not writable."),
+            Self::Seekable => (crate::NameId::Seekable, "File or stream is not seekable."),
+        }
+    }
+}
+
+/// CPython's `_PyIOBase_check_*`: only the object `True` admits the capability.
+pub(super) fn require(py: &PyToken<'_>, raw: u64, capability: Capability) -> bool {
+    let (query, error) = capability.row();
+    let supported = owned(py, call(py, raw, query, None));
+    if exception_pending(py) {
+        return false;
+    }
+    if supported.bits() != MoltObject::from_bool(true).bits() {
+        let _ = raise_exception::<u64>(py, BuiltinExc::UnsupportedOperation, error);
+        return false;
+    }
+    true
+}
+
 /// The initializer is the only producer of ready reader/writer state.
 /// Clinic conversion precedes self.ok=0; capability validation precedes raw owner
 /// replacement and positive size validation. Old pending data is discarded on
@@ -407,24 +440,16 @@ pub(super) unsafe fn initialize(
         (*file_handle_ptr(pointer)).attachment = FileAttachment::Uninitialized;
     }
     let class = unsafe { object_class_bits(pointer) };
-    let capability: crate::NameId = if readable {
-        crate::NameId::Readable
+    let capability = if readable {
+        Capability::Readable
     } else {
-        crate::NameId::Writable
+        Capability::Writable
     };
-    let capability_error = if readable {
-        "File or stream is not readable."
-    } else {
-        "File or stream is not writable."
-    };
-    let callback = raw_callbacks(py, class, raw, &[capability, crate::NameId::Tell]);
+    let (query, refusal) = capability.row();
+    let callback = raw_callbacks(py, class, raw, &[query, crate::NameId::Tell]);
     if callback {
-        let supported = owned(py, call(py, raw, capability, None));
-        if exception_pending(py) {
+        if !require(py, raw, capability) {
             return MoltObject::none().bits();
-        }
-        if supported.bits() != MoltObject::from_bool(true).bits() {
-            return raise_exception(py, BuiltinExc::UnsupportedOperation, capability_error);
         }
     } else {
         let raw_pointer = obj_from_bits(raw).as_ptr().unwrap();
@@ -440,7 +465,7 @@ pub(super) unsafe fn initialize(
         } else {
             raw_handle.writable
         }) {
-            return raise_exception(py, BuiltinExc::UnsupportedOperation, capability_error);
+            return raise_exception(py, BuiltinExc::UnsupportedOperation, refusal);
         }
     }
     inc_ref_bits(py, raw);

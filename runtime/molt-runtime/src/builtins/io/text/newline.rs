@@ -206,68 +206,65 @@ pub(in crate::builtins::io) fn should_track_newlines(handle: &MoltFileHandle) ->
     handle.text && matches!(handle.newline.as_deref(), None | Some(""))
 }
 
-pub(in crate::builtins::io) fn record_newline(handle: &mut MoltFileHandle, kind: u8) {
-    if (handle.newlines_mask & kind) != 0 {
-        return;
+/// The `NEWLINE_KIND_*` bits that occur in `text`, as UTF-8 bytes or chars.
+pub(in crate::builtins::io) fn newline_kinds<T: Copy + PartialEq + From<u8>>(text: &[T]) -> u8 {
+    let (cr, lf) = (T::from(b'\r'), T::from(b'\n'));
+    let mut kinds = 0;
+    let mut rest = text.iter().copied().peekable();
+    while let Some(item) = rest.next() {
+        if item == cr {
+            kinds |= if rest.next_if_eq(&lf).is_some() {
+                NEWLINE_KIND_CRLF
+            } else {
+                NEWLINE_KIND_CR
+            };
+        } else if item == lf {
+            kinds |= NEWLINE_KIND_LF;
+        }
     }
-    if (handle.newlines_len as usize) < handle.newlines_seen.len() {
-        handle.newlines_seen[handle.newlines_len as usize] = kind;
-        handle.newlines_len = handle.newlines_len.saturating_add(1);
-    }
-    handle.newlines_mask |= kind;
+    kinds
 }
 
-pub(in crate::builtins::io) fn update_newlines_from_bytes(
-    handle: &mut MoltFileHandle,
-    bytes: &[u8],
-) {
-    if !should_track_newlines(handle) || bytes.is_empty() {
-        return;
-    }
-    let mut idx = 0usize;
-    while idx < bytes.len() {
-        let byte = bytes[idx];
-        if byte == b'\r' {
-            if idx + 1 < bytes.len() && bytes[idx + 1] == b'\n' {
-                record_newline(handle, NEWLINE_KIND_CRLF);
-                idx += 2;
-                continue;
-            }
-            record_newline(handle, NEWLINE_KIND_CR);
-            idx += 1;
+/// CPython's `newlines` attribute: None, one string, or a tuple. The tuple
+/// order is fixed and does not follow the order of the input.
+pub(in crate::builtins::io) fn newlines_value(py: &PyToken<'_>, kinds: u8) -> Option<u64> {
+    let mut values = Vec::with_capacity(3);
+    for (kind, text) in [
+        (NEWLINE_KIND_CR, b"\r".as_slice()),
+        (NEWLINE_KIND_LF, b"\n"),
+        (NEWLINE_KIND_CRLF, b"\r\n"),
+    ] {
+        if kinds & kind == 0 {
             continue;
         }
-        if byte == b'\n' {
-            record_newline(handle, NEWLINE_KIND_LF);
+        let value = alloc_string(py, text);
+        if value.is_null() {
+            for value in values {
+                dec_ref_bits(py, value);
+            }
+            return None;
         }
-        idx += 1;
+        values.push(MoltObject::from_ptr(value).bits());
+    }
+    match values[..] {
+        [] => Some(MoltObject::none().bits()),
+        [value] => Some(value),
+        _ => {
+            let result = alloc_tuple(py, &values);
+            for value in values {
+                dec_ref_bits(py, value);
+            }
+            (!result.is_null()).then(|| MoltObject::from_ptr(result).bits())
+        }
     }
 }
 
-pub(in crate::builtins::io) fn update_newlines_from_chars(
+pub(in crate::builtins::io) fn update_newlines<T: Copy + PartialEq + From<u8>>(
     handle: &mut MoltFileHandle,
-    chars: &[char],
+    text: &[T],
 ) {
-    if !should_track_newlines(handle) || chars.is_empty() {
-        return;
-    }
-    let mut idx = 0usize;
-    while idx < chars.len() {
-        let ch = chars[idx];
-        if ch == '\r' {
-            if idx + 1 < chars.len() && chars[idx + 1] == '\n' {
-                record_newline(handle, NEWLINE_KIND_CRLF);
-                idx += 2;
-                continue;
-            }
-            record_newline(handle, NEWLINE_KIND_CR);
-            idx += 1;
-            continue;
-        }
-        if ch == '\n' {
-            record_newline(handle, NEWLINE_KIND_LF);
-        }
-        idx += 1;
+    if should_track_newlines(handle) {
+        handle.newlines |= newline_kinds(text);
     }
 }
 
@@ -299,25 +296,4 @@ pub(in crate::builtins::io) fn translate_write_newlines_bytes(
         }
     }
     out
-}
-
-pub(in crate::builtins::io) fn translate_write_newlines_str(
-    text: &str,
-    newline: Option<&str>,
-) -> String {
-    let target = match newline {
-        None => {
-            if cfg!(windows) {
-                "\r\n"
-            } else {
-                "\n"
-            }
-        }
-        Some("") | Some("\n") => "\n",
-        Some(value) => value,
-    };
-    if target == "\n" {
-        return text.to_string();
-    }
-    text.replace('\n', target)
 }

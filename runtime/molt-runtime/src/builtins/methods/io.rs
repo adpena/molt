@@ -6,6 +6,9 @@ use crate::*;
 
 crate::builtins::methods::native_method_table!(file_method_bits, publish_file_methods, _py, name, [owner], {
     let classes = builtin_classes(_py);
+    if let Some(method) = crate::builtins::io::base_default(_py, owner, name) {
+        return Ok(Some(method));
+    }
     let owners = [classes.file, classes.file_io, classes.buffered_reader,
         classes.buffered_writer, classes.buffered_random, classes.text_io_wrapper,
         classes.bytes_io, classes.string_io];
@@ -13,7 +16,7 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
     if base_only && owner != classes.io_base {
         return Ok(None);
     }
-    let raw_default = owner == classes.raw_io_base && matches!(name, crate::NameId::Read | crate::NameId::Readall | crate::NameId::Readinto);
+    let raw_default = owner == classes.raw_io_base && matches!(name, crate::NameId::Read | crate::NameId::Readall | crate::NameId::Readinto | crate::NameId::Write);
     let owner = if raw_default || owners.contains(&owner)
         || (owner == classes.io_base && (base_only || matches!(name, crate::NameId::Close | crate::NameId::Flush)))
         || (name == crate::NameId::Detach && [classes.buffered_io_base, classes.text_io_base].contains(&owner))
@@ -96,6 +99,11 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, owner, crate::NameId::Readinto1),
             fn_ref!(molt_file_readinto1),
             2,
+        )),
+        crate::NameId::Write [if owner == builtin_classes(_py).raw_io_base ] => Some(builtin_variadic_func_bits(
+            _py,
+            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, owner, crate::NameId::Write),
+            fn_ref!(raw_io_base_write),
         )),
         crate::NameId::Write => Some(builtin_func_bits(
             _py,
@@ -246,4 +254,8 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
             fn_ref!(molt_file_getbuffer),
             1,
         )),
+        // `_IOBase` alone declares these; `base_default` answers for it.
+        crate::NameId::PrivateCheckSeekable => None,
+        crate::NameId::PrivateCheckReadable => None,
+        crate::NameId::PrivateCheckWritable => None,
 });

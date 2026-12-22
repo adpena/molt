@@ -155,16 +155,57 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::functools::partial_identity::molt_functools_partial_reduce;
     pub(crate) use crate::builtins::functools::partial_identity::molt_functools_partial_repr;
     pub(crate) use crate::builtins::functools::partial_identity::molt_functools_partial_setstate;
+    pub(crate) use crate::builtins::io::buffered_base_readinto;
+    pub(crate) use crate::builtins::io::buffered_base_readinto1;
+    pub(crate) use crate::builtins::io::buffered_base_write;
     pub(crate) use crate::builtins::io::buffered_reader_new_method;
     pub(crate) use crate::builtins::io::buffered_writer_new_method;
     pub(crate) use crate::builtins::io::io_base_check_closed;
+    pub(crate) use crate::builtins::io::io_base_check_readable;
+    pub(crate) use crate::builtins::io::io_base_check_seekable;
+    pub(crate) use crate::builtins::io::io_base_check_writable;
     pub(crate) use crate::builtins::io::io_base_close;
     pub(crate) use crate::builtins::io::io_base_exit;
+    pub(crate) use crate::builtins::io::io_base_fileno;
     pub(crate) use crate::builtins::io::io_base_finalize;
     pub(crate) use crate::builtins::io::io_base_flush;
+    pub(crate) use crate::builtins::io::io_base_isatty;
+    pub(crate) use crate::builtins::io::io_base_iter;
+    pub(crate) use crate::builtins::io::io_base_next;
+    pub(crate) use crate::builtins::io::io_base_readline;
+    pub(crate) use crate::builtins::io::io_base_readlines;
+    pub(crate) use crate::builtins::io::io_base_seek;
+    pub(crate) use crate::builtins::io::io_base_tell;
+    pub(crate) use crate::builtins::io::io_base_truncate;
+    pub(crate) use crate::builtins::io::io_base_unable;
+    pub(crate) use crate::builtins::io::io_base_writelines;
+    pub(crate) use crate::builtins::io::newline_decoder_decode;
+    pub(crate) use crate::builtins::io::newline_decoder_getstate;
+    pub(crate) use crate::builtins::io::newline_decoder_init;
+    pub(crate) use crate::builtins::io::newline_decoder_newlines;
+    pub(crate) use crate::builtins::io::newline_decoder_reset;
+    pub(crate) use crate::builtins::io::newline_decoder_setstate;
     pub(crate) use crate::builtins::io::raw_io_base_read;
     pub(crate) use crate::builtins::io::raw_io_base_readall;
     pub(crate) use crate::builtins::io::raw_io_base_readinto;
+    pub(crate) use crate::builtins::io::raw_io_base_write;
+    pub(crate) use crate::builtins::io::rw_pair_close;
+    pub(crate) use crate::builtins::io::rw_pair_closed;
+    pub(crate) use crate::builtins::io::rw_pair_flush;
+    pub(crate) use crate::builtins::io::rw_pair_init;
+    pub(crate) use crate::builtins::io::rw_pair_isatty;
+    pub(crate) use crate::builtins::io::rw_pair_peek;
+    pub(crate) use crate::builtins::io::rw_pair_read;
+    pub(crate) use crate::builtins::io::rw_pair_read1;
+    pub(crate) use crate::builtins::io::rw_pair_readable;
+    pub(crate) use crate::builtins::io::rw_pair_readinto;
+    pub(crate) use crate::builtins::io::rw_pair_readinto1;
+    pub(crate) use crate::builtins::io::rw_pair_writable;
+    pub(crate) use crate::builtins::io::rw_pair_write;
+    pub(crate) use crate::builtins::io::stream_base_read;
+    pub(crate) use crate::builtins::io::stream_base_read1;
+    pub(crate) use crate::builtins::io::text_base_readline;
+    pub(crate) use crate::builtins::io::text_base_write;
     pub(crate) use crate::builtins::methods::core_types::memoryview_richcompare_eq;
     pub(crate) use crate::builtins::methods::core_types::memoryview_richcompare_ge;
     pub(crate) use crate::builtins::methods::core_types::memoryview_richcompare_gt;
@@ -2785,6 +2826,7 @@ macro_rules! attached_word_targets {
         IoClass(a0) -> u64 = "molt_io_class__molt_context_66fa900595616b00",
         IoDefaultBufferSize() -> u64 = "molt_io_default_buffer_size__molt_context_66fa900595616b00",
         IoMemberGet(a0, a1) -> u64 = "molt_io_member_get__molt_context_66fa900595616b00",
+        IoOpenCode(a0) -> u64 = "molt_io_open_code__molt_context_66fa900595616b00",
         IoTextEncoding(a0, a1) -> u64 = "molt_io_text_encoding__molt_context_66fa900595616b00",
         #[cfg(all(feature = "stdlib_net", not(target_os = "windows")))]
         IoWaitNew(a0, a1, a2) -> u64 = "molt_io_wait_new__molt_context_66fa900595616b00",

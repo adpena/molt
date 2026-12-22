@@ -664,61 +664,6 @@ pub(super) unsafe fn readline(py: &PyToken<'_>, bits: u64, pointer: *mut u8, siz
     bytes(py, &output)
 }
 
-pub(super) unsafe fn readlines(py: &PyToken<'_>, bits: u64, hint: u64) -> u64 {
-    let _owner = OwnedRuntimeValue::retain(py.core_token(), bits);
-    let hint = if obj_from_bits(hint).is_none() {
-        -1
-    } else {
-        crate::builtins::numbers::index_ssize_from_obj(py, hint)
-    };
-    if exception_pending(py) {
-        return MoltObject::none().bits();
-    }
-    let list = alloc_list(py, &[]);
-    if list.is_null() {
-        return MoltObject::none().bits();
-    }
-    let result = owned(py, MoltObject::from_ptr(list).bits());
-    let iterator = owned(py, molt_iter_attached_body(py, bits));
-    if exception_pending(py) {
-        return MoltObject::none().bits();
-    }
-    let mut total = 0usize;
-    loop {
-        use crate::object::iterable::SpecialIterationStep;
-        let line = match crate::object::ops_iter::iteration_step(
-            py,
-            iterator.bits(),
-            crate::object::iterable::IterationExhaustion::Normalize,
-        ) {
-            Ok(SpecialIterationStep::Item(value)) => owned(py, value),
-            Ok(SpecialIterationStep::Exhausted(value)) => {
-                dec_ref_bits(py, value);
-                break;
-            }
-            Ok(SpecialIterationStep::Missing) => {
-                return raise_exception(py, BuiltinExc::TypeError, "object is not an iterator");
-            }
-            Err(()) => return MoltObject::none().bits(),
-        };
-        molt_list_append_attached_body(py, result.bits(), line.bits());
-        if exception_pending(py) {
-            return MoltObject::none().bits();
-        }
-        if hint > 0 {
-            let length = owned(py, molt_len_attached_body(py, line.bits()));
-            if exception_pending(py) {
-                return MoltObject::none().bits();
-            }
-            total = total.saturating_add(to_i64(obj_from_bits(length.bits())).unwrap() as usize);
-            if total > hint as usize {
-                break;
-            }
-        }
-    }
-    result.into_bits()
-}
-
 unsafe fn raw_tell(py: &PyToken<'_>, pointer: *mut u8, raw: u64) -> Result<i64, u64> {
     let implicit = raw == MoltObject::from_ptr(pointer).bits()
         && unsafe { (*file_handle_ptr(pointer)).buffer_bits == 0 };

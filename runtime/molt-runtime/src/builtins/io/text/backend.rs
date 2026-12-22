@@ -1,9 +1,9 @@
 use super::*;
 use crate::BuiltinExc;
+use std::borrow::Cow;
 
 pub(in crate::builtins::io) unsafe fn text_backend_read(
     _py: &PyToken<'_>,
-    handle: &mut MoltFileHandle,
     backend: &mut MoltFileBackend,
     size: Option<usize>,
 ) -> Result<String, u64> {
@@ -14,31 +14,18 @@ pub(in crate::builtins::io) unsafe fn text_backend_read(
             "text backend missing",
         ));
     };
-    let newline = handle.newline.as_deref();
     let limit = size.unwrap_or(usize::MAX);
     let mut out = String::new();
     let mut count = 0usize;
     let mut idx = text_backend.pos;
-    let start = idx;
     let len = text_backend.data.len();
     while idx < len && count < limit {
         let ch = text_backend.data[idx];
-        if newline.is_none() && ch == '\r' {
-            if idx + 1 < len && text_backend.data[idx + 1] == '\n' {
-                idx += 2;
-            } else {
-                idx += 1;
-            }
-            out.push('\n');
-            count += 1;
-            continue;
-        }
         out.push(ch);
         idx += 1;
         count += 1;
     }
     text_backend.pos = idx;
-    update_newlines_from_chars(handle, &text_backend.data[start..idx]);
     Ok(out)
 }
 
@@ -60,30 +47,10 @@ pub(in crate::builtins::io) unsafe fn text_backend_readline(
     let mut out = String::new();
     let mut count = 0usize;
     let mut idx = text_backend.pos;
-    let start = idx;
     let len = text_backend.data.len();
     while idx < len && count < max_len {
         let ch = text_backend.data[idx];
         match newline {
-            None => {
-                if ch == '\n' {
-                    out.push('\n');
-                    idx += 1;
-                    break;
-                }
-                if ch == '\r' {
-                    if idx + 1 < len && text_backend.data[idx + 1] == '\n' {
-                        idx += 2;
-                    } else {
-                        idx += 1;
-                    }
-                    out.push('\n');
-                    break;
-                }
-                out.push(ch);
-                count += 1;
-                idx += 1;
-            }
             Some("") => {
                 if ch == '\r' {
                     if count >= max_len {
@@ -110,7 +77,8 @@ pub(in crate::builtins::io) unsafe fn text_backend_readline(
                     break;
                 }
             }
-            Some("\n") => {
+            // Universal text already holds only line feeds.
+            None | Some("\n") => {
                 out.push(ch);
                 count += 1;
                 idx += 1;
@@ -156,8 +124,29 @@ pub(in crate::builtins::io) unsafe fn text_backend_readline(
         }
     }
     text_backend.pos = idx;
-    update_newlines_from_chars(handle, &text_backend.data[start..idx]);
     Ok(out)
+}
+
+/// The text StringIO stores for `text`, and the newline kinds it saw. CPython
+/// decodes universal newlines as they are written, each write on its own, and
+/// never uses the platform's line separator.
+pub(in crate::builtins::io) fn stored_text<'a>(
+    text: &'a str,
+    newline: Option<&str>,
+) -> (Cow<'a, str>, u8) {
+    match newline {
+        None => {
+            let kinds = newline_kinds(text.as_bytes());
+            if kinds & !NEWLINE_KIND_LF == 0 {
+                return (Cow::Borrowed(text), kinds);
+            }
+            let unified = text.replace("\r\n", "\n").replace('\r', "\n");
+            (Cow::Owned(unified), kinds)
+        }
+        Some("") => (Cow::Borrowed(text), newline_kinds(text.as_bytes())),
+        Some("\n") => (Cow::Borrowed(text), 0),
+        Some(target) => (Cow::Owned(text.replace('\n', target)), 0),
+    }
 }
 
 pub(in crate::builtins::io) unsafe fn text_backend_write(
@@ -173,8 +162,9 @@ pub(in crate::builtins::io) unsafe fn text_backend_write(
             "text backend missing",
         ));
     };
-    let translated = translate_write_newlines_str(text, handle.newline.as_deref());
-    let chars: Vec<char> = translated.chars().collect();
+    let (stored, kinds) = stored_text(text, handle.newline.as_deref());
+    handle.newlines |= kinds;
+    let chars: Vec<char> = stored.chars().collect();
     let pos = text_backend.pos;
     if pos > text_backend.data.len() {
         text_backend.data.resize(pos, '\0');
@@ -185,7 +175,8 @@ pub(in crate::builtins::io) unsafe fn text_backend_write(
     }
     text_backend.data[pos..end].copy_from_slice(&chars);
     text_backend.pos = end;
-    Ok(chars.len())
+    // The caller's length, not the translated one.
+    Ok(text.chars().count())
 }
 
 pub(in crate::builtins::io) unsafe fn text_backend_getvalue(

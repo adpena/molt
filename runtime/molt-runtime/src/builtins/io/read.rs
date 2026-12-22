@@ -79,7 +79,7 @@ pub(crate) fn molt_file_read_attached_body(
             if handle.text
                 && let MoltFileBackend::Text(_) = backend
             {
-                let text = match text_backend_read(_py, handle, backend, size) {
+                let text = match text_backend_read(_py, backend, size) {
                     Ok(text) => text,
                     Err(bits) => return bits,
                 };
@@ -174,7 +174,7 @@ pub(crate) fn molt_file_read_attached_body(
                             handle.pending_byte = Some(b'\r');
                             buf.pop();
                         }
-                        update_newlines_from_bytes(handle, &buf);
+                        update_newlines(handle, &buf);
                         let bytes = if handle.newline.is_none() {
                             translate_universal_newlines(&buf)
                         } else {
@@ -335,7 +335,7 @@ pub(crate) fn molt_file_read1_attached_body(
             if handle.text
                 && let MoltFileBackend::Text(_) = backend
             {
-                let text = match text_backend_read(_py, handle, backend, size) {
+                let text = match text_backend_read(_py, backend, size) {
                     Ok(text) => text,
                     Err(bits) => return bits,
                 };
@@ -436,7 +436,7 @@ pub(crate) fn molt_file_read1_attached_body(
                         handle.pending_byte = Some(b'\r');
                         buf.pop();
                     }
-                    update_newlines_from_bytes(handle, &buf);
+                    update_newlines(handle, &buf);
                     let bytes = if handle.newline.is_none() {
                         translate_universal_newlines(&buf)
                     } else {
@@ -557,7 +557,7 @@ pub(crate) fn molt_file_readall_attached_body(_py: &crate::PyToken<'_>, handle_b
             if handle.text
                 && let MoltFileBackend::Text(_) = backend
             {
-                let text = match text_backend_read(_py, handle, backend, None) {
+                let text = match text_backend_read(_py, backend, None) {
                     Ok(text) => text,
                     Err(bits) => return bits,
                 };
@@ -611,7 +611,7 @@ pub(crate) fn molt_file_readall_attached_body(_py: &crate::PyToken<'_>, handle_b
                         Err(bits) => return bits,
                     }
                 } else {
-                    update_newlines_from_bytes(handle, &buf);
+                    update_newlines(handle, &buf);
                     let bytes = if handle.newline.is_none() {
                         translate_universal_newlines(&buf)
                     } else {
@@ -890,7 +890,7 @@ pub(crate) fn molt_file_readlines_attached_body(
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
             }
             if buffered::is_reader(_py, ptr) {
-                return buffered_reader::readlines(_py, handle_bits, hint_bits);
+                return base_defaults::readlines(_py, handle_bits, hint_bits);
             }
             let handle = &mut *handle_ptr;
             if let Err(bits) = file_handle_require_attached(_py, handle) {
@@ -1149,6 +1149,39 @@ pub(crate) fn molt_file_readlines_attached_body(
     })
 }
 
+/// Clinic's `w*` converter for `readinto`, whose refusal replaces any exporter
+/// failure.
+pub(super) fn writable_buffer_argument<'a, 'py>(
+    py: &'a PyToken<'py>,
+    bits: u64,
+    name: &str,
+    argument: &str,
+) -> Result<crate::object::buffer_exports::ScopedWritableBuffer<'a, 'py>, u64> {
+    use crate::object::buffer_exports::{BufferAccessError, ScopedWritableBuffer};
+    match ScopedWritableBuffer::new(py, bits) {
+        Ok(buffer) => Ok(buffer),
+        Err(BufferAccessError::Preparation) => Err(MoltObject::none().bits()),
+        Err(_) => {
+            // The ABI clear owns both raised channels.
+            crate::object::foreign::retire_native_reference(|| {
+                unsafe { molt_cpython_abi::api::errors::PyErr_Clear() };
+            });
+            let found = if obj_from_bits(bits).is_none() {
+                "None".to_owned()
+            } else {
+                class_name_for_error(type_of_bits(py, bits))
+            };
+            let found = molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(
+                found.as_bytes(),
+                50,
+            );
+            let message =
+                format!("{name}() {argument} must be read-write bytes-like object, not {found}");
+            Err(raise_exception::<u64>(py, BuiltinExc::TypeError, &message))
+        }
+    }
+}
+
 fn file_readinto_impl(_py: &PyToken<'_>, handle_bits: u64, buffer_bits: u64, name: &str) -> u64 {
     let handle_obj = obj_from_bits(handle_bits);
     let Some(ptr) = handle_obj.as_ptr() else {
@@ -1168,40 +1201,15 @@ fn file_readinto_impl(_py: &PyToken<'_>, handle_bits: u64, buffer_bits: u64, nam
             let msg = format!("{name}() unsupported for text files");
             return raise_exception::<_>(_py, BuiltinExc::OSError, &msg);
         }
-        let buffer =
-            match crate::object::buffer_exports::ScopedWritableBuffer::new(_py, buffer_bits) {
-                Ok(buffer) => buffer,
-                Err(crate::object::buffer_exports::BufferAccessError::Preparation) => {
-                    return MoltObject::none().bits();
-                }
-                Err(_) => {
-                    // Clinic's w* converter deliberately replaces exporter
-                    // failures; the ABI clear owns both raised channels.
-                    crate::object::foreign::retire_native_reference(|| {
-                        molt_cpython_abi::api::errors::PyErr_Clear();
-                    });
-                    let type_name = if obj_from_bits(buffer_bits).is_none() {
-                        "None".to_owned()
-                    } else {
-                        class_name_for_error(type_of_bits(_py, buffer_bits))
-                    };
-                    let type_name =
-                        molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(
-                            type_name.as_bytes(),
-                            50,
-                        );
-                    let argument = if (*handle_ptr).buffer_size == 0 && (*handle_ptr).mem_bits == 0
-                    {
-                        "argument 1"
-                    } else {
-                        "argument"
-                    };
-                    let msg = format!(
-                        "{name}() {argument} must be read-write bytes-like object, not {type_name}"
-                    );
-                    return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                }
-            };
+        let argument = if (*handle_ptr).buffer_size == 0 && (*handle_ptr).mem_bits == 0 {
+            "argument 1"
+        } else {
+            "argument"
+        };
+        let buffer = match writable_buffer_argument(_py, buffer_bits, name, argument) {
+            Ok(buffer) => buffer,
+            Err(error) => return error,
+        };
         // Clinic acquires the writable argument before the binary operation's
         // closed/readable checks. Exporter callbacks run with no handle borrow
         // or backend lock, and the real native instance remains owned.

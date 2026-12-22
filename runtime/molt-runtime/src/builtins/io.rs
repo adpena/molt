@@ -29,10 +29,32 @@ mod buffered;
 mod buffered_reader;
 #[path = "io/raw_base.rs"]
 mod raw_base;
-pub(crate) use raw_base::{raw_io_base_read, raw_io_base_readall, raw_io_base_readinto};
+pub(crate) use raw_base::{
+    raw_io_base_read, raw_io_base_readall, raw_io_base_readinto, raw_io_base_write,
+};
+#[path = "io/base_defaults.rs"]
+mod base_defaults;
+pub(crate) use base_defaults::{
+    base_default, buffered_base_readinto, buffered_base_readinto1, buffered_base_write,
+    io_base_check_readable, io_base_check_seekable, io_base_check_writable, io_base_fileno,
+    io_base_isatty, io_base_iter, io_base_next, io_base_readline, io_base_readlines, io_base_seek,
+    io_base_tell, io_base_truncate, io_base_unable, io_base_writelines, stream_base_read,
+    stream_base_read1, text_base_readline, text_base_write,
+};
 
 #[path = "io/buffered_writer.rs"]
 mod buffered_writer;
+
+#[path = "io/native_classes.rs"]
+mod native_classes;
+pub(crate) use native_classes::{io_detach_owned_edges, io_visit_owned_edges};
+pub(crate) use native_classes::{
+    newline_decoder_decode, newline_decoder_getstate, newline_decoder_init,
+    newline_decoder_newlines, newline_decoder_reset, newline_decoder_setstate, rw_pair_close,
+    rw_pair_closed, rw_pair_flush, rw_pair_init, rw_pair_isatty, rw_pair_peek, rw_pair_read,
+    rw_pair_read1, rw_pair_readable, rw_pair_readinto, rw_pair_readinto1, rw_pair_writable,
+    rw_pair_write,
+};
 
 #[path = "io/buffer.rs"]
 mod buffer;
@@ -68,7 +90,8 @@ use open::{open_arg_newline, reconfigure_arg_newline, reconfigure_arg_type};
 pub(crate) use open::{windows_crt_fd_from_handle, windows_path_from_handle};
 pub use {
     open::molt_file_io_init, open::molt_file_io_new, open::molt_file_open, open::molt_file_open_ex,
-    open::molt_open_builtin, open::molt_sys_stderr, open::molt_sys_stdin, open::molt_sys_stdout,
+    open::molt_io_open_code, open::molt_open_builtin, open::molt_sys_stderr, open::molt_sys_stdin,
+    open::molt_sys_stdout,
 };
 pub(crate) use {
     open::molt_sys_stderr_attached_body, open::molt_sys_stdin_attached_body,

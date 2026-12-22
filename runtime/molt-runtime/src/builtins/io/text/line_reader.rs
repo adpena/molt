@@ -88,7 +88,7 @@ pub(in crate::builtins::io) fn file_readline_bytes(
             match newline {
                 None => {
                     if byte == b'\n' {
-                        record_newline(handle, NEWLINE_KIND_LF);
+                        handle.newlines |= NEWLINE_KIND_LF;
                         push_text_byte(
                             &mut out,
                             b'\n',
@@ -102,13 +102,13 @@ pub(in crate::builtins::io) fn file_readline_bytes(
                     if byte == b'\r' {
                         if let Some(next) = unsafe { handle_read_byte(_py, handle, backend) }? {
                             if next == b'\n' {
-                                record_newline(handle, NEWLINE_KIND_CRLF);
+                                handle.newlines |= NEWLINE_KIND_CRLF;
                             } else {
-                                record_newline(handle, NEWLINE_KIND_CR);
+                                handle.newlines |= NEWLINE_KIND_CR;
                                 handle.pending_byte = Some(next);
                             }
                         } else {
-                            record_newline(handle, NEWLINE_KIND_CR);
+                            handle.newlines |= NEWLINE_KIND_CR;
                         }
                         push_text_byte(
                             &mut out,
@@ -133,7 +133,7 @@ pub(in crate::builtins::io) fn file_readline_bytes(
                 }
                 Some("") => {
                     if byte == b'\n' {
-                        record_newline(handle, NEWLINE_KIND_LF);
+                        handle.newlines |= NEWLINE_KIND_LF;
                         push_text_byte(
                             &mut out,
                             b'\n',
@@ -147,7 +147,7 @@ pub(in crate::builtins::io) fn file_readline_bytes(
                     if byte == b'\r' {
                         if let Some(next) = unsafe { handle_read_byte(_py, handle, backend) }? {
                             if next == b'\n' {
-                                record_newline(handle, NEWLINE_KIND_CRLF);
+                                handle.newlines |= NEWLINE_KIND_CRLF;
                                 if push_text_byte(
                                     &mut out,
                                     b'\r',
@@ -169,10 +169,10 @@ pub(in crate::builtins::io) fn file_readline_bytes(
                                 );
                                 break;
                             }
-                            record_newline(handle, NEWLINE_KIND_CR);
+                            handle.newlines |= NEWLINE_KIND_CR;
                             handle.pending_byte = Some(next);
                         } else {
-                            record_newline(handle, NEWLINE_KIND_CR);
+                            handle.newlines |= NEWLINE_KIND_CR;
                         }
                         push_text_byte(
                             &mut out,

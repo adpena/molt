@@ -318,6 +318,7 @@ def test_object_shape_abi_is_generated_from_same_authority() -> None:
         "family": "plain",
         "resource_slot0": "none",
         "class_fields": True,
+        "object_new": True,
     }
     assert {row["name"] for row in shapes} >= {
         "GENERIC_TASK_PAYLOAD",
@@ -351,7 +352,8 @@ def test_no_manual_heap_policy_or_shape_authority_survives() -> None:
         "runtime/molt-runtime/src/object/heap_kinds_generated.rs"
     ]
     assert all(
-        set(row) == {"name", "id", "family", "resource_slot0", "class_fields"}
+        set(row)
+        == {"name", "id", "family", "resource_slot0", "class_fields", "object_new"}
         for row in _gen().load_object_shapes()
     ), "shape lifecycle and native-resource facts must remain generated"
     descriptor_consumers = []
@@ -862,9 +864,11 @@ def test_object_shape_requires_explicit_physical_field_policy(
 ) -> None:
     gen = _gen()
     source = gen.TABLE.read_text(encoding="utf-8")
-    replacement = "" if policy is None else f"class_fields = {policy}\n"
-    source = source.replace("class_fields = true\n", replacement, 1)
     table = tmp_path / "heap_kinds.toml"
-    table.write_text(source, encoding="utf-8")
-    with pytest.raises(ValueError, match="object-shape class_fields"):
-        gen.load_object_shapes(table)
+    for field in ("class_fields", "object_new"):
+        assert f"{field} = true\n" in source
+        replacement = "" if policy is None else f"{field} = {policy}\n"
+        changed = source.replace(f"{field} = true\n", replacement, 1)
+        table.write_text(changed, encoding="utf-8")
+        with pytest.raises(ValueError, match=f"object-shape {field}"):
+            gen.load_object_shapes(table)

@@ -131,3 +131,11 @@ pub unsafe extern "C" fn molt_open_builtin(
         opener_bits,
     )
 }
+#[unsafe(export_name = "molt_io_open_code__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_io_open_code(__context: u64, path: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_io_open_code);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_io_open_code_attached_body(_py, path)
+}

@@ -1486,4 +1486,39 @@ pub(crate) fn molt_open_builtin_attached_body(
     })
 }
 
+/// CPython's `open_code` without an embedder's hook: `open(path, "rb")` on a str.
+pub(crate) fn molt_io_open_code_attached_body(py: &crate::PyToken<'_>, path: u64) -> u64 {
+    crate::with_attached_entry_nopanic!(py, py, {
+        let is_str = obj_from_bits(path)
+            .as_ptr()
+            .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING);
+        if !is_str {
+            let found = class_name_for_error(type_of_bits(py, path));
+            let message = format!("open_code() argument 'path' must be str, not {found}");
+            return raise_exception(py, BuiltinExc::TypeError, &message);
+        }
+        let mode = alloc_string(py, b"rb");
+        if mode.is_null() {
+            return MoltObject::none().bits();
+        }
+        let mode = MoltObject::from_ptr(mode).bits();
+        let none = MoltObject::none().bits();
+        let file = open_impl(
+            py,
+            path,
+            mode,
+            MoltObject::from_int(-1).bits(),
+            none,
+            none,
+            none,
+            MoltObject::from_bool(true).bits(),
+            none,
+            OpenFileName::Resolved,
+            None,
+        );
+        dec_ref_bits(py, mode);
+        file
+    })
+}
+
 include!("../../attached_exports_generated/builtins/io/open.rs");

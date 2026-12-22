@@ -11229,6 +11229,94 @@ name = "int_xor_slot"
 path = "crate::object::ops_arith::native_slots::int_xor_slot"
 
 [[runtime_callable]]
+name = "io_base_seek"
+path = "crate::builtins::io::io_base_seek"
+
+[[runtime_callable]]
+name = "io_base_tell"
+path = "crate::builtins::io::io_base_tell"
+
+[[runtime_callable]]
+name = "io_base_truncate"
+path = "crate::builtins::io::io_base_truncate"
+
+[[runtime_callable]]
+name = "io_base_fileno"
+path = "crate::builtins::io::io_base_fileno"
+
+[[runtime_callable]]
+name = "io_base_unable"
+path = "crate::builtins::io::io_base_unable"
+
+[[runtime_callable]]
+name = "io_base_check_seekable"
+path = "crate::builtins::io::io_base_check_seekable"
+
+[[runtime_callable]]
+name = "io_base_check_readable"
+path = "crate::builtins::io::io_base_check_readable"
+
+[[runtime_callable]]
+name = "io_base_check_writable"
+path = "crate::builtins::io::io_base_check_writable"
+
+[[runtime_callable]]
+name = "io_base_isatty"
+path = "crate::builtins::io::io_base_isatty"
+
+[[runtime_callable]]
+name = "io_base_iter"
+path = "crate::builtins::io::io_base_iter"
+
+[[runtime_callable]]
+name = "io_base_next"
+path = "crate::builtins::io::io_base_next"
+
+[[runtime_callable]]
+name = "io_base_readline"
+path = "crate::builtins::io::io_base_readline"
+
+[[runtime_callable]]
+name = "io_base_readlines"
+path = "crate::builtins::io::io_base_readlines"
+
+[[runtime_callable]]
+name = "io_base_writelines"
+path = "crate::builtins::io::io_base_writelines"
+
+[[runtime_callable]]
+name = "stream_base_read"
+path = "crate::builtins::io::stream_base_read"
+
+[[runtime_callable]]
+name = "stream_base_read1"
+path = "crate::builtins::io::stream_base_read1"
+
+[[runtime_callable]]
+name = "buffered_base_readinto"
+path = "crate::builtins::io::buffered_base_readinto"
+
+[[runtime_callable]]
+name = "buffered_base_readinto1"
+path = "crate::builtins::io::buffered_base_readinto1"
+
+[[runtime_callable]]
+name = "buffered_base_write"
+path = "crate::builtins::io::buffered_base_write"
+
+[[runtime_callable]]
+name = "text_base_readline"
+path = "crate::builtins::io::text_base_readline"
+
+[[runtime_callable]]
+name = "text_base_write"
+path = "crate::builtins::io::text_base_write"
+
+[[runtime_callable]]
+name = "raw_io_base_write"
+path = "crate::builtins::io::raw_io_base_write"
+
+[[runtime_callable]]
 name = "io_base_check_closed"
 path = "crate::builtins::io::io_base_check_closed"
 
@@ -12599,6 +12687,30 @@ name = "molt_wrapper_member_get"
 name = "molt_wrapper_member_set"
 
 [[runtime_callable]]
+name = "newline_decoder_decode"
+path = "crate::builtins::io::newline_decoder_decode"
+
+[[runtime_callable]]
+name = "newline_decoder_getstate"
+path = "crate::builtins::io::newline_decoder_getstate"
+
+[[runtime_callable]]
+name = "newline_decoder_init"
+path = "crate::builtins::io::newline_decoder_init"
+
+[[runtime_callable]]
+name = "newline_decoder_newlines"
+path = "crate::builtins::io::newline_decoder_newlines"
+
+[[runtime_callable]]
+name = "newline_decoder_reset"
+path = "crate::builtins::io::newline_decoder_reset"
+
+[[runtime_callable]]
+name = "newline_decoder_setstate"
+path = "crate::builtins::io::newline_decoder_setstate"
+
+[[runtime_callable]]
 name = "object_repr_slot"
 path = "crate::object::ops_format::object_repr_slot"
 
@@ -12621,6 +12733,58 @@ path = "crate::builtins::io::raw_io_base_readinto"
 [[runtime_callable]]
 name = "reduce"
 path = "crate::builtins::structseq::reduce"
+
+[[runtime_callable]]
+name = "rw_pair_close"
+path = "crate::builtins::io::rw_pair_close"
+
+[[runtime_callable]]
+name = "rw_pair_closed"
+path = "crate::builtins::io::rw_pair_closed"
+
+[[runtime_callable]]
+name = "rw_pair_flush"
+path = "crate::builtins::io::rw_pair_flush"
+
+[[runtime_callable]]
+name = "rw_pair_init"
+path = "crate::builtins::io::rw_pair_init"
+
+[[runtime_callable]]
+name = "rw_pair_isatty"
+path = "crate::builtins::io::rw_pair_isatty"
+
+[[runtime_callable]]
+name = "rw_pair_peek"
+path = "crate::builtins::io::rw_pair_peek"
+
+[[runtime_callable]]
+name = "rw_pair_read"
+path = "crate::builtins::io::rw_pair_read"
+
+[[runtime_callable]]
+name = "rw_pair_read1"
+path = "crate::builtins::io::rw_pair_read1"
+
+[[runtime_callable]]
+name = "rw_pair_readable"
+path = "crate::builtins::io::rw_pair_readable"
+
+[[runtime_callable]]
+name = "rw_pair_readinto"
+path = "crate::builtins::io::rw_pair_readinto"
+
+[[runtime_callable]]
+name = "rw_pair_readinto1"
+path = "crate::builtins::io::rw_pair_readinto1"
+
+[[runtime_callable]]
+name = "rw_pair_writable"
+path = "crate::builtins::io::rw_pair_writable"
+
+[[runtime_callable]]
+name = "rw_pair_write"
+path = "crate::builtins::io::rw_pair_write"
 
 [[runtime_callable]]
 name = "sequence_add_slot"
