@@ -114,7 +114,6 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/runtime/molt-runtime-asyncio/src/attached_exports_generated/asyncio_core.rs" merge=binary
 "/runtime/molt-runtime-asyncio/src/attached_exports_generated/asyncio_helpers.rs" merge=binary
 "/runtime/molt-runtime-asyncio/src/attached_exports_generated/asyncio_queue.rs" merge=binary
-"/runtime/molt-runtime-collections/src/attached_exports_generated/collections_ext.rs" merge=binary
 "/runtime/molt-runtime-compression/src/attached_exports_generated/bz2.rs" merge=binary
 "/runtime/molt-runtime-compression/src/attached_exports_generated/compression_common.rs" merge=binary
 "/runtime/molt-runtime-compression/src/attached_exports_generated/gzip.rs" merge=binary

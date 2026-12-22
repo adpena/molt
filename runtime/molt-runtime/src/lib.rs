@@ -164,8 +164,6 @@ pub use marshal::{
     molt_marshal_dump, molt_marshal_dumps, molt_marshal_load, molt_marshal_loads,
     molt_marshal_version,
 };
-#[cfg(feature = "stdlib_collections")]
-mod collections_bridge;
 mod concurrency;
 mod const_data_cache;
 #[cfg(feature = "stdlib_crypto")]
@@ -208,8 +206,6 @@ mod zoneinfo_bridge;
 pub use molt_runtime_asyncio;
 #[cfg(feature = "stdlib_asyncio")]
 pub use molt_runtime_asyncio::*;
-#[cfg(feature = "stdlib_collections")]
-pub use molt_runtime_collections;
 #[cfg(feature = "stdlib_compression")]
 pub use molt_runtime_compression;
 #[cfg(feature = "stdlib_crypto")]
@@ -888,8 +884,6 @@ pub(crate) use molt_obj_model::{
     is_registered_ptr, opaque_handle_bits, release_ptr, reset_ptr_registry, resolve_opaque_ptr,
     resolve_ptr,
 };
-#[cfg(feature = "stdlib_collections")]
-pub use molt_runtime_collections::collections_ext::*;
 #[cfg(feature = "stdlib_compression")]
 pub use molt_runtime_compression::bz2::*;
 #[cfg(feature = "stdlib_compression")]

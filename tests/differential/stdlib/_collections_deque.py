@@ -178,6 +178,9 @@ for name in ("count", "index", "remove", "__contains__"):
     d.extend([Compare(d.clear), 2, 3])
     attempt("mutating " + name, lambda: getattr(d, name)(5))
     print(len(d))
+for name in ("count", "index", "remove", "__contains__"):
+    d = deque([Compare(lambda: d.__setitem__(1, "new")), "old"])
+    print("replaced during", name, getattr(d, name)("new"), len(d))
 d = deque()
 d.extend([1, Compare(d.pop, True), 3])
 attempt("mutating equal remove", lambda: d.remove(object()))

@@ -1736,7 +1736,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "f9f496c108ba626a"
+fingerprint = "6dd1aeca2c8ba948"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -10630,9 +10630,6 @@ boundary_entries = [
   "molt_vfs_inject_finish",
   "molt_cpython_abi_cext_call_trampoline",
   "__molt_asyncio_to_i64",
-  "__molt_collections_object_type_id",
-  "__molt_collections_string_obj_to_owned",
-  "__molt_collections_to_i64",
   "__molt_crypto_fill_os_random",
   "__molt_crypto_list_len",
   "__molt_crypto_object_type_id",

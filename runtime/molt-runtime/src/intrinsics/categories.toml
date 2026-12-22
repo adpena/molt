@@ -113,13 +113,6 @@ prefixes = ["csv_"]
 prefixes = ["thread_"]
 [stdlib.asyncio]
 prefixes = ["asyncio_", "async_sleep", "event_loop_", "pipe_transport_"]
-[stdlib.collections]
-prefixes = [
-    "namedtuple_",
-    "ordereddict_",
-    "defaultdict_",
-    "deque_",
-]
 [stdlib.subprocess]
 prefixes = ["process_"]
 [stdlib.io]

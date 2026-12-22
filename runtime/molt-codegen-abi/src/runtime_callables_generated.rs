@@ -1122,36 +1122,9 @@ pub enum RuntimeCallable {
     molt_decimal_to_integral_exact = 0xFFFFFFAF798DE73E,
     molt_decimal_to_integral_value = 0xFFFFFFBF3D6A818C,
     molt_decimal_to_string = 0xFFFFFF79BC490EC9,
-    molt_defaultdict_drop = 0xFFFFFF74F2244EB1,
-    molt_defaultdict_factory = 0xFFFFFF16DD28C775,
-    molt_defaultdict_missing = 0xFFFFFF063E316BC4,
-    molt_defaultdict_new = 0xFFFFFFE7F224BD93,
     molt_deflate_raw = 0xFFFFFF9D28558DB1,
     molt_del_attr_name = 0xFFFFFFB17FFD530E,
     molt_delitem_builtin_method = 0xFFFFFF1D9CC035EB,
-    molt_deque_append = 0xFFFFFF6BED3619D7,
-    molt_deque_appendleft = 0xFFFFFF839E8747D1,
-    molt_deque_clear = 0xFFFFFFA112F393B9,
-    molt_deque_contains = 0xFFFFFFB680D06D31,
-    molt_deque_copy = 0xFFFFFF998362869D,
-    molt_deque_count = 0xFFFFFFB67BF21692,
-    molt_deque_delitem = 0xFFFFFF358F4A861C,
-    molt_deque_drop = 0xFFFFFFD7E02028FD,
-    molt_deque_extend = 0xFFFFFF5D41FBCD09,
-    molt_deque_extendleft = 0xFFFFFFD282A85DE4,
-    molt_deque_from_iterable = 0xFFFFFF4C36514144,
-    molt_deque_getitem = 0xFFFFFF91776B116A,
-    molt_deque_index = 0xFFFFFFE0209AAB97,
-    molt_deque_insert = 0xFFFFFF11285C819B,
-    molt_deque_len = 0xFFFFFF8AA127F76F,
-    molt_deque_maxlen = 0xFFFFFFC392ABC7C3,
-    molt_deque_new = 0xFFFFFFD9199CBF80,
-    molt_deque_pop = 0xFFFFFF59C1BA066C,
-    molt_deque_popleft = 0xFFFFFF87043355FF,
-    molt_deque_remove = 0xFFFFFF8B7F44C6CA,
-    molt_deque_reverse = 0xFFFFFFABC1D9CFE9,
-    molt_deque_rotate = 0xFFFFFF9FBD088397,
-    molt_deque_setitem = 0xFFFFFFDE9E55B48D,
     molt_dict_count_elements = 0xFFFFFF95CE542344,
     molt_dict_pop_method = 0xFFFFFF8708105B8C,
     molt_dir_builtin = 0xFFFFFFCF368D8777,
@@ -2036,7 +2009,6 @@ pub enum RuntimeCallable {
     molt_msgpack_parse_scalar_obj = 0xFFFFFF5CF36C3334,
     molt_multiprocessing_codec_dumps = 0xFFFFFF90CABDE85A,
     molt_multiprocessing_codec_loads = 0xFFFFFF760098ECAE,
-    molt_namedtuple_validate_fields = 0xFFFFFF81ACF24741,
     molt_namespace_del = 0xFFFFFFD24090A13D,
     molt_namespace_entry_get = 0xFFFFFFCFB78CF7AE,
     molt_namespace_get = 0xFFFFFF6D83098A3E,
@@ -2134,23 +2106,6 @@ pub enum RuntimeCallable {
     molt_operator_xor = 0xFFFFFFCC9A096AF5,
     molt_ord = 0xFFFFFF01BBCF20C2,
     molt_ord_at = 0xFFFFFF0CF2B98F47,
-    molt_ordereddict_clear = 0xFFFFFF87F4470D86,
-    molt_ordereddict_contains = 0xFFFFFF1F25DD3D80,
-    molt_ordereddict_copy = 0xFFFFFF15F264A169,
-    molt_ordereddict_delitem = 0xFFFFFFDC9C5A2367,
-    molt_ordereddict_drop = 0xFFFFFF6D1E570402,
-    molt_ordereddict_from_pairs = 0xFFFFFF867297D7D4,
-    molt_ordereddict_getitem = 0xFFFFFF0743E6C997,
-    molt_ordereddict_items = 0xFFFFFF227A865914,
-    molt_ordereddict_keys = 0xFFFFFFAC9A6C1CFB,
-    molt_ordereddict_len = 0xFFFFFFA13A0059D3,
-    molt_ordereddict_move_to_end = 0xFFFFFF219418D415,
-    molt_ordereddict_new = 0xFFFFFFA138DF453D,
-    molt_ordereddict_pop = 0xFFFFFF7A9C696F5F,
-    molt_ordereddict_popitem = 0xFFFFFFDEBB208117,
-    molt_ordereddict_setitem = 0xFFFFFF84302BA2D9,
-    molt_ordereddict_update = 0xFFFFFF734FE4C0C2,
-    molt_ordereddict_values = 0xFFFFFFF81D83C262,
     molt_os_access = 0xFFFFFF668BDBA3B9,
     molt_os_altsep = 0xFFFFFF8F43C6EFE3,
     molt_os_chdir = 0xFFFFFF881D2C63E7,
@@ -4545,36 +4500,9 @@ const _: () = {
     assert!(RuntimeCallable::molt_decimal_to_integral_exact.key() == runtime_callable_key("molt_decimal_to_integral_exact"));
     assert!(RuntimeCallable::molt_decimal_to_integral_value.key() == runtime_callable_key("molt_decimal_to_integral_value"));
     assert!(RuntimeCallable::molt_decimal_to_string.key() == runtime_callable_key("molt_decimal_to_string"));
-    assert!(RuntimeCallable::molt_defaultdict_drop.key() == runtime_callable_key("molt_defaultdict_drop"));
-    assert!(RuntimeCallable::molt_defaultdict_factory.key() == runtime_callable_key("molt_defaultdict_factory"));
-    assert!(RuntimeCallable::molt_defaultdict_missing.key() == runtime_callable_key("molt_defaultdict_missing"));
-    assert!(RuntimeCallable::molt_defaultdict_new.key() == runtime_callable_key("molt_defaultdict_new"));
     assert!(RuntimeCallable::molt_deflate_raw.key() == runtime_callable_key("molt_deflate_raw"));
     assert!(RuntimeCallable::molt_del_attr_name.key() == runtime_callable_key("molt_del_attr_name"));
     assert!(RuntimeCallable::molt_delitem_builtin_method.key() == runtime_callable_key("molt_delitem_builtin_method"));
-    assert!(RuntimeCallable::molt_deque_append.key() == runtime_callable_key("molt_deque_append"));
-    assert!(RuntimeCallable::molt_deque_appendleft.key() == runtime_callable_key("molt_deque_appendleft"));
-    assert!(RuntimeCallable::molt_deque_clear.key() == runtime_callable_key("molt_deque_clear"));
-    assert!(RuntimeCallable::molt_deque_contains.key() == runtime_callable_key("molt_deque_contains"));
-    assert!(RuntimeCallable::molt_deque_copy.key() == runtime_callable_key("molt_deque_copy"));
-    assert!(RuntimeCallable::molt_deque_count.key() == runtime_callable_key("molt_deque_count"));
-    assert!(RuntimeCallable::molt_deque_delitem.key() == runtime_callable_key("molt_deque_delitem"));
-    assert!(RuntimeCallable::molt_deque_drop.key() == runtime_callable_key("molt_deque_drop"));
-    assert!(RuntimeCallable::molt_deque_extend.key() == runtime_callable_key("molt_deque_extend"));
-    assert!(RuntimeCallable::molt_deque_extendleft.key() == runtime_callable_key("molt_deque_extendleft"));
-    assert!(RuntimeCallable::molt_deque_from_iterable.key() == runtime_callable_key("molt_deque_from_iterable"));
-    assert!(RuntimeCallable::molt_deque_getitem.key() == runtime_callable_key("molt_deque_getitem"));
-    assert!(RuntimeCallable::molt_deque_index.key() == runtime_callable_key("molt_deque_index"));
-    assert!(RuntimeCallable::molt_deque_insert.key() == runtime_callable_key("molt_deque_insert"));
-    assert!(RuntimeCallable::molt_deque_len.key() == runtime_callable_key("molt_deque_len"));
-    assert!(RuntimeCallable::molt_deque_maxlen.key() == runtime_callable_key("molt_deque_maxlen"));
-    assert!(RuntimeCallable::molt_deque_new.key() == runtime_callable_key("molt_deque_new"));
-    assert!(RuntimeCallable::molt_deque_pop.key() == runtime_callable_key("molt_deque_pop"));
-    assert!(RuntimeCallable::molt_deque_popleft.key() == runtime_callable_key("molt_deque_popleft"));
-    assert!(RuntimeCallable::molt_deque_remove.key() == runtime_callable_key("molt_deque_remove"));
-    assert!(RuntimeCallable::molt_deque_reverse.key() == runtime_callable_key("molt_deque_reverse"));
-    assert!(RuntimeCallable::molt_deque_rotate.key() == runtime_callable_key("molt_deque_rotate"));
-    assert!(RuntimeCallable::molt_deque_setitem.key() == runtime_callable_key("molt_deque_setitem"));
     assert!(RuntimeCallable::molt_dict_count_elements.key() == runtime_callable_key("molt_dict_count_elements"));
     assert!(RuntimeCallable::molt_dict_pop_method.key() == runtime_callable_key("molt_dict_pop_method"));
     assert!(RuntimeCallable::molt_dir_builtin.key() == runtime_callable_key("molt_dir_builtin"));
@@ -5459,7 +5387,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_msgpack_parse_scalar_obj.key() == runtime_callable_key("molt_msgpack_parse_scalar_obj"));
     assert!(RuntimeCallable::molt_multiprocessing_codec_dumps.key() == runtime_callable_key("molt_multiprocessing_codec_dumps"));
     assert!(RuntimeCallable::molt_multiprocessing_codec_loads.key() == runtime_callable_key("molt_multiprocessing_codec_loads"));
-    assert!(RuntimeCallable::molt_namedtuple_validate_fields.key() == runtime_callable_key("molt_namedtuple_validate_fields"));
     assert!(RuntimeCallable::molt_namespace_del.key() == runtime_callable_key("molt_namespace_del"));
     assert!(RuntimeCallable::molt_namespace_entry_get.key() == runtime_callable_key("molt_namespace_entry_get"));
     assert!(RuntimeCallable::molt_namespace_get.key() == runtime_callable_key("molt_namespace_get"));
@@ -5557,23 +5484,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_operator_xor.key() == runtime_callable_key("molt_operator_xor"));
     assert!(RuntimeCallable::molt_ord.key() == runtime_callable_key("molt_ord"));
     assert!(RuntimeCallable::molt_ord_at.key() == runtime_callable_key("molt_ord_at"));
-    assert!(RuntimeCallable::molt_ordereddict_clear.key() == runtime_callable_key("molt_ordereddict_clear"));
-    assert!(RuntimeCallable::molt_ordereddict_contains.key() == runtime_callable_key("molt_ordereddict_contains"));
-    assert!(RuntimeCallable::molt_ordereddict_copy.key() == runtime_callable_key("molt_ordereddict_copy"));
-    assert!(RuntimeCallable::molt_ordereddict_delitem.key() == runtime_callable_key("molt_ordereddict_delitem"));
-    assert!(RuntimeCallable::molt_ordereddict_drop.key() == runtime_callable_key("molt_ordereddict_drop"));
-    assert!(RuntimeCallable::molt_ordereddict_from_pairs.key() == runtime_callable_key("molt_ordereddict_from_pairs"));
-    assert!(RuntimeCallable::molt_ordereddict_getitem.key() == runtime_callable_key("molt_ordereddict_getitem"));
-    assert!(RuntimeCallable::molt_ordereddict_items.key() == runtime_callable_key("molt_ordereddict_items"));
-    assert!(RuntimeCallable::molt_ordereddict_keys.key() == runtime_callable_key("molt_ordereddict_keys"));
-    assert!(RuntimeCallable::molt_ordereddict_len.key() == runtime_callable_key("molt_ordereddict_len"));
-    assert!(RuntimeCallable::molt_ordereddict_move_to_end.key() == runtime_callable_key("molt_ordereddict_move_to_end"));
-    assert!(RuntimeCallable::molt_ordereddict_new.key() == runtime_callable_key("molt_ordereddict_new"));
-    assert!(RuntimeCallable::molt_ordereddict_pop.key() == runtime_callable_key("molt_ordereddict_pop"));
-    assert!(RuntimeCallable::molt_ordereddict_popitem.key() == runtime_callable_key("molt_ordereddict_popitem"));
-    assert!(RuntimeCallable::molt_ordereddict_setitem.key() == runtime_callable_key("molt_ordereddict_setitem"));
-    assert!(RuntimeCallable::molt_ordereddict_update.key() == runtime_callable_key("molt_ordereddict_update"));
-    assert!(RuntimeCallable::molt_ordereddict_values.key() == runtime_callable_key("molt_ordereddict_values"));
     assert!(RuntimeCallable::molt_os_access.key() == runtime_callable_key("molt_os_access"));
     assert!(RuntimeCallable::molt_os_altsep.key() == runtime_callable_key("molt_os_altsep"));
     assert!(RuntimeCallable::molt_os_chdir.key() == runtime_callable_key("molt_os_chdir"));
