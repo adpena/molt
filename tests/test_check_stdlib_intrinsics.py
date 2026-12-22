@@ -114,6 +114,7 @@ def _private_build_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("MOLT_BUILD_STATE_DIR", str(tmp_path / "build-state"))
     # Tests model synthetic unions; the real declaration names real modules.
     monkeypatch.setattr(check_stdlib_intrinsics, "UNPROVIDED", frozenset())
+    monkeypatch.setattr(check_stdlib_intrinsics, "OPEN_PROVIDER_CYCLES", {})
 
 
 @pytest.mark.parametrize(
@@ -203,6 +204,77 @@ def test_runtime_boundary_is_enforced_for_both_source_roots(
     output = capsys.readouterr().out
     assert module._display_path(bad_path) in output
     assert "Line 3: Importing the host molt compiler package" in output
+
+
+@pytest.mark.parametrize(
+    ("provider", "listed", "code"),
+    [
+        ("from pair import value", False, "provider-cycles"),
+        ("import between", False, "provider-cycles"),
+        ("from pair import value", True, None),
+        ("def late():\n    import pair", False, None),
+        ("value = 1", True, "stale-provider-cycles"),
+    ],
+)
+def test_provider_that_imports_its_own_client_is_refused(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    provider: str,
+    listed: bool,
+    code: str | None,
+) -> None:
+    # HF-1336. 6997c9ea0d deleted Molt's struct.py and left _struct.py
+    # importing struct, which now meant the pinned module that imports _struct.
+    module = check_stdlib_intrinsics
+    stdlib_root = tmp_path / "stdlib"
+    _seed_bootstrap_strict_modules(stdlib_root)
+    (stdlib_root / "_pair.py").write_text(
+        f"{_INTRINSIC_READ}\n{provider}\n", encoding="utf-8"
+    )
+    pinned = tmp_path / "Lib"
+    pinned.mkdir()
+    (pinned / "pair.py").write_text("\nfrom _pair import *\n", encoding="utf-8")
+    (pinned / "between.py").write_text("import pair\n", encoding="utf-8")
+    _configure_required_top_level(module, monkeypatch, stdlib_root)
+    monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)
+    monkeypatch.setattr(module, "MOLTLIB_ROOT", tmp_path / "moltlib")
+    monkeypatch.setattr(module, "AUDIT_DOC", tmp_path / "audit.md")
+    if listed:
+        monkeypatch.setattr(
+            module, "OPEN_PROVIDER_CYCLES", {"HF-1336": frozenset({"_pair"})}
+        )
+    own_sources = module._provider_sources
+
+    def with_pinned(target):
+        yield from own_sources(target)
+        for name in ("between", "pair"):
+            yield stdlib_root / f"{name}.py", pinned / f"{name}.py"
+
+    monkeypatch.setattr(module, "_provider_sources", with_pinned)
+    report_path = tmp_path / "report.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "check_stdlib_intrinsics.py",
+            "--update-doc",
+            "--json-out",
+            str(report_path),
+        ],
+    )
+
+    assert module.main() == int(code is not None)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert [row["code"] for row in report["diagnostics"]] == ([code] if code else [])
+    output = capsys.readouterr().out
+    if code == "provider-cycles":
+        assert "- `_pair` imports" in output
+        assert f"`pair` imports `_pair` at {pinned / 'pair.py'}:2" in output
+        assert ("which reaches `pair`" in output) == ("between" in provider)
+    assert [row["finding"] for row in report["open_provider_cycles"]] == (
+        ["HF-1336"] if listed and code is None else []
+    )
 
 
 def test_moltlib_boundary_scan_does_not_change_stdlib_coverage(

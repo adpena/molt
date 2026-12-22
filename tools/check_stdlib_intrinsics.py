@@ -23,6 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = ROOT / "src"
 
 
+from molt.compiler_analysis.python_import_scan import (  # noqa: E402
+    module_init_import_candidates,
+)
 from molt.compiler_analysis.python_imports import (  # noqa: E402
     UnresolvedStaticImportError,
 )
@@ -44,6 +47,7 @@ from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS  # 
 from molt.target_python import (  # noqa: E402
     _DEFAULT_TARGET_PYTHON_VERSION,
     TargetPythonVersion,
+    _parse_source_for_target,
     _parse_target_python_version,
 )
 
@@ -63,6 +67,42 @@ AUDIT_DOC = (
 STDLIB_UNION_BASELINE = ROOT / "tools" / "stdlib_module_union.py"
 INTRINSIC_PARTIAL_RATCHET = ROOT / "tools" / "stdlib_intrinsics_ratchet.json"
 STDLIB_FULL_COVERAGE_MANIFEST = ROOT / "tools" / "stdlib_full_coverage_manifest.py"
+
+# Providers on main whose import reaches a pinned client that imports them back.
+# Each is an open defect of its ledger row. A provider missing here fails the
+# audit, and so does an entry whose cycle is gone.
+OPEN_PROVIDER_CYCLES: dict[str, frozenset[str]] = {
+    "HF-1336": frozenset(
+        {
+            "_ast",
+            "_blake2",
+            "_bz2",
+            "_codecs",
+            "_csv",
+            "_ctypes",
+            "_datetime",
+            "_decimal",
+            "_elementtree",
+            "_frozen_importlib_external",
+            "_hashlib",
+            "_heapq",
+            "_hmac",
+            "_lzma",
+            "_md5",
+            "_pickle",
+            "_random",
+            "_sha1",
+            "_sha2",
+            "_sha3",
+            "_socket",
+            "_ssl",
+            "_struct",
+            "_tokenize",
+            "_types",
+            "_zoneinfo",
+        }
+    ),
+}
 
 MANIFEST_INTRINSIC_RE = re.compile(r"^def\s+(molt_[a-zA-Z0-9_]+)\(")
 
@@ -810,6 +850,132 @@ def _compiled_from_source(module_paths: dict[str, Path]) -> frozenset[str]:
 
 
 @dataclass(frozen=True, slots=True)
+class _ProviderCycle:
+    """A Molt provider whose initialization reaches a pinned client of it."""
+
+    provider: str
+    provider_site: str
+    imports: str
+    client: str
+    client_site: str
+
+    def __str__(self) -> str:
+        reach = (
+            "" if self.imports == self.client else f", which reaches `{self.client}`"
+        )
+        return (
+            f"`{self.provider}` imports `{self.imports}` at {self.provider_site}"
+            f"{reach}; `{self.client}` imports `{self.provider}` at {self.client_site}"
+        )
+
+
+def _import_line(tree: ast.Module, module: str) -> int | None:
+    """The first absolute import statement that loads ``module``."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            loaded = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            loaded = [f"{node.module}.{alias.name}" for alias in node.names]
+        else:
+            continue
+        if any(name == module or name.startswith(f"{module}.") for name in loaded):
+            return node.lineno
+    return None
+
+
+def _import_site(path: Path, line: int | None) -> str:
+    # A resolved import call has no statement line.
+    shown = _display_path(path)
+    return shown if line is None else f"{shown}:{line}"
+
+
+def _provider_cycles(
+    paths: dict[str, Path], target: TargetPythonVersion
+) -> tuple[dict[str, _ProviderCycle], frozenset[str]]:
+    """Providers whose module-scope import closure reaches their own client.
+
+    A C module never imports the Python module that wraps it. A client counts
+    from any scope, since its deferred import still names the provider beneath
+    it. Also return the pinned modules in a closure whose grammar this frontend
+    cannot read.
+    """
+    trees: dict[str, ast.Module | None] = {}
+    edges: dict[str, tuple[str, ...]] = {}
+
+    def tree(module: str) -> ast.Module | None:
+        if module not in trees:
+            path = paths[module]
+            try:
+                trees[module] = _parse_source_for_target(
+                    path.read_bytes(), filename=str(path), target_python=target
+                )
+            except SyntaxError:
+                # The boundary scan reports Molt's own unreadable files.
+                trees[module] = None
+        return trees[module]
+
+    def initializes(module: str) -> tuple[str, ...]:
+        if module not in edges:
+            source = tree(module)
+            loaded: set[str] = set()
+            for name in (
+                ()
+                if source is None
+                else module_init_import_candidates(
+                    source,
+                    module_name=module,
+                    is_package=paths[module].name == "__init__.py",
+                    target_python=target,
+                )
+            ):
+                while name:
+                    loaded.add(name)
+                    name = name.rpartition(".")[0]
+            edges[module] = tuple(sorted(loaded & paths.keys()))
+        return edges[module]
+
+    pinned = _compiled_from_source(paths)
+    cycles: dict[str, _ProviderCycle] = {}
+    for provider in sorted(paths.keys() - pinned):
+        # Breadth first, each module with the provider's import that reached it.
+        reached = {name: name for name in initializes(provider) if name != provider}
+        queue = list(reached)
+        for module in queue:
+            client = tree(module) if module in pinned else None
+            line = None if client is None else _import_line(client, provider)
+            if line is not None:
+                source = tree(provider)
+                assert source is not None
+                first = reached[module]
+                cycles[provider] = _ProviderCycle(
+                    provider,
+                    _import_site(paths[provider], _import_line(source, first)),
+                    first,
+                    module,
+                    _import_site(paths[module], line),
+                )
+                break
+            for name in initializes(module):
+                if name != provider and name not in reached:
+                    reached[name] = reached[module]
+                    queue.append(name)
+    return cycles, frozenset(name for name in pinned if trees.get(name, ...) is None)
+
+
+def _all_provider_cycles() -> tuple[dict[str, _ProviderCycle], dict[str, list[str]]]:
+    """Every admitted release's cycles: a client may exist in only one of them."""
+    cycles: dict[str, _ProviderCycle] = {}
+    unread: dict[str, list[str]] = {}
+    for short in SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS:
+        target = _parse_target_python_version(short)
+        found, skipped = _provider_cycles(provider_paths(target), target)
+        cycles = {**found, **cycles}
+        if skipped:
+            unread[short] = sorted(skipped)
+    return cycles, unread
+
+
+@dataclass(frozen=True, slots=True)
 class _SharedProviders:
     names: frozenset[str]
     packages: frozenset[str]
@@ -1196,6 +1362,39 @@ def _run_audit(args: argparse.Namespace) -> int:
             for name, line in discarded_requirements.get(module, ()):
                 messages.append(f"- {rel}:{line}: discards `{name}`")
 
+    provider_cycles, unread_cycle_sources = _all_provider_cycles()
+    open_cycles = {
+        module: finding
+        for finding, modules in OPEN_PROVIDER_CYCLES.items()
+        for module in modules
+    }
+    if provider_cycles.keys() - open_cycles.keys():
+        messages = diagnostics.setdefault("provider-cycles", [])
+        messages.append(
+            "stdlib intrinsics lint failed: a provider imports its own client "
+            "(implement the C module's names in the provider)"
+        )
+        for module in sorted(provider_cycles.keys() - open_cycles.keys()):
+            messages.append(f"- {provider_cycles[module]}")
+    if open_cycles.keys() - provider_cycles.keys():
+        messages = diagnostics.setdefault("stale-provider-cycles", [])
+        messages.append(
+            "stdlib intrinsics lint failed: OPEN_PROVIDER_CYCLES names a provider "
+            "without a cycle; delete the entry"
+        )
+        for module in sorted(open_cycles.keys() - provider_cycles.keys()):
+            messages.append(f"- {module} ({open_cycles[module]})")
+    known_cycles = sorted(open_cycles.keys() & provider_cycles.keys())
+    if known_cycles:
+        print(f"Open defects, provider import cycles: {len(known_cycles)}")
+        for module in known_cycles:
+            print(f"- {open_cycles[module]}: {provider_cycles[module]}")
+    for short, modules in unread_cycle_sources.items():
+        print(
+            f"Provider cycle scan could not read CPython {short} grammar: "
+            + ", ".join(modules)
+        )
+
     if missing_intrinsics:
         messages = diagnostics.setdefault("missing-intrinsics", [])
         messages.append("stdlib intrinsics lint failed: unknown intrinsic names")
@@ -1409,6 +1608,10 @@ def _run_audit(args: argparse.Namespace) -> int:
         "missing_intrinsics": [
             {"path": path, "intrinsic": name}
             for path, name in sorted(set(missing_intrinsics))
+        ],
+        "open_provider_cycles": [
+            {"finding": open_cycles[module], "cycle": str(provider_cycles[module])}
+            for module in known_cycles
         ],
         "bootstrap_failures": sorted(set(bootstrap_failures)),
         "unknown_strict_roots": unknown_strict_roots,
