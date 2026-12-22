@@ -2652,6 +2652,10 @@ def test_cleanup_allows_clean_pushed(drv, origin_and_clone, tmp_path, monkeypatc
 
     _origin, main = origin_and_clone
     wt = _worktree_off(main, "wt_clean")
+    _git(wt, "switch", "-c", "stack/published")
+    # A surviving merged lane makes retirement consult the main checkout
+    # after removing the checkout from which the controller was invoked.
+    _git(main, "branch", "lane/no-record", "origin/main")
     original_readme = (main / "README.md").read_bytes()
     # Model a driver loaded from the disposable checkout. The actual launch
     # boundary must leave it before removal, even on POSIX where Git may allow
@@ -2671,11 +2675,12 @@ def test_cleanup_allows_clean_pushed(drv, origin_and_clone, tmp_path, monkeypatc
         return run(self, command, **kwargs)
 
     monkeypatch.setattr(executor_type, "run", check_removal_cwd)
-    # No commits beyond origin/main, no dirty tree -> cleanup proceeds.
-    rc = molt_dev_retire.cleanup_worktree(
-        drv.Git(wt), wt, "origin/main", drv.DEFAULT_IGNORE_GLOBS, force_sha=None
+    kept = molt_dev_retire.retire_landed_branches(
+        drv.Git(wt), "origin/main", drv.DEFAULT_IGNORE_GLOBS, source="stack/published"
     )
-    assert rc == EXIT_OK
+    assert kept == []
+    assert _git(main, "branch", "--list", "stack/published").stdout == ""
+    assert "lane/no-record" in _git(main, "branch", "--list", "lane/no-record").stdout
     assert removal_cwds == [main.resolve()]
     assert not wt.exists()
     assert (main / "README.md").read_bytes() == original_readme

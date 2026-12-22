@@ -283,6 +283,7 @@ class TryRunRefusal:
     # --record): a rerun prepares each gate's interpreter and toolchains
     # exactly as the landing does, so no caller names an interpreter.
     record: Path | None = None
+    exhausted_budget: bool = False
 
 
 @dataclass(frozen=True)
@@ -496,6 +497,7 @@ def precheck_landing(
     session_id: str,
     budget: PrecheckBudget | None = None,
     request: PrecheckMode | Replay,
+    approved_tests: tuple[str, ...] = (),
     controller_repo: Path | None = None,
     carry_prior: (
         Callable[[list[SelectedGate]], tuple[list[SelectedGate], list[dict]]] | None
@@ -551,6 +553,19 @@ def precheck_landing(
         config.graph_selection(touched, recent_failures=recent), gates
     )
     selected = [gate for gate in gates if mode.selects(gate)]
+    if approved_tests:
+        if request is not PrecheckMode.REPAIR or farm_host is None:
+            raise DriverError("owner-approved comparison requires the farm")
+        profile = molt_dev_policy.LandingMode.PRESUBMIT.backend_cargo_profile
+        trial = molt_dev_policy.red_test_gate(approved_tests).bind_backend_profile(
+            profile
+        )
+        selected = [
+            *(gate for gate in gates if gate.static),
+            *molt_dev_policy.with_backend_prebuild(
+                [trial], config=config, profile=profile
+            ),
+        ]
     outside_precheck = tuple(gate for gate in gates if gate not in selected)
     if isinstance(request, Replay):
         from tools.landing_receipt import LandingBackendCargoProfile
@@ -620,6 +635,8 @@ def precheck_landing(
 
     # Split before admission so the controller cannot defer a farm-only gate.
     remote, left_out = config.farm_share(farm_host, selected) if farm_host else ((), ())
+    if approved_tests and any(not g.static and g not in remote for g in selected):
+        raise DriverError("approved tests require farm execution")
     if isinstance(request, Replay):
         remote = tuple(gate for gate in remote if gate not in request.local_gates)
 
@@ -822,8 +839,11 @@ def precheck_landing(
                     GateVerdict.CANCELLED,
                     tuple((*remote, *trial)),
                     f"{budget.seconds:g} s elapsed in farm try run: {exc}",
+                    exhausted_budget=True,
                 )
                 return finish(refusal)
+            if approved_tests and farm.deferred:
+                raise DriverError("farm deferred approved comparison")
             if isinstance(request, Replay) and farm.deferred:
                 raise DriverError(
                     f"base replay host {request.farm_host} refused a required toolchain"

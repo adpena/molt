@@ -33,7 +33,8 @@ import textwrap
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, TypeGuard
-from datetime import UTC, datetime
+from dataclasses import asdict, dataclass
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
 
@@ -64,13 +65,14 @@ class ReceiptStatus(StrEnum):
     PASSED = "passed"
     # Every failure of the tree is one the base's red verdict names.
     PASSED_ON_RED = "passed-on-red"
+    FORCED = "forced"
     INTERRUPTED = "interrupted"
     FAILED = "failed"
 
 
 # The statuses that admit a tree to main.
 ADMITTING: frozenset[ReceiptStatus] = frozenset(
-    {ReceiptStatus.PASSED, ReceiptStatus.PASSED_ON_RED}
+    {ReceiptStatus.PASSED, ReceiptStatus.PASSED_ON_RED, ReceiptStatus.FORCED}
 )
 
 
@@ -116,6 +118,166 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
     new = sorted(set(candidate) - set(base))
     if new:
         return f"failures the red base lacks: {', '.join(new[:3])}"
+    return None
+
+
+class ApprovalReason(StrEnum):
+    BUDGET = "budget"
+    NO_SHRINK = "no-shrink"
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerApproval:
+    reason: ApprovalReason
+    finding: str
+    source: str
+    date: str
+    quote: str
+    change: str
+    defect: str
+    tests: tuple[str, ...]
+
+    @classmethod
+    def read(cls, cwd: Path, base: str, head: str, finding: str) -> OwnerApproval:
+        from tools.finding_status import LEDGER_PATH, STATE_OPEN, project
+
+        if not re.fullmatch(r"HF-[1-9][0-9]*", finding):
+            raise ValueError("owner approval needs one numbered finding")
+
+        def git(*args: str) -> str:
+            result = _git(args, cwd=cwd)
+            if result.returncode:
+                raise ValueError(
+                    f"cannot establish forced landing authority for {finding}"
+                )
+            return result.stdout.strip()
+
+        def row(commit: str) -> str:
+            text = git("show", f"{commit}:{LEDGER_PATH}")
+            ledger = project(text)
+            matches = [r for r in ledger.rows if r.key == finding]
+            if ledger.problems or len(matches) != 1 or matches[0].state != STATE_OPEN:
+                raise ValueError(f"expected one owner ruling in {finding} on {commit}")
+            return text.splitlines()[matches[0].line - 1]
+
+        line = row(base)
+        if row(head) != line:
+            raise ValueError("owner ruling changed in the candidate")
+        marker = "Owner forced landing (fundamental compiler fix) `"
+        if line.count(marker) != 1:
+            raise ValueError("missing owner approval for a fundamental compiler fix")
+        encoded, end, _ = line.partition(marker)[2].partition("`")
+        facts = json.loads(encoded)
+        if not end or not isinstance(facts, dict) or not _text_list(facts.get("tests")):
+            raise ValueError("missing declared comparison")
+        tests = tuple(facts.pop("tests"))
+        reason = ApprovalReason(facts.pop("reason", None))
+        required = {"date", "quote", "change", "source", "defect"}
+        if set(facts) != required or not all(
+            isinstance(v, str) and v.strip() for v in facts.values()
+        ):
+            raise ValueError("incomplete owner ruling")
+        grant = cls(finding=finding, reason=reason, tests=tests, **facts)
+        date.fromisoformat(grant.date)
+        if (
+            not _OBJECT_ID.fullmatch(grant.source)
+            or grant.defect not in tests
+            or len(set(tests)) != len(tests)
+            or any(not re.fullmatch(r"tests/[\w/]+\.py::[^\s]+", t) for t in tests)
+        ):
+            raise ValueError("invalid source, prior run or comparison in approval")
+        # The row cannot contain the ID of the commit that contains it. Pin
+        # its pre-approval source and accept only its exact clean merge.
+        if (
+            _git(
+                ["merge-base", "--is-ancestor", grant.source, base], cwd=cwd
+            ).returncode
+            != 1
+        ):
+            raise ValueError("approval source already landed or missing")
+        tree = git("merge-tree", "--write-tree", grant.source, base)
+        if git("rev-parse", f"{head}^{{tree}}", f"{head}^@").splitlines() != [
+            tree,
+            grant.source,
+            base,
+        ]:
+            raise ValueError(
+                "candidate is not the approved source merged with this base"
+            )
+        if not git("diff", "--name-only", base, head, "--", "runtime", "src/molt"):
+            raise ValueError("forced landing requires a compiler change")
+        return grant
+
+    def record(self) -> dict[str, object]:
+        return {**asdict(self), "tests": list(self.tests)}
+
+
+def refusal_proof(
+    common_dir: Path, *, tree: str, base: str, reason: ApprovalReason
+) -> str:
+    """Only a normal comparison on this exact merge can qualify."""
+    path = receipt_path(common_dir, tree=tree, base=base).with_suffix(".failed.json")
+    prior = _read_receipt(path, frozenset({ReceiptStatus.FAILED}))
+    if (
+        not prior
+        or prior.get("tree") != tree
+        or prior.get("base") != base
+        or prior.get("mode") != "fast"
+        or prior.get("deferred") != []
+        or not str(prior.get("controller", "")).startswith("pinned:")
+        or prior.get("comparison_refusal") != reason
+        or not prior.get("failures")
+        or (
+            reason is ApprovalReason.NO_SHRINK
+            and (
+                not prior.get("unchanged_failures")
+                or not _text_list(prior["unchanged_failures"])
+            )
+        )
+    ):
+        raise ValueError(f"missing {reason} refusal on this tree and base")
+    return hashlib.sha256(json.dumps(prior, sort_keys=True).encode()).hexdigest()
+
+
+def _forced_refusal(receipt: Mapping[str, Any]) -> str | None:
+    evidence = receipt.get("forced")
+    if receipt.get("status") != ReceiptStatus.FORCED:
+        return "unexpected forced evidence" if "forced" in receipt else None
+    if (
+        not isinstance(evidence, dict)
+        or receipt.get("mode") != "fast"
+        or receipt.get("deferred")
+    ):
+        return "missing forced landing evidence"
+    tests = evidence.get("tests")
+    prior = evidence.get("base_failed")
+    remaining = evidence.get("candidate_failed")
+    if (
+        evidence.get("reason") not in tuple(ApprovalReason)
+        or not re.fullmatch("[0-9a-f]{64}", str(evidence.get("prior_receipt_sha256")))
+        or not _text_list(tests)
+        or not _text_list(prior)
+        or not _text_list(remaining)
+        or not set(remaining) < set(prior) <= set(tests)
+        or evidence.get("defect") not in set(prior) - set(remaining)
+        or any(
+            evidence.get(f"{side}_passed") != sorted(set(tests) - set(failed))
+            or not re.fullmatch(
+                r"\d{8}T\d{6}Z-[0-9a-f]{32}", str(evidence.get(f"{side}_run"))
+            )
+            for side, failed in (("base", prior), ("candidate", remaining))
+        )
+        or evidence["base_run"] == evidence["candidate_run"]
+        or not evidence.get("farm_host")
+        or not str(receipt.get("controller", "")).startswith("pinned:")
+        or not isinstance(receipt.get("gates"), list)
+        or not all(isinstance(g, dict) for g in receipt["gates"])
+        or not evidence.get("cell")
+        or not evidence.get("finding")
+        or not any(g.get("phase") == "static" for g in receipt["gates"])
+        or evidence.get("not_compared") != receipt["deferred_to_postsubmit"]
+    ):
+        return "incomplete or regressing forced comparison"
     return None
 
 
@@ -219,6 +381,7 @@ def build_receipt(
     failures: Sequence[str] = (),
     deferred: Sequence[str] = (),
     red: Mapping[str, object] | None = None,
+    forced: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """``deferred_to_postsubmit`` lists selected commands outside fast precheck.
     Postsubmit selects independently. Its own result establishes coverage.
@@ -258,6 +421,10 @@ def build_receipt(
         if refusal is not None:
             raise ValueError(refusal)
         receipt["red"] = {key: red[key] for key in sorted(red)}
+    if forced is not None:
+        receipt["forced"] = dict(forced)
+    if reason := _forced_refusal(receipt):
+        raise ValueError(reason)
     return receipt
 
 
@@ -292,6 +459,8 @@ def retire_old(common_dir: Path, *, now: float | None = None) -> None:
 
 
 def write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
+    if reason := _forced_refusal(receipt):
+        raise ValueError(reason)
     status = receipt.get("status")
     if receipt.get("schema") != SCHEMA or status not in tuple(ReceiptStatus):
         raise ValueError("invalid landing receipt")
@@ -366,6 +535,8 @@ def _read_receipt(path: Path, statuses: frozenset[ReceiptStatus]) -> dict | None
         or payload.get("status") not in statuses
     ):
         return None
+    if _forced_refusal(payload):
+        return None
     if (payload["status"] == ReceiptStatus.PASSED_ON_RED) != ("red" in payload):
         return None
     if payload["status"] == ReceiptStatus.PASSED_ON_RED and _red_refusal(
@@ -421,6 +592,17 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
         f"{str(receipt['tested_commit'])[:12]}).",
         f"Static gates: {len(static)} passed.",
     ]
+    if receipt["status"] == ReceiptStatus.FORCED:
+        evidence = receipt["forced"]
+        lines[0] = (
+            f"Owner-authorized forced landing under {evidence['finding']} on {receipt['base']}. "
+            f"Tested {receipt['tested_commit']} with tree {receipt['tree']}. "
+            f"Normal refusal {evidence['reason']} ({evidence['prior_receipt_sha256']}). Revert attributed regressions through normal landing within one hour."
+        )
+        lines.append(
+            f"Farm {evidence['farm_host']}, cell {evidence['cell']}. "
+            f"Base failures {evidence['base_failed']}. Candidate failures {evidence['candidate_failed']}."
+        )
     red = receipt.get("red")
     if receipt.get("status") == ReceiptStatus.PASSED_ON_RED and isinstance(
         red, Mapping
@@ -544,6 +726,24 @@ def push_refusals(lines: Iterable[str], *, cwd: Path) -> list[str]:
                 f"refused main update to {local}: the receipt for tree {tree_id} "
                 f"on base {remote} does not list this commit"
             )
+        elif receipt["status"] == ReceiptStatus.FORCED:
+            try:
+                evidence = receipt["forced"]
+                tested = receipt["tested_commit"]
+                grant = OwnerApproval.read(cwd, remote, tested, evidence["finding"])
+                if any(evidence.get(k) != v for k, v in grant.record().items()):
+                    raise ValueError("forced receipt does not match owner ruling")
+                if evidence["prior_receipt_sha256"] != refusal_proof(
+                    common_dir, tree=tree_id, base=remote, reason=grant.reason
+                ):
+                    raise ValueError("normal refusal changed")
+                shape = _git(["rev-parse", f"{local}^@", f"{tested}^{{tree}}"], cwd=cwd)
+                if shape.returncode or shape.stdout.splitlines() != [tested, tree_id]:
+                    raise ValueError(
+                        "forced push requires the tested candidate's landing commit"
+                    )
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                refusals.append(f"refused forced landing: {exc}")
     return refusals
 
 

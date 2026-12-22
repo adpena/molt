@@ -28,6 +28,7 @@ from tools.molt_dev_policy import (
 
 if TYPE_CHECKING:
     from tools.finding_status import RetiredTest
+    from tools.landing_receipt import OwnerApproval
     from tools.molt_dev import Git
     from tools.molt_dev_queue import RedVerdict
 
@@ -111,6 +112,9 @@ class Decision:
     outcome: Outcome
     detail: str = ""
     red: dict[str, object] | None = None
+    forced: dict[str, object] | None = None
+    unchanged_failures: tuple[str, ...] = ()
+    exhausted_budget: bool = False
 
 
 def _resource_stop(failures: Iterable[FailureId]) -> Decision | None:
@@ -374,6 +378,7 @@ def compare_selection(
     incomplete: bool,
     advanced: Callable[[], bool],
     remaining_seconds: float,
+    approval: OwnerApproval | None = None,
 ) -> Decision:
     """Measure the same affected work on the pinned parent, never on a moving ref."""
     from tools.molt_dev_policy import (
@@ -389,15 +394,23 @@ def compare_selection(
     if any(g.static for g in failed):
         return Decision(Outcome.REFUSED, "a static check failed")
     trials = [gate for gate in gates if not gate.static]
+    outputs = tuple(outputs)
     observed = [(u, host) for root, host in outputs for u in recorded_units(root, head)]
     hosts = {host for _, host in observed if host is not None}
+    if approval and (
+        len(hosts) != 1
+        or any(host is None and not u.gate.static for u, host in observed)
+    ):
+        return Decision(
+            Outcome.UNDECIDED, "owner-approved comparison requires one farm host"
+        )
     if len(hosts) > 1:
         return Decision(Outcome.UNDECIDED, "candidate used multiple farm hosts")
     local = {u.gate for u, host in observed if host is None}
     after = tuple(u for u, _ in observed)
     if stop := _resource_stop(f for unit in after for f in unit.failures):
         return stop
-    if loss := programs.loss(gates):
+    if not approval and (loss := programs.loss(gates)):
         return Decision(Outcome.REFUSED, loss)
     # A resolved pass includes the harness's checked expected outcome. A
     # skipped or missing program supplies no pass, even on a green command.
@@ -441,7 +454,7 @@ def compare_selection(
             ).stdout.split("\0")
         ) - {""}
 
-    added = changed("A")
+    added = set() if approval else changed("A")
     paired_gates: dict[SelectedGate, SelectedGate] = {}
     for gate in trials:
         parent = gate
@@ -480,9 +493,13 @@ def compare_selection(
             paired_gates[part] = gate
     # A deleted file cannot occur in the candidate's collection. Run its real
     # parent tests too, including parameter IDs no longer in a surviving file.
-    old = uncovered_red_failures(
-        [MainFailure(FailureKind.TEST, path) for path in sorted(changed("DM"))],
-        trials,
+    old = (
+        []
+        if approval
+        else uncovered_red_failures(
+            [MainFailure(FailureKind.TEST, path) for path in sorted(changed("DM"))],
+            trials,
+        )
     )
     if not paired_gates and not old:
         return Decision(Outcome.LANDED)
@@ -524,7 +541,12 @@ def compare_selection(
                 upstream_advanced=advanced,
             )
             if baseline.refusal:
-                return Decision(Outcome.UNDECIDED, baseline.refusal.detail)
+                return Decision(
+                    Outcome.UNDECIDED,
+                    baseline.refusal.detail,
+                    exhausted_budget=baseline.refusal.exhausted_budget
+                    and not advanced(),
+                )
             if baseline.deferred:
                 return Decision(Outcome.UNDECIDED, "incomplete base comparison")
             before = tuple(
@@ -542,7 +564,97 @@ def compare_selection(
     for gate in replay:
         if not any(u.gate == gate for u in before):
             return Decision(Outcome.UNDECIDED, "missing base execution")
-    return _compare_observations(git, base, head, paired_gates, before, after, failed)
+    decision = _compare_observations(
+        git, base, head, paired_gates, before, after, failed
+    )
+    if not approval or decision.outcome is not Outcome.LANDED:
+        return decision
+    return _approved_comparison(
+        approval,
+        before,
+        after,
+        base_runs=[
+            (r.output_dir, r.farm_host) for r in baseline.runs if r.phase == "try-run"
+        ],
+        base=base,
+        head=head,
+        candidate_runs=[(root, host) for root, host in outputs if host],
+    )
+
+
+def _approved_comparison(
+    approval: OwnerApproval,
+    before: Sequence[Unit],
+    after: Sequence[Unit],
+    *,
+    base: str,
+    head: str,
+    base_runs: Sequence[tuple[Path, str | None]],
+    candidate_runs: Sequence[tuple[Path, str | None]],
+) -> Decision:
+    """The ordinary comparison may discharge retirements. Here every ID must run."""
+    wanted = set(approval.tests)
+    evidence = approval.record()
+    if (
+        len(base_runs) != 1
+        or len(candidate_runs) != 1
+        or not base_runs[0][1]
+        or base_runs[0][1] != candidate_runs[0][1]
+    ):
+        return Decision(Outcome.UNDECIDED, "missing same-host farm proof")
+    for (directory, host), commit in ((base_runs[0], base), (candidate_runs[0], head)):
+        try:
+            farm = json.loads((directory / "receipt.json").read_bytes())
+        except (OSError, ValueError):
+            return Decision(Outcome.UNDECIDED, "missing farm receipt")
+        if (
+            not isinstance(farm, dict)
+            or farm.get("source_commit") != commit
+            or farm.get("status") not in ("success", "failure")
+            or farm.get("deferred") != []
+            or directory.parent.parent.name != host
+        ):
+            return Decision(Outcome.UNDECIDED, "incomplete or mismatched farm receipt")
+    evidence.update(
+        farm_host=base_runs[0][1],
+        base_run=base_runs[0][0].name,
+        candidate_run=candidate_runs[0][0].name,
+    )
+    cells: set[str] = set()
+    failures = []
+    for side, units in (("base", before), ("candidate", after)):
+        passed: set[str] = set()
+        failed: set[str] = set()
+        for unit in units:
+            if any(
+                isinstance(f.observation, ResourceObservation) for f in unit.failures
+            ):
+                return Decision(
+                    Outcome.UNDECIDED, "resource stop inside approved comparison"
+                )
+            if not unit.gate.pytest:
+                if unit.failures:
+                    return Decision(
+                        Outcome.UNDECIDED, "unproved comparison prerequisite"
+                    )
+                continue
+            cells.add(unit.cell)
+            passed.update(unit.passed_tests)
+            failed.update(f.subject for f in unit.failures)
+        if passed & failed or passed | failed != wanted or len(cells) != 1:
+            return Decision(
+                Outcome.UNDECIDED, f"incomplete {side} side of approved comparison"
+            )
+        evidence[f"{side}_passed"] = sorted(passed)
+        evidence[f"{side}_failed"] = sorted(failed)
+        failures.append(failed)
+    prior, remaining = failures
+    if not remaining <= prior or approval.defect not in prior - remaining:
+        return Decision(
+            Outcome.REFUSED, "named defect did not pass or a base pass regressed"
+        )
+    evidence["cell"] = cells.pop()
+    return Decision(Outcome.LANDED, forced=evidence)
 
 
 def _compare_observations(
@@ -683,7 +795,7 @@ def _compare_observations(
                 )
     for message in accepted:
         print(f"Accepted prior pass retirement: {message}")
-    return decide(
+    decision = decide(
         base=base,
         verdict=verdict,
         failed=failed,
@@ -691,6 +803,17 @@ def _compare_observations(
         observations=map(coverage, after),
         absent=absent,
     )
+
+    if (
+        decision.outcome is Outcome.UNCHANGED
+        and not missing
+        and not _resource_stop(failures)
+    ):
+        return replace(
+            decision,
+            unchanged_failures=tuple(sorted(f.receipt_key() for f in failures)),
+        )
+    return decision
 
 
 def decide(

@@ -353,6 +353,34 @@ version, backend profile and gate cells independently. A cached pass
 can serve a comparison only with its closed observation for the exact
 commit, gate and execution cell. A missing observation requires execution.
 
+The owner alone may authorize one fundamental compiler fix after an ordinary
+comparison meets the stated refusal condition. Use `land --fast --owner-approval HF-ID`
+with the pinned controller. The owner ruling in the named ledger row must
+already be on main and remain byte-identical. It contains the literal
+`Owner forced landing (fundamental compiler fix)` followed by a backtick
+quoted JSON object. Record the owner's verbatim `quote`, ISO `date`, named
+`change`, full pre-approval `source` SHA, `reason` and explicit pytest node IDs in `tests`,
+including the `defect` node ID. An integrator or worker cannot grant this.
+For `budget`, the driver must have stopped the ordinary farm comparison
+at its 5,400-second deadline. For `no-shrink`, the normal
+comparison on this exact tree and base must have completed with unchanged
+failures, no lost passes and no resource stops. The forced receipt cites the
+digest of the failed receipt for the same tree and base in either case. Publish the ruling before that attempt.
+The tested commit must be the exact clean merge of that source and this
+base. An ancestor of main has spent its approval, even after a revert.
+
+Run all static checks and compare the declared tests through the ordinary
+same-cell comparator. Each ID must close on each side. The named failure
+must pass and no base pass may fail. A missing or timed-out observation
+inside this set refuses admission. Record all unpaired gates, including
+unfinished base results outside this set, as not compared. The resulting
+`forced` receipt binds the tested commit and tree, base, ruling, cell,
+failed IDs on both sides and unpaired work. The hook rechecks the row
+and ancestry before the ordinary lease push. This status never advances
+last-green. Start postsubmit immediately. If it attributes a new failure
+to the change, the integrator reverts it through normal landing within
+one hour.
+
 Base replay retains the latest closed result per gate and cell in the gate
 cache, separate from ordinary passes. Its key binds the exact upstream and
 worker controller commits, toolchain fingerprints and the base collection.

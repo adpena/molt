@@ -354,3 +354,186 @@ def test_postsubmit_only_is_recorded_digested_and_counted_not_listed() -> None:
     assert "Left to postsubmit: 2 data-reader test file(s)" in message
     assert "tests/test_a.py" not in message
     assert "Left to postsubmit" not in lr.commit_message("Land a change", none)
+
+
+@pytest.mark.parametrize("reason", list(lr.ApprovalReason))
+def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
+    pushed: tuple[Path, Path, str], reason: lr.ApprovalReason
+) -> None:
+    from tools.finding_status import LEDGER_PATH
+    from tools.landing_verdicts import (
+        Decision,
+        FailureId,
+        Outcome,
+        Unit,
+        _approved_comparison,
+    )
+    from tools.molt_dev_policy import FailureKind, red_test_gate
+
+    repo, _, initial = pushed
+    ledger = repo / LEDGER_PATH
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text("## Open\n")
+    _git(repo, "add", str(LEDGER_PATH))
+    _git(repo, "commit", "-qm", "no approval")
+    empty = _out(repo, "rev-parse", "HEAD")
+    (repo / "runtime").mkdir()
+    (repo / "runtime/lib.rs").write_text("fn f() {}\n")
+    _git(repo, "add", "runtime/lib.rs")
+    _git(repo, "commit", "-qm", "compiler fix")
+    source = _out(repo, "rev-parse", "HEAD")
+    with pytest.raises(ValueError):
+        lr.OwnerApproval.read(repo, empty, source, "HF-123")
+    defect, control = "tests/test_a.py::test_bad", "tests/test_a.py::test_good"
+    tests = (defect, control)
+    facts = dict(
+        source=source,
+        date="2026-12-21",
+        quote="I approve this compiler fix",
+        change="solve module bindings",
+        reason=reason,
+        defect=defect,
+        tests=tests,
+    )
+    _git(repo, "checkout", "-q", "--detach", empty)
+    ledger.write_text(
+        "## Open\n| HF-123 | Solver | Owner forced landing (fundamental compiler fix) `"
+        + json.dumps(facts)
+        + "` |\n"
+    )
+    _git(repo, "commit", "-qam", "approve")
+    base = _out(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "--detach", source)
+    _git(repo, "merge", "--no-ff", "-qm", "merge approval", base)
+    head = _out(repo, "rev-parse", "HEAD")
+    # A new row on this side cannot authorize itself.
+    with pytest.raises(ValueError):
+        lr.OwnerApproval.read(repo, empty, head, "HF-123")
+    with pytest.raises(ValueError):
+        lr.OwnerApproval.read(repo, base, initial, "HF-123")
+    with pytest.raises(ValueError):
+        lr.OwnerApproval.read(repo, head, head, "HF-123")
+    grant = lr.OwnerApproval.read(repo, base, head, "HF-123")
+    gate = red_test_gate(tests)
+
+    def observation(*failed: str, cell: str = "x86") -> Unit:
+        return Unit(
+            gate,
+            cell,
+            frozenset(FailureId(FailureKind.TEST, n, cell, "error") for n in failed),
+            frozenset(tests) - set(failed),
+        )
+
+    prior = [observation(defect)]
+    host = "molt-gate"
+
+    def evidence(commit: str, side: str) -> Path:
+        path = (
+            repo.parent / commit / host / "landing" / ("20261222T012345Z-" + side * 32)
+        )
+        path.mkdir(parents=True)
+        return path
+
+    left, right = evidence(base, "b"), evidence(head, "c")
+
+    def compare(after: list[Unit]) -> Decision:
+        return _approved_comparison(
+            grant,
+            prior,
+            after,
+            base=base,
+            head=head,
+            base_runs=[(left, host)],
+            candidate_runs=[(right, host)],
+        )
+
+    assert compare([observation()]).outcome is Outcome.UNDECIDED
+    for path, commit in ((left, base), (right, head)):
+        (path / "receipt.json").write_text(
+            json.dumps(
+                {
+                    "source_commit": commit,
+                    "status": "failure" if commit == base else "success",
+                    "deferred": [],
+                }
+            )
+        )
+    for after in (
+        [],
+        [observation(control)],
+        [observation(cell="arm")],
+        [observation(defect)],
+    ):
+        assert compare(after).outcome is not Outcome.LANDED
+    decision = compare([observation()])
+    assert decision.forced
+    tree = _out(repo, "rev-parse", "HEAD^{tree}")
+    common = repo / ".git"
+    prior_record = lr.build_receipt(
+        mode="fast",
+        base=base,
+        tree=tree,
+        tested_commit=head,
+        controller="pinned:controller",
+        started_at="now",
+        gates=[],
+        status=lr.ReceiptStatus.FAILED,
+        failures=["incomplete"],
+    )
+
+    def proof() -> str:
+        return lr.refusal_proof(common, tree=tree, base=base, reason=reason)
+
+    for bad in (
+        {},
+        {"comparison_refusal": "undecided"},
+        {"comparison_refusal": reason, "base": initial},
+    ):
+        lr.write_receipt(common, {**prior_record, **bad})
+        with pytest.raises(ValueError):
+            proof()
+    prior_record["comparison_refusal"] = reason
+    if reason is lr.ApprovalReason.NO_SHRINK:
+        lr.write_receipt(common, prior_record)
+        with pytest.raises(ValueError):
+            proof()
+        prior_record["unchanged_failures"] = [control]
+    lr.write_receipt(common, prior_record)
+    decision.forced["prior_receipt_sha256"] = proof()
+    receipt = lr.build_receipt(
+        mode="fast",
+        base=base,
+        tree=tree,
+        tested_commit=head,
+        controller="pinned:controller",
+        started_at="now",
+        gates=[{"phase": "static", "command": "check"}],
+        status=lr.ReceiptStatus.FORCED,
+        forced={**decision.forced, "not_compared": ["cargo test"]},
+        deferred_to_postsubmit=["cargo test"],
+    )
+    common = repo / ".git"
+    path = lr.write_receipt(common, receipt)
+    assert lr.read_receipt(common, tree=tree, base=base) == receipt
+    assert "passed on base" not in lr.commit_message("compiler fix", receipt)
+    for altered in (
+        {**receipt, "status": "passed"},
+        {**receipt, "forced": {**receipt["forced"], "candidate_run": ""}},
+        {k: v for k, v in receipt.items() if k != "forced"},
+    ):
+        path.write_text(json.dumps(altered))
+        assert lr.read_receipt(common, tree=tree, base=base) is None
+    lr.write_receipt(common, receipt)
+    _git(repo, "commit", "--allow-empty", "-qm", "landing")
+    published = _out(repo, "rev-parse", "HEAD")
+    lr.add_commit(common, tree=tree, base=base, commit=published)
+    update = [f"HEAD {published} refs/heads/main {base}"]
+    assert not lr.push_refusals(update, cwd=repo)
+    edited = json.loads(path.read_bytes())
+    edited["forced"]["source"] = initial
+    path.write_text(json.dumps(edited))
+    assert lr.push_refusals(update, cwd=repo)
+    lr.write_receipt(common, receipt)
+    lr.add_commit(common, tree=tree, base=base, commit=published)
+    lr.write_receipt(common, {**prior_record, "failures": ["different refusal"]})
+    assert lr.push_refusals(update, cwd=repo)
