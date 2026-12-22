@@ -183,10 +183,10 @@ impl<'a> Evaluator<'a> {
                 .find(|(bound, _)| &**bound == name)
                 .map(|(_, resolution)| *resolution)
         };
+        // type_new calls __set_name__ only on entries of the new
+        // namespace. Bases remain visible when the class escapes, and
+        // contribute lookup hooks without replaying descriptor creation.
         let mut namespace_refs: Vec<Deferred> = Vec::new();
-        for data in &argument_data {
-            namespace_refs.extend(results.deferred_set(data.exposed_deferred).iter().copied());
-        }
         for (_, resolution) in &namespace {
             namespace_refs.extend(
                 results
@@ -260,6 +260,12 @@ impl<'a> Evaluator<'a> {
             })
             .collect();
         let (class_hooks, instance_hooks) = if hooks_known {
+            let mut class = descriptor_refs.clone();
+            for data in &argument_data {
+                if let Some(hooks) = data.attribute_hooks {
+                    class.extend(results.deferred_set(hooks).iter().copied());
+                }
+            }
             let mut instance = descriptor_refs.clone();
             instance.extend(property_getters);
             for hooks in inherited.into_iter().flatten() {
@@ -277,7 +283,10 @@ impl<'a> Evaluator<'a> {
             }
             let instance = crate::closed_world::deferred::sorted(instance);
             (
-                Some(results.intern_deferred(descriptor_refs.clone())),
+                argument_data
+                    .iter()
+                    .all(|data| data.attribute_hooks.is_some())
+                    .then(|| results.intern_deferred(crate::closed_world::deferred::sorted(class))),
                 Some(results.intern_deferred(instance)),
             )
         } else {

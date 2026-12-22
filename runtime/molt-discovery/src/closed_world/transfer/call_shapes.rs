@@ -4,6 +4,18 @@
 use super::*;
 
 impl<'a> Evaluator<'a> {
+    /// CPython checks tuple classinfo recursively. Short-circuiting can
+    /// skip any suffix, so every possible leaf must exclude a custom
+    /// instance check. An unpacked sequence has no such proof here.
+    fn plain_classinfo(&mut self, results: &mut Results, operand: NodeId) -> bool {
+        match self.tree.node(operand) {
+            Node::Tuple { elts, .. } => {
+                elts.iter().all(|&item| self.plain_classinfo(results, item))
+            }
+            _ => self.plain_class_value(results, operand),
+        }
+    }
+
     /// `_call_semantics`: the normal result of invoking `callee` with
     /// `arguments` and what the invocation does beside it: its effects,
     /// which arguments its result retains, and which argument protocols it
@@ -314,7 +326,7 @@ impl<'a> Evaluator<'a> {
         if exact_callee == Some(PythonIdentity::BUILTIN_ISINSTANCE)
             && args.len() == 2
             && plain_arguments
-            && self.plain_class_value(results, args[1])
+            && self.plain_classinfo(results, args[1])
         {
             // The default instance check reads the real type and may look up
             // the subject's `__class__`; a class with no custom

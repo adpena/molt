@@ -840,6 +840,10 @@ pub fn scan_unit(
             && let [arg] = args.as_slice()
             && keywords.is_empty()
             && !matches!(tree.node(*arg), Node::Starred { .. })
+            // A proved scalar cannot be a namespace mapping. Keeping
+            // its call site would invalidate the cross-module transfer
+            // after an edit unrelated to any binding or mapping use.
+            && evaluation.value(*arg).is_none()
         {
             let callee = evaluation.identities(func);
             let effect = if callee.count() == 1
@@ -901,6 +905,7 @@ pub fn scan_unit(
     let call_imports = call_imports(tree, evaluation, reachable_calls);
     evaluation.prepare_iterations(&scopes);
     let demands;
+    let mut dictionary_stores = HashSet::new();
     (demands, out.uses_runtime_import_protocol, out.read_opaque) = Demands {
         tree,
         table,
@@ -912,6 +917,7 @@ pub fn scan_unit(
         rows: Vec::new(),
         writes: &mut out.attribute_writes,
         open_members: &mut out.open_members,
+        dictionary_stores: &mut dictionary_stores,
         registry: &mut out.registry,
         imports: &out.bindings,
         read_opaque: false,
@@ -942,6 +948,13 @@ pub fn scan_unit(
         out.partitions = vec![(tree.source_key(owner), classes)];
     }
     out.attributes = evaluation.source_attributes(region, &scopes);
+    for attribute in &out.attributes {
+        if Some(attribute.name.as_ref()) == crate::symbol::sym::DUNDER_DICT.catalog_spelling()
+            && !dictionary_stores.contains(&attribute.source)
+        {
+            out.open_members.extend(attribute.receivers.iter().copied());
+        }
+    }
     out.runtime_values = evaluation.runtime_values(region, &scopes);
     out.classes = evaluation.source_classes(region, &scopes);
     out.elements = evaluation.source_elements(region, &scopes);
@@ -1230,6 +1243,7 @@ struct Demands<'t, 'e, 'a> {
     rows: Vec<SourceDemand>,
     writes: &'e mut [AttributeWrite],
     open_members: &'e mut Vec<SourceKey>,
+    dictionary_stores: &'e mut HashSet<SourceKey>,
     registry: &'e mut Vec<RegistryAccess>,
     imports: &'e [SourceBinding],
     uses_runtime_import_protocol: bool,
@@ -1479,7 +1493,9 @@ impl Demands<'_, '_, '_> {
             && let Some(&receiver) = args.first()
         {
             let callee = self.evaluation.identities(*func);
-            let open = callee.intersects(PythonIdentity::BUILTIN_VARS.mask())
+            let vars = PythonIdentity::BUILTIN_VARS.mask();
+            let open = (callee.intersects(vars)
+                && (callee != vars || !crate::namespace_summary::mapping_store_only(tree, node)))
                 || (callee.intersects(
                     PythonIdentity::BUILTIN_GETATTR.mask() | PythonIdentity::BUILTIN_HASATTR.mask(),
                 ) && args.get(1).is_some_and(|&arg| {
@@ -1488,6 +1504,12 @@ impl Demands<'_, '_, '_> {
             if open && let Some((origins, _)) = self.evaluation.origins(receiver) {
                 self.open_members.extend(origins);
             }
+        }
+        if let Node::Attribute { attr, .. } = data
+            && Some(attr.as_ref()) == crate::symbol::sym::DUNDER_DICT.catalog_spelling()
+            && crate::namespace_summary::mapping_store_only(tree, node)
+        {
+            self.dictionary_stores.insert(tree.source_key(node));
         }
         // The statement's or expression's recorded executions; the call
         // visit below owns the invocation demand.

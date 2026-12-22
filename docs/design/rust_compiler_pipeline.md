@@ -4320,6 +4320,18 @@ patched stdlib, not exceptions.
   lists, source bindings, and source sites for all 11,442 replayed module and owner scans. Other
   projections still differ, including callable and element provenance, call imports, and demands.
   At that milestone, product discovery used the Python binding solve.
+- Initializer binding windows (HF-938). The loader supplies entry bindings. A
+  synchronous writer can invalidate an own global only at an operation that
+  can reach it between the binding and its read. SSA keeps explicit writes,
+  including star bindings, separate from arbitrary callbacks. A source import
+  that only acquires names already published by the running initializer cannot
+  run that initializer again. A suspended provider can expose its public prefix
+  before its final export list. Unknown calls, hooks and unproved imports keep
+  the callback premise. A function entry gives no corresponding guarantee for
+  globals established earlier. Python gives no order for asynchronous writers
+  such as another thread, a signal handler or a finalizer. The execution in
+  which they have not yet run is valid and the compiler may choose it. This is
+  a refinement, not a subset change.
 - C3, initializer calls and publications (HF-938). A direct zero-argument local call can
   activate a function with the captured globals reaching its callee read. Its evaluator and
   nested scopes belong to that call. An unresolved loader or callback keeps the import at runtime.

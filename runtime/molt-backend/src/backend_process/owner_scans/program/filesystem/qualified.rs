@@ -223,6 +223,130 @@ fn qualify<'a>(
     Ok(())
 }
 
+/// Prove a synchronous import window using the resolved slots. The first
+/// transfer of control must be the import itself. Its provider may acquire
+/// already published bindings from this initializer, without executing it
+/// a second time. An unresolved read, dispatch or branch keeps the callback.
+pub(super) fn import_window(
+    stage: &DiscoveryStage<'_>,
+    reader: &Input,
+    alias: molt_discovery::SourceKey,
+    provider: &Input,
+) -> Option<molt_discovery::closed_world::premise::StarImport> {
+    use molt_discovery::closed_world::{
+        cfg::{EffectKind, Event, Terminator},
+        premise::StarImport,
+    };
+    if reader.package
+        || provider.package
+        || reader.id == provider.id
+        || !reader.analysis.canonical_imports
+        || !provider.analysis.canonical_imports
+        || stage.loader_name(reader).is_none()
+        || stage.loader_name(provider).is_none()
+        || !matches!(stage.providers.get(&reader.id)?.get(provider.name.as_str())?, SourceAdmission::Admitted(id) if *id == provider.id)
+        || !matches!(stage.providers.get(&provider.id)?.get(reader.name.as_str())?, SourceAdmission::Admitted(id) if *id == reader.id)
+    {
+        return None;
+    }
+    let tree = reader.source.tree();
+    let table = reader.source.table();
+    let cfg = table.graphs[ScopeId::MODULE.index()].cfg();
+    let mut published = BTreeSet::new();
+    let mut block = cfg.entry;
+    'prefix: loop {
+        let current = &cfg.blocks[block.index()];
+        for event in &current.events {
+            match *event {
+                Event::Write { var, .. } => {
+                    let name = table.names.get(var.name);
+                    if matches!(
+                        name,
+                        "__getattr__" | "__builtins__" | "__spec__" | "__path__"
+                    ) {
+                        return None;
+                    }
+                    published.insert(name);
+                }
+                Event::Define { node } | Event::Read { node, .. }
+                    if matches!(tree.node(node), Node::FunctionDef { .. }) => {}
+                Event::Effect {
+                    node,
+                    kind: EffectKind::Import,
+                } if tree
+                    .star_import_alias(node)
+                    .is_some_and(|id| tree.source_key(id) == alias) =>
+                {
+                    break 'prefix;
+                }
+                _ => return None,
+            }
+        }
+        let Terminator::Goto(next) = current.terminator else {
+            return None;
+        };
+        if next.index() <= block.index() {
+            return None;
+        }
+        block = next;
+    }
+
+    // A completed provider must have entered this reader first. If it is
+    // instead suspended at that back edge, its public prefix is visible.
+    let tree = provider.source.tree();
+    let Node::Module { body } = tree.node(Tree::ROOT) else {
+        return None;
+    };
+    let mut names = BTreeSet::new();
+    let mut exports = Arc::from([]);
+    let mut back_edge = false;
+    for &stmt in body {
+        match tree.node(stmt) {
+            Node::Expr { value } if matches!(tree.node(*value), Node::Constant { .. }) => {}
+            Node::ImportFrom {
+                module: Some(module),
+                level: 0,
+                is_lazy: false,
+                names: aliases,
+            } if module.as_ref() == reader.name && !module.contains('.') => {
+                for &id in aliases {
+                    let Node::Alias { name, .. } = tree.node(id) else {
+                        return None;
+                    };
+                    if !published.contains(name.as_ref())
+                        || matches!(tree.import_binding(id), "__all__" | "__spec__" | "__path__")
+                        || !names.insert(tree.import_binding(id))
+                    {
+                        return None;
+                    }
+                }
+                back_edge = true;
+            }
+            Node::Assign {
+                targets,
+                value,
+                annotation: None,
+            } if targets.len() == 1 => {
+                let Node::Name { id, .. } = tree.node(targets[0]) else {
+                    return None;
+                };
+                if id.as_ref() != "__all__" || !names.insert(id.as_ref()) {
+                    return None;
+                }
+                exports = molt_discovery::closed_world::scan::SourceAllExports::literal_names(
+                    tree, *value,
+                )?;
+            }
+            _ => return None,
+        }
+    }
+    (back_edge
+        && !names.contains("__getattr__")
+        && !names.contains("__builtins__")
+        && exports.iter().all(|key| names.contains(key.as_ref())))
+    .then_some(StarImport::Reentrant(exports))
+}
+
 pub(super) fn suites(input: &Input) -> &[ImportSuite] {
     &input.source.table().graphs[ScopeId::MODULE.index()]
         .cfg()

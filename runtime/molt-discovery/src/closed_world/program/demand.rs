@@ -938,10 +938,6 @@ impl SourceDemands {
             let name = self.names.intern(&attribute.name);
             let select = self.select(name, Value::Source(module, attribute.source));
             for &receiver in &attribute.receivers {
-                if name == sym::DUNDER_DICT {
-                    self.flow
-                        .register(Value::Source(module, receiver), Use::OpenMembers);
-                }
                 self.flow
                     .register(Value::Source(module, receiver), Use::Select(select));
             }

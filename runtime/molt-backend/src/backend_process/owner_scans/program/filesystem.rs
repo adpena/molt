@@ -2019,7 +2019,14 @@ impl DiscoveryStage<'_> {
                         .scans
                         .initializer_units(&provider.module(&policy))
                         .next()?;
-                    Some((*alias, scan.all_exports.clone()))
+                    let reader = &self.sources.get(name)?.input;
+                    let answer = qualified::import_window(self, reader, *alias, provider)
+                        .unwrap_or_else(|| {
+                            molt_discovery::closed_world::premise::StarImport::Exit(
+                                scan.all_exports.clone(),
+                            )
+                        });
+                    Some((*alias, answer))
                 })
                 .collect();
             let input =

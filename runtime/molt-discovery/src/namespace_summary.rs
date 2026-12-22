@@ -665,6 +665,32 @@ enum MappingSink {
     Open(NodeId),
 }
 
+/// A direct dictionary write does not yield the prior contents. Leave
+/// augmented assignments, value-returning mutators and saved methods open.
+pub(crate) fn mapping_store_only(tree: &Tree, value: NodeId) -> bool {
+    let parent = tree.parent(value);
+    match MappingSink::at(tree, value, parent) {
+        MappingSink::Update(_) => true,
+        MappingSink::Key(site, _)
+            if matches!(
+                tree.node(site),
+                Node::Subscript {
+                    ctx: Ctx::Store,
+                    ..
+                }
+            ) =>
+        {
+            tree.parent(site).is_some_and(|stmt| {
+                matches!(
+                    tree.node(stmt),
+                    Node::Assign { .. } | Node::AnnAssign { .. }
+                )
+            })
+        }
+        _ => false,
+    }
+}
+
 impl MappingSink {
     fn at(tree: &Tree, value: NodeId, parent: Option<NodeId>) -> Self {
         let Some(parent) = parent else {

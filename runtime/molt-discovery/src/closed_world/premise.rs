@@ -27,7 +27,7 @@ use molt_python_identity::{IdentityMask, MemberMask};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallbackWritable {
     writes: CallbackWrites,
-    stars: Vec<(crate::SourceKey, StarExports)>,
+    stars: Option<Arc<[(crate::SourceKey, StarExports)]>>,
     successful_imports: Option<Arc<[BlockId]>>,
     foreign: Option<HashSet<LocalSymbol>>,
 }
@@ -36,8 +36,18 @@ pub struct CallbackWritable {
 /// No row for an alias means its provider has not proved either case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum StarExports {
+    // A suspended provider may not have reached its export declaration.
+    // Both its current public names and its eventual list are possible.
+    Reentrant(HashSet<LocalSymbol>),
     Public,
     Listed(HashSet<LocalSymbol>),
+}
+
+/// The provider at one import, as distinct from its eventual module exit.
+pub enum StarImport {
+    Exit(super::scan::SourceAllExports),
+    /// No callback between the import and return to this initializer.
+    Reentrant(Arc<[Box<str>]>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +65,7 @@ enum CallbackWrites {
 impl CallbackWritable {
     pub const ALL: Self = Self {
         writes: CallbackWrites::All,
-        stars: Vec::new(),
+        stars: None,
         successful_imports: None,
         foreign: None,
     };
@@ -80,7 +90,7 @@ impl CallbackWritable {
         };
         Self {
             writes,
-            stars: Vec::new(),
+            stars: None,
             successful_imports: None,
             foreign: foreign.map(|names| names.iter().copied().collect()),
         }
@@ -130,39 +140,54 @@ impl CallbackWritable {
     pub fn set_star_exports(
         &mut self,
         names: &LocalSymbols,
-        exports: &[(crate::SourceKey, super::scan::SourceAllExports)],
+        exports: &[(crate::SourceKey, StarImport)],
     ) -> bool {
         use super::scan::SourceAllExports;
         let stars: Vec<_> = exports
             .iter()
             .filter_map(|(alias, answer)| {
                 let bound = match answer {
-                    SourceAllExports::Known(keys) => {
+                    StarImport::Reentrant(keys) => StarExports::Reentrant(
+                        keys.iter().filter_map(|key| names.find(key)).collect(),
+                    ),
+                    StarImport::Exit(SourceAllExports::Known(keys)) => {
                         StarExports::Listed(keys.iter().filter_map(|key| names.find(key)).collect())
                     }
-                    SourceAllExports::Absent => StarExports::Public,
-                    SourceAllExports::Unknown(_) | SourceAllExports::Incomplete => return None,
+                    StarImport::Exit(SourceAllExports::Absent) => StarExports::Public,
+                    StarImport::Exit(
+                        SourceAllExports::Unknown(_) | SourceAllExports::Incomplete,
+                    ) => return None,
                 };
                 Some((*alias, bound))
             })
             .collect();
-        if self.stars == stars {
+        if self.stars() == stars {
             return false;
         }
-        self.stars = stars;
+        self.stars = (!stars.is_empty()).then(|| Arc::from(stars));
         true
+    }
+
+    fn stars(&self) -> &[(crate::SourceKey, StarExports)] {
+        self.stars.as_deref().unwrap_or_default()
     }
 
     fn answer(&self, question: CallbackQuestion) -> bool {
         match (&self.writes, question) {
             (_, CallbackQuestion::Star(alias, name, private)) => self
-                .stars
+                .stars()
                 .iter()
                 .find(|(site, _)| *site == alias)
                 .is_none_or(|(_, exports)| match exports {
+                    StarExports::Reentrant(names) => !private || names.contains(&name),
                     StarExports::Public => !private,
                     StarExports::Listed(names) => names.contains(&name),
                 }),
+            (_, CallbackQuestion::ReentrantImport(alias)) => {
+                self.stars().iter().any(|(site, exports)| {
+                    *site == alias && matches!(exports, StarExports::Reentrant(_))
+                })
+            }
             (_, CallbackQuestion::ImportSucceeded(block)) => {
                 self.successful_imports().contains(&block)
             }
@@ -190,6 +215,7 @@ impl CallbackWritable {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum CallbackQuestion {
     Star(crate::SourceKey, LocalSymbol, bool),
+    ReentrantImport(crate::SourceKey),
     ImportSucceeded(BlockId),
     ForeignWrite(LocalSymbol),
     MayRebind(LocalSymbol),
@@ -228,7 +254,8 @@ impl PolicyReads {
                 | CallbackQuestion::ForeignWrite(name)
                 | CallbackQuestion::MayRebind(name)
                 | CallbackQuestion::ExplicitSlot(name) => Some(name),
-                CallbackQuestion::ImportSucceeded(_)
+                CallbackQuestion::ReentrantImport(_)
+                | CallbackQuestion::ImportSucceeded(_)
                 | CallbackQuestion::Unrestricted
                 | CallbackQuestion::ForeignUnrestricted => None,
             })
@@ -284,6 +311,10 @@ pub(super) struct PolicyReader<'a> {
 impl<'a> PolicyReader<'a> {
     pub(super) fn new(premise: &'a CallbackWritable, reads: Option<&'a PolicyReadLog>) -> Self {
         Self { premise, reads }
+    }
+
+    pub(super) fn reentrant_import(self, alias: crate::SourceKey) -> bool {
+        self.read(CallbackQuestion::ReentrantImport(alias))
     }
 
     pub(super) fn star_writes(

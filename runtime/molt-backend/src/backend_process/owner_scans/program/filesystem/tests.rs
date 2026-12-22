@@ -1808,7 +1808,7 @@ fn initializer_selection_preserves_entry_and_reached_writers() {
     let entry = cwd.join("entry.py");
     fs::write(
         &entry,
-        "if __name__ == '__main__': import entry_arm, entry\nelse: import imported_arm\nimport assigned, mapped, ordinary, late, holder, carried, hidden, public_name, unknown_name\nfrom setters import sink\nholder.provider = carried\nholder.provider.run()\ndef via_setter(): import setter_arm\nsink.callback = via_setter\n",
+        "if __name__ == '__main__': import entry_arm, entry\nelse: import imported_arm\nimport assigned, mapped, ordinary, late, holder, carried, hidden, public_name, unknown_name\nfrom setters import sink\nholder.provider = carried\nholder.provider.run()\nimport cycle_reader, active_reader\ndef via_setter(): import setter_arm\nsink.callback = via_setter\n",
     )
     .unwrap();
     fs::write(
@@ -1862,6 +1862,19 @@ fn initializer_selection_preserves_entry_and_reached_writers() {
         )
         .unwrap();
         fs::write(cwd.join(format!("{arm}.py")), "").unwrap();
+    }
+    // Deferred writes elsewhere must not affect an inert cycle. Calling
+    // through a provider before it returns does open the very same window.
+    for (prefix, callback) in [("cycle", ""), ("active", "write()\n")] {
+        fs::write(cwd.join(format!("{prefix}_reader.py")),format!(
+            "def write():\n    global __name__\n    __name__ = '__main__'\nfrom {prefix}_provider import *\nif __name__ == '__main__': import {prefix}_arm\n"
+        )).unwrap();
+        fs::write(
+            cwd.join(format!("{prefix}_provider.py")),
+            format!("from {prefix}_reader import write\n{callback}__all__ = ['write']\n"),
+        )
+        .unwrap();
+        fs::write(cwd.join(format!("{prefix}_arm.py")), "").unwrap();
     }
     fs::write(cwd.join("holder.py"), "def unused(): import unrelated\n").unwrap();
     fs::write(
@@ -1925,10 +1938,17 @@ fn initializer_selection_preserves_entry_and_reached_writers() {
         "mapped_arm",
         "real",
         "reopened",
+        "active_arm",
     ] {
         assert!(answer.sources.contains_key(arm), "lost {arm}");
     }
-    for arm in ["dormant", "unrelated", "unselected", "private_only"] {
+    for arm in [
+        "dormant",
+        "unrelated",
+        "unselected",
+        "private_only",
+        "cycle_arm",
+    ] {
         assert!(!answer.sources.contains_key(arm), "spurious {arm}");
     }
 }

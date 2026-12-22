@@ -2534,6 +2534,98 @@ ref()",
         }
     }
 
+    fn closed_demands(texts: &[(&str, &str)]) -> DemandDiscovery {
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let sources: Vec<_> = texts
+            .iter()
+            .map(|&(_, text)| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()))
+            .collect();
+        let modules: Vec<_> = texts
+            .iter()
+            .zip(&sources)
+            .map(|(&(name, _), source)| ProgramModule {
+                name,
+                source,
+                context: ModuleContext {
+                    module_name: Some(name),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            })
+            .collect();
+        ProgramScanCache::default()
+            .discover_demands(&modules, &[ENTRY])
+            .unwrap()
+    }
+
+    #[test]
+    fn module_dictionary_stores_do_not_call_unrelated_exports() {
+        for (operation, reads) in [
+            ("provider.__dict__.update(flag=True)", false),
+            ("provider.__dict__['flag'] = True", false),
+            ("provider.__dict__[key]()", true),
+            ("provider.__dict__.pop('run')()", true),
+        ] {
+            let text = format!("import provider\nkey = 'run'\n{operation}\n");
+            let reached = closed_demands(&[
+                ("entry", &text),
+                ("provider", "def run(): import observed\n"),
+                ("observed", ""),
+            ]);
+            assert_eq!(
+                reached.modules.contains_key(&ModuleId(2)),
+                reads,
+                "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn class_construction_distinguishes_base_hooks_from_ordinary_methods() {
+        let reached = closed_demands(&[
+            (
+                "entry",
+                concat!(
+                    "class Base:\n",
+                    "    def __init_subclass__(cls): import hook\n",
+                    "    def unused(self): import dormant\n",
+                    "class Descriptor:\n",
+                    "    def __set_name__(self, owner, name): import installed\n",
+                    "class Child(Base):\n",
+                    "    field = Descriptor()\n",
+                ),
+            ),
+            ("hook", ""),
+            ("dormant", ""),
+            ("installed", ""),
+        ]);
+        assert!(reached.modules.contains_key(&ModuleId(1)));
+        assert!(!reached.modules.contains_key(&ModuleId(2)));
+        assert!(reached.modules.contains_key(&ModuleId(3)));
+    }
+
+    #[test]
+    fn tuple_classinfo_requires_every_instance_check_to_be_plain() {
+        for (info, escapes) in [
+            ("(A, (B,))", false),
+            ("(A, (Custom,))", true),
+            ("(A, *unknown)", true),
+        ] {
+            let text = format!(
+                "class A:\n    pass\nclass B(A):\n    pass\n\
+                 class Meta(type):\n    def __instancecheck__(cls, obj): return obj()\n\
+                 class Custom(metaclass=Meta):\n    pass\n\
+                 def subject(): import observed\n\
+                 def probe(unknown): return isinstance(subject, {info})\n\
+                 probe((Custom,))\n"
+            );
+            let answer = closed_demands(&[("app", &text), ("observed", "")]);
+            assert_eq!(answer.modules.contains_key(&ModuleId(1)), escapes, "{info}");
+        }
+    }
+
     #[test]
     fn program_demand_executes_reexported_string_calls_under_current_roots() {
         let target = TargetMinor::from_minor(12).unwrap();

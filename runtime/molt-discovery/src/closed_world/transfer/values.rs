@@ -434,7 +434,21 @@ impl<'a> Evaluator<'a> {
                 if !memory {
                     return prev;
                 }
-                let active = self.active.get(&effect).copied().unwrap_or(false);
+                // An import has two effects: acquisition and publication.
+                // A held source cycle can do both without handing control to
+                // an arbitrary writer. Its own bindings still clobber below.
+                let mut active = self.active.get(&effect).copied().unwrap_or(false);
+                if active
+                    && self.scope == ScopeId::MODULE
+                    && ssa.var(var).storage == Storage::Global
+                    && let Event::Effect {
+                        node,
+                        kind: EffectKind::Import,
+                    } = *event(self.table, self.scope, effect)
+                {
+                    let alias = self.tree.star_import_alias(node).unwrap_or(node);
+                    active = !self.callback.reentrant_import(self.tree.source_key(alias));
+                }
                 let star = matches!(
                     event(self.table, self.scope, effect),
                     Event::Effect { node, .. }

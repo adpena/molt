@@ -993,11 +993,13 @@ mod tests {
             let ValueDef::Clobber {
                 effect,
                 prev: incoming,
+                var: binding,
                 memory: true,
             } = *form.value(value)
             else {
                 panic!("expected a memory clobber for {at:?}");
             };
+            assert_eq!(form.var(binding), &var);
             assert_eq!(effect.block, at.block);
             assert_eq!(effect.index, 0);
             assert_eq!(*prev.get_or_insert(incoming), incoming);
