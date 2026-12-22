@@ -373,12 +373,12 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     repo, _, initial = pushed
     ledger = repo / LEDGER_PATH
     ledger.parent.mkdir(parents=True)
-    ledger.write_text("## Open\n")
+    ledger.write_text("## Open\n", encoding="utf-8")
     _git(repo, "add", str(LEDGER_PATH))
     _git(repo, "commit", "-qm", "no approval")
     empty = _out(repo, "rev-parse", "HEAD")
     (repo / "runtime").mkdir()
-    (repo / "runtime/lib.rs").write_text("fn f() {}\n")
+    (repo / "runtime/lib.rs").write_text("fn f() {}\n", encoding="utf-8")
     _git(repo, "add", "runtime/lib.rs")
     _git(repo, "commit", "-qm", "compiler fix")
     source = _out(repo, "rev-parse", "HEAD")
@@ -399,7 +399,8 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     ledger.write_text(
         "## Open\n| HF-123 | Solver | Owner forced landing (fundamental compiler fix) `"
         + json.dumps(facts)
-        + "` |\n"
+        + "` |\n",
+        encoding="utf-8",
     )
     _git(repo, "commit", "-qam", "approve")
     base = _out(repo, "rev-parse", "HEAD")
@@ -456,7 +457,8 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
                     "status": "failure" if commit == base else "success",
                     "deferred": [],
                 }
-            )
+            ),
+            encoding="utf-8",
         )
     for after in (
         [],
@@ -521,7 +523,7 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
         {**receipt, "forced": {**receipt["forced"], "candidate_run": ""}},
         {k: v for k, v in receipt.items() if k != "forced"},
     ):
-        path.write_text(json.dumps(altered))
+        path.write_text(json.dumps(altered), encoding="utf-8")
         assert lr.read_receipt(common, tree=tree, base=base) is None
     lr.write_receipt(common, receipt)
     _git(repo, "commit", "--allow-empty", "-qm", "landing")
@@ -531,7 +533,7 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     assert not lr.push_refusals(update, cwd=repo)
     edited = json.loads(path.read_bytes())
     edited["forced"]["source"] = initial
-    path.write_text(json.dumps(edited))
+    path.write_text(json.dumps(edited), encoding="utf-8")
     assert lr.push_refusals(update, cwd=repo)
     lr.write_receipt(common, receipt)
     lr.add_commit(common, tree=tree, base=base, commit=published)
