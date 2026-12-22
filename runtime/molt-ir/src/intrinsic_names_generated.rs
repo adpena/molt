@@ -335,6 +335,7 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_collections_deque_iterator_type",
     "molt_collections_deque_reverse_iterator_type",
     "molt_collections_deque_type",
+    "molt_collections_ordered_dict_type",
     "molt_collections_tuplegetter_type",
     "molt_compare_digest",
     "molt_compatibility_error",

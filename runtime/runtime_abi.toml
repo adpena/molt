@@ -269,7 +269,7 @@ dict_payload = ["keys", "live", "usable", "slots", "structure_epoch", "layout_ep
 dict_payload_max_words = 8
 key_kinds = ["unicode", "general"]
 view_kinds = ["keys", "values", "items"]
-view_fields = ["dictionary"]
+view_fields = ["dictionary", "owner"]
 
 [iterator_storage]
 prefix = ["target", "index"]
@@ -10995,6 +10995,110 @@ path = "crate::builtins::collections::deque::deque_rotate"
 [[runtime_callable]]
 name = "deque_setitem"
 path = "crate::builtins::collections::deque::deque_setitem"
+
+[[runtime_callable]]
+name = "ordered_dict_clear"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_clear"
+
+[[runtime_callable]]
+name = "ordered_dict_copy"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_copy"
+
+[[runtime_callable]]
+name = "ordered_dict_eq"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_eq"
+
+[[runtime_callable]]
+name = "ordered_dict_fromkeys"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_fromkeys"
+
+[[runtime_callable]]
+name = "ordered_dict_init"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_init"
+
+[[runtime_callable]]
+name = "ordered_dict_ior"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_ior"
+
+[[runtime_callable]]
+name = "ordered_dict_items"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_items"
+
+[[runtime_callable]]
+name = "ordered_dict_iter"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_iter"
+
+[[runtime_callable]]
+name = "ordered_dict_iterator_iter"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_iterator_iter"
+
+[[runtime_callable]]
+name = "ordered_dict_iterator_next"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_iterator_next"
+
+[[runtime_callable]]
+name = "ordered_dict_iterator_reduce"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_iterator_reduce"
+
+[[runtime_callable]]
+name = "ordered_dict_keys"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_keys"
+
+[[runtime_callable]]
+name = "ordered_dict_move_to_end"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_move_to_end"
+
+[[runtime_callable]]
+name = "ordered_dict_ne"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_ne"
+
+[[runtime_callable]]
+name = "ordered_dict_or"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_or"
+
+[[runtime_callable]]
+name = "ordered_dict_pop"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_pop"
+
+[[runtime_callable]]
+name = "ordered_dict_popitem"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_popitem"
+
+[[runtime_callable]]
+name = "ordered_dict_reduce"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_reduce"
+
+[[runtime_callable]]
+name = "ordered_dict_repr"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_repr"
+
+[[runtime_callable]]
+name = "ordered_dict_reversed"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_reversed"
+
+[[runtime_callable]]
+name = "ordered_dict_ror"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_ror"
+
+[[runtime_callable]]
+name = "ordered_dict_setdefault"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_setdefault"
+
+[[runtime_callable]]
+name = "ordered_dict_update"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_update"
+
+[[runtime_callable]]
+name = "ordered_dict_values"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_values"
+
+[[runtime_callable]]
+name = "ordered_dict_view_iter"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_view_iter"
+
+[[runtime_callable]]
+name = "ordered_dict_view_reversed"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_view_reversed"
 
 [[runtime_callable]]
 name = "tuplegetter_delete"

@@ -927,6 +927,7 @@ macro_rules! attached_symbol {
     ("molt_collections_deque_iterator_type") => { "molt_collections_deque_iterator_type__molt_context_66fa900595616b00" };
     ("molt_collections_deque_reverse_iterator_type") => { "molt_collections_deque_reverse_iterator_type__molt_context_66fa900595616b00" };
     ("molt_collections_deque_type") => { "molt_collections_deque_type__molt_context_66fa900595616b00" };
+    ("molt_collections_ordered_dict_type") => { "molt_collections_ordered_dict_type__molt_context_66fa900595616b00" };
     ("molt_collections_tuplegetter_type") => { "molt_collections_tuplegetter_type__molt_context_66fa900595616b00" };
     ("molt_compare_digest") => { "molt_compare_digest__molt_context_66fa900595616b00" };
     ("molt_compare_int_fast") => { "molt_compare_int_fast__molt_context_66fa900595616b00" };

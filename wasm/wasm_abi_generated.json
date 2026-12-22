@@ -5586,6 +5586,10 @@
       "context": "Attached",
       "physical_symbol": "molt_collections_deque_type__molt_context_66fa900595616b00"
     },
+    "molt_collections_ordered_dict_type": {
+      "context": "Attached",
+      "physical_symbol": "molt_collections_ordered_dict_type__molt_context_66fa900595616b00"
+    },
     "molt_collections_tuplegetter_type": {
       "context": "Attached",
       "physical_symbol": "molt_collections_tuplegetter_type__molt_context_66fa900595616b00"
@@ -19177,6 +19181,7 @@
     "collections_deque_iterator_type": "molt_collections_deque_iterator_type__molt_context_66fa900595616b00",
     "collections_deque_reverse_iterator_type": "molt_collections_deque_reverse_iterator_type__molt_context_66fa900595616b00",
     "collections_deque_type": "molt_collections_deque_type__molt_context_66fa900595616b00",
+    "collections_ordered_dict_type": "molt_collections_ordered_dict_type__molt_context_66fa900595616b00",
     "collections_tuplegetter_type": "molt_collections_tuplegetter_type__molt_context_66fa900595616b00",
     "compare_digest": "molt_compare_digest__molt_context_66fa900595616b00",
     "compatibility_error": "molt_compatibility_error__molt_context_66fa900595616b00",
@@ -21896,6 +21901,7 @@
     "molt_collections_deque_iterator_type__molt_context_66fa900595616b00": "molt_collections_deque_iterator_type__molt_context_66fa900595616b00",
     "molt_collections_deque_reverse_iterator_type__molt_context_66fa900595616b00": "molt_collections_deque_reverse_iterator_type__molt_context_66fa900595616b00",
     "molt_collections_deque_type__molt_context_66fa900595616b00": "molt_collections_deque_type__molt_context_66fa900595616b00",
+    "molt_collections_ordered_dict_type__molt_context_66fa900595616b00": "molt_collections_ordered_dict_type__molt_context_66fa900595616b00",
     "molt_collections_tuplegetter_type__molt_context_66fa900595616b00": "molt_collections_tuplegetter_type__molt_context_66fa900595616b00",
     "molt_compare_digest__molt_context_66fa900595616b00": "molt_compare_digest__molt_context_66fa900595616b00",
     "molt_compare_int_fast__molt_context_66fa900595616b00": "molt_compare_int_fast__molt_context_66fa900595616b00",

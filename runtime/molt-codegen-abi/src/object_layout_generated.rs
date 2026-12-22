@@ -872,9 +872,11 @@ pub enum DictionaryViewKind {
     Items = crate::TYPE_ID_DICT_ITEMS_VIEW,
 }
 
-#[repr(transparent)]
+/// `owner` is the mapping that gave the view; zero for an exact dict.
+#[repr(C)]
 pub struct DictionaryViewPayload {
     pub dictionary: u64,
+    pub owner: u64,
 }
 
 /// The shared logical tombstone for dictionary and set probe tables.

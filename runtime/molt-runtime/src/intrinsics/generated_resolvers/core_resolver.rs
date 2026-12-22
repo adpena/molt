@@ -183,6 +183,9 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_collections_deque_reverse_iterator_type" => {
             Some(crate::molt_collections_deque_reverse_iterator_type as *const ())
         }
+        "molt_collections_ordered_dict_type" => {
+            Some(crate::molt_collections_ordered_dict_type as *const ())
+        }
         "molt_collections_tuplegetter_type" => {
             Some(crate::molt_collections_tuplegetter_type as *const ())
         }

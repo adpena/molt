@@ -210,10 +210,12 @@ pub enum ObjectShapeId {
     CollectionsDequeIterator = 122,
     CollectionsDequeReverseIterator = 123,
     CollectionsDefaultDict = 124,
+    CollectionsOrderedDict = 125,
+    CollectionsOrderedDictIterator = 126,
 }
 
 impl ObjectShapeId {
-    pub const MAX_ID: u16 = 124;
+    pub const MAX_ID: u16 = 126;
 
     #[inline(always)]
     pub const fn from_u16(value: u16) -> Option<Self> {
@@ -292,6 +294,8 @@ impl ObjectShapeId {
             122 => Self::CollectionsDequeIterator,
             123 => Self::CollectionsDequeReverseIterator,
             124 => Self::CollectionsDefaultDict,
+            125 => Self::CollectionsOrderedDict,
+            126 => Self::CollectionsOrderedDictIterator,
             _ => return None,
         })
     }
@@ -374,6 +378,8 @@ impl ObjectShapeId {
             Self::CollectionsDequeIterator => false,
             Self::CollectionsDequeReverseIterator => false,
             Self::CollectionsDefaultDict => true,
+            Self::CollectionsOrderedDict => true,
+            Self::CollectionsOrderedDictIterator => false,
         }
     }
 
@@ -389,6 +395,7 @@ impl ObjectShapeId {
     pub const fn extends(self) -> Option<Self> {
         match self {
             Self::CollectionsDefaultDict => Some(Self::DictSubclass),
+            Self::CollectionsOrderedDict => Some(Self::DictSubclass),
             _ => None,
         }
     }
@@ -495,6 +502,8 @@ pub const fn object_shape_lifecycle_family(shape: ObjectShapeId) -> ObjectShapeL
         ObjectShapeId::CollectionsDequeIterator => ObjectShapeLifecycleFamily::Collections,
         ObjectShapeId::CollectionsDequeReverseIterator => ObjectShapeLifecycleFamily::Collections,
         ObjectShapeId::CollectionsDefaultDict => ObjectShapeLifecycleFamily::DictSubclass,
+        ObjectShapeId::CollectionsOrderedDict => ObjectShapeLifecycleFamily::DictSubclass,
+        ObjectShapeId::CollectionsOrderedDictIterator => ObjectShapeLifecycleFamily::Collections,
     }
 }
 
@@ -575,6 +584,8 @@ pub const fn object_shape_resource_slot(shape: ObjectShapeId) -> ObjectShapeReso
         ObjectShapeId::CollectionsDequeIterator => ObjectShapeResourceSlot::None,
         ObjectShapeId::CollectionsDequeReverseIterator => ObjectShapeResourceSlot::None,
         ObjectShapeId::CollectionsDefaultDict => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsOrderedDict => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsOrderedDictIterator => ObjectShapeResourceSlot::None,
     }
 }
 

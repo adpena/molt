@@ -35,6 +35,15 @@ pub unsafe extern "C" fn molt_collections_deque_reverse_iterator_type(__context:
     let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_collections_deque_reverse_iterator_type_attached_body(_py)
 }
+#[unsafe(export_name = "molt_collections_ordered_dict_type__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_collections_ordered_dict_type(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_collections_ordered_dict_type,
+    );
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_collections_ordered_dict_type_attached_body(_py)
+}
 #[unsafe(export_name = "molt_collections_tuplegetter_type__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_collections_tuplegetter_type(__context: u64) -> u64 {

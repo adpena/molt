@@ -109,6 +109,32 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::collections::deque::deque_reversed;
     pub(crate) use crate::builtins::collections::deque::deque_rotate;
     pub(crate) use crate::builtins::collections::deque::deque_setitem;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_clear;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_copy;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_eq;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_fromkeys;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_init;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_ior;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_items;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_iter;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_iterator_iter;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_iterator_next;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_iterator_reduce;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_keys;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_move_to_end;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_ne;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_or;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_pop;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_popitem;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_reduce;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_repr;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_reversed;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_ror;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_setdefault;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_update;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_values;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_view_iter;
+    pub(crate) use crate::builtins::collections::ordered_dict::ordered_dict_view_reversed;
     pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_delete;
     pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_doc_delete;
     pub(crate) use crate::builtins::collections::tuplegetter::tuplegetter_doc_get;
@@ -1659,6 +1685,7 @@ macro_rules! attached_word_targets {
         CollectionsDequeIteratorType() -> u64 = "molt_collections_deque_iterator_type__molt_context_66fa900595616b00",
         CollectionsDequeReverseIteratorType() -> u64 = "molt_collections_deque_reverse_iterator_type__molt_context_66fa900595616b00",
         CollectionsDequeType() -> u64 = "molt_collections_deque_type__molt_context_66fa900595616b00",
+        CollectionsOrderedDictType() -> u64 = "molt_collections_ordered_dict_type__molt_context_66fa900595616b00",
         CollectionsTuplegetterType() -> u64 = "molt_collections_tuplegetter_type__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_crypto")]
         CompareDigest(a0, a1) -> u64 = "molt_compare_digest__molt_context_66fa900595616b00",

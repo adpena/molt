@@ -1700,13 +1700,9 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                     ) else {
                         return Vec::new().into();
                     };
-                    let mut out = if type_id == TYPE_ID_DICT_KEYS_VIEW {
-                        FormatBuffer::from("dict_keys([")
-                    } else if type_id == TYPE_ID_DICT_VALUES_VIEW {
-                        FormatBuffer::from("dict_values([")
-                    } else {
-                        FormatBuffer::from("dict_items([")
-                    };
+                    let mut out = FormatBuffer::from("");
+                    out.push_str(&class_name_for_error(type_of_bits(_py, obj.bits())));
+                    out.push_str("([");
                     let mut first = true;
                     for pair in pairs.as_chunks::<2>().0 {
                         if !first {

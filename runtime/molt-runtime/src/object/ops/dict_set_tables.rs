@@ -1187,13 +1187,15 @@ unsafe fn reserve_set_rows(
 }
 
 /// Move a dictionary's live rows, in order, into a fresh block of `slots` and
-/// index them; `resolved` row indices follow their rows. Allocation precedes
+/// index them, after `gap` deleted rows; `resolved` row indices follow their
+/// rows. Allocation precedes
 /// every move, so a refusal leaves the dictionary unchanged. Moving rows is a
 /// structural change and replaces the key layout (both epochs advance).
 unsafe fn dict_rebuild(
     py: &PyToken<'_>,
     ptr: *mut u8,
     slots: usize,
+    gap: usize,
     resolved: &mut [Option<usize>],
 ) -> bool {
     unsafe {
@@ -1204,6 +1206,9 @@ unsafe fn dict_rebuild(
         };
         let old = dict_keys(ptr);
         let mut index = DictIndex(block);
+        for _ in 0..gap {
+            crate::object::dict_keys::push_row(block, DictEntry::default());
+        }
         for (source, row) in crate::object::dict_keys::rows(old).iter().enumerate() {
             let Some(hash) = row.hash else {
                 continue;
@@ -1216,7 +1221,7 @@ unsafe fn dict_rebuild(
             }
             install_hash_index(&mut index, target, hash);
         }
-        debug_assert_eq!(crate::object::dict_keys::extent(block), dict_len(ptr));
+        debug_assert_eq!(crate::object::dict_keys::extent(block), gap + dict_len(ptr));
         // The rows' references moved with them; the old block owns nothing.
         dict_install_keys(ptr, block);
         dict_commit_structure(ptr);
@@ -1286,16 +1291,28 @@ unsafe fn dict_resize(
     kind: DictKeyKind,
     resolved: &mut [Option<usize>],
 ) -> bool {
+    unsafe { dict_resize_with_gap(py, ptr, capacity, 0, kind, resolved) }
+}
+
+/// [`dict_resize`] that leaves `gap` deleted rows in front of the live ones.
+unsafe fn dict_resize_with_gap(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    capacity: usize,
+    gap: usize,
+    kind: DictKeyKind,
+    resolved: &mut [Option<usize>],
+) -> bool {
     unsafe {
-        let live = dict_len(ptr);
+        let written = gap + dict_len(ptr);
         let usable = dict_usable_capacity(capacity);
-        assert!(usable >= live);
+        assert!(usable >= written);
         // Reindexing replaces the key layout (the layout epoch advances).
-        if !dict_rebuild(py, ptr, capacity, resolved) {
+        if !dict_rebuild(py, ptr, capacity, gap, resolved) {
             return false;
         }
         let storage = dict_storage_ptr(ptr);
-        (*storage).usable = usable - live;
+        (*storage).usable = usable - written;
         // Resizing a general table never changes it back into a string table.
         if kind == DictKeyKind::General {
             (*storage).kind = kind;
@@ -3147,21 +3164,125 @@ unsafe fn dict_remove_row<'a, 'py>(
     }
 }
 
+/// The first live row at or after `from`.
+pub(crate) unsafe fn dict_first_row(ptr: *mut u8, from: usize) -> Option<usize> {
+    let rows = unsafe { crate::object::dict_keys::rows(dict_keys(ptr)) };
+    (from..rows.len()).find(|&row| rows[row].hash.is_some())
+}
+
+/// The last live row before `end`.
+pub(crate) unsafe fn dict_last_row(ptr: *mut u8, end: usize) -> Option<usize> {
+    let rows = unsafe { crate::object::dict_keys::rows(dict_keys(ptr)) };
+    rows[..end.min(rows.len())]
+        .iter()
+        .rposition(|row| row.hash.is_some())
+}
+
+/// Remove live row `row`. The caller prepares its result first.
+pub(crate) unsafe fn dict_remove_at<'a, 'py>(
+    py: &'a PyToken<'py>,
+    ptr: *mut u8,
+    row: usize,
+) -> Option<DetachedDictReferences<'a, 'py>> {
+    unsafe {
+        let block = dict_keys(ptr);
+        let hash = crate::object::dict_keys::rows(block).get(row)?.hash?;
+        let slot = hash_slot_for_row(&DictIndex(block), row, hash)?;
+        Some(dict_remove_row(py, ptr, HashProbe { row, slot }))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DictEnd {
+    First,
+    Last,
+}
+
+/// Move live row `row` to one end of the dictionary's order and return its new
+/// row. `first` is the first live row. The entry keeps its references and its
+/// index cell, so no Python code runs. A row that is already at that end stays,
+/// and nothing changes. None means that memory ran out.
+///
+/// A move to the end consumes one row of append capacity, as an insertion does.
+/// A move to the front writes the deleted row before the first live one; when
+/// there is none, a rebuild leaves room for half as many moves as live rows.
+/// Both cost O(1) rows for each move, amortized.
+pub(crate) unsafe fn dict_move_row(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    row: usize,
+    first: usize,
+    end: DictEnd,
+) -> Option<usize> {
+    unsafe {
+        let mut moved = [Some(row)];
+        let target = match end {
+            DictEnd::Last => {
+                if dict_last_row(ptr, usize::MAX) == Some(row) {
+                    // Only deleted rows follow it. Drop them, so that the next
+                    // search does not read them again.
+                    crate::object::dict_keys::truncate(dict_keys(ptr), row + 1);
+                    return Some(row);
+                }
+                if !dict_reserve_entries(py, ptr, 1, &mut moved) {
+                    return None;
+                }
+                crate::object::dict_keys::extent(dict_keys(ptr))
+            }
+            DictEnd::First if row == first => return Some(row),
+            DictEnd::First => {
+                if first > 0 {
+                    first - 1
+                } else {
+                    let gap = dict_len(ptr) / 2 + 1;
+                    let Some(capacity) = dict_len(ptr)
+                        .checked_add(gap)
+                        .and_then(checked_dict_growth_capacity)
+                    else {
+                        crate::record_memory_error_without_allocation(py);
+                        return None;
+                    };
+                    let kind = (*dict_storage_ptr(ptr)).kind;
+                    if !dict_resize_with_gap(py, ptr, capacity, gap, kind, &mut moved) {
+                        return None;
+                    }
+                    gap - 1
+                }
+            }
+        };
+        let row = moved[0].expect("a live row survives a rebuild");
+        let block = dict_keys(ptr);
+        let hash = crate::object::dict_keys::rows(block)[row]
+            .hash
+            .expect("only a live row moves");
+        let slot =
+            hash_slot_for_row(&DictIndex(block), row, hash).expect("a live row has an index cell");
+        let entry = std::mem::take(&mut crate::object::dict_keys::rows(block)[row]);
+        match end {
+            DictEnd::Last => {
+                crate::object::dict_keys::push_row(block, entry);
+                (*dict_storage_ptr(ptr)).usable -= 1;
+            }
+            DictEnd::First => crate::object::dict_keys::rows(block)[target] = entry,
+        }
+        crate::object::dict_keys::set_index(block, slot, target + 1);
+        dict_commit_structure(ptr);
+        crate::builtins::namespace_slots::note_rebuild(py, ptr);
+        Some(target)
+    }
+}
+
 /// The caller prepares its result before committing this nonfallible removal.
 pub(crate) unsafe fn dict_remove_last<'a, 'py>(
     py: &'a PyToken<'py>,
     ptr: *mut u8,
 ) -> Option<DetachedDictReferences<'a, 'py>> {
     unsafe {
-        let block = dict_keys(ptr);
-        let rows = crate::object::dict_keys::rows(block);
-        let row = rows.iter().rposition(|row| row.hash.is_some())?;
-        let hash = rows[row].hash?;
-        let slot = hash_slot_for_row(&DictIndex(block), row, hash)?;
-        let removed = dict_remove_row(py, ptr, HashProbe { row, slot });
+        let row = dict_last_row(ptr, usize::MAX)?;
+        let removed = dict_remove_at(py, ptr, row)?;
         // Earlier holes remain part of the physical cursor extent. Popitem
         // does not refund consumed append capacity.
-        crate::object::dict_keys::truncate(block, row);
+        crate::object::dict_keys::truncate(dict_keys(ptr), row);
         Some(removed)
     }
 }

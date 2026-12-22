@@ -5,6 +5,7 @@
 tests/differential/stdlib/_bisect_basic.py
 tests/differential/stdlib/_collections_defaultdict.py
 tests/differential/stdlib/_collections_deque.py
+tests/differential/stdlib/_collections_ordered_dict.py
 tests/differential/stdlib/_collections_tuplegetter.py
 tests/differential/stdlib/_io_base_defaults.py
 tests/differential/stdlib/_io_provider_names.py

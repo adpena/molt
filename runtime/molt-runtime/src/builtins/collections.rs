@@ -23,6 +23,7 @@ macro_rules! attached {
 
 pub(crate) mod default_dict;
 pub(crate) mod deque;
+pub(crate) mod ordered_dict;
 pub(crate) mod tuplegetter;
 
 /// The runtime holds one reference to each class once a program asks for it.
@@ -32,16 +33,26 @@ pub(crate) struct CollectionsRuntimeState {
     deque: AtomicU64,
     deque_iterator: AtomicU64,
     deque_reverse_iterator: AtomicU64,
+    ordered_dict: AtomicU64,
+    ordered_dict_iterator: AtomicU64,
+    ordered_items: AtomicU64,
+    ordered_keys: AtomicU64,
+    ordered_values: AtomicU64,
     tuplegetter: AtomicU64,
 }
 
 impl CollectionsRuntimeState {
-    pub(crate) fn slots(&self) -> [&AtomicU64; 5] {
+    pub(crate) fn slots(&self) -> [&AtomicU64; 10] {
         [
             &self.default_dict,
             &self.deque,
             &self.deque_iterator,
             &self.deque_reverse_iterator,
+            &self.ordered_dict,
+            &self.ordered_dict_iterator,
+            &self.ordered_items,
+            &self.ordered_keys,
+            &self.ordered_values,
             &self.tuplegetter,
         ]
     }
@@ -50,8 +61,11 @@ impl CollectionsRuntimeState {
 pub(crate) unsafe fn visit_owned_edges(shape: ObjectShapeId, ptr: *mut u8, visit: impl FnMut(u64)) {
     unsafe {
         match shape {
-            // A plain dict subclass has no words of its own here.
-            ObjectShapeId::DictSubclass => {}
+            // These dict subclasses own no reference outside the dict tail.
+            ObjectShapeId::DictSubclass | ObjectShapeId::CollectionsOrderedDict => {}
+            ObjectShapeId::CollectionsOrderedDictIterator => {
+                ordered_dict::visit_iterator(ptr, visit)
+            }
             ObjectShapeId::CollectionsDefaultDict => default_dict::visit(ptr, visit),
             ObjectShapeId::CollectionsDeque => deque::visit(ptr, visit),
             ObjectShapeId::CollectionsDequeIterator
@@ -71,6 +85,10 @@ pub(crate) unsafe fn detach_owned_edges(
     unsafe {
         match shape {
             ObjectShapeId::DictSubclass => {}
+            ObjectShapeId::CollectionsOrderedDict => ordered_dict::detach(ptr),
+            ObjectShapeId::CollectionsOrderedDictIterator => {
+                ordered_dict::detach_iterator(ptr, detach)
+            }
             ObjectShapeId::CollectionsDefaultDict => default_dict::detach(ptr, detach),
             ObjectShapeId::CollectionsDeque => deque::detach(ptr, detach),
             ObjectShapeId::CollectionsDequeIterator
@@ -170,6 +188,12 @@ pub(crate) fn molt_collections_deque_iterator_type_attached_body(py: &PyToken<'_
 pub(crate) fn molt_collections_deque_reverse_iterator_type_attached_body(py: &PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(py, py, {
         crate::state::cache::retain_cached_result(py, deque::reverse_iterator_class(py))
+    })
+}
+
+pub(crate) fn molt_collections_ordered_dict_type_attached_body(py: &PyToken<'_>) -> u64 {
+    crate::with_attached_entry_nopanic!(py, py, {
+        crate::state::cache::retain_cached_result(py, ordered_dict::class(py))
     })
 }
 

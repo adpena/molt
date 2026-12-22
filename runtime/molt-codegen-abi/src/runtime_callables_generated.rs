@@ -820,6 +820,7 @@ pub enum RuntimeCallable {
     molt_collections_deque_iterator_type = 0xFFFFFF1E6B169A22,
     molt_collections_deque_reverse_iterator_type = 0xFFFFFFAA84953668,
     molt_collections_deque_type = 0xFFFFFFAE854C83D7,
+    molt_collections_ordered_dict_type = 0xFFFFFF01CC910271,
     molt_collections_tuplegetter_type = 0xFFFFFF9A3B9288D7,
     molt_compare_digest = 0xFFFFFF05442394CD,
     molt_compatibility_error = 0xFFFFFF51856A03A5,
@@ -3236,6 +3237,32 @@ pub enum RuntimeCallable {
     numeric_member_get = 0xFFFFFF6AE54A9701,
     object_repr_slot = 0xFFFFFFF5A0212958,
     object_str_slot = 0xFFFFFF712C46FFE3,
+    ordered_dict_clear = 0xFFFFFF73155B84EB,
+    ordered_dict_copy = 0xFFFFFFB1C613563A,
+    ordered_dict_eq = 0xFFFFFF15C1F55DEE,
+    ordered_dict_fromkeys = 0xFFFFFF8B122F3513,
+    ordered_dict_init = 0xFFFFFFF5B40D04B8,
+    ordered_dict_ior = 0xFFFFFFA4C7F7840D,
+    ordered_dict_items = 0xFFFFFFAA35CE409F,
+    ordered_dict_iter = 0xFFFFFFC912E22916,
+    ordered_dict_iterator_iter = 0xFFFFFF4F04DF868F,
+    ordered_dict_iterator_next = 0xFFFFFF8680C75EA7,
+    ordered_dict_iterator_reduce = 0xFFFFFF9A0E41FC22,
+    ordered_dict_keys = 0xFFFFFF06E7868755,
+    ordered_dict_move_to_end = 0xFFFFFF715DBF4D05,
+    ordered_dict_ne = 0xFFFFFF2925D3BBEE,
+    ordered_dict_or = 0xFFFFFF7FDB809CDB,
+    ordered_dict_pop = 0xFFFFFF22350D433F,
+    ordered_dict_popitem = 0xFFFFFF2D2735B860,
+    ordered_dict_reduce = 0xFFFFFF509001932A,
+    ordered_dict_repr = 0xFFFFFFF80A1B107D,
+    ordered_dict_reversed = 0xFFFFFF6315F0410A,
+    ordered_dict_ror = 0xFFFFFF62319A9538,
+    ordered_dict_setdefault = 0xFFFFFF8EDAAABC66,
+    ordered_dict_update = 0xFFFFFF88E639AE3E,
+    ordered_dict_values = 0xFFFFFFE6EC548C33,
+    ordered_dict_view_iter = 0xFFFFFF09D88DA67F,
+    ordered_dict_view_reversed = 0xFFFFFF16536A58C5,
     os_str = 0xFFFFFF9D73285F1B,
     range_richcompare_eq = 0xFFFFFFB4F78350C4,
     range_richcompare_ge = 0xFFFFFF1FE6EA3AF1,
@@ -4216,6 +4243,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_collections_deque_iterator_type.key() == runtime_callable_key("molt_collections_deque_iterator_type"));
     assert!(RuntimeCallable::molt_collections_deque_reverse_iterator_type.key() == runtime_callable_key("molt_collections_deque_reverse_iterator_type"));
     assert!(RuntimeCallable::molt_collections_deque_type.key() == runtime_callable_key("molt_collections_deque_type"));
+    assert!(RuntimeCallable::molt_collections_ordered_dict_type.key() == runtime_callable_key("molt_collections_ordered_dict_type"));
     assert!(RuntimeCallable::molt_collections_tuplegetter_type.key() == runtime_callable_key("molt_collections_tuplegetter_type"));
     assert!(RuntimeCallable::molt_compare_digest.key() == runtime_callable_key("molt_compare_digest"));
     assert!(RuntimeCallable::molt_compatibility_error.key() == runtime_callable_key("molt_compatibility_error"));
@@ -6632,6 +6660,32 @@ const _: () = {
     assert!(RuntimeCallable::numeric_member_get.key() == runtime_callable_key("numeric_member_get"));
     assert!(RuntimeCallable::object_repr_slot.key() == runtime_callable_key("object_repr_slot"));
     assert!(RuntimeCallable::object_str_slot.key() == runtime_callable_key("object_str_slot"));
+    assert!(RuntimeCallable::ordered_dict_clear.key() == runtime_callable_key("ordered_dict_clear"));
+    assert!(RuntimeCallable::ordered_dict_copy.key() == runtime_callable_key("ordered_dict_copy"));
+    assert!(RuntimeCallable::ordered_dict_eq.key() == runtime_callable_key("ordered_dict_eq"));
+    assert!(RuntimeCallable::ordered_dict_fromkeys.key() == runtime_callable_key("ordered_dict_fromkeys"));
+    assert!(RuntimeCallable::ordered_dict_init.key() == runtime_callable_key("ordered_dict_init"));
+    assert!(RuntimeCallable::ordered_dict_ior.key() == runtime_callable_key("ordered_dict_ior"));
+    assert!(RuntimeCallable::ordered_dict_items.key() == runtime_callable_key("ordered_dict_items"));
+    assert!(RuntimeCallable::ordered_dict_iter.key() == runtime_callable_key("ordered_dict_iter"));
+    assert!(RuntimeCallable::ordered_dict_iterator_iter.key() == runtime_callable_key("ordered_dict_iterator_iter"));
+    assert!(RuntimeCallable::ordered_dict_iterator_next.key() == runtime_callable_key("ordered_dict_iterator_next"));
+    assert!(RuntimeCallable::ordered_dict_iterator_reduce.key() == runtime_callable_key("ordered_dict_iterator_reduce"));
+    assert!(RuntimeCallable::ordered_dict_keys.key() == runtime_callable_key("ordered_dict_keys"));
+    assert!(RuntimeCallable::ordered_dict_move_to_end.key() == runtime_callable_key("ordered_dict_move_to_end"));
+    assert!(RuntimeCallable::ordered_dict_ne.key() == runtime_callable_key("ordered_dict_ne"));
+    assert!(RuntimeCallable::ordered_dict_or.key() == runtime_callable_key("ordered_dict_or"));
+    assert!(RuntimeCallable::ordered_dict_pop.key() == runtime_callable_key("ordered_dict_pop"));
+    assert!(RuntimeCallable::ordered_dict_popitem.key() == runtime_callable_key("ordered_dict_popitem"));
+    assert!(RuntimeCallable::ordered_dict_reduce.key() == runtime_callable_key("ordered_dict_reduce"));
+    assert!(RuntimeCallable::ordered_dict_repr.key() == runtime_callable_key("ordered_dict_repr"));
+    assert!(RuntimeCallable::ordered_dict_reversed.key() == runtime_callable_key("ordered_dict_reversed"));
+    assert!(RuntimeCallable::ordered_dict_ror.key() == runtime_callable_key("ordered_dict_ror"));
+    assert!(RuntimeCallable::ordered_dict_setdefault.key() == runtime_callable_key("ordered_dict_setdefault"));
+    assert!(RuntimeCallable::ordered_dict_update.key() == runtime_callable_key("ordered_dict_update"));
+    assert!(RuntimeCallable::ordered_dict_values.key() == runtime_callable_key("ordered_dict_values"));
+    assert!(RuntimeCallable::ordered_dict_view_iter.key() == runtime_callable_key("ordered_dict_view_iter"));
+    assert!(RuntimeCallable::ordered_dict_view_reversed.key() == runtime_callable_key("ordered_dict_view_reversed"));
     assert!(RuntimeCallable::os_str.key() == runtime_callable_key("os_str"));
     assert!(RuntimeCallable::range_richcompare_eq.key() == runtime_callable_key("range_richcompare_eq"));
     assert!(RuntimeCallable::range_richcompare_ge.key() == runtime_callable_key("range_richcompare_ge"));

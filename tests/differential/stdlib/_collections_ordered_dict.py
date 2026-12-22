@@ -1,0 +1,170 @@
+"""Purpose: _collections.OrderedDict matches CPython, with its order and its live views.
+
+`_collections` is imported directly: `import collections` needs lazy imports on 3.15.
+"""
+
+import _weakref
+import gc
+from _collections import OrderedDict, defaultdict
+
+
+def attempt(label, operation):
+    try:
+        print(label, repr(operation()))
+    except Exception as exc:
+        print(label, type(exc).__name__, exc, exc.args)
+
+
+print("type", OrderedDict, OrderedDict.__mro__, issubclass(OrderedDict, dict), OrderedDict.__module__)
+print("generic", OrderedDict[int, str])
+o = OrderedDict([("a", 1), ("b", 2)], c=3)
+print("repr", o, OrderedDict(), str(o), isinstance(o, dict), len(o))
+attempt("two arguments", lambda: OrderedDict({}, {}))
+attempt("bad pair", lambda: OrderedDict([(1, 2, 3)]))
+attempt("not iterable", lambda: OrderedDict(5))
+attempt("missing", lambda: o["z"])
+attempt("missing delete", lambda: o.__delitem__("z"))
+attempt("unhashable", lambda: o.__setitem__([], 1))
+
+o.move_to_end("a")
+print("move to end", list(o))
+o.move_to_end("c", last=False)
+print("move to front", list(o), dict(o), [*o.items()])
+o.move_to_end("c", False)
+o.move_to_end("a", True)
+print("move in place", list(o))
+attempt("move missing", lambda: o.move_to_end("z"))
+attempt("move empty", lambda: OrderedDict().move_to_end("z"))
+o["d"] = 4
+o["b"] = 20
+print("append and replace", o)
+print("popitem", o.popitem(), o.popitem(last=False), o.popitem(False), o)
+attempt("popitem empty", lambda: OrderedDict().popitem())
+o = OrderedDict.fromkeys("abcde")
+print("pop", o.pop("c"), o.pop("z", 9), o)
+attempt("pop missing", lambda: o.pop("z"))
+attempt("pop keyword", lambda: o.pop(key="z", default=5))
+print("setdefault", o.setdefault("a", 1), o.setdefault("y", 2), o.setdefault("w"), o.setdefault(key="v", default=3), o)
+del o["b"]
+o["b"] = "again"
+print("delete and add", list(o), list(reversed(o)))
+
+for n in range(200):
+    o[n] = n
+    o.move_to_end(n, last=n % 3 == 0)
+    if n % 2:
+        o.popitem(last=n % 4 == 1)
+print("many", len(o), list(o)[:6], list(o)[-6:], list(reversed(o))[:3], sum(k for k in o if isinstance(k, int)))
+queue = OrderedDict.fromkeys(range(5000))
+total = 0
+while len(queue) > 1:
+    first = next(iter(queue))
+    queue.move_to_end(first)
+    total += queue.popitem(last=False)[0]
+print("queue", total, queue)
+
+o = OrderedDict(x=1, y=2)
+print("view types", type(o.keys()), type(o.values()), type(o.items()), type(iter(o)), type(iter(o.items())), type(reversed(o.values())))
+print("views", o.keys(), o.values(), o.items(), type(o.keys()).__mro__)
+keys, values, items = o.keys(), o.values(), o.items()
+o["z"] = 3
+o.move_to_end("x")
+print("live views", keys, values, items, len(keys), "z" in keys, ("y", 2) in items, 3 in values)
+print("view iteration", list(keys), list(values), list(items), list(reversed(keys)), list(reversed(items)))
+print("view set", sorted(keys & {"x", "q"}), sorted(keys | {"q"}), keys == {"x", "y", "z"}, items == o.items())
+attempt("view hash", lambda: hash(keys))
+
+i = iter(o)
+print("iterator", next(i), i.__length_hint__() if hasattr(i, "__length_hint__") else None, i.__reduce__(), next(i), iter(i) is i)
+i = iter(o)
+next(i)
+o["new"] = 1
+attempt("iterator after add", lambda: next(i))
+attempt("iterator after add again", lambda: next(i))
+i = iter(o)
+next(i)
+o.move_to_end("y")
+attempt("iterator after move", lambda: next(i))
+i = iter(o.items())
+o["y"] = "changed"
+print("iterator after replace", list(i))
+i = iter(o)
+list(i)
+o["late"] = 1
+attempt("finished iterator", lambda: next(i, "end"))
+
+a = OrderedDict([("p", 1), ("q", 2)])
+b = OrderedDict([("q", 2), ("p", 1)])
+print("equal", a == b, a == dict(b), dict(a) == b, a != b, a == a.copy(), a != dict(b), a == 1, a.__eq__(1))
+attempt("less", lambda: a < b)
+print("or", a | b, a | {"r": 3}, {"r": 3} | a, type({"r": 3} | a).__name__)
+attempt("or pairs", lambda: a | [("s", 1)])
+same = a
+a |= [("s", 1)]
+print("ior", a, a is same)
+a.update([("t", 1)], u=2)
+a.update({"p": 5})
+print("update", a, a.update())
+attempt("update two", lambda: a.update({}, {}))
+print("reduce", a.__reduce__()[:4], list(a.__reduce__()[4]))
+c = a.copy()
+c.clear()
+print("copy and clear", type(c), c, len(a), list(c.items()), c == {}, bool(c))
+a.note = "kept"
+print("attributes", a.__dict__, a.note, a.__reduce__()[2], a.copy().__dict__, _weakref.ref(a)() is a)
+
+
+class Sub(OrderedDict):
+    def __setitem__(self, key, value):
+        print("setitem", key)
+        super().__setitem__(key, value)
+
+    def __missing__(self, key):
+        return "missing " + key
+
+
+s = Sub(k=1)
+s.update(m=2)
+print("subclass", s, s["none"], s.setdefault("n", 3), s.pop("k"), type(s.copy()), type(s | {}), s)
+print("subclass fromkeys", Sub.fromkeys("ab", 0))
+attempt("layout", lambda: type("Bad", (OrderedDict, defaultdict), {}))
+attempt("layout with dict", lambda: type("Good", (OrderedDict, dict), {})(v=1))
+
+o = OrderedDict()
+o["self"] = o
+print("recursive", o)
+
+
+class Key:
+    def __init__(self, name):
+        self.name = name
+
+    def __hash__(self):
+        return 7
+
+    def __eq__(self, other):
+        return isinstance(other, Key) and self.name == other.name
+
+    def __repr__(self):
+        return self.name
+
+
+k = [Key(n) for n in "abcd"]
+o = OrderedDict.fromkeys(k, 0)
+o.move_to_end(k[1])
+o.move_to_end(k[2], last=False)
+del o[k[0]]
+o[Key("b")] = 5
+print("colliding", o, k[0] in o, o[k[3]], o.popitem(last=False), o)
+
+
+class Node:
+    pass
+
+
+node = Node()
+node.table = OrderedDict(me=node)
+probe = _weakref.ref(node)
+del node
+gc.collect()
+print("cycle collected", probe() is None)
