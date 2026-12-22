@@ -116,9 +116,10 @@ pub(super) unsafe fn builtin_call_binding(
             crate::call::function::FunctionBindingField::BindKind,
         ))
         .as_int();
-        if bind_kind.and_then(BuiltinBindingPolicy::from_abi)
-            == Some(BuiltinBindingPolicy::ClinicNamed)
-        {
+        if matches!(
+            bind_kind.and_then(BuiltinBindingPolicy::from_abi),
+            Some(BuiltinBindingPolicy::ClinicNamed | BuiltinBindingPolicy::KeywordParser)
+        ) {
             return Some(BuiltinCallBinding::Arguments(bind_builtin_named));
         }
         if matches_builtin!(molt_exception_new_bound) {
@@ -988,6 +989,31 @@ unsafe fn bind_builtin_print<'guard>(
     Some(vec![args_tuple, sep, end, file, flush])
 }
 
+/// The published default of a keyword-only parameter, borrowed from the
+/// function's own mapping.
+unsafe fn keyword_only_default(py: &PyToken<'_>, func_ptr: *mut u8, parameter: u64) -> Option<u64> {
+    unsafe {
+        let mapping = obj_from_bits(function_binding_meta(
+            py,
+            func_ptr,
+            FunctionBindingField::KeywordDefaults,
+        ));
+        let value = match mapping.as_ptr() {
+            Some(pointer) if object_type_id(pointer) == TYPE_ID_DICT => {
+                crate::dict_get_in_place(py, pointer, parameter).ok()?
+            }
+            _ => None,
+        };
+        value.or_else(|| {
+            raise_exception(
+                py,
+                BuiltinExc::SystemError,
+                "keyword-only builtin parameter has no default",
+            )
+        })
+    }
+}
+
 /// The sealed protocol tag chooses binding; names and defaults remain owned by
 /// the published callable's typed metadata. No public spelling is executable.
 unsafe fn bind_builtin_named<'guard>(
@@ -1012,6 +1038,10 @@ unsafe fn bind_builtin_named<'guard>(
             FunctionBindingField::KeywordOnlyNames,
         ]) {
             let bits = function_binding_meta(py, func_ptr, field);
+            // Publication stores no defaults and no keyword-only names as None.
+            if field != FunctionBindingField::ArgumentNames && obj_from_bits(bits).is_none() {
+                continue;
+            }
             let Some(ptr) = obj_from_bits(bits).as_ptr() else {
                 return raise_exception(
                     py,
@@ -1033,17 +1063,31 @@ unsafe fn bind_builtin_named<'guard>(
             *slot = ptr;
         }
         let names = crate::object::seq_access::pin_tuple(py, tuple_ptrs[0])?;
-        let defaults = crate::object::seq_access::pin_tuple(py, tuple_ptrs[1])?;
-        let kwonly = crate::object::seq_access::pin_tuple(py, tuple_ptrs[2])?;
-        if !kwonly.is_empty()
+        let defaults_pin = match tuple_ptrs[1] {
+            pointer if pointer.is_null() => None,
+            pointer => Some(crate::object::seq_access::pin_tuple(py, pointer)?),
+        };
+        let defaults: &[u64] = defaults_pin.as_deref().unwrap_or(&[]);
+        let kwonly_pin = match tuple_ptrs[2] {
+            pointer if pointer.is_null() => None,
+            pointer => Some(crate::object::seq_access::pin_tuple(py, pointer)?),
+        };
+        let kwonly: &[u64] = kwonly_pin.as_deref().unwrap_or(&[]);
+        let posonly = obj_from_bits(function_binding_meta(
+            py,
+            func_ptr,
+            FunctionBindingField::PositionalOnly,
+        ));
+        let posonly = if posonly.is_none() {
+            Some(0)
+        } else {
+            posonly
+                .as_int()
+                .and_then(|count| usize::try_from(count).ok())
+                .filter(|&count| count <= names.len())
+        };
+        if posonly.is_none()
             || defaults.len() > names.len()
-            || obj_from_bits(function_binding_meta(
-                py,
-                func_ptr,
-                FunctionBindingField::PositionalOnly,
-            ))
-            .as_int()
-                != Some(0)
             || !obj_from_bits(function_binding_meta(
                 py,
                 func_ptr,
@@ -1056,7 +1100,7 @@ unsafe fn bind_builtin_named<'guard>(
                 FunctionBindingField::VarKeywords,
             ))
             .is_none()
-            || function_arity_usize(func_ptr) != Some(names.len())
+            || function_arity_usize(func_ptr) != Some(names.len() + kwonly.len())
             || args.kw_names.len() != args.kw_values.len()
         {
             return raise_exception(
@@ -1084,10 +1128,19 @@ unsafe fn bind_builtin_named<'guard>(
             );
         }
         let required = names.len() - defaults.len();
+        // `_keywords[]` gives a positional-only parameter the empty name.
+        let empty = crate::alloc_string(py, b"");
+        if empty.is_null() {
+            return None;
+        }
+        storage.own(py, empty)?;
+        let count = names.len() + kwonly.len() - receiver;
+        let mut parameters = Vec::new();
         let mut slots = Vec::new();
         let mut out = Vec::new();
-        if slots.try_reserve_exact(names.len() - receiver).is_err()
-            || out.try_reserve_exact(names.len()).is_err()
+        if parameters.try_reserve_exact(count).is_err()
+            || slots.try_reserve_exact(count).is_err()
+            || out.try_reserve_exact(count + receiver).is_err()
         {
             return raise_exception(
                 py,
@@ -1095,14 +1148,29 @@ unsafe fn bind_builtin_named<'guard>(
                 "named builtin argument allocation failed",
             );
         }
-        slots.resize(names.len() - receiver, None);
+        slots.resize(count, None);
+        parameters.extend(
+            names
+                .iter()
+                .enumerate()
+                .skip(receiver)
+                .map(|(index, &name)| {
+                    if posonly.is_some_and(|posonly| index < posonly) {
+                        MoltObject::from_ptr(empty).bits()
+                    } else {
+                        name
+                    }
+                }),
+        );
+        parameters.extend_from_slice(kwonly);
         let bound = bind_named_slots(
             py,
             &name,
             &args.pos[receiver..],
             NativeKeywords::vector(args.kw_names, args.kw_values),
-            &names[receiver..],
+            &parameters,
             required - receiver,
+            names.len() - receiver,
             slots,
         )?;
         out.extend_from_slice(&args.pos[..receiver]);
@@ -1116,9 +1184,11 @@ unsafe fn bind_builtin_named<'guard>(
         }
         storage.owners.extend(owners);
         for (index, value) in slots.into_iter().enumerate() {
+            let index = receiver + index;
             out.push(match value {
                 Some(bits) => bits,
-                None => defaults[receiver + index - required],
+                None if index < names.len() => defaults[index - required],
+                None => keyword_only_default(py, func_ptr, kwonly[index - names.len()])?,
             });
         }
         Some(out)

@@ -2554,6 +2554,16 @@ pub(crate) struct PublicSignatureSpec {
     pub kwonly: &'static [&'static str],
     pub kwdefaults: &'static [super::generated::IntrinsicDefaultValue],
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CallConvention {
+    NoArguments,
+    OneObject,
+    Positional,
+    UnpackTuple,
+    ParseStack,
+    Keywords,
+    Variadic,
+}
 #[derive(Clone, Copy)]
 pub(crate) struct PublicConstructorSpec {
     pub callback: crate::builtins::functions::RuntimeCallableRef,
@@ -3488,7 +3498,7 @@ impl PublicObjectId {
             Self::OsTruncate => Some(PublicSignatureSpec {
                 arity: 2,
                 positional: &[b"path", b"length"],
-                posonly: 2,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3508,7 +3518,7 @@ impl PublicObjectId {
             Self::OsWifexited => Some(PublicSignatureSpec {
                 arity: 1,
                 positional: &[b"status"],
-                posonly: 1,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3518,7 +3528,7 @@ impl PublicObjectId {
             Self::OsWexitstatus => Some(PublicSignatureSpec {
                 arity: 1,
                 positional: &[b"status"],
-                posonly: 1,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3528,7 +3538,7 @@ impl PublicObjectId {
             Self::OsWifsignaled => Some(PublicSignatureSpec {
                 arity: 1,
                 positional: &[b"status"],
-                posonly: 1,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3538,7 +3548,7 @@ impl PublicObjectId {
             Self::OsWtermsig => Some(PublicSignatureSpec {
                 arity: 1,
                 positional: &[b"status"],
-                posonly: 1,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3548,7 +3558,7 @@ impl PublicObjectId {
             Self::OsWifstopped => Some(PublicSignatureSpec {
                 arity: 1,
                 positional: &[b"status"],
-                posonly: 1,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3558,7 +3568,7 @@ impl PublicObjectId {
             Self::OsWstopsig => Some(PublicSignatureSpec {
                 arity: 1,
                 positional: &[b"status"],
-                posonly: 1,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3762,6 +3772,66 @@ impl PublicObjectId {
                 kwonly: &[],
                 kwdefaults: &[],
             }),
+            _ => None,
+        }
+    }
+    /// None: no captured C source for the release, or a C function
+    /// that writes its own error text.
+    pub(crate) const fn call_convention(self, python_minor: i64) -> Option<CallConvention> {
+        match (self, python_minor) {
+            (Self::EnvPutenv, 12 | 15) => Some(CallConvention::Positional),
+            (Self::EnvUnsetenv, 12 | 15) => Some(CallConvention::OneObject),
+            (Self::FunctoolsReduce, 15) => Some(CallConvention::Keywords),
+            (Self::FunctoolsReduce, 12) => Some(CallConvention::UnpackTuple),
+            (Self::MathFma, 15) => Some(CallConvention::Positional),
+            (Self::MathGcd, 12 | 15) => Some(CallConvention::Variadic),
+            (Self::MathHypot, 12 | 15) => Some(CallConvention::Variadic),
+            (Self::MathIsclose, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::MathLcm, 12 | 15) => Some(CallConvention::Variadic),
+            (Self::MathProd, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsAccess, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsChdir, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsChmod, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsDup2, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsExit, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsFspath, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsFstat, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsFsync, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsFtruncate, 12 | 15) => Some(CallConvention::Positional),
+            (Self::OsGetcwdb, 12 | 15) => Some(CallConvention::NoArguments),
+            (Self::OsKill, 12) => Some(CallConvention::ParseStack),
+            (Self::OsKill, 15) => Some(CallConvention::Positional),
+            (Self::OsLseek, 12 | 15) => Some(CallConvention::Positional),
+            (Self::OsMkdir, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsOpenAt, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsRead, 12 | 15) => Some(CallConvention::Positional),
+            (Self::OsReadlinkAt, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsSendfile, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsSetInheritable, 12 | 15) => Some(CallConvention::Positional),
+            (Self::OsStrerror, 12 | 15) => Some(CallConvention::OneObject),
+            (Self::OsSysconf, 12 | 15) => Some(CallConvention::OneObject),
+            (Self::OsTruncate, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsUmask, 12 | 15) => Some(CallConvention::OneObject),
+            (Self::OsUrandom, 12 | 15) => Some(CallConvention::OneObject),
+            (Self::OsWaitpid, 12) => Some(CallConvention::ParseStack),
+            (Self::OsWaitpid, 15) => Some(CallConvention::Positional),
+            (Self::OsWaitstatusToExitcode, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsWcoredump, 12 | 15) => Some(CallConvention::OneObject),
+            (Self::OsWexitstatus, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsWifcontinued, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsWifexited, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsWifsignaled, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsWifstopped, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsWrite, 12 | 15) => Some(CallConvention::Positional),
+            (Self::OsWstopsig, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::OsWtermsig, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::PathNormpath, 12 | 15) => Some(CallConvention::Keywords),
+            (Self::SysGetLazyImportsFilter, 15) => Some(CallConvention::NoArguments),
+            (Self::SysSetLazyImportsFilter, 15) => Some(CallConvention::Keywords),
+            (Self::WeakrefCount, 12 | 15) => Some(CallConvention::OneObject),
+            (Self::WeakrefProxy, 12 | 15) => Some(CallConvention::Positional),
+            (Self::WeakrefRefs, 12 | 15) => Some(CallConvention::OneObject),
+            (Self::WeakrefRemoveDead, 12 | 15) => Some(CallConvention::Positional),
             _ => None,
         }
     }

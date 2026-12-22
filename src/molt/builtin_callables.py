@@ -19,13 +19,24 @@ class BuiltinBindingPolicy(IntEnum):
     # constructor protocols (tags 2 through 6); identity is generated for Rust.
     CLINIC_NAMED = 1
     POSITIONAL_RANGE = 7
+    # Derived from the pinned C function (config/public_call_conventions.json).
+    PARSE_STACK = 8
+    VARIADIC = 9
+    UNPACK_TUPLE = 10
+    KEYWORD_PARSER = 11
 
     @property
     def requires_custom_binding(self) -> bool:
         match self:
             case BuiltinBindingPolicy.CLINIC_NAMED:
                 return True
-            case BuiltinBindingPolicy.POSITIONAL_RANGE:
+            case (
+                BuiltinBindingPolicy.POSITIONAL_RANGE
+                | BuiltinBindingPolicy.PARSE_STACK
+                | BuiltinBindingPolicy.VARIADIC
+                | BuiltinBindingPolicy.UNPACK_TUPLE
+                | BuiltinBindingPolicy.KEYWORD_PARSER
+            ):
                 return False
         raise AssertionError(f"unhandled builtin binding policy {self!r}")
 

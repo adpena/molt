@@ -285,6 +285,7 @@ pub(crate) fn bind_named<'guard, const N: usize>(
         keywords,
         &parameter_bits,
         required,
+        N,
         [None; N],
     )
 }
@@ -296,10 +297,11 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
     keywords: NativeKeywords<'_>,
     names: &[u64],
     required: usize,
+    max_positional: usize,
     slots: T,
 ) -> Option<NamedBinding<'guard, T>> {
     let count = names.len();
-    if slots.as_ref().len() != count || required > count {
+    if slots.as_ref().len() != count || required > count || max_positional > count {
         return raise_exception(
             py,
             BuiltinExc::SystemError,
@@ -318,6 +320,24 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
             ),
         );
     }
+    // Keyword-only parameters follow the first `max_positional`.
+    if values.len() > max_positional {
+        let message = if max_positional == 0 {
+            format!("{label}() takes no positional arguments")
+        } else {
+            format!(
+                "{label}() takes {} {max_positional} positional argument{} ({} given)",
+                if required < max_positional {
+                    "at most"
+                } else {
+                    "exactly"
+                },
+                if max_positional == 1 { "" } else { "s" },
+                values.len(),
+            )
+        };
+        return raise_exception(py, BuiltinExc::TypeError, &message);
+    }
     // A required positional-only parameter (empty name) that no positional
     // argument fills: `_PyArg_UnpackKeywords` reports the positional count.
     let mut required_positional = 0;
@@ -333,7 +353,7 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
             BuiltinExc::TypeError,
             &format!(
                 "{label}() takes {} {required_positional} positional argument{} ({} given)",
-                if required_positional < count {
+                if required_positional < max_positional {
                     "at least"
                 } else {
                     "exactly"

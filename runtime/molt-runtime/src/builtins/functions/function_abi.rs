@@ -1830,6 +1830,7 @@ pub(crate) fn molt_code_replace_attached_body(
             call.vector_keyword_view(),
             &names,
             0,
+            0,
             [None; 18],
         ) else {
             return MoltObject::none().bits();

@@ -2235,7 +2235,7 @@ qualname = "truncate"
 module = "posix"
 bindings = ["posix.truncate"]
 [object.molt_os_truncate.call]
-posonly = ["path", "length"]
+positional = ["path", "length"]
 
 [object.molt_os_sysconf]
 kind = "builtin_function_or_method"
@@ -2253,7 +2253,7 @@ qualname = "WIFEXITED"
 module = "posix"
 bindings = ["posix.WIFEXITED"]
 [object.molt_os_wifexited.call]
-posonly = ["status"]
+positional = ["status"]
 
 [object.molt_os_wexitstatus]
 kind = "builtin_function_or_method"
@@ -2262,7 +2262,7 @@ qualname = "WEXITSTATUS"
 module = "posix"
 bindings = ["posix.WEXITSTATUS"]
 [object.molt_os_wexitstatus.call]
-posonly = ["status"]
+positional = ["status"]
 
 [object.molt_os_wifsignaled]
 kind = "builtin_function_or_method"
@@ -2271,7 +2271,7 @@ qualname = "WIFSIGNALED"
 module = "posix"
 bindings = ["posix.WIFSIGNALED"]
 [object.molt_os_wifsignaled.call]
-posonly = ["status"]
+positional = ["status"]
 
 [object.molt_os_wtermsig]
 kind = "builtin_function_or_method"
@@ -2280,7 +2280,7 @@ qualname = "WTERMSIG"
 module = "posix"
 bindings = ["posix.WTERMSIG"]
 [object.molt_os_wtermsig.call]
-posonly = ["status"]
+positional = ["status"]
 
 [object.molt_os_wifstopped]
 kind = "builtin_function_or_method"
@@ -2289,7 +2289,7 @@ qualname = "WIFSTOPPED"
 module = "posix"
 bindings = ["posix.WIFSTOPPED"]
 [object.molt_os_wifstopped.call]
-posonly = ["status"]
+positional = ["status"]
 
 [object.molt_os_wstopsig]
 kind = "builtin_function_or_method"
@@ -2298,7 +2298,7 @@ qualname = "WSTOPSIG"
 module = "posix"
 bindings = ["posix.WSTOPSIG"]
 [object.molt_os_wstopsig.call]
-posonly = ["status"]
+positional = ["status"]
 
 [object.molt_os_wifcontinued]
 kind = "builtin_function_or_method"

@@ -11,6 +11,10 @@ pub(crate) use molt_codegen_abi::{RuntimeCallable, RuntimeCallableRef};
 pub(crate) enum BuiltinBindingPolicy {
     ClinicNamed = 1,
     PositionalRange = 7,
+    ParseStack = 8,
+    Variadic = 9,
+    UnpackTuple = 10,
+    KeywordParser = 11,
 }
 
 impl BuiltinBindingPolicy {
@@ -18,6 +22,10 @@ impl BuiltinBindingPolicy {
         match value {
             1 => Some(Self::ClinicNamed),
             7 => Some(Self::PositionalRange),
+            8 => Some(Self::ParseStack),
+            9 => Some(Self::Variadic),
+            10 => Some(Self::UnpackTuple),
+            11 => Some(Self::KeywordParser),
             _ => None,
         }
     }
@@ -25,6 +33,10 @@ impl BuiltinBindingPolicy {
         match self {
             Self::ClinicNamed => true,
             Self::PositionalRange => false,
+            Self::ParseStack => false,
+            Self::Variadic => false,
+            Self::UnpackTuple => false,
+            Self::KeywordParser => false,
         }
     }
 }

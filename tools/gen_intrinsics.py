@@ -1671,6 +1671,8 @@ def _is_direct_call_public_object(identity: PublicObjectIdentity) -> bool:
 
 
 def _render_public_constructors(objects) -> str:
+    from tools.cpython_census.call_conventions import CallConvention
+
     import struct
 
     def default(value: str) -> str:
@@ -1706,6 +1708,13 @@ def _render_public_constructors(objects) -> str:
         "    pub defaults: &'static [super::generated::IntrinsicDefaultValue],\n",
         "    pub kwonly: &'static [&'static str],\n",
         "    pub kwdefaults: &'static [super::generated::IntrinsicDefaultValue],\n}\n",
+        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub(crate) enum CallConvention {\n",
+        *(
+            f"    {convention.name.title().replace('_', '')},\n"
+            for convention in CallConvention
+            if convention is not CallConvention.OWN_TEXT
+        ),
+        "}\n",
         "#[derive(Clone, Copy)]\npub(crate) struct PublicConstructorSpec {\n",
         "    pub callback: crate::builtins::functions::RuntimeCallableRef,\n",
         "    pub signature: PublicSignatureSpec,\n}\n",
@@ -1747,8 +1756,35 @@ def _render_public_constructors(objects) -> str:
                 lines.append(
                     f"            Self::{public_object_id(runtime)}{guard} => Some({signature(value)}),\n"
                 )
-    lines.append("            _ => None,\n        }\n    }\n}\n")
+    lines.append("            _ => None,\n        }\n    }\n")
+    lines.extend(_render_call_conventions())
+    lines.append("}\n")
     return "".join(lines)
+
+
+def _render_call_conventions() -> list[str]:
+    """The parser that pinned CPython runs for each public C function."""
+    from tools.cpython_census.call_conventions import CallConvention, load_conventions
+
+    minors: dict[tuple[str, CallConvention], list[str]] = {}
+    for release, rows in load_conventions().items():
+        for runtime, convention in rows.items():
+            if convention not in (None, CallConvention.OWN_TEXT):
+                minors.setdefault((runtime, convention), []).append(
+                    release.partition(".")[2]
+                )
+    return [
+        "    /// None: no captured C source for the release, or a C function\n",
+        "    /// that writes its own error text.\n",
+        "    pub(crate) const fn call_convention(self, python_minor: i64) -> Option<CallConvention> {\n",
+        "        match (self, python_minor) {\n",
+        *(
+            f"            (Self::{public_object_id(runtime)}, {' | '.join(releases)}) => "
+            f"Some(CallConvention::{convention.name.title().replace('_', '')}),\n"
+            for (runtime, convention), releases in sorted(minors.items())
+        ),
+        "            _ => None,\n        }\n    }\n",
+    ]
 
 
 def _render_publication_sites() -> dict[Path, str]:

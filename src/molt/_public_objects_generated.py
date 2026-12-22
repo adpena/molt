@@ -1459,15 +1459,15 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
         ("fd", "length"), (), (), (), (), None, None
     ),
     "molt_os_truncate": PublicCallSignature(
-        ("path", "length"), (), (), (), (), None, None
+        (), ("path", "length"), (), (), (), None, None
     ),
     "molt_os_sysconf": PublicCallSignature(("name",), (), (), (), (), None, None),
-    "molt_os_wifexited": PublicCallSignature(("status",), (), (), (), (), None, None),
-    "molt_os_wexitstatus": PublicCallSignature(("status",), (), (), (), (), None, None),
-    "molt_os_wifsignaled": PublicCallSignature(("status",), (), (), (), (), None, None),
-    "molt_os_wtermsig": PublicCallSignature(("status",), (), (), (), (), None, None),
-    "molt_os_wifstopped": PublicCallSignature(("status",), (), (), (), (), None, None),
-    "molt_os_wstopsig": PublicCallSignature(("status",), (), (), (), (), None, None),
+    "molt_os_wifexited": PublicCallSignature((), ("status",), (), (), (), None, None),
+    "molt_os_wexitstatus": PublicCallSignature((), ("status",), (), (), (), None, None),
+    "molt_os_wifsignaled": PublicCallSignature((), ("status",), (), (), (), None, None),
+    "molt_os_wtermsig": PublicCallSignature((), ("status",), (), (), (), None, None),
+    "molt_os_wifstopped": PublicCallSignature((), ("status",), (), (), (), None, None),
+    "molt_os_wstopsig": PublicCallSignature((), ("status",), (), (), (), None, None),
     "molt_os_wifcontinued": PublicCallSignature(
         (), ("status",), (), (), (), None, None
     ),

@@ -845,7 +845,9 @@ fn alloc_intrinsic_func(
         if bits == 0 {
             return None;
         }
-        if !super::public_objects::configure_keyword_only(_py, bits, signature) {
+        if !super::public_objects::configure_keyword_only(_py, bits, signature)
+            || !super::public_objects::configure_call_convention(_py, bits, public)
+        {
             dec_ref_bits(_py, bits);
             return None;
         }
@@ -955,7 +957,16 @@ fn is_runtime_materialization(
                         crate::call::function::function_has_default_only_binding_metadata(py, ptr)
                             && function_defaults_are(py, ptr, defaults)
                     },
-                    |signature| super::public_objects::signature_matches(py, ptr, signature),
+                    |signature| {
+                        super::public_objects::signature_matches(
+                            py,
+                            ptr,
+                            signature,
+                            public.and_then(|public| {
+                                super::public_objects::convention_bind_kind(py, public)
+                            }),
+                        )
+                    },
                 )
             && public.is_none_or(|public| {
                 use crate::object::function_metadata::FunctionMetadataField as Field;
