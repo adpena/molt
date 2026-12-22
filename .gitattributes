@@ -227,6 +227,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/classes.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/codecs.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/codecs_ext.rs" merge=binary
+"/runtime/molt-runtime/src/attached_exports_generated/builtins/collections.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/compatibility_error.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/compression_bridge.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/concurrent.rs" merge=binary

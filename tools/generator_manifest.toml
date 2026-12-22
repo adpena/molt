@@ -504,6 +504,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/classes.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/codecs.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/codecs_ext.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/collections.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/compatibility_error.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/compression_bridge.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/concurrent.rs",
