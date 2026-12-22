@@ -79,7 +79,8 @@ class FailureId:
     kind: FailureKind
     subject: str
     cell: str
-    observation: str | ResourceObservation
+    # None records a collected node whose setup failed before any call.
+    observation: str | ResourceObservation | None
 
     def identity(
         self,
@@ -117,11 +118,17 @@ class Decision:
     exhausted_budget: bool = False
 
 
-def _resource_stop(failures: Iterable[FailureId]) -> Decision | None:
-    if any(isinstance(f.observation, ResourceObservation) for f in failures):
-        return Decision(
-            Outcome.UNDECIDED, "a candidate resource stop cannot match a base failure"
-        )
+def _incomplete_execution(failures: Iterable[FailureId]) -> Decision | None:
+    for failure in failures:
+        if failure.observation is None:
+            return Decision(
+                Outcome.UNDECIDED, f"pytest setup failed: {failure.subject}"
+            )
+        if isinstance(failure.observation, ResourceObservation):
+            return Decision(
+                Outcome.UNDECIDED,
+                "a candidate resource stop cannot match a base failure",
+            )
     return None
 
 
@@ -146,7 +153,12 @@ class Unit:
                 and self.passed_tests.issuperset(observation.timed_out)
                 and self.passed_tests.issuperset(observation.other_failed)
             )
-        if any(f.identity() == failure.identity() for f in self.failures):
+        if observation is None:
+            return failure.subject in self.passed_tests
+        if any(
+            f.observation is not None and f.identity() == failure.identity()
+            for f in self.failures
+        ):
             return True
         if failure.kind is FailureKind.TEST:
             return failure.subject in self.passed_tests
@@ -409,7 +421,7 @@ def compare_selection(
         return Decision(Outcome.UNDECIDED, "candidate used multiple farm hosts")
     local = {u.gate for u, host in observed if host is None}
     after = tuple(u for u, _ in observed)
-    if stop := _resource_stop(f for unit in after for f in unit.failures):
+    if stop := _incomplete_execution(f for unit in after for f in unit.failures):
         return stop
     if not approval and (loss := programs.loss(gates)):
         return Decision(Outcome.REFUSED, loss)
@@ -612,11 +624,9 @@ def _approved_comparison(
         passed: set[str] = set()
         failed: set[str] = set()
         for unit in units:
-            if any(
-                isinstance(f.observation, ResourceObservation) for f in unit.failures
-            ):
+            if _incomplete_execution(unit.failures):
                 return Decision(
-                    Outcome.UNDECIDED, "resource stop inside approved comparison"
+                    Outcome.UNDECIDED, "incomplete execution inside approved comparison"
                 )
             if not unit.gate.pytest:
                 if unit.failures:
@@ -793,7 +803,7 @@ def _compare_observations(
     if (
         decision.outcome is Outcome.UNCHANGED
         and not missing
-        and not _resource_stop(failures)
+        and not _incomplete_execution(failures)
     ):
         return replace(
             decision,
@@ -852,7 +862,7 @@ def decide(
     remaining = frozenset(f for unit in units for f in unit.failures)
     if any(f.kind is FailureKind.TEST and f.subject in absent for f in remaining):
         return Decision(Outcome.UNDECIDED, "an absent test also reported a failure")
-    if stop := _resource_stop(remaining):
+    if stop := _incomplete_execution(remaining):
         return stop
     base_ids = {f.identity() for f in before}
     candidate_ids = {f.identity() for f in remaining}
@@ -922,18 +932,21 @@ def record_unit(
     returncode: int,
     pytest: bool,
     mode: LandingMode,
+    base_replay: bool = False,
 ) -> None:
     """Bind the executor to the closed attempt alongside its existing streams."""
     from molt.pytest_junit import PytestOutcome, junit_results
     from tools.molt_dev_gates import gate_logs, junit_path
 
     name = f"gate-{ordinal:03d}"
-    failures: list[tuple[str, str | dict[str, object]]] = []
+    failures: list[tuple[str, str | dict[str, object] | None]] = []
     called: list[str] = []
     if pytest:
         report = junit_path(directory, ordinal)
         try:
-            results = junit_results(report, require_complete=True)
+            results = junit_results(
+                report, require_complete=True, allow_setup_errors=base_replay
+            )
         except ValueError:
             return
         for node, result in results.items():
@@ -941,7 +954,8 @@ def record_unit(
                 called.append(node)
             elif result.outcome is PytestOutcome.FAILED:
                 if (call := result.failure) is None:
-                    return
+                    failures.append((node, None))
+                    continue
                 failures.append(
                     (
                         node,
@@ -1027,7 +1041,7 @@ def _write_unit(
     name: str,
     commit: str,
     kind: FailureKind,
-    failures: list[tuple[str, str | dict[str, object]]],
+    failures: list[tuple[str, str | dict[str, object] | None]],
     called: list[str],
 ) -> None:
     from molt.file_publication import atomic_write_bytes
@@ -1086,11 +1100,11 @@ def restore_unit(
     try:
         if SelectedGate.from_record(record["gate"]) != gate:
             return False
-        FailureKind(record["kind"])
+        kind = FailureKind(record["kind"])
         for subject, observation in failed:
             if not isinstance(subject, str) or not subject:
                 return False
-            _read_observation(observation)
+            _read_observation(observation, kind)
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
     atomic_write_bytes(
@@ -1100,7 +1114,11 @@ def restore_unit(
     return True
 
 
-def _read_observation(value: str | dict[str, object]) -> str | ResourceObservation:
+def _read_observation(
+    value: str | dict[str, object] | None, kind: FailureKind
+) -> str | ResourceObservation | None:
+    if value is None and kind is FailureKind.TEST:
+        return None
     if isinstance(value, str):
         return value
     match value:
@@ -1136,7 +1154,7 @@ def recorded_units(output: Path, commit: str) -> Iterable[Unit]:
                         kind,
                         subject,
                         cell,
-                        _read_observation(observation),
+                        _read_observation(observation, kind),
                     )
                     for subject, observation in record["failed"]
                 ),

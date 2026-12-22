@@ -10569,12 +10569,20 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     failures = main_failures((one, two), (), runs_pytest=lambda g: g.pytest)
 
     def observe(
-        commit: str, first: str, change: str = ""
+        commit: str, first: str, change: str = "", *, replay: bool = False
     ) -> tuple[admission.Unit, ...]:
         directory = tmp_path / commit
         directory.mkdir()
         report = molt_dev_gates.junit_path(directory, 1)
         _junit_report(report, {one: first, two: "failed"})
+        if first in {"setup", "teardown"}:
+            report.write_text(
+                report.read_text().replace(
+                    "</testcase>",
+                    f"""<error message='failed on {first} with "ImportError"'/></testcase>""",
+                    1,
+                )
+            )
         if change:
             report.write_text(
                 report.read_text(encoding="utf-8").replace(*change.split("/")),
@@ -10590,6 +10598,7 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
             passed=False,
             returncode=1,
             pytest=True,
+            base_replay=replay,
             mode=LandingMode.POSTSUBMIT if commit == "base" else LandingMode.PRESUBMIT,
         )
         return tuple(admission.recorded_units(directory, commit))
@@ -10654,6 +10663,19 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
         is admission.Outcome.UNDECIDED
     )
     assert check((replace(fixed[0], cell="another"),)) is admission.Outcome.UNDECIDED
+
+    # A named setup error is an obligation only. Teardown can hide a pass.
+    (setup,) = observe("setup_base", "setup", replay=True)
+    assert one not in setup.passed_tests
+    assert {f.subject for f in setup.failures if f.observation is None} == {one}
+    assert not observe("teardown_base", "teardown", replay=True)
+    assert not observe("setup_candidate", "setup")
+    verdict = queue.RedVerdict("base", failures, tuple(setup.failures))
+    assert check((setup,)) is admission.Outcome.UNDECIDED
+    assert check((original,)) is admission.Outcome.UNDECIDED
+    assert check(remaining) is admission.Outcome.UNDECIDED
+    assert check(remaining, absent={one: ruling}) is admission.Outcome.LANDED
+    assert check(fixed) is admission.Outcome.LANDED
 
 
 def test_a_differential_timeout_needs_a_pass_on_its_own_cell(tmp_path: Path) -> None:
