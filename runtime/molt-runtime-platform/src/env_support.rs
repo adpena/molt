@@ -128,6 +128,20 @@ fn process_env_set_unlocked(key: &OsStr, value: Option<&OsStr>) -> Result<(), En
     }
 }
 
+/// Clear only the process provider. The Python mapping changes at reload.
+#[cfg(target_os = "linux")]
+pub fn process_env_clear() -> Result<(), EnvironmentError> {
+    let _lock = PROCESS_LOCALE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    // Keep every mutation under Rust's process-environment lock as well as
+    // the provider lock. A libc clear would race Rust readers and Command.
+    for (key, _) in std::env::vars_os() {
+        process_env_set_unlocked(&key, None)?;
+    }
+    Ok(())
+}
+
 fn process_env_get_unlocked(key: &str) -> Option<OsString> {
     #[cfg(not(target_arch = "wasm32"))]
     {

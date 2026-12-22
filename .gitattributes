@@ -149,6 +149,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/runtime/molt-runtime-math/src/attached_exports_generated/random_mod.rs" merge=binary
 "/runtime/molt-runtime-path/src/attached_exports_generated/os_ext.rs" merge=binary
 "/runtime/molt-runtime-path/src/attached_exports_generated/pathlib.rs" merge=binary
+"/runtime/molt-runtime-path/src/posix_inventory_generated.rs" merge=binary
 "/runtime/molt-runtime-platform/native_error_names_generated.rs" merge=binary
 "/runtime/molt-runtime-platform/src/synthetic_errno_generated.rs" merge=binary
 "/runtime/molt-runtime-platform/src/wasm_socket_abi_generated.rs" merge=binary

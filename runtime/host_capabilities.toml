@@ -93,7 +93,6 @@ grants = [
   "os.listdir",
   "os.scandir",
   "os.walk",
-  "shutil.which",
   "time.wall",
 ]
 
@@ -104,9 +103,6 @@ inherits = ["safe"]
 grants = [
   "env.write",
   "env.clear",
-  "env.popitem",
-  "env.expanduser",
-  "env.expandvars",
   "fs.write",
   "os.mkdir",
   "os.makedirs",
@@ -480,18 +476,6 @@ name = "env.clear"
 capabilities = ["env.read", "env.write"]
 
 [[operation]]
-name = "env.contains"
-capabilities = ["env.read"]
-
-[[operation]]
-name = "env.expanduser"
-capabilities = ["env.read"]
-
-[[operation]]
-name = "env.expandvars"
-capabilities = ["env.read"]
-
-[[operation]]
 name = "env.get"
 capabilities = ["env.read"]
 
@@ -500,20 +484,8 @@ name = "env.keys"
 capabilities = ["env.read"]
 
 [[operation]]
-name = "env.pop"
-capabilities = ["env.read", "env.write"]
-
-[[operation]]
-name = "env.setdefault"
-capabilities = ["env.read", "env.write"]
-
-[[operation]]
 name = "env.len"
 capabilities = ["env.read"]
-
-[[operation]]
-name = "env.popitem"
-capabilities = ["env.read", "env.write"]
 
 [[operation]]
 name = "env.putenv"
@@ -538,10 +510,6 @@ capabilities = ["env.write"]
 [[operation]]
 name = "ffi.bridge"
 capabilities = ["python.bridge"]
-
-[[operation]]
-name = "importlib.exec.extension"
-capabilities = ["fs.read"]
 
 [[operation]]
 name = "importlib.extension_loader_payload"
@@ -569,10 +537,6 @@ capabilities = ["fs.read"]
 
 [[operation]]
 name = "importlib.metadata.entry_points_payload"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.metadata.entry_points_select_payload"
 capabilities = ["fs.read"]
 
 [[operation]]
@@ -760,10 +724,6 @@ name = "shutil.rmtree"
 capabilities = ["fs.write"]
 
 [[operation]]
-name = "shutil.which"
-capabilities = ["env.read", "fs.read"]
-
-[[operation]]
 name = "tempfile.cleanup"
 capabilities = ["fs.write"]
 
@@ -930,6 +890,11 @@ name = "os.path.samefile"
 capabilities = ["fs.read"]
 
 [[operation]]
+name = "os.fsync"
+targets = ["native"]
+capabilities = ["fs.write"]
+
+[[operation]]
 name = "os.dup2"
 targets = ["native"]
 capabilities = ["fs.write"]
@@ -994,11 +959,6 @@ capabilities = ["fs.read"]
 name = "os.symlink_at"
 targets = ["native"]
 platforms = ["linux", "macos"]
-capabilities = ["fs.write"]
-
-[[operation]]
-name = "os.utime_at"
-targets = ["native"]
 capabilities = ["fs.write"]
 
 [[operation]]

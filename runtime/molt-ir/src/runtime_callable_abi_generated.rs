@@ -7504,7 +7504,7 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_os_access",
-        arity: 2,
+        arity: 5,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -7519,7 +7519,12 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_os_chmod",
-        arity: 2,
+        arity: 4,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_os_clearenv",
+        arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -7529,6 +7534,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_os_cpu_count",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_os_create_environ",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -7549,17 +7559,17 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_os_dup2",
-        arity: 2,
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_os_exit",
+        arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
         symbol: "molt_os_extsep",
         arity: 0,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_os_fdopen",
-        arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -7569,6 +7579,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_os_fstat",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_os_fsync",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -7589,6 +7604,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_os_getcwd",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_os_getcwdb",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -7689,7 +7709,7 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_os_mkdir",
-        arity: 2,
+        arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -7703,13 +7723,8 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_os_open",
-        arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_os_open_flags",
-        arity: 0,
+        symbol: "molt_os_open_at",
+        arity: 4,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -7764,6 +7779,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_os_pipe",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_os_posix_constants",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -7853,6 +7873,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_os_strerror",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_os_symlink",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -7888,13 +7913,13 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_os_urandom",
-        arity: 1,
+        symbol: "molt_os_unlink_at",
+        arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_os_utime",
-        arity: 3,
+        symbol: "molt_os_urandom",
+        arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -7908,12 +7933,27 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_os_waitstatus_to_exitcode",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_os_walk",
         arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_os_wcoredump",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_os_wexitstatus",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_os_wifcontinued",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -10519,6 +10559,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_sys_float_info",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_sys_get_cpu_count_config",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -23189,6 +23234,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_chmod__molt_context_66fa900595616b00",
         },
+        "molt_os_clearenv" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_os_clearenv__molt_context_66fa900595616b00",
+        },
         "molt_os_close" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_close__molt_context_66fa900595616b00",
@@ -23196,6 +23245,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_os_cpu_count" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_cpu_count__molt_context_66fa900595616b00",
+        },
+        "molt_os_create_environ" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_os_create_environ__molt_context_66fa900595616b00",
         },
         "molt_os_curdir" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -23213,13 +23266,13 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_dup2__molt_context_66fa900595616b00",
         },
+        "molt_os_exit" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_os_exit__molt_context_66fa900595616b00",
+        },
         "molt_os_extsep" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_extsep__molt_context_66fa900595616b00",
-        },
-        "molt_os_fdopen" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_os_fdopen__molt_context_66fa900595616b00",
         },
         "molt_os_fspath" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -23228,6 +23281,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_os_fstat" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_fstat__molt_context_66fa900595616b00",
+        },
+        "molt_os_fsync" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_os_fsync__molt_context_66fa900595616b00",
         },
         "molt_os_ftruncate" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -23244,6 +23301,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_os_getcwd" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_getcwd__molt_context_66fa900595616b00",
+        },
+        "molt_os_getcwdb" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_os_getcwdb__molt_context_66fa900595616b00",
         },
         "molt_os_getegid" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -23333,13 +23394,9 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_need_current_directory_for_exe_path__molt_context_66fa900595616b00",
         },
-        "molt_os_open" => RuntimeExecutionAbi {
+        "molt_os_open_at" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_os_open__molt_context_66fa900595616b00",
-        },
-        "molt_os_open_flags" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_os_open_flags__molt_context_66fa900595616b00",
+            physical_symbol: "molt_os_open_at__molt_context_66fa900595616b00",
         },
         "molt_os_pardir" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -23384,6 +23441,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_os_pipe" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_pipe__molt_context_66fa900595616b00",
+        },
+        "molt_os_posix_constants" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_os_posix_constants__molt_context_66fa900595616b00",
         },
         "molt_os_read" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -23453,6 +23514,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_stat_result_type__molt_context_66fa900595616b00",
         },
+        "molt_os_strerror" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_os_strerror__molt_context_66fa900595616b00",
+        },
         "molt_os_symlink" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_symlink__molt_context_66fa900595616b00",
@@ -23481,13 +23546,13 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_uname__molt_context_66fa900595616b00",
         },
+        "molt_os_unlink_at" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_os_unlink_at__molt_context_66fa900595616b00",
+        },
         "molt_os_urandom" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_urandom__molt_context_66fa900595616b00",
-        },
-        "molt_os_utime" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_os_utime__molt_context_66fa900595616b00",
         },
         "molt_os_utime_at" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -23497,13 +23562,25 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_waitpid__molt_context_66fa900595616b00",
         },
+        "molt_os_waitstatus_to_exitcode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_os_waitstatus_to_exitcode__molt_context_66fa900595616b00",
+        },
         "molt_os_walk" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_walk__molt_context_66fa900595616b00",
         },
+        "molt_os_wcoredump" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_os_wcoredump__molt_context_66fa900595616b00",
+        },
         "molt_os_wexitstatus" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_os_wexitstatus__molt_context_66fa900595616b00",
+        },
+        "molt_os_wifcontinued" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_os_wifcontinued__molt_context_66fa900595616b00",
         },
         "molt_os_wifexited" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -26420,6 +26497,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_sys_float_info" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_sys_float_info__molt_context_66fa900595616b00",
+        },
+        "molt_sys_get_cpu_count_config" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_sys_get_cpu_count_config__molt_context_66fa900595616b00",
         },
         "molt_sys_get_int_max_str_digits" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

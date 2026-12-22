@@ -70113,6 +70113,27 @@
           "__qualname__": null,
           "kind": "int"
         },
+        "_clearenv": {
+          "error": "AttributeError: module 'posix' has no attribute '_clearenv'"
+        },
+        "_create_environ": {
+          "error": "AttributeError: module 'posix' has no attribute '_create_environ'"
+        },
+        "_exit": {
+          "__module__": "posix",
+          "__name__": "_exit",
+          "__qualname__": "_exit",
+          "kind": "builtin_function_or_method"
+        },
+        "_path_normpath": {
+          "__module__": "posix",
+          "__name__": "_path_normpath",
+          "__qualname__": "_path_normpath",
+          "kind": "builtin_function_or_method"
+        },
+        "_path_splitroot_ex": {
+          "error": "AttributeError: module 'posix' has no attribute '_path_splitroot_ex'"
+        },
         "abort": {
           "__module__": "posix",
           "__name__": "abort",
@@ -85440,6 +85461,9 @@
     },
     "sys": {
       "objects": {
+        "_get_cpu_count_config": {
+          "error": "AttributeError: module 'sys' has no attribute '_get_cpu_count_config'"
+        },
         "abiflags": {
           "__module__": null,
           "__name__": null,

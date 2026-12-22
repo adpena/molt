@@ -1975,3 +1975,612 @@ module = "_weakref"
 bindings = ["_weakref._remove_dead_weakref"]
 [object.molt_weakref_remove_dead.call]
 posonly = ["dct", "key"]
+
+[object.molt_os_close]
+kind = "builtin_function_or_method"
+name = "close"
+qualname = "close"
+module = "posix"
+bindings = ["posix.close"]
+
+[object.molt_os_dup]
+kind = "builtin_function_or_method"
+name = "dup"
+qualname = "dup"
+module = "posix"
+bindings = ["posix.dup"]
+
+[object.molt_os_isatty]
+kind = "builtin_function_or_method"
+name = "isatty"
+qualname = "isatty"
+module = "posix"
+bindings = ["posix.isatty"]
+
+[object.molt_os_get_inheritable]
+kind = "builtin_function_or_method"
+name = "get_inheritable"
+qualname = "get_inheritable"
+module = "posix"
+bindings = ["posix.get_inheritable"]
+
+[object.molt_os_getcwd]
+kind = "builtin_function_or_method"
+name = "getcwd"
+qualname = "getcwd"
+module = "posix"
+bindings = ["posix.getcwd"]
+
+[object.molt_os_getuid]
+kind = "builtin_function_or_method"
+name = "getuid"
+qualname = "getuid"
+module = "posix"
+bindings = ["posix.getuid"]
+
+[object.molt_os_geteuid]
+kind = "builtin_function_or_method"
+name = "geteuid"
+qualname = "geteuid"
+module = "posix"
+bindings = ["posix.geteuid"]
+
+[object.molt_os_getgid]
+kind = "builtin_function_or_method"
+name = "getgid"
+qualname = "getgid"
+module = "posix"
+bindings = ["posix.getgid"]
+
+[object.molt_os_getegid]
+kind = "builtin_function_or_method"
+name = "getegid"
+qualname = "getegid"
+module = "posix"
+bindings = ["posix.getegid"]
+
+[object.molt_os_getpid]
+kind = "builtin_function_or_method"
+name = "getpid"
+qualname = "getpid"
+module = "posix"
+bindings = ["posix.getpid"]
+
+[object.molt_os_getppid]
+kind = "builtin_function_or_method"
+name = "getppid"
+qualname = "getppid"
+module = "posix"
+bindings = ["posix.getppid"]
+
+[object.molt_os_getpgrp]
+kind = "builtin_function_or_method"
+name = "getpgrp"
+qualname = "getpgrp"
+module = "posix"
+bindings = ["posix.getpgrp"]
+
+[object.molt_os_getlogin]
+kind = "builtin_function_or_method"
+name = "getlogin"
+qualname = "getlogin"
+module = "posix"
+bindings = ["posix.getlogin"]
+
+[object.molt_os_getloadavg]
+kind = "builtin_function_or_method"
+name = "getloadavg"
+qualname = "getloadavg"
+module = "posix"
+bindings = ["posix.getloadavg"]
+
+[object.molt_os_pipe]
+kind = "builtin_function_or_method"
+name = "pipe"
+qualname = "pipe"
+module = "posix"
+bindings = ["posix.pipe"]
+
+[object.molt_os_cpu_count]
+kind = "builtin_function_or_method"
+name = "cpu_count"
+qualname = "cpu_count"
+module = "posix"
+bindings = ["posix.cpu_count"]
+
+[object.molt_sys_get_cpu_count_config]
+kind = "builtin_function_or_method"
+name = "_get_cpu_count_config"
+qualname = "_get_cpu_count_config"
+module = "sys"
+bindings = ["sys._get_cpu_count_config"]
+min_python_minor = 13
+
+[object.molt_os_setsid]
+kind = "builtin_function_or_method"
+name = "setsid"
+qualname = "setsid"
+module = "posix"
+bindings = ["posix.setsid"]
+
+[object.molt_os_setpgrp]
+kind = "builtin_function_or_method"
+name = "setpgrp"
+qualname = "setpgrp"
+module = "posix"
+bindings = ["posix.setpgrp"]
+
+[object.molt_os_read]
+kind = "builtin_function_or_method"
+name = "read"
+qualname = "read"
+module = "posix"
+bindings = ["posix.read"]
+[object.molt_os_read.call]
+posonly = ["fd", "length"]
+
+[object.molt_os_write]
+kind = "builtin_function_or_method"
+name = "write"
+qualname = "write"
+module = "posix"
+bindings = ["posix.write"]
+[object.molt_os_write.call]
+posonly = ["fd", "data"]
+
+[object.molt_os_chdir]
+kind = "builtin_function_or_method"
+name = "chdir"
+qualname = "chdir"
+module = "posix"
+bindings = ["posix.chdir"]
+[object.molt_os_chdir.call]
+positional = ["path"]
+
+[object.molt_os_urandom]
+kind = "builtin_function_or_method"
+name = "urandom"
+qualname = "urandom"
+module = "posix"
+bindings = ["posix.urandom"]
+[object.molt_os_urandom.call]
+posonly = ["size"]
+
+[object.molt_os_umask]
+kind = "builtin_function_or_method"
+name = "umask"
+qualname = "umask"
+module = "posix"
+bindings = ["posix.umask"]
+[object.molt_os_umask.call]
+posonly = ["mask"]
+
+[object.molt_os_kill]
+kind = "builtin_function_or_method"
+name = "kill"
+qualname = "kill"
+module = "posix"
+bindings = ["posix.kill"]
+[object.molt_os_kill.call]
+posonly = ["pid", "signal"]
+
+[object.molt_os_lseek]
+kind = "builtin_function_or_method"
+name = "lseek"
+qualname = "lseek"
+module = "posix"
+bindings = ["posix.lseek"]
+[object.molt_os_lseek.call]
+posonly = ["fd", "position", "whence"]
+
+[object.molt_os_set_inheritable]
+kind = "builtin_function_or_method"
+name = "set_inheritable"
+qualname = "set_inheritable"
+module = "posix"
+bindings = ["posix.set_inheritable"]
+[object.molt_os_set_inheritable.call]
+posonly = ["fd", "inheritable"]
+
+[object.molt_os_waitpid]
+kind = "builtin_function_or_method"
+name = "waitpid"
+qualname = "waitpid"
+module = "posix"
+bindings = ["posix.waitpid"]
+[object.molt_os_waitpid.call]
+posonly = ["pid", "options"]
+
+[object.molt_os_ftruncate]
+kind = "builtin_function_or_method"
+name = "ftruncate"
+qualname = "ftruncate"
+module = "posix"
+bindings = ["posix.ftruncate"]
+[object.molt_os_ftruncate.call]
+posonly = ["fd", "length"]
+
+[object.molt_os_truncate]
+kind = "builtin_function_or_method"
+name = "truncate"
+qualname = "truncate"
+module = "posix"
+bindings = ["posix.truncate"]
+[object.molt_os_truncate.call]
+posonly = ["path", "length"]
+
+[object.molt_os_sysconf]
+kind = "builtin_function_or_method"
+name = "sysconf"
+qualname = "sysconf"
+module = "posix"
+bindings = ["posix.sysconf"]
+[object.molt_os_sysconf.call]
+posonly = ["name"]
+
+[object.molt_os_wifexited]
+kind = "builtin_function_or_method"
+name = "WIFEXITED"
+qualname = "WIFEXITED"
+module = "posix"
+bindings = ["posix.WIFEXITED"]
+[object.molt_os_wifexited.call]
+posonly = ["status"]
+
+[object.molt_os_wexitstatus]
+kind = "builtin_function_or_method"
+name = "WEXITSTATUS"
+qualname = "WEXITSTATUS"
+module = "posix"
+bindings = ["posix.WEXITSTATUS"]
+[object.molt_os_wexitstatus.call]
+posonly = ["status"]
+
+[object.molt_os_wifsignaled]
+kind = "builtin_function_or_method"
+name = "WIFSIGNALED"
+qualname = "WIFSIGNALED"
+module = "posix"
+bindings = ["posix.WIFSIGNALED"]
+[object.molt_os_wifsignaled.call]
+posonly = ["status"]
+
+[object.molt_os_wtermsig]
+kind = "builtin_function_or_method"
+name = "WTERMSIG"
+qualname = "WTERMSIG"
+module = "posix"
+bindings = ["posix.WTERMSIG"]
+[object.molt_os_wtermsig.call]
+posonly = ["status"]
+
+[object.molt_os_wifstopped]
+kind = "builtin_function_or_method"
+name = "WIFSTOPPED"
+qualname = "WIFSTOPPED"
+module = "posix"
+bindings = ["posix.WIFSTOPPED"]
+[object.molt_os_wifstopped.call]
+posonly = ["status"]
+
+[object.molt_os_wstopsig]
+kind = "builtin_function_or_method"
+name = "WSTOPSIG"
+qualname = "WSTOPSIG"
+module = "posix"
+bindings = ["posix.WSTOPSIG"]
+[object.molt_os_wstopsig.call]
+posonly = ["status"]
+
+[object.molt_os_wifcontinued]
+kind = "builtin_function_or_method"
+name = "WIFCONTINUED"
+qualname = "WIFCONTINUED"
+module = "posix"
+bindings = ["posix.WIFCONTINUED"]
+[object.molt_os_wifcontinued.call]
+positional = ["status"]
+
+[object.molt_os_wcoredump]
+kind = "builtin_function_or_method"
+name = "WCOREDUMP"
+qualname = "WCOREDUMP"
+module = "posix"
+bindings = ["posix.WCOREDUMP"]
+[object.molt_os_wcoredump.call]
+posonly = ["status"]
+
+[object.molt_os_waitstatus_to_exitcode]
+kind = "builtin_function_or_method"
+name = "waitstatus_to_exitcode"
+qualname = "waitstatus_to_exitcode"
+module = "posix"
+bindings = ["posix.waitstatus_to_exitcode"]
+[object.molt_os_waitstatus_to_exitcode.call]
+positional = ["status"]
+
+[object.molt_os_strerror]
+kind = "builtin_function_or_method"
+name = "strerror"
+qualname = "strerror"
+module = "posix"
+bindings = ["posix.strerror"]
+[object.molt_os_strerror.call]
+posonly = ["code"]
+
+[object.molt_os_getcwdb]
+kind = "builtin_function_or_method"
+name = "getcwdb"
+qualname = "getcwdb"
+module = "posix"
+bindings = ["posix.getcwdb"]
+[object.molt_os_getcwdb.call]
+
+
+[object.molt_os_fsync]
+kind = "builtin_function_or_method"
+name = "fsync"
+qualname = "fsync"
+module = "posix"
+bindings = ["posix.fsync"]
+[object.molt_os_fsync.call]
+positional = ["fd"]
+
+[object.molt_os_dup2]
+kind = "builtin_function_or_method"
+name = "dup2"
+qualname = "dup2"
+module = "posix"
+bindings = ["posix.dup2"]
+[object.molt_os_dup2.call]
+positional = ["fd", "fd2", "inheritable"]
+defaults = ["True"]
+
+[object.molt_os_chmod]
+kind = "builtin_function_or_method"
+name = "chmod"
+qualname = "chmod"
+module = "posix"
+bindings = ["posix.chmod"]
+[object.molt_os_chmod.call]
+positional = ["path", "mode"]
+kwonly = ["dir_fd", "follow_symlinks"]
+kwdefaults = ["None", "True"]
+
+[object.molt_os_utime_at]
+kind = "builtin_function_or_method"
+name = "utime"
+qualname = "utime"
+module = "posix"
+bindings = ["posix.utime"]
+producer = "compiled"
+
+[object.molt_os_sendfile]
+kind = "builtin_function_or_method"
+name = "sendfile"
+qualname = "sendfile"
+module = "posix"
+bindings = ["posix.sendfile"]
+[object.molt_os_sendfile.call]
+positional = ["out_fd", "in_fd", "offset", "count"]
+
+[object.molt_os_fspath]
+kind = "builtin_function_or_method"
+name = "fspath"
+qualname = "fspath"
+module = "posix"
+bindings = ["posix.fspath"]
+[object.molt_os_fspath.call]
+positional = ["path"]
+
+[object.molt_os_fstat]
+kind = "builtin_function_or_method"
+name = "fstat"
+qualname = "fstat"
+module = "posix"
+bindings = ["posix.fstat"]
+[object.molt_os_fstat.call]
+positional = ["fd"]
+
+[object.molt_os_open_at]
+kind = "builtin_function_or_method"
+name = "open"
+qualname = "open"
+module = "posix"
+bindings = ["posix.open"]
+[object.molt_os_open_at.call]
+positional = ["path", "flags", "mode"]
+defaults = ["511"]
+kwonly = ["dir_fd"]
+kwdefaults = ["None"]
+
+[object.molt_os_mkdir]
+kind = "builtin_function_or_method"
+name = "mkdir"
+qualname = "mkdir"
+module = "posix"
+bindings = ["posix.mkdir"]
+[object.molt_os_mkdir.call]
+positional = ["path", "mode"]
+defaults = ["511"]
+kwonly = ["dir_fd"]
+kwdefaults = ["None"]
+
+[object.molt_os_access]
+kind = "builtin_function_or_method"
+name = "access"
+qualname = "access"
+module = "posix"
+bindings = ["posix.access"]
+[object.molt_os_access.call]
+positional = ["path", "mode"]
+kwonly = ["dir_fd", "effective_ids", "follow_symlinks"]
+kwdefaults = ["None", "False", "True"]
+
+[object.molt_os_readlink_at]
+kind = "builtin_function_or_method"
+name = "readlink"
+qualname = "readlink"
+module = "posix"
+bindings = ["posix.readlink"]
+[object.molt_os_readlink_at.call]
+positional = ["path"]
+kwonly = ["dir_fd"]
+kwdefaults = ["None"]
+
+[object.molt_env_putenv]
+kind = "builtin_function_or_method"
+name = "putenv"
+qualname = "putenv"
+module = "posix"
+bindings = ["posix.putenv"]
+[object.molt_env_putenv.call]
+posonly = ["name", "value"]
+
+[object.molt_env_unsetenv]
+kind = "builtin_function_or_method"
+name = "unsetenv"
+qualname = "unsetenv"
+module = "posix"
+bindings = ["posix.unsetenv"]
+[object.molt_env_unsetenv.call]
+posonly = ["name"]
+
+[object.molt_os_exit]
+kind = "builtin_function_or_method"
+name = "_exit"
+qualname = "_exit"
+module = "posix"
+bindings = ["posix._exit"]
+[object.molt_os_exit.call]
+positional = ["status"]
+
+[object.molt_path_normpath]
+kind = "builtin_function_or_method"
+name = "_path_normpath"
+qualname = "_path_normpath"
+module = "posix"
+bindings = ["posix._path_normpath"]
+[object.molt_path_normpath.call]
+positional = ["path"]
+
+[object.molt_os_create_environ]
+kind = "builtin_function_or_method"
+name = "_create_environ"
+qualname = "_create_environ"
+module = "posix"
+bindings = ["posix._create_environ"]
+min_python_minor = 14
+
+[object.molt_os_clearenv]
+kind = "builtin_function_or_method"
+name = "_clearenv"
+qualname = "_clearenv"
+module = "posix"
+bindings = ["posix._clearenv"]
+min_python_minor = 15
+
+[object.molt_os_stat]
+kind = "builtin_function_or_method"
+name = "stat"
+qualname = "stat"
+module = "posix"
+bindings = ["posix.stat"]
+producer = "compiled"
+
+[object.molt_os_lstat_at]
+kind = "builtin_function_or_method"
+name = "lstat"
+qualname = "lstat"
+module = "posix"
+bindings = ["posix.lstat"]
+producer = "compiled"
+
+[object.molt_os_get_terminal_size]
+kind = "builtin_function_or_method"
+name = "get_terminal_size"
+qualname = "get_terminal_size"
+module = "posix"
+bindings = ["posix.get_terminal_size"]
+producer = "compiled"
+
+[object.molt_os_uname]
+kind = "builtin_function_or_method"
+name = "uname"
+qualname = "uname"
+module = "posix"
+bindings = ["posix.uname"]
+producer = "compiled"
+
+[object.molt_os_listdir]
+kind = "builtin_function_or_method"
+name = "listdir"
+qualname = "listdir"
+module = "posix"
+bindings = ["posix.listdir"]
+producer = "compiled"
+
+[object.molt_os_rmdir]
+kind = "builtin_function_or_method"
+name = "rmdir"
+qualname = "rmdir"
+module = "posix"
+bindings = ["posix.rmdir"]
+producer = "compiled"
+
+[object.molt_path_unlink]
+kind = "builtin_function_or_method"
+name = "unlink"
+qualname = "unlink"
+module = "posix"
+bindings = ["posix.unlink"]
+producer = "compiled"
+
+[object.molt_os_rename]
+kind = "builtin_function_or_method"
+name = "rename"
+qualname = "rename"
+module = "posix"
+bindings = ["posix.rename"]
+producer = "compiled"
+
+[object.molt_os_replace]
+kind = "builtin_function_or_method"
+name = "replace"
+qualname = "replace"
+module = "posix"
+bindings = ["posix.replace"]
+producer = "compiled"
+
+[object.molt_os_link_at]
+kind = "builtin_function_or_method"
+name = "link"
+qualname = "link"
+module = "posix"
+bindings = ["posix.link"]
+producer = "compiled"
+
+[object.molt_os_symlink_at]
+kind = "builtin_function_or_method"
+name = "symlink"
+qualname = "symlink"
+module = "posix"
+bindings = ["posix.symlink"]
+producer = "compiled"
+
+[object.molt_os_scandir]
+kind = "builtin_function_or_method"
+name = "scandir"
+qualname = "scandir"
+module = "posix"
+bindings = ["posix.scandir"]
+producer = "compiled"
+
+[object.molt_path_splitroot]
+kind = "builtin_function_or_method"
+name = "_path_splitroot_ex"
+qualname = "_path_splitroot_ex"
+module = "posix"
+bindings = ["posix._path_splitroot_ex"]
+min_python_minor = 13
+producer = "compiled"

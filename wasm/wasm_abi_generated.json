@@ -12534,6 +12534,10 @@
       "context": "Attached",
       "physical_symbol": "molt_os_chmod__molt_context_66fa900595616b00"
     },
+    "molt_os_clearenv": {
+      "context": "Attached",
+      "physical_symbol": "molt_os_clearenv__molt_context_66fa900595616b00"
+    },
     "molt_os_close": {
       "context": "Attached",
       "physical_symbol": "molt_os_close__molt_context_66fa900595616b00"
@@ -12541,6 +12545,10 @@
     "molt_os_cpu_count": {
       "context": "Attached",
       "physical_symbol": "molt_os_cpu_count__molt_context_66fa900595616b00"
+    },
+    "molt_os_create_environ": {
+      "context": "Attached",
+      "physical_symbol": "molt_os_create_environ__molt_context_66fa900595616b00"
     },
     "molt_os_curdir": {
       "context": "Attached",
@@ -12558,13 +12566,13 @@
       "context": "Attached",
       "physical_symbol": "molt_os_dup2__molt_context_66fa900595616b00"
     },
+    "molt_os_exit": {
+      "context": "Attached",
+      "physical_symbol": "molt_os_exit__molt_context_66fa900595616b00"
+    },
     "molt_os_extsep": {
       "context": "Attached",
       "physical_symbol": "molt_os_extsep__molt_context_66fa900595616b00"
-    },
-    "molt_os_fdopen": {
-      "context": "Attached",
-      "physical_symbol": "molt_os_fdopen__molt_context_66fa900595616b00"
     },
     "molt_os_fspath": {
       "context": "Attached",
@@ -12573,6 +12581,10 @@
     "molt_os_fstat": {
       "context": "Attached",
       "physical_symbol": "molt_os_fstat__molt_context_66fa900595616b00"
+    },
+    "molt_os_fsync": {
+      "context": "Attached",
+      "physical_symbol": "molt_os_fsync__molt_context_66fa900595616b00"
     },
     "molt_os_ftruncate": {
       "context": "Attached",
@@ -12589,6 +12601,10 @@
     "molt_os_getcwd": {
       "context": "Attached",
       "physical_symbol": "molt_os_getcwd__molt_context_66fa900595616b00"
+    },
+    "molt_os_getcwdb": {
+      "context": "Attached",
+      "physical_symbol": "molt_os_getcwdb__molt_context_66fa900595616b00"
     },
     "molt_os_getegid": {
       "context": "Attached",
@@ -12678,13 +12694,9 @@
       "context": "Attached",
       "physical_symbol": "molt_os_need_current_directory_for_exe_path__molt_context_66fa900595616b00"
     },
-    "molt_os_open": {
+    "molt_os_open_at": {
       "context": "Attached",
-      "physical_symbol": "molt_os_open__molt_context_66fa900595616b00"
-    },
-    "molt_os_open_flags": {
-      "context": "Attached",
-      "physical_symbol": "molt_os_open_flags__molt_context_66fa900595616b00"
+      "physical_symbol": "molt_os_open_at__molt_context_66fa900595616b00"
     },
     "molt_os_pardir": {
       "context": "Attached",
@@ -12729,6 +12741,10 @@
     "molt_os_pipe": {
       "context": "Attached",
       "physical_symbol": "molt_os_pipe__molt_context_66fa900595616b00"
+    },
+    "molt_os_posix_constants": {
+      "context": "Attached",
+      "physical_symbol": "molt_os_posix_constants__molt_context_66fa900595616b00"
     },
     "molt_os_read": {
       "context": "Attached",
@@ -12798,6 +12814,10 @@
       "context": "Attached",
       "physical_symbol": "molt_os_stat_result_type__molt_context_66fa900595616b00"
     },
+    "molt_os_strerror": {
+      "context": "Attached",
+      "physical_symbol": "molt_os_strerror__molt_context_66fa900595616b00"
+    },
     "molt_os_symlink": {
       "context": "Attached",
       "physical_symbol": "molt_os_symlink__molt_context_66fa900595616b00"
@@ -12826,13 +12846,13 @@
       "context": "Attached",
       "physical_symbol": "molt_os_uname__molt_context_66fa900595616b00"
     },
+    "molt_os_unlink_at": {
+      "context": "Attached",
+      "physical_symbol": "molt_os_unlink_at__molt_context_66fa900595616b00"
+    },
     "molt_os_urandom": {
       "context": "Attached",
       "physical_symbol": "molt_os_urandom__molt_context_66fa900595616b00"
-    },
-    "molt_os_utime": {
-      "context": "Attached",
-      "physical_symbol": "molt_os_utime__molt_context_66fa900595616b00"
     },
     "molt_os_utime_at": {
       "context": "Attached",
@@ -12842,13 +12862,25 @@
       "context": "Attached",
       "physical_symbol": "molt_os_waitpid__molt_context_66fa900595616b00"
     },
+    "molt_os_waitstatus_to_exitcode": {
+      "context": "Attached",
+      "physical_symbol": "molt_os_waitstatus_to_exitcode__molt_context_66fa900595616b00"
+    },
     "molt_os_walk": {
       "context": "Attached",
       "physical_symbol": "molt_os_walk__molt_context_66fa900595616b00"
     },
+    "molt_os_wcoredump": {
+      "context": "Attached",
+      "physical_symbol": "molt_os_wcoredump__molt_context_66fa900595616b00"
+    },
     "molt_os_wexitstatus": {
       "context": "Attached",
       "physical_symbol": "molt_os_wexitstatus__molt_context_66fa900595616b00"
+    },
+    "molt_os_wifcontinued": {
+      "context": "Attached",
+      "physical_symbol": "molt_os_wifcontinued__molt_context_66fa900595616b00"
     },
     "molt_os_wifexited": {
       "context": "Attached",
@@ -15765,6 +15797,10 @@
     "molt_sys_float_info": {
       "context": "Attached",
       "physical_symbol": "molt_sys_float_info__molt_context_66fa900595616b00"
+    },
+    "molt_sys_get_cpu_count_config": {
+      "context": "Attached",
+      "physical_symbol": "molt_sys_get_cpu_count_config__molt_context_66fa900595616b00"
     },
     "molt_sys_get_int_max_str_digits": {
       "context": "Attached",
@@ -23668,20 +23704,24 @@
     "molt_os_altsep__molt_context_66fa900595616b00": "molt_os_altsep__molt_context_66fa900595616b00",
     "molt_os_chdir__molt_context_66fa900595616b00": "molt_os_chdir__molt_context_66fa900595616b00",
     "molt_os_chmod__molt_context_66fa900595616b00": "molt_os_chmod__molt_context_66fa900595616b00",
+    "molt_os_clearenv__molt_context_66fa900595616b00": "molt_os_clearenv__molt_context_66fa900595616b00",
     "molt_os_close__molt_context_66fa900595616b00": "molt_os_close__molt_context_66fa900595616b00",
     "molt_os_cpu_count__molt_context_66fa900595616b00": "molt_os_cpu_count__molt_context_66fa900595616b00",
+    "molt_os_create_environ__molt_context_66fa900595616b00": "molt_os_create_environ__molt_context_66fa900595616b00",
     "molt_os_curdir__molt_context_66fa900595616b00": "molt_os_curdir__molt_context_66fa900595616b00",
     "molt_os_devnull__molt_context_66fa900595616b00": "molt_os_devnull__molt_context_66fa900595616b00",
     "molt_os_dup2__molt_context_66fa900595616b00": "molt_os_dup2__molt_context_66fa900595616b00",
     "molt_os_dup__molt_context_66fa900595616b00": "molt_os_dup__molt_context_66fa900595616b00",
+    "molt_os_exit__molt_context_66fa900595616b00": "molt_os_exit__molt_context_66fa900595616b00",
     "molt_os_extsep__molt_context_66fa900595616b00": "molt_os_extsep__molt_context_66fa900595616b00",
-    "molt_os_fdopen__molt_context_66fa900595616b00": "molt_os_fdopen__molt_context_66fa900595616b00",
     "molt_os_fspath__molt_context_66fa900595616b00": "molt_os_fspath__molt_context_66fa900595616b00",
     "molt_os_fstat__molt_context_66fa900595616b00": "molt_os_fstat__molt_context_66fa900595616b00",
+    "molt_os_fsync__molt_context_66fa900595616b00": "molt_os_fsync__molt_context_66fa900595616b00",
     "molt_os_ftruncate__molt_context_66fa900595616b00": "molt_os_ftruncate__molt_context_66fa900595616b00",
     "molt_os_get_inheritable__molt_context_66fa900595616b00": "molt_os_get_inheritable__molt_context_66fa900595616b00",
     "molt_os_get_terminal_size__molt_context_66fa900595616b00": "molt_os_get_terminal_size__molt_context_66fa900595616b00",
     "molt_os_getcwd__molt_context_66fa900595616b00": "molt_os_getcwd__molt_context_66fa900595616b00",
+    "molt_os_getcwdb__molt_context_66fa900595616b00": "molt_os_getcwdb__molt_context_66fa900595616b00",
     "molt_os_getegid__molt_context_66fa900595616b00": "molt_os_getegid__molt_context_66fa900595616b00",
     "molt_os_geteuid__molt_context_66fa900595616b00": "molt_os_geteuid__molt_context_66fa900595616b00",
     "molt_os_getgid__molt_context_66fa900595616b00": "molt_os_getgid__molt_context_66fa900595616b00",
@@ -23704,8 +23744,7 @@
     "molt_os_mkdir__molt_context_66fa900595616b00": "molt_os_mkdir__molt_context_66fa900595616b00",
     "molt_os_name__molt_context_66fa900595616b00": "molt_os_name__molt_context_66fa900595616b00",
     "molt_os_need_current_directory_for_exe_path__molt_context_66fa900595616b00": "molt_os_need_current_directory_for_exe_path__molt_context_66fa900595616b00",
-    "molt_os_open__molt_context_66fa900595616b00": "molt_os_open__molt_context_66fa900595616b00",
-    "molt_os_open_flags__molt_context_66fa900595616b00": "molt_os_open_flags__molt_context_66fa900595616b00",
+    "molt_os_open_at__molt_context_66fa900595616b00": "molt_os_open_at__molt_context_66fa900595616b00",
     "molt_os_pardir__molt_context_66fa900595616b00": "molt_os_pardir__molt_context_66fa900595616b00",
     "molt_os_path_commonpath__molt_context_66fa900595616b00": "molt_os_path_commonpath__molt_context_66fa900595616b00",
     "molt_os_path_commonprefix__molt_context_66fa900595616b00": "molt_os_path_commonprefix__molt_context_66fa900595616b00",
@@ -23717,6 +23756,7 @@
     "molt_os_path_samefile__molt_context_66fa900595616b00": "molt_os_path_samefile__molt_context_66fa900595616b00",
     "molt_os_pathsep__molt_context_66fa900595616b00": "molt_os_pathsep__molt_context_66fa900595616b00",
     "molt_os_pipe__molt_context_66fa900595616b00": "molt_os_pipe__molt_context_66fa900595616b00",
+    "molt_os_posix_constants__molt_context_66fa900595616b00": "molt_os_posix_constants__molt_context_66fa900595616b00",
     "molt_os_read__molt_context_66fa900595616b00": "molt_os_read__molt_context_66fa900595616b00",
     "molt_os_readlink_at__molt_context_66fa900595616b00": "molt_os_readlink_at__molt_context_66fa900595616b00",
     "molt_os_removedirs__molt_context_66fa900595616b00": "molt_os_removedirs__molt_context_66fa900595616b00",
@@ -23734,6 +23774,7 @@
     "molt_os_stat__molt_context_66fa900595616b00": "molt_os_stat__molt_context_66fa900595616b00",
     "molt_os_stat_at__molt_context_66fa900595616b00": "molt_os_stat_at__molt_context_66fa900595616b00",
     "molt_os_stat_result_type__molt_context_66fa900595616b00": "molt_os_stat_result_type__molt_context_66fa900595616b00",
+    "molt_os_strerror__molt_context_66fa900595616b00": "molt_os_strerror__molt_context_66fa900595616b00",
     "molt_os_symlink__molt_context_66fa900595616b00": "molt_os_symlink__molt_context_66fa900595616b00",
     "molt_os_symlink_at__molt_context_66fa900595616b00": "molt_os_symlink_at__molt_context_66fa900595616b00",
     "molt_os_sysconf__molt_context_66fa900595616b00": "molt_os_sysconf__molt_context_66fa900595616b00",
@@ -23741,12 +23782,15 @@
     "molt_os_truncate__molt_context_66fa900595616b00": "molt_os_truncate__molt_context_66fa900595616b00",
     "molt_os_umask__molt_context_66fa900595616b00": "molt_os_umask__molt_context_66fa900595616b00",
     "molt_os_uname__molt_context_66fa900595616b00": "molt_os_uname__molt_context_66fa900595616b00",
+    "molt_os_unlink_at__molt_context_66fa900595616b00": "molt_os_unlink_at__molt_context_66fa900595616b00",
     "molt_os_urandom__molt_context_66fa900595616b00": "molt_os_urandom__molt_context_66fa900595616b00",
-    "molt_os_utime__molt_context_66fa900595616b00": "molt_os_utime__molt_context_66fa900595616b00",
     "molt_os_utime_at__molt_context_66fa900595616b00": "molt_os_utime_at__molt_context_66fa900595616b00",
     "molt_os_waitpid__molt_context_66fa900595616b00": "molt_os_waitpid__molt_context_66fa900595616b00",
+    "molt_os_waitstatus_to_exitcode__molt_context_66fa900595616b00": "molt_os_waitstatus_to_exitcode__molt_context_66fa900595616b00",
     "molt_os_walk__molt_context_66fa900595616b00": "molt_os_walk__molt_context_66fa900595616b00",
+    "molt_os_wcoredump__molt_context_66fa900595616b00": "molt_os_wcoredump__molt_context_66fa900595616b00",
     "molt_os_wexitstatus__molt_context_66fa900595616b00": "molt_os_wexitstatus__molt_context_66fa900595616b00",
+    "molt_os_wifcontinued__molt_context_66fa900595616b00": "molt_os_wifcontinued__molt_context_66fa900595616b00",
     "molt_os_wifexited__molt_context_66fa900595616b00": "molt_os_wifexited__molt_context_66fa900595616b00",
     "molt_os_wifsignaled__molt_context_66fa900595616b00": "molt_os_wifsignaled__molt_context_66fa900595616b00",
     "molt_os_wifstopped__molt_context_66fa900595616b00": "molt_os_wifstopped__molt_context_66fa900595616b00",
@@ -24490,6 +24534,7 @@
     "molt_sys_executable__molt_context_66fa900595616b00": "molt_sys_executable__molt_context_66fa900595616b00",
     "molt_sys_flags_payload__molt_context_66fa900595616b00": "molt_sys_flags_payload__molt_context_66fa900595616b00",
     "molt_sys_float_info__molt_context_66fa900595616b00": "molt_sys_float_info__molt_context_66fa900595616b00",
+    "molt_sys_get_cpu_count_config__molt_context_66fa900595616b00": "molt_sys_get_cpu_count_config__molt_context_66fa900595616b00",
     "molt_sys_get_int_max_str_digits__molt_context_66fa900595616b00": "molt_sys_get_int_max_str_digits__molt_context_66fa900595616b00",
     "molt_sys_getdefaultencoding__molt_context_66fa900595616b00": "molt_sys_getdefaultencoding__molt_context_66fa900595616b00",
     "molt_sys_getfilesystemencodeerrors__molt_context_66fa900595616b00": "molt_sys_getfilesystemencodeerrors__molt_context_66fa900595616b00",
@@ -25051,20 +25096,24 @@
     "os_altsep": "molt_os_altsep__molt_context_66fa900595616b00",
     "os_chdir": "molt_os_chdir__molt_context_66fa900595616b00",
     "os_chmod": "molt_os_chmod__molt_context_66fa900595616b00",
+    "os_clearenv": "molt_os_clearenv__molt_context_66fa900595616b00",
     "os_close": "molt_os_close__molt_context_66fa900595616b00",
     "os_cpu_count": "molt_os_cpu_count__molt_context_66fa900595616b00",
+    "os_create_environ": "molt_os_create_environ__molt_context_66fa900595616b00",
     "os_curdir": "molt_os_curdir__molt_context_66fa900595616b00",
     "os_devnull": "molt_os_devnull__molt_context_66fa900595616b00",
     "os_dup": "molt_os_dup__molt_context_66fa900595616b00",
     "os_dup2": "molt_os_dup2__molt_context_66fa900595616b00",
+    "os_exit": "molt_os_exit__molt_context_66fa900595616b00",
     "os_extsep": "molt_os_extsep__molt_context_66fa900595616b00",
-    "os_fdopen": "molt_os_fdopen__molt_context_66fa900595616b00",
     "os_fspath": "molt_os_fspath__molt_context_66fa900595616b00",
     "os_fstat": "molt_os_fstat__molt_context_66fa900595616b00",
+    "os_fsync": "molt_os_fsync__molt_context_66fa900595616b00",
     "os_ftruncate": "molt_os_ftruncate__molt_context_66fa900595616b00",
     "os_get_inheritable": "molt_os_get_inheritable__molt_context_66fa900595616b00",
     "os_get_terminal_size": "molt_os_get_terminal_size__molt_context_66fa900595616b00",
     "os_getcwd": "molt_os_getcwd__molt_context_66fa900595616b00",
+    "os_getcwdb": "molt_os_getcwdb__molt_context_66fa900595616b00",
     "os_getegid": "molt_os_getegid__molt_context_66fa900595616b00",
     "os_geteuid": "molt_os_geteuid__molt_context_66fa900595616b00",
     "os_getgid": "molt_os_getgid__molt_context_66fa900595616b00",
@@ -25087,8 +25136,7 @@
     "os_mkdir": "molt_os_mkdir__molt_context_66fa900595616b00",
     "os_name": "molt_os_name__molt_context_66fa900595616b00",
     "os_need_current_directory_for_exe_path": "molt_os_need_current_directory_for_exe_path__molt_context_66fa900595616b00",
-    "os_open": "molt_os_open__molt_context_66fa900595616b00",
-    "os_open_flags": "molt_os_open_flags__molt_context_66fa900595616b00",
+    "os_open_at": "molt_os_open_at__molt_context_66fa900595616b00",
     "os_pardir": "molt_os_pardir__molt_context_66fa900595616b00",
     "os_path_commonpath": "molt_os_path_commonpath__molt_context_66fa900595616b00",
     "os_path_commonprefix": "molt_os_path_commonprefix__molt_context_66fa900595616b00",
@@ -25100,6 +25148,7 @@
     "os_path_samefile": "molt_os_path_samefile__molt_context_66fa900595616b00",
     "os_pathsep": "molt_os_pathsep__molt_context_66fa900595616b00",
     "os_pipe": "molt_os_pipe__molt_context_66fa900595616b00",
+    "os_posix_constants": "molt_os_posix_constants__molt_context_66fa900595616b00",
     "os_read": "molt_os_read__molt_context_66fa900595616b00",
     "os_readlink_at": "molt_os_readlink_at__molt_context_66fa900595616b00",
     "os_removedirs": "molt_os_removedirs__molt_context_66fa900595616b00",
@@ -25117,6 +25166,7 @@
     "os_stat": "molt_os_stat__molt_context_66fa900595616b00",
     "os_stat_at": "molt_os_stat_at__molt_context_66fa900595616b00",
     "os_stat_result_type": "molt_os_stat_result_type__molt_context_66fa900595616b00",
+    "os_strerror": "molt_os_strerror__molt_context_66fa900595616b00",
     "os_symlink": "molt_os_symlink__molt_context_66fa900595616b00",
     "os_symlink_at": "molt_os_symlink_at__molt_context_66fa900595616b00",
     "os_sysconf": "molt_os_sysconf__molt_context_66fa900595616b00",
@@ -25124,12 +25174,15 @@
     "os_truncate": "molt_os_truncate__molt_context_66fa900595616b00",
     "os_umask": "molt_os_umask__molt_context_66fa900595616b00",
     "os_uname": "molt_os_uname__molt_context_66fa900595616b00",
+    "os_unlink_at": "molt_os_unlink_at__molt_context_66fa900595616b00",
     "os_urandom": "molt_os_urandom__molt_context_66fa900595616b00",
-    "os_utime": "molt_os_utime__molt_context_66fa900595616b00",
     "os_utime_at": "molt_os_utime_at__molt_context_66fa900595616b00",
     "os_waitpid": "molt_os_waitpid__molt_context_66fa900595616b00",
+    "os_waitstatus_to_exitcode": "molt_os_waitstatus_to_exitcode__molt_context_66fa900595616b00",
     "os_walk": "molt_os_walk__molt_context_66fa900595616b00",
+    "os_wcoredump": "molt_os_wcoredump__molt_context_66fa900595616b00",
     "os_wexitstatus": "molt_os_wexitstatus__molt_context_66fa900595616b00",
+    "os_wifcontinued": "molt_os_wifcontinued__molt_context_66fa900595616b00",
     "os_wifexited": "molt_os_wifexited__molt_context_66fa900595616b00",
     "os_wifsignaled": "molt_os_wifsignaled__molt_context_66fa900595616b00",
     "os_wifstopped": "molt_os_wifstopped__molt_context_66fa900595616b00",
@@ -25713,6 +25766,7 @@
     "sys_executable": "molt_sys_executable__molt_context_66fa900595616b00",
     "sys_flags_payload": "molt_sys_flags_payload__molt_context_66fa900595616b00",
     "sys_float_info": "molt_sys_float_info__molt_context_66fa900595616b00",
+    "sys_get_cpu_count_config": "molt_sys_get_cpu_count_config__molt_context_66fa900595616b00",
     "sys_get_int_max_str_digits": "molt_sys_get_int_max_str_digits__molt_context_66fa900595616b00",
     "sys_getdefaultencoding": "molt_sys_getdefaultencoding__molt_context_66fa900595616b00",
     "sys_getfilesystemencodeerrors": "molt_sys_getfilesystemencodeerrors__molt_context_66fa900595616b00",

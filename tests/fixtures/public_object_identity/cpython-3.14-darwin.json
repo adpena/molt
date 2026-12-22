@@ -73829,6 +73829,33 @@
           "__qualname__": null,
           "kind": "int"
         },
+        "_clearenv": {
+          "error": "AttributeError: module 'posix' has no attribute '_clearenv'"
+        },
+        "_create_environ": {
+          "__module__": "posix",
+          "__name__": "_create_environ",
+          "__qualname__": "_create_environ",
+          "kind": "builtin_function_or_method"
+        },
+        "_exit": {
+          "__module__": "posix",
+          "__name__": "_exit",
+          "__qualname__": "_exit",
+          "kind": "builtin_function_or_method"
+        },
+        "_path_normpath": {
+          "__module__": "posix",
+          "__name__": "_path_normpath",
+          "__qualname__": "_path_normpath",
+          "kind": "builtin_function_or_method"
+        },
+        "_path_splitroot_ex": {
+          "__module__": "posix",
+          "__name__": "_path_splitroot_ex",
+          "__qualname__": "_path_splitroot_ex",
+          "kind": "builtin_function_or_method"
+        },
         "abort": {
           "__module__": "posix",
           "__name__": "abort",
@@ -89222,6 +89249,12 @@
     },
     "sys": {
       "objects": {
+        "_get_cpu_count_config": {
+          "__module__": "sys",
+          "__name__": "_get_cpu_count_config",
+          "__qualname__": "_get_cpu_count_config",
+          "kind": "builtin_function_or_method"
+        },
         "abiflags": {
           "__module__": null,
           "__name__": null,

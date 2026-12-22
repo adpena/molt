@@ -6,8 +6,7 @@ use crate::*;
 use molt_obj_model::MoltObject;
 pub(crate) use molt_runtime_platform::path_text::{
     glob_translate_text, path_as_uri_text, path_basename_text, path_dirname_text,
-    path_glob_matches, path_isabs_text, path_match_text, path_normpath_raw, path_normpath_text,
-    path_splitext_text,
+    path_glob_matches, path_isabs_text, path_match_text, path_normpath_raw, path_splitext_text,
 };
 use num_bigint::Sign;
 use num_traits::ToPrimitive;
@@ -483,16 +482,17 @@ pub(crate) fn path_abspath_path(
         };
         std::path::absolute(path).map_err(|error| raise_os_error::<u64>(py, error, "abspath"))?
     };
-    let normalized = path_normpath_raw(
-        absolute.as_os_str().as_encoded_bytes(),
-        path_sep_char() as u8,
-    );
+    Ok(normalize_path(&absolute))
+}
+
+pub(crate) fn normalize_path(path: &std::path::Path) -> std::path::PathBuf {
+    let normalized = path_normpath_raw(path.as_os_str().as_encoded_bytes(), path_sep_char() as u8);
     // SAFETY: normalization only splits at ASCII separators, removes whole
     // components, and rejoins unchanged encoded components with ASCII. Every
     // slice originates from this platform's OsStr encoding in the same process.
-    Ok(std::path::PathBuf::from(unsafe {
+    std::path::PathBuf::from(unsafe {
         std::ffi::OsString::from_encoded_bytes_unchecked(normalized)
-    }))
+    })
 }
 
 pub(crate) fn path_abspath_text(py: &PyToken<'_>, path: &str, sep: char) -> Result<String, u64> {

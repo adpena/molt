@@ -28,6 +28,7 @@ pub mod app_bootstrap;
 pub mod cached_handle;
 pub mod call_census;
 mod call_census_names_generated;
+pub mod cpu_count_config;
 pub mod crc32;
 pub mod divmod;
 pub mod float_repr;

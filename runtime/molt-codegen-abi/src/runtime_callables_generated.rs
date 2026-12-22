@@ -2097,20 +2097,24 @@ pub enum RuntimeCallable {
     molt_os_altsep = 0xFFFFFF8F43C6EFE3,
     molt_os_chdir = 0xFFFFFF881D2C63E7,
     molt_os_chmod = 0xFFFFFF6A6184E220,
+    molt_os_clearenv = 0xFFFFFF4B42979DFD,
     molt_os_close = 0xFFFFFF255D06C27D,
     molt_os_cpu_count = 0xFFFFFFD80B6FF516,
+    molt_os_create_environ = 0xFFFFFFAA5937581A,
     molt_os_curdir = 0xFFFFFF35EC891AEA,
     molt_os_devnull = 0xFFFFFF584917A726,
     molt_os_dup = 0xFFFFFF65A167546F,
     molt_os_dup2 = 0xFFFFFFD5C020B2A8,
+    molt_os_exit = 0xFFFFFF93C75EDB5F,
     molt_os_extsep = 0xFFFFFFE33596389E,
-    molt_os_fdopen = 0xFFFFFF668E15809E,
     molt_os_fspath = 0xFFFFFF526EB4DF09,
     molt_os_fstat = 0xFFFFFF040EC10D90,
+    molt_os_fsync = 0xFFFFFFB76004266A,
     molt_os_ftruncate = 0xFFFFFF7244426B07,
     molt_os_get_inheritable = 0xFFFFFF328E31AF48,
     molt_os_get_terminal_size = 0xFFFFFFF6066B15E5,
     molt_os_getcwd = 0xFFFFFF1ECA6E52A1,
+    molt_os_getcwdb = 0xFFFFFF64BE06DC8D,
     molt_os_getegid = 0xFFFFFFB08016DEC6,
     molt_os_geteuid = 0xFFFFFF502D590EA5,
     molt_os_getgid = 0xFFFFFF9485DB5CBA,
@@ -2133,8 +2137,7 @@ pub enum RuntimeCallable {
     molt_os_mkdir = 0xFFFFFFB7D934CEF1,
     molt_os_name = 0xFFFFFFCA1FF5ECA2,
     molt_os_need_current_directory_for_exe_path = 0xFFFFFFE0A0C24C0B,
-    molt_os_open = 0xFFFFFFB25EF5DF54,
-    molt_os_open_flags = 0xFFFFFFA71C8FA15C,
+    molt_os_open_at = 0xFFFFFF2F94C63DCD,
     molt_os_pardir = 0xFFFFFF1239273665,
     molt_os_path_commonpath = 0xFFFFFFA8C717C998,
     molt_os_path_commonprefix = 0xFFFFFF71B273E0FE,
@@ -2146,6 +2149,7 @@ pub enum RuntimeCallable {
     molt_os_path_samefile = 0xFFFFFFAAE196EA4A,
     molt_os_pathsep = 0xFFFFFFE5A03004A8,
     molt_os_pipe = 0xFFFFFF94D4A9BFCD,
+    molt_os_posix_constants = 0xFFFFFFCBBB8910E7,
     molt_os_read = 0xFFFFFF32731CCB6A,
     molt_os_readlink_at = 0xFFFFFFDCE26B2E92,
     molt_os_removedirs = 0xFFFFFF9B8C262B02,
@@ -2163,6 +2167,7 @@ pub enum RuntimeCallable {
     molt_os_stat = 0xFFFFFFFDAB96E035,
     molt_os_stat_at = 0xFFFFFFD97039C032,
     molt_os_stat_result_type = 0xFFFFFFC4C7FA0912,
+    molt_os_strerror = 0xFFFFFF7A4348C626,
     molt_os_symlink = 0xFFFFFFC327851B79,
     molt_os_symlink_at = 0xFFFFFFC17769B1C4,
     molt_os_sysconf = 0xFFFFFFD7F2D2577E,
@@ -2170,12 +2175,15 @@ pub enum RuntimeCallable {
     molt_os_truncate = 0xFFFFFF9A2CB96D32,
     molt_os_umask = 0xFFFFFFBA7F27BC99,
     molt_os_uname = 0xFFFFFF265DF3991F,
+    molt_os_unlink_at = 0xFFFFFF9C2D92EF81,
     molt_os_urandom = 0xFFFFFF9CB129A24F,
-    molt_os_utime = 0xFFFFFF9FDE7CD62A,
     molt_os_utime_at = 0xFFFFFF86D6749073,
     molt_os_waitpid = 0xFFFFFF3012C940C4,
+    molt_os_waitstatus_to_exitcode = 0xFFFFFF2984EB026A,
     molt_os_walk = 0xFFFFFF5FEB3A7772,
+    molt_os_wcoredump = 0xFFFFFFDBD159D68D,
     molt_os_wexitstatus = 0xFFFFFFD7A154D3CA,
+    molt_os_wifcontinued = 0xFFFFFFAEC40D8B42,
     molt_os_wifexited = 0xFFFFFF236D7EFAD7,
     molt_os_wifsignaled = 0xFFFFFF9CEE05603A,
     molt_os_wifstopped = 0xFFFFFFFF120F128A,
@@ -2777,6 +2785,7 @@ pub enum RuntimeCallable {
     molt_sys_executable = 0xFFFFFF750CCC752E,
     molt_sys_flags_payload = 0xFFFFFFBFBBD02B82,
     molt_sys_float_info = 0xFFFFFF93F4303C85,
+    molt_sys_get_cpu_count_config = 0xFFFFFF06FFA13898,
     molt_sys_get_int_max_str_digits = 0xFFFFFF0F6EEDACBB,
     molt_sys_getdefaultencoding = 0xFFFFFFA48D624EA0,
     molt_sys_getfilesystemencodeerrors = 0xFFFFFF8C20016609,
@@ -5418,20 +5427,24 @@ const _: () = {
     assert!(RuntimeCallable::molt_os_altsep.key() == runtime_callable_key("molt_os_altsep"));
     assert!(RuntimeCallable::molt_os_chdir.key() == runtime_callable_key("molt_os_chdir"));
     assert!(RuntimeCallable::molt_os_chmod.key() == runtime_callable_key("molt_os_chmod"));
+    assert!(RuntimeCallable::molt_os_clearenv.key() == runtime_callable_key("molt_os_clearenv"));
     assert!(RuntimeCallable::molt_os_close.key() == runtime_callable_key("molt_os_close"));
     assert!(RuntimeCallable::molt_os_cpu_count.key() == runtime_callable_key("molt_os_cpu_count"));
+    assert!(RuntimeCallable::molt_os_create_environ.key() == runtime_callable_key("molt_os_create_environ"));
     assert!(RuntimeCallable::molt_os_curdir.key() == runtime_callable_key("molt_os_curdir"));
     assert!(RuntimeCallable::molt_os_devnull.key() == runtime_callable_key("molt_os_devnull"));
     assert!(RuntimeCallable::molt_os_dup.key() == runtime_callable_key("molt_os_dup"));
     assert!(RuntimeCallable::molt_os_dup2.key() == runtime_callable_key("molt_os_dup2"));
+    assert!(RuntimeCallable::molt_os_exit.key() == runtime_callable_key("molt_os_exit"));
     assert!(RuntimeCallable::molt_os_extsep.key() == runtime_callable_key("molt_os_extsep"));
-    assert!(RuntimeCallable::molt_os_fdopen.key() == runtime_callable_key("molt_os_fdopen"));
     assert!(RuntimeCallable::molt_os_fspath.key() == runtime_callable_key("molt_os_fspath"));
     assert!(RuntimeCallable::molt_os_fstat.key() == runtime_callable_key("molt_os_fstat"));
+    assert!(RuntimeCallable::molt_os_fsync.key() == runtime_callable_key("molt_os_fsync"));
     assert!(RuntimeCallable::molt_os_ftruncate.key() == runtime_callable_key("molt_os_ftruncate"));
     assert!(RuntimeCallable::molt_os_get_inheritable.key() == runtime_callable_key("molt_os_get_inheritable"));
     assert!(RuntimeCallable::molt_os_get_terminal_size.key() == runtime_callable_key("molt_os_get_terminal_size"));
     assert!(RuntimeCallable::molt_os_getcwd.key() == runtime_callable_key("molt_os_getcwd"));
+    assert!(RuntimeCallable::molt_os_getcwdb.key() == runtime_callable_key("molt_os_getcwdb"));
     assert!(RuntimeCallable::molt_os_getegid.key() == runtime_callable_key("molt_os_getegid"));
     assert!(RuntimeCallable::molt_os_geteuid.key() == runtime_callable_key("molt_os_geteuid"));
     assert!(RuntimeCallable::molt_os_getgid.key() == runtime_callable_key("molt_os_getgid"));
@@ -5454,8 +5467,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_os_mkdir.key() == runtime_callable_key("molt_os_mkdir"));
     assert!(RuntimeCallable::molt_os_name.key() == runtime_callable_key("molt_os_name"));
     assert!(RuntimeCallable::molt_os_need_current_directory_for_exe_path.key() == runtime_callable_key("molt_os_need_current_directory_for_exe_path"));
-    assert!(RuntimeCallable::molt_os_open.key() == runtime_callable_key("molt_os_open"));
-    assert!(RuntimeCallable::molt_os_open_flags.key() == runtime_callable_key("molt_os_open_flags"));
+    assert!(RuntimeCallable::molt_os_open_at.key() == runtime_callable_key("molt_os_open_at"));
     assert!(RuntimeCallable::molt_os_pardir.key() == runtime_callable_key("molt_os_pardir"));
     assert!(RuntimeCallable::molt_os_path_commonpath.key() == runtime_callable_key("molt_os_path_commonpath"));
     assert!(RuntimeCallable::molt_os_path_commonprefix.key() == runtime_callable_key("molt_os_path_commonprefix"));
@@ -5467,6 +5479,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_os_path_samefile.key() == runtime_callable_key("molt_os_path_samefile"));
     assert!(RuntimeCallable::molt_os_pathsep.key() == runtime_callable_key("molt_os_pathsep"));
     assert!(RuntimeCallable::molt_os_pipe.key() == runtime_callable_key("molt_os_pipe"));
+    assert!(RuntimeCallable::molt_os_posix_constants.key() == runtime_callable_key("molt_os_posix_constants"));
     assert!(RuntimeCallable::molt_os_read.key() == runtime_callable_key("molt_os_read"));
     assert!(RuntimeCallable::molt_os_readlink_at.key() == runtime_callable_key("molt_os_readlink_at"));
     assert!(RuntimeCallable::molt_os_removedirs.key() == runtime_callable_key("molt_os_removedirs"));
@@ -5484,6 +5497,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_os_stat.key() == runtime_callable_key("molt_os_stat"));
     assert!(RuntimeCallable::molt_os_stat_at.key() == runtime_callable_key("molt_os_stat_at"));
     assert!(RuntimeCallable::molt_os_stat_result_type.key() == runtime_callable_key("molt_os_stat_result_type"));
+    assert!(RuntimeCallable::molt_os_strerror.key() == runtime_callable_key("molt_os_strerror"));
     assert!(RuntimeCallable::molt_os_symlink.key() == runtime_callable_key("molt_os_symlink"));
     assert!(RuntimeCallable::molt_os_symlink_at.key() == runtime_callable_key("molt_os_symlink_at"));
     assert!(RuntimeCallable::molt_os_sysconf.key() == runtime_callable_key("molt_os_sysconf"));
@@ -5491,12 +5505,15 @@ const _: () = {
     assert!(RuntimeCallable::molt_os_truncate.key() == runtime_callable_key("molt_os_truncate"));
     assert!(RuntimeCallable::molt_os_umask.key() == runtime_callable_key("molt_os_umask"));
     assert!(RuntimeCallable::molt_os_uname.key() == runtime_callable_key("molt_os_uname"));
+    assert!(RuntimeCallable::molt_os_unlink_at.key() == runtime_callable_key("molt_os_unlink_at"));
     assert!(RuntimeCallable::molt_os_urandom.key() == runtime_callable_key("molt_os_urandom"));
-    assert!(RuntimeCallable::molt_os_utime.key() == runtime_callable_key("molt_os_utime"));
     assert!(RuntimeCallable::molt_os_utime_at.key() == runtime_callable_key("molt_os_utime_at"));
     assert!(RuntimeCallable::molt_os_waitpid.key() == runtime_callable_key("molt_os_waitpid"));
+    assert!(RuntimeCallable::molt_os_waitstatus_to_exitcode.key() == runtime_callable_key("molt_os_waitstatus_to_exitcode"));
     assert!(RuntimeCallable::molt_os_walk.key() == runtime_callable_key("molt_os_walk"));
+    assert!(RuntimeCallable::molt_os_wcoredump.key() == runtime_callable_key("molt_os_wcoredump"));
     assert!(RuntimeCallable::molt_os_wexitstatus.key() == runtime_callable_key("molt_os_wexitstatus"));
+    assert!(RuntimeCallable::molt_os_wifcontinued.key() == runtime_callable_key("molt_os_wifcontinued"));
     assert!(RuntimeCallable::molt_os_wifexited.key() == runtime_callable_key("molt_os_wifexited"));
     assert!(RuntimeCallable::molt_os_wifsignaled.key() == runtime_callable_key("molt_os_wifsignaled"));
     assert!(RuntimeCallable::molt_os_wifstopped.key() == runtime_callable_key("molt_os_wifstopped"));
@@ -6098,6 +6115,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_sys_executable.key() == runtime_callable_key("molt_sys_executable"));
     assert!(RuntimeCallable::molt_sys_flags_payload.key() == runtime_callable_key("molt_sys_flags_payload"));
     assert!(RuntimeCallable::molt_sys_float_info.key() == runtime_callable_key("molt_sys_float_info"));
+    assert!(RuntimeCallable::molt_sys_get_cpu_count_config.key() == runtime_callable_key("molt_sys_get_cpu_count_config"));
     assert!(RuntimeCallable::molt_sys_get_int_max_str_digits.key() == runtime_callable_key("molt_sys_get_int_max_str_digits"));
     assert!(RuntimeCallable::molt_sys_getdefaultencoding.key() == runtime_callable_key("molt_sys_getdefaultencoding"));
     assert!(RuntimeCallable::molt_sys_getfilesystemencodeerrors.key() == runtime_callable_key("molt_sys_getfilesystemencodeerrors"));

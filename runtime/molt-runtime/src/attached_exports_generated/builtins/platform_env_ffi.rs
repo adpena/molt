@@ -145,6 +145,30 @@ pub unsafe extern "C" fn molt_socket_constants(__context: u64) -> u64 {
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_socket_constants_attached_body(_py)
 }
+#[unsafe(export_name = "molt_os_create_environ__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_os_create_environ(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_os_create_environ);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_os_create_environ_attached_body(_py)
+}
+#[unsafe(export_name = "molt_os_clearenv__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_os_clearenv(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_os_clearenv);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_os_clearenv_attached_body(_py)
+}
+#[unsafe(export_name = "molt_os_exit__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_os_exit(__context: u64, status_bits: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_os_exit);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_os_exit_attached_body(_py, status_bits)
+}
 #[unsafe(export_name = "molt_env_mapping_init__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_env_mapping_init(__context: u64) -> u64 {

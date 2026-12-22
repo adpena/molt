@@ -23,6 +23,9 @@ use molt_runtime_core::obj_from_bits;
 use molt_runtime_core::prelude::*;
 use std::path::{Path, PathBuf};
 
+#[path = "posix_inventory_generated.rs"]
+mod posix_inventory;
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -93,6 +96,33 @@ fn mkdir_with_mode(path: &Path, mode: i32) -> std::io::Result<()> {
     {
         let _ = mode;
         std::fs::create_dir(path)
+    }
+}
+
+/// A path argument that also accepts an open descriptor, CPython's `path_t`
+/// with `allow_fd`.
+#[cfg(unix)]
+enum PathTarget {
+    Path(std::ffi::CString),
+    Fd(libc::c_int),
+}
+
+#[cfg(unix)]
+fn path_target(py: &CoreGilToken, bits: u64) -> Result<PathTarget, u64> {
+    if to_i64(obj_from_bits(bits)).is_some() {
+        return c_int_arg(py, bits).map(PathTarget::Fd);
+    }
+    let path = require_path(py, bits, "path")?;
+    at_path_to_cstring(py, &path).map(PathTarget::Path)
+}
+
+/// `None` for a zero syscall result, the recorded `OSError` otherwise.
+#[cfg(unix)]
+fn syscall_none(py: &CoreGilToken, result: libc::c_int, context: &str) -> u64 {
+    if result == 0 {
+        MoltObject::none().bits()
+    } else {
+        os_err_bits(py, std::io::Error::last_os_error(), context)
     }
 }
 
@@ -366,39 +396,62 @@ fn walk_dir_collect(
 
 /// `os.getcwd()` → str
 pub fn molt_os_getcwd_attached_body(_py: &molt_runtime_core::PyToken) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        if let Err(error) = require_operation(_py, "os.getcwd", AuditArg::None) {
-            return error;
-        }
-        match std::env::current_dir() {
-            Ok(path) => path_result(_py, &path, false),
-            Err(err) => os_err_bits(_py, err, "getcwd"),
-        }
-    })
+    molt_runtime_core::with_attached_entry!(_py, py, current_directory(py, false))
 }
 
-/// `os.chdir(path)` → None
+/// `os.getcwdb()` → bytes
+pub fn molt_os_getcwdb_attached_body(_py: &molt_runtime_core::PyToken) -> u64 {
+    molt_runtime_core::with_attached_entry!(_py, py, current_directory(py, true))
+}
+
+fn current_directory(py: &CoreGilToken, bytes: bool) -> u64 {
+    if let Err(error) = require_operation(py, "os.getcwd", AuditArg::None) {
+        return error;
+    }
+    match std::env::current_dir() {
+        Ok(path) => path_result(py, &path, bytes),
+        Err(error) => os_err_bits(py, error, "getcwd"),
+    }
+}
+
+/// `os.chdir(path)` → None; `path` may be an open directory descriptor.
 pub fn molt_os_chdir_attached_body(_py: &molt_runtime_core::PyToken, path_bits: u64) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
         if let Err(error) = require_operation(_py, "os.chdir", AuditArg::None) {
             return error;
         }
-        let path = match require_path(_py, path_bits, "path") {
-            Ok(p) => p,
-            Err(bits) => return bits,
-        };
-        match std::env::set_current_dir(&path) {
-            Ok(()) => MoltObject::none().bits(),
-            Err(err) => os_err_bits(_py, err, "chdir"),
+        #[cfg(unix)]
+        {
+            let result = match path_target(_py, path_bits) {
+                Ok(PathTarget::Path(path)) => unsafe { libc::chdir(path.as_ptr()) },
+                Ok(PathTarget::Fd(fd)) => unsafe { libc::fchdir(fd) },
+                Err(error) => return error,
+            };
+            syscall_none(_py, result, "chdir")
+        }
+        #[cfg(not(unix))]
+        {
+            let path = match require_path(_py, path_bits, "path") {
+                Ok(p) => p,
+                Err(bits) => return bits,
+            };
+            match std::env::set_current_dir(&path) {
+                Ok(()) => MoltObject::none().bits(),
+                Err(err) => os_err_bits(_py, err, "chdir"),
+            }
         }
     })
 }
 
-/// `os.mkdir(path, mode=0o777)` → None  (single directory only)
+/// `os.mkdir(path, mode=0o777, *, dir_fd=None)` → None  (single directory only)
+///
+/// Targets without POSIX modes accept and ignore `mode`, as CPython does on
+/// Windows; they have no directory descriptors.
 pub fn molt_os_mkdir_attached_body(
     _py: &molt_runtime_core::PyToken,
     path_bits: u64,
     mode_bits: u64,
+    dir_fd_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
         if let Err(error) = require_operation(_py, "os.mkdir", AuditArg::None) {
@@ -412,9 +465,28 @@ pub fn molt_os_mkdir_attached_body(
             Ok(mode) => mode,
             Err(bits) => return bits,
         };
-        match mkdir_with_mode(&path, mode) {
-            Ok(()) => MoltObject::none().bits(),
-            Err(err) => os_err_bits(_py, err, "mkdir"),
+        #[cfg(unix)]
+        {
+            let path = match at_path_to_cstring(_py, &path) {
+                Ok(path) => path,
+                Err(error) => return error,
+            };
+            let dir = match at_resolve_dir_fd(_py, dir_fd_bits) {
+                Ok(dir) => dir,
+                Err(error) => return error,
+            };
+            let result = unsafe { libc::mkdirat(dir, path.as_ptr(), mode as libc::mode_t) };
+            syscall_none(_py, result, "mkdir")
+        }
+        #[cfg(not(unix))]
+        {
+            if !obj_from_bits(dir_fd_bits).is_none() {
+                return argument_unavailable(_py, None, "dir_fd");
+            }
+            match mkdir_with_mode(&path, mode) {
+                Ok(()) => MoltObject::none().bits(),
+                Err(err) => os_err_bits(_py, err, "mkdir"),
+            }
         }
     })
 }
@@ -467,11 +539,26 @@ pub fn molt_os_removedirs_attached_body(_py: &molt_runtime_core::PyToken, path_b
 // 2. File operations
 // ---------------------------------------------------------------------------
 
-/// `os.access(path, mode)` -> bool
+/// CPython's `argument_unavailable_error`: an argument the platform cannot
+/// honour. The clinic's converters name no function; the bodies do.
+fn argument_unavailable(
+    py: &molt_runtime_core::PyToken,
+    function: Option<&str>,
+    argument: &str,
+) -> u64 {
+    let prefix = function.map_or_else(String::new, |function| format!("{function}: "));
+    let message = format!("{prefix}{argument} unavailable on this platform");
+    raise_exception::<u64>(py, BuiltinExc::NotImplementedError, &message)
+}
+
+/// `os.access(path, mode, *, dir_fd=None, effective_ids=False, follow_symlinks=True)` → bool
 pub fn molt_os_access_attached_body(
     _py: &molt_runtime_core::PyToken,
     path_bits: u64,
     mode_bits: u64,
+    dir_fd_bits: u64,
+    effective_ids_bits: u64,
+    follow_symlinks_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, py, {
         if let Err(error) = require_operation(py, "os.access", AuditArg::None) {
@@ -488,49 +575,126 @@ pub fn molt_os_access_attached_body(
             Some(mode) => mode,
             None => return MoltObject::none().bits(),
         };
-        MoltObject::from_bool(molt_runtime_platform::path_text::path_access(&path, mode)).bits()
+        let effective = is_truthy(py, obj_from_bits(effective_ids_bits));
+        let follow = is_truthy(py, obj_from_bits(follow_symlinks_bits));
+        if exception_pending(py) {
+            return MoltObject::none().bits();
+        }
+        if obj_from_bits(dir_fd_bits).is_none() && !effective && follow {
+            return MoltObject::from_bool(molt_runtime_platform::path_text::path_access(
+                &path, mode,
+            ))
+            .bits();
+        }
+        #[cfg(unix)]
+        {
+            let path = match at_path_to_cstring(py, &path) {
+                Ok(path) => path,
+                Err(error) => return error,
+            };
+            let dir = match at_resolve_dir_fd(py, dir_fd_bits) {
+                Ok(dir) => dir,
+                Err(error) => return error,
+            };
+            let flags = if effective { libc::AT_EACCESS } else { 0 }
+                | if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
+            let result = unsafe { libc::faccessat(dir, path.as_ptr(), mode, flags) };
+            MoltObject::from_bool(result == 0).bits()
+        }
+        // The clinic converts `dir_fd` before the body reads the two flags.
+        #[cfg(not(unix))]
+        if !obj_from_bits(dir_fd_bits).is_none() {
+            argument_unavailable(py, None, "dir_fd")
+        } else if !follow {
+            argument_unavailable(py, Some("access"), "follow_symlinks")
+        } else {
+            argument_unavailable(py, Some("access"), "effective_ids")
+        }
     })
 }
 
-/// `os.chmod(path, mode)` → None
+/// `os.chmod(path, mode, *, dir_fd=None, follow_symlinks=True)` → None
 pub fn molt_os_chmod_attached_body(
     _py: &molt_runtime_core::PyToken,
     path_bits: u64,
     mode_bits: u64,
+    dir_fd_bits: u64,
+    follow_symlinks_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
         if let Err(error) = require_operation(_py, "os.chmod", AuditArg::None) {
             return error;
         }
-        let path = match require_path(_py, path_bits, "path") {
-            Ok(p) => p,
-            Err(bits) => return bits,
-        };
-        let mode = match c_int_arg(_py, mode_bits) {
-            Ok(mode) => mode as u32,
-            Err(bits) => return bits,
-        };
+        let follow = is_truthy(_py, obj_from_bits(follow_symlinks_bits));
+        if exception_pending(_py) {
+            return MoltObject::none().bits();
+        }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            match std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)) {
-                Ok(()) => MoltObject::none().bits(),
-                Err(err) => os_err_bits(_py, err, "chmod"),
+            let target = match path_target(_py, path_bits) {
+                Ok(target) => target,
+                Err(error) => return error,
+            };
+            let mode = match c_int_arg(_py, mode_bits) {
+                Ok(mode) => mode as libc::mode_t,
+                Err(error) => return error,
+            };
+            let dir = match at_resolve_dir_fd(_py, dir_fd_bits) {
+                Ok(dir) => dir,
+                Err(error) => return error,
+            };
+            let result = match &target {
+                PathTarget::Fd(fd) => unsafe { libc::fchmod(*fd, mode) },
+                PathTarget::Path(path) => {
+                    let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
+                    unsafe { libc::fchmodat(dir, path.as_ptr(), mode, flags) }
+                }
+            };
+            if result == 0 {
+                return MoltObject::none().bits();
+            }
+            let error = std::io::Error::last_os_error();
+            let unsupported = matches!(
+                error.raw_os_error(),
+                Some(code) if code == libc::ENOTSUP || code == libc::EOPNOTSUPP
+            );
+            if follow || !unsupported || matches!(target, PathTarget::Fd(_)) {
+                return os_err_bits(_py, error, "chmod");
+            }
+            if obj_from_bits(dir_fd_bits).is_none() {
+                argument_unavailable(_py, Some("chmod"), "follow_symlinks")
+            } else {
+                raise_exception::<u64>(
+                    _py,
+                    BuiltinExc::ValueError,
+                    "chmod: cannot use dir_fd and follow_symlinks together",
+                )
             }
         }
         #[cfg(not(unix))]
         {
-            // On Windows: toggle read-only via a coarse approximation.
-            let readonly = (mode & 0o200) == 0;
-            match std::fs::metadata(&path) {
-                Ok(meta) => {
-                    let mut perms = meta.permissions();
-                    perms.set_readonly(readonly);
-                    match std::fs::set_permissions(&path, perms) {
-                        Ok(()) => MoltObject::none().bits(),
-                        Err(err) => os_err_bits(_py, err, "chmod"),
-                    }
-                }
+            if !obj_from_bits(dir_fd_bits).is_none() {
+                return argument_unavailable(_py, None, "dir_fd");
+            }
+            if !follow {
+                return argument_unavailable(_py, Some("chmod"), "follow_symlinks");
+            }
+            let path = match require_path(_py, path_bits, "path") {
+                Ok(p) => p,
+                Err(bits) => return bits,
+            };
+            let mode = match c_int_arg(_py, mode_bits) {
+                Ok(mode) => mode,
+                Err(bits) => return bits,
+            };
+            // Windows has only the read-only attribute, as in CPython.
+            let changed = std::fs::metadata(&path).and_then(|metadata| {
+                let mut permissions = metadata.permissions();
+                permissions.set_readonly(mode & 0o200 == 0);
+                std::fs::set_permissions(&path, permissions)
+            });
+            match changed {
+                Ok(()) => MoltObject::none().bits(),
                 Err(err) => os_err_bits(_py, err, "chmod"),
             }
         }
@@ -634,7 +798,7 @@ pub fn molt_os_symlink_attached_body(
     })
 }
 
-/// `os.truncate(path, length)` → None
+/// `os.truncate(path, length)` → None; `path` may be an open descriptor.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn molt_os_truncate_attached_body(
     _py: &molt_runtime_core::PyToken,
@@ -645,24 +809,43 @@ pub fn molt_os_truncate_attached_body(
         if let Err(error) = require_operation(_py, "os.truncate", AuditArg::None) {
             return error;
         }
-        let path = match require_path(_py, path_bits, "path") {
-            Ok(p) => p,
-            Err(bits) => return bits,
-        };
-        let length = match off_t_arg(_py, length_bits) {
-            Ok(length) => length,
-            Err(bits) => return bits,
-        };
-        // truncate(2) rejects a negative length with EINVAL before path lookup.
-        let Ok(length) = u64::try_from(length) else {
-            return raise_os_error_errno::<u64>(_py, libc::EINVAL as i64, "truncate");
-        };
-        match std::fs::OpenOptions::new().write(true).open(&path) {
-            Ok(f) => match f.set_len(length) {
-                Ok(()) => MoltObject::none().bits(),
+        #[cfg(unix)]
+        {
+            let target = match path_target(_py, path_bits) {
+                Ok(target) => target,
+                Err(error) => return error,
+            };
+            let length = match off_t_arg(_py, length_bits) {
+                Ok(length) => length as libc::off_t,
+                Err(error) => return error,
+            };
+            let result = match target {
+                PathTarget::Path(path) => unsafe { libc::truncate(path.as_ptr(), length) },
+                PathTarget::Fd(fd) => unsafe { libc::ftruncate(fd, length) },
+            };
+            syscall_none(_py, result, "truncate")
+        }
+        #[cfg(not(unix))]
+        {
+            let path = match require_path(_py, path_bits, "path") {
+                Ok(p) => p,
+                Err(bits) => return bits,
+            };
+            let length = match off_t_arg(_py, length_bits) {
+                Ok(length) => length,
+                Err(bits) => return bits,
+            };
+            // truncate(2) rejects a negative length with EINVAL before path lookup.
+            let Ok(length) = u64::try_from(length) else {
+                return raise_os_error_errno::<u64>(_py, libc::EINVAL as i64, "truncate");
+            };
+            match std::fs::OpenOptions::new().write(true).open(&path) {
+                Ok(f) => match f.set_len(length) {
+                    Ok(()) => MoltObject::none().bits(),
+                    Err(err) => os_err_bits(_py, err, "truncate"),
+                },
                 Err(err) => os_err_bits(_py, err, "truncate"),
-            },
-            Err(err) => os_err_bits(_py, err, "truncate"),
+            }
         }
     })
 }
@@ -893,6 +1076,10 @@ pub fn molt_os_cpu_count_attached_body(_py: &molt_runtime_core::PyToken) -> u64 
     molt_runtime_core::with_attached_entry!(_py, _py, {
         if let Err(error) = require_operation(_py, "os.cpu_count", AuditArg::None) {
             return error;
+        }
+        let configured = molt_runtime_core::cpu_count_config::cpu_count_config();
+        if configured > 0 {
+            return MoltObject::from_int(i64::from(configured)).bits();
         }
         let n = num_cpus::get();
         MoltObject::from_int(n as i64).bits()
@@ -1543,41 +1730,135 @@ pub fn molt_os_pathsep_attached_body(_py: &molt_runtime_core::PyToken) -> u64 {
 // File descriptor operations (Phase 2)
 // ---------------------------------------------------------------------------
 
-/// `os.dup2(fd, fd2)` → int — duplicate fd onto fd2
+/// `os.dup2(fd, fd2, inheritable=True)` → int — duplicate file descriptor
 pub fn molt_os_dup2_attached_body(
     _py: &molt_runtime_core::PyToken,
     fd_bits: u64,
     fd2_bits: u64,
+    inheritable_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
         if let Err(error) = require_operation(_py, "os.dup2", AuditArg::None) {
             return error;
         }
-        let Some(fd) = to_i64(obj_from_bits(fd_bits)) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "fd must be an integer");
+        let fd = match c_int_arg(_py, fd_bits) {
+            Ok(fd) => fd,
+            Err(error) => return error,
         };
-        let Some(fd2) = to_i64(obj_from_bits(fd2_bits)) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "fd2 must be an integer");
+        let fd2 = match c_int_arg(_py, fd2_bits) {
+            Ok(fd2) => fd2,
+            Err(error) => return error,
         };
-        if fd < 0 || fd2 < 0 {
-            return raise_os_error_errno::<u64>(_py, EBADF_VALUE as i64, "dup2");
+        let inheritable = is_truthy(_py, obj_from_bits(inheritable_bits));
+        if exception_pending(_py) {
+            return MoltObject::none().bits();
         }
         #[cfg(target_arch = "wasm32")]
         {
+            let _ = (fd, fd2, inheritable);
             raise_os_error_errno::<u64>(_py, libc::ENOSYS as i64, "dup2")
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(target_os = "linux")]
         {
-            let result = unsafe { libc::dup2(fd as libc::c_int, fd2 as libc::c_int) };
+            // dup3 sets close-on-exec atomically, but refuses equal descriptors.
+            let result = if inheritable {
+                unsafe { libc::dup2(fd, fd2) }
+            } else {
+                unsafe { libc::dup3(fd, fd2, libc::O_CLOEXEC) }
+            };
             if result < 0 {
-                let err = std::io::Error::last_os_error();
-                if let Some(errno) = err.raw_os_error() {
-                    return raise_os_error_errno::<u64>(_py, errno as i64, "dup2");
-                }
-                return raise_os_error::<u64>(_py, err, "dup2");
+                return os_err_bits(_py, std::io::Error::last_os_error(), "dup2");
             }
-            MoltObject::from_int(result as i64).bits()
+            MoltObject::from_int(i64::from(result)).bits()
         }
+        #[cfg(all(unix, not(target_os = "linux")))]
+        {
+            if unsafe { libc::dup2(fd, fd2) } < 0
+                || (!inheritable
+                    && unsafe { libc::fcntl(fd2, libc::F_SETFD, libc::FD_CLOEXEC) } < 0)
+            {
+                return os_err_bits(_py, std::io::Error::last_os_error(), "dup2");
+            }
+            MoltObject::from_int(i64::from(fd2)).bits()
+        }
+        #[cfg(windows)]
+        {
+            use molt_runtime_platform::windows_abi::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+            if unsafe { libc::dup2(fd, fd2) } < 0 {
+                return os_err_bits(_py, std::io::Error::last_os_error(), "dup2");
+            }
+            if !inheritable {
+                let handle = unsafe { libc::get_osfhandle(fd2) };
+                if handle == -1
+                    || unsafe { SetHandleInformation(handle as *mut _, HANDLE_FLAG_INHERIT, 0) }
+                        == 0
+                {
+                    let error = std::io::Error::last_os_error();
+                    unsafe { libc::close(fd2) };
+                    return os_err_bits(_py, error, "dup2");
+                }
+            }
+            // The Windows CRT returns zero on success.
+            MoltObject::from_int(i64::from(fd2)).bits()
+        }
+    })
+}
+
+/// `os.fsync(fd)` → None
+pub fn molt_os_fsync_attached_body(_py: &molt_runtime_core::PyToken, fd_bits: u64) -> u64 {
+    molt_runtime_core::with_attached_entry!(_py, py, {
+        if let Err(error) = require_operation(py, "os.fsync", AuditArg::None) {
+            return error;
+        }
+        let fd = match c_int_arg(py, fd_bits) {
+            Ok(fd) => fd,
+            Err(error) => return error,
+        };
+        #[cfg(unix)]
+        {
+            syscall_none(py, unsafe { libc::fsync(fd) }, "fsync")
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = fd;
+            raise_os_error_errno::<u64>(py, libc::ENOSYS as i64, "fsync")
+        }
+    })
+}
+
+/// The integer constants of `posix` for this target, in the order that
+/// `posix.py` unpacks. Both sides come from `posix_inventory.toml`.
+pub fn molt_os_posix_constants_attached_body(_py: &molt_runtime_core::PyToken) -> u64 {
+    molt_runtime_core::with_attached_entry!(_py, py, {
+        let values: Vec<u64> = posix_inventory::CONSTANTS
+            .iter()
+            .map(|&value| MoltObject::from_int(value).bits())
+            .collect();
+        let tuple = alloc_tuple(py, &values);
+        if tuple.is_null() {
+            return raise_exception::<u64>(py, BuiltinExc::MemoryError, "out of memory");
+        }
+        MoltObject::from_ptr(tuple).bits()
+    })
+}
+
+/// `os.strerror(code)` → str
+pub fn molt_os_strerror_attached_body(_py: &molt_runtime_core::PyToken, code_bits: u64) -> u64 {
+    molt_runtime_core::with_attached_entry!(_py, py, {
+        let code = match c_int_arg(py, code_bits) {
+            Ok(code) => code,
+            Err(error) => return error,
+        };
+        // The standard library renders `strerror(code)` plus this fixed suffix.
+        let text = std::io::Error::from_raw_os_error(code).to_string();
+        let message = text
+            .strip_suffix(&format!(" (os error {code})"))
+            .unwrap_or(&text);
+        let string = alloc_string(py, message.as_bytes());
+        if string.is_null() {
+            return raise_exception::<u64>(py, BuiltinExc::MemoryError, "out of memory");
+        }
+        MoltObject::from_ptr(string).bits()
     })
 }
 
@@ -1711,22 +1992,6 @@ pub fn molt_os_isatty_attached_body(_py: &molt_runtime_core::PyToken, fd_bits: u
             let result = unsafe { libc::isatty(fd as libc::c_int) };
             MoltObject::from_bool(result == 1).bits()
         }
-    })
-}
-
-/// `os.fdopen(fd, mode, closefd)` — stub: raises NotImplementedError
-pub fn molt_os_fdopen_attached_body(
-    _py: &molt_runtime_core::PyToken,
-    _fd_bits: u64,
-    _mode_bits: u64,
-    _closefd_bits: u64,
-) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        raise_exception::<u64>(
-            _py,
-            BuiltinExc::NotImplementedError,
-            "os.fdopen() is not yet implemented in Molt",
-        )
     })
 }
 
@@ -1911,143 +2176,122 @@ pub fn molt_os_setsid_attached_body(_py: &molt_runtime_core::PyToken) -> u64 {
 // System configuration (Phase 2)
 // ---------------------------------------------------------------------------
 
+/// The guest's own configuration limits: name, key and fixed value.
 #[cfg(target_arch = "wasm32")]
-const WASM_SYSCONF_SC_IOV_MAX: i64 = 1;
-#[cfg(target_arch = "wasm32")]
-const WASM_SYSCONF_SC_PAGE_SIZE: i64 = 2;
-#[cfg(target_arch = "wasm32")]
-const WASM_SYSCONF_SC_PAGESIZE: i64 = 3;
-#[cfg(target_arch = "wasm32")]
-const WASM_SYSCONF_SC_NPROCESSORS_CONF: i64 = 4;
-#[cfg(target_arch = "wasm32")]
-const WASM_SYSCONF_SC_NPROCESSORS_ONLN: i64 = 5;
-#[cfg(target_arch = "wasm32")]
-const WASM_SYSCONF_ENTRIES: &[(&str, i64, i64)] = &[
-    ("SC_IOV_MAX", WASM_SYSCONF_SC_IOV_MAX, 1024),
-    ("SC_PAGE_SIZE", WASM_SYSCONF_SC_PAGE_SIZE, 65536),
-    ("SC_PAGESIZE", WASM_SYSCONF_SC_PAGESIZE, 65536),
-    ("SC_NPROCESSORS_CONF", WASM_SYSCONF_SC_NPROCESSORS_CONF, 1),
-    ("SC_NPROCESSORS_ONLN", WASM_SYSCONF_SC_NPROCESSORS_ONLN, 1),
+const WASM_SYSCONF: &[(&str, i64, i64)] = &[
+    ("SC_IOV_MAX", 1, 1024),
+    ("SC_PAGE_SIZE", 2, 65536),
+    ("SC_PAGESIZE", 3, 65536),
+    ("SC_NPROCESSORS_CONF", 4, 1),
+    ("SC_NPROCESSORS_ONLN", 5, 1),
 ];
 
-/// `os.sysconf(name)` → int — get system configuration value
+/// Every `sysconf` name this target defines, with its key.
+fn sysconf_entries() -> impl Iterator<Item = (&'static str, i64)> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        posix_inventory::SYSCONF_NAMES.iter().copied()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        WASM_SYSCONF.iter().map(|&(name, key, _)| (name, key))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_arch = "wasm32")))]
+    {
+        std::iter::empty()
+    }
+}
+
+/// Set the calling thread's `errno` to zero before a call whose failure value
+/// is also a valid result.
+#[cfg(unix)]
+fn clear_errno() {
+    #[cfg(any(target_os = "linux", target_os = "emscripten"))]
+    let slot = unsafe { libc::__errno_location() };
+    #[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
+    let slot = unsafe { libc::__error() };
+    unsafe { *slot = 0 };
+}
+
+/// `os.sysconf(name)` → int — `name` is a `sysconf_names` key or its value.
 pub fn molt_os_sysconf_attached_body(_py: &molt_runtime_core::PyToken, name_bits: u64) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let Some(name) = to_i64(obj_from_bits(name_bits)) else {
-            return raise_exception::<_>(
+        let key = if let Some(name) = string_obj_to_owned(obj_from_bits(name_bits)) {
+            match sysconf_entries().find(|(entry, _)| *entry == name) {
+                Some((_, key)) => key,
+                None => {
+                    return raise_exception::<u64>(
+                        _py,
+                        BuiltinExc::ValueError,
+                        "unrecognized configuration name",
+                    );
+                }
+            }
+        } else if to_i64(obj_from_bits(name_bits)).is_some() {
+            match c_int_arg(_py, name_bits) {
+                Ok(key) => i64::from(key),
+                Err(error) => return error,
+            }
+        } else {
+            return raise_exception::<u64>(
                 _py,
                 BuiltinExc::TypeError,
-                "sysconf name must be an integer",
+                "configuration names must be strings or integers",
             );
         };
         #[cfg(target_arch = "wasm32")]
         {
-            if let Some((_, _, value)) =
-                WASM_SYSCONF_ENTRIES.iter().find(|(_, key, _)| *key == name)
-            {
-                return MoltObject::from_int(*value).bits();
+            match WASM_SYSCONF.iter().find(|entry| entry.1 == key) {
+                Some(entry) => MoltObject::from_int(entry.2).bits(),
+                None => raise_os_error_errno::<u64>(_py, libc::EINVAL as i64, "sysconf"),
             }
-            raise_os_error_errno::<u64>(_py, libc::ENOSYS as i64, "sysconf")
         }
         #[cfg(unix)]
         {
-            let result = unsafe { libc::sysconf(name as libc::c_int) };
-            if result == -1 {
-                // sysconf returns -1 for both errors and "indeterminate" values.
-                // Check last OS error — if non-zero, it's a real error.
-                let err = std::io::Error::last_os_error();
-                if let Some(errno) = err.raw_os_error()
-                    && errno != 0
-                {
-                    return raise_os_error_errno::<u64>(_py, errno as i64, "sysconf");
-                }
-                // errno == 0 means "no limit" / indeterminate — return -1
+            clear_errno();
+            let result = unsafe { libc::sysconf(key as libc::c_int) };
+            let error = std::io::Error::last_os_error();
+            // -1 with a clear errno is the answer "no limit", not a failure.
+            if result == -1 && error.raw_os_error() != Some(0) {
+                return os_err_bits(_py, error, "sysconf");
             }
             MoltObject::from_int(result as i64).bits()
         }
         #[cfg(all(not(unix), not(target_arch = "wasm32")))]
         {
-            let _ = name;
+            let _ = key;
             raise_os_error_errno::<u64>(_py, libc::ENOSYS as i64, "sysconf")
         }
     })
 }
 
-#[cfg(any(unix, target_arch = "wasm32"))]
-fn alloc_sysconf_names(
-    py: &CoreGilToken,
-    names: impl ExactSizeIterator<Item = (&'static str, i64)>,
-) -> u64 {
-    let mut entries = Vec::with_capacity(names.len() * 2);
-    for (name, value) in names {
-        let string = alloc_string(py, name.as_bytes());
-        if string.is_null() {
-            for bits in entries {
-                dec_ref_bits(py, bits);
-            }
-            return raise_exception::<_>(py, BuiltinExc::MemoryError, "out of memory");
-        }
-        entries.push(MoltObject::from_ptr(string).bits());
-        entries.push(MoltObject::from_int(value).bits());
-    }
-    let list = alloc_list(py, &entries);
-    for bits in entries {
-        dec_ref_bits(py, bits);
-    }
-    if list.is_null() {
-        return raise_exception::<_>(py, BuiltinExc::MemoryError, "out of memory");
-    }
-    MoltObject::from_ptr(list).bits()
-}
-
-/// Target-owned sysconf names, or None when this target has no sysconf API.
+/// `os.sysconf_names` → dict[str, int] for this target.
 pub fn molt_os_sysconf_names_attached_body(_py: &molt_runtime_core::PyToken) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        #[cfg(target_arch = "wasm32")]
-        {
-            alloc_sysconf_names(
-                _py,
-                WASM_SYSCONF_ENTRIES
-                    .iter()
-                    .map(|&(name, key, _)| (name, key)),
-            )
+    molt_runtime_core::with_attached_entry!(_py, py, {
+        let mut names = Vec::new();
+        let mut pairs = Vec::new();
+        for (name, key) in sysconf_entries() {
+            let string = alloc_string(py, name.as_bytes());
+            if string.is_null() {
+                break;
+            }
+            let bits = MoltObject::from_ptr(string).bits();
+            names.push(bits);
+            pairs.extend([bits, MoltObject::from_int(key).bits()]);
         }
-        #[cfg(unix)]
-        {
-            let names: &[(&str, libc::c_int)] = &[
-                ("SC_PAGE_SIZE", libc::_SC_PAGE_SIZE),
-                ("SC_PAGESIZE", libc::_SC_PAGESIZE),
-                ("SC_NPROCESSORS_CONF", libc::_SC_NPROCESSORS_CONF),
-                ("SC_NPROCESSORS_ONLN", libc::_SC_NPROCESSORS_ONLN),
-                ("SC_CLK_TCK", libc::_SC_CLK_TCK),
-                ("SC_OPEN_MAX", libc::_SC_OPEN_MAX),
-                ("SC_ARG_MAX", libc::_SC_ARG_MAX),
-                ("SC_CHILD_MAX", libc::_SC_CHILD_MAX),
-                ("SC_HOST_NAME_MAX", libc::_SC_HOST_NAME_MAX),
-                ("SC_LOGIN_NAME_MAX", libc::_SC_LOGIN_NAME_MAX),
-                ("SC_PHYS_PAGES", libc::_SC_PHYS_PAGES),
-                ("SC_IOV_MAX", libc::_SC_IOV_MAX),
-                ("SC_GETPW_R_SIZE_MAX", libc::_SC_GETPW_R_SIZE_MAX),
-                ("SC_GETGR_R_SIZE_MAX", libc::_SC_GETGR_R_SIZE_MAX),
-                ("SC_THREAD_STACK_MIN", libc::_SC_THREAD_STACK_MIN),
-                ("SC_THREAD_THREADS_MAX", libc::_SC_THREAD_THREADS_MAX),
-                ("SC_NGROUPS_MAX", libc::_SC_NGROUPS_MAX),
-                ("SC_RE_DUP_MAX", libc::_SC_RE_DUP_MAX),
-                ("SC_LINE_MAX", libc::_SC_LINE_MAX),
-                ("SC_STREAM_MAX", libc::_SC_STREAM_MAX),
-                ("SC_TZNAME_MAX", libc::_SC_TZNAME_MAX),
-                ("SC_BC_BASE_MAX", libc::_SC_BC_BASE_MAX),
-                ("SC_BC_DIM_MAX", libc::_SC_BC_DIM_MAX),
-                ("SC_BC_SCALE_MAX", libc::_SC_BC_SCALE_MAX),
-                ("SC_BC_STRING_MAX", libc::_SC_BC_STRING_MAX),
-                ("SC_EXPR_NEST_MAX", libc::_SC_EXPR_NEST_MAX),
-            ];
-            alloc_sysconf_names(_py, names.iter().map(|&(name, key)| (name, i64::from(key))))
+        let complete = names.len() == sysconf_entries().count();
+        let dict = if complete {
+            alloc_dict_with_pairs(py, &pairs)
+        } else {
+            std::ptr::null_mut()
+        };
+        for bits in names {
+            dec_ref_bits(py, bits);
         }
-        #[cfg(all(not(unix), not(target_arch = "wasm32")))]
-        {
-            MoltObject::none().bits()
+        if dict.is_null() {
+            return raise_exception::<u64>(py, BuiltinExc::MemoryError, "out of memory");
         }
+        MoltObject::from_ptr(dict).bits()
     })
 }
 
@@ -2075,150 +2319,6 @@ pub fn molt_os_path_realpath_attached_body(
     })
 }
 
-/// `os.utime(path, atime, mtime)` → None — set access/modification times
-///
-/// `atime_bits` and `mtime_bits` are floats, or both None for current time.
-/// The Python wrapper decomposes the `times` tuple before calling this.
-pub fn molt_os_utime_attached_body(
-    _py: &molt_runtime_core::PyToken,
-    path_bits: u64,
-    atime_bits: u64,
-    mtime_bits: u64,
-) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        if let Err(error) = require_operation(_py, "os.utime", AuditArg::None) {
-            return error;
-        }
-        let path = match require_path(_py, path_bits, "path") {
-            Ok(p) => p,
-            Err(bits) => return bits,
-        };
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (path, atime_bits, mtime_bits);
-            raise_os_error_errno::<u64>(_py, libc::ENOSYS as i64, "utime")
-        }
-        #[cfg(unix)]
-        {
-            use std::ffi::CString;
-
-            let c_path = match CString::new(path.as_os_str().as_encoded_bytes()) {
-                Ok(c) => c,
-                Err(_) => {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::ValueError,
-                        "path contains null byte",
-                    );
-                }
-            };
-
-            let atime_obj = obj_from_bits(atime_bits);
-            if atime_obj.is_none() {
-                // None means set to current time — pass null to utimes
-                let result = unsafe { libc::utimes(c_path.as_ptr(), std::ptr::null()) };
-                if result < 0 {
-                    let err = std::io::Error::last_os_error();
-                    if let Some(errno) = err.raw_os_error() {
-                        return raise_os_error_errno::<u64>(_py, errno as i64, "utime");
-                    }
-                    return raise_os_error::<u64>(_py, err, "utime");
-                }
-            } else {
-                let atime_f = match to_f64(atime_obj) {
-                    Some(v) => v,
-                    None => {
-                        return raise_exception::<_>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "utime: atime must be a number",
-                        );
-                    }
-                };
-                let mtime_f = match to_f64(obj_from_bits(mtime_bits)) {
-                    Some(v) => v,
-                    None => {
-                        return raise_exception::<_>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "utime: mtime must be a number",
-                        );
-                    }
-                };
-                let tv = [
-                    libc::timeval {
-                        tv_sec: atime_f as libc::time_t,
-                        tv_usec: ((atime_f.fract() * 1_000_000.0) as libc::suseconds_t),
-                    },
-                    libc::timeval {
-                        tv_sec: mtime_f as libc::time_t,
-                        tv_usec: ((mtime_f.fract() * 1_000_000.0) as libc::suseconds_t),
-                    },
-                ];
-                let result = unsafe { libc::utimes(c_path.as_ptr(), tv.as_ptr()) };
-                if result < 0 {
-                    let err = std::io::Error::last_os_error();
-                    if let Some(errno) = err.raw_os_error() {
-                        return raise_os_error_errno::<u64>(_py, errno as i64, "utime");
-                    }
-                    return raise_os_error::<u64>(_py, err, "utime");
-                }
-            }
-            MoltObject::none().bits()
-        }
-        #[cfg(windows)]
-        {
-            let atime_obj = obj_from_bits(atime_bits);
-            let (atime, mtime) = if atime_obj.is_none() {
-                let now = match windows_filetime_now(_py) {
-                    Ok(v) => v,
-                    Err(bits) => return bits,
-                };
-                (now, now)
-            } else {
-                let atime_f = match to_f64(atime_obj) {
-                    Some(v) => v,
-                    None => {
-                        return raise_exception::<_>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "utime: atime must be a number",
-                        );
-                    }
-                };
-                let mtime_f = match to_f64(obj_from_bits(mtime_bits)) {
-                    Some(v) => v,
-                    None => {
-                        return raise_exception::<_>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "utime: mtime must be a number",
-                        );
-                    }
-                };
-                let atime = match windows_filetime_from_seconds(_py, atime_f, "atime") {
-                    Ok(v) => v,
-                    Err(bits) => return bits,
-                };
-                let mtime = match windows_filetime_from_seconds(_py, mtime_f, "mtime") {
-                    Ok(v) => v,
-                    Err(bits) => return bits,
-                };
-                (atime, mtime)
-            };
-            if let Err(err) = set_windows_file_times(&path, atime, mtime) {
-                return raise_os_error::<u64>(_py, err, "utime");
-            }
-            MoltObject::none().bits()
-        }
-        #[cfg(all(not(unix), not(windows), not(target_arch = "wasm32")))]
-        {
-            let _ = (path, atime_bits, mtime_bits);
-            raise_os_error_errno::<u64>(_py, libc::ENOSYS as i64, "utime")
-        }
-    })
-}
-
 #[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2237,58 +2337,6 @@ unsafe extern "system" {
         lplastaccesstime: *const WindowsFileTime,
         lplastwritetime: *const WindowsFileTime,
     ) -> i32;
-}
-
-#[cfg(windows)]
-fn windows_filetime_from_seconds(
-    _py: &CoreGilToken,
-    seconds: f64,
-    label: &str,
-) -> Result<WindowsFileTime, u64> {
-    if !seconds.is_finite() {
-        return Err(raise_exception::<u64>(
-            _py,
-            BuiltinExc::OverflowError,
-            &format!("utime: {label} out of range"),
-        ));
-    }
-    let sec_floor = seconds.floor();
-    if sec_floor < i64::MIN as f64 || sec_floor > i64::MAX as f64 {
-        return Err(raise_exception::<u64>(
-            _py,
-            BuiltinExc::OverflowError,
-            &format!("utime: {label} out of range"),
-        ));
-    }
-    let mut secs = sec_floor as i64;
-    let mut nanos = ((seconds - sec_floor) * 1_000_000_000.0).round() as i64;
-    if nanos >= 1_000_000_000 {
-        secs = secs.checked_add(1).ok_or_else(|| {
-            raise_exception::<u64>(
-                _py,
-                BuiltinExc::OverflowError,
-                &format!("utime: {label} out of range"),
-            )
-        })?;
-        nanos -= 1_000_000_000;
-    }
-    if nanos < 0 {
-        secs = secs.checked_sub(1).ok_or_else(|| {
-            raise_exception::<u64>(
-                _py,
-                BuiltinExc::OverflowError,
-                &format!("utime: {label} out of range"),
-            )
-        })?;
-        nanos += 1_000_000_000;
-    }
-    windows_filetime_from_unix_parts(secs, nanos as u32).ok_or_else(|| {
-        raise_exception::<u64>(
-            _py,
-            BuiltinExc::OverflowError,
-            &format!("utime: {label} out of range"),
-        )
-    })
 }
 
 #[cfg(windows)]
@@ -2647,13 +2695,9 @@ pub fn molt_os_utime_at_attached_body(
     follow_symlinks_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        if let Err(error) = require_operation(_py, "os.utime_at", AuditArg::None) {
+        if let Err(error) = require_operation(_py, "os.utime", AuditArg::None) {
             return error;
         }
-        let path = match require_path(_py, path_bits, "path") {
-            Ok(p) => p,
-            Err(bits) => return bits,
-        };
         #[cfg(unix)]
         {
             let dir_fd = match at_resolve_dir_fd(_py, dir_fd_bits) {
@@ -2672,18 +2716,33 @@ pub fn molt_os_utime_at_attached_body(
             };
             let follow = is_truthy(_py, obj_from_bits(follow_symlinks_bits));
             let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
-            let c_path = match at_path_to_cstring(_py, &path) {
-                Ok(c) => c,
-                Err(bits) => return bits,
+            let result = match path_target(_py, path_bits) {
+                Ok(PathTarget::Path(path)) => unsafe {
+                    libc::utimensat(dir_fd, path.as_ptr(), ts.as_ptr(), flags)
+                },
+                Ok(PathTarget::Fd(fd)) => {
+                    let conflict = if !obj_from_bits(dir_fd_bits).is_none() {
+                        "utime: can't specify dir_fd without matching path"
+                    } else if fd > 0 && !follow {
+                        "utime: cannot use fd and follow_symlinks together"
+                    } else {
+                        ""
+                    };
+                    if !conflict.is_empty() {
+                        return raise_exception::<u64>(_py, BuiltinExc::ValueError, conflict);
+                    }
+                    unsafe { libc::futimens(fd, ts.as_ptr()) }
+                }
+                Err(error) => return error,
             };
-            let rc = unsafe { libc::utimensat(dir_fd, c_path.as_ptr(), ts.as_ptr(), flags) };
-            if rc < 0 {
-                return os_err_bits(_py, std::io::Error::last_os_error(), "utime");
-            }
-            MoltObject::none().bits()
+            syscall_none(_py, result, "utime")
         }
         #[cfg(windows)]
         {
+            let path = match require_path(_py, path_bits, "path") {
+                Ok(p) => p,
+                Err(bits) => return bits,
+            };
             if !obj_from_bits(dir_fd_bits).is_none()
                 || !is_truthy(_py, obj_from_bits(follow_symlinks_bits))
             {
@@ -2715,7 +2774,7 @@ pub fn molt_os_utime_at_attached_body(
         #[cfg(all(not(unix), not(windows)))]
         {
             let _ = (
-                path,
+                path_bits,
                 dir_fd_bits,
                 atime_sec_bits,
                 atime_nsec_bits,
@@ -2915,6 +2974,23 @@ mod wait_status {
         libc::WSTOPSIG(status)
     }
 
+    #[cfg(unix)]
+    pub(super) fn continued(status: i32) -> bool {
+        libc::WIFCONTINUED(status)
+    }
+    #[cfg(unix)]
+    pub(super) fn core_dumped(status: i32) -> bool {
+        libc::WCOREDUMP(status)
+    }
+    #[cfg(not(unix))]
+    pub(super) fn continued(status: i32) -> bool {
+        status == 0xffff
+    }
+    #[cfg(not(unix))]
+    pub(super) fn core_dumped(status: i32) -> bool {
+        status & 0x80 != 0
+    }
+
     #[cfg(not(unix))]
     pub(super) fn exited(status: i32) -> bool {
         status & 0x7f == 0
@@ -2997,6 +3073,52 @@ pub fn molt_os_wifstopped_attached_body(_py: &molt_runtime_core::PyToken, status
 pub fn molt_os_wstopsig_attached_body(_py: &molt_runtime_core::PyToken, status_bits: u64) -> u64 {
     wait_status_macro(status_bits, |status| {
         MoltObject::from_int(i64::from(wait_status::stop_sig(status)))
+    })
+}
+
+/// `os.WIFCONTINUED(status)` -> bool
+pub fn molt_os_wifcontinued_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    status_bits: u64,
+) -> u64 {
+    wait_status_macro(status_bits, |status| {
+        MoltObject::from_bool(wait_status::continued(status))
+    })
+}
+
+/// `os.WCOREDUMP(status)` -> bool
+pub fn molt_os_wcoredump_attached_body(_py: &molt_runtime_core::PyToken, status_bits: u64) -> u64 {
+    wait_status_macro(status_bits, |status| {
+        MoltObject::from_bool(wait_status::core_dumped(status))
+    })
+}
+
+/// `os.waitstatus_to_exitcode(status)` -> int
+pub fn molt_os_waitstatus_to_exitcode_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    status_bits: u64,
+) -> u64 {
+    molt_runtime_core::with_attached_entry!(_py, py, {
+        let status = match c_int_arg(py, status_bits) {
+            Ok(status) => status,
+            Err(error) => return error,
+        };
+        let code = if wait_status::exited(status) {
+            wait_status::exit_status(status)
+        } else if wait_status::signaled(status) {
+            -wait_status::term_sig(status)
+        } else {
+            let message = if wait_status::stopped(status) {
+                format!(
+                    "process stopped by delivery of signal {}",
+                    wait_status::stop_sig(status)
+                )
+            } else {
+                format!("invalid wait status: {status}")
+            };
+            return raise_exception::<u64>(py, BuiltinExc::ValueError, &message);
+        };
+        MoltObject::from_int(i64::from(code)).bits()
     })
 }
 

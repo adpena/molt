@@ -32,6 +32,7 @@ build-inputs = [
   "../molt-runtime-itertools/src/public_types_generated.rs",
   "../molt-runtime-itertools/src/attached_exports_generated/public_types_generated.rs",
   "../molt-runtime-path/src/os_ext.rs",
+  "../molt-runtime-path/src/posix_inventory_generated.rs",
   "../molt-runtime-path/src/attached_exports_generated/os_ext.rs",
   "../molt-runtime-path/src/pathlib.rs",
   "../molt-runtime-path/src/attached_exports_generated/pathlib.rs",

@@ -51,10 +51,7 @@ pub enum CapabilityId {
     DbRead,
     DbWrite,
     EnvClear,
-    EnvExpanduser,
-    EnvExpandvars,
     EnvLen,
-    EnvPopitem,
     EnvRead,
     EnvSnapshot,
     EnvWrite,
@@ -125,7 +122,6 @@ pub enum CapabilityId {
     ShutilCopyfile,
     ShutilCopytree,
     ShutilMove,
-    ShutilWhich,
     SignalAlarm,
     SignalPause,
     SignalRaise,
@@ -147,16 +143,13 @@ pub enum CapabilityId {
 }
 
 impl CapabilityId {
-    pub const ALL: [Self; 98] = [
+    pub const ALL: [Self; 94] = [
         Self::DbExec,
         Self::DbQuery,
         Self::DbRead,
         Self::DbWrite,
         Self::EnvClear,
-        Self::EnvExpanduser,
-        Self::EnvExpandvars,
         Self::EnvLen,
-        Self::EnvPopitem,
         Self::EnvRead,
         Self::EnvSnapshot,
         Self::EnvWrite,
@@ -227,7 +220,6 @@ impl CapabilityId {
         Self::ShutilCopyfile,
         Self::ShutilCopytree,
         Self::ShutilMove,
-        Self::ShutilWhich,
         Self::SignalAlarm,
         Self::SignalPause,
         Self::SignalRaise,
@@ -259,10 +251,7 @@ impl CapabilityId {
             "db.read" => Some(Self::DbRead),
             "db.write" => Some(Self::DbWrite),
             "env.clear" => Some(Self::EnvClear),
-            "env.expanduser" => Some(Self::EnvExpanduser),
-            "env.expandvars" => Some(Self::EnvExpandvars),
             "env.len" => Some(Self::EnvLen),
-            "env.popitem" => Some(Self::EnvPopitem),
             "env.read" => Some(Self::EnvRead),
             "env.snapshot" => Some(Self::EnvSnapshot),
             "env.write" => Some(Self::EnvWrite),
@@ -333,7 +322,6 @@ impl CapabilityId {
             "shutil.copyfile" => Some(Self::ShutilCopyfile),
             "shutil.copytree" => Some(Self::ShutilCopytree),
             "shutil.move" => Some(Self::ShutilMove),
-            "shutil.which" => Some(Self::ShutilWhich),
             "signal.alarm" => Some(Self::SignalAlarm),
             "signal.pause" => Some(Self::SignalPause),
             "signal.raise" => Some(Self::SignalRaise),
@@ -363,10 +351,7 @@ impl CapabilityId {
             Self::DbRead => "db.read",
             Self::DbWrite => "db.write",
             Self::EnvClear => "env.clear",
-            Self::EnvExpanduser => "env.expanduser",
-            Self::EnvExpandvars => "env.expandvars",
             Self::EnvLen => "env.len",
-            Self::EnvPopitem => "env.popitem",
             Self::EnvRead => "env.read",
             Self::EnvSnapshot => "env.snapshot",
             Self::EnvWrite => "env.write",
@@ -437,7 +422,6 @@ impl CapabilityId {
             Self::ShutilCopyfile => "shutil.copyfile",
             Self::ShutilCopytree => "shutil.copytree",
             Self::ShutilMove => "shutil.move",
-            Self::ShutilWhich => "shutil.which",
             Self::SignalAlarm => "signal.alarm",
             Self::SignalPause => "signal.pause",
             Self::SignalRaise => "signal.raise",
@@ -531,22 +515,15 @@ pub enum OperationId {
     DbExec,
     DbQuery,
     EnvClear,
-    EnvContains,
-    EnvExpanduser,
-    EnvExpandvars,
     EnvGet,
     EnvKeys,
-    EnvPop,
-    EnvSetdefault,
     EnvLen,
-    EnvPopitem,
     EnvPutenv,
     EnvSet,
     EnvSnapshot,
     EnvUnset,
     EnvUnsetenv,
     FfiBridge,
-    ImportlibExecExtension,
     ImportlibExtensionLoaderPayload,
     ImportlibFilefinderFindSpec,
     ImportlibFindInPathPayload,
@@ -554,7 +531,6 @@ pub enum OperationId {
     ImportlibMetadataDistributionsPayload,
     ImportlibMetadataEntryPointsFilterPayload,
     ImportlibMetadataEntryPointsPayload,
-    ImportlibMetadataEntryPointsSelectPayload,
     ImportlibMetadataPackagesDistributionsPayload,
     ImportlibMetadataPayload,
     ImportlibMetadataRecordPayload,
@@ -601,7 +577,6 @@ pub enum OperationId {
     ShutilDiskUsage,
     ShutilMove,
     ShutilRmtree,
-    ShutilWhich,
     TempfileCleanup,
     TempfileMkdtemp,
     TempfileMkstemp,
@@ -638,6 +613,7 @@ pub enum OperationId {
     OsPathGetatime,
     OsPathGetctime,
     OsPathSamefile,
+    OsFsync,
     OsDup2,
     OsLseek,
     OsFtruncate,
@@ -650,7 +626,6 @@ pub enum OperationId {
     OsUtime,
     OsReadlinkAt,
     OsSymlinkAt,
-    OsUtimeAt,
     OsSendfile,
     OsMakedirs,
     PathlibResolve,
@@ -748,22 +723,15 @@ impl OperationId {
             "db.exec" => Some(Self::DbExec),
             "db.query" => Some(Self::DbQuery),
             "env.clear" => Some(Self::EnvClear),
-            "env.contains" => Some(Self::EnvContains),
-            "env.expanduser" => Some(Self::EnvExpanduser),
-            "env.expandvars" => Some(Self::EnvExpandvars),
             "env.get" => Some(Self::EnvGet),
             "env.keys" => Some(Self::EnvKeys),
-            "env.pop" => Some(Self::EnvPop),
-            "env.setdefault" => Some(Self::EnvSetdefault),
             "env.len" => Some(Self::EnvLen),
-            "env.popitem" => Some(Self::EnvPopitem),
             "env.putenv" => Some(Self::EnvPutenv),
             "env.set" => Some(Self::EnvSet),
             "env.snapshot" => Some(Self::EnvSnapshot),
             "env.unset" => Some(Self::EnvUnset),
             "env.unsetenv" => Some(Self::EnvUnsetenv),
             "ffi.bridge" => Some(Self::FfiBridge),
-            "importlib.exec.extension" => Some(Self::ImportlibExecExtension),
             "importlib.extension_loader_payload" => Some(Self::ImportlibExtensionLoaderPayload),
             "importlib.filefinder.find_spec" => Some(Self::ImportlibFilefinderFindSpec),
             "importlib.find.in_path_payload" => Some(Self::ImportlibFindInPathPayload),
@@ -776,9 +744,6 @@ impl OperationId {
             }
             "importlib.metadata.entry_points_payload" => {
                 Some(Self::ImportlibMetadataEntryPointsPayload)
-            }
-            "importlib.metadata.entry_points_select_payload" => {
-                Some(Self::ImportlibMetadataEntryPointsSelectPayload)
             }
             "importlib.metadata.packages_distributions_payload" => {
                 Some(Self::ImportlibMetadataPackagesDistributionsPayload)
@@ -856,7 +821,6 @@ impl OperationId {
             "shutil.disk_usage" => Some(Self::ShutilDiskUsage),
             "shutil.move" => Some(Self::ShutilMove),
             "shutil.rmtree" => Some(Self::ShutilRmtree),
-            "shutil.which" => Some(Self::ShutilWhich),
             "tempfile.cleanup" => Some(Self::TempfileCleanup),
             "tempfile.mkdtemp" => Some(Self::TempfileMkdtemp),
             "tempfile.mkstemp" => Some(Self::TempfileMkstemp),
@@ -895,6 +859,7 @@ impl OperationId {
             "os.path.getatime" => Some(Self::OsPathGetatime),
             "os.path.getctime" => Some(Self::OsPathGetctime),
             "os.path.samefile" => Some(Self::OsPathSamefile),
+            "os.fsync" => Some(Self::OsFsync),
             "os.dup2" => Some(Self::OsDup2),
             "os.lseek" => Some(Self::OsLseek),
             "os.ftruncate" => Some(Self::OsFtruncate),
@@ -907,7 +872,6 @@ impl OperationId {
             "os.utime" => Some(Self::OsUtime),
             "os.readlink_at" => Some(Self::OsReadlinkAt),
             "os.symlink_at" => Some(Self::OsSymlinkAt),
-            "os.utime_at" => Some(Self::OsUtimeAt),
             "os.sendfile" => Some(Self::OsSendfile),
             "os.makedirs" => Some(Self::OsMakedirs),
             "pathlib.resolve" => Some(Self::PathlibResolve),
@@ -1006,22 +970,15 @@ impl OperationId {
             Self::DbExec => "db.exec",
             Self::DbQuery => "db.query",
             Self::EnvClear => "env.clear",
-            Self::EnvContains => "env.contains",
-            Self::EnvExpanduser => "env.expanduser",
-            Self::EnvExpandvars => "env.expandvars",
             Self::EnvGet => "env.get",
             Self::EnvKeys => "env.keys",
-            Self::EnvPop => "env.pop",
-            Self::EnvSetdefault => "env.setdefault",
             Self::EnvLen => "env.len",
-            Self::EnvPopitem => "env.popitem",
             Self::EnvPutenv => "env.putenv",
             Self::EnvSet => "env.set",
             Self::EnvSnapshot => "env.snapshot",
             Self::EnvUnset => "env.unset",
             Self::EnvUnsetenv => "env.unsetenv",
             Self::FfiBridge => "ffi.bridge",
-            Self::ImportlibExecExtension => "importlib.exec.extension",
             Self::ImportlibExtensionLoaderPayload => "importlib.extension_loader_payload",
             Self::ImportlibFilefinderFindSpec => "importlib.filefinder.find_spec",
             Self::ImportlibFindInPathPayload => "importlib.find.in_path_payload",
@@ -1033,9 +990,6 @@ impl OperationId {
                 "importlib.metadata.entry_points_filter_payload"
             }
             Self::ImportlibMetadataEntryPointsPayload => "importlib.metadata.entry_points_payload",
-            Self::ImportlibMetadataEntryPointsSelectPayload => {
-                "importlib.metadata.entry_points_select_payload"
-            }
             Self::ImportlibMetadataPackagesDistributionsPayload => {
                 "importlib.metadata.packages_distributions_payload"
             }
@@ -1112,7 +1066,6 @@ impl OperationId {
             Self::ShutilDiskUsage => "shutil.disk_usage",
             Self::ShutilMove => "shutil.move",
             Self::ShutilRmtree => "shutil.rmtree",
-            Self::ShutilWhich => "shutil.which",
             Self::TempfileCleanup => "tempfile.cleanup",
             Self::TempfileMkdtemp => "tempfile.mkdtemp",
             Self::TempfileMkstemp => "tempfile.mkstemp",
@@ -1149,6 +1102,7 @@ impl OperationId {
             Self::OsPathGetatime => "os.path.getatime",
             Self::OsPathGetctime => "os.path.getctime",
             Self::OsPathSamefile => "os.path.samefile",
+            Self::OsFsync => "os.fsync",
             Self::OsDup2 => "os.dup2",
             Self::OsLseek => "os.lseek",
             Self::OsFtruncate => "os.ftruncate",
@@ -1161,7 +1115,6 @@ impl OperationId {
             Self::OsUtime => "os.utime",
             Self::OsReadlinkAt => "os.readlink_at",
             Self::OsSymlinkAt => "os.symlink_at",
-            Self::OsUtimeAt => "os.utime_at",
             Self::OsSendfile => "os.sendfile",
             Self::OsMakedirs => "os.makedirs",
             Self::PathlibResolve => "pathlib.resolve",
@@ -1280,22 +1233,15 @@ impl OperationId {
             Self::DbExec => &[CapabilityId::DbWrite],
             Self::DbQuery => &[CapabilityId::DbRead],
             Self::EnvClear => &[CapabilityId::EnvRead, CapabilityId::EnvWrite],
-            Self::EnvContains => &[CapabilityId::EnvRead],
-            Self::EnvExpanduser => &[CapabilityId::EnvRead],
-            Self::EnvExpandvars => &[CapabilityId::EnvRead],
             Self::EnvGet => &[CapabilityId::EnvRead],
             Self::EnvKeys => &[CapabilityId::EnvRead],
-            Self::EnvPop => &[CapabilityId::EnvRead, CapabilityId::EnvWrite],
-            Self::EnvSetdefault => &[CapabilityId::EnvRead, CapabilityId::EnvWrite],
             Self::EnvLen => &[CapabilityId::EnvRead],
-            Self::EnvPopitem => &[CapabilityId::EnvRead, CapabilityId::EnvWrite],
             Self::EnvPutenv => &[CapabilityId::EnvWrite],
             Self::EnvSet => &[CapabilityId::EnvWrite],
             Self::EnvSnapshot => &[CapabilityId::EnvRead],
             Self::EnvUnset => &[CapabilityId::EnvWrite],
             Self::EnvUnsetenv => &[CapabilityId::EnvWrite],
             Self::FfiBridge => &[CapabilityId::PythonBridge],
-            Self::ImportlibExecExtension => &[CapabilityId::FsRead],
             Self::ImportlibExtensionLoaderPayload => &[CapabilityId::FsRead],
             Self::ImportlibFilefinderFindSpec => &[CapabilityId::FsRead],
             Self::ImportlibFindInPathPayload => &[CapabilityId::FsRead],
@@ -1303,7 +1249,6 @@ impl OperationId {
             Self::ImportlibMetadataDistributionsPayload => &[CapabilityId::FsRead],
             Self::ImportlibMetadataEntryPointsFilterPayload => &[CapabilityId::FsRead],
             Self::ImportlibMetadataEntryPointsPayload => &[CapabilityId::FsRead],
-            Self::ImportlibMetadataEntryPointsSelectPayload => &[CapabilityId::FsRead],
             Self::ImportlibMetadataPackagesDistributionsPayload => &[CapabilityId::FsRead],
             Self::ImportlibMetadataPayload => &[CapabilityId::FsRead],
             Self::ImportlibMetadataRecordPayload => &[CapabilityId::FsRead],
@@ -1350,7 +1295,6 @@ impl OperationId {
             Self::ShutilDiskUsage => &[CapabilityId::FsRead],
             Self::ShutilMove => &[CapabilityId::FsRead, CapabilityId::FsWrite],
             Self::ShutilRmtree => &[CapabilityId::FsWrite],
-            Self::ShutilWhich => &[CapabilityId::EnvRead, CapabilityId::FsRead],
             Self::TempfileCleanup => &[CapabilityId::FsWrite],
             Self::TempfileMkdtemp => &[CapabilityId::FsWrite],
             Self::TempfileMkstemp => &[CapabilityId::FsWrite],
@@ -1391,6 +1335,7 @@ impl OperationId {
             Self::OsPathGetatime => &[CapabilityId::FsRead],
             Self::OsPathGetctime => &[CapabilityId::FsRead],
             Self::OsPathSamefile => &[CapabilityId::FsRead],
+            Self::OsFsync => &[CapabilityId::FsWrite],
             Self::OsDup2 => &[CapabilityId::FsWrite],
             Self::OsLseek => &[CapabilityId::FsRead],
             Self::OsFtruncate => &[CapabilityId::FsWrite],
@@ -1403,7 +1348,6 @@ impl OperationId {
             Self::OsUtime => &[CapabilityId::FsWrite],
             Self::OsReadlinkAt => &[CapabilityId::FsRead],
             Self::OsSymlinkAt => &[CapabilityId::FsWrite],
-            Self::OsUtimeAt => &[CapabilityId::FsWrite],
             Self::OsSendfile => &[CapabilityId::FsRead],
             Self::OsMakedirs => &[CapabilityId::FsWrite],
             Self::PathlibResolve => &[CapabilityId::FsRead],
@@ -1499,22 +1443,15 @@ impl OperationId {
             | Self::DbExec
             | Self::DbQuery
             | Self::EnvClear
-            | Self::EnvContains
-            | Self::EnvExpanduser
-            | Self::EnvExpandvars
             | Self::EnvGet
             | Self::EnvKeys
-            | Self::EnvPop
-            | Self::EnvSetdefault
             | Self::EnvLen
-            | Self::EnvPopitem
             | Self::EnvPutenv
             | Self::EnvSet
             | Self::EnvSnapshot
             | Self::EnvUnset
             | Self::EnvUnsetenv
             | Self::FfiBridge
-            | Self::ImportlibExecExtension
             | Self::ImportlibExtensionLoaderPayload
             | Self::ImportlibFilefinderFindSpec
             | Self::ImportlibFindInPathPayload
@@ -1522,7 +1459,6 @@ impl OperationId {
             | Self::ImportlibMetadataDistributionsPayload
             | Self::ImportlibMetadataEntryPointsFilterPayload
             | Self::ImportlibMetadataEntryPointsPayload
-            | Self::ImportlibMetadataEntryPointsSelectPayload
             | Self::ImportlibMetadataPackagesDistributionsPayload
             | Self::ImportlibMetadataPayload
             | Self::ImportlibMetadataRecordPayload
@@ -1569,7 +1505,6 @@ impl OperationId {
             | Self::ShutilDiskUsage
             | Self::ShutilMove
             | Self::ShutilRmtree
-            | Self::ShutilWhich
             | Self::TempfileCleanup
             | Self::TempfileMkdtemp
             | Self::TempfileMkstemp
@@ -1643,10 +1578,10 @@ impl OperationId {
             | Self::OsTruncate
             | Self::OsGetppid
             | Self::OsGetlogin
+            | Self::OsFsync
             | Self::OsDup2
             | Self::OsLseek
             | Self::OsUtime
-            | Self::OsUtimeAt
             | Self::PathlibHardlinkTo
             | Self::ConcurrentThreadpoolDefault
             | Self::ConcurrentProcesspoolDefault => [8, 15, 7, 15],
@@ -1746,7 +1681,6 @@ impl RuntimeCapabilityTier {
                 CapabilityId::OsListdir,
                 CapabilityId::OsScandir,
                 CapabilityId::OsWalk,
-                CapabilityId::ShutilWhich,
                 CapabilityId::TimeWall,
             ],
             Self::Standard => &[
@@ -1774,13 +1708,9 @@ impl RuntimeCapabilityTier {
                 CapabilityId::OsListdir,
                 CapabilityId::OsScandir,
                 CapabilityId::OsWalk,
-                CapabilityId::ShutilWhich,
                 CapabilityId::TimeWall,
                 CapabilityId::EnvWrite,
                 CapabilityId::EnvClear,
-                CapabilityId::EnvPopitem,
-                CapabilityId::EnvExpanduser,
-                CapabilityId::EnvExpandvars,
                 CapabilityId::FsWrite,
                 CapabilityId::OsMkdir,
                 CapabilityId::OsMakedirs,
@@ -1836,13 +1766,9 @@ impl RuntimeCapabilityTier {
                 CapabilityId::OsListdir,
                 CapabilityId::OsScandir,
                 CapabilityId::OsWalk,
-                CapabilityId::ShutilWhich,
                 CapabilityId::TimeWall,
                 CapabilityId::EnvWrite,
                 CapabilityId::EnvClear,
-                CapabilityId::EnvPopitem,
-                CapabilityId::EnvExpanduser,
-                CapabilityId::EnvExpandvars,
                 CapabilityId::FsWrite,
                 CapabilityId::OsMkdir,
                 CapabilityId::OsMakedirs,
@@ -1923,10 +1849,7 @@ impl CapabilityId {
             Self::DbRead => Some(RuntimeCapabilityTier::Full),
             Self::DbWrite => Some(RuntimeCapabilityTier::Full),
             Self::EnvClear => Some(RuntimeCapabilityTier::Standard),
-            Self::EnvExpanduser => Some(RuntimeCapabilityTier::Standard),
-            Self::EnvExpandvars => Some(RuntimeCapabilityTier::Standard),
             Self::EnvLen => Some(RuntimeCapabilityTier::Safe),
-            Self::EnvPopitem => Some(RuntimeCapabilityTier::Standard),
             Self::EnvRead => Some(RuntimeCapabilityTier::Safe),
             Self::EnvSnapshot => Some(RuntimeCapabilityTier::Safe),
             Self::EnvWrite => Some(RuntimeCapabilityTier::Standard),
@@ -1997,7 +1920,6 @@ impl CapabilityId {
             Self::ShutilCopyfile => Some(RuntimeCapabilityTier::Standard),
             Self::ShutilCopytree => Some(RuntimeCapabilityTier::Standard),
             Self::ShutilMove => Some(RuntimeCapabilityTier::Standard),
-            Self::ShutilWhich => Some(RuntimeCapabilityTier::Safe),
             Self::SignalAlarm => Some(RuntimeCapabilityTier::Standard),
             Self::SignalPause => Some(RuntimeCapabilityTier::Standard),
             Self::SignalRaise => Some(RuntimeCapabilityTier::Standard),

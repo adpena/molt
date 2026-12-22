@@ -25,10 +25,7 @@ This is the generated human projection of the canonical built-in host permission
 | `db.read` | `full` |
 | `db.write` | `full` |
 | `env.clear` | `standard` |
-| `env.expanduser` | `standard` |
-| `env.expandvars` | `standard` |
 | `env.len` | `safe` |
-| `env.popitem` | `standard` |
 | `env.read` | `safe` |
 | `env.snapshot` | `safe` |
 | `env.write` | `standard` |
@@ -99,7 +96,6 @@ This is the generated human projection of the canonical built-in host permission
 | `shutil.copyfile` | `standard` |
 | `shutil.copytree` | `standard` |
 | `shutil.move` | `standard` |
-| `shutil.which` | `safe` |
 | `signal.alarm` | `standard` |
 | `signal.pause` | `standard` |
 | `signal.raise` | `standard` |
@@ -192,22 +188,15 @@ This is the generated human projection of the canonical built-in host permission
 | `db.exec` | `db.write` | all | all | all | all |
 | `db.query` | `db.read` | all | all | all | all |
 | `env.clear` | `env.read`, `env.write` | all | all | all | all |
-| `env.contains` | `env.read` | all | all | all | all |
-| `env.expanduser` | `env.read` | all | all | all | all |
-| `env.expandvars` | `env.read` | all | all | all | all |
 | `env.get` | `env.read` | all | all | all | all |
 | `env.keys` | `env.read` | all | all | all | all |
-| `env.pop` | `env.read`, `env.write` | all | all | all | all |
-| `env.setdefault` | `env.read`, `env.write` | all | all | all | all |
 | `env.len` | `env.read` | all | all | all | all |
-| `env.popitem` | `env.read`, `env.write` | all | all | all | all |
 | `env.putenv` | `env.write` | all | all | all | all |
 | `env.set` | `env.write` | all | all | all | all |
 | `env.snapshot` | `env.read` | all | all | all | all |
 | `env.unset` | `env.write` | all | all | all | all |
 | `env.unsetenv` | `env.write` | all | all | all | all |
 | `ffi.bridge` | `python.bridge` | all | all | all | all |
-| `importlib.exec.extension` | `fs.read` | all | all | all | all |
 | `importlib.extension_loader_payload` | `fs.read` | all | all | all | all |
 | `importlib.filefinder.find_spec` | `fs.read` | all | all | all | all |
 | `importlib.find.in_path_payload` | `fs.read` | all | all | all | all |
@@ -215,7 +204,6 @@ This is the generated human projection of the canonical built-in host permission
 | `importlib.metadata.distributions_payload` | `fs.read` | all | all | all | all |
 | `importlib.metadata.entry_points_filter_payload` | `fs.read` | all | all | all | all |
 | `importlib.metadata.entry_points_payload` | `fs.read` | all | all | all | all |
-| `importlib.metadata.entry_points_select_payload` | `fs.read` | all | all | all | all |
 | `importlib.metadata.packages_distributions_payload` | `fs.read` | all | all | all | all |
 | `importlib.metadata.payload` | `fs.read` | all | all | all | all |
 | `importlib.metadata.record_payload` | `fs.read` | all | all | all | all |
@@ -262,7 +250,6 @@ This is the generated human projection of the canonical built-in host permission
 | `shutil.disk_usage` | `fs.read` | all | all | all | all |
 | `shutil.move` | `fs.read`, `fs.write` | all | all | all | all |
 | `shutil.rmtree` | `fs.write` | all | all | all | all |
-| `shutil.which` | `env.read`, `fs.read` | all | all | all | all |
 | `tempfile.cleanup` | `fs.write` | all | all | all | all |
 | `tempfile.mkdtemp` | `fs.write` | all | all | all | all |
 | `tempfile.mkstemp` | `fs.write` | all | all | all | all |
@@ -299,6 +286,7 @@ This is the generated human projection of the canonical built-in host permission
 | `os.path.getatime` | `fs.read` | all | all | all | all |
 | `os.path.getctime` | `fs.read` | all | all | all | all |
 | `os.path.samefile` | `fs.read` | all | all | all | all |
+| `os.fsync` | `fs.write` | `native` | all | all | all |
 | `os.dup2` | `fs.write` | `native` | all | all | all |
 | `os.lseek` | `fs.read` | `native` | all | all | all |
 | `os.ftruncate` | `fs.write` | `native` | `linux`, `macos` | all | all |
@@ -311,7 +299,6 @@ This is the generated human projection of the canonical built-in host permission
 | `os.utime` | `fs.write` | `native` | all | all | all |
 | `os.readlink_at` | `fs.read` | `native` | `linux`, `macos` | all | all |
 | `os.symlink_at` | `fs.write` | `native` | `linux`, `macos` | all | all |
-| `os.utime_at` | `fs.write` | `native` | all | all | all |
 | `os.sendfile` | `fs.read` | `native` | `linux`, `macos` | all | all |
 | `os.makedirs` | `fs.write` | all | all | all | all |
 | `pathlib.resolve` | `fs.read` | all | all | all | all |

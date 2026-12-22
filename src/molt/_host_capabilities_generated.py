@@ -15,10 +15,7 @@ class CapabilityId(StrEnum):
     DB_READ = "db.read"
     DB_WRITE = "db.write"
     ENV_CLEAR = "env.clear"
-    ENV_EXPANDUSER = "env.expanduser"
-    ENV_EXPANDVARS = "env.expandvars"
     ENV_LEN = "env.len"
-    ENV_POPITEM = "env.popitem"
     ENV_READ = "env.read"
     ENV_SNAPSHOT = "env.snapshot"
     ENV_WRITE = "env.write"
@@ -89,7 +86,6 @@ class CapabilityId(StrEnum):
     SHUTIL_COPYFILE = "shutil.copyfile"
     SHUTIL_COPYTREE = "shutil.copytree"
     SHUTIL_MOVE = "shutil.move"
-    SHUTIL_WHICH = "shutil.which"
     SIGNAL_ALARM = "signal.alarm"
     SIGNAL_PAUSE = "signal.pause"
     SIGNAL_RAISE = "signal.raise"
@@ -180,22 +176,15 @@ class OperationId(StrEnum):
     DB_EXEC = "db.exec"
     DB_QUERY = "db.query"
     ENV_CLEAR = "env.clear"
-    ENV_CONTAINS = "env.contains"
-    ENV_EXPANDUSER = "env.expanduser"
-    ENV_EXPANDVARS = "env.expandvars"
     ENV_GET = "env.get"
     ENV_KEYS = "env.keys"
-    ENV_POP = "env.pop"
-    ENV_SETDEFAULT = "env.setdefault"
     ENV_LEN = "env.len"
-    ENV_POPITEM = "env.popitem"
     ENV_PUTENV = "env.putenv"
     ENV_SET = "env.set"
     ENV_SNAPSHOT = "env.snapshot"
     ENV_UNSET = "env.unset"
     ENV_UNSETENV = "env.unsetenv"
     FFI_BRIDGE = "ffi.bridge"
-    IMPORTLIB_EXEC_EXTENSION = "importlib.exec.extension"
     IMPORTLIB_EXTENSION_LOADER_PAYLOAD = "importlib.extension_loader_payload"
     IMPORTLIB_FILEFINDER_FIND_SPEC = "importlib.filefinder.find_spec"
     IMPORTLIB_FIND_IN_PATH_PAYLOAD = "importlib.find.in_path_payload"
@@ -207,9 +196,6 @@ class OperationId(StrEnum):
         "importlib.metadata.entry_points_filter_payload"
     )
     IMPORTLIB_METADATA_ENTRY_POINTS_PAYLOAD = "importlib.metadata.entry_points_payload"
-    IMPORTLIB_METADATA_ENTRY_POINTS_SELECT_PAYLOAD = (
-        "importlib.metadata.entry_points_select_payload"
-    )
     IMPORTLIB_METADATA_PACKAGES_DISTRIBUTIONS_PAYLOAD = (
         "importlib.metadata.packages_distributions_payload"
     )
@@ -286,7 +272,6 @@ class OperationId(StrEnum):
     SHUTIL_DISK_USAGE = "shutil.disk_usage"
     SHUTIL_MOVE = "shutil.move"
     SHUTIL_RMTREE = "shutil.rmtree"
-    SHUTIL_WHICH = "shutil.which"
     TEMPFILE_CLEANUP = "tempfile.cleanup"
     TEMPFILE_MKDTEMP = "tempfile.mkdtemp"
     TEMPFILE_MKSTEMP = "tempfile.mkstemp"
@@ -323,6 +308,7 @@ class OperationId(StrEnum):
     OS_PATH_GETATIME = "os.path.getatime"
     OS_PATH_GETCTIME = "os.path.getctime"
     OS_PATH_SAMEFILE = "os.path.samefile"
+    OS_FSYNC = "os.fsync"
     OS_DUP2 = "os.dup2"
     OS_LSEEK = "os.lseek"
     OS_FTRUNCATE = "os.ftruncate"
@@ -335,7 +321,6 @@ class OperationId(StrEnum):
     OS_UTIME = "os.utime"
     OS_READLINK_AT = "os.readlink_at"
     OS_SYMLINK_AT = "os.symlink_at"
-    OS_UTIME_AT = "os.utime_at"
     OS_SENDFILE = "os.sendfile"
     OS_MAKEDIRS = "os.makedirs"
     PATHLIB_RESOLVE = "pathlib.resolve"
@@ -473,22 +458,15 @@ OPERATION_CAPABILITIES: Final[Mapping[OperationId, tuple[CapabilityId, ...]]] = 
             OperationId.DB_EXEC: (CapabilityId.DB_WRITE,),
             OperationId.DB_QUERY: (CapabilityId.DB_READ,),
             OperationId.ENV_CLEAR: (CapabilityId.ENV_READ, CapabilityId.ENV_WRITE),
-            OperationId.ENV_CONTAINS: (CapabilityId.ENV_READ,),
-            OperationId.ENV_EXPANDUSER: (CapabilityId.ENV_READ,),
-            OperationId.ENV_EXPANDVARS: (CapabilityId.ENV_READ,),
             OperationId.ENV_GET: (CapabilityId.ENV_READ,),
             OperationId.ENV_KEYS: (CapabilityId.ENV_READ,),
-            OperationId.ENV_POP: (CapabilityId.ENV_READ, CapabilityId.ENV_WRITE),
-            OperationId.ENV_SETDEFAULT: (CapabilityId.ENV_READ, CapabilityId.ENV_WRITE),
             OperationId.ENV_LEN: (CapabilityId.ENV_READ,),
-            OperationId.ENV_POPITEM: (CapabilityId.ENV_READ, CapabilityId.ENV_WRITE),
             OperationId.ENV_PUTENV: (CapabilityId.ENV_WRITE,),
             OperationId.ENV_SET: (CapabilityId.ENV_WRITE,),
             OperationId.ENV_SNAPSHOT: (CapabilityId.ENV_READ,),
             OperationId.ENV_UNSET: (CapabilityId.ENV_WRITE,),
             OperationId.ENV_UNSETENV: (CapabilityId.ENV_WRITE,),
             OperationId.FFI_BRIDGE: (CapabilityId.PYTHON_BRIDGE,),
-            OperationId.IMPORTLIB_EXEC_EXTENSION: (CapabilityId.FS_READ,),
             OperationId.IMPORTLIB_EXTENSION_LOADER_PAYLOAD: (CapabilityId.FS_READ,),
             OperationId.IMPORTLIB_FILEFINDER_FIND_SPEC: (CapabilityId.FS_READ,),
             OperationId.IMPORTLIB_FIND_IN_PATH_PAYLOAD: (CapabilityId.FS_READ,),
@@ -500,9 +478,6 @@ OPERATION_CAPABILITIES: Final[Mapping[OperationId, tuple[CapabilityId, ...]]] = 
                 CapabilityId.FS_READ,
             ),
             OperationId.IMPORTLIB_METADATA_ENTRY_POINTS_PAYLOAD: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_METADATA_ENTRY_POINTS_SELECT_PAYLOAD: (
                 CapabilityId.FS_READ,
             ),
             OperationId.IMPORTLIB_METADATA_PACKAGES_DISTRIBUTIONS_PAYLOAD: (
@@ -584,7 +559,6 @@ OPERATION_CAPABILITIES: Final[Mapping[OperationId, tuple[CapabilityId, ...]]] = 
             OperationId.SHUTIL_DISK_USAGE: (CapabilityId.FS_READ,),
             OperationId.SHUTIL_MOVE: (CapabilityId.FS_READ, CapabilityId.FS_WRITE),
             OperationId.SHUTIL_RMTREE: (CapabilityId.FS_WRITE,),
-            OperationId.SHUTIL_WHICH: (CapabilityId.ENV_READ, CapabilityId.FS_READ),
             OperationId.TEMPFILE_CLEANUP: (CapabilityId.FS_WRITE,),
             OperationId.TEMPFILE_MKDTEMP: (CapabilityId.FS_WRITE,),
             OperationId.TEMPFILE_MKSTEMP: (CapabilityId.FS_WRITE,),
@@ -627,6 +601,7 @@ OPERATION_CAPABILITIES: Final[Mapping[OperationId, tuple[CapabilityId, ...]]] = 
             OperationId.OS_PATH_GETATIME: (CapabilityId.FS_READ,),
             OperationId.OS_PATH_GETCTIME: (CapabilityId.FS_READ,),
             OperationId.OS_PATH_SAMEFILE: (CapabilityId.FS_READ,),
+            OperationId.OS_FSYNC: (CapabilityId.FS_WRITE,),
             OperationId.OS_DUP2: (CapabilityId.FS_WRITE,),
             OperationId.OS_LSEEK: (CapabilityId.FS_READ,),
             OperationId.OS_FTRUNCATE: (CapabilityId.FS_WRITE,),
@@ -639,7 +614,6 @@ OPERATION_CAPABILITIES: Final[Mapping[OperationId, tuple[CapabilityId, ...]]] = 
             OperationId.OS_UTIME: (CapabilityId.FS_WRITE,),
             OperationId.OS_READLINK_AT: (CapabilityId.FS_READ,),
             OperationId.OS_SYMLINK_AT: (CapabilityId.FS_WRITE,),
-            OperationId.OS_UTIME_AT: (CapabilityId.FS_WRITE,),
             OperationId.OS_SENDFILE: (CapabilityId.FS_READ,),
             OperationId.OS_MAKEDIRS: (CapabilityId.FS_WRITE,),
             OperationId.PATHLIB_RESOLVE: (CapabilityId.FS_READ,),
@@ -705,6 +679,7 @@ OPERATION_TARGETS: Final[Mapping[OperationId, tuple[str, ...]]] = MappingProxyTy
         OperationId.OS_GETLOADAVG: ("native",),
         OperationId.OS_UNAME: ("native",),
         OperationId.OS_UMASK: ("native",),
+        OperationId.OS_FSYNC: ("native",),
         OperationId.OS_DUP2: ("native",),
         OperationId.OS_LSEEK: ("native",),
         OperationId.OS_FTRUNCATE: ("native",),
@@ -716,7 +691,6 @@ OPERATION_TARGETS: Final[Mapping[OperationId, tuple[str, ...]]] = MappingProxyTy
         OperationId.OS_UTIME: ("native",),
         OperationId.OS_READLINK_AT: ("native",),
         OperationId.OS_SYMLINK_AT: ("native",),
-        OperationId.OS_UTIME_AT: ("native",),
         OperationId.OS_SENDFILE: ("native",),
         OperationId.PATHLIB_HARDLINK_TO: ("native",),
         OperationId.PATHLIB_OWNER: ("native",),
@@ -834,7 +808,6 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "os.listdir",
             "os.scandir",
             "os.walk",
-            "shutil.which",
             "time.wall",
         ),
         "standard": (
@@ -862,13 +835,9 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "os.listdir",
             "os.scandir",
             "os.walk",
-            "shutil.which",
             "time.wall",
             "env.write",
             "env.clear",
-            "env.popitem",
-            "env.expanduser",
-            "env.expandvars",
             "fs.write",
             "os.mkdir",
             "os.makedirs",
@@ -924,13 +893,9 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "os.listdir",
             "os.scandir",
             "os.walk",
-            "shutil.which",
             "time.wall",
             "env.write",
             "env.clear",
-            "env.popitem",
-            "env.expanduser",
-            "env.expandvars",
             "fs.write",
             "os.mkdir",
             "os.makedirs",

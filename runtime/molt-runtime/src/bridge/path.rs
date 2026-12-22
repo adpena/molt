@@ -169,3 +169,11 @@ pub fn path_read_link(_py: &CoreGilToken, path: &std::path::Path, bytes: bool) -
         }
     }
 }
+
+#[cfg(not(feature = "stdlib_path"))]
+pub fn alloc_dict_with_pairs(_py: &CoreGilToken, pairs: &[u64]) -> *mut u8 {
+    {
+        let py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
+        crate::alloc_dict_with_pairs(py, pairs)
+    }
+}

@@ -2103,6 +2103,9 @@ pub(crate) fn molt_sys_implementation_attached_body(
 
 pub(crate) fn molt_sys_flags_payload_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
+        if runtime_target_at_least(_py, 3, 13) {
+            molt_runtime_core::cpu_count_config::resolve_cpu_count_config();
+        }
         // The sequence fields plus every named non-sequence field any supported
         // target exposes; sys.py publishes the extras by target version.
         let keys_and_values: [(&[u8], i64); _] = [

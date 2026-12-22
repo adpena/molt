@@ -3,8 +3,11 @@
 #[cold]
 pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
-        "molt_os_open" => Some(crate::molt_os_open as *const ()),
-        "molt_os_open_flags" => Some(crate::molt_os_open_flags as *const ()),
+        "molt_os_open_at" => Some(crate::molt_os_open_at as *const ()),
+        "molt_os_unlink_at" => Some(crate::molt_os_unlink_at as *const ()),
+        "molt_os_create_environ" => Some(crate::molt_os_create_environ as *const ()),
+        "molt_os_clearenv" => Some(crate::molt_os_clearenv as *const ()),
+        "molt_os_exit" => Some(crate::molt_os_exit as *const ()),
         "molt_os_dup" => Some(crate::molt_os_dup as *const ()),
         "molt_os_close" => Some(crate::molt_os_close as *const ()),
         "molt_os_read" => Some(crate::molt_os_read as *const ()),
@@ -39,10 +42,11 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_os_devnull" => Some(crate::molt_os_devnull as *const ()),
         "molt_os_dup2" => Some(crate::molt_os_dup2 as *const ()),
         "molt_os_extsep" => Some(crate::molt_os_extsep as *const ()),
-        "molt_os_fdopen" => Some(crate::molt_os_fdopen as *const ()),
         "molt_os_ftruncate" => Some(crate::molt_os_ftruncate as *const ()),
         "molt_os_get_terminal_size" => Some(crate::molt_os_get_terminal_size as *const ()),
+        "molt_os_fsync" => Some(crate::molt_os_fsync as *const ()),
         "molt_os_getcwd" => Some(crate::molt_os_getcwd as *const ()),
+        "molt_os_getcwdb" => Some(crate::molt_os_getcwdb as *const ()),
         "molt_os_getegid" => Some(crate::molt_os_getegid as *const ()),
         "molt_os_geteuid" => Some(crate::molt_os_geteuid as *const ()),
         "molt_os_getgid" => Some(crate::molt_os_getgid as *const ()),
@@ -77,12 +81,13 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_os_setpgrp" => Some(crate::molt_os_setpgrp as *const ()),
         "molt_os_setsid" => Some(crate::molt_os_setsid as *const ()),
         "molt_os_symlink" => Some(crate::molt_os_symlink as *const ()),
+        "molt_os_posix_constants" => Some(crate::molt_os_posix_constants as *const ()),
+        "molt_os_strerror" => Some(crate::molt_os_strerror as *const ()),
         "molt_os_sysconf" => Some(crate::molt_os_sysconf as *const ()),
         "molt_os_sysconf_names" => Some(crate::molt_os_sysconf_names as *const ()),
         "molt_os_truncate" => Some(crate::molt_os_truncate as *const ()),
         "molt_os_umask" => Some(crate::molt_os_umask as *const ()),
         "molt_os_uname" => Some(crate::molt_os_uname as *const ()),
-        "molt_os_utime" => Some(crate::molt_os_utime as *const ()),
         "molt_os_waitpid" => Some(crate::molt_os_waitpid as *const ()),
         "molt_os_walk" => Some(crate::molt_os_walk as *const ()),
         "molt_os_wifexited" => Some(crate::molt_os_wifexited as *const ()),
@@ -91,6 +96,11 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_os_wtermsig" => Some(crate::molt_os_wtermsig as *const ()),
         "molt_os_wifstopped" => Some(crate::molt_os_wifstopped as *const ()),
         "molt_os_wstopsig" => Some(crate::molt_os_wstopsig as *const ()),
+        "molt_os_wifcontinued" => Some(crate::molt_os_wifcontinued as *const ()),
+        "molt_os_wcoredump" => Some(crate::molt_os_wcoredump as *const ()),
+        "molt_os_waitstatus_to_exitcode" => {
+            Some(crate::molt_os_waitstatus_to_exitcode as *const ())
+        }
         "molt_os_fspath" => Some(crate::molt_os_fspath as *const ()),
         "molt_os_makedirs" => Some(crate::molt_os_makedirs as *const ()),
         "molt_os_stat_result_type" => Some(crate::molt_os_stat_result_type as *const ()),

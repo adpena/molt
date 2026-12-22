@@ -15,8 +15,8 @@ use super::io::{
     glob_iter_alloc_object, glob_iter_new_state, glob_translate_text, path_abspath_text,
     path_as_uri_text, path_basename_text, path_dirname_text, path_from_bits,
     path_from_bits_with_flavor, path_glob_matches, path_isabs_text, path_match_text,
-    path_normpath_text, path_relpath_text, path_sep_char, path_splitext_text,
-    path_str_arg_from_bits, path_string_from_bits, path_value_with_flavor_from_bits,
+    path_relpath_text, path_sep_char, path_splitext_text, path_str_arg_from_bits,
+    path_string_from_bits, path_value_with_flavor_from_bits,
 };
 use crate::PyToken;
 use crate::audit::{AuditArgs, audit_capability_decision};
@@ -686,18 +686,11 @@ pub(crate) fn molt_path_splitext_attached_body(_py: &crate::PyToken<'_>, path_bi
 
 pub(crate) fn molt_path_normpath_attached_body(_py: &crate::PyToken<'_>, path_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let sep = path_sep_char();
-        let path = match path_string_from_bits(_py, path_bits) {
-            Ok(path) => path,
-            Err(bits) => return bits,
+        let (path, flavor) = match path_from_bits_with_flavor(_py, path_bits) {
+            Ok(input) => input,
+            Err(error) => return error,
         };
-        let out = path_normpath_text(&path, sep);
-        let ptr = alloc_string(_py, out.as_bytes());
-        if ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(ptr).bits()
-        }
+        super::io::path_result_bits(_py, &super::io::normalize_path(&path), flavor)
     })
 }
 
@@ -1819,14 +1812,8 @@ pub(crate) fn at_resolve_dir_fd(_py: &PyToken<'_>, dir_fd_bits: u64) -> Result<l
     if obj.is_none() {
         return Ok(libc::AT_FDCWD);
     }
-    match to_i64(obj) {
-        Some(fd) => Ok(fd as libc::c_int),
-        None => Err(raise_exception::<u64>(
-            _py,
-            BuiltinExc::TypeError,
-            "an integer is required",
-        )),
-    }
+    crate::builtins::numbers::index_c_int_from_obj(_py, dir_fd_bits)
+        .ok_or_else(|| MoltObject::none().bits())
 }
 
 /// Project the same canonical metadata value used by routed and descriptor queries.
@@ -2281,54 +2268,12 @@ pub(crate) fn molt_sys_getfilesystemencodeerrors_attached_body(_py: &crate::PyTo
     })
 }
 
-pub(crate) fn molt_os_open_flags_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let flags: &[i64] = &[
-            libc::O_RDONLY as i64,
-            libc::O_WRONLY as i64,
-            libc::O_RDWR as i64,
-            libc::O_APPEND as i64,
-            libc::O_CREAT as i64,
-            libc::O_TRUNC as i64,
-            libc::O_EXCL as i64,
-            #[cfg(any(unix, target_arch = "wasm32"))]
-            {
-                libc::O_NONBLOCK as i64
-            },
-            #[cfg(windows)]
-            {
-                0i64
-            },
-            #[cfg(all(not(windows), not(target_arch = "wasm32")))]
-            {
-                libc::O_CLOEXEC as i64
-            },
-            #[cfg(windows)]
-            {
-                libc::O_NOINHERIT as i64
-            },
-            #[cfg(target_arch = "wasm32")]
-            {
-                0i64
-            },
-        ];
-        let mut bits = Vec::with_capacity(flags.len());
-        for &f in flags {
-            bits.push(int_bits_from_i64(_py, f));
-        }
-        let ptr = alloc_tuple(_py, &bits);
-        if ptr.is_null() {
-            return MoltObject::none().bits();
-        }
-        MoltObject::from_ptr(ptr).bits()
-    })
-}
-
-pub(crate) fn molt_os_open_attached_body(
+pub(crate) fn molt_os_open_at_attached_body(
     _py: &crate::PyToken<'_>,
     path_bits: u64,
     flags_bits: u64,
     mode_bits: u64,
+    dir_fd_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let path = match path_from_bits(_py, path_bits) {
@@ -2339,9 +2284,26 @@ pub(crate) fn molt_os_open_attached_body(
         let Some(flags) = crate::builtins::numbers::index_c_int_from_obj(_py, flags_bits) else {
             return MoltObject::none().bits();
         };
+        // Creating or truncating a file writes, whatever the access mode says.
+        // The mode is a number on most targets and a bit set on WASI. Only an
+        // exact O_WRONLY skips the read grant; only an exact O_RDONLY skips the other.
+        let access = flags & (libc::O_RDONLY | libc::O_WRONLY | libc::O_RDWR);
+        let writes = access != libc::O_RDONLY || flags & (libc::O_CREAT | libc::O_TRUNC) != 0;
+        for (needed, capability) in [
+            (access != libc::O_WRONLY, crate::CapabilityId::FsRead),
+            (writes, crate::CapabilityId::FsWrite),
+        ] {
+            if needed && !has_capability(_py, capability) {
+                return raise_capability_denied(_py, capability);
+            }
+        }
         let Some(mode) = crate::builtins::numbers::index_c_int_from_obj(_py, mode_bits) else {
             return MoltObject::none().bits();
         };
+        #[cfg(not(unix))]
+        if !obj_from_bits(dir_fd_bits).is_none() {
+            return raise_os_error_errno::<u64>(_py, libc::ENOSYS as i64, "open");
+        }
         #[cfg(target_arch = "wasm32")]
         {
             raise_os_error_errno::<u64>(_py, libc::ENOSYS as i64, "open")
@@ -2361,7 +2323,16 @@ pub(crate) fn molt_os_open_attached_body(
                         );
                     }
                 };
-                libc::open(c_path.as_ptr(), flags as libc::c_int, mode as libc::c_uint)
+                let dir = match at_resolve_dir_fd(_py, dir_fd_bits) {
+                    Ok(dir) => dir,
+                    Err(error) => return error,
+                };
+                libc::openat(
+                    dir,
+                    c_path.as_ptr(),
+                    flags | libc::O_CLOEXEC,
+                    mode as libc::c_uint,
+                )
             };
             #[cfg(windows)]
             let rc = unsafe {
@@ -2386,6 +2357,50 @@ pub(crate) fn molt_os_open_attached_body(
                 return raise_os_error::<u64>(_py, err, "open");
             }
             int_bits_from_i64(_py, rc as i64)
+        }
+    })
+}
+
+pub(crate) fn molt_os_unlink_at_attached_body(
+    _py: &crate::PyToken<'_>,
+    path_bits: u64,
+    dir_fd_bits: u64,
+    directory_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        if !has_capability(py, crate::CapabilityId::FsWrite) {
+            return raise_capability_denied(py, crate::CapabilityId::FsWrite);
+        }
+        #[cfg(unix)]
+        {
+            let path = match path_from_bits(py, path_bits)
+                .and_then(|path| at_path_to_cstring(py, &path))
+            {
+                Ok(path) => path,
+                Err(error) => return error,
+            };
+            let dir = match at_resolve_dir_fd(py, dir_fd_bits) {
+                Ok(dir) => dir,
+                Err(error) => return error,
+            };
+            let directory = is_truthy(py, obj_from_bits(directory_bits));
+            if exception_pending(py) {
+                return MoltObject::none().bits();
+            }
+            let flags = if directory { libc::AT_REMOVEDIR } else { 0 };
+            if unsafe { libc::unlinkat(dir, path.as_ptr(), flags) } != 0 {
+                return raise_os_error::<u64>(
+                    py,
+                    std::io::Error::last_os_error(),
+                    if directory { "rmdir" } else { "unlink" },
+                );
+            }
+            MoltObject::none().bits()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path_bits, dir_fd_bits, directory_bits);
+            raise_os_error_errno::<u64>(py, libc::ENOSYS as i64, "unlink")
         }
     })
 }

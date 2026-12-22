@@ -34,6 +34,7 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_sys_platlibdir" => Some(crate::molt_sys_platlibdir as *const ()),
         "molt_sys_float_info" => Some(crate::molt_sys_float_info as *const ()),
         "molt_sys_int_info" => Some(crate::molt_sys_int_info as *const ()),
+        "molt_sys_get_cpu_count_config" => Some(crate::molt_sys_get_cpu_count_config as *const ()),
         "molt_sys_hash_info" => Some(crate::molt_sys_hash_info as *const ()),
         "molt_sys_thread_info" => Some(crate::molt_sys_thread_info as *const ()),
         "molt_sys_intern" => Some(crate::molt_sys_intern as *const ()),

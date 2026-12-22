@@ -920,6 +920,255 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "_remove_dead_weakref",
         "_weakref",
     ),
+    "molt_os_close": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "close", "close", "posix"
+    ),
+    "molt_os_dup": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "dup", "dup", "posix"
+    ),
+    "molt_os_isatty": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "isatty", "isatty", "posix"
+    ),
+    "molt_os_get_inheritable": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "get_inheritable",
+        "get_inheritable",
+        "posix",
+    ),
+    "molt_os_getcwd": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "getcwd", "getcwd", "posix"
+    ),
+    "molt_os_getuid": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "getuid", "getuid", "posix"
+    ),
+    "molt_os_geteuid": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "geteuid", "geteuid", "posix"
+    ),
+    "molt_os_getgid": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "getgid", "getgid", "posix"
+    ),
+    "molt_os_getegid": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "getegid", "getegid", "posix"
+    ),
+    "molt_os_getpid": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "getpid", "getpid", "posix"
+    ),
+    "molt_os_getppid": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "getppid", "getppid", "posix"
+    ),
+    "molt_os_getpgrp": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "getpgrp", "getpgrp", "posix"
+    ),
+    "molt_os_getlogin": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "getlogin", "getlogin", "posix"
+    ),
+    "molt_os_getloadavg": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "getloadavg", "getloadavg", "posix"
+    ),
+    "molt_os_pipe": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "pipe", "pipe", "posix"
+    ),
+    "molt_os_cpu_count": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "cpu_count", "cpu_count", "posix"
+    ),
+    "molt_sys_get_cpu_count_config": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_get_cpu_count_config",
+        "_get_cpu_count_config",
+        "sys",
+    ),
+    "molt_os_setsid": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "setsid", "setsid", "posix"
+    ),
+    "molt_os_setpgrp": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "setpgrp", "setpgrp", "posix"
+    ),
+    "molt_os_read": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "read", "read", "posix"
+    ),
+    "molt_os_write": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "write", "write", "posix"
+    ),
+    "molt_os_chdir": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "chdir", "chdir", "posix"
+    ),
+    "molt_os_urandom": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "urandom", "urandom", "posix"
+    ),
+    "molt_os_umask": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "umask", "umask", "posix"
+    ),
+    "molt_os_kill": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "kill", "kill", "posix"
+    ),
+    "molt_os_lseek": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "lseek", "lseek", "posix"
+    ),
+    "molt_os_set_inheritable": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "set_inheritable",
+        "set_inheritable",
+        "posix",
+    ),
+    "molt_os_waitpid": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "waitpid", "waitpid", "posix"
+    ),
+    "molt_os_ftruncate": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "ftruncate", "ftruncate", "posix"
+    ),
+    "molt_os_truncate": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "truncate", "truncate", "posix"
+    ),
+    "molt_os_sysconf": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "sysconf", "sysconf", "posix"
+    ),
+    "molt_os_wifexited": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "WIFEXITED", "WIFEXITED", "posix"
+    ),
+    "molt_os_wexitstatus": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "WEXITSTATUS",
+        "WEXITSTATUS",
+        "posix",
+    ),
+    "molt_os_wifsignaled": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "WIFSIGNALED",
+        "WIFSIGNALED",
+        "posix",
+    ),
+    "molt_os_wtermsig": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "WTERMSIG", "WTERMSIG", "posix"
+    ),
+    "molt_os_wifstopped": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "WIFSTOPPED", "WIFSTOPPED", "posix"
+    ),
+    "molt_os_wstopsig": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "WSTOPSIG", "WSTOPSIG", "posix"
+    ),
+    "molt_os_wifcontinued": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "WIFCONTINUED",
+        "WIFCONTINUED",
+        "posix",
+    ),
+    "molt_os_wcoredump": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "WCOREDUMP", "WCOREDUMP", "posix"
+    ),
+    "molt_os_waitstatus_to_exitcode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "waitstatus_to_exitcode",
+        "waitstatus_to_exitcode",
+        "posix",
+    ),
+    "molt_os_strerror": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "strerror", "strerror", "posix"
+    ),
+    "molt_os_getcwdb": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "getcwdb", "getcwdb", "posix"
+    ),
+    "molt_os_fsync": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "fsync", "fsync", "posix"
+    ),
+    "molt_os_dup2": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "dup2", "dup2", "posix"
+    ),
+    "molt_os_chmod": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "chmod", "chmod", "posix"
+    ),
+    "molt_os_utime_at": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "utime", "utime", "posix"
+    ),
+    "molt_os_sendfile": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "sendfile", "sendfile", "posix"
+    ),
+    "molt_os_fspath": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "fspath", "fspath", "posix"
+    ),
+    "molt_os_fstat": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "fstat", "fstat", "posix"
+    ),
+    "molt_os_open_at": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "open", "open", "posix"
+    ),
+    "molt_os_mkdir": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "mkdir", "mkdir", "posix"
+    ),
+    "molt_os_access": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "access", "access", "posix"
+    ),
+    "molt_os_readlink_at": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "readlink", "readlink", "posix"
+    ),
+    "molt_env_putenv": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "putenv", "putenv", "posix"
+    ),
+    "molt_env_unsetenv": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "unsetenv", "unsetenv", "posix"
+    ),
+    "molt_os_exit": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "_exit", "_exit", "posix"
+    ),
+    "molt_path_normpath": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_path_normpath",
+        "_path_normpath",
+        "posix",
+    ),
+    "molt_os_create_environ": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_create_environ",
+        "_create_environ",
+        "posix",
+    ),
+    "molt_os_clearenv": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "_clearenv", "_clearenv", "posix"
+    ),
+    "molt_os_stat": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "stat", "stat", "posix"
+    ),
+    "molt_os_lstat_at": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "lstat", "lstat", "posix"
+    ),
+    "molt_os_get_terminal_size": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "get_terminal_size",
+        "get_terminal_size",
+        "posix",
+    ),
+    "molt_os_uname": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "uname", "uname", "posix"
+    ),
+    "molt_os_listdir": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "listdir", "listdir", "posix"
+    ),
+    "molt_os_rmdir": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "rmdir", "rmdir", "posix"
+    ),
+    "molt_path_unlink": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "unlink", "unlink", "posix"
+    ),
+    "molt_os_rename": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "rename", "rename", "posix"
+    ),
+    "molt_os_replace": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "replace", "replace", "posix"
+    ),
+    "molt_os_link_at": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "link", "link", "posix"
+    ),
+    "molt_os_symlink_at": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "symlink", "symlink", "posix"
+    ),
+    "molt_os_scandir": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "scandir", "scandir", "posix"
+    ),
+    "molt_path_splitroot": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_path_splitroot_ex",
+        "_path_splitroot_ex",
+        "posix",
+    ),
 }
 
 # Public bindings whose call with exactly the intrinsic's positional arity is a
@@ -1106,6 +1355,27 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "_math_integer.perm": "molt_math_perm",
     "binascii.crc32": "molt_binascii_crc32",
     "select.poll": "molt_select_poll",
+    "posix.close": "molt_os_close",
+    "posix.dup": "molt_os_dup",
+    "posix.isatty": "molt_os_isatty",
+    "posix.get_inheritable": "molt_os_get_inheritable",
+    "posix.getcwd": "molt_os_getcwd",
+    "posix.getuid": "molt_os_getuid",
+    "posix.geteuid": "molt_os_geteuid",
+    "posix.getgid": "molt_os_getgid",
+    "posix.getegid": "molt_os_getegid",
+    "posix.getpid": "molt_os_getpid",
+    "posix.getppid": "molt_os_getppid",
+    "posix.getpgrp": "molt_os_getpgrp",
+    "posix.getlogin": "molt_os_getlogin",
+    "posix.getloadavg": "molt_os_getloadavg",
+    "posix.pipe": "molt_os_pipe",
+    "posix.cpu_count": "molt_os_cpu_count",
+    "sys._get_cpu_count_config": "molt_sys_get_cpu_count_config",
+    "posix.setsid": "molt_os_setsid",
+    "posix.setpgrp": "molt_os_setpgrp",
+    "posix._create_environ": "molt_os_create_environ",
+    "posix._clearenv": "molt_os_clearenv",
 }
 
 
@@ -1145,4 +1415,83 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
     "molt_weakref_remove_dead": PublicCallSignature(
         ("dct", "key"), (), (), (), (), None, None
     ),
+    "molt_os_read": PublicCallSignature(("fd", "length"), (), (), (), (), None, None),
+    "molt_os_write": PublicCallSignature(("fd", "data"), (), (), (), (), None, None),
+    "molt_os_chdir": PublicCallSignature((), ("path",), (), (), (), None, None),
+    "molt_os_urandom": PublicCallSignature(("size",), (), (), (), (), None, None),
+    "molt_os_umask": PublicCallSignature(("mask",), (), (), (), (), None, None),
+    "molt_os_kill": PublicCallSignature(("pid", "signal"), (), (), (), (), None, None),
+    "molt_os_lseek": PublicCallSignature(
+        ("fd", "position", "whence"), (), (), (), (), None, None
+    ),
+    "molt_os_set_inheritable": PublicCallSignature(
+        ("fd", "inheritable"), (), (), (), (), None, None
+    ),
+    "molt_os_waitpid": PublicCallSignature(
+        ("pid", "options"), (), (), (), (), None, None
+    ),
+    "molt_os_ftruncate": PublicCallSignature(
+        ("fd", "length"), (), (), (), (), None, None
+    ),
+    "molt_os_truncate": PublicCallSignature(
+        ("path", "length"), (), (), (), (), None, None
+    ),
+    "molt_os_sysconf": PublicCallSignature(("name",), (), (), (), (), None, None),
+    "molt_os_wifexited": PublicCallSignature(("status",), (), (), (), (), None, None),
+    "molt_os_wexitstatus": PublicCallSignature(("status",), (), (), (), (), None, None),
+    "molt_os_wifsignaled": PublicCallSignature(("status",), (), (), (), (), None, None),
+    "molt_os_wtermsig": PublicCallSignature(("status",), (), (), (), (), None, None),
+    "molt_os_wifstopped": PublicCallSignature(("status",), (), (), (), (), None, None),
+    "molt_os_wstopsig": PublicCallSignature(("status",), (), (), (), (), None, None),
+    "molt_os_wifcontinued": PublicCallSignature(
+        (), ("status",), (), (), (), None, None
+    ),
+    "molt_os_wcoredump": PublicCallSignature(("status",), (), (), (), (), None, None),
+    "molt_os_waitstatus_to_exitcode": PublicCallSignature(
+        (), ("status",), (), (), (), None, None
+    ),
+    "molt_os_strerror": PublicCallSignature(("code",), (), (), (), (), None, None),
+    "molt_os_getcwdb": PublicCallSignature((), (), (), (), (), None, None),
+    "molt_os_fsync": PublicCallSignature((), ("fd",), (), (), (), None, None),
+    "molt_os_dup2": PublicCallSignature(
+        (), ("fd", "fd2", "inheritable"), ("True",), (), (), None, None
+    ),
+    "molt_os_chmod": PublicCallSignature(
+        (),
+        ("path", "mode"),
+        (),
+        ("dir_fd", "follow_symlinks"),
+        ("None", "True"),
+        None,
+        None,
+    ),
+    "molt_os_sendfile": PublicCallSignature(
+        (), ("out_fd", "in_fd", "offset", "count"), (), (), (), None, None
+    ),
+    "molt_os_fspath": PublicCallSignature((), ("path",), (), (), (), None, None),
+    "molt_os_fstat": PublicCallSignature((), ("fd",), (), (), (), None, None),
+    "molt_os_open_at": PublicCallSignature(
+        (), ("path", "flags", "mode"), ("511",), ("dir_fd",), ("None",), None, None
+    ),
+    "molt_os_mkdir": PublicCallSignature(
+        (), ("path", "mode"), ("511",), ("dir_fd",), ("None",), None, None
+    ),
+    "molt_os_access": PublicCallSignature(
+        (),
+        ("path", "mode"),
+        (),
+        ("dir_fd", "effective_ids", "follow_symlinks"),
+        ("None", "False", "True"),
+        None,
+        None,
+    ),
+    "molt_os_readlink_at": PublicCallSignature(
+        (), ("path",), (), ("dir_fd",), ("None",), None, None
+    ),
+    "molt_env_putenv": PublicCallSignature(
+        ("name", "value"), (), (), (), (), None, None
+    ),
+    "molt_env_unsetenv": PublicCallSignature(("name",), (), (), (), (), None, None),
+    "molt_os_exit": PublicCallSignature((), ("status",), (), (), (), None, None),
+    "molt_path_normpath": PublicCallSignature((), ("path",), (), (), (), None, None),
 }

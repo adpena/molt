@@ -826,12 +826,13 @@ outputs = [
   "src/molt/_runtime_feature_gates.py",
   "runtime/molt-runtime/src/intrinsics/generated.rs",
   "runtime/molt-codegen-abi/src/runtime_roots_generated.rs",
+  "runtime/molt-runtime-path/src/posix_inventory_generated.rs",
 ]
 # The generator also writes a large family of per-module resolver files under
 # runtime/molt-runtime*/src/intrinsics_generated*/ ; those carry the standard
 # @generated header and are covered by the header-marker orphan scan + this
 # generator's own --check freshness, so they need not all be enumerated here.
-source = "runtime/molt-runtime/src/intrinsics/public_objects.toml + tools/public_objects.py + runtime/molt-runtime/src/intrinsics/manifest.pyi + tools/intrinsic_manifest.py + tools/generator_io.py + runtime/molt-runtime/src/intrinsics/categories.toml + runtime/molt-runtime/Cargo.toml + tools/wasm_abi_gen/intrinsic_availability.py + src/molt/_host_capabilities_generated.py + tools/gen_runtime_names.py + runtime/molt-ir/src/tir/runtime_names.toml"
+source = "runtime/molt-runtime/src/intrinsics/public_objects.toml + runtime/molt-runtime-path/src/posix_inventory.toml + tools/public_objects.py + runtime/molt-runtime/src/intrinsics/manifest.pyi + tools/intrinsic_manifest.py + tools/generator_io.py + runtime/molt-runtime/src/intrinsics/categories.toml + runtime/molt-runtime/Cargo.toml + tools/wasm_abi_gen/intrinsic_availability.py + src/molt/_host_capabilities_generated.py + tools/gen_runtime_names.py + runtime/molt-ir/src/tir/runtime_names.toml"
 upstream_generators = ["tools/gen_host_capabilities.py"]
 check_mode = true
 check_command = "tools/gen_intrinsics.py --check"

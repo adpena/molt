@@ -23,14 +23,35 @@ pub const SO_ACCEPTCONN: i32 = 30;
 pub const NI_MAXHOST: i32 = 1025;
 pub const NI_MAXSERV: i32 = 32;
 
-pub const O_RDONLY: i32 = 0;
-pub const O_WRONLY: i32 = 1;
-pub const O_RDWR: i32 = 2;
-pub const O_APPEND: i32 = 0x400;
-pub const O_CREAT: i32 = 0x40;
-pub const O_TRUNC: i32 = 0x200;
-pub const O_EXCL: i32 = 0x80;
-pub const O_NONBLOCK: i32 = 0x800;
+/// Declares the wasi-libc `open` flags once. Every wasm target publishes these
+/// numbers; where the `libc` crate knows them, the build checks each one.
+macro_rules! open_flags {
+    ($($name:ident = $value:expr;)*) => {
+        $(pub const $name: i32 = $value;)*
+        #[cfg(target_os = "wasi")]
+        const _: () = { $(assert!($name == libc::$name);)* };
+    };
+}
+open_flags! {
+    O_APPEND = 0x0001;
+    O_DSYNC = 0x0002;
+    O_NONBLOCK = 0x0004;
+    O_RSYNC = 0x0008;
+    O_SYNC = 0x0010;
+    O_CREAT = 0x1000;
+    O_DIRECTORY = 0x2000;
+    O_EXCL = 0x4000;
+    O_TRUNC = 0x8000;
+    O_NOFOLLOW = 0x0100_0000;
+    O_EXEC = 0x0200_0000;
+    O_RDONLY = 0x0400_0000;
+    O_SEARCH = 0x0800_0000;
+    O_WRONLY = 0x1000_0000;
+    O_RDWR = O_RDONLY | O_WRONLY;
+    O_ACCMODE = O_EXEC | O_RDWR | O_SEARCH;
+    O_CLOEXEC = 0;
+    O_NOCTTY = 0;
+}
 
 // fcntl commands and flags (Linux values for WASM compat).
 pub const F_GETFD: i32 = 1;

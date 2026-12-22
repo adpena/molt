@@ -559,8 +559,6 @@ fn environment_mapping<'a>(
     let _reset = std::mem::DropGuard::new((slot, initializing), |(slot, initializing)| {
         let _ = slot.compare_exchange(initializing, 0, Ordering::AcqRel, Ordering::Acquire);
     });
-    // The provider releases its process lock before any Python allocation.
-    let snapshot = process_env_snapshot();
     let dict = crate::object::builders::alloc_internal_dict(py);
     if dict.is_null() {
         return Err(MoltObject::none().bits());
@@ -571,7 +569,32 @@ fn environment_mapping<'a>(
             MoltObject::from_ptr(dict).bits(),
         )
     };
-    for (key, value) in snapshot {
+    fill_environment(py, dict)?;
+    if slot
+        .compare_exchange(
+            initializing,
+            root.bits(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return Err(raise_exception::<u64>(
+            py,
+            BuiltinExc::RuntimeError,
+            "environment mapping retired during initialization",
+        ));
+    }
+    let bits = root.into_bits(); // Published reference belongs to PlatformRuntimeState.
+    Ok(molt_runtime_core::OwnedRuntimeValue::retain(
+        py.core_token(),
+        bits,
+    ))
+}
+
+// Snapshotting releases the platform lock before any Python allocation.
+fn fill_environment(py: &PyToken<'_>, dict: *mut u8) -> Result<(), u64> {
+    for (key, value) in process_env_snapshot() {
         #[cfg(windows)]
         let (key_bits, value_bits) = {
             let key_bits = env_string_bits(py, &key);
@@ -617,26 +640,55 @@ fn environment_mapping<'a>(
                 .map_err(|()| MoltObject::none().bits())?;
         drop(displaced);
     }
-    if slot
-        .compare_exchange(
-            initializing,
-            root.bits(),
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .is_err()
-    {
-        return Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::RuntimeError,
-            "environment mapping retired during initialization",
-        ));
-    }
-    let bits = root.into_bits(); // Published reference belongs to PlatformRuntimeState.
-    Ok(molt_runtime_core::OwnedRuntimeValue::retain(
-        py.core_token(),
-        bits,
-    ))
+    Ok(())
+}
+
+pub(crate) fn molt_os_create_environ_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        if let Err(error) = require_operation::<u64>(py, OperationId::EnvSnapshot, AuditArgs::None)
+        {
+            return error;
+        }
+        let dict = crate::object::builders::alloc_dict_with_pairs(py, &[]);
+        if dict.is_null() {
+            return MoltObject::none().bits();
+        }
+        let owner = unsafe {
+            molt_runtime_core::OwnedRuntimeValue::from_owned_bits(
+                py.core_token(),
+                MoltObject::from_ptr(dict).bits(),
+            )
+        };
+        match fill_environment(py, dict) {
+            Ok(()) => owner.into_bits(),
+            Err(error) => error,
+        }
+    })
+}
+
+pub(crate) fn molt_os_clearenv_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        if let Err(error) = require_operation::<u64>(py, OperationId::EnvClear, AuditArgs::None) {
+            return error;
+        }
+        #[cfg(target_os = "linux")]
+        match molt_runtime_platform::env_support::process_env_clear() {
+            Ok(()) => MoltObject::none().bits(),
+            Err(error) => raise_environment_error(py, error),
+        }
+        #[cfg(not(target_os = "linux"))]
+        raise_os_error_errno::<u64>(py, libc::ENOSYS as i64, "clearenv")
+    })
+}
+
+pub(crate) fn molt_os_exit_attached_body(_py: &crate::PyToken<'_>, status_bits: u64) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let Some(status) = crate::builtins::numbers::index_c_int_from_obj(py, status_bits) else {
+            return MoltObject::none().bits();
+        };
+        // POSIX _exit skips interpreter teardown, atexit callbacks and stdio flushing.
+        unsafe { libc::_exit(status) }
+    })
 }
 
 pub(crate) fn molt_env_mapping_init_attached_body(_py: &crate::PyToken<'_>) -> u64 {

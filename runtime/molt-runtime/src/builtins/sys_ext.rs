@@ -892,6 +892,14 @@ pub(crate) fn current_int_max_str_digits(_py: &PyToken<'_>) -> usize {
         .max(0) as usize
 }
 
+/// `sys._get_cpu_count_config()` -> int
+pub(crate) fn molt_sys_get_cpu_count_config_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    MoltObject::from_int(i64::from(
+        molt_runtime_core::cpu_count_config::cpu_count_config(),
+    ))
+    .bits()
+}
+
 /// `sys.get_int_max_str_digits()` -> int
 pub(crate) fn molt_sys_get_int_max_str_digits_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {

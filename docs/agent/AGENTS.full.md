@@ -1383,7 +1383,6 @@ Molt uses a capability-based security model. Programs must have explicit capabil
 | `os.getpid` / `os.getppid` / `os.getuid` / `os.geteuid` / `os.getgid` / `os.getegid` | Process/user IDs | |
 | `os.getlogin` / `os.getpgrp` / `os.getloadavg` / `os.uname` | System info | |
 | `os.readlink` / `os.listdir` / `os.scandir` / `os.walk` | Directory traversal | |
-| `shutil.which` | Locate executable in PATH | |
 | `time.wall` | Wall-clock time | |
 
 **`standard` tier** (default for `molt run`) — Adds write operations.
@@ -1391,8 +1390,7 @@ Molt uses a capability-based security model. Programs must have explicit capabil
 | Capability | Description | Developer Notice |
 |-----------|-------------|-----------------|
 | *All `safe` capabilities* | | |
-| `env.write` / `env.clear` / `env.popitem` | Modify environment | Writes to process-local mirror only |
-| `env.expanduser` / `env.expandvars` | Expand `~` and `$VAR` | |
+| `env.write` / `env.clear` | Modify environment | Writes to process-local mirror only |
 | `fs.write` | Write/create files | **Creates/modifies files on disk** |
 | `os.mkdir` / `os.makedirs` | Create directories | |
 | `os.rmdir` / `os.removedirs` | Remove directories | **Destructive** |

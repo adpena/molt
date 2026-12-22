@@ -472,26 +472,32 @@ pub unsafe extern "C" fn molt_sys_getfilesystemencodeerrors(__context: u64) -> u
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_sys_getfilesystemencodeerrors_attached_body(_py)
 }
-#[unsafe(export_name = "molt_os_open_flags__molt_context_66fa900595616b00")]
+#[unsafe(export_name = "molt_os_open_at__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_os_open_flags(__context: u64) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_os_open_flags);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_os_open_flags_attached_body(_py)
-}
-#[unsafe(export_name = "molt_os_open__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_os_open(
+pub unsafe extern "C" fn molt_os_open_at(
     __context: u64,
     path_bits: u64,
     flags_bits: u64,
     mode_bits: u64,
+    dir_fd_bits: u64,
 ) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_os_open);
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_os_open_at);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_os_open_attached_body(_py, path_bits, flags_bits, mode_bits)
+    molt_os_open_at_attached_body(_py, path_bits, flags_bits, mode_bits, dir_fd_bits)
+}
+#[unsafe(export_name = "molt_os_unlink_at__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_os_unlink_at(
+    __context: u64,
+    path_bits: u64,
+    dir_fd_bits: u64,
+    directory_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_os_unlink_at);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_os_unlink_at_attached_body(_py, path_bits, dir_fd_bits, directory_bits)
 }
 #[unsafe(export_name = "molt_os_close__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
