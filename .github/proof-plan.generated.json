@@ -10380,6 +10380,8 @@
           "src/moltlib/**/*.py",
           "runtime/molt-runtime/src/intrinsics/manifest.pyi",
           "tools/check_stdlib_intrinsics.py",
+          "tools/finding_status.py",
+          "docs/agent/V1_HANDOFF_FINDINGS.md",
           "tools/stdlib_full_coverage_manifest.py",
           "tools/stdlib_module_union.py",
           "tools/stdlib_intrinsics_ratchet.json"

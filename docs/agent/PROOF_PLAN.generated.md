@@ -369,7 +369,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `frontend-ir-assembly` | 65 | 1 |
 | `build-output-identity` | 6 | 0 |
 | `backend-environment-contract` | 20 | 0 |
-| `stdlib-intrinsic-contracts` | 7 | 1 |
+| `stdlib-intrinsic-contracts` | 9 | 1 |
 | `host-capability-authority` | 10 | 0 |
 | `backend-protocol-schema-authority` | 13 | 1 |
 | `namespace-discovery-consumers` | 6 | 0 |
