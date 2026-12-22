@@ -57,6 +57,14 @@ class RetiredTest:
 
 
 @dataclass(frozen=True, slots=True)
+class ProviderCycle:
+    """A Molt stdlib provider that imports the pinned module importing it."""
+
+    provider: str
+    client: str
+
+
+@dataclass(frozen=True, slots=True)
 class FindingRow:
     """One ledger row and the state its section gives it."""
 
@@ -69,6 +77,7 @@ class FindingRow:
     evidence: str
     # A mechanism may retire while the rest of the finding remains open.
     retired_by_owner: tuple[RetiredTest, ...] = ()
+    provider_cycles: tuple[ProviderCycle, ...] = ()
 
 
 class FamilyStratum(StrEnum):
@@ -417,6 +426,12 @@ def project(text: str) -> FindingStatus:
                         r"(?: renamed to `([^`]+::[^`]+)` with the same assertions"
                         r"| deleted with `([^`]+)`)?",
                         evidence,
+                    )
+                ),
+                provider_cycles=tuple(
+                    ProviderCycle(*match.groups())
+                    for match in re.finditer(
+                        r"provider-cycle `([\w.]+)` with `([\w.]+)`", line
                     )
                 ),
             )

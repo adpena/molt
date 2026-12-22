@@ -9,6 +9,7 @@ import runpy
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
+from operator import attrgetter
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = ROOT / "src"
 
 
+from tools import finding_status  # noqa: E402
 from molt.compiler_analysis.python_import_scan import (  # noqa: E402
     module_init_import_candidates,
 )
@@ -66,43 +68,8 @@ AUDIT_DOC = (
 )
 STDLIB_UNION_BASELINE = ROOT / "tools" / "stdlib_module_union.py"
 INTRINSIC_PARTIAL_RATCHET = ROOT / "tools" / "stdlib_intrinsics_ratchet.json"
+FINDINGS_LEDGER = ROOT / finding_status.LEDGER_PATH
 STDLIB_FULL_COVERAGE_MANIFEST = ROOT / "tools" / "stdlib_full_coverage_manifest.py"
-
-# Providers on main whose import reaches a pinned client that imports them back.
-# Each is an open defect of its ledger row. A provider missing here fails the
-# audit, and so does an entry whose cycle is gone.
-OPEN_PROVIDER_CYCLES: dict[str, frozenset[str]] = {
-    "HF-1336": frozenset(
-        {
-            "_ast",
-            "_blake2",
-            "_bz2",
-            "_codecs",
-            "_csv",
-            "_ctypes",
-            "_datetime",
-            "_decimal",
-            "_elementtree",
-            "_frozen_importlib_external",
-            "_hashlib",
-            "_heapq",
-            "_hmac",
-            "_lzma",
-            "_md5",
-            "_pickle",
-            "_random",
-            "_sha1",
-            "_sha2",
-            "_sha3",
-            "_socket",
-            "_ssl",
-            "_struct",
-            "_tokenize",
-            "_types",
-            "_zoneinfo",
-        }
-    ),
-}
 
 MANIFEST_INTRINSIC_RE = re.compile(r"^def\s+(molt_[a-zA-Z0-9_]+)\(")
 
@@ -1363,32 +1330,41 @@ def _run_audit(args: argparse.Namespace) -> int:
                 messages.append(f"- {rel}:{line}: discards `{name}`")
 
     provider_cycles, unread_cycle_sources = _all_provider_cycles()
-    open_cycles = {
-        module: finding
-        for finding, modules in OPEN_PROVIDER_CYCLES.items()
-        for module in modules
+    found_cycles = {
+        finding_status.ProviderCycle(cycle.provider, cycle.client): cycle
+        for cycle in provider_cycles.values()
     }
-    if provider_cycles.keys() - open_cycles.keys():
+    ledger = finding_status.project(FINDINGS_LEDGER.read_text(encoding="utf-8"))
+    open_cycles = {
+        cycle: row.key
+        for row in ledger.rows
+        if row.state == finding_status.STATE_OPEN
+        for cycle in row.provider_cycles
+    }
+    by_provider = attrgetter("provider", "client")
+    if found_cycles.keys() - open_cycles.keys():
         messages = diagnostics.setdefault("provider-cycles", [])
         messages.append(
             "stdlib intrinsics lint failed: a provider imports its own client "
             "(implement the C module's names in the provider)"
         )
-        for module in sorted(provider_cycles.keys() - open_cycles.keys()):
-            messages.append(f"- {provider_cycles[module]}")
-    if open_cycles.keys() - provider_cycles.keys():
+        for pair in sorted(found_cycles.keys() - open_cycles.keys(), key=by_provider):
+            messages.append(f"- {found_cycles[pair]}")
+    if open_cycles.keys() - found_cycles.keys():
         messages = diagnostics.setdefault("stale-provider-cycles", [])
         messages.append(
-            "stdlib intrinsics lint failed: OPEN_PROVIDER_CYCLES names a provider "
-            "without a cycle; delete the entry"
+            "stdlib intrinsics lint failed: a findings ledger row names a provider "
+            "cycle that is gone; delete the entry"
         )
-        for module in sorted(open_cycles.keys() - provider_cycles.keys()):
-            messages.append(f"- {module} ({open_cycles[module]})")
-    known_cycles = sorted(open_cycles.keys() & provider_cycles.keys())
+        for pair in sorted(open_cycles.keys() - found_cycles.keys(), key=by_provider):
+            messages.append(
+                f"- {open_cycles[pair]}: `{pair.provider}` with `{pair.client}`"
+            )
+    known_cycles = sorted(open_cycles.keys() & found_cycles.keys(), key=by_provider)
     if known_cycles:
         print(f"Open defects, provider import cycles: {len(known_cycles)}")
-        for module in known_cycles:
-            print(f"- {open_cycles[module]}: {provider_cycles[module]}")
+        for pair in known_cycles:
+            print(f"- {open_cycles[pair]}: {found_cycles[pair]}")
     for short, modules in unread_cycle_sources.items():
         print(
             f"Provider cycle scan could not read CPython {short} grammar: "
@@ -1610,8 +1586,8 @@ def _run_audit(args: argparse.Namespace) -> int:
             for path, name in sorted(set(missing_intrinsics))
         ],
         "open_provider_cycles": [
-            {"finding": open_cycles[module], "cycle": str(provider_cycles[module])}
-            for module in known_cycles
+            {"finding": open_cycles[pair], "cycle": str(found_cycles[pair])}
+            for pair in known_cycles
         ],
         "bootstrap_failures": sorted(set(bootstrap_failures)),
         "unknown_strict_roots": unknown_strict_roots,

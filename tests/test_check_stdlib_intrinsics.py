@@ -115,7 +115,9 @@ def _private_build_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("MOLT_BUILD_STATE_DIR", str(tmp_path / "build-state"))
     # Tests model synthetic unions; the real declaration names real modules.
     monkeypatch.setattr(check_stdlib_intrinsics, "UNPROVIDED", frozenset())
-    monkeypatch.setattr(check_stdlib_intrinsics, "OPEN_PROVIDER_CYCLES", {})
+    ledger = tmp_path / "ledger.md"
+    ledger.write_text("", encoding="utf-8")
+    monkeypatch.setattr(check_stdlib_intrinsics, "FINDINGS_LEDGER", ledger)
 
 
 @pytest.mark.parametrize(
@@ -242,8 +244,9 @@ def test_provider_that_imports_its_own_client_is_refused(
     monkeypatch.setattr(module, "MOLTLIB_ROOT", tmp_path / "moltlib")
     monkeypatch.setattr(module, "AUDIT_DOC", tmp_path / "audit.md")
     if listed:
-        monkeypatch.setattr(
-            module, "OPEN_PROVIDER_CYCLES", {"HF-1336": frozenset({"_pair"})}
+        module.FINDINGS_LEDGER.write_text(
+            "| HF-1336 | Defect. | provider-cycle `_pair` with `pair` | Next. |\n",
+            encoding="utf-8",
         )
     own_sources = module._provider_sources
 
