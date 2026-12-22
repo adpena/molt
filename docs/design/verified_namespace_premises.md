@@ -6,6 +6,70 @@ HF-226 owns the namespace contract. The [compiler pipeline](rust_compiler_pipeli
 owns the migration of these facts through discovery to call binding (HF-900,
 HF-938, HF-981 and HF-908). The results below describe the revisions measured.
 
+## Discovery contract
+
+For a pinned target, entry, provider order and declared roots, discovery gives the
+import resolver the modules to load, gives lowering the callable bodies and
+initializers that can execute, and gives binding analysis the writers that can
+invalidate each fact. A selected import preserves module initialization, failure
+and publication order. Selecting a function value preserves its creation effects.
+An invocation needs an executable body even when it arrives through a descriptor,
+a decorator, a callback or a runtime entry.
+
+A module is dead only if no reachable operation needs its initialization, exports
+or identity. A body is dead only if no reachable invocation or observable escape
+can use it. Both claims require a settled graph that includes the effects of every
+possible writer. An unknown key ranges over every member of its possible owners.
+A changed provider, binding, receiver or writer invalidates dependent answers.
+Cycles still awaiting an answer cannot establish absence.
+
+The following changes distill these rules. Each row names the previous assumption
+or repeated work it displaces. The explicit-root test and Python lowering policy
+are unchanged.
+
+| Change | Rule and work removed |
+| --- | --- |
+| Finite names | Carry the proved set to each reader. Drop the widening of every multi-name read to all members. |
+| Binding plans | Reuse the same scope bindings and carry settled demand through provider waves. Stop rebuilding identical binding plans for each visit. |
+| Imported values | Join stored fields with reached readers, including mapping aliases. Drop the assumption that an imported module exposes all fields on every use. |
+| Namespace effects | Separate storing into a mapping from observing its contents. Drop publication of operands for calls proved inert. |
+| Class and decorator activation | Follow the actual operand and invocation. Drop activation of wrapped bodies solely because a wrapper was created. |
+| Frame writers | Reopen the facts a reachable writer can change. Drop unconditional closure of class locals across callbacks on older targets. |
+| Intrinsic reads | Declare the member read by a class consumer in the identity catalog. Drop an opaque escape of every class value for a proved read. |
+| Source metaclasses | Check the forwarding path and namespace effects. Drop the assumption that all class creation runs arbitrary code. Recursive proof requests stay open. |
+| Projected calls | Follow arguments to reached callbacks and writes. Drop the inference that reading a code object's type replaces code. |
+| Reachability table | Check required and excluded edges separately. Replace the single mismatch count so excess work cannot hide a missing invocation. |
+| Performance lock | Separate results taken with different namespace semantics. No discovery rule changes. |
+
+The runtime descriptor rule already on main demands reduction providers such as
+`copyreg` at reachable operations. Registering a method alone cannot justify a
+module root. This rule belongs to the ABI producer.
+
+### Reusing the standard library
+
+A prior ARM build of `import importlib` on the combined experimental tree took
+181 s. Held compilation used 95.9 s, backend preparation 46.0 s including a runtime
+rebuild, discovery 26.1 s and lowering 8.1 s. These are costs to investigate.
+The isolated changes above have their own measurement obligation.
+
+First stop sending bodies with no executable demand to the held compiler. Count
+selected modules, demanded bodies, bodies actually compiled and emitted objects
+separately. Then reuse one standard-library solve across applications. Keep
+provider and target facts with the library and retain explicit dependencies on
+application writers, import order and callbacks. At application binding, reopen
+only affected facts. Reuse compiled objects only for unchanged bindings, ABI,
+layout, effects and toolchain. Reuse the separately keyed runtime product during
+backend preparation. A cold run and a second application must show which solves,
+compilations and runtime builds ceased. This reuse is still unimplemented.
+
+A design cost today is the operation-wide set of open demands. Losing the owner
+of one value there expands unrelated receivers and can restart the whole solve.
+Retaining owner and writer dependencies at that boundary now requires changing
+the demand join and its invalidation tests. Persisting the coarse answer first
+would also require changing the stored summary, invalidating cached objects and
+migrating every reuse reader. Prove the narrower dependency before publishing a
+reusable summary.
+
 ## Problem
 
 By default the binding flow (`src/molt/compiler_analysis/python_binding_flow.py`) assumes that any callback
