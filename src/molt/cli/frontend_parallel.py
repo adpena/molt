@@ -18,7 +18,7 @@ from molt.cli.models import (
     _FrontendParallelLayerState,
 )
 from molt.cli.module_source import _ModuleSourceCatalog
-from molt.cli.module_stdlib_policy import _looks_like_stdlib_module_name
+from molt.compiler_analysis.python_imports import ModuleSourceRole
 from molt import host_capacity
 
 if TYPE_CHECKING:
@@ -218,7 +218,7 @@ def _choose_frontend_parallel_layer_workers(
     module_graph: Mapping[str, Path] | None = None,
     module_deps: dict[str, set[str]],
     module_costs: Mapping[str, float] | None = None,
-    stdlib_like_by_module: Mapping[str, bool] | None = None,
+    module_source_role_by_module: Mapping[str, ModuleSourceRole],
     max_workers: int,
     min_modules: int,
     min_predicted_cost: float,
@@ -247,13 +247,7 @@ def _choose_frontend_parallel_layer_workers(
                 module_graph=module_graph,
             )
     stdlib_candidates = sum(
-        1
-        for name in candidates
-        if (
-            stdlib_like_by_module[name]
-            if stdlib_like_by_module is not None and name in stdlib_like_by_module
-            else _looks_like_stdlib_module_name(name)
-        )
+        module_source_role_by_module[name] == "stdlib" for name in candidates
     )
     effective_min_predicted_cost = float(min_predicted_cost)
     if stdlib_candidates > 0:
@@ -512,7 +506,7 @@ def _frontend_layer_plan(
     module_graph: Mapping[str, Path],
     module_deps: dict[str, set[str]],
     frontend_module_costs: Mapping[str, float],
-    stdlib_like_by_module: Mapping[str, bool],
+    module_source_role_by_module: Mapping[str, ModuleSourceRole],
     frontend_parallel_config: _FrontendParallelConfig,
     parallel_pool_usable: bool,
     scc_serial_modules: frozenset[str] = frozenset(),
@@ -532,7 +526,7 @@ def _frontend_layer_plan(
         module_graph=module_graph,
         module_deps=module_deps,
         module_costs=frontend_module_costs,
-        stdlib_like_by_module=stdlib_like_by_module,
+        module_source_role_by_module=module_source_role_by_module,
         max_workers=frontend_parallel_config.workers,
         min_modules=frontend_parallel_config.min_modules,
         min_predicted_cost=frontend_parallel_config.min_predicted_cost,
@@ -583,14 +577,14 @@ def _frontend_layer_static_metrics(
     module_names: Sequence[str],
     *,
     frontend_module_costs: Mapping[str, float],
-    stdlib_like_by_module: Mapping[str, bool],
+    module_source_role_by_module: Mapping[str, ModuleSourceRole],
 ) -> _FrontendLayerStaticMetrics:
     return _FrontendLayerStaticMetrics(
         predicted_cost_total=sum(
             frontend_module_costs.get(name, 0.0) for name in module_names
         ),
         stdlib_candidates=sum(
-            1 for name in module_names if stdlib_like_by_module.get(name, False)
+            module_source_role_by_module[name] == "stdlib" for name in module_names
         ),
     )
 
@@ -701,14 +695,14 @@ def _append_frontend_serial_disabled_layer_detail(
     module_order: Sequence[str],
     serial_layer_state: _FrontendParallelLayerState,
     frontend_module_costs: Mapping[str, float],
-    stdlib_like_by_module: Mapping[str, bool],
+    module_source_role_by_module: Mapping[str, ModuleSourceRole],
     frontend_parallel_config: _FrontendParallelConfig,
     serial_layer_started_ns: int,
 ) -> None:
     serial_static_metrics = _frontend_layer_static_metrics(
         module_order,
         frontend_module_costs=frontend_module_costs,
-        stdlib_like_by_module=stdlib_like_by_module,
+        module_source_role_by_module=module_source_role_by_module,
     )
     _append_frontend_parallel_layer_detail(
         frontend_parallel_layers,

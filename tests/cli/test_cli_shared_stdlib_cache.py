@@ -618,8 +618,7 @@ def test_backend_code_reuse_keeps_final_runtime_policies_distinct(
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module={"sys": True},
-        module_source_role_by_module={},
+        module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
     )
@@ -760,8 +759,7 @@ def test_prepare_backend_cache_setup_reuses_cache_fingerprints_for_backend_keys(
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module={"sys": True},
-        module_source_role_by_module={},
+        module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
     )
@@ -869,8 +867,7 @@ def test_prepare_backend_cache_setup_custodies_free_threaded_mode_end_to_end(
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module={"sys": True},
-        module_source_role_by_module={},
+        module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
     )
@@ -975,8 +972,7 @@ def test_prepare_backend_cache_setup_caches_stdlib_key_material(
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module={"sys": True},
-        module_source_role_by_module={},
+        module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
     )
@@ -1066,8 +1062,7 @@ def test_prepare_backend_cache_setup_encodes_each_function_once(
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module={"sys": True},
-        module_source_role_by_module={},
+        module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
     )
@@ -1163,8 +1158,7 @@ def test_prepare_backend_cache_setup_uses_verified_backend_compiler_fingerprint(
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module={"sys": True},
-        module_source_role_by_module={},
+        module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
     )

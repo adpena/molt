@@ -70,7 +70,6 @@ from molt.cli.module_graph import (
 from molt.cli.module_dependencies import _reverse_module_dependencies
 from molt.cli.python_import_topology import PythonImportTopology
 from molt.cli.runtime_features import runtime_normal_none_intrinsics
-from molt.cli.module_stdlib_policy import _build_stdlib_like_module_flags
 from molt.cli.module_source import (
     PythonSourceChangedError,
     _ModuleSourceCatalog,
@@ -147,7 +146,6 @@ class _PreparedFrontendLoweringConfig:
     scoped_lowering_inputs: _ScopedLoweringInputs
     module_graph_metadata: _ModuleGraphMetadata
     frontend_module_costs: Mapping[str, float]
-    stdlib_like_by_module: Mapping[str, bool]
     enable_phi: bool
     module_chunk_max_ops: int
     module_chunking: bool
@@ -460,13 +458,9 @@ def _prepare_frontend_lowering_config(
             module_deps=analysis.module_deps,
         )
     )
-    stdlib_like_by_module = MappingProxyType(
-        _build_stdlib_like_module_flags(module_graph)
-    )
     module_graph_metadata = replace(
         analysis.module_graph_metadata,
         frontend_module_costs=frontend_module_costs,
-        stdlib_like_by_module=stdlib_like_by_module,
     )
 
     enable_phi = True
@@ -503,7 +497,6 @@ def _prepare_frontend_lowering_config(
         scoped_lowering_inputs=scoped_lowering_inputs,
         module_graph_metadata=module_graph_metadata,
         frontend_module_costs=frontend_module_costs,
-        stdlib_like_by_module=stdlib_like_by_module,
         enable_phi=enable_phi,
         module_chunk_max_ops=module_chunk_max_ops,
         module_chunking=module_chunking,
@@ -1148,7 +1141,6 @@ def _prepare_frontend_pipeline(
         module_chunking=prepared_frontend_lowering_config.module_chunking,
         scoped_lowering_inputs=prepared_frontend_lowering_config.scoped_lowering_inputs,
         frontend_module_costs=prepared_frontend_lowering_config.frontend_module_costs,
-        stdlib_like_by_module=prepared_frontend_lowering_config.stdlib_like_by_module,
         known_classes=prepared_frontend_lowering_config.known_classes,
         frontend_phase_timeout=prepared_build_config.frontend_phase_timeout,
         record_frontend_timing=record_frontend_timing,

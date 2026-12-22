@@ -9,16 +9,12 @@ from molt.cli import module_graph
 from molt.cli import module_stdlib_policy
 
 _MODULE_STDLIB_POLICY_NAMES = (
-    "_build_stdlib_like_module_flags",
     "_core_stdlib_module_names",
-    "_looks_like_stdlib_module_name",
     "_stdlib_allowlist",
 )
 
 _MODULE_STDLIB_POLICY_DEFINITIONS = (
-    "def _build_stdlib_like_module_flags(",
     "def _core_stdlib_module_names(",
-    "def _looks_like_stdlib_module_name(",
     "def _stdlib_allowlist(",
 )
 

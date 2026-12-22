@@ -190,11 +190,6 @@ def _build_module_graph_metadata(
             module_graph=module_graph,
             module_deps=module_deps,
         )
-    stdlib_like_by_module = (
-        _module_stdlib_policy._build_stdlib_like_module_flags(module_graph)
-        if module_deps is not None
-        else None
-    )
     # This is source-provider provenance, not a module-name classification or
     # a target-runtime filesystem root. Reuse the resolved compile source role
     # everywhere downstream, including cache identities and registry flags.
@@ -232,11 +227,6 @@ def _build_module_graph_metadata(
         frontend_module_costs=(
             MappingProxyType(frontend_module_costs)
             if frontend_module_costs is not None
-            else None
-        ),
-        stdlib_like_by_module=(
-            MappingProxyType(stdlib_like_by_module)
-            if stdlib_like_by_module is not None
             else None
         ),
     )

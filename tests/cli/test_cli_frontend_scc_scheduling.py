@@ -34,6 +34,7 @@ from molt.cli.models import (
     _FrontendParallelLayerState,
 )
 from molt.cli.module_resolution import _stdlib_root_path
+from molt.compiler_analysis.python_imports import ModuleSourceRole
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
@@ -83,7 +84,7 @@ def test_a1_layer_plan_forces_serial_for_scc_unit_but_parallel_for_peers(
         "e": set(),
     }
     costs = {name: 100000.0 for name in module_graph}
-    stdlib_like = {name: False for name in module_graph}
+    roles: dict[str, ModuleSourceRole] = dict.fromkeys(module_graph, "user")
     catalog = _ModuleSourceCatalog(leases={})
     config = cli_frontend_parallel._resolve_frontend_parallel_config(
         module_count=len(module_graph),
@@ -99,7 +100,7 @@ def test_a1_layer_plan_forces_serial_for_scc_unit_but_parallel_for_peers(
         module_graph=module_graph,
         module_deps=module_deps,
         frontend_module_costs=costs,
-        stdlib_like_by_module=stdlib_like,
+        module_source_role_by_module=roles,
         frontend_parallel_config=config,
         parallel_pool_usable=True,
         scc_serial_modules=scc_serial_modules,
@@ -118,7 +119,7 @@ def test_a1_layer_plan_forces_serial_for_scc_unit_but_parallel_for_peers(
         module_graph=module_graph,
         module_deps=module_deps,
         frontend_module_costs=costs,
-        stdlib_like_by_module=stdlib_like,
+        module_source_role_by_module=roles,
         frontend_parallel_config=config,
         parallel_pool_usable=True,
         scc_serial_modules=scc_serial_modules,
@@ -283,7 +284,6 @@ def _make_execution_context(
         module_chunking=False,
         scoped_lowering_inputs=None,
         frontend_module_costs={name: 1.0 for name in names},
-        stdlib_like_by_module={name: False for name in names},
         known_classes={},
         target_python=None,
         target_sys_platform=None,

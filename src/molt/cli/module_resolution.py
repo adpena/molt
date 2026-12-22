@@ -28,7 +28,6 @@ from molt.cli.env_paths import (
     _vendor_roots,
     _venv_site_packages,
 )
-from molt.cli.project_roots import _is_path_within
 from molt.cli.syntax_facts import SyntaxFactsTable, default_syntax_facts_table
 from molt.logical_source_paths import ToolchainPackageRoot
 
@@ -692,12 +691,6 @@ def _runtime_owned_module_roots(stdlib_root: Path | None = None) -> tuple[Path, 
         stdlib_root,
         package_root / "gpu",
         package_root / "lib",
-    )
-
-
-def _is_runtime_owned_module_path(module_path: Path) -> bool:
-    return any(
-        _is_path_within(module_path, root) for root in _runtime_owned_module_roots()
     )
 
 

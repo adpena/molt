@@ -110,7 +110,6 @@ class _FrontendLayerExecutionContext:
     module_chunking: bool
     scoped_lowering_inputs: "_ScopedLoweringInputs | None"
     frontend_module_costs: Mapping[str, float]
-    stdlib_like_by_module: Mapping[str, bool]
     known_classes: Mapping[ClassId, ClassModel]
     target_python: TargetPythonVersion
     target_sys_platform: str | None
@@ -163,7 +162,6 @@ def _prepare_frontend_execution(
     module_chunking: bool,
     scoped_lowering_inputs: _ScopedLoweringInputs,
     frontend_module_costs: Mapping[str, float],
-    stdlib_like_by_module: Mapping[str, bool],
     known_classes: dict[ClassId, ClassModel],
     frontend_phase_timeout: float | None,
     record_frontend_timing: Callable[..., None],
@@ -205,7 +203,6 @@ def _prepare_frontend_execution(
         module_chunking=module_chunking,
         scoped_lowering_inputs=scoped_lowering_inputs,
         frontend_module_costs=frontend_module_costs,
-        stdlib_like_by_module=stdlib_like_by_module,
         known_classes=known_classes,
         target_python=target_python,
         target_sys_platform=target_sys_platform,
@@ -425,7 +422,9 @@ def _run_frontend_serial_disabled_layers(
         module_order=module_order,
         serial_layer_state=serial_layer_state,
         frontend_module_costs=execution_context.frontend_module_costs,
-        stdlib_like_by_module=execution_context.stdlib_like_by_module,
+        module_source_role_by_module=(
+            execution_context.module_graph_metadata.module_source_role_by_module
+        ),
         frontend_parallel_config=frontend_parallel_config,
         serial_layer_started_ns=serial_layer_started_ns,
     )
@@ -868,7 +867,9 @@ def _run_frontend_layer(
         module_graph=execution_context.module_graph,
         module_deps=execution_context.module_deps,
         frontend_module_costs=execution_context.frontend_module_costs,
-        stdlib_like_by_module=execution_context.stdlib_like_by_module,
+        module_source_role_by_module=(
+            execution_context.module_graph_metadata.module_source_role_by_module
+        ),
         frontend_parallel_config=frontend_parallel_config,
         parallel_pool_usable=parallel_pool_usable,
         scc_serial_modules=execution_context.scc_serial_modules,

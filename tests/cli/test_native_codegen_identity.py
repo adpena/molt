@@ -120,8 +120,7 @@ def test_effective_cpu_features_separate_all_outer_native_cache_keys(
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module={"sys": True},
-        module_source_role_by_module={},
+        module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
     )

@@ -24,7 +24,6 @@ import pytest
 _MODULE_RESOLUTION_NAMES = (
     "_ModuleResolutionCache",
     "_case_exact_file",
-    "_is_runtime_owned_module_path",
     "_module_name_from_path",
     "_module_name_from_relative_parts",
     "_module_name_from_resolved_path",
@@ -38,7 +37,6 @@ _MODULE_RESOLUTION_NAMES = (
 _MODULE_RESOLUTION_DEFINITIONS = (
     "class _ModuleResolutionCache",
     "def _case_exact_file(",
-    "def _is_runtime_owned_module_path(",
     "def _module_name_from_path(",
     "def _module_name_from_relative_parts(",
     "def _module_name_from_resolved_path(",

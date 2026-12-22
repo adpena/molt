@@ -1914,12 +1914,8 @@ def _native_stdlib_object_split_enabled(
 def _stdlib_modules(
     module_graph_metadata: _ModuleGraphMetadata,
 ) -> frozenset[str]:
-    stdlib_like_by_module = module_graph_metadata.stdlib_like_by_module or {}
-    return frozenset(
-        module_name
-        for module_name, is_stdlib in sorted(stdlib_like_by_module.items())
-        if is_stdlib
-    )
+    roles = module_graph_metadata.module_source_role_by_module
+    return frozenset(name for name, role in roles.items() if role == "stdlib")
 
 
 def _encode_stdlib_modules(stdlib_modules: Collection[str]) -> str:

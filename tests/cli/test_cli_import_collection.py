@@ -13660,6 +13660,7 @@ def test_resolve_frontend_parallel_module_workers_from_env(
 def test_choose_frontend_parallel_layer_workers_applies_policy_gates() -> None:
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b"],
+        module_source_role_by_module=dict.fromkeys(["a", "b"], "user"),
         module_sources={"a": "x=1\n", "b": "y=2\n"},
         module_deps={"a": set(), "b": set()},
         max_workers=8,
@@ -13672,6 +13673,7 @@ def test_choose_frontend_parallel_layer_workers_applies_policy_gates() -> None:
 
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b", "c"],
+        module_source_role_by_module=dict.fromkeys(["a", "b", "c"], "user"),
         module_sources={"a": "x=1\n", "b": "y=2\n", "c": "z=3\n"},
         module_deps={"a": set(), "b": set(), "c": set()},
         max_workers=8,
@@ -13686,6 +13688,7 @@ def test_choose_frontend_parallel_layer_workers_applies_policy_gates() -> None:
 def test_choose_frontend_parallel_layer_workers_scales_workers_by_cost() -> None:
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b", "c", "d"],
+        module_source_role_by_module=dict.fromkeys(["a", "b", "c", "d"], "user"),
         module_sources={
             "a": "x" * 40_000,
             "b": "y" * 40_000,
@@ -13713,27 +13716,31 @@ def test_build_frontend_module_costs_precomputes_source_and_dep_costs() -> None:
     assert costs["b"] == 1.0
 
 
-def test_build_stdlib_like_module_flags_precomputes_classification() -> None:
-    flags = cli_module_stdlib_policy._build_stdlib_like_module_flags(
+def test_upstream_library_sources_own_their_bodies(tmp_path: Path) -> None:
+    """The library half of a build is decided by the source's provider, never
+    by the module's name: every body of the pinned Lib and of Molt's own
+    providers is library, and a molt package module outside them is not."""
+    upstream = tmp_path / "Lib"
+    provider_root = cli_module_resolution._stdlib_root_path()
+    metadata = cli_module_graph._build_module_graph_metadata(
         {
-            "warnings": cli_module_resolution._stdlib_root_path() / "warnings.py",
-            "pkg.mod": Path("/tmp/pkg/mod.py"),
-        }
+            "warnings": upstream / "warnings.py",
+            "traceback": upstream / "traceback.py",
+            "_weakref": provider_root / "_weakref.py",
+            "molt.gpu.tensor": provider_root.parent / "gpu" / "tensor.py",
+            "signal": tmp_path / "app" / "signal.py",
+        },
+        entry_module="app",
+        entry_execution_kind="script",
+        namespace_portions_by_module={},
+        stdlib_root=provider_root,
+        upstream_root=upstream,
     )
-    assert flags["warnings"] is True
-    assert flags["pkg.mod"] is False
-
-
-def test_build_stdlib_like_module_flags_marks_runtime_shipped_modules() -> None:
-    package_root = cli_module_resolution._stdlib_root_path().parent
-    flags = cli_module_stdlib_policy._build_stdlib_like_module_flags(
-        {
-            "molt.gpu.tensor": package_root / "gpu" / "tensor.py",
-            "user_mod": Path("/tmp/user_mod.py"),
-        }
-    )
-    assert flags["molt.gpu.tensor"] is True
-    assert flags["user_mod"] is False
+    assert cli_backend_cache._stdlib_modules(metadata) == {
+        "warnings",
+        "traceback",
+        "_weakref",
+    }
 
 
 def test_build_module_graph_metadata_bundles_related_views(tmp_path: Path) -> None:
@@ -13765,8 +13772,6 @@ def test_build_module_graph_metadata_bundles_related_views(tmp_path: Path) -> No
     }
     assert metadata.frontend_module_costs is not None
     assert metadata.frontend_module_costs["app_entry"] == 12.0 + 512.0
-    assert metadata.stdlib_like_by_module is not None
-    assert metadata.stdlib_like_by_module["pkg"] is False
 
 
 def test_module_lowering_metadata_view_reuses_precomputed_maps(tmp_path: Path) -> None:
@@ -13832,20 +13837,13 @@ def test_choose_frontend_parallel_layer_workers_uses_precomputed_costs_and_flags
             AssertionError("unexpected live cost recompute")
         ),
     )
-    monkeypatch.setattr(
-        cli_frontend_parallel,
-        "_looks_like_stdlib_module_name",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("unexpected stdlib classification recompute")
-        ),
-    )
 
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b", "warnings"],
         module_sources={},
         module_deps={},
         module_costs={"a": 40000.0, "b": 40000.0, "warnings": 40000.0},
-        stdlib_like_by_module={"a": False, "b": False, "warnings": True},
+        module_source_role_by_module={"a": "user", "b": "user", "warnings": "stdlib"},
         max_workers=8,
         min_modules=2,
         min_predicted_cost=1.0,
@@ -14915,7 +14913,6 @@ def test_prepare_backend_setup_materializes_backend_before_cache_key(
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module=None,
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -15030,7 +15027,6 @@ def test_prepare_backend_setup_stages_runtime_callables_before_native_cache_hit(
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module=None,
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -15163,7 +15159,6 @@ def test_prepare_backend_setup_stages_runtime_callables_before_native_cache_miss
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module=None,
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -15292,7 +15287,6 @@ def test_prepare_backend_setup_uses_runtime_callable_digest_instead_of_native_as
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module=None,
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -15428,7 +15422,6 @@ def test_prepare_backend_setup_stages_runtime_callables_for_object_emit_without_
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module=None,
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -18364,7 +18357,6 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module=None,
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -18417,7 +18409,6 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
             module_chunking=False,
             scoped_lowering_inputs=None,
             frontend_module_costs={},
-            stdlib_like_by_module={},
             known_classes={},
             frontend_phase_timeout=None,
             target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
@@ -25610,8 +25601,7 @@ def test_cache_variant_differs_when_stdlib_split_toggles(tmp_path: Path) -> None
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module={"sys": True},
-        module_source_role_by_module={},
+        module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
     )
@@ -25693,8 +25683,7 @@ def test_prepare_backend_cache_setup_routes_stdlib_object_to_explicit_cache_dir(
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module={"sys": True},
-        module_source_role_by_module={},
+        module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
     )
@@ -25771,8 +25760,7 @@ def test_prepare_backend_cache_setup_routes_no_cache_stdlib_object_to_explicit_c
         module_is_package_by_module={},
         module_execution_kind_by_module={},
         frontend_module_costs=None,
-        stdlib_like_by_module={"sys": True},
-        module_source_role_by_module={},
+        module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
     )
