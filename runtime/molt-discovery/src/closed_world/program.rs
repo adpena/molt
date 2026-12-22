@@ -471,6 +471,51 @@ impl ProgramSource {
         &self.tree
     }
 
+    fn initializer_policy<'a>(
+        &self,
+        platform: Option<&'a str>,
+        callback: &'a crate::closed_world::premise::CallbackWritable,
+    ) -> UnitPolicy<'a> {
+        use crate::closed_world::transfer::CodeRebinding;
+        use molt_python_identity::Bits;
+        UnitPolicy {
+            callback,
+            canonical_imports: false,
+            noncanonical_imports: &[],
+            callback_member_writes: Bits([u64::MAX; 3]),
+            entry_invalid_members: Bits([u64::MAX; 3]),
+            normal_none_intrinsics: Default::default(),
+            foreign_writes_builtins: true,
+            target_minor: self.target().minor(),
+            target_sys_platform: platform,
+            native_class_preparation: false,
+            activation_arguments: &[],
+            code_rebinding: CodeRebinding::Possible {
+                opaque_activation_sources: None,
+            },
+        }
+    }
+
+    /// Only unconditional facts may remove code from a published initializer.
+    /// Treat all names as writable across guest calls. An unresolved test
+    /// retains both arms, including when an intrinsic binding was replaced.
+    pub fn initializer_branches(&self, platform: &str) -> BTreeMap<NodeId, bool> {
+        use crate::closed_world::{cfg::Terminator, premise::CallbackWritable};
+        let policy = self.initializer_policy(Some(platform), &CallbackWritable::ALL);
+        let mut evaluation = ModuleEvaluation::new(self.tree(), self.table(), &policy);
+        self.table().graphs[ScopeId::MODULE.index()]
+            .cfg()
+            .blocks
+            .iter()
+            .filter_map(|block| {
+                let Terminator::Branch { test, .. } = block.terminator else {
+                    return None;
+                };
+                evaluation.truth(test).map(|truth| (test, truth))
+            })
+            .collect()
+    }
+
     pub fn target(&self) -> TargetMinor {
         self.target
     }

@@ -131,6 +131,7 @@ impl Serialize for NestedBody {
 }
 
 pub struct ModuleInitializerInput<'a> {
+    pub target_sys_platform: Option<&'a str>,
     pub module: &'a str,
     pub symbol: &'a str,
     pub filename: &'a str,
@@ -383,6 +384,9 @@ pub fn lower_module_initializer(
         Default::default(),
         input.imports,
     );
+    if let Some(platform) = input.target_sys_platform {
+        emit.initializer_branches = source.initializer_branches(platform);
+    }
     emit.reserved_code_symbols = Some(&reserved_symbols);
     emit.own_namespace_deletes = input.own_namespace_deletes;
     emit.exception_label = NO_FRAME_FAILURE;
@@ -899,6 +903,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -943,6 +948,7 @@ mod tests {
             imports,
             global_layout: &[],
             frame_locals_may_be_written: true,
+            target_sys_platform: None,
             own_namespace_deletes: &[],
         };
         let initializer = lower_module_initializer(&source, input).unwrap();
@@ -1078,6 +1084,7 @@ mod tests {
             imports,
             global_layout: &[],
             frame_locals_may_be_written: true,
+            target_sys_platform: None,
             own_namespace_deletes: &[],
         };
         let declarations = [body[0], owner.statements[0], owner.statements[1]];
@@ -1311,6 +1318,7 @@ mod tests {
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
                     frame_locals_may_be_written: false,
+                    target_sys_platform: None,
                     own_namespace_deletes: &[],
                 },
             )
@@ -1370,6 +1378,7 @@ mod tests {
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -1413,6 +1422,7 @@ mod tests {
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -1695,6 +1705,7 @@ mod tests {
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -1779,6 +1790,7 @@ mod tests {
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
                     frame_locals_may_be_written,
+                    target_sys_platform: None,
                     own_namespace_deletes: &[],
                 },
             )
@@ -1877,6 +1889,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -1987,6 +2000,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -2068,6 +2082,7 @@ mod tests {
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -2205,6 +2220,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -2277,6 +2293,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -2340,6 +2357,7 @@ mod tests {
                     imports: OPEN_IMPORTS,
                     global_layout: &layout,
                     frame_locals_may_be_written: true,
+                    target_sys_platform: None,
                     own_namespace_deletes: &[],
                 },
             )
@@ -2405,6 +2423,7 @@ mod tests {
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
                     frame_locals_may_be_written: true,
+                    target_sys_platform: None,
                     own_namespace_deletes: &[],
                 },
             )

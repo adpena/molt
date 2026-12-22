@@ -475,6 +475,7 @@ struct Emitter<'t> {
     loop_depth: usize,
     module: Option<String>,
     namespace: Option<module_initializer::NamespaceEmission<'t>>,
+    initializer_branches: BTreeMap<NodeId, bool>,
     module_code: Option<&'t molt_discovery::closed_world::scope::CodeNameLayout<'t>>,
     class_namespace: Option<ClassNamespace<'t>>,
     // In code-object order, before the inherited closure cells. The
@@ -558,6 +559,7 @@ impl<'t> Emitter<'t> {
             loop_depth: 0,
             module: None,
             namespace: None,
+            initializer_branches: BTreeMap::new(),
             module_code: None,
             class_namespace: None,
             cells: Vec::new(),
@@ -1945,6 +1947,12 @@ impl<'t> Emitter<'t> {
         pos: Position,
     ) -> Lowered<StatementExit> {
         let truth = self.condition(test)?;
+        if let Some(&taken) = self.initializer_branches.get(&test) {
+            // The value is known only on normal completion. Preserve
+            // evaluation, exceptions, and every effect before the edge.
+            self.forward_exception(self.exception_label, Some(pos));
+            return self.branch(if taken { body } else { orelse }, pos);
+        }
         self.begin_if(truth.name, Some(pos));
         let entry = self.homes.clone();
         let then_exit = self.branch(body, pos)?;
@@ -3013,6 +3021,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: false,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )

@@ -46,6 +46,7 @@ pub(super) fn lowering_input<'a>(
     module: &'a wire::ProgramInitializerContext,
     code_symbols: &'a std::collections::BTreeMap<molt_backend::source_bodies::CodeSite, &'a str>,
     imports: ModuleImportPolicy<'a>,
+    target_sys_platform: Option<&'a str>,
     own_namespace_deletes: &'a [molt_discovery::SourceKey],
 ) -> ModuleInitializerInput<'a> {
     let invocation = match module.mode {
@@ -63,6 +64,7 @@ pub(super) fn lowering_input<'a>(
     };
 
     ModuleInitializerInput {
+        target_sys_platform,
         module: &module.module,
         symbol: &module.symbol,
         filename: &module.filename,
@@ -395,7 +397,7 @@ impl OwnerSession {
                 .map(|(site, symbol)| (*site, symbol.as_str()))
                 .collect();
             let deletes = own_namespace_deletes(module)?;
-            let lowering = lowering_input(module, &code_symbols, imports, &deletes);
+            let lowering = lowering_input(module, &code_symbols, imports, platform, &deletes);
             let Ok(mut initializer) = lower_module_initializer(&source, lowering) else {
                 if request.hold_for_link {
                     *selected
@@ -525,6 +527,45 @@ mod tests {
                 frame_locals: wire::ProgramFrameLocals::MayWrite,
                 own_namespace_deletes: Vec::new(),
             },
+        }
+    }
+
+    #[test]
+    fn target_guards_select_only_proven_initializer_arms() {
+        use molt_discovery::closed_world::program::ProgramSource;
+        let text = concat!(
+            "from _intrinsics import require_intrinsic as require\n",
+            "target = require('molt_sys_platform')()\n",
+            "if target == 'win32':\n    import native_windows\nelse:\n    import portable\n",
+            "target = input()\n",
+            "if target == 'win32':\n    import dynamic\n",
+        );
+        let source = ProgramSource::parse(text, TargetMinor::Py315).unwrap();
+        let row = initializer("consumer", text);
+        let imports = ModuleImportPolicy {
+            fixed_rows: &BTreeMap::new(),
+            hook: ImportHook::ObserveFrame,
+        };
+        let symbols = BTreeMap::new();
+        for platform in [Some("darwin"), Some("win32"), None] {
+            let input = lowering_input(&row.context, &symbols, imports, platform, &[]);
+            let lowered = lower_module_initializer(&source, input).unwrap();
+            let (document, _) = lowered
+                .into_document(imports, &row.context.global_layout, true)
+                .unwrap();
+            let has = |name: &str| {
+                document.ir.functions[0]
+                    .ops
+                    .iter()
+                    .any(|op| op.s_value.as_deref() == Some(name))
+            };
+            assert_eq!(
+                has("native_windows"),
+                platform != Some("darwin"),
+                "{platform:?}"
+            );
+            assert_eq!(has("portable"), platform != Some("win32"), "{platform:?}");
+            assert!(has("dynamic"));
         }
     }
 
