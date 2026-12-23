@@ -644,3 +644,55 @@ publication, while C initialization publishes exact module identity as
 Extension. The parent must settle the typed C create/exec connection; a generic
 cache lookup or missing-body fallback would hide that boundary. Native finder
 bootstrap does not qualify this path.
+
+## 14. Sheet: the questions the file finder asks (HF-1418, 2026-12-23)
+
+**End state.** `FileFinder` holds the names of its directory and an ordered table of (suffix, loader), as CPython's does.
+A search asks two things of the host: the directory's listing, when its modification time has changed, and "is this a file"
+for a name that the listing holds. It never opens a candidate. Opening, hashing and manifest checks belong to the load.
+
+**What refutes it.** A program whose `spec`, exception or loaded module differs from CPython 3.15.2 in the matrix below;
+or more system calls per search than today on the same `sys.path`.
+
+**What is wrong now** (`platform_importlib_support.rs`, read; CPython lines are 3.15.2 `importlib/_bootstrap_external.py`):
+
+| Question | CPython | Molt |
+| --- | --- | --- |
+| Which names does the directory hold? | `_fill_cache` lists it; unreadable is empty (`:1407`) | Never asked; `metadata` of each candidate |
+| In what order? | Extension, source, bytecode, for `__init__` and for the module (`:1563`) | Package source, package bytecode, source, extension, bytecode |
+| Which names are extensions? | The exact suffixes of the table | A name pattern, `importlib_is_extension_filename` |
+| Is it a file? | `stat`, through a symbolic link | Extension: the directory entry's own type, so a link is skipped |
+| May the candidate be opened? | Not asked | Hash and manifest check (`:881`), canonical path (`:914`) |
+| Which loaders? | The `loader_details` of the finder | Ignored (HF-297) |
+
+**Mechanism.** One native record per `FileFinder`: `path`, `loaders: [(suffix, loader)]`, `mtime`, `names`. One function,
+`find_in_directory(record, tail)`, walks the table in order and is the only code that asks the host. Every fact has one owner:
+
+- The default table comes from `module_spec_suffix_value`, the owner of the suffix lists. The name pattern is deleted.
+- The record belongs to its `FileFinder` object and ends with it. Its bound is one listing. A changed time or
+  `invalidate_caches` replaces the listing.
+- The extension check stays at `create_module` and `exec_module`, which already make it
+  (`bootstrap_loader.rs:214`, `:344`). The copy in the search is deleted, not moved. No unchecked extension is loaded.
+- The provider exclusion compares paths. It asks for a canonical path only of the one catalog provider that is absent, and
+  takes a refusal as "not that provider".
+- The search over archives leaves this function: `zipimport` is CPython's own source and has its own hook. The callers that
+  pass whole dotted names (`payload.rs:198`) walk parents through the same function.
+- `molt_importlib_zip_archive_path` and its capability row are deleted: nothing calls them.
+
+**Options rejected.** (a) Open the directory before today's `metadata` calls: it repairs mode 0311 only and adds a system
+call to each search. (b) Run CPython's `FileFinder` source: it is the smallest text, but its class would run Python for every
+path entry before the program's first import, the cost section 7 removed. (c) Keep the order and document it: a wrong module.
+
+**Acceptance.** Each row on CPython 3.15.2 first, then Molt native and linked WASM, as one differential program that builds its
+own directories: mode 0311 directory with a module; mode 000 extension, `find_spec` and import; `m.so` beside `m.py`;
+a link to a module; `__init__.pyc` beside `m.py`; a custom `loader_details`; a file added after a search, before and after
+`invalidate_caches`; a directory replaced by a file. Observed on 3.15.2 already: the first gives `ModuleNotFoundError`, the second a
+spec (`20261223T225301Z-c4836ad4aeafcbdaa47e99243d2fd818`).
+
+**Prediction, before code.** System calls for a miss in one directory fall from five `stat` calls and one listing to one `stat`.
+Lines: about 250 deleted in `platform_importlib_support.rs`, about 120 added.
+
+**Not known.** Whether a program on main depends on source before extension. How many of the Rust search tests (`platform_tests.rs:1101-1300`)
+keep a subject once the check leaves the search; the load has the same refusals tested at `:1381-1525`. The time resolution of a host's modification time: CPython has the same
+window, so a file added inside it may be missed by both.
+
