@@ -38,8 +38,9 @@ use crate::tir::op_kinds_generated::{
     kind_consumed_operand_table, kind_container_absorbed_operand_table,
     kind_result_absorbs_operand_ownership_table, kind_result_finalizer_source_operand_table,
     opcode_container_absorbed_operand, opcode_explicit_release_operands_table,
-    opcode_is_ownership_held_view_table, opcode_operand_ownership_table,
-    opcode_owned_literal_payload_kind_table, opcode_result_absorbs_operand_ownership_table,
+    opcode_is_ownership_held_view_table, opcode_is_ownership_program_view_table,
+    opcode_operand_ownership_table, opcode_owned_literal_payload_kind_table,
+    opcode_result_absorbs_operand_ownership_table,
     opcode_result_is_conditionally_valid_only_on_edge, terminator_operand_is_transferred,
 };
 use crate::tir::ops::{OpCode, TirOp, copy_kind_is_explicit_no_heap_move};
@@ -586,6 +587,8 @@ pub(crate) struct OwnershipRootFacts {
     binding_view_roots: HashSet<ValueId>,
     /// Views of objects another owner holds (`is_held_view_root`).
     held_view_roots: HashSet<ValueId>,
+    /// The held views whose owner never lets go.
+    program_view_roots: HashSet<ValueId>,
     immortal_literal_roots: HashSet<ValueId>,
     activation_places: HashSet<ValueId>,
 }
@@ -599,6 +602,12 @@ impl OwnershipRootFacts {
             non_owning_copy_result_roots: non_owning_copy_result_roots(func, aliases),
             binding_view_roots: binding_view_roots(func, aliases),
             held_view_roots: held_view_roots(func, aliases),
+            program_view_roots: func
+                .blocks()
+                .flat_map(|block| &block.ops)
+                .filter(|op| opcode_is_ownership_program_view_table(op.opcode))
+                .flat_map(|op| op.results.iter().map(|&result| aliases.root(result)))
+                .collect(),
             activation_places: func
                 .activation_places()
                 .map(|id| aliases.root(id))
@@ -680,6 +689,17 @@ impl OwnershipRootFacts {
     /// immortal value on success and the None singleton on failure.
     fn is_immortal_literal_root(&self, root: ValueId) -> bool {
         self.immortal_literal_roots.contains(&root)
+    }
+
+    /// Whether `root` borrows from an owner that may let go while the
+    /// activation can still read it. A borrowed parameter's caller, a literal
+    /// and a program view's owner hold for the whole activation; any other
+    /// value without a reference of its own ends when its owner says.
+    pub(crate) fn borrow_may_end(&self, root: ValueId) -> bool {
+        !self.is_drop_owned_root_candidate(root)
+            && !self.is_borrowed_parameter_root(root)
+            && !self.is_immortal_literal_root(root)
+            && !self.program_view_roots.contains(&root)
     }
 
     pub(crate) fn is_drop_owned_root_candidate(&self, root: ValueId) -> bool {
