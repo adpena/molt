@@ -39,7 +39,8 @@ pub struct CallbackWritable {
     /// `true` until the graph answers.
     frame_locals: bool,
     /// Each store the module's initializer makes through its own mapping. No
-    /// callback makes these stores: the module's summary states them.
+    /// callback makes these stores: the module's summary states them. `None`
+    /// is any store: no summary has answered.
     initializer: Option<Arc<[InitializerStore]>>,
     /// What each from-import binds, where its provider proves it.
     imported: Option<Arc<[(crate::SourceKey, ImportedValue)]>>,
@@ -140,6 +141,14 @@ impl CallbackWritable {
             (write.mapping, written.map(Iterator::collect))
         });
         self.initializer = Some(rows.collect());
+        self
+    }
+
+    /// A module whose initializer stores nothing through its own mapping.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn without_initializer_writes(mut self) -> Self {
+        self.initializer = Some(Arc::default());
         self
     }
 
@@ -267,14 +276,15 @@ impl CallbackWritable {
                 .is_none_or(|foreign| foreign.contains(&name)),
             (_, CallbackQuestion::ForeignUnrestricted) => self.foreign.is_none(),
             (_, CallbackQuestion::FrameLocals) => self.frame_locals,
-            (_, CallbackQuestion::InitializerWrite(name, at)) => self
-                .initializer
-                .iter()
-                .flat_map(|rows| rows.iter())
-                .any(|(mapping, names)| {
-                    at.is_none_or(|at| at == *mapping)
-                        && names.as_ref().is_none_or(|names| names.contains(&name))
-                }),
+            (_, CallbackQuestion::InitializerWrite(name, at)) => {
+                self.initializer.as_ref().is_none_or(|rows| {
+                    rows.iter().any(|(mapping, names)| {
+                        at.is_none_or(|at| at == *mapping)
+                            && names.as_ref().is_none_or(|names| names.contains(&name))
+                    })
+                })
+            }
+            (_, CallbackQuestion::InitializerUnstated) => self.initializer.is_none(),
             (_, CallbackQuestion::Imported(alias, value)) => self.imported(alias) == value,
             (_, CallbackQuestion::HookReplaced(class)) => self
                 .replaced_hooks
@@ -309,6 +319,8 @@ enum CallbackQuestion {
     FrameLocals,
     /// Whether the initializer may store the name through its own mapping, at
     /// this mapping expression or (`None`) anywhere.
+    /// Whether no summary states the initializer's stores.
+    InitializerUnstated,
     InitializerWrite(LocalSymbol, Option<crate::SourceKey>),
     /// Whether the import binds exactly this proven value (or none).
     Imported(crate::SourceKey, Option<ImportedValue>),
@@ -351,6 +363,7 @@ impl PolicyReads {
                 | CallbackQuestion::ForeignUnrestricted
                 | CallbackQuestion::FrameLocals
                 | CallbackQuestion::InitializerWrite(..)
+                | CallbackQuestion::InitializerUnstated
                 | CallbackQuestion::Imported(..)
                 | CallbackQuestion::HookReplaced(_) => None,
             })
@@ -435,12 +448,17 @@ impl<'a> PolicyReader<'a> {
         self.read(CallbackQuestion::InitializerWrite(name, None))
     }
 
-    /// The mapping expressions through which the initializer may store `name`.
-    pub(super) fn initializer_mappings(self, name: LocalSymbol) -> Vec<crate::SourceKey> {
+    /// The mapping expressions through which the initializer may store `name`,
+    /// `None` when no summary states them.
+    pub(super) fn initializer_mappings(self, name: LocalSymbol) -> Option<Vec<crate::SourceKey>> {
+        if self.read(CallbackQuestion::InitializerUnstated) {
+            return None;
+        }
         let rows = self.premise.initializer.iter().flat_map(|rows| rows.iter());
-        rows.map(|&(mapping, _)| mapping)
-            .filter(|&mapping| self.read(CallbackQuestion::InitializerWrite(name, Some(mapping))))
-            .collect()
+        let mappings = rows
+            .map(|&(mapping, _)| mapping)
+            .filter(|&mapping| self.read(CallbackQuestion::InitializerWrite(name, Some(mapping))));
+        Some(mappings.collect())
     }
 
     /// What the from-import `alias` binds, when its provider proves it.
@@ -534,6 +552,8 @@ mod tests {
         let explicit = CallbackWritable::from_premise(Some(&[name]), None, Some(&[]));
         assert_eq!(projected.admits(name), explicit.admits(name));
         assert_eq!(projected.admits(name), CallbackWritable::ALL.admits(name));
+        // A premise that states no initializer stores does not deny them.
+        assert!(PolicyReader::new(&projected, None).initializer_writes(name));
 
         let log = PolicyReadLog::default();
         let reader = PolicyReader::new(&projected, Some(&log));

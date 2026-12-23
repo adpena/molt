@@ -335,7 +335,8 @@ fn program_source_closure_scans_the_proven_capture_free_owner() {
     let entry = ModuleId(0);
     let peer = ModuleId(1);
     let leaf = ModuleId(2);
-    let callback = CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
+    let callback =
+        CallbackWritable::from_premise(Some(&[]), None, Some(&[])).without_initializer_writes();
     let reached = run_program_fixture_with_callback(&sources, &[entry], &[], &callback).unwrap();
     assert_eq!(
         reached.keys().copied().collect::<Vec<_>>(),
@@ -438,7 +439,8 @@ fn class_visible_deferred_annotations_keep_live_lookup_and_delay_imports() {
     let target = TargetMinor::Py314;
     let tree = tree_of(code, target.minor());
     let table = super::table::module_table(&tree, target);
-    let callback = CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
+    let callback =
+        CallbackWritable::from_premise(Some(&[]), None, Some(&[])).without_initializer_writes();
     let policy = UnitPolicy {
         callback: &callback,
         canonical_imports: true,
@@ -1377,7 +1379,8 @@ fn module_export_projection_keeps_literal_order_and_rejects_exposure() {
     for (source, expected) in cases {
         let tree = tree_of(source, 15);
         let table = super::table::module_table(&tree, TargetMinor::from_minor(15).unwrap());
-        let callback = super::premise::CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
+        let callback = super::premise::CallbackWritable::from_premise(Some(&[]), None, Some(&[]))
+            .without_initializer_writes();
         let policy = UnitPolicy {
             callback: &callback,
             canonical_imports: true,
@@ -1461,7 +1464,8 @@ fn scan_uses_runtime_import_protocol_for_reached_canonical_calls() {
         let target = TargetMinor::from_minor(12).unwrap();
         let tree = tree_of(source, 12);
         let table = super::table::module_table(&tree, target);
-        let callback = super::premise::CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
+        let callback = super::premise::CallbackWritable::from_premise(Some(&[]), None, Some(&[]))
+            .without_initializer_writes();
         let policy = UnitPolicy {
             callback: &callback,
             canonical_imports: true,
@@ -1597,13 +1601,14 @@ fn relative_imports_preserve_the_spec_check_and_unknown_package() {
     };
     let cases = [
         (
-            CallbackWritable::from_premise(Some(&[]), None, Some(&[])),
+            CallbackWritable::from_premise(Some(&[]), None, Some(&[])).without_initializer_writes(),
             &["p", "p.x"][..],
             &[][..],
             false,
         ),
         (
-            CallbackWritable::from_premise(Some(&[spec]), None, Some(&[])),
+            CallbackWritable::from_premise(Some(&[spec]), None, Some(&[]))
+                .without_initializer_writes(),
             &["p", "p.x"][..],
             &[][..],
             true,

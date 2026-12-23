@@ -1463,17 +1463,17 @@ impl<'a> Evaluator<'a> {
     /// yields the mapping, so that point bounds it. A store without a point
     /// in this scope, as in a class body, counts as earlier.
     fn initializer_store_precedes(&mut self, name: LocalSymbol, at: EventRef) -> bool {
-        self.callback
-            .initializer_mappings(name)
-            .into_iter()
-            .any(|mapping| {
-                let tree = self.tree;
-                let Some(point) = self.point_where(|node| tree.source_key(node) == mapping) else {
-                    return true;
-                };
-                (point.block == at.block && point.index < at.index)
-                    || self.block_reaches(point.block, at.block)
-            })
+        let Some(mappings) = self.callback.initializer_mappings(name) else {
+            return true;
+        };
+        mappings.into_iter().any(|mapping| {
+            let tree = self.tree;
+            let Some(point) = self.point_where(|node| tree.source_key(node) == mapping) else {
+                return true;
+            };
+            (point.block == at.block && point.index < at.index)
+                || self.block_reaches(point.block, at.block)
+        })
     }
 
     /// Settle a function body's facts owned by its lexical definer.

@@ -1809,7 +1809,7 @@ mod tests {
     }
 
     fn closed_callback() -> CallbackWritable {
-        CallbackWritable::from_premise(Some(&[]), None, Some(&[]))
+        CallbackWritable::from_premise(Some(&[]), None, Some(&[])).without_initializer_writes()
     }
 
     #[test]
@@ -2602,6 +2602,7 @@ ref()",
                 None,
                 Some(&["backend".into()]),
             )
+            .without_initializer_writes()
             .with_frame_locals_writer(false);
             let closed = closed_callback().with_frame_locals_writer(false);
             let policies = [premise_policy(&callback), premise_policy(&closed)];
@@ -2878,7 +2879,8 @@ ref()",
         // Only the dormant body reads this slot. An unrestricted writer
         // can also change the reached owner's import lookup.
         let slot = provider.table().names.find("unrelated_slot").unwrap();
-        let unrelated = CallbackWritable::from_premise(Some(&[slot]), None, Some(&[]));
+        let unrelated = CallbackWritable::from_premise(Some(&[slot]), None, Some(&[]))
+            .without_initializer_writes();
         let bounded = premise_policy(&unrelated);
         let wide = premise_policy(&CallbackWritable::ALL);
         let mut prior = ProviderSequence::default();
@@ -3434,7 +3436,8 @@ ref()",
             .map(|index| LocalSymbol::from_index(u32::try_from(index).unwrap()))
             .collect();
         let whole = closed_callback();
-        let view = CallbackWritable::from_premise(Some(&[]), Some(&names), Some(&[]));
+        let view = CallbackWritable::from_premise(Some(&[]), Some(&names), Some(&[]))
+            .without_initializer_writes();
         assert!(
             names
                 .iter()
@@ -3560,7 +3563,8 @@ ref()",
         let table = revision.table();
         let spec = table.names.find("__spec__").unwrap();
         let whole = closed_callback();
-        let changed = CallbackWritable::from_premise(Some(&[spec]), None, Some(&[]));
+        let changed = CallbackWritable::from_premise(Some(&[spec]), None, Some(&[]))
+            .without_initializer_writes();
         let mut cache = ProgramScanCache::default();
         for (callback, evaluations, runtime) in [
             (&whole, 1, false),
@@ -3598,8 +3602,10 @@ ref()",
         let revision = Arc::new(ProgramSource::parse(source, TargetMinor::Py312).unwrap());
         let table = revision.table();
         let export = table.names.find("__all__").unwrap();
-        let own = CallbackWritable::from_premise(Some(&[]), None, Some(&[export]));
-        let foreign = CallbackWritable::from_premise(Some(&[export]), None, Some(&[export]));
+        let own = CallbackWritable::from_premise(Some(&[]), None, Some(&[export]))
+            .without_initializer_writes();
+        let foreign = CallbackWritable::from_premise(Some(&[export]), None, Some(&[export]))
+            .without_initializer_writes();
         assert_eq!(own.admits(export), foreign.admits(export));
         let known = SourceAllExports::Known([Box::<str>::from("entry")].into());
         let unknown = SourceAllExports::Unknown(ExportUncertainty::ForeignWrite);
