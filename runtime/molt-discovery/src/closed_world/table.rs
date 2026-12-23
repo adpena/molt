@@ -218,7 +218,7 @@ pub(super) fn module_table_with_scopes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::closed_world::premise::ANY_CALLBACK;
+    use crate::closed_world::premise::ANY_CALLBACK_WITHOUT_STORES;
     use crate::closed_world::scan::{ModuleContext, ScanUnit, scan_unit};
     use crate::closed_world::tests::tree_of;
     use crate::closed_world::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
@@ -256,7 +256,7 @@ mod tests {
         assert!(dormant.ssa.get().is_none());
         assert!(clone.ssa.get().is_none());
         let policy = UnitPolicy {
-            callback: &ANY_CALLBACK,
+            callback: &ANY_CALLBACK_WITHOUT_STORES,
             canonical_imports: true,
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),

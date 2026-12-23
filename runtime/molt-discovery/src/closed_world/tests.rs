@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::cfg::{self, BlockId, Cfg, Event, Var};
-use super::premise::ANY_CALLBACK;
+use super::premise::ANY_CALLBACK_WITHOUT_STORES;
 use super::program::{ModuleDiscovery, ModuleId, ProgramInputError, SourceAdmission};
 use super::scope::{ScopeId, ScopeTree, Storage};
 use super::ssa::{self, EventRef, Ssa, ValueDef, ValueId};
@@ -39,7 +39,12 @@ pub(super) fn run_program_fixture(
     roots: &[ModuleId],
     activation_arguments: &[(crate::tree::NodeId, Box<str>)],
 ) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
-    run_program_fixture_with_callback(sources, roots, activation_arguments, &ANY_CALLBACK)
+    run_program_fixture_with_callback(
+        sources,
+        roots,
+        activation_arguments,
+        &super::premise::CallbackWritable::ALL,
+    )
 }
 
 pub(super) fn run_program_fixture_with_callback(
@@ -58,7 +63,17 @@ pub(super) fn run_program_fixture_with_callback(
         .iter()
         .map(|(_, text)| Arc::new(ProgramSource::parse(text, target).unwrap()))
         .collect();
-    let policy = UnitPolicy {
+    // Each module states its own initializer stores, as production does.
+    let callbacks: Vec<_> = revisions
+        .iter()
+        .map(|source| {
+            let own = crate::namespace_summary::namespace_summary(source.tree(), None, target);
+            callback
+                .clone()
+                .with_initializer_writes(&source.table().names, &own.initializer_writes)
+        })
+        .collect();
+    let policies = callbacks.iter().map(|callback| UnitPolicy {
         callback,
         canonical_imports: true,
         noncanonical_imports: &[],
@@ -72,18 +87,20 @@ pub(super) fn run_program_fixture_with_callback(
         native_class_preparation: false,
         activation_arguments,
         code_rebinding: CodeRebinding::Closed,
-    };
+    });
+    let policies: Vec<_> = policies.collect();
     let modules: Vec<_> = sources
         .iter()
         .zip(&revisions)
-        .map(|(&(name, _), source)| ProgramModule {
+        .zip(&policies)
+        .map(|((&(name, _), source), policy)| ProgramModule {
             name,
             source,
             context: ModuleContext {
                 module_name: Some(name),
                 is_package: false,
             },
-            policy: &policy,
+            policy,
             opaque_activation_sources: None,
         })
         .collect();
@@ -335,8 +352,7 @@ fn program_source_closure_scans_the_proven_capture_free_owner() {
     let entry = ModuleId(0);
     let peer = ModuleId(1);
     let leaf = ModuleId(2);
-    let callback =
-        CallbackWritable::from_premise(Some(&[]), None, Some(&[])).without_initializer_writes();
+    let callback = CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
     let reached = run_program_fixture_with_callback(&sources, &[entry], &[], &callback).unwrap();
     assert_eq!(
         reached.keys().copied().collect::<Vec<_>>(),
@@ -1180,39 +1196,39 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
     let cases: [(&str, CallbackWritable, &[&str]); 13] = [
         (
             "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["typing", "typing.TYPE_CHECKING", "b"],
         ),
         (
             "import typing as t\nif t.TYPE_CHECKING:\n    import a\nimport c\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["typing", "c"],
         ),
         (
             "import typing\nclass K:\n    if typing.TYPE_CHECKING:\n        import a\n    import d\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["typing", "d"],
         ),
         // `__import__` imports its name and each fromlist child; a starred
         // operand leaves the binding to run time.
         (
             "m = __import__(\"a.b\", None, None, (\"C\",), 0)\nn = __import__(*names)\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["a.b", "a.b.C"],
         ),
         (
             "import importlib\nimportlib.import_module(\"x.y\")\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["importlib", "x.y"],
         ),
         (
             "import importlib\nimportlib.import_module(f\"x.{'y'!s}\")\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["importlib", "x.y"],
         ),
         (
             "import importlib\nimportlib.import_module(f\"x.{'y'!r}\")\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["importlib"],
         ),
         (
@@ -1223,34 +1239,38 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
                 "        __import__('dormant')\n",
                 "__import__('tail')\n",
             ),
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["guard", "active", "default", "tail"],
         ),
         // A call in a function body does not run at module init.
         (
             "def f():\n    __import__(\"z\")\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &[],
         ),
         // A nonempty tuple of exception types can still fail to match.
         (
             "try:\n    opaque()\nexcept (KeyError, IndexError):\n    import first\nexcept ValueError:\n    import second\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["first", "second"],
         ),
         // A later package write cannot retroactively redirect an earlier import.
         (
             "__package__ = 'first'\nfrom . import x\n__package__ = 'second'\nfrom . import y\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["first", "first.x", "second", "second.y"],
         ),
         // Before any callback the loader's `__package__` holds.
-        ("from . import x\n", ANY_CALLBACK.clone(), &["p", "p.x"]),
+        (
+            "from . import x\n",
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
+            &["p", "p.x"],
+        ),
         // After an import that may run code, an open premise loses it; the
         // lexical candidates remain as witnesses.
         (
             "import other\nfrom . import x\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["other", "p", "p.x"],
         ),
     ];
@@ -1271,22 +1291,22 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
         // assignment. Its initializer can set the importing module's flag.
         (
             "lazy import writer\nenabled = False\nalias = writer\nif enabled:\n    import required\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["writer", "required"],
         ),
         (
             "lazy from writer import member as trigger\nenabled = False\nalias = trigger\nif enabled:\n    import required\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["writer", "writer.member", "required"],
         ),
         (
             "lazy from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["typing", "typing.TYPE_CHECKING", "a", "b"],
         ),
         (
             "lazy import typing as t\nif t.TYPE_CHECKING:\n    import a\nimport c\n",
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["typing", "a", "c"],
         ),
     ];
@@ -1523,7 +1543,7 @@ fn conditional_absolute_import_captures_literal_globals() {
         .find(|&node| matches!(tree.node(node), Node::FunctionDef { .. }))
         .unwrap();
     let policy = UnitPolicy {
-        callback: &ANY_CALLBACK,
+        callback: &ANY_CALLBACK_WITHOUT_STORES,
         canonical_imports: true,
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
@@ -1615,7 +1635,7 @@ fn relative_imports_preserve_the_spec_check_and_unknown_package() {
         // An unknown package leaves resolution to the loader; the lexical
         // package's candidates still enter the image as witnesses.
         (
-            ANY_CALLBACK.clone(),
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["p", "p.x"][..],
             &[ImportError::UnknownPackage][..],
             false,
@@ -1667,7 +1687,7 @@ fn a_dynamic_fromlist_retains_possible_import_return_modules() {
     let tree = tree_of("result = __import__('a.b', fromlist=external)\n", 12);
     let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
     let policy = UnitPolicy {
-        callback: &ANY_CALLBACK,
+        callback: &ANY_CALLBACK_WITHOUT_STORES,
         canonical_imports: true,
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
@@ -1730,7 +1750,7 @@ fn formatted_imports_read_proven_activation_arguments() {
     };
     for (activation_arguments, expected) in [(&arguments[..], &["x.y"][..]), (&[][..], &[][..])] {
         let policy = UnitPolicy {
-            callback: &ANY_CALLBACK,
+            callback: &ANY_CALLBACK_WITHOUT_STORES,
             canonical_imports: true,
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
@@ -1763,7 +1783,7 @@ fn contextual_import_witnesses_keep_runtime_binding() {
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
     use super::transfer::{ModuleEvaluation, UnitPolicy};
 
-    let callback = ANY_CALLBACK.clone();
+    let callback = ANY_CALLBACK_WITHOUT_STORES.clone();
     let context = ModuleContext {
         module_name: Some("entry"),
         is_package: false,
@@ -1858,7 +1878,7 @@ fn activation_partitions_follow_literal_tests() {
     for (source, expected) in cases {
         let tree = tree_of(source, 12);
         let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
-        let callback = ANY_CALLBACK.clone();
+        let callback = ANY_CALLBACK_WITHOUT_STORES.clone();
         let unit = UnitPolicy {
             callback: &callback,
             canonical_imports: true,
@@ -1955,7 +1975,7 @@ def use(left, right, sink, alternate, index):
     );
     let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
     let policy = UnitPolicy {
-        callback: &ANY_CALLBACK,
+        callback: &ANY_CALLBACK_WITHOUT_STORES,
         canonical_imports: true,
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
@@ -2057,7 +2077,7 @@ fn truth_conversion_clobbers_bindings_on_normal_and_exceptional_edges() {
         let tree = tree_of(source, 12);
         let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
         let policy = UnitPolicy {
-            callback: &ANY_CALLBACK,
+            callback: &ANY_CALLBACK_WITHOUT_STORES,
             canonical_imports: true,
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
@@ -2120,7 +2140,7 @@ fn scan_first_function(tree: &Tree) -> super::scan::UnitScan {
 
     let table = super::table::module_table(tree, TargetMinor::from_minor(12).unwrap());
     let policy = UnitPolicy {
-        callback: &ANY_CALLBACK,
+        callback: &ANY_CALLBACK_WITHOUT_STORES,
         canonical_imports: true,
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),

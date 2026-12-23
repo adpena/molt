@@ -81,7 +81,7 @@ enum CallbackWrites {
 
 /// Any callback write, in a module whose initializer makes no mapping store.
 #[cfg(test)]
-pub(crate) static ANY_CALLBACK: std::sync::LazyLock<CallbackWritable> =
+pub(crate) static ANY_CALLBACK_WITHOUT_STORES: std::sync::LazyLock<CallbackWritable> =
     std::sync::LazyLock::new(|| CallbackWritable::ALL.without_initializer_writes());
 
 impl CallbackWritable {
@@ -322,10 +322,10 @@ enum CallbackQuestion {
     Unrestricted,
     ForeignUnrestricted,
     FrameLocals,
-    /// Whether the initializer may store the name through its own mapping, at
-    /// this mapping expression or (`None`) anywhere.
     /// Whether no summary states the initializer's stores.
     InitializerUnstated,
+    /// Whether the initializer may store the name through its own mapping, at
+    /// this mapping expression or (`None`) anywhere.
     InitializerWrite(LocalSymbol, Option<crate::SourceKey>),
     /// Whether the import binds exactly this proven value (or none).
     Imported(crate::SourceKey, Option<ImportedValue>),
