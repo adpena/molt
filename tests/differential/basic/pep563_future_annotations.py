@@ -15,6 +15,9 @@ def annotated(x: "int") -> "str":
 
 
 module_value: "Box" = Box()
+# The text keeps a lowercase u of the first token only.
+prefixed: u"Box" "[int]" = module_value
+plain: U"Box" "" u"[int]" = module_value
 
 print("module", __annotations__)
 print("func", annotated.__annotations__)
