@@ -1,8 +1,8 @@
 //! The reference interpreter judges the pass: a body and its rewrite must
 //! show every call the same objects. "The same" is identity, contents and
 //! what the home slots hold, on every path the choices take. A return shows
-//! its object as a call does. No operation may read a value whose lifetime
-//! ended.
+//! its object as a call does. No operation, edge or return may read a value
+//! whose lifetime ended, or a view of a home slot written since.
 
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use std::cell::RefCell;
@@ -41,11 +41,28 @@ struct Heap<'a> {
     /// The values whose lifetime ended, and what each plain copy copies.
     ended: RefCell<HashSet<ValueId>>,
     copied: RefCell<HashMap<ValueId, ValueId>>,
+    /// The home slot each view reads.
+    views: RefCell<HashMap<ValueId, Option<usize>>>,
 }
 
 impl Heap<'_> {
     fn owner(&self, value: ValueId) -> ValueId {
         *self.copied.borrow().get(&value).unwrap_or(&value)
+    }
+
+    fn read(&self, value: ValueId) -> Result<ValueId, String> {
+        let owner = self.owner(value);
+        if self.ended.borrow().contains(&owner) {
+            return Err(format!("{value:?} is read after its lifetime ended"));
+        }
+        Ok(owner)
+    }
+
+    /// `value` is bound anew.
+    fn bind(&self, value: ValueId) {
+        self.ended.borrow_mut().remove(&value);
+        self.copied.borrow_mut().remove(&value);
+        self.views.borrow_mut().remove(&value);
     }
 
     fn choose(&mut self) -> Result<bool, String> {
@@ -106,18 +123,25 @@ impl ExecutionHost for Heap<'_> {
 
     fn begin_step(&self, op: &TirOp, _: &[Word]) -> Result<(), String> {
         for &value in &op.operands {
-            let owner = self.owner(value);
-            if self.ended.borrow().contains(&owner) {
-                return Err(format!("{value:?} is read after its lifetime ended"));
-            }
+            let owner = self.read(value)?;
             if op.is_custody_end() {
                 self.ended.borrow_mut().insert(owner);
             }
         }
         let source = op.copy_value_source().map(|source| self.owner(source));
+        let slot = home_write(op);
+        if let Some(slot) = slot {
+            let views = self.views.borrow();
+            let of_slot = views.iter().filter(|(_, viewed)| **viewed == slot);
+            self.ended
+                .borrow_mut()
+                .extend(of_slot.map(|(&view, _)| view));
+        }
         for &result in &op.results {
-            self.ended.borrow_mut().remove(&result);
-            self.copied.borrow_mut().remove(&result);
+            self.bind(result);
+            if let Some(slot) = slot {
+                self.views.borrow_mut().insert(result, slot);
+            }
             if let Some(source) = source {
                 self.copied.borrow_mut().insert(result, source);
             }
@@ -126,6 +150,14 @@ impl ExecutionHost for Heap<'_> {
     }
 
     fn finish_step(&self, _: &TirOp, _: (), _: Option<&Word>, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn transfer(&self, passed: &[ValueId], bound: &[TirValue]) -> Result<(), String> {
+        for &value in passed {
+            self.read(value)?;
+        }
+        bound.iter().for_each(|param| self.bind(param.id));
         Ok(())
     }
 
@@ -164,10 +196,12 @@ impl ExecutionHost for Heap<'_> {
             let word = self.objects[at].fields.get(&offset);
             return Ok(Effect::One(word.ok_or("a load of a missing word")?.clone()));
         }
-        if op.opcode == OpCode::Copy && op.origin == Some(OpKind::FrameHomeStore) {
-            let slot = crate::tir::passes::frame_location_placement::home_slot(op);
+        if let Some(slot) = home_write(op) {
             self.homes.insert(slot, args[0].clone());
-            return Ok(Effect::Done);
+            return Ok(match op.results[..] {
+                [] => Effect::Done,
+                _ => Effect::One(args[0].clone()),
+            });
         }
         if op.fresh_container().is_some() {
             return Ok(Effect::One(self.allocate(false, args)));
@@ -204,6 +238,12 @@ impl ExecutionHost for Heap<'_> {
     }
 }
 
+/// The slot a home store writes.
+fn home_write(op: &TirOp) -> Option<Option<usize>> {
+    (op.opcode == OpCode::Copy && op.origin == Some(OpKind::FrameHomeStore))
+        .then(|| crate::tir::passes::frame_location_placement::home_slot(op))
+}
+
 /// What each call and the return of `func` see when its choices go as
 /// `choices` says, or why the body cannot run.
 fn calls(
@@ -224,6 +264,7 @@ fn calls(
         calls: Vec::new(),
         ended: RefCell::default(),
         copied: RefCell::default(),
+        views: RefCell::default(),
     };
     let entry = molt_ir::FunctionId::from_index(0);
     match execute_with(&module, entry, &mut heap, &[], 1_000_000, |_| {}) {
@@ -352,6 +393,24 @@ impl Writer {
         self.ops.push(field_store(object, item, 0));
     }
 
+    /// Store into a home slot, and return the view that the slot lends.
+    fn home_view(&mut self, item: ValueId, slot: i64) -> ValueId {
+        let view = self.value(TirType::DynBox);
+        let mut store = home_store(item, slot);
+        store.results.push(view);
+        self.ops.push(store);
+        view
+    }
+
+    /// A block that no path reaches, which `write` writes.
+    fn unreached(&mut self, write: impl FnOnce(&mut Self)) {
+        let [unreached, onward] = [self.func.fresh_block(), self.func.fresh_block()];
+        self.go(onward, vec![], unreached);
+        write(self);
+        let none = self.none();
+        self.leave(none, onward);
+    }
+
     fn end_lifetime(&mut self, value: ValueId) {
         self.ops.push(op(OpCode::CustodyEnd, vec![value], vec![]));
     }
@@ -474,29 +533,60 @@ impl Writer {
 }
 
 /// The judge refuses a rewrite that builds the object twice, and one that
-/// reads a value after its lifetime ended.
+/// reads a value after its lifetime ended: in an operation, on an edge, in a
+/// return, or through a view of a slot written since.
 #[test]
 fn the_judge_refuses_a_wrong_rewrite() {
-    let body = |twice: bool, late: bool| {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Fault {
+        None,
+        Twice,
+        LateOperand,
+        LateEdge,
+        LateReturn,
+        LateView,
+    }
+    let body = |fault: Fault| {
         let mut writer = Writer::new();
         let item = writer.item(7);
-        if late {
+        let mut read = item;
+        if fault == Fault::LateView {
+            read = writer.home_view(item, 1);
+            writer.ops.push(home_store(item, 1));
+        }
+        if fault == Fault::LateOperand {
             writer.end_lifetime(item);
         }
-        let first = writer.tuple(vec![item]);
-        let second = if twice {
-            writer.tuple(vec![item])
-        } else {
-            first
+        let first = writer.tuple(vec![read]);
+        let second = match fault {
+            Fault::Twice => writer.tuple(vec![item]),
+            _ => first,
         };
         writer.call(vec![first]);
         writer.call(vec![second]);
+        let last = writer.func.fresh_block();
+        if fault == Fault::LateEdge {
+            writer.end_lifetime(item);
+        }
+        writer.go(last, vec![item], last);
+        let param = writer.parameter();
+        if fault == Fault::LateReturn {
+            writer.end_lifetime(param);
+        }
+        let unused = writer.func.fresh_block();
+        writer.leave(param, unused);
         writer.finish()
     };
-    let (right, choices) = body(false, false);
+    let (right, choices) = body(Fault::None);
     assert_eq!(difference(&right, &right, &choices), None);
-    for (twice, late) in [(true, false), (false, true)] {
-        let (wrong, _) = body(twice, late);
+    for fault in [
+        Fault::Twice,
+        Fault::LateOperand,
+        Fault::LateEdge,
+        Fault::LateReturn,
+        Fault::LateView,
+    ] {
+        let (wrong, _) = body(fault);
         assert!(difference(&right, &wrong, &choices).is_some());
     }
 }
@@ -617,7 +707,7 @@ impl Generator {
     }
 
     fn statement(&mut self, depth: usize, names: &mut Vec<Name>) {
-        match self.pick(if depth == 0 { 11 } else { 14 }) {
+        match self.pick(if depth == 0 { 13 } else { 16 }) {
             0 | 1 => {
                 let value = match self.name(names) {
                     Some(name) if self.pick(3) == 0 => self.writer.tuple(vec![name.value]),
@@ -696,7 +786,24 @@ impl Generator {
                     self.writer.go(around.header, vec![next.value], onward);
                 }
             }
-            11 | 12 => {
+            11 => {
+                let item = self.number();
+                let slot = 1 + self.pick(2) as i64;
+                let view = self.writer.home_view(item, slot);
+                let value = self.writer.tuple(vec![view]);
+                let instance = false;
+                names.push(Name { value, instance });
+            }
+            12 => {
+                let known = self.name(names).filter(|_| self.pick(4) == 0);
+                self.writer.unreached(|writer| {
+                    let item = writer.item(7);
+                    let object = writer.tuple(vec![item]);
+                    let args = std::iter::once(object).chain(known.map(|name| name.value));
+                    writer.call(args.collect());
+                });
+            }
+            13 | 14 => {
                 let other = self.writer.branch();
                 let join = self.writer.func.fresh_block();
                 let count = 1 + self.pick(2);
@@ -742,8 +849,8 @@ impl Generator {
     }
 }
 
-/// Bodies of tuples, instances, merges, loops, stores, home writes, checks,
-/// returns and ended lifetimes.
+/// Bodies of tuples, instances, merges, loops, stores, home writes and views,
+/// checks, returns, ended lifetimes and blocks that no path reaches.
 #[test]
 fn generated_bodies_show_every_call_the_same_objects() {
     let mut rewritten = 0;

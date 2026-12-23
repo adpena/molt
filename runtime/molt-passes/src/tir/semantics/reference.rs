@@ -74,6 +74,16 @@ pub trait ExecutionHost {
         raised: bool,
     ) -> Result<(), String>;
 
+    /// Control leaves a block: it reads `passed` and binds `bound` to them,
+    /// or returns them when `bound` is empty.
+    fn transfer(
+        &self,
+        _passed: &[ValueId],
+        _bound: &[crate::tir::values::TirValue],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     fn fuel_exhausted(&mut self) {}
     fn resume_state(&self) -> Result<i64, String> {
         Err("no suspended task".into())
@@ -787,6 +797,7 @@ impl<'a, W: Clone> Verified<'a, W> {
             let (target, args) = match suspension.as_ref().unwrap_or(&block.terminator) {
                 exit @ (Terminator::Return { .. } | Terminator::Unwind) => {
                     let mut returned = if let Terminator::Return { values: ids } = exit {
+                        host.transfer(ids, &[])?;
                         Completion::Return(read(values, ids)?)
                     } else {
                         let (word, fault) = host.unwind()?;
@@ -903,6 +914,7 @@ impl<'a, W: Clone> Verified<'a, W> {
                     ));
                 }
             };
+            host.transfer(args, &body.block(target).args)?;
             // Read the whole tuple before rebinding any loop argument.
             transfer = Transfer::Edge(target, read(values, args)?);
         }
