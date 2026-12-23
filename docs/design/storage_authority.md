@@ -1403,9 +1403,18 @@ the operator runs `install ROOT OWNER COUNT BYTES` for a new host or
 `remove ROOT COUNT` after draining and retiring the profile. ROOT is
 the absolute custody path ending in `/slots`. The boot unit mounts
 `.images/slot-N.img` at `N`. The worker must verify mount and size,
-never mount, resize or provision. Before each host switches, retire
-resident products and reserve both images as the farm user with
-`fallocate -l BYTES ROOT/.images/slot-N.img`. No discard. A slot bounds
+never mount, resize or provision.
+
+**Thin slots (owner, 2026-12-23).** A slot's size is a cap, not an
+allocation. The image is sparse and the mount uses `discard`, so blocks a
+run frees return to the host volume when the run removes its directory.
+Placement charges a run's declared growth against the host's real free
+bytes. `mount` trims and remounts a slot it finds mounted without
+`discard`. This replaces the 2026-12-14 rule (reserve each image with
+`fallocate`, no discard). Measured on the Lima guest on 2026-12-23: two
+45,777 MB images held 2.6 MB and 9.0 GB of files and occupied 44.9 GB and
+44.5 GB; one `fstrim` each returned 43.7 GiB and 34.5 GiB, and the guest's
+free space went from 38 GB to 115 GB. A slot bounds
 private bytes only after the worker routes all writes there. Cross-device
 immutable inputs need read-only references or charged copies.
 
