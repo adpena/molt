@@ -1,6 +1,10 @@
 //! The reference interpreter judges the pass: a body and its rewrite must
 //! show every call the same objects. "The same" is identity, contents and
-//! what the home slots hold, on every path the choices take.
+//! what the home slots hold, on every path the choices take. A return shows
+//! its object as a call does. No operation may read a value whose lifetime
+//! ended.
+
+use std::cell::RefCell;
 
 use super::*;
 use crate::tir::function::TirModule;
@@ -33,9 +37,20 @@ struct Heap<'a> {
     /// Each object's number, by first sight.
     seen: HashMap<usize, usize>,
     calls: Vec<String>,
+    /// The values whose lifetime ended, and what each plain copy copies.
+    ended: RefCell<HashSet<ValueId>>,
+    copied: RefCell<HashMap<ValueId, ValueId>>,
 }
 
 impl Heap<'_> {
+    fn owner(&self, value: ValueId) -> ValueId {
+        *self.copied.borrow().get(&value).unwrap_or(&value)
+    }
+
+    fn choose(&mut self) -> Result<bool, String> {
+        self.choices.next().ok_or_else(|| NO_CHOICE_LEFT.into())
+    }
+
     fn allocate(&mut self, instance: bool, words: &[Word]) -> Word {
         self.objects.push(Object {
             instance,
@@ -88,7 +103,24 @@ impl ExecutionHost for Heap<'_> {
     type Exception = ();
     type Witness = ();
 
-    fn begin_step(&self, _: &TirOp, _: &[Word]) -> Result<(), String> {
+    fn begin_step(&self, op: &TirOp, _: &[Word]) -> Result<(), String> {
+        for &value in &op.operands {
+            let owner = self.owner(value);
+            if self.ended.borrow().contains(&owner) {
+                return Err(format!("{value:?} is read after its lifetime ended"));
+            }
+            if op.is_custody_end() {
+                self.ended.borrow_mut().insert(owner);
+            }
+        }
+        let source = op.copy_value_source().map(|source| self.owner(source));
+        for &result in &op.results {
+            self.ended.borrow_mut().remove(&result);
+            self.copied.borrow_mut().remove(&result);
+            if let Some(source) = source {
+                self.copied.borrow_mut().insert(result, source);
+            }
+        }
         Ok(())
     }
 
@@ -96,10 +128,15 @@ impl ExecutionHost for Heap<'_> {
         Ok(())
     }
 
+    fn export_results(&mut self, _: &TirFunction, words: &mut [Word]) -> Result<(), String> {
+        let returned: Vec<String> = words.iter().map(|word| self.show(word)).collect();
+        self.calls.push(format!("return {}", returned.join(", ")));
+        Ok(())
+    }
+
     fn materialize(&mut self, op: &TirOp, rule: SccpConstantSeedRule) -> Result<Word, String> {
         if self.chosen.contains(&op.results[0]) {
-            let choice = self.choices.next().ok_or(NO_CHOICE_LEFT)?;
-            return Ok(Word::Constant(ConstVal::Bool(choice)));
+            return Ok(Word::Constant(ConstVal::Bool(self.choose()?)));
         }
         literal(op, rule)
             .map(Word::Constant)
@@ -140,6 +177,11 @@ impl ExecutionHost for Heap<'_> {
         Ok(match op.opcode {
             OpCode::ObjectAllocPlanned => Effect::One(self.allocate(true, &[])),
             OpCode::Call => Effect::One(self.call(&args[1..])),
+            OpCode::CustodyEnd => Effect::Done,
+            OpCode::CheckException if self.choose()? => {
+                Effect::Taken(Word::Constant(ConstVal::None))
+            }
+            OpCode::CheckException => Effect::Done,
             OpCode::Is => Effect::One(Word::Constant(ConstVal::Bool(match (&args[0], &args[1]) {
                 (Word::Object(a), Word::Object(b)) => a == b,
                 (Word::Constant(a), Word::Constant(b)) => a == b,
@@ -161,8 +203,13 @@ impl ExecutionHost for Heap<'_> {
     }
 }
 
-/// What each call of `func` sees when its choices go as `choices` says.
-fn calls(func: &TirFunction, chosen: &HashSet<ValueId>, choices: u64) -> Vec<String> {
+/// What each call and the return of `func` see when its choices go as
+/// `choices` says, or why the body cannot run.
+fn calls(
+    func: &TirFunction,
+    chosen: &HashSet<ValueId>,
+    choices: u64,
+) -> Result<Vec<String>, String> {
     let module = TirModule::with_own_table("m", vec![func.clone()]);
     let mut heap = Heap {
         objects: Vec::new(),
@@ -174,12 +221,39 @@ fn calls(func: &TirFunction, chosen: &HashSet<ValueId>, choices: u64) -> Vec<Str
             .into_iter(),
         seen: HashMap::default(),
         calls: Vec::new(),
+        ended: RefCell::default(),
+        copied: RefCell::default(),
     };
     let entry = molt_ir::FunctionId::from_index(0);
-    if let Err(error) = execute_with(&module, entry, &mut heap, &[], 1_000_000, |_| {}) {
-        assert!(error.contains(NO_CHOICE_LEFT), "{error}\n{func:#?}");
+    match execute_with(&module, entry, &mut heap, &[], 1_000_000, |_| {}) {
+        Err(error) if !error.contains(NO_CHOICE_LEFT) => Err(error),
+        _ => Ok(heap.calls),
     }
-    heap.calls
+}
+
+/// How `after` differs from `before` under some choices. The input runs even
+/// when the two are equal: a body the interpreter cannot run proves nothing.
+fn difference(before: &TirFunction, after: &TirFunction, body: &Choices) -> Option<String> {
+    // Every outcome of a few choices, else a sample.
+    let all = 2 * body.count <= 6;
+    (0..64).find_map(|run| {
+        let choices = if all { run } else { mix(run) };
+        let expected = calls(before, &body.chosen, choices)
+            .unwrap_or_else(|error| panic!("the input does not run: {error}\n{before:#?}"));
+        if after == before {
+            return None;
+        }
+        let shown = calls(after, &body.chosen, choices);
+        (shown.as_ref() != Ok(&expected))
+            .then(|| format!("choices {choices:b}\n left: {shown:?}\nright: {expected:?}"))
+    })
+}
+
+/// Where a body takes a choice: the booleans, and one at each check.
+#[derive(Clone, Default)]
+struct Choices {
+    chosen: HashSet<ValueId>,
+    count: usize,
 }
 
 const CHOICES: usize = 12;
@@ -199,7 +273,7 @@ struct Writer {
     at: BlockId,
     args: Vec<TirValue>,
     ops: Vec<TirOp>,
-    chosen: HashSet<ValueId>,
+    choices: Choices,
     class: ValueId,
     callable: ValueId,
 }
@@ -209,8 +283,8 @@ impl Writer {
         let mut func = TirFunction::new(
             "f".into(),
             vec![],
-            TirType::None,
-            molt_ir::FunctionReturnAbi::Void,
+            TirType::DynBox,
+            molt_ir::FunctionReturnAbi::Value,
         );
         func.execution_context = ExecutionContextPolicy::Local;
         let at = func.entry_block;
@@ -219,7 +293,7 @@ impl Writer {
             at,
             args: Vec::new(),
             ops: Vec::new(),
-            chosen: HashSet::default(),
+            choices: Choices::default(),
             class: ValueId(0),
             callable: ValueId(0),
         };
@@ -249,7 +323,8 @@ impl Writer {
     fn choice(&mut self) -> ValueId {
         let value = self.value(TirType::Bool);
         self.ops.push(TirOp::const_bool(true, value));
-        self.chosen.insert(value);
+        self.choices.chosen.insert(value);
+        self.choices.count += 1;
         value
     }
 
@@ -261,11 +336,14 @@ impl Writer {
         value
     }
 
-    fn instance(&mut self, item: ValueId) -> ValueId {
+    /// An instance of two fields.
+    fn instance(&mut self, items: [ValueId; 2]) -> ValueId {
         let value = self.value(TirType::DynBox);
         let allocation = quiet_allocation(self.func.names_mut(), self.class, value);
         self.ops.push(allocation);
-        self.store(value, item);
+        for (item, offset) in items.into_iter().zip([0, 8]) {
+            self.ops.push(field_store(value, item, offset));
+        }
         value
     }
 
@@ -273,11 +351,15 @@ impl Writer {
         self.ops.push(field_store(object, item, 0));
     }
 
-    fn load(&mut self, object: ValueId) -> ValueId {
+    fn end_lifetime(&mut self, value: ValueId) {
+        self.ops.push(op(OpCode::CustodyEnd, vec![value], vec![]));
+    }
+
+    fn load(&mut self, object: ValueId, offset: i64) -> ValueId {
         let value = self.value(TirType::DynBox);
         let mut load = op(OpCode::LoadAttr, vec![object], vec![value]);
         load.origin = Some(OpKind::Load);
-        load.payload = molt_ir::tir::ops::OpPayload::FieldOffset(0);
+        load.payload = molt_ir::tir::ops::OpPayload::FieldOffset(offset);
         self.ops.push(load);
         value
     }
@@ -330,36 +412,89 @@ impl Writer {
     /// Return on one side of a choice and go on with the other.
     fn leave_early(&mut self) {
         let onward = self.branch();
-        self.end(Terminator::Return { values: vec![] }, onward);
+        let none = self.none();
+        self.leave(none, onward);
+    }
+
+    fn leave(&mut self, value: ValueId, next: BlockId) {
+        self.end(
+            Terminator::Return {
+                values: vec![value],
+            },
+            next,
+        );
+    }
+
+    /// A check that may leave for a handler of its own, which `handle` writes
+    /// from the values that the check passes.
+    fn check(&mut self, passed: Vec<ValueId>, handle: impl FnOnce(&mut Self, Vec<ValueId>)) {
+        let handler = self.func.fresh_block();
+        let label = 100 + i64::from(handler.0);
+        self.func.label_id_map.insert(handler.0, label);
+        self.choices.count += 1;
+        let count = passed.len();
+        let check = op(OpCode::CheckException, passed, vec![]).with_exception_label(label);
+        self.ops.push(check);
+        let open = (
+            std::mem::replace(&mut self.at, handler),
+            std::mem::take(&mut self.args),
+            std::mem::take(&mut self.ops),
+        );
+        let received = (0..count).map(|_| self.parameter()).collect();
+        handle(self, received);
+        let none = self.none();
+        self.leave(none, open.0);
+        (_, self.args, self.ops) = open;
     }
 
     fn go(&mut self, target: BlockId, args: Vec<ValueId>, next: BlockId) {
         self.end(Terminator::Branch { target, args }, next);
     }
 
-    /// Run the pass and compare what every call sees; whether it rewrote.
-    fn judge(mut self, title: &str) -> bool {
+    fn finish(mut self) -> (TirFunction, Choices) {
         let unused = self.func.fresh_block();
-        self.end(Terminator::Return { values: vec![] }, unused);
-        let before = self.func;
+        let none = self.none();
+        self.leave(none, unused);
+        (self.func, self.choices)
+    }
+
+    /// Run the pass and compare what every call sees; whether it rewrote.
+    fn judge(self, title: &str) -> bool {
+        let (before, choices) = self.finish();
         let mut after = before.clone();
         run_recording(&mut after);
-        // Every outcome of a few choices, else a sample.
-        let all = 2 * self.chosen.len() <= 6;
-        for run in 0..64 {
-            let choices = if all { run } else { mix(run) };
-            // The input runs even when the pass left it alone: a body the
-            // interpreter cannot run proves nothing.
-            let expected = calls(&before, &self.chosen, choices);
-            if after != before {
-                assert_eq!(
-                    calls(&after, &self.chosen, choices),
-                    expected,
-                    "{title}, choices {choices:b}\n{before:#?}\n{after:#?}"
-                );
-            }
+        if let Some(difference) = difference(&before, &after, &choices) {
+            panic!("{title}, {difference}\n{before:#?}\n{after:#?}");
         }
         after != before
+    }
+}
+
+/// The judge refuses a rewrite that builds the object twice, and one that
+/// reads a value after its lifetime ended.
+#[test]
+fn the_judge_refuses_a_wrong_rewrite() {
+    let body = |twice: bool, late: bool| {
+        let mut writer = Writer::new();
+        let item = writer.item(7);
+        if late {
+            writer.end_lifetime(item);
+        }
+        let first = writer.tuple(vec![item]);
+        let second = if twice {
+            writer.tuple(vec![item])
+        } else {
+            first
+        };
+        writer.call(vec![first]);
+        writer.call(vec![second]);
+        writer.finish()
+    };
+    let (right, choices) = body(false, false);
+    assert_eq!(difference(&right, &right, &choices), None);
+    for (twice, late) in [(true, false), (false, true)] {
+        let (wrong, _) = body(twice, late);
+        assert!(difference(&right, &wrong, &choices).is_some());
     }
 }
 
@@ -392,7 +527,7 @@ fn two_names_of_one_object_are_one_object() {
 fn a_store_reaches_every_name_of_the_object() {
     let mut writer = Writer::new();
     let item = writer.item(7);
-    let object = writer.instance(item);
+    let object = writer.instance([item, item]);
     writer.leave_early();
     let other = writer.branch();
     let join = writer.func.fresh_block();
@@ -401,7 +536,7 @@ fn a_store_reaches_every_name_of_the_object() {
     let name = writer.parameter();
     let item = writer.item(8);
     writer.store(object, item);
-    let read = writer.load(name);
+    let read = writer.load(name, 0);
     writer.call(vec![read]);
     writer.judge("a store under another name");
 }
@@ -411,16 +546,43 @@ fn a_store_reaches_every_name_of_the_object() {
 fn a_loop_reads_what_its_last_turn_stored() {
     let mut writer = Writer::new();
     let item = writer.item(7);
-    let object = writer.instance(item);
+    let object = writer.instance([item, item]);
     let header = writer.func.fresh_block();
     writer.go(header, vec![], header);
     let after = writer.branch();
-    let read = writer.load(object);
+    let read = writer.load(object, 0);
     writer.call(vec![read]);
     let item = writer.item(8);
     writer.store(object, item);
     writer.go(header, vec![], after);
     writer.judge("a store in a loop");
+}
+
+/// `b` ends its lifetime once the tuple holds it: the tuple still does.
+#[test]
+fn an_object_built_late_holds_a_value_whose_lifetime_ended() {
+    let mut writer = Writer::new();
+    let item = writer.item(7);
+    let object = writer.tuple(vec![item]);
+    writer.end_lifetime(item);
+    writer.leave_early();
+    writer.call(vec![object]);
+    assert!(writer.judge("a field whose lifetime ended"));
+}
+
+/// A check passes the object to its handler, which also knows it by its old
+/// name.
+#[test]
+fn a_handler_sees_the_object_its_check_passed() {
+    let mut writer = Writer::new();
+    let item = writer.item(7);
+    let object = writer.tuple(vec![item]);
+    writer.leave_early();
+    writer.check(vec![object], |writer, passed| {
+        writer.call(passed);
+        writer.call(vec![object]);
+    });
+    writer.judge("an object a check passes");
 }
 
 /// A name a generated statement can use.
@@ -431,9 +593,19 @@ struct Name {
     instance: bool,
 }
 
+/// A loop around a statement: where `continue` and `break` go, and whether
+/// the header's parameter is always an instance.
+#[derive(Clone, Copy)]
+struct Loop {
+    header: BlockId,
+    after: BlockId,
+    instance: bool,
+}
+
 struct Generator {
     writer: Writer,
     state: u64,
+    loops: Vec<Loop>,
 }
 
 impl Generator {
@@ -467,6 +639,22 @@ impl Generator {
         }
     }
 
+    /// What an edge to a loop's header passes.
+    fn passed_to_header(&mut self, names: &[Name], instance: bool) -> Name {
+        if instance {
+            self.instance(names).expect("the parameter is one")
+        } else {
+            self.passed(names)
+        }
+    }
+
+    /// The items of a new object end their lifetime at times.
+    fn maybe_end(&mut self, item: ValueId) {
+        if self.pick(3) == 0 {
+            self.writer.end_lifetime(item);
+        }
+    }
+
     fn statements(&mut self, depth: usize, names: &mut Vec<Name>) {
         for _ in 0..2 + self.pick(4) {
             self.statement(depth, names);
@@ -474,19 +662,28 @@ impl Generator {
     }
 
     fn statement(&mut self, depth: usize, names: &mut Vec<Name>) {
-        match self.pick(if depth == 0 { 8 } else { 11 }) {
+        match self.pick(if depth == 0 { 11 } else { 14 }) {
             0 | 1 => {
-                let item = match self.name(names) {
-                    Some(name) if self.pick(3) == 0 => name.value,
-                    _ => self.number(),
+                let value = match self.name(names) {
+                    Some(name) if self.pick(3) == 0 => self.writer.tuple(vec![name.value]),
+                    _ => {
+                        let item = self.number();
+                        let value = self.writer.tuple(vec![item]);
+                        self.maybe_end(item);
+                        value
+                    }
                 };
-                let value = self.writer.tuple(vec![item]);
                 let instance = false;
                 names.push(Name { value, instance });
             }
             2 => {
                 let item = self.number();
-                let value = self.writer.instance(item);
+                let held = match self.name(names) {
+                    Some(name) if self.pick(3) == 0 => name.value,
+                    _ => self.number(),
+                };
+                let value = self.writer.instance([item, held]);
+                self.maybe_end(item);
                 let instance = true;
                 names.push(Name { value, instance });
             }
@@ -499,7 +696,8 @@ impl Generator {
             }
             5 => {
                 if let Some(name) = self.instance(names) {
-                    let read = self.writer.load(name.value);
+                    let offset = 8 * self.pick(2) as i64;
+                    let read = self.writer.load(name.value, offset);
                     self.writer.call(vec![read]);
                 }
             }
@@ -515,21 +713,53 @@ impl Generator {
                     self.writer.ops.push(home_store(name.value, slot));
                 }
             }
-            8 => self.writer.leave_early(),
+            8 => {
+                let onward = self.writer.branch();
+                let value = self.passed(names).value;
+                self.writer.leave(value, onward);
+            }
             9 => {
+                let passed: Vec<ValueId> = (0..self.pick(2))
+                    .filter_map(|_| self.name(names))
+                    .map(|name| name.value)
+                    .collect();
+                let known = self.name(names);
+                self.writer.check(passed, |writer, mut seen| {
+                    seen.extend(known.map(|name| name.value));
+                    writer.call(seen);
+                });
+            }
+            10 => {
+                let Some(&around) = self.loops.last() else {
+                    return;
+                };
+                let onward = self.writer.branch();
+                if self.pick(2) == 0 {
+                    self.writer.go(around.after, vec![], onward);
+                } else {
+                    let next = self.passed_to_header(names, around.instance);
+                    self.writer.go(around.header, vec![next.value], onward);
+                }
+            }
+            11 | 12 => {
                 let other = self.writer.branch();
                 let join = self.writer.func.fresh_block();
+                let count = 1 + self.pick(2);
                 let mut arm = names.clone();
                 self.statements(depth - 1, &mut arm);
-                let first = self.passed(&arm);
-                self.writer.go(join, vec![first.value], other);
+                let first: Vec<Name> = (0..count).map(|_| self.passed(&arm)).collect();
+                let values = first.iter().map(|name| name.value).collect();
+                self.writer.go(join, values, other);
                 let mut arm = names.clone();
                 self.statements(depth - 1, &mut arm);
-                let second = self.passed(&arm);
-                self.writer.go(join, vec![second.value], join);
-                let value = self.writer.parameter();
-                let instance = first.instance && second.instance;
-                names.push(Name { value, instance });
+                let second: Vec<Name> = (0..count).map(|_| self.passed(&arm)).collect();
+                let values = second.iter().map(|name| name.value).collect();
+                self.writer.go(join, values, join);
+                for (first, second) in first.iter().zip(&second) {
+                    let value = self.writer.parameter();
+                    let instance = first.instance && second.instance;
+                    names.push(Name { value, instance });
+                }
             }
             _ => {
                 let header = self.writer.func.fresh_block();
@@ -543,19 +773,22 @@ impl Generator {
                 names.push(name);
                 let after = self.writer.branch();
                 let mut body = names.clone();
+                self.loops.push(Loop {
+                    header,
+                    after,
+                    instance: name.instance,
+                });
                 self.statements(depth - 1, &mut body);
-                let next = if name.instance {
-                    self.instance(&body).expect("the parameter is one")
-                } else {
-                    self.passed(&body)
-                };
+                self.loops.pop();
+                let next = self.passed_to_header(&body, name.instance);
                 self.writer.go(header, vec![next.value], after);
             }
         }
     }
 }
 
-/// Bodies of tuples, instances, merges, loops, stores and home writes.
+/// Bodies of tuples, instances, merges, loops, stores, home writes, checks,
+/// returns and ended lifetimes.
 #[test]
 fn generated_bodies_show_every_call_the_same_objects() {
     let mut rewritten = 0;
@@ -563,6 +796,7 @@ fn generated_bodies_show_every_call_the_same_objects() {
         let mut generator = Generator {
             writer: Writer::new(),
             state: seed << 32,
+            loops: Vec::new(),
         };
         let mut names = Vec::new();
         for _ in 0..3 {
