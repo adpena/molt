@@ -735,7 +735,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         admission=admission,
     )
     try:
-        assert locks[0].read_text().startswith("precheck ")
+        assert locks[0].read_text(encoding="utf-8").startswith("precheck ")
         # The opposite arrival order must also refuse, even before the
         # precheck's first lease. The second numbered slot remains free.
         with pytest.raises(FileLockTimeout):
