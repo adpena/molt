@@ -827,15 +827,15 @@ impl<'a> Evaluator<'a> {
                 let member = *node;
                 self.element(results, container, member, at)
             }
-            WriteSource::Augmented(target) => {
-                let Some(Node::AugAssign { op, value, .. }) = self
+            WriteSource::Augmented(value) => {
+                let Some(Node::AugAssign { op, target, .. }) = self
                     .tree
-                    .parent(target)
+                    .parent(value)
                     .map(|statement| self.tree.node(statement))
                 else {
                     return identities(OTHER_IDENTITY);
                 };
-                let (op, value) = (*op, *value);
+                let (op, target) = (*op, *target);
                 let left = self.expression(results, target);
                 let right = self.expression(results, value);
                 if left.identities.is_empty() || right.identities.is_empty() {

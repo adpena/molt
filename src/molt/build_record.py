@@ -20,7 +20,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -341,6 +341,56 @@ def enter_build() -> bool:
     with _BUILDS_LOCK:
         _BUILDS_ENTERED += 1
         return _BUILDS_ENTERED == 1
+
+
+_HELD_LOCK = threading.Lock()
+_HELD: list[Callable[[], None]] | None = None
+
+
+def after_record(work: Callable[[], None]) -> None:
+    """Run work that changes files a build may have read.
+
+    Nothing that changes observed files runs inside a recording: the ledger
+    would see its own input change and refuse the record. While a recording
+    holds changes, ``work`` waits until the record's writer releases it. With
+    no recording, as in a library build or the batch server, it runs now.
+    """
+    with _HELD_LOCK:
+        if _HELD is not None:
+            _HELD.append(work)
+            return
+    work()
+
+
+@contextmanager
+def holding_changes() -> Generator[None]:
+    """Hold `after_record` work for one recording, and run it on exit.
+
+    The held work belongs to this scope. The record's writer leaves the scope
+    once the record is written or given up. Each item then runs once, in the
+    order it arrived. An error in one item does not stop the others: the first
+    error is raised after the last item. An interrupt stops at once.
+    """
+    global _HELD
+    held: list[Callable[[], None]] = []
+    with _HELD_LOCK:
+        if _HELD is not None:
+            raise RuntimeError("a recording already holds file changes")
+        _HELD = held
+    try:
+        yield
+    finally:
+        with _HELD_LOCK:
+            _HELD = None
+        first: Exception | None = None
+        for work in held:
+            try:
+                work()
+            except Exception as error:
+                if first is None:
+                    first = error
+        if first is not None:
+            raise first
 
 
 def report_python_startup() -> None:

@@ -73,43 +73,56 @@ pub enum EffectKind {
     Context,
 }
 
-/// What a write stores: the solve evaluates it to the written value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum WriteSource {
-    /// The value of an expression (an assignment's right side, a walrus or
-    /// annotated assignment value).
-    Value(NodeId),
-    /// One element of what is assigned to this tuple, list or starred target
-    /// node; [`Cfg::target_sources`] says what that is.
-    Element(NodeId),
-    /// The next item of this iterable expression (a `for` or comprehension).
-    Iteration(NodeId),
-    /// The `__enter__` result of this `with` item.
-    ContextEnter(NodeId),
-    /// A parameter of the scope's function.
-    Parameter(NodeId),
-    /// The function or class object a definition statement creates.
-    Definition(NodeId),
-    /// An alias. Its parent owns both the projection and the initialization policy.
-    Import(NodeId),
-    /// The exception an `except ... as` handler binds.
-    Exception(NodeId),
-    /// An augmented assignment's result (`x += v`, the target node).
-    Augmented(NodeId),
-    /// A capture of this match pattern.
-    Pattern(NodeId),
-    /// A `type` statement's alias object.
-    TypeAlias(NodeId),
-    /// A keyed method call on `globals()` that may store or delete this
-    /// global (`globals().pop("x")`, `globals().setdefault("x", v)`); the
-    /// transfer decides from the receiver whether it does.
-    NamespaceItem(NodeId),
-    /// A method call on this name's value (`name.method(...)`, the call
-    /// node): a builtin container method may change the value's contents,
-    /// which the transfer rebinds (`MethodShape::receiver_after`); otherwise
-    /// the binding keeps its value.
-    Receiver(NodeId),
+/// The binding sources shared by the solver and its exhaustive consumer proofs.
+#[macro_export]
+macro_rules! write_sources {
+    ($consumer:ident) => {
+        $consumer! {
+        /// The value of an expression (an assignment's right side, a walrus or
+        /// annotated assignment value).
+        Value(NodeId),
+        /// One element of what is assigned to this tuple, list or starred target
+        /// node; [`Cfg::target_sources`] says what that is.
+        Element(NodeId),
+        /// The next item of this iterable expression (a `for` or comprehension).
+        Iteration(NodeId),
+        /// The `__enter__` result of this `with` item.
+        ContextEnter(NodeId),
+        /// A parameter of the scope's function.
+        Parameter(NodeId),
+        /// The function or class object a definition statement creates.
+        Definition(NodeId),
+        /// An alias. Its parent owns both the projection and the initialization policy.
+        Import(NodeId),
+        /// The exception an `except ... as` handler binds.
+        Exception(NodeId),
+        /// An augmented assignment's result (`x += v`, the right operand, target in the write event).
+        Augmented(NodeId),
+        /// The subject of a match capture. The write event identifies the pattern.
+        Pattern(NodeId),
+        /// A `type` statement's alias object.
+        TypeAlias(NodeId),
+        /// A keyed method call on `globals()` that may store or delete this
+        /// global (`globals().pop("x")`, `globals().setdefault("x", v)`); the
+        /// transfer decides from the receiver whether it does.
+        NamespaceItem(NodeId),
+        /// A method call on this name's value (`name.method(...)`, the call
+        /// node): a builtin container method may change the value's contents,
+        /// which the transfer rebinds (`MethodShape::receiver_after`); otherwise
+        /// the binding keeps its value.
+        Receiver(NodeId),
+        }
+    };
 }
+
+macro_rules! declare_sources {
+    ($( $(#[$attr:meta])* $name:ident($ty:ty), )+) => {
+        /// What a write stores. The solve evaluates it to the written value.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum WriteSource { $( $(#[$attr])* $name($ty), )+ }
+    };
+}
+write_sources!(declare_sources);
 
 impl WriteSource {
     /// Whether the write may bind the name to another object; a receiver
@@ -710,7 +723,7 @@ impl Builder<'_> {
                     let (pattern, guard, body) = (*pattern, *guard, body.clone());
                     let matched = self.new_block();
                     let next = self.new_block();
-                    self.pattern(pattern);
+                    self.pattern(pattern, subject);
                     // Matching has two possible outcomes until the transfer proves a match.
                     self.terminate(Terminator::Dispatch(vec![matched, next]));
                     self.start(matched);
@@ -1247,7 +1260,7 @@ impl Builder<'_> {
                 self.read(&id, target);
                 self.expression(value);
                 self.effect(target, EffectKind::Operation);
-                self.write(&id, target, WriteSource::Augmented(target));
+                self.write(&id, target, WriteSource::Augmented(value));
             }
             Node::Attribute { value: object, .. } => {
                 let object = *object;
@@ -1330,7 +1343,7 @@ impl Builder<'_> {
         }
     }
 
-    fn pattern(&mut self, pattern: NodeId) {
+    fn pattern(&mut self, pattern: NodeId, subject: NodeId) {
         let tree = self.tree;
         match tree.node(pattern) {
             Node::MatchValue { value } => {
@@ -1342,7 +1355,7 @@ impl Builder<'_> {
             Node::MatchSequence { patterns } | Node::MatchOr { patterns } => {
                 self.effect(pattern, EffectKind::Operation);
                 for child in patterns.clone() {
-                    self.pattern(child);
+                    self.pattern(child, subject);
                 }
             }
             Node::MatchMapping {
@@ -1356,10 +1369,10 @@ impl Builder<'_> {
                 }
                 self.effect(pattern, EffectKind::Operation);
                 for child in patterns {
-                    self.pattern(child);
+                    self.pattern(child, subject);
                 }
                 if let Some(rest) = rest {
-                    self.write(&rest, pattern, WriteSource::Pattern(pattern));
+                    self.write(&rest, pattern, WriteSource::Pattern(subject));
                 }
             }
             Node::MatchClass {
@@ -1372,12 +1385,12 @@ impl Builder<'_> {
                 self.expression(cls);
                 self.effect(pattern, EffectKind::Operation);
                 for child in patterns.into_iter().chain(kwd_patterns) {
-                    self.pattern(child);
+                    self.pattern(child, subject);
                 }
             }
             Node::MatchStar { name } => {
                 if let Some(name) = name.clone() {
-                    self.write(&name, pattern, WriteSource::Pattern(pattern));
+                    self.write(&name, pattern, WriteSource::Pattern(subject));
                 }
             }
             Node::MatchAs {
@@ -1386,10 +1399,10 @@ impl Builder<'_> {
             } => {
                 let (inner, name) = (*inner, name.clone());
                 if let Some(inner) = inner {
-                    self.pattern(inner);
+                    self.pattern(inner, subject);
                 }
                 if let Some(name) = name {
-                    self.write(&name, pattern, WriteSource::Pattern(pattern));
+                    self.write(&name, pattern, WriteSource::Pattern(subject));
                 }
             }
             _ => {}

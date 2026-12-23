@@ -397,13 +397,13 @@ impl OwnerSession {
             let frame_locals_may_be_written =
                 module.frame_locals == wire::ProgramFrameLocals::MayWrite;
             // The lowering's typed result is the only eligibility test: a
-            // refused module reports its first refusal once and keeps its
+            // refused module reports all sites and keeps its
             // transitional lowering.
             let lowered = match reserve_code_symbols(&source, &module.function_prefix) {
-                None => Err(wire::ProgramModuleRefusal {
-                    reason: wire::BodyRefusalKind::DeclarationLayout,
-                    line: 0,
-                }),
+                None => Err(super::source_bodies::module_refusal(
+                    &source,
+                    wire::BodyRefusalKind::SymbolReservation,
+                )),
                 Some(symbols) => {
                     let code_symbols = symbols
                         .iter()
@@ -416,6 +416,7 @@ impl OwnerSession {
                         wire::ProgramModuleRefusal {
                             reason: refusal_kind(refusal.reason),
                             line: refusal.line,
+                            sites: super::source_bodies::lowering_sites(&source, &refusal),
                         }
                     })
                 }
@@ -424,10 +425,10 @@ impl OwnerSession {
             // after decorators, deletion or rebinding. Keep the binding owner.
             let lowered = lowered.and_then(|initializer| {
                 if module.requires_app_bindings && initializer.has_callable_declarations() {
-                    Err(wire::ProgramModuleRefusal {
-                        reason: wire::BodyRefusalKind::AppCallableBindings,
-                        line: 0,
-                    })
+                    Err(super::source_bodies::module_refusal(
+                        &source,
+                        wire::BodyRefusalKind::AppCallableBindings,
+                    ))
                 } else {
                     Ok(initializer)
                 }
@@ -780,14 +781,31 @@ mod tests {
         let provider = &mut request.initializers.as_mut().unwrap().modules[0];
         provider.context.global_layout.push("value".into());
         let withdrawal = owners.settle_program(&request).unwrap();
-        assert!(matches!(
-            withdrawal.initializers.as_slice(),
-            [row] if row.bodies.is_empty()
-                && row.refusal == Some(wire::ProgramModuleRefusal {
-                    reason: wire::BodyRefusalKind::DeclarationLayout,
-                    line: 0,
-                })
-        ));
+        let [row] = withdrawal.initializers.as_slice() else {
+            panic!("one provider")
+        };
+        assert!(row.bodies.is_empty());
+        let refusal = row.refusal.as_ref().unwrap();
+        assert_eq!(refusal.reason, wire::BodyRefusalKind::GlobalLayout);
+        assert_eq!(refusal.line, 0);
+        let (root, blocked) = refusal.sites.split_first().unwrap();
+        assert_eq!(root.provenance, wire::RefusalOrigin::Root);
+        assert_eq!(root.reason, refusal.reason);
+        assert_eq!(
+            root.site.kind,
+            molt_discovery::SourceKind::Module.to_string()
+        );
+        assert!(root.origin.is_none());
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].unopened_nodes, Some(3)); // assignment, target and constant
+        assert!(
+            blocked
+                .iter()
+                .all(|site| site.provenance == wire::RefusalOrigin::NotExamined
+                    && site.origin.as_ref() == Some(&root.site)
+                    && site.reason == root.reason
+                    && site.site.line == 1)
+        );
         assert!(!owners.holds_initializer(&replaced_digest));
     }
 }

@@ -139,9 +139,9 @@ class GateRule:
 # gates in the lane before it queues the lane (molt_dev_precheck), with the
 # lane's try run: the dependency graph's test cohorts (changed tests and their
 # direct readers) and the gates of rules that declare `precheck = true`
-# (changed-crate Clippy). Other Cargo builds, compiled programs and the rules'
-# curated pytest cohorts wait for the queue's batch, which runs every selected
-# gate once.
+# (for example the runtime gate). Other Cargo builds, compiled programs and
+# the rules' curated pytest cohorts wait for the queue's batch, which runs
+# every selected gate once.
 PRECHECK_TOOLCHAINS = frozenset({"generators", "git", "python", "rustfmt", "uv"})
 
 

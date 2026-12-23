@@ -967,7 +967,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | E. Performance verdict truth | apparatus | - | No armed baseline or deterministic axis | HF-222, HF-460, HF-245, HF-185, HF-686, HF-731, HF-1078, HF-1090, HF-1147 |
 | F. Observed inputs and content identity | apparatus | - | What a build, test or proof reads, and that content's identity, are restated in about ten places (static whole-module reachability, hand-written closure lists, path-, environment- and device-keyed identities), so keys split, selection is near-total and nothing is reused | V1-01, V1-08, V1-09, V1-15, HF-372, HF-244, HF-300, HF-78, HF-385, HF-491, HF-439, HF-522, HF-434, HF-363, HF-238, HF-50, HF-469, HF-586, HF-587, HF-604, HF-605, HF-601, HF-585, HF-433, HF-591, HF-334, HF-35, HF-617, HF-735, HF-741, HF-757, HF-772, HF-781, HF-785, HF-792, HF-793, HF-964, HF-1083, HF-1096, HF-1117, HF-1118, HF-1119, HF-1153, HF-1154, HF-1157, HF-1159, HF-1310, HF-1311, HF-1341 |
 | G. Fabricated support surfaces | semantics | - | Surfaces link and claim success where a build-time refusal belongs | HF-273, HF-195, HF-123, HF-268, HF-282, V1-11, V1-17, HF-574, HF-351, HF-120, HF-609, HF-744, HF-745, HF-746, HF-828 |
-| H. Import system and stdlib surface | semantics | - | Import-machinery and stdlib API gaps CPython's own tests reach | HF-558, HF-559, HF-383, HF-539, HF-276, HF-297, HF-247, HF-483, HF-569, HF-578, HF-579, HF-627, HF-647, HF-661, HF-716, HF-665, HF-763, HF-818, HF-820, HF-855, HF-876, HF-895, HF-900, HF-944, HF-945, HF-954, HF-959, HF-961, HF-972, HF-993, HF-1001, HF-1033, HF-1048, HF-1058, HF-1121, HF-1135, HF-1136, HF-1164, HF-1166, HF-1209, HF-1228, HF-1230, HF-1233, HF-1212, HF-1236, HF-1237, HF-1238, HF-1239, HF-1240, HF-1241, HF-1242, HF-1243, HF-1244, HF-1245, HF-1246, HF-1247, HF-1248, HF-1249, HF-1250, HF-1251, HF-1252, HF-1253, HF-1254, HF-1255, HF-1256, HF-1257, HF-1258, HF-1259, HF-1262, HF-1263, HF-1264, HF-1265, HF-1266, HF-1267, HF-1268, HF-1269, HF-1270, HF-1271, HF-1272, HF-1273, HF-1274, HF-1275, HF-1276, HF-1281, HF-1282, HF-1283, HF-1284, HF-1285, HF-1286, HF-1287, HF-1288, HF-1289, HF-1290, HF-1291, HF-1292, HF-1293, HF-1296, HF-1322, HF-1336, HF-1342, HF-1343, HF-1344, HF-1345, HF-1346, HF-1347, HF-1348, HF-1349, HF-1350, HF-1351, HF-1352, HF-1353, HF-1354, HF-1355, HF-1356, HF-1357, HF-1358, HF-1359, HF-1360, HF-1361, HF-1362, HF-1363, HF-1364, HF-1365, HF-1366, HF-1367, HF-1368, HF-1369, HF-1370, HF-1373, HF-1374, HF-1375, HF-1376, HF-1377, HF-1378, HF-1381, HF-1385, HF-1379, HF-1401, HF-1404, HF-1405 |
+| H. Import system and stdlib surface | semantics | - | Import-machinery and stdlib API gaps CPython's own tests reach | HF-558, HF-559, HF-383, HF-539, HF-276, HF-297, HF-247, HF-483, HF-569, HF-578, HF-579, HF-627, HF-647, HF-661, HF-716, HF-665, HF-763, HF-818, HF-820, HF-855, HF-876, HF-895, HF-900, HF-944, HF-945, HF-954, HF-959, HF-961, HF-972, HF-993, HF-1001, HF-1033, HF-1048, HF-1058, HF-1121, HF-1135, HF-1136, HF-1164, HF-1166, HF-1209, HF-1228, HF-1230, HF-1233, HF-1212, HF-1236, HF-1237, HF-1238, HF-1239, HF-1240, HF-1241, HF-1242, HF-1243, HF-1244, HF-1245, HF-1246, HF-1247, HF-1248, HF-1249, HF-1250, HF-1251, HF-1252, HF-1253, HF-1254, HF-1255, HF-1256, HF-1257, HF-1258, HF-1259, HF-1262, HF-1263, HF-1264, HF-1265, HF-1266, HF-1267, HF-1268, HF-1269, HF-1270, HF-1271, HF-1272, HF-1273, HF-1274, HF-1275, HF-1276, HF-1281, HF-1282, HF-1283, HF-1284, HF-1285, HF-1286, HF-1287, HF-1288, HF-1289, HF-1290, HF-1291, HF-1292, HF-1293, HF-1296, HF-1322, HF-1336, HF-1342, HF-1343, HF-1344, HF-1345, HF-1346, HF-1347, HF-1348, HF-1349, HF-1350, HF-1351, HF-1352, HF-1353, HF-1354, HF-1355, HF-1356, HF-1357, HF-1358, HF-1359, HF-1360, HF-1361, HF-1362, HF-1363, HF-1364, HF-1365, HF-1366, HF-1367, HF-1368, HF-1369, HF-1370, HF-1373, HF-1374, HF-1375, HF-1376, HF-1377, HF-1378, HF-1381, HF-1385, HF-1379, HF-1401, HF-1404, HF-1405, HF-1408, HF-1415, HF-1416 |
 | I. Frame, exception and coroutine model | semantics | - | One frame/exception/suspension model per backend | HF-442, HF-451, HF-452, HF-213, HF-548, HF-235, HF-02, HF-156, HF-157, HF-158, HF-589, HF-593, HF-610, HF-611, HF-689, HF-813, HF-829, HF-836, HF-838, HF-862, HF-866, HF-868, HF-883, HF-884, HF-893, HF-902, HF-905, HF-906, HF-1032, HF-1035, HF-1046, HF-1176, HF-1206, HF-1219, HF-1224, HF-1225, HF-1229, HF-1234, HF-1261, HF-1198 |
 | J. Runtime boundary | engine | id/per_op, loop/per_op, itertools_tee/per_op | One execution context carried by compiled code, inline polls and checked runtime symbols | HF-198, HF-206, HF-200, HF-688, HF-814, HF-832, HF-870, HF-979, HF-1034, HF-1081, HF-1232, HF-1382 |
 | K. Runtime ownership and resources | semantics | - | Ownership, retention and charging contracts | V1-05, V1-14, V1-19, V1-20, V1-21, V1-27, V1-29, V1-34, HF-208, HF-06, HF-671, HF-699, HF-722, HF-819, HF-980, HF-992, HF-1010, HF-1011, HF-1061, HF-1084, HF-1139, HF-1205, HF-1211, HF-1305, HF-1307 |
@@ -1798,6 +1798,9 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1401 | release_blocking |
 | HF-1404 | release_blocking |
 | HF-1405 | release_blocking |
+| HF-1408 | release_blocking |
+| HF-1415 | release_blocking |
+| HF-1416 | release_blocking |
 
 | Row | v0.1 class |
 |---|---|
@@ -2247,7 +2250,6 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1155 | post_v0_1 |
 | HF-1156 | post_v0_1 |
 | HF-1157 | post_v0_1 |
-| HF-1371 | post_v0_1 |
 | HF-1158 | post_v0_1 |
 | HF-1159 | post_v0_1 |
 | HF-1160 | post_v0_1 |
@@ -2272,6 +2274,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1206 | post_v0_1 |
 | HF-1209 | v0_1_blocking |
 | HF-1211 | tier2 |
+| HF-1212 | tier2 |
 | HF-1234 | tier2 |
 | HF-1260 | tier2 |
 | HF-1261 | tier2 |
@@ -2294,12 +2297,65 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1309 | tier2 |
 | HF-1310 | post_v0_1 |
 | HF-1311 | post_v0_1 |
-| HF-1330 | post_v0_1 |
 | HF-1312 | tier2 |
 | HF-1313 | tier2 |
 | HF-1322 | tier2 |
+| HF-1330 | post_v0_1 |
 | HF-1336 | v0_1_blocking |
-| HF-1212 | tier2 |
+| HF-1340 | tier2 |
+| HF-1341 | tier2 |
+| HF-1342 | tier2 |
+| HF-1343 | tier2 |
+| HF-1344 | tier2 |
+| HF-1345 | tier2 |
+| HF-1346 | tier2 |
+| HF-1347 | tier2 |
+| HF-1348 | tier2 |
+| HF-1349 | tier2 |
+| HF-1350 | tier2 |
+| HF-1351 | tier2 |
+| HF-1352 | tier2 |
+| HF-1353 | tier2 |
+| HF-1354 | tier2 |
+| HF-1355 | tier2 |
+| HF-1356 | tier2 |
+| HF-1357 | tier2 |
+| HF-1358 | tier2 |
+| HF-1359 | tier2 |
+| HF-1360 | tier2 |
+| HF-1361 | tier2 |
+| HF-1362 | tier2 |
+| HF-1363 | tier2 |
+| HF-1364 | tier2 |
+| HF-1365 | tier2 |
+| HF-1366 | tier2 |
+| HF-1367 | tier2 |
+| HF-1368 | tier2 |
+| HF-1369 | tier2 |
+| HF-1370 | tier2 |
+| HF-1371 | post_v0_1 |
+| HF-1372 | tier2 |
+| HF-1373 | tier2 |
+| HF-1374 | tier2 |
+| HF-1375 | tier2 |
+| HF-1376 | tier2 |
+| HF-1377 | tier2 |
+| HF-1378 | tier2 |
+| HF-1379 | tier2 |
+| HF-1381 | tier2 |
+| HF-1382 | tier2 |
+| HF-1383 | tier2 |
+| HF-1394 | tier2 |
+| HF-1385 | tier2 |
+| HF-1386 | tier2 |
+| HF-1387 | tier2 |
+| HF-1388 | tier2 |
+| HF-1401 | tier2 |
+| HF-1404 | tier2 |
+| HF-1405 | tier2 |
+| HF-1408 | v0_1_blocking |
+| HF-1415 | post_v0_1 |
+| HF-1416 | post_v0_1 |
 | V1-01 | post_v0_1 |
 | V1-02 | tier2 |
 | V1-03 | post_v0_1 |
@@ -2334,56 +2390,6 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | V1-34 | v0_1_blocking |
 | V1-35 | v0_1_blocking |
 | V1-36 | v0_1_blocking |
-| HF-1340 | tier2 |
-| HF-1342 | tier2 |
-| HF-1343 | tier2 |
-| HF-1344 | tier2 |
-| HF-1345 | tier2 |
-| HF-1346 | tier2 |
-| HF-1347 | tier2 |
-| HF-1348 | tier2 |
-| HF-1349 | tier2 |
-| HF-1350 | tier2 |
-| HF-1351 | tier2 |
-| HF-1352 | tier2 |
-| HF-1353 | tier2 |
-| HF-1354 | tier2 |
-| HF-1355 | tier2 |
-| HF-1356 | tier2 |
-| HF-1357 | tier2 |
-| HF-1358 | tier2 |
-| HF-1359 | tier2 |
-| HF-1360 | tier2 |
-| HF-1361 | tier2 |
-| HF-1362 | tier2 |
-| HF-1363 | tier2 |
-| HF-1364 | tier2 |
-| HF-1365 | tier2 |
-| HF-1366 | tier2 |
-| HF-1367 | tier2 |
-| HF-1368 | tier2 |
-| HF-1369 | tier2 |
-| HF-1370 | tier2 |
-| HF-1373 | tier2 |
-| HF-1374 | tier2 |
-| HF-1375 | tier2 |
-| HF-1376 | tier2 |
-| HF-1377 | tier2 |
-| HF-1378 | tier2 |
-| HF-1381 | tier2 |
-| HF-1382 | tier2 |
-| HF-1383 | tier2 |
-| HF-1385 | tier2 |
-| HF-1386 | tier2 |
-| HF-1387 | tier2 |
-| HF-1388 | tier2 |
-| HF-1394 | tier2 |
-| HF-1401 | tier2 |
-| HF-1404 | tier2 |
-| HF-1405 | tier2 |
-| HF-1379 | tier2 |
-| HF-1341 | tier2 |
-| HF-1372 | tier2 |
 
 | From | To | Reason |
 | --- | --- | --- |
@@ -2607,14 +2613,17 @@ none is accepted as release debt or as a reason to weaken the declared matrix.
 
 | ID | Finding | Evidence | Next step |
 |----|---------|----------|-----------|
-| HF-1394 | Two differential programs, `tests/differential/basic/bytes_codec.py` and `tests/differential/basic/codec_parity.py`, compare nothing: their CPython side needs the packages `msgpack` and `cbor2`, and the harness oracle is a plain CPython without packages. | 2026-12-22, farm run df86f03e, CPython 3.15.2, Linux ARM64: CPython exits 1 before the first result of either program, and `tests/molt_diff.py` marks both UNCALIBRATED. The import is in `src/molt_msgpack/__init__.py`, whose fallback serves CPython only; `molt_cbor` uses the same module. | Owner: provider worker (W2). Compare the decoded values with expected results pinned in the programs, not with a package that may be absent. Exit: both programs pass on native and WASM with an oracle that has neither package, and a seeded wrong decode fails them. |
+| HF-1416 | A SyntaxError from compile, eval, exec or ast.parse has the parser's own words and no lineno, offset or text, and valid syntax newer than the parser is not known to it. | 2026-12-23, molt-linux native dev 3.15.2, run 20261223T200139Z-08e198d0 on f83f6a860d: eval('1 +') gives 'invalid syntax. Got unexpected token Newline', CPython gives 'invalid syntax'. Read from source: vendor/rustpython-parser/src/parser.rs:510 writes the words, and compile_codeop.rs raises them with no position. On lane/eval-text-rows, eval and exec raise the refusal for an error that does not prove a SyntaxError. | Give the runtime parser the grammar, the words and the positions of the target release. Compare type, message, lineno, offset and text with CPython over the invalid programs of test_syntax. |
+| HF-1415 | Jinja2 runs each template with exec, and Molt refuses exec, so stock Flask render_template fails at its first template. | 2026-12-23, read from source and not run: jinja2/environment.py:1228 calls exec(code, namespace), and Molt refuses every exec (contract 0216). No flagship Flask application is in the repository, so its templates are not counted: neither those on disk at build nor those built at run time. | Choose and pin the flagship Flask application. Count its templates on disk and those that it builds at run time. For templates on disk, use Jinja's compile_templates and ModuleLoader, as docs/design/foundation/69_benchmark_corpus_union_and_dynamic_calibration.md says. The owner decides on templates built at run time. |
+| HF-1408 | Every call of collections.namedtuple fails at run time at target 3.15.2. The pinned source calls eval on text that it built, and Molt has no eval. functools and traceback call namedtuple at import, so each program that imports them fails. | 2026-12-23, native ARM 3.15.2, dev, run 97ea37b3 on 18d09201d3. A program that calls namedtuple exits 1 with RuntimeError at collections/__init__.py:447. import traceback exits 1 at the same line, through functools.py:520. On CPython 3.15.2, 101 of 296 importable library modules call eval or exec at import: 793 calls, 329 distinct texts, 184,878 bytes, from five call sites. dataclasses.py:499 calls exec in the same way. Not checked: WASM, release, and the exec in dataclasses, because import dataclasses stops earlier in the _ast cycle of HF-1336 (run d93c64c4). The likely start is 6997c9ea0d, read from history and not bisected. | Owner: W2. Compile the source texts that are fixed at build time in Rust, as one general mechanism with no name of a function or module. The design page goes to a fresh critic before code. Close it when namedtuple, traceback and functools programs match CPython 3.15.2 on native and WASM. |
 | HF-1401 | A public C function rejects a wrong argument list with the text of a Python function. | Native ARM 3.15.2 run 7a0792de on f44ecb09e6 built basic/frozendict_construction.py. The only difference was fromkeys() with no arguments. Molt reported missing required arguments. CPython named fromkeys and both counts. See also ac693687 on stdlib/imp_import_state_functions.py. | Use the pinned C calling convention work in 2e06b8949a. Land the construction differential with the correction and check the other public functions on native and linked WASM. |
 | HF-1404 | A star import from the native _types provider fails to publish GenericAlias in types. | Native ARM 3.15.2 run 7a0792de on f44ecb09e6 built basic/frozendict_protocols.py. Importing copy reached weakref then _weakrefset.py line 6, which failed to import GenericAlias from types. CPython exited zero. | Verify native provider publication through the ordinary loader and star import. Carry the protocols differential from 534823ee9f with the fix. |
 | HF-1405 | The _struct provider imports Struct from its partially initialized public consumer. | Native ARM 3.15.2 run 7a0792de on f44ecb09e6 built stdlib/marshal_wire_format.py. The import at line 11 reached struct.py line 13 then _struct.py line 4 and raised ImportError. CPython exited zero. | Complete the native provider using f943514053 and 7f8fb3af85. Carry the marshal wire expectation change from 534823ee9f with the fix. |
 | HF-1388 | A failed clippy cell in the consumer gate does not print the lint. The reader gets only the count of warnings and a path to a receipt on the guest. | 2026-12-22, farm run 7690610a: `rust.clippy.wasi32` failed with "generated 1 warning" and no lint name, file or line. A second farm run, e8d6ff2f, was needed to print `build.stderr.log`: one `collapsible_if` in `io/native_classes.rs:691`. | Owner: integrator, dispatch. Exit: a gate run with one seeded lint prints its file, line and name in the collected log. |
 | HF-1387 | Dict views lack `isdisjoint` (keys and items) and `mapping` (all three). | 2026-12-22, source read while writing OrderedDict: `runtime/molt-runtime` registers `isdisjoint` for set and frozenset only and has no `mapping` attribute. Not run as a compiled program. CPython owner: `Objects/dictobject.c`, `dictkeys_methods`, `dictitems_methods` and `dictview_getset`. | Owner: provider worker (W2). Exit: a differential of both names on dict, a dict subclass and OrderedDict views matches CPython 3.15.2 on native and WASM. |
 | HF-1386 | Opening a path through `_io` skips three things that CPython does: it accepts a directory, it does not give an opener `O_CLOEXEC`, and it leaves the opener's descriptor inheritable (PEP 446). | 2026-12-22, 3.15.2, dev, Linux ARM64. Farm run 8dd47929, native: `_io.open("/", "rb")`, `_io.FileIO("/")` and `_io.open_code("/")` succeed; CPython raises IsADirectoryError. Farm run 331639e9, native: an opener gets flags without `O_CLOEXEC`, and `get_inheritable` is True after the open; CPython gives the flag and answers False. `file_mode_to_flags` in `runtime/molt-runtime/src/builtins/io/open.rs` lacks the flag. CPython owner: `Modules/_io/fileio.c:391`, `:465` and `:497`. On WASM only the flag question ran. | Owner: provider worker (W2), one small lane after the _io landing. Exit: on 3.15.2, native and WASM, one program matches CPython for errno, filename and message of the refusal, for the text mode, for the opener flags and for inheritance, and it shows that a refused open leaks no descriptor. |
-| HF-1385 | `_collections` lacks `deque`, `defaultdict`, `_deque_iterator` and `_tuplegetter`, so `collections.deque` and `collections.defaultdict` do not exist. | 2026-12-22, farm run 30a4c635, compiled probe on 3.15.2. Pinned `Lib/collections/__init__.py:46-62` ignores the ImportError, so nothing fails at import and the public names vanish. 1,910 of 3,462 measured programs load a module that imports `deque`; 1,869 load one that imports `defaultdict`. | Owner: W2 provider lane. Supply the four names in Rust with CPython's behaviour; search for donors by content first. Close it when the deque, defaultdict and namedtuple differentials pass on native and WASM once `import collections` runs. |
+| HF-1394 | Two differential programs, `tests/differential/basic/bytes_codec.py` and `tests/differential/basic/codec_parity.py`, compare nothing: their CPython side needs the packages `msgpack` and `cbor2`, and the harness oracle is a plain CPython without packages. | 2026-12-22, farm run df86f03e, CPython 3.15.2, Linux ARM64: CPython exits 1 before the first result of either program, and `tests/molt_diff.py` marks both UNCALIBRATED. The import is in `src/molt_msgpack/__init__.py`, whose fallback serves CPython only; `molt_cbor` uses the same module. | Owner: provider worker (W2). Compare the decoded values with expected results pinned in the programs, not with a package that may be absent. Exit: both programs pass on native and WASM with an oracle that has neither package, and a seeded wrong decode fails them. |
+| HF-1385 | `_collections` lacks `deque`, `defaultdict`, `_deque_iterator` and `_tuplegetter`, so `collections.deque` and `collections.defaultdict` do not exist. | 2026-12-22, farm run 30a4c635, compiled probe on 3.15.2. Pinned `Lib/collections/__init__.py:46-62` ignores the ImportError, so nothing fails at import and the public names vanish. 1,910 of 3,462 measured programs load a module that imports `deque`; 1,869 load one that imports `defaultdict`. | Owner: W2 provider lane. Supply the four names in Rust with CPython's behaviour; search for donors by content first. Close it when the deque, defaultdict and namedtuple differentials pass on native and WASM once `import collections` runs. The Rust names end when the C provider mechanism of the upstream C provider lane carries Modules/_collectionsmodule.c: the same change deletes them. |
 | HF-1383 | An unsupported construct in reached source is refused only after the full solve, not when the module is parsed. | 2026-12-21, farm run 1f9669db, 3.15.2, Linux ARM64: `lazy import` (PEP 810) at `Lib/_colorize.py:7` stops unicode_surrogate_handling after 330.5 s, codecs_error_handlers_basic after 315.5 s and re_parity after 319.4 s. The parser has the fact when it reads the module. | Owner: integrator, discovery. Report the refusal when the module enters the graph. PEP 810 slice 1 removes this instance and not the cause. Close it when a program that reaches an unsupported construct fails within the parse time of its reached source. |
 | HF-1382 | A freestanding WASM program traps before its first statement. Runtime start makes four host reads, and `tools/wasm_stub_wasi.py` replaces each import with a bare `unreachable`. | 2026-12-22, `tests/fixtures/freestanding_hello.py`, 3.15.2, dev, Linux ARM64. Farm run 77c68369: hosted exits 0, freestanding traps. Farm run 272f3954 answers one import at a time, and the trap moves: `random_get` (std `RandomState`, from the `REPR_SET` thread-local in `order_destructor_thread_locals`), `environ_sizes_get` (`runtime_flags::enabled`), `clock_time_get` (the audit event for the hash-secret read of the environment), `args_sizes_get` (`sys_populate_argv_executable`). With all four answered the program exits 0. `tests/test_wasm_freestanding.py` never runs a module. HF-639 holds the stub history. | Owner: integrator; it waits behind `_io` and `_sre`. Runtime start must not need a host source that it never uses. Do not answer `random_get` with a constant: hash seeds would silently become predictable. A stub that is reached must name the import it replaced. Maps with trusted keys (addresses, ids) need no seed; `molt-obj-model/src/address_hash.rs` has that hasher. Close it when a check runs a freestanding module and compares its result with the hosted one. |
 | HF-1381 | Error text drops the module from a native class's name. CPython prints the class's `tp_name`, such as `weakref.ProxyType` or `_io.BytesIO`; Molt prints `ProxyType`. | 2026-12-22, farm run 46bc1e33, CPython 3.15.2, native and WASM: `hash(proxy)` says `unhashable type: 'ProxyType'`. `class_name_for_error` returns the short name and has about 170 uses in `molt-runtime`. `class_c_name_bits` (`object/class_storage.rs`) already owns the full name, but only the C-API and the native callables read it. | Owner: W2 provider lane. Route every use that prints a `tp_name` through `class_tp_name` and every `%T` use through `class_fully_qualified_name`; the `_weakref` slice adds the first and does this for the hash sites. Close it when no error text reads the short name and one differential covers attribute, call, operand and hash errors on native classes. |
@@ -2658,7 +2667,7 @@ none is accepted as release debt or as a reason to weaken the declared matrix.
 | HF-1341 | The compiler reads python-build-standalone Lib files under an upstream CPython revision. The pinned bytes include packaging changes outside the registered subset patches. | 2026-12-19 at 59f5ebeb7a. src/molt/cli/module_graph.py::_upstream_lib selects the uv-managed Lib. The Rust filesystem reader checks it against config/cpython_stdlib_members.json. On macOS arm64, BUILD 20261026 matched every pinned SHA-256 and Git object. Comparing those files with Git blobs under Lib at each recorded revision found 4 of 681 different on 3.12.16 (2c2462afc5, cgi.py, ctypes/__init__.py, ensurepip/__init__.py and ssl.py) and 1 of 688 on 3.15.2 (5e58eaad7c, ssl.py). Both ssl.py files add Linux certificate search paths. HF-1330 covers interpreter build identity. | Landing owner c61 verified SHA-256 and Git blob IDs for 681, 628, 650 and 688 members on macOS arm64, Linux arm64 and Linux x86_64 on 2026-12-21. Compile all pinned Python modules from upstream CPython at the recorded revision under the 2026-12-17 cutover decision. Keep interpreter provisioning separate. Verify setup, discovery and generated hashes against upstream for every supported release. Record any required subset patch with its reason and prove the changed behavior. |
 | HF-1340 | Backend TIR cache growth across compiler images. The loaded image key (HF-976) gave each new backend its own 4,096 MiB and 65,536 entries. Persistent MOLT_CACHE roots could grow without bound between scheduled Python sweeps. | 2026-12-19, molt-linux: backend-tir-v1 grew from 15 GB to 37 GB in one day and left 469 MB free; the integrator emptied it by hand. A listing 2.5 h later held 9 namespaces, one of 932 MB from a single cold build at 551220213b. On lane/tir-cache-writer-bound, c62 moved root reservations and eviction to the writer (66eada142), refused writes without retaining payloads (5e64abfef) and removed Python retention for this root (6f0d48ee3). macOS arm64 consumer gates passed, including 1,321 molt-passes tests. The pruner suite outside the lane environment passed 69 tests with one skip. On 2026-12-19 molt-linux refused disk admission before the two-image build (37,530,599,424 bytes available, 38,133,480,192 required). No post-build sizes were measured. | The integrator owns landing and the two-image check on molt-linux. Record backend image identities and root size after each build at unchanged limits without clearing caches. |
 | HF-1322 | Both lowerers request deleted PEP 695 helpers. The two frontend pipeline proofs remain open. | Both lowerers still request _molt_type_param, _molt_type_param_set_evaluators and _molt_type_alias through the generated Python identity catalog and Rust SyntaxMember. The pinned typing.py no longer provides these names. On 2026-12-19 both frontend pipeline tests on molt-linux exited before their assertions because retained bodies required runtime features outside the micro profile. The paired runs on ac93d20648 (ff4296e2 and fd0d4703) and ec9aa6c415 (e20ec464 and d6f1875a) measured medians of 734.925 s for dev closure and 879.44 s for the demanded leaf.  | The integrator owns the Rust _typing exports and lazy type-parameter intrinsics, migration of both lowerers and the identity catalog, and tests/differential/basic/pep695_type_params_syntax.py against pinned CPython. c57 owns the discovery repair. Keep tests/cli/test_cli_frontend_pipeline_authority.py::test_dev_closure_omits_unread_bodies_with_or_without_diagnostics and ::test_demanded_leaf_edit_reuses_unchanged_module_until_demand_changes in postsubmit. Return each to presubmit after it passes on the repaired product with a median below 60 s. Require both and the PEP 695 differential to close. |
-| HF-1336 | A native provider imports its own Python client during initialization. The pair cannot finish importing. | After 6997c9ea0d, a scan of the pinned 3.15.2 library reported 19 cycles on 551220213b (logs/agents/lane-string-set-keys-on-rust-front/provider_cycles_20261219.md, donor 7a51675031). On c087c5ef10 src/molt/stdlib/_struct.py still imports struct at line 4 and the pinned Lib/struct.py imports _struct at line 13. The original native struct probe raised ImportError. On abe2bc0410 the stdlib audit finds 26 over the pinned 3.12, 3.13, 3.14 and 3.15 libraries, and it fails unless this row names exactly the cycles it finds: provider-cycle `_ast` with `ast`, provider-cycle `_blake2` with `hashlib`, provider-cycle `_bz2` with `bz2`, provider-cycle `_codecs` with `codecs`, provider-cycle `_csv` with `csv`, provider-cycle `_ctypes` with `ctypes`, provider-cycle `_datetime` with `datetime`, provider-cycle `_decimal` with `decimal`, provider-cycle `_elementtree` with `xml.etree.ElementTree`, provider-cycle `_frozen_importlib_external` with `importlib`, provider-cycle `_hashlib` with `hashlib`, provider-cycle `_heapq` with `heapq`, provider-cycle `_hmac` with `hmac`, provider-cycle `_lzma` with `lzma`, provider-cycle `_md5` with `hashlib`, provider-cycle `_pickle` with `pickle`, provider-cycle `_random` with `random`, provider-cycle `_sha1` with `hashlib`, provider-cycle `_sha2` with `hashlib`, provider-cycle `_sha3` with `hashlib`, provider-cycle `_socket` with `socket`, provider-cycle `_ssl` with `ssl`, provider-cycle `_struct` with `struct`, provider-cycle `_tokenize` with `tokenize`, provider-cycle `_types` with `types`, provider-cycle `_zoneinfo` with `zoneinfo`. | c61 owns the struct cycle. Supply the _struct C module surface through a qualified native provider, including error identity, then run import-order and binary layout differentials against pinned CPython. Give each other named provider its C module's names, and delete its entry in the same change. |
+| HF-1336 | A native provider imports its own Python client during initialization. The pair cannot finish importing. | After 6997c9ea0d, a scan of the pinned 3.15.2 library reported 19 cycles on 551220213b (logs/agents/lane-string-set-keys-on-rust-front/provider_cycles_20261219.md, donor 7a51675031). On c087c5ef10 src/molt/stdlib/_struct.py still imports struct at line 4 and the pinned Lib/struct.py imports _struct at line 13. The original native struct probe raised ImportError. On abe2bc0410 the stdlib audit finds 26 over the pinned 3.12, 3.13, 3.14 and 3.15 libraries, and it fails unless this row names exactly the cycles it finds: provider-cycle `_ast` with `ast`, provider-cycle `_blake2` with `hashlib`, provider-cycle `_bz2` with `bz2`, provider-cycle `_codecs` with `codecs`, provider-cycle `_csv` with `csv`, provider-cycle `_ctypes` with `ctypes`, provider-cycle `_datetime` with `datetime`, provider-cycle `_decimal` with `decimal`, provider-cycle `_elementtree` with `xml.etree.ElementTree`, provider-cycle `_frozen_importlib_external` with `importlib`, provider-cycle `_hashlib` with `hashlib`, provider-cycle `_heapq` with `heapq`, provider-cycle `_hmac` with `hmac`, provider-cycle `_lzma` with `lzma`, provider-cycle `_md5` with `hashlib`, provider-cycle `_pickle` with `pickle`, provider-cycle `_random` with `random`, provider-cycle `_sha1` with `hashlib`, provider-cycle `_sha2` with `hashlib`, provider-cycle `_sha3` with `hashlib`, provider-cycle `_socket` with `socket`, provider-cycle `_ssl` with `ssl`, provider-cycle `_struct` with `struct`, provider-cycle `_tokenize` with `tokenize`, provider-cycle `_types` with `types`, provider-cycle `_zoneinfo` with `zoneinfo`. 2026-12-23, native ARM 3.15.2, dev: import tokenize exits 1 with NameError for lookup_error at codecs.py:1114 (run 97ea37b3 on 18d09201d3), and _codecs.py on main has no lookup_error. from dataclasses import dataclass exits 1 with ImportError for AST from _ast.py line 13, through annotationlib and ast (run d93c64c4 on 3c9cfaed72). So no 3.15.2 program that imports dataclasses starts. | c61 owns the struct cycle. Supply the _struct C module surface through a qualified native provider, including error identity, then run import-order and binary layout differentials against pinned CPython. Give each other named provider its C module's names, and delete its entry in the same change. |
 | HF-1313 | The Rust front end recognizes identifiers by spelling. runtime/molt-discovery compares identifier strings at 89 sites in 20 files and holds 11 name tables (one, FUTURE_FEATURES, twice); runtime/molt-backend has 8 sites. namespace_summary's visit_call dispatches on getattr, setattr, delattr, vars, globals and locals and was ported from the Python _visit_call. On the stack, string_set trusts set, list, tuple and frozenset by spelling and its rebinding guard skips parameters, so def f(set) yields a set fact with the builtin premise: an unsound producer with no miscompiling consumer today. A generator, tools/wasm_abi_gen/object_layout.py:4694, sets field visibility by field name. | Counted 2026-12-17 at stack tip deeca494d0 (non-test, non-generated Rust: 45 ==, 18 matches!, 26 match arms); main carries the namespace_summary sites (1524, 2224, 2752). Witness: a parameter named set, Molt and CPython both print 1 because each consumer refuses the site for another reason; the producer probe returns names {a} with premises {builtins: {set}}. molt-passes and molt-ir carry no such comparison. | Design B (docs/design/rust_compiler_pipeline.md, owed as its first commit): intern each identifier once to a Symbol with generated constants; one Resolved side table per tree built from symtable scope plus the builtin certificate, constructible in one function; one class catalog (ClassRow, MemberRow) generated for builtins and filled by the class lane for user classes. Delete builtin_at, module_binds and scope.rs's string resolvers. Target: 0 identifier comparisons outside the generated catalog and 0 name tables; the producer probe is the one test. |
 | HF-1312 | One runtime crate has two bridges, and each link failure is repaired in one copy. molt-runtime compiles the itertools sources in tree against its own bridge module while the standalone crate exports the same functions (ef7857a744 added three functions to the in-tree copy after a build failure); the collections bridge exports a second index conversion, __molt_collections_index_ssize, because molt_index_i64_from_obj is exported only when the itertools crate is built (cab230c604). | Commits ef7857a744 and cab230c604, 2026-12-15, read 2026-12-17 in the 72-hour review (item 6). Both bodies call one authority, builtins::numbers::index_i64_from_obj; the duplication is in the export surface. | One generated bridge surface per runtime function, used by the in-tree and the standalone build alike; a conversion is exported once by its owning crate. Proof: delete the in-tree bridge module and the second export, and both link shapes build. |
 | HF-1308 | The CLI admits no host record and no target record. 59 reads of os.name, sys.platform and platform.system() sit in 38 files of src/molt/cli, and about 8 of them ask the build host about a target fact: stdlib_source_summaries.py:82 scans stdlib imports for (sys.platform, wasi, None), so a native summary follows the machine that builds; source_extensions.py:1948 falls back to the host when no triple is given; signing.py:147 picks a signer by host and by probing tools in a fallback order. One fact, the executable suffix, is spelled in five files. | Counted on origin/main b7fdd5db03, 2026-12-17: git grep of the three spellings under src/molt/cli gives 59 lines in 38 files; 262 more in the rest of src/molt (stdlib excluded) and 609 cfg(unix, windows, target_os) in Rust outside molt-runtime are not yet read. Four suspects not judged: native_binary.py:86, native_link_deps.py:36, build_command.py:356, compiler_identity.py:348. | Admit one Host record and one Target record once at entry (executable suffix, filesystem identity semantics, IPC transport, signer, toolchain); every function takes a record; the interpreter's platform attributes are read in one module. The Rust CLI starts from the two records: distil the 59, do not port them. Judge the four suspects, then read the 262 and the 609. Proof: a Linux target built on macOS and on Linux yields one stdlib summary. |

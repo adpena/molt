@@ -379,7 +379,9 @@ def recording_launcher_build(
     """
     cache_root = _default_molt_cache()
     target = _record_target(handoff, cache_root)
-    with ExitStack() as scope:
+    # `changes` closes after `scope`: held work runs once the ledger is closed
+    # and the record is written or given up.
+    with ExitStack() as changes, ExitStack() as scope:
         ledger = None
         refusal = target if isinstance(target, str) else None
         if refusal is None:
@@ -392,6 +394,8 @@ def recording_launcher_build(
                     )
                 except OSError as error:
                     refusal = f"cannot begin recording: {error}"
+                else:
+                    changes.enter_context(_build_record.holding_changes())
             else:
                 refusal = "this process already entered a build-record scope"
 
@@ -404,6 +408,7 @@ def recording_launcher_build(
                 or not _early_cutoff_request(request)
             ):
                 scope.close()
+                changes.close()
                 if request.verbose:
                     reason = refusal or "request is not eligible for recording"
                     print(f"Build record not written: {reason}", file=sys.stderr)
@@ -425,6 +430,7 @@ def recording_launcher_build(
                     )
                 if reason is not None and request.verbose:
                     print(f"Build record not written: {reason}", file=sys.stderr)
+            changes.close()
             return result
 
         yield build
@@ -456,13 +462,15 @@ def _in_build_scope(
             return _fail(str(exc), request.json_output, command="build")
         with build_scope() as scope:
             result = build_function(request)
-        if scope.maintenance_environment is not None and not (
-            scope.maintenance_environment.get("MOLT_PROOF_QUEUE")
-        ):
+        environment = scope.maintenance_environment
+        if environment is not None and not environment.get("MOLT_PROOF_QUEUE"):
             from molt.dx import collect_checkout_state_after_result
 
-            collect_checkout_state_after_result(
-                scope.maintenance_environment, cwd=scope.cwd
+            # The maintenance scheduler reads the checkout's controller record
+            # and then touches it. Inside a recording that read is an observed
+            # input, and the touch would refuse the record.
+            _build_record.after_record(
+                lambda: collect_checkout_state_after_result(environment, cwd=scope.cwd)
             )
         return result
 

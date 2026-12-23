@@ -1,10 +1,8 @@
 //! One compiler invocation, one independent program per selector. The same
 //! source session admits files for normal builds and for a corpus. Only
 //! immutable module answers with identical lowering inputs can cross programs.
-use super::{OwnerSession, initializers, source_bodies::refusal_kind, wire};
-use crate::backend_process::{
-    read_bounded_request_bytes, stdin_request_limit_bytes, syntax_facts::source_key,
-};
+use super::{OwnerSession, initializers, source_bodies::lowering_sites, wire};
+use crate::backend_process::{read_bounded_request_bytes, stdin_request_limit_bytes};
 use molt_backend::source_bodies::{ImportHook, ModuleImportPolicy, lower_module_initializer};
 use molt_discovery::TargetMinor;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
@@ -64,8 +62,8 @@ enum Diagnostic {
     },
     Lowering {
         module: String,
-        site: Option<wire::SourceKey>,
-        reason: wire::BodyRefusalKind,
+        source: String,
+        sites: Vec<wire::LoweringSite>,
     },
     InvalidBody {
         module: String,
@@ -395,8 +393,12 @@ impl Compiler<'_> {
                 molt_backend::source_bodies::reserve_code_symbols(source, &context.function_prefix)
                     .ok_or_else(|| Diagnostic::Lowering {
                         module: row.name.clone(),
-                        site: None,
-                        reason: wire::BodyRefusalKind::DeclarationLayout,
+                        source: row.source.key.clone(),
+                        sites: super::source_bodies::module_refusal(
+                            source,
+                            wire::BodyRefusalKind::SymbolReservation,
+                        )
+                        .sites,
                     })?;
             let code_symbols = symbols
                 .iter()
@@ -420,8 +422,8 @@ impl Compiler<'_> {
             let initializer = lower_module_initializer(source, input).map_err(|refusal| {
                 Diagnostic::Lowering {
                     module: row.name.clone(),
-                    site: Some(source_key(refusal.source)),
-                    reason: refusal_kind(refusal.reason),
+                    source: row.source.key.clone(),
+                    sites: lowering_sites(source, &refusal),
                 }
             })?;
             initializer
@@ -700,6 +702,124 @@ pub(in crate::backend_process) fn capture_request(
     writer.flush()
 }
 
+/// A source revision under two different import names is two modules.
+/// Coordinates alone do not distinguish an enclosing statement from a
+/// same-span expression. Keep the source class in the site identity.
+#[derive(Default)]
+struct Census {
+    modules: BTreeMap<(String, String), usize>,
+    groups: Vec<RefusalGroup>,
+}
+
+struct RefusalGroup {
+    reason: wire::BodyRefusalKind,
+    provenance: wire::RefusalOrigin,
+    sites: BTreeSet<(usize, u32, u32, u32, u32, String)>,
+    modules: BTreeSet<usize>,
+    programs: BTreeSet<usize>,
+}
+
+#[derive(Serialize)]
+struct Count {
+    reason: wire::BodyRefusalKind,
+    provenance: wire::RefusalOrigin,
+    sites: usize,
+    modules: usize,
+    programs: usize,
+}
+
+#[derive(Serialize)]
+struct Coverage {
+    reason: wire::BodyRefusalKind,
+    additional_programs: usize,
+}
+
+impl Census {
+    fn record(&mut self, index: usize, program: &Program) {
+        for diagnostic in &program.diagnostics {
+            let Diagnostic::Lowering {
+                module,
+                source,
+                sites,
+            } = diagnostic
+            else {
+                continue;
+            };
+            let next = self.modules.len();
+            let id = *self
+                .modules
+                .entry((module.clone(), source.clone()))
+                .or_insert(next);
+            for site in sites {
+                let provenance = site.provenance;
+                let reason = site.reason;
+                let group = match self
+                    .groups
+                    .iter_mut()
+                    .find(|g| g.reason == reason && g.provenance == provenance)
+                {
+                    Some(group) => group,
+                    None => {
+                        self.groups.push(RefusalGroup {
+                            reason,
+                            provenance,
+                            sites: BTreeSet::new(),
+                            modules: BTreeSet::new(),
+                            programs: BTreeSet::new(),
+                        });
+                        self.groups.last_mut().expect("inserted group")
+                    }
+                };
+                group.programs.insert(index);
+                group.modules.insert(id);
+                let key = &site.site;
+                group.sites.insert((
+                    id,
+                    key.line,
+                    key.col,
+                    key.end_line,
+                    key.end_col,
+                    key.kind.clone(),
+                ));
+            }
+        }
+    }
+
+    // Cover programs that encountered a root, not programs that would
+    // become complete after a fix. Break ties by first traversal order.
+    fn summary(&self) -> (Vec<Count>, Vec<Coverage>) {
+        let counts = self
+            .groups
+            .iter()
+            .map(|g| Count {
+                reason: g.reason,
+                provenance: g.provenance,
+                sites: g.sites.len(),
+                modules: g.modules.len(),
+                programs: g.programs.len(),
+            })
+            .collect();
+        let mut covered = BTreeSet::new();
+        let mut order = Vec::new();
+        while let Some((group, additional_programs)) = self
+            .groups
+            .iter()
+            .rev()
+            .filter(|g| g.provenance == wire::RefusalOrigin::Root)
+            .map(|g| (g, g.programs.difference(&covered).count()))
+            .filter(|(_, n)| *n > 0)
+            .max_by_key(|(_, n)| *n)
+        {
+            covered.extend(group.programs.iter().copied());
+            order.push(Coverage {
+                reason: group.reason,
+                additional_programs,
+            });
+        }
+        (counts, order)
+    }
+}
+
 pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
     let raw =
         read_bounded_request_bytes(io::stdin().lock(), stdin_request_limit_bytes(), "corpus")?;
@@ -711,9 +831,11 @@ pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
     }
     let through = request.through;
     let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut census = Census::default();
     let mut failed = 0;
     let mut serialization = std::time::Duration::ZERO;
     visit(request, environment, |index, selector, program| {
+        census.record(index, program);
         let row = program.row(index, selector, through);
         failed += usize::from(matches!(row.outcome, Outcome::Failed));
         let start = Instant::now();
@@ -737,6 +859,12 @@ pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
     if let Some(stream) = environment.profile() {
         stream.finish()?;
     }
+    let (counts, order) = census.summary();
+    eprintln!(
+        "corpus refusals={} root_cover={}",
+        serde_json::to_string(&counts)?,
+        serde_json::to_string(&order)?
+    );
     eprintln!("corpus serialization_us={}", serialization.as_micros());
     if failed > 0 {
         return Err(io::Error::other(format!(
@@ -744,4 +872,67 @@ pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_sites_and_derived_reads_do_not_buy_root_coverage() {
+        use wire::BodyRefusalKind::{Closure, ImportDecision};
+        let location = |line| wire::SourceKey {
+            line,
+            col: 0,
+            end_line: line,
+            end_col: 1,
+            kind: "Name".into(),
+        };
+        let root = |reason, line| wire::LoweringSite {
+            reason,
+            site: location(line),
+            provenance: wire::RefusalOrigin::Root,
+            unopened_nodes: None,
+            origin: None,
+        };
+        let program = |sites| Program {
+            diagnostics: vec![Diagnostic::Lowering {
+                module: "shared".into(),
+                source: "revision".into(),
+                sites,
+            }],
+            ..Program::default()
+        };
+        let mut census = Census::default();
+        let first = program(vec![
+            root(Closure, 1),
+            root(ImportDecision, 2),
+            wire::LoweringSite {
+                provenance: wire::RefusalOrigin::Derived,
+                origin: Some(location(1)),
+                ..root(Closure, 3)
+            },
+            wire::LoweringSite {
+                provenance: wire::RefusalOrigin::NotExamined,
+                unopened_nodes: Some(3),
+                origin: Some(location(1)),
+                ..root(Closure, 4)
+            },
+        ]);
+        census.record(0, &first);
+        census.record(1, &first);
+        census.record(2, &program(vec![root(ImportDecision, 2)]));
+        let (counts, cover) = census.summary();
+        assert_eq!(counts.len(), 4);
+        let reads = counts
+            .iter()
+            .find(|row| row.provenance == wire::RefusalOrigin::Derived)
+            .unwrap();
+        assert_eq!((reads.sites, reads.modules, reads.programs), (1, 1, 2));
+        assert_eq!(cover.len(), 1);
+        assert_eq!(
+            (cover[0].reason, cover[0].additional_programs),
+            (ImportDecision, 3)
+        );
+    }
 }

@@ -10750,6 +10750,7 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
         *,
         replay: bool = False,
         phases: tuple[str, ...] = (),
+        traceback: str = "",
     ) -> tuple[admission.Unit, ...]:
         directory = tmp_path / commit
         directory.mkdir()
@@ -10773,6 +10774,14 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
         if change:
             report.write_text(
                 report.read_text(encoding="utf-8").replace(*change.split("/")),
+                encoding="utf-8",
+            )
+        if traceback:
+            report.write_text(
+                report.read_text(encoding="utf-8").replace(
+                    "<failure message='boom'/>",
+                    f"<failure message='boom'>{traceback}</failure>",
+                ),
                 encoding="utf-8",
             )
         admission.record_unit(
@@ -10849,8 +10858,22 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
         absent={},
         observations=observe("still_red", "failed", "boom/other"),
     )
-    assert equal.outcome is admission.Outcome.REFUSED
-    assert notice in equal.detail and one in equal.detail
+    # Only identities decide. A changed message is a note in the receipt.
+    assert equal.outcome is admission.Outcome.LANDED
+    assert equal.red is not None and equal.red["change"] == "unchanged"
+    notes = equal.red["diagnostic_changes"]
+    assert isinstance(notes, list) and notice in notes and len(notes) == 2
+    # A traceback prints values of one run. The same message is the same failure.
+    rerun = admission.decide(
+        base="base",
+        verdict=verdict,
+        failed=(gate,),
+        uncovered=failures,
+        absent={},
+        observations=observe("rerun", "failed", traceback="tmp_path = 1"),
+    )
+    assert rerun.outcome is admission.Outcome.LANDED
+    assert rerun.red is not None and "diagnostic_changes" not in rerun.red
     # Reverse the repair. A passing call has now failed on its original cell.
     from tools.molt_dev import Git
 

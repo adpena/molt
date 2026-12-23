@@ -25,7 +25,7 @@ impl Emitter<'_> {
             .source
             .tuple_constants()
             .at(site)
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::TupleLayout)?;
         let module = self.boxed_module_slot(self.module_name);
         let index = self.int(i64::from(id.index()));
         Ok(self.runtime_call(RuntimeFn::ModuleConstant, [module, index], pos))

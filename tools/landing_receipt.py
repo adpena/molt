@@ -91,22 +91,14 @@ class FailureChange(StrEnum):
     UNCHANGED = "unchanged"
 
     @classmethod
-    def compare(
-        cls, before: set[str], after: set[str], diagnostics: Sequence[str]
-    ) -> FailureChange:
+    def compare(cls, before: set[str], after: set[str]) -> FailureChange:
+        """Only identities decide. A changed diagnostic is a note in the receipt."""
         if added := after - before:
             raise ValueError(
                 "candidate adds a failure or changes its observation: "
                 + ", ".join(sorted(added)[:3])
             )
-        if after != before:
-            return cls.REDUCED
-        if diagnostics:
-            raise ValueError(
-                "unchanged failures require matching diagnostics\n"
-                + "\n".join(diagnostics)
-            )
-        return cls.UNCHANGED
+        return cls.UNCHANGED if after == before else cls.REDUCED
 
 
 def _red_refusal(red: object, expected_base: object) -> str | None:
@@ -151,7 +143,7 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
     if len(before) != len(base) or len(after) != len(candidate):
         return "failure identities must be unique"
     try:
-        expected = FailureChange.compare(before, after, diagnostics)
+        expected = FailureChange.compare(before, after)
     except ValueError as error:
         return str(error)
     if red.get("change") != expected:

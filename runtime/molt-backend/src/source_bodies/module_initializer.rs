@@ -335,12 +335,37 @@ impl ImportDependencies {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleInitializerRefusal {
     pub source: SourceKey,
     /// The refused node's `lineno`, or 0 for a refusal of the module itself.
     pub line: u32,
     pub reason: BodyRefusal,
+    pub remaining: Vec<super::RefusalSite>,
+}
+
+impl ModuleInitializerRefusal {
+    /// Admission failed before any statement could be examined.
+    pub fn unopened(source: &ProgramSource, reason: BodyRefusal) -> Self {
+        let tree = source.tree();
+        let mut sites = super::recovery::resolve(
+            source,
+            &Default::default(),
+            vec![super::RefusalSite {
+                node: Tree::ROOT,
+                cause: reason,
+                origin: super::RefusalOrigin::Root,
+            }],
+        )
+        .into_iter();
+        let first = sites.next().expect("module admission failure");
+        Self {
+            source: tree.source_key(first.node),
+            line: tree.line(first.node),
+            reason,
+            remaining: sites.collect(),
+        }
+    }
 }
 
 pub fn lower_module_initializer(
@@ -352,9 +377,13 @@ pub fn lower_module_initializer(
         source: tree.source_key(id),
         line: tree.line(id),
         reason,
+        remaining: Vec::new(),
     };
     if input.module.is_empty() || input.symbol.is_empty() || input.filename.is_empty() {
-        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
+        return Err(ModuleInitializerRefusal::unopened(
+            source,
+            BodyRefusal::ModuleIdentity,
+        ));
     }
     let mut reserved_symbols = BTreeSet::from([input.symbol]);
     if input
@@ -362,17 +391,26 @@ pub fn lower_module_initializer(
         .values()
         .any(|&symbol| symbol.is_empty() || !reserved_symbols.insert(symbol))
     {
-        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
+        return Err(ModuleInitializerRefusal::unopened(
+            source,
+            BodyRefusal::SymbolReservation,
+        ));
     }
     if !valid_global_layout(input.global_layout) {
-        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
+        return Err(ModuleInitializerRefusal::unopened(
+            source,
+            BodyRefusal::GlobalLayout,
+        ));
     }
     let Node::Module { body } = tree.node(Tree::ROOT) else {
-        return Err(refused(Tree::ROOT, BodyRefusal::Statement));
+        return Err(ModuleInitializerRefusal::unopened(
+            source,
+            BodyRefusal::syntax(tree, Tree::ROOT),
+        ));
     };
-    let layout = source
-        .code_name_layout(Tree::ROOT)
-        .ok_or_else(|| refused(Tree::ROOT, BodyRefusal::DeclarationLayout))?;
+    let layout = source.code_name_layout(Tree::ROOT).ok_or_else(|| {
+        ModuleInitializerRefusal::unopened(source, BodyRefusal::MissingCodeLayout)
+    })?;
     // A module code object starts at line one. Individual source operations
     // keep their own locations, including after leading comments or blanks.
     let first_line = 1;
@@ -446,7 +484,7 @@ pub fn lower_module_initializer(
         cellvars: &layout.cellvars,
     }
     .encode()
-    .map_err(|_| refused(Tree::ROOT, BodyRefusal::DeclarationLayout))?;
+    .map_err(|_| ModuleInitializerRefusal::unopened(source, BodyRefusal::CodeEncoding))?;
     let (code, location_index) = emit.namespace_code(input.symbol, declaration, None);
     let mut bind = OpIR::new(OpKind::CodeSlotSet);
     bind.args = Some(vec![code, globals.clone()]);
@@ -473,15 +511,15 @@ pub fn lower_module_initializer(
     });
     emit.module_code = Some(&layout);
     if !layout.deferred_annotations.is_empty() {
-        let evaluator = emit
-            .namespace_annotation_function(Tree::ROOT, None, &layout)
-            .map_err(|reason| refused(emit.refusal_node.unwrap_or(Tree::ROOT), reason))?;
-        emit.store_module_attribute(
-            &module,
-            molt_codegen_abi::NameId::DunderAnnotate.as_str(),
-            evaluator,
-            None,
-        );
+        match emit.namespace_annotation_function(Tree::ROOT, None, &layout) {
+            Ok(evaluator) => emit.store_module_attribute(
+                &module,
+                molt_codegen_abi::NameId::DunderAnnotate.as_str(),
+                evaluator,
+                None,
+            ),
+            Err(cause) => emit.record_failure(Tree::ROOT, cause),
+        }
     }
     if layout.shared_annotation_state {
         let state = emit.emit_value(OpKind::SetNew, [], None);
@@ -508,9 +546,19 @@ pub fn lower_module_initializer(
     );
     for &statement in statements {
         emit.statement(statement)
-            .map_err(|reason| refused(emit.refusal_node.unwrap_or(statement), reason))?;
+            .map_err(|reason| refused(statement, reason))?;
     }
 
+    // A single failed site invalidates this frame and every nested publication.
+    // No diagnostic operand may reach the wire or the TIR verifier.
+    if let Some(failures) = emit.take_refusals() {
+        let mut failures = failures.into_iter();
+        let first = failures.next().expect("nonempty refusal set");
+        return Err(ModuleInitializerRefusal {
+            remaining: failures.collect(),
+            ..refused(first.node, first.cause)
+        });
+    }
     emit.check(SOURCE_FAILURE);
     emit.current_line = None;
     let complete = emit.literal(&Constant::True, None);
@@ -542,7 +590,7 @@ pub fn lower_module_initializer(
         .windows(2)
         .any(|pair| pair[0].0 == pair[1].0)
     {
-        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
+        return Err(refused(Tree::ROOT, BodyRefusal::DuplicateDeclaration));
     }
     let (ops, _) = class::publish_locations(ops, class_regions, |rows, locations| {
         rows[location_index].op.bytes = Some(locations.code_table(first_line));
@@ -605,7 +653,7 @@ impl<'t> Emitter<'t> {
         let context = self
             .namespace
             .as_ref()
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::MissingActivation)?;
         if let Node::TypeAlias {
             name,
             type_params,
@@ -618,7 +666,7 @@ impl<'t> Emitter<'t> {
         } else {
             self.statement_line(id)?;
             if self.emit_callable(id)?.is_some() {
-                return Err(BodyRefusal::DeclarationLayout);
+                return Err(BodyRefusal::CallableResult);
             }
         }
         Ok(StatementExit::Normal)
@@ -1825,16 +1873,86 @@ mod tests {
 
     #[test]
     fn unsupported_initializer_does_not_export_a_partial_body() {
-        // A declaration without a reserved symbol refuses the whole initializer.
-        let source = ProgramSource::parse(
-            "a = 1\nclass Unsupported:\n    pass\n",
-            TargetMinor::from_minor(15).unwrap(),
-        )
-        .unwrap();
-        let error = script_with(&source, &BTreeMap::new()).err().unwrap();
-        assert_eq!(error.reason, BodyRefusal::DeclarationLayout);
+        use super::super::RefusalOrigin;
+        let text = "class C:\n    if a:\n        x: int\n    def m(self):\n        class D:\n            if b:\n                y: int\n";
+        let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
+        let error = script(text).err().unwrap();
+        assert_eq!(error.reason, BodyRefusal::ConditionalAnnotations);
         assert_eq!(error.source.kind, molt_discovery::SourceKind::ClassDef);
-        assert_eq!(error.source.line, 2);
+        assert_eq!(error.source.line, 1);
+        assert!(error.remaining.iter().any(|site| {
+            matches!(site.origin, RefusalOrigin::NotExamined(root, n) if n > 1 && root == site.node && source.tree().line(root)==1)
+        }), "{error:?}");
+    }
+
+    #[test]
+    fn declaration_and_default_keep_independent_causes() {
+        use super::super::RefusalOrigin;
+        let text = "def f(a=(x := 1)):\n    class C:\n        if flag:\n            z: int\n";
+        let error = script(text).err().unwrap();
+        let roots = std::iter::once(error.reason)
+            .chain(
+                error
+                    .remaining
+                    .iter()
+                    .filter(|s| s.origin == RefusalOrigin::Root)
+                    .map(|s| s.cause),
+            )
+            .collect::<Vec<_>>();
+        assert!(
+            roots.contains(&BodyRefusal::ConditionalAnnotations),
+            "{error:?}"
+        );
+        assert!(
+            roots
+                .iter()
+                .any(|cause| matches!(cause, BodyRefusal::NamedExpr(_))),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn independent_sibling_expressions_keep_both_roots() {
+        let error = script("f((a := 1), (b := 2))\n").err().unwrap();
+        assert!(matches!(error.reason, BodyRefusal::NamedExpr(_)));
+        let roots = error
+            .remaining
+            .iter()
+            .filter(|s| s.origin == super::super::RefusalOrigin::Root)
+            .collect::<Vec<_>>();
+        assert_eq!(roots.len(), 1, "{error:?}");
+        assert!(matches!(roots[0].cause, BodyRefusal::NamedExpr(_)));
+    }
+
+    #[test]
+    fn refused_reads_follow_reaching_writes_and_captures() {
+        use super::super::RefusalOrigin;
+        for (text, lines) in [
+            ("with f((p := 1)) as x:\n    y = x\n", &[2][..]),
+            ("match (p := 1):\n    case x: y = x\n", &[2]),
+            ("(x := 1)\nx += 1\ny = x\n", &[3]),
+            ("x += (p := 1)\ny = x\n", &[2]),
+            ("(x := 1)\nimport x\ny=x\n", &[][..]),
+            ("(x := 1)\nif flag:\n    x=2\ny=x\nx=3\nz=x\n", &[4]),
+            ("(x := 1)\nfor x in seq:\n    y=x\nz=x\n", &[4]),
+            ("(x := 1)\nwith cm as x:\n    y=x\n", &[]),
+            (
+                "(x := 1)\ntry:\n    f()\nexcept Exception as x:\n    y=x\n",
+                &[],
+            ),
+            ("(x := 1)\ndef read():\n    return x\n", &[3]),
+        ] {
+            let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
+            let error = script(text).err().unwrap();
+            assert!(
+                matches!(error.reason, BodyRefusal::NamedExpr(_)),
+                "{text} {error:?}"
+            );
+            let reads = error.remaining.iter().filter(|s| matches!(s.origin, RefusalOrigin::Derived(_)) &&
+                matches!(source.tree().node(s.node), Node::Name{id,ctx:molt_discovery::Ctx::Load} if id.as_ref()=="x"))
+                .map(|s|source.tree().line(s.node)).collect::<Vec<_>>();
+            assert_eq!(reads, lines, "{text} {error:?}");
+        }
     }
 
     #[test]

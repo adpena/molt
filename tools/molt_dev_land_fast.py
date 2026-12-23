@@ -1,8 +1,8 @@
 """`molt_dev.py land --fast`: test and publish an enrolled branch (HF-701).
 
 The command merges main into a managed lane and runs the static gates and
-the selected try run, including direct-reader pytest cohorts and
-changed-crate Clippy. Postsubmit owns changed-crate library tests.
+the selected try run, including direct-reader pytest cohorts. Postsubmit
+owns changed-crate Clippy and changed-crate library tests.
 The command writes a landing receipt, then pushes one landing commit whose text the
 receipt generates, with ``--force-with-lease=refs/heads/main:<base>``. A main
 that moved is merged; the static gates and the try-run gates the move can

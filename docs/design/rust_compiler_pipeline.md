@@ -209,10 +209,10 @@ operations that capture a read across callbacks. The
 build's binding facts select the required captures. Python assembles
 declarations in the remaining Python scopes and lowers their closures,
 suspended functions and generated helpers.
-Each refused body carries its owner, its first refusal and the innermost
-statement or expression that met it. The callable publisher issues these
+Each refused body carries its owner, independent refusal sites and the
+origin of dependent and unexamined sites. The callable publisher issues these
 typed facts with the selected program revision after import settlement. The build
-diagnostics list the rows as `source_body_refusals` and count them by cause and
+diagnostics list the rows as `source_body_refusals` and count roots by cause and
 by cause and node class. Missing direct bodies are compiler errors.
 
 Discovery owns the constructor list in `syntax_node_classes!`. It distinguishes
@@ -538,7 +538,7 @@ never the share attributable to a language.
 | Command and entry | 20,517 | 7,521 | 0.73 / 1.08 | 26.06 / 40.53 | 4. Rust ready launcher delegates misses to Python build resolution |
 | Discovery and graph | 10,980 | 49,235 | 42.71 / 94.81 | 4.58 / 17.14 | 1. Reuse the admitted declarations, retire the diagnostic callback and Python graph projections |
 | Module analysis | 27,713 | 192 | 0.04 / 0.02 | 0.05 / 0.14 | 2. Transfer namespace and closure readers with remaining Python body owners |
-| Lowering and integration | 46,947 | 11,611 | 8.20 / 2.54 | 16.38 / 8.22 | 2. The cold build missed all 109 lowering requests. Move complete modules into addressed bodies |
+| Lowering and integration | 46,947 | 11,611 | 8.20 / 2.54 | 16.38 / 8.22 | 2. The cold build missed all 109 Python worker lowering-cache requests. Move complete modules into addressed bodies |
 | Backend preparation | 7,111 | 3,447 | 1.10 / 0.95 | 5.88 / 20.32 | 3. Registry, code slots and cell proofs live in the driver |
 | Cache and dispatch | 9,902 | 13,597 | 0.20 / <0.01 | 0.40 / <0.01 | 4. The driver still transports and identifies compiled artifacts |
 | Held compilation | 0 | 186,848 | 46.37 / 0 | 38.88 / 0 | 3. Rust needs sealed bodies before global assembly for independent codegen |
@@ -554,7 +554,7 @@ The unassigned shares were 0.45 / 0.40% and 5.09 / 10.22% respectively.
 Both pairs matched the CPython oracle. The diagnostic ready build enters
 the compiler and differs from an ordinary launcher hit. SQLGlot discovery
 alone took 251.507 / 235.382 seconds, with zero assessment rounds and
-0 / 109 lowering hits out of 109 requests. Measure provider demand,
+0 / 109 Python worker cache hits out of 109 requests. Measure provider demand,
 binding closure and graph publication separately before changing reuse.
 
 The Rust corpus entry takes one filesystem policy and ordered entry selectors
@@ -567,6 +567,63 @@ molt-linux, TirOp occupied 216 bytes. The initial fragment lift missed callee
 resolution and measured only 18/181 and 2/26 modules. Exclude these samples
 from allocation and layout decisions. Count the live operand and result
 buffers, boxes and their nested storage, excluding shared interners and churn.
+
+The cache denominator excludes timings tagged `rust_module_initializer`
+(`build_diagnostics.py::_frontend_lowering_cache_stats`). At the inventory
+base, `publish_module_initializers` also filtered declarations by shape.
+Since `db255dc740` the publication result decides ownership for eligible
+sources. The driver still requires registry and body-source rows and
+excludes support views, native owners and scripts requiring spawn handling.
+The corpus entry attempts planned modules directly. Compare ownership by
+module and admitted inputs before attributing a cache miss to a refusal.
+
+#### Refusal census
+
+The admitted source tree and target drive one lowering traversal. The
+discovery grammar names the rejected syntax. Exhaustive Rust matches
+distinguish syntax from binding, layout and execution failures. Recover
+at statement and expression boundaries. A refused operand records its originating node.
+Visit remaining expressions in the enclosing lexical region once. A
+declaration can fail before opening its own frame. Report an unopened region once as `NOT_EXAMINED`, with its owner, span
+and count of unvisited statements and expressions. Restore lexical homes,
+inline targets, control regions and exception destinations on a failed
+scope exit before examining siblings. Discard speculative operations
+before publication.
+
+Each independent error is a `ROOT`, including an operation that detects
+its own failure after one of its operands refused. Only on refusal, follow
+the admitted program's SSA definitions to entered reads. One reverse
+graph belongs to the admitted source revision across initializer and
+callable queries. Every binding edge participates, including intermediate
+nodes the emitter never visits. The visit bit controls reporting. Writes replace
+old bindings, phi inputs join paths and definition captures feed nested
+entries. Report those uses and consuming parents as `DERIVED` with a
+direct link to the root. Count a root once per source site and cause across enclosing
+owners. Only roots contribute to coverage or live cause counters. The callable and module wires project the same origins.
+Both ordinary compilation and
+`--corpus` use that rule. The latter writes a summary to stderr after
+the per-program JSON lines. Each group counts distinct source sites,
+module revisions (module name and source digest) and selectors. The
+greedy order covers the most previously uncovered selectors with a root
+of that kind, breaking ties by first occurrence. It measures reach.
+A selector can need several fixes before it compiles. Report unavailable
+inputs, admission errors and compiler failures separately.
+
+Compare matched selectors, target, filesystem policy and compiler profile.
+Check accepted closures independently of refused ones. The lowering
+timer excludes discovery and serialization. A dropped independent sibling,
+a second root for a dependent read, a leaked operand, or admission of a
+previously refused body invalidates the measurement.
+
+The source-lowering refusal type does not yet cover the whole compiler.
+First unify `ParseRefusal` with `ProgramSourceRefusal` at source admission,
+preserving spans for invalid trees. Next join `RefusalKind` and `Decline`
+at the decision that owns each unsupported fact. Finally carry typed
+backend causes through `CodegenRefusal` in place of strings. Keep those
+outcomes separate from lowering coverage until their producers and
+readers share the typed projection.
+
+#### Corpus measurements
 
 Keep the optimization and frontend stops separate. Source activation depends
 on its literal argument lattice. Separating contextual arguments from the

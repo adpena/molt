@@ -178,7 +178,7 @@ impl<'t> Emitter<'t> {
             optional_vars,
         } = *self.tree.node(item)
         else {
-            return Err(BodyRefusal::Statement);
+            return Err(BodyRefusal::syntax(self.tree, item));
         };
         let pos = Some(position);
         let manager = self.captured_expression(context_expr)?;
@@ -262,6 +262,18 @@ impl<'t> Emitter<'t> {
     // The result has already been captured. An exit failure belongs to
     // the enclosing scope, never to the manager whose exit was invoked.
     pub(super) fn leave_regions(
+        &mut self,
+        exit: Exit,
+        result: Option<&str>,
+        pos: Option<Position>,
+    ) -> Lowered<bool> {
+        if self.regions.is_empty() {
+            return self.unwind_regions(exit, result, pos);
+        }
+        self.scoped(|emitter| emitter.unwind_regions(exit, result, pos))
+    }
+
+    fn unwind_regions(
         &mut self,
         exit: Exit,
         result: Option<&str>,
@@ -656,7 +668,7 @@ impl<'t> Emitter<'t> {
         }
         for &clause in handlers {
             let Node::ExceptHandler { type_, name, body } = self.tree.node(clause) else {
-                return Err(BodyRefusal::Statement);
+                return Err(BodyRefusal::syntax(self.tree, clause));
             };
             let at = self.tree.position(clause).unwrap_or(position);
             if let Some(kind) = type_ {
@@ -739,7 +751,7 @@ impl<'t> Emitter<'t> {
                 body,
             } = self.tree.node(clause)
             else {
-                return Err(BodyRefusal::Statement);
+                return Err(BodyRefusal::syntax(self.tree, clause));
             };
             let at = self.tree.position(clause).unwrap_or(position);
             let here = Some(at);

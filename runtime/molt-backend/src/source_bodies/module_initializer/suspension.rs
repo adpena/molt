@@ -41,7 +41,7 @@ impl StatefulFrame<'_> {
     }
 
     fn reserve_word(&mut self) -> Lowered<u32> {
-        let slot = u32::try_from(self.next_offset).map_err(|_| BodyRefusal::DeclarationLayout)?;
+        let slot = u32::try_from(self.next_offset).map_err(|_| BodyRefusal::IndexOverflow)?;
         self.next_offset += 8;
         Ok(slot)
     }
@@ -187,6 +187,7 @@ impl<'t> Emitter<'t> {
                 prepared_iterator.unwrap_or(lexical_start),
             )?;
         }
+        let checkpoint = emit.refusal_count();
         let exit = emit.callable_suite(statements)?;
         if let Node::Lambda { body, .. } = tree.node(plan.owner) {
             let result = emit.expression(*body)?;
@@ -195,6 +196,9 @@ impl<'t> Emitter<'t> {
             let pos = plan.statements.last().and_then(|&id| tree.position(id));
             let none = emit.literal(&Constant::None, pos);
             emit.exit(none, pos)?;
+        }
+        if emit.failure_since(checkpoint).is_some() {
+            return Err(BodyRefusal::ActivationDependency);
         }
         let frame = emit.stateful.take().expect("stateful lexical frame");
         emit.ops[dispatch].op.value = Some(frame.next_offset);

@@ -93,20 +93,23 @@ impl Emitter<'_> {
     ) -> Lowered<()> {
         let tree = self.tree;
         let pos = Some(position);
-        let mode = ImportMode::of(tree.node(statement)).ok_or(BodyRefusal::Statement)?;
+        let mode = ImportMode::of(tree.node(statement))
+            .ok_or_else(|| BodyRefusal::syntax(tree, statement))?;
         match tree.node(statement) {
             Node::Import { names, .. } => {
                 for &alias in names {
                     let Node::Alias { name, asname } = tree.node(alias) else {
-                        return Err(BodyRefusal::Statement);
+                        return Err(BodyRefusal::syntax(tree, alias));
                     };
-                    let mut value = self.import_value(mode, alias, name, &[], 0, pos)?;
-                    if asname.is_some() {
-                        for attr in name.split('.').skip(1) {
-                            value = self.import_member(value, None, attr, pos);
+                    self.import_binding(alias, |emitter| {
+                        let mut value = emitter.import_value(mode, alias, name, &[], 0, pos)?;
+                        if asname.is_some() {
+                            for attr in name.split('.').skip(1) {
+                                value = emitter.import_member(value, None, attr, pos);
+                            }
                         }
-                    }
-                    self.store_import_name(tree.import_binding(alias), value, position)?;
+                        emitter.store_import_name(tree.import_binding(alias), value, position)
+                    });
                 }
             }
             Node::ImportFrom {
@@ -132,20 +135,22 @@ impl Emitter<'_> {
                     // bindings so later reads observe replacement and deletion.
                     for &alias in names {
                         let Node::Alias { name, .. } = tree.node(alias) else {
-                            return Err(BodyRefusal::Statement);
+                            return Err(BodyRefusal::syntax(tree, alias));
                         };
                         if name.as_ref() == "*" {
                             return Err(BodyRefusal::ImportDecision);
                         }
-                        let value = self.intrinsic_member(name, pos)?;
-                        self.store_import_name(tree.import_binding(alias), value, position)?;
+                        self.import_binding(alias, |emitter| {
+                            let value = emitter.intrinsic_member(name, pos)?;
+                            emitter.store_import_name(tree.import_binding(alias), value, position)
+                        });
                     }
                     return Ok(());
                 }
                 let mut fromlist = Vec::with_capacity(names.len());
                 for &alias in names {
                     let Node::Alias { name, .. } = tree.node(alias) else {
-                        return Err(BodyRefusal::Statement);
+                        return Err(BodyRefusal::syntax(tree, alias));
                     };
                     if name.as_ref() == "*"
                         && (self.module.is_none() || self.class_namespace.is_some())
@@ -172,14 +177,51 @@ impl Emitter<'_> {
                         } else {
                             None
                         };
-                        let member = self.import_member(value.clone(), provider, member, pos);
-                        self.store_import_name(tree.import_binding(alias), member, position)?;
+                        self.import_binding(alias, |emitter| {
+                            let member =
+                                emitter.import_member(value.clone(), provider, member, pos);
+                            emitter.store_import_name(tree.import_binding(alias), member, position)
+                        });
                     }
                 }
             }
-            _ => return Err(BodyRefusal::Statement),
+            Node::Module { .. }
+            | Node::FunctionDef { .. }
+            | Node::ClassDef { .. }
+            | Node::Return { .. }
+            | Node::Delete { .. }
+            | Node::Assign { .. }
+            | Node::TypeAlias { .. }
+            | Node::AugAssign { .. }
+            | Node::AnnAssign { .. }
+            | Node::For { .. }
+            | Node::While { .. }
+            | Node::If { .. }
+            | Node::With { .. }
+            | Node::Match { .. }
+            | Node::Raise { .. }
+            | Node::Try { .. }
+            | Node::Assert { .. }
+            | Node::Global { .. }
+            | Node::Nonlocal { .. }
+            | Node::Expr { .. }
+            | Node::Pass
+            | Node::Break
+            | Node::Continue
+            | expressions!()
+            | auxiliary!()
+            | patterns!()
+            | type_parameters!() => return Err(BodyRefusal::syntax(tree, statement)),
         }
         Ok(())
+    }
+
+    // A from-list shares one module transaction, but each binding has its
+    // own storage decision and a plain import has one transaction per alias.
+    fn import_binding(&mut self, alias: NodeId, emit: impl FnOnce(&mut Self) -> Lowered<()>) {
+        if let Err(cause) = emit(self) {
+            self.record_failure(alias, cause);
+        }
     }
 
     fn intrinsic_member(&mut self, member: &str, pos: Option<Position>) -> Lowered<String> {

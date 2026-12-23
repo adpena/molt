@@ -17,7 +17,7 @@
 # operation, ...) are still hand-written on both sides; HF-994 migrates them
 # here. A compile job is already a schema type (`CompileJobRequest`).
 
-version = 55
+version = 56
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -32,23 +32,6 @@ variants = [
   # The target code generator refuses the decoded docstring.
   "docstring_encoding",
   "codegen_syntax",
-]
-
-[[enum]]
-name = "BodyRefusalKind"
-doc = "Why Rust lowering refused a callable body: the first refusal its emitter met (`source_bodies::BodyRefusal`)."
-variants = [
-  "execution_kind",
-  "declaration_layout",
-  "app_callable_bindings",
-  "statement",
-  "expression",
-  "non_parameter_read",
-  "call_binding",
-  "import_decision",
-  "closure",
-  "ambiguous_owner",
-  "reserved_name_write",
 ]
 
 [[enum]]
@@ -132,6 +115,53 @@ variants = [
   "type_var",
   "param_spec",
   "type_var_tuple",
+]
+
+[[enum]]
+name = "BodyRefusalKind"
+doc = "Why Rust lowering refused a callable body: the mechanism or syntax at one site (`source_bodies::BodyRefusal`)."
+include_variants = "SyntaxNodeKind"
+variants = [
+  "execution_kind",
+  "annotation_slot",
+  "annotation_text",
+  "binding_storage",
+  "callable_plan",
+  "callable_result",
+  "cell_layout",
+  "class_plan",
+  "code_encoding",
+  "conditional_annotations",
+  "duplicate_declaration",
+  "evaluator_plan",
+  "global_layout",
+  "index_overflow",
+  "missing_activation",
+  "missing_cell",
+  "missing_code_layout",
+  "missing_regions",
+  "missing_scope",
+  "missing_symbol",
+  "module_identity",
+  "parameter_layout",
+  "qualified_name",
+  "reserved_parameter",
+  "signature_layout",
+  "source_position",
+  "symbol_reservation",
+  "task_dispatch",
+  "task_layout",
+  "task_registration",
+  "task_slot",
+  "tuple_layout",
+  "type_parameter_layout",
+  "app_callable_bindings",
+  "non_parameter_read",
+  "call_binding",
+  "import_decision",
+  "closure",
+  "ambiguous_owner",
+  "reserved_name_write",
 ]
 
 [[enum]]
@@ -383,12 +413,21 @@ fields = [
   { name = "from_imports", type = "[SourceFromImport]?", doc = "Named from-imports in every scope sorted by absolute base and member, without duplicates. Absent when declarations failed. Relative bases above the package root are omitted." },
 ]
 
+[[enum]]
+name = "RefusalOrigin"
+doc = "Whether a site failed itself, consumed a failed value, or could not be examined."
+variants = ["root", "derived", "not_examined"]
+
 [[struct]]
 name = "SourceBodyRefusal"
-doc = "One callable body Rust lowering refused: its owner, the first refusal and the innermost node whose lowering refused."
+doc = "One refusal under a callable owner."
 fields = [
   { name = "owner", type = "SourceKey" },
   { name = "cause", type = "BodyRefusalKind" },
+  { name = "site", type = "SourceKey?" },
+  { name = "provenance", type = "RefusalOrigin" },
+  { name = "unopened_nodes", type = "u32?", doc = "Statement and expression count within an unopened region only." },
+  { name = "origin", type = "SourceKey?", doc = "Absent for a root, otherwise the root blocking this site." },
   { name = "node", type = "SyntaxNodeKind?", doc = "Absent when no statement or expression refused (an owner-level refusal)." },
 ]
 
@@ -740,9 +779,21 @@ fields = [
 ]
 
 [[struct]]
-name = "ProgramModuleRefusal"
-doc = "The lowering's first refusal of a whole module: its kind and the refused node's line, 0 for the module itself (`ModuleInitializerRefusal`)."
+name = "LoweringSite"
+doc = "An independent refusal, a dependent use or an unexamined site behind a refusal."
 fields = [
+  { name = "site", type = "SourceKey" },
+  { name = "reason", type = "BodyRefusalKind" },
+  { name = "provenance", type = "RefusalOrigin" },
+  { name = "unopened_nodes", type = "u32?", doc = "Statement and expression count within an unopened region only." },
+  { name = "origin", type = "SourceKey?", doc = "Absent for a root." },
+]
+
+[[struct]]
+name = "ProgramModuleRefusal"
+doc = "The first refusal's kind and line, with roots followed by dependent and unexamined sites."
+fields = [
+  { name = "sites", type = "[LoweringSite]" },
   { name = "reason", type = "BodyRefusalKind" },
   { name = "line", type = "u32" },
 ]

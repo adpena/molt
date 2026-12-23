@@ -441,10 +441,13 @@ claimed repair needs a failure on that base and a pass on that candidate.
 If the base selection is green the candidate must also be green. Otherwise
 every candidate failure must have the same identity on the base. Pytest
 identity includes the full node ID on the matched command and cell.
-When the sets are equal a changed diagnostic refuses admission, since
-the comparison cannot rule out a worse failure. With a proper subset
-record “red on both, diagnostic changed” for a remaining call whose
-diagnostic changed. Gate failures require the original observation.
+Only identities decide. The diagnostic of a pytest call is its message:
+a traceback prints values of one run (a temporary path, a worker number),
+so two runs of one failure differ there. Record “red on both, diagnostic
+changed” in the receipt for a remaining call whose message changed, with
+equal sets as with a proper subset. It refuses nothing: a digest cannot
+tell a worse failure from a better one. Gate failures require the
+original observation.
 A new failure, missing result, skip in place of a pass or unresolved process
 cannot prove a fix. An inconclusive background run supplies no evidence
 for either side.
