@@ -221,10 +221,10 @@ class SelectedGate:
     backend_profile: LandingBackendCargoProfile | None = None
     # Only paired replays carry a grant. It is part of their cache key.
     pytest_grant: PytestGrant | None = None
-    # Only paired replays carry these: the nodes the candidate passed, sorted.
-    # Such a node is neither a failure to excuse nor a pass to lose, so the
-    # base run skips it (landing_verdicts.compare_selection).
-    settled: tuple[str, ...] = ()
+    # Only a base replay carries these: the nodes its candidate gate passed,
+    # sorted. They decide whether the replay has to run, never what it runs,
+    # so they are no part of the gate's identity (landing_verdicts.settled_nodes).
+    settled: tuple[str, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(

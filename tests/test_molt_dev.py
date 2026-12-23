@@ -10771,8 +10771,24 @@ def test_exact_base_cache_replays_only_closed_observations(
     )
     slot = gates._base_observation(gate, 1, runtime)
     assert slot is not None
+    # What a candidate settled is no part of the run, so it shares the slot.
+    assert (
+        gates._base_observation(replace(gate, settled=(node,)), 1, runtime).path
+        == slot.path
+    )
     slot.path.with_suffix(".junit.xml").write_bytes(complete[:-20])
     assert not gates._reuse_result(3, gate, None, runtime, [], target)
+    # Only a base whose collection found no test it could still pass closes
+    # without a run. It records no failure and no pass, and stores nothing.
+    closed = tmp_path / "closed"
+    assert not gates._settled_base(4, gate, runtime, [], closed)
+    settled = replace(
+        runtime, settled_bases={gate.collection_command}, passed=[], failed=[]
+    )
+    assert gates._settled_base(4, gate, settled, [], closed)
+    (unit,) = landing_verdicts.recorded_units(closed, "0" * 40)
+    assert unit.gate == gate and not unit.failures and not unit.passed_tests
+    assert settled.passed == [gate] and not settled.failed
 
 
 def test_equal_failure_sets_require_the_same_observation_and_passing_statics() -> None:

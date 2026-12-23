@@ -669,23 +669,20 @@ def test_each_split_gate_requires_its_own_replay_host(
     assert compare().detail.startswith("mismatched replay host: ")
 
 
-def test_the_base_skips_only_what_the_candidate_passed(tmp_path: Path) -> None:
-    """Land71 replayed 936 passed tests on the base: 245 s of 569 s.
+def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> None:
+    """Land71's base replayed 936 tests its candidate had passed: 245 s of 569 s.
 
-    The base skips a passed test only where its result cannot change the
-    verdict. Each case below is one it must still run.
+    The replay carries the nodes the candidate settled and its collection
+    decides from them whether it has to run. These are the nodes that must
+    not settle, and the proof that a settled list changes no run.
     """
     from tools import landing_verdicts as verdicts
-    from tools import molt_dev_gates as gates
     from tools.molt_dev_policy import FailureKind, SelectedGate
 
     gate = SelectedGate(
-        ("python", "-m", "pytest", "tests/test_x.py", "tests/test_y.py"),
-        ("python",),
-        pytest=True,
+        ("python", "-m", "pytest", "tests/test_x.py"), ("python",), pytest=True
     )
     a, b, red = (f"tests/test_x.py::test_{name}" for name in ("a", "b", "red"))
-    edited = "tests/test_y.py::test_edited"
     commit = "c" * 40
 
     def units(name: str, failed: list, passed: list[str]) -> list[verdicts.Unit]:
@@ -695,28 +692,26 @@ def test_the_base_skips_only_what_the_candidate_passed(tmp_path: Path) -> None:
         )
         return list(verdicts.recorded_units(tmp_path / name, commit))
 
-    green = units("green", [], [a, b, red, edited])
-    # A repair is recorded only against a failure the base observed, and a
-    # test file the change touched can lose a pass with its neighbours.
-    settled = verdicts.settled_nodes(
-        green, gate, touched={"tests/test_y.py"}, red={red}
-    )
+    # The receipt records a repair only against a failure the base observed.
+    settled = verdicts.settled_nodes(units("green", [], [a, b, red]), gate, red={red})
     assert settled == {a, b}
-    # One failure, and the base replays the whole session: a base pass that
-    # needs a neighbour stays a pass, so it cannot excuse the failure.
+    # A failed gate needs the base's own failures, observed in a whole run.
     assert not verdicts.settled_nodes(units("failing", [(b, None)], [a]), gate)
 
     (part,) = verdicts._base_parts(gate, tmp_path, 4, settled=settled)
-    assert part.settled == (a, b) and part.collection_command is None
-    assert SelectedGate.from_record(part.record()).settled == (a, b)
-    (option,) = gates._settled_options(part.argv, part, tmp_path, 1)
-    listed = Path(option.removeprefix(gates.SKIP_NODES_OPTION))
-    assert json.loads(listed.read_text(encoding="utf-8")) == [a, b]
-    # A command that already names a skip list owns the union.
-    assert not gates._settled_options((*part.argv, option), part, tmp_path, 1)
-    # With nothing settled the replay is the whole stride, as before.
     (whole,) = verdicts._base_parts(gate, tmp_path, 4)
-    assert whole.collection_command and "settled" not in whole.record()
+    # The list travels with the replay and is no part of what it runs.
+    assert SelectedGate.from_record(part.record()).settled == (a, b)
+    assert part == whole and part.record() != whole.record()
+    assert "settled" not in whole.record()
+
+    # A replay that did not run still closes: no failure, no pass, same grant.
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    verdicts.record_settled(part, closed, 3, commit)
+    (unit,) = verdicts.recorded_units(closed, commit)
+    assert unit.gate == part and not unit.failures and not unit.passed_tests
+    assert unit.pytest_grant == part.pytest_grant
 
 
 def test_a_compiler_change_lands_only_with_an_admitting_review(

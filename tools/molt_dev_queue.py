@@ -416,6 +416,24 @@ def main_red_failures(paths: QueuePaths) -> tuple[MainFailure, ...]:
     return record_failures(record)
 
 
+def main_red_tests(paths: QueuePaths) -> frozenset[str] | None:
+    """The tests the latest decisive main verdict names red.
+
+    None when that verdict stopped before it found every failure: a test it
+    does not name may still be red on main.
+    """
+    record = _last_decisive_red(paths)
+    if record is None:
+        return frozenset()
+    if record.get("failures_complete") is False:
+        return None
+    return frozenset(
+        failure.name
+        for failure in record_failures(record)
+        if failure.kind is FailureKind.TEST
+    )
+
+
 def main_health_report(paths: QueuePaths) -> str | None:
     """A warning when the latest decisive main verdict is red.
 

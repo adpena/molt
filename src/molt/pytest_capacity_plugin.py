@@ -89,6 +89,21 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption("--molt-replay-inventory", type=Path)
     group.addoption("--molt-replay-digest")
     group.addoption(
+        "--molt-settled-nodes",
+        default=None,
+        metavar="FILE",
+        help="the node IDs a landing's candidate passed, as a JSON list",
+    )
+    group.addoption(
+        "--molt-replay-open",
+        type=Path,
+        metavar="FILE",
+        help=(
+            "with the replay inventory, write the collected node IDs that are "
+            "neither settled nor skipped by a mark: what this base could still pass"
+        ),
+    )
+    group.addoption(
         "--molt-run-nodes",
         default=None,
         metavar="FILE",
@@ -208,6 +223,27 @@ def _select_nodes(config: pytest.Config, items: list[pytest.Item]) -> None:
         config.hook.pytest_deselected(items=dropped)
 
 
+def _skipped_by_mark(item: pytest.Item) -> bool:
+    """Whether a mark decided at collection that ``item`` cannot pass.
+
+    This is pytest's own reading of the marks (``evaluate_skip_marks`` in
+    ``_pytest.skipping``), kept to what no later event can change: a ``skip``
+    mark, a ``skipif`` with no condition, or a condition that is the constant
+    ``True``. Setup then skips the item, or fails on a broken mark, before
+    its body runs. A string condition is evaluated at setup and any other
+    object is asked for its truth there, so neither decides anything here.
+    """
+    if next(item.iter_markers(name="skip"), None) is not None:
+        return True
+    for mark in item.iter_markers(name="skipif"):
+        conditions = (
+            (mark.kwargs["condition"],) if "condition" in mark.kwargs else mark.args
+        )
+        if not conditions or any(condition is True for condition in conditions):
+            return True
+    return False
+
+
 def _covered_by_selection(item: pytest.Item, selections: frozenset[str]) -> bool:
     parent = item.parent
     if (
@@ -277,23 +313,38 @@ def pytest_collection_modifyitems(
     _select_nodes(config, items)
     inventory = config.getoption("molt_replay_inventory")
     part = config.getoption("molt_replay_part")
+    still_open = config.getoption("molt_replay_open")
+    if still_open is not None and inventory is None:
+        raise pytest.UsageError("--molt-replay-open requires the replay inventory")
     if inventory is not None or part is not None:
         nodes = sorted(item.nodeid for item in items)
-        # A skip list can leave fewer nodes than strides, or none: the
-        # candidate passed the rest, and the base has nothing to add.
-        skips = config.getoption("molt_skip_nodes") is not None
-        if (not nodes and not skips) or len(set(nodes)) != len(nodes):
+        if not nodes or len(set(nodes)) != len(nodes):
             raise pytest.UsageError("base comparison requires distinct collected nodes")
         digest = hashlib.sha256(json.dumps(nodes).encode()).hexdigest()
         if inventory is not None:
             if not config.option.collectonly:
                 raise pytest.UsageError("replay inventory requires collection")
             inventory.write_text(digest, encoding="ascii")
+            if still_open is not None:
+                # A pass the candidate lost is a node that can pass here and
+                # that the candidate did not pass. With none, no result of
+                # this base can change the landing's verdict.
+                settled = _node_list(config, "molt_settled_nodes") or frozenset()
+                still_open.write_text(
+                    json.dumps(
+                        sorted(
+                            item.nodeid
+                            for item in items
+                            if item.nodeid not in settled and not _skipped_by_mark(item)
+                        )
+                    ),
+                    encoding="utf-8",
+                )
         if part is not None:
             if config.getoption("molt_replay_digest") != digest:
                 raise pytest.UsageError("base collection changed during replay")
             index, count = map(int, part.split("/"))
-            if not (0 <= index < count and (skips or count <= len(nodes))):
+            if not 0 <= index < count <= len(nodes):
                 raise pytest.UsageError("invalid base comparison partition")
             chosen = set(nodes[index::count])
             dropped = [item for item in items if item.nodeid not in chosen]

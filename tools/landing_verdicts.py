@@ -329,37 +329,44 @@ def needs_comparison(git: Git, base: str) -> bool:
 
 
 def settled_nodes(
-    units: Iterable[Unit],
-    gate: SelectedGate,
-    *,
-    touched: Collection[str] = (),
-    red: Collection[str] = (),
+    units: Iterable[Unit], gate: SelectedGate, *, red: Collection[str] = ()
 ) -> frozenset[str]:
-    """The nodes of ``gate`` whose base result cannot change the verdict.
+    """The nodes of ``gate`` whose base result the candidate already settled.
 
-    The candidate passed them, so none is a failure to excuse or a pass to
-    lose. Three kinds of node still run on the base:
+    The verdict reads the base for two sets: the failures that excuse a
+    candidate failure, and the passes the candidate lost. A gate with a
+    candidate failure needs the first set, so it settles nothing. In a green
+    gate a node the candidate passed is not a lost pass. A node main's
+    verdict names ``red`` stays out, so the base still observes the failure
+    and the receipt records its repair.
 
-    * every node, when the gate has a candidate failure. The base then
-      replays the whole session, so a base pass that needs a neighbour stays
-      a pass and cannot excuse the failure;
-    * a node of a test file the change ``touched``. A deleted, renamed or
-      newly skipped test loses its pass there, and its neighbours run with it;
-    * a node main's verdict names ``red``. The receipt records a repair only
-      against a failure the base observed.
-
-    What is left: a pass lost in an untouched file, on a node whose base
-    result changes when its neighbours do not run. The landing already takes
-    a test's result alone as its verdict when it retries a failure.
+    A lost pass is then a node that can pass on the base and is not settled.
+    The base's own collection lists those nodes; with none, its replay
+    records a closed observation and does not run (``_settled_base`` in
+    ``molt_dev_gates``). With one, it runs whole, as before.
     """
     own = [unit for unit in units if unit.gate == gate]
     if any(unit.failures for unit in own):
         return frozenset()
     return frozenset(
-        node
-        for unit in own
-        for node in unit.passed_tests
-        if node not in red and node.partition("::")[0] not in touched
+        node for unit in own for node in unit.passed_tests if node not in red
+    )
+
+
+def record_settled(
+    gate: SelectedGate, directory: Path, ordinal: int, commit: str
+) -> None:
+    """Close a base replay that did not run: it has no failure, and no pass
+    its candidate lacks (``settled_nodes``)."""
+    _write_unit(
+        gate,
+        directory,
+        f"gate-{ordinal:03d}",
+        commit,
+        FailureKind.TEST,
+        [],
+        [],
+        pytest_grant=gate.pytest_grant,
     )
 
 
@@ -371,14 +378,6 @@ def _base_parts(
     grant: PytestGrant | None = None,
     settled: frozenset[str] = frozenset(),
 ) -> Iterable[SelectedGate]:
-    """The base runs that can still change the verdict of ``gate``.
-
-    The rule reads two sets: the base failures that excuse a candidate
-    failure, and the base passes the candidate lost. A node in ``settled``,
-    which the candidate passed, is in neither. The base collects, skips
-    those nodes and runs the rest; when nothing is left it passes with no
-    test run.
-    """
     from tools.molt_dev_gates import LOCAL_CARGO_GATE_BYTES, gate_runs_pytest
     from tools.proof_command_argv import pytest_allocation_request, with_pytest_options
 
@@ -396,18 +395,6 @@ def _base_parts(
     # Seven 17-minute builds in one serial cohort exceeded the 90-minute
     # deadline. Spread neighboring cases over eight independent closed runs.
     count = 8 if memory > LOCAL_CARGO_GATE_BYTES and cases >= 8 else 1
-    skipped = tuple(sorted(settled))
-    if skipped and count == 1:
-        # What is left of one stride is small, and one run is its own
-        # partition: it takes no inventory pass and stores no observation.
-        yield replace(
-            gate,
-            command=argv,
-            collection_command=None,
-            pytest_grant=grant,
-            settled=skipped,
-        )
-        return
     collect = with_pytest_options(gate.argv, "--collect-only", "-n", "0", repo=repo)
     for index in range(count):
         yield replace(
@@ -417,7 +404,7 @@ def _base_parts(
             ),
             collection_command=collect,
             pytest_grant=grant,
-            settled=skipped,
+            settled=tuple(sorted(settled)),
         )
 
 
@@ -581,7 +568,7 @@ def compare_selection(
         uncovered_red_failures,
     )
     from tools.molt_dev_precheck import Replay
-    from tools.molt_dev_queue import main_red_failures, queue_paths
+    from tools.molt_dev_queue import main_red_tests, queue_paths
 
     deadline = time.monotonic() + remaining_seconds
     if incomplete or remaining_seconds <= 0:
@@ -637,12 +624,7 @@ def compare_selection(
         return changed_test_files(git, base, head, status)
 
     added = set() if approval else changed("A")
-    touched = frozenset(changed("ADM"))
-    red = frozenset(
-        failure.name
-        for failure in main_red_failures(queue_paths(git.repo))
-        if failure.kind is FailureKind.TEST
-    )
+    red = main_red_tests(queue_paths(git.repo))
     paired_gates: dict[SelectedGate, SelectedGate] = {}
     for gate in trials:
         parent = _parent_gate(gate, programs, added)
@@ -668,11 +650,12 @@ def compare_selection(
                     Outcome.UNDECIDED, "candidate lacks pytest worker grant"
                 )
         # An owner-approved comparison names tests that must close on each
-        # side, so its base skips nothing.
+        # side, and an incomplete red verdict names no test green: neither
+        # settles anything.
         settled = (
             frozenset()
-            if approval or gate in failed
-            else settled_nodes(after, gate, touched=touched, red=red)
+            if approval or red is None
+            else settled_nodes(after, gate, red=red)
         )
         for part in _base_parts(parent, git.repo, cases, grant=grant, settled=settled):
             paired_gates[part] = gate

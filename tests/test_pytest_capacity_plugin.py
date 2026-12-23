@@ -494,11 +494,6 @@ def test_a_continuation_with_nothing_left_passes(
         "--molt-skip-nodes=" + _nodes(tmp_path, "s", sorted(ALL_NODES)),
     )
     assert code == 0, output
-    # The base of a landing whose candidate passed every node: a complete
-    # report of zero tests, which the comparison reads as nothing to add.
-    from molt.pytest_junit import junit_results
-
-    assert junit_results(tmp_path / "none.junit.xml", require_complete=True) == {}
 
 
 def test_base_strides_cover_exactly_one_stable_collection(tmp_path: Path) -> None:
@@ -521,21 +516,59 @@ def test_base_strides_cover_exactly_one_stable_collection(tmp_path: Path) -> Non
         tmp_path, "changed", "--molt-replay-part=0/2", digest, "-k", "test_param"
     )
     assert code != 0 and "base collection changed" in log
-    # A skip list can leave fewer nodes than strides, or none.
-    everything = "--molt-skip-nodes=" + _nodes(tmp_path, "all", sorted(ALL_NODES))
+
+
+def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None:
+    """Land71's base replayed 936 tests its candidate had passed: 245 s of 569 s.
+
+    A base result changes a green gate's verdict only as a lost pass: a test
+    that can pass on the base and that the candidate did not pass. A mark
+    that skips a test before its body runs proves it cannot pass. A skip
+    decided at setup or in the body proves nothing here.
+    """
+    import json
+
+    source = (
+        "@pytest.mark.skip(reason='never')\n"
+        "def test_marked():\n    pass\n"
+        "@pytest.mark.skipif(True, reason='constant')\n"
+        "def test_constant():\n    pass\n"
+        "@pytest.mark.skipif('True', reason='read at setup')\n"
+        "def test_string():\n    pass\n"
+        "@pytest.mark.skipif(False, reason='runs')\n"
+        "def test_false():\n    pass\n"
+        "def test_body():\n    pytest.skip('decided as it runs')\n"
+        "@pytest.mark.xfail\n"
+        "def test_expected():\n    assert False\n"
+    )
+    settled = ["test_sel.py::test_a", "test_sel.py::test_param[x::y]"]
+    still_open = tmp_path / "open.json"
     code, _, log = _select(
         tmp_path,
-        "collect-none",
+        "collect",
         "--collect-only",
-        f"--molt-replay-inventory={inventory}",
-        everything,
+        f"--molt-replay-inventory={tmp_path / 'inventory'}",
+        "--molt-settled-nodes=" + _nodes(tmp_path, "settled", settled),
+        f"--molt-replay-open={still_open}",
+        extra_source=source,
     )
     assert code == 0, log
-    digest = f"--molt-replay-digest={inventory.read_text(encoding='ascii')}"
-    code, results, log = _select(
-        tmp_path, "part-none", "--molt-replay-part=1/2", digest, everything
+    assert json.loads(still_open.read_text(encoding="utf-8")) == sorted(
+        f"test_sel.py::{name}"
+        for name in (
+            "test_ab",
+            "test_param[z]",
+            "test_string",
+            "test_false",
+            "test_body",
+            "test_expected",
+        )
     )
-    assert code == 0 and not results, log
+    # The list belongs to one collection: without its inventory it is refused.
+    code, _, log = _select(
+        tmp_path, "lone", "--collect-only", f"--molt-replay-open={still_open}"
+    )
+    assert code != 0 and "requires the replay inventory" in log
 
 
 def test_run_nodes_keeps_only_the_listed_ids(tmp_path: Path) -> None:

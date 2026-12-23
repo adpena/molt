@@ -538,6 +538,9 @@ class GateRuntime:
     observation_commit: str | None = None
     base_controller: str | None = None
     inventories: dict[tuple[str, ...], str] = field(default_factory=dict)
+    # Collection commands of the base replays that have nothing left to
+    # observe: their candidate passed every test they could pass.
+    settled_bases: set[tuple[str, ...]] = field(default_factory=set)
     cancelled: Callable[[], bool] = lambda: False
     # The owner's reason; required of every runtime that can be cancelled.
     cancel_reason: CancelReason | None = None
@@ -773,27 +776,6 @@ def gate_runs_pytest(gate: SelectedGate, *, repo: Path) -> bool:
     return gate.pytest or pytest_arguments(argv, root=repo) is not None
 
 
-SKIP_NODES_OPTION = "--molt-skip-nodes="
-
-
-def _settled_options(
-    argv: Sequence[str], gate: SelectedGate, log_dir: Path, ordinal: int
-) -> tuple[str, ...]:
-    """A base replay skips the nodes its candidate passed (``gate.settled``).
-
-    The runner reads one skip list. A command that already names one (the
-    continuation of ``_isolate_tests``) includes the settled nodes itself.
-    """
-    if not gate.settled or any(arg.startswith(SKIP_NODES_OPTION) for arg in argv):
-        return ()
-    from molt.file_publication import atomic_write_bytes
-
-    path = log_dir / f"gate-{ordinal:03d}.settled.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_bytes(path, (json.dumps(gate.settled) + "\n").encode("utf-8"))
-    return (SKIP_NODES_OPTION + str(path),)
-
-
 def _pytest_report_command(
     command: str | tuple[str, ...],
     gate: SelectedGate,
@@ -817,7 +799,6 @@ def _pytest_report_command(
     import shlex
 
     argv = tuple(shlex.split(command)) if isinstance(command, str) else command
-    extra += _settled_options(argv, gate, log_dir, ordinal)
     if gate.collection_command in runtime.inventories:
         extra += (
             "--molt-replay-digest=" + runtime.inventories[gate.collection_command],
@@ -1750,12 +1731,18 @@ def _run_selected_phases(
         if command in runtime.inventories:
             continue
         inventory = runtime.output_dir / f"gate-{ordinal:03d}.inventory"
-        collect = with_pytest_options(
-            command,
-            f"--molt-replay-inventory={inventory}",
-            *_settled_options(command, gate, runtime.output_dir, ordinal),
-            repo=runtime.repo,
-        )
+        options = [f"--molt-replay-inventory={inventory}"]
+        still_open = runtime.output_dir / f"gate-{ordinal:03d}.open.json"
+        if gate.settled:
+            from molt.file_publication import atomic_write_bytes
+
+            settled = runtime.output_dir / f"gate-{ordinal:03d}.settled.json"
+            atomic_write_bytes(settled, json.dumps(gate.settled).encode())
+            options += [
+                f"--molt-settled-nodes={settled}",
+                f"--molt-replay-open={still_open}",
+            ]
+        collect = with_pytest_options(command, *options, repo=runtime.repo)
         _run_serial_gate(
             ordinal,
             replace(gate, collection_command=collect),
@@ -1767,6 +1754,8 @@ def _run_selected_phases(
         if not re.fullmatch("[0-9a-f]{64}", digest):
             raise DriverError("incomplete base collection")
         runtime.inventories[command] = digest
+        if gate.settled and not json.loads(still_open.read_text(encoding="utf-8")):
+            runtime.settled_bases.add(command)
     if collections:
         _check_cancellation(runtime)
         workers = min(len(collections), host_limit())
@@ -2433,8 +2422,7 @@ def _isolate_tests(
         reported.update(failed)
         rest = with_pytest_options(
             base,
-            SKIP_NODES_OPTION
-            + write(f"skip-{attempt}.json", sorted(reported.union(gate.settled))),
+            "--molt-skip-nodes=" + write(f"skip-{attempt}.json", sorted(reported)),
             repo=runtime.repo,
         )
         runtime.say(
@@ -2635,6 +2623,10 @@ def _run_serial_gate(
     *,
     collection: bool = False,
 ) -> None:
+    if not collection and _settled_base(
+        ordinal, gate, runtime, gate_seconds, runtime.output_dir
+    ):
+        return
     if (
         not collection
         and runtime.base_controller
@@ -2960,12 +2952,47 @@ def _base_observation(
         base=runtime.observation_commit,
         controller=runtime.base_controller,
         cell=execution_cell(gate),
-        # One slot per stride. What the stride skips reaches the key through
-        # the inventory, which is taken after the skip list.
+        # One slot per stride: what a candidate settled is no part of the run.
         gate=replace(gate, settled=()).record(),
         toolchains=runtime.toolchains,
         inventory=digest,
     )
+
+
+def _settled_base(
+    ordinal: int,
+    gate: SelectedGate,
+    runtime: GateRuntime,
+    gate_seconds: list[tuple[float, str]],
+    log_dir: Path,
+) -> bool:
+    """Close a base replay whose collection found no test it could still pass.
+
+    Its candidate passed every test this base can pass
+    (``landing_verdicts.settled_nodes``), so no result of the replay can
+    change the verdict. It records an observation with no test and stores
+    nothing: there is no run to reuse.
+    """
+    if (
+        gate.collection_command not in runtime.settled_bases
+        or runtime.observation_commit is None
+    ):
+        return False
+    from tools.landing_verdicts import record_settled
+
+    log_dir.mkdir(parents=True, exist_ok=True)
+    record_settled(gate, log_dir, ordinal, runtime.observation_commit)
+    shown = display(gate.command)
+    stdout = log_dir / f"gate-{ordinal:03d}.stdout.log"
+    stdout.write_text(
+        "not run: the candidate passed every test this base could pass\n",
+        encoding="utf-8",
+    )
+    runtime.passed.append(gate)
+    runtime.passed_logs[shown] = stdout
+    gate_seconds.append((0.0, shown))
+    runtime.ok(f"base has no test the candidate did not pass: {shown}")
+    return True
 
 
 def _reuse_result(
@@ -3126,7 +3153,8 @@ def _run_executor_block(
     gates = [
         (ordinal, gate)
         for ordinal, gate in gates
-        if not _reuse_result(
+        if not _settled_base(ordinal, gate, runtime, gate_seconds, log_dir)
+        and not _reuse_result(
             ordinal, gate, keys[ordinal], runtime, gate_seconds, log_dir
         )
     ]

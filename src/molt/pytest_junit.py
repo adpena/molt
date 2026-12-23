@@ -161,9 +161,7 @@ def junit_results(
             for prop in tree.findall(".//testsuite/properties/property")
             if prop.get("name") == COLLECTED_PROPERTY
         }
-        # The count the session recorded is the proof, zero included: a skip
-        # list that covers every node leaves a complete session with no test.
-        if recorded != {str(len(outcomes))}:
+        if not outcomes or recorded != {str(len(outcomes))}:
             raise ValueError(f"{path}: incomplete pytest session")
     return outcomes
 
