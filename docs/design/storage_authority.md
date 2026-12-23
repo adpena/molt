@@ -1392,7 +1392,7 @@ before deduplication. No profile below is qualified for deployment.
 | Device | Store + slots × workspace + reserve | Enforcement today |
 |---|---|---|
 | WSL ext4, 196 | 72 + 2 × 36 + 52 = 196 | Two thin ext4 mounts of 35,115,700,224 B each. Check VHDX backing separately. |
-| Lima ext4, 310.911 | 120 + 2 × 48 + 94 = 310 | Two thin ext4 mounts of 46,922,952,704 B each. |
+| Lima ext4, 310.911 | 120 + 4 × 48 capped, charged as used + 94 = 310 at most two full slots | Four thin ext4 mounts of 46,922,952,704 B each (2026-12-23). |
 | Mac APFS MoltHot, 150.000 | 48 + 2 × 32 + 38 = 150 | Volume limit only. |
 | Mac external VertigoDataTier, 2,000.189 | 400 + 2 × 64 + 1,472 = 2,000 | Separate device. Stage same-volume immutable inputs once. |
 | Mac APFS container, 1,995.166 | Reserve 322.123 for Lima's entire sparse disk + 150 for MoltHot + 1,523 for other use = 1,995.123 | Shared container. Count guest backing once. |
