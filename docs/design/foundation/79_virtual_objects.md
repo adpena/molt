@@ -117,8 +117,12 @@ function can reach a set of SSA values, allocated only where something can obser
    block are the fixed point over its edges. An object that a loop parameter carries reads what
    the last turn stored. An object that no parameter carries stays virtual only if all paths
    into the block agree on every field; if one field differs, the pass refuses the object and
-   names the field. A field value may be a borrowed view of a home slot, and the pass does not
-   yet check that the borrow lasts to a deferred read. An
+   names the field. A heap object takes a reference to each value stored into it; a virtual
+   object takes none. So a field value that borrows must outlast each deferred read of it. A view of
+   a home slot is checked on the rewritten body, by the check that drop insertion makes; a value
+   whose borrow ends where no fact says refuses the object (`held_borrows.rs`). Only a block that a
+   path reaches holds candidates, and each round of the pass takes one object out of a set fixed at
+   the start, so the rounds end. An
    operation that can leave for a handler builds the object it reads first, so the handler gets
    the built one. A lifetime boundary of a value that a virtual object holds goes, since the
    object still holds the value. The reference interpreter judges the pass: a body and its
