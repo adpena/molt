@@ -1,6 +1,7 @@
 //! The request key: the SHA-256 of `KeyMaterial` (runtime/build_record_schema.toml).
 //!
-//! The key is a function of the arguments, the working directory, the filtered
+//! The key is a function of the arguments that select the output
+//! (`build_arguments` for `build`), the working directory, the filtered
 //! environment, the selected launcher generation, the launch mode, the interpreter and the host
 //! (invariant I3). Every other fact that shapes the build is a recorded input.
 //! Python never computes it.

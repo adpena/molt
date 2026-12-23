@@ -5,8 +5,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The SHA-256 of the schema TOML; a record and its key bind it.
 pub const SCHEMA_DIGEST: [u8; 32] = [
-    0x2b, 0xc5, 0xf3, 0xec, 0xf4, 0xe5, 0xb5, 0x34, 0x96, 0x1f, 0x7b, 0x67, 0x2d, 0xf1, 0x99, 0xa9,
-    0xe1, 0xc3, 0x2f, 0x54, 0xbc, 0x5c, 0xcd, 0xe4, 0x4e, 0xc5, 0x66, 0xf0, 0xe5, 0x00, 0xb0, 0x77,
+    0x64, 0xc7, 0xaf, 0xf9, 0x30, 0x10, 0xe2, 0xc9, 0xb7, 0x21, 0xa7, 0x77, 0x9f, 0x6b, 0x5f, 0x5d,
+    0xbb, 0x70, 0x9d, 0xc3, 0x24, 0x4d, 0x35, 0x3b, 0xef, 0xb0, 0x2e, 0xd3, 0x9a, 0x46, 0x4a, 0xcb,
 ];
 /// The path field value that names no path.
 pub const NO_PATH: u32 = 0xFFFFFFFF;
@@ -37,7 +37,7 @@ import json, os
 
 def encode_bundle_admission(bundle_generation, interpreter, cwd, argv, compiler_args, environment):
     payload = json.dumps((
-        list(bytes.fromhex("2bc5f3ecf4e5b534961f7b672df199a9e1c32f54bc5ccde44ec566f0e500b077")),
+        list(bytes.fromhex("64c7aff93010e2c9b721a7779f6b5f5dbb709dc3244d353befb02ed39a464acb")),
         bundle_generation,
         list(os.fsencode(interpreter)),
         list(os.fsencode(cwd)),
@@ -450,8 +450,6 @@ pub struct BuildRecord {
     pub output_token: StatToken,
     /// The product a user runs: the output or one of the products.
     pub consumer: u32,
-    /// The request hides its success line.
-    pub quiet: bool,
     pub products: Vec<ProductRow>,
     pub files: Vec<FileRow>,
     pub directories: Vec<DirectoryRow>,
@@ -508,7 +506,7 @@ pub struct BundleAdmission {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyMaterial {
     pub schema_digest: serde_bytes::ByteArray<32>,
-    /// The command's arguments after the program name.
+    /// The command's arguments after the program name. For build: without the options that only change what it prints, each other option in one spelling.
     pub argv: Vec<serde_bytes::ByteBuf>,
     pub cwd: serde_bytes::ByteBuf,
     /// Sorted by name bytes, without session, output-neutral and handoff names.

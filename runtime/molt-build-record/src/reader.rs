@@ -33,7 +33,6 @@ use super::schema_generated::{
 #[derive(Debug, PartialEq, Eq)]
 pub struct Hit {
     pub consumer: PathBuf,
-    pub quiet: bool,
     pub result_json: Option<String>,
     pub use_stamp: Option<PathBuf>,
     pub native_run: Option<Box<NativeRunHit>>,
@@ -736,7 +735,6 @@ fn check_before_close(
     });
     Verdict::Hit(Hit {
         consumer,
-        quiet: record.quiet,
         result_json,
         use_stamp: record
             .use_stamp
@@ -921,7 +919,6 @@ mod tests {
             output: output_id,
             output_token: stat_token(output).expect("output token"),
             consumer: output_id,
-            quiet: false,
             result_json: None,
             late_tir: None,
             products: Vec::<ProductRow>::new(),
@@ -1094,7 +1091,7 @@ mod tests {
             Err(Miss::at(MissKind::FileChanged, Some(&unrelated)))
         );
 
-        record.quiet = !record.quiet;
+        record.result_json = Some(String::from("{}"));
         let replacement = scratch.path.join("replacement.record");
         fs::write(&replacement, rmp_serde::to_vec(&record).unwrap()).expect("replacement");
         fs::rename(&replacement, &record_path).expect("publish replacement");
@@ -1156,7 +1153,6 @@ mod tests {
             hit,
             Verdict::Hit(Hit {
                 consumer: output.clone(),
-                quiet: false,
                 result_json: None,
                 use_stamp: None,
                 native_run: None,
