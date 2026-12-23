@@ -669,6 +669,55 @@ def test_each_split_gate_requires_its_own_replay_host(
     assert compare().detail.startswith("mismatched replay host: ")
 
 
+def test_the_base_skips_only_what_the_candidate_passed(tmp_path: Path) -> None:
+    """Land71 replayed 936 passed tests on the base: 245 s of 569 s."""
+    from tools import landing_verdicts as verdicts
+    from tools import molt_dev_gates as gates
+    from tools.molt_dev_policy import FailureKind, SelectedGate
+
+    gate = SelectedGate(
+        ("python", "-m", "pytest", "tests/test_x.py"), ("python",), pytest=True
+    )
+    a, b, c = (f"tests/test_x.py::test_{name}" for name in "abc")
+    commit = "c" * 40
+    # b failed beside other gates and passed alone: it is still a failure of
+    # this candidate, so only the base can say whether main already had it.
+    for attempt, failed, passed in (("first", [(b, None)], [a, c]), ("alone", [], [b])):
+        (tmp_path / attempt).mkdir()
+        verdicts._write_unit(
+            gate,
+            tmp_path / attempt,
+            "gate-001",
+            commit,
+            FailureKind.TEST,
+            failed,
+            passed,
+        )
+    units = [
+        unit
+        for attempt in ("first", "alone")
+        for unit in verdicts.recorded_units(tmp_path / attempt, commit)
+    ]
+    settled = verdicts.settled_nodes(units, gate)
+    assert settled == {a, c}
+    other = SelectedGate(("python", "-m", "pytest", "tests/test_y.py"), ("python",))
+    assert not verdicts.settled_nodes(units, other)
+
+    (part,) = verdicts._base_parts(gate, tmp_path, 3, settled=settled)
+    assert part.settled == (a, c)
+    assert part.collection_command is None
+    assert not any(arg.startswith("--molt-replay-part=") for arg in part.argv)
+    assert SelectedGate.from_record(part.record()).settled == (a, c)
+    assert "settled" not in gate.record()
+    (option,) = gates._settled_options(part.argv, part, tmp_path, 1)
+    assert option.startswith(gates.SKIP_NODES_OPTION)
+    listed = Path(option.removeprefix(gates.SKIP_NODES_OPTION))
+    assert json.loads(listed.read_text(encoding="utf-8")) == [a, c]
+    # A command that already names a skip list owns the union.
+    assert not gates._settled_options((*part.argv, option), part, tmp_path, 1)
+    assert not gates._settled_options(gate.argv, gate, tmp_path, 1)
+
+
 def test_a_compiler_change_lands_only_with_an_admitting_review(
     pushed: tuple[Path, Path, str],
 ) -> None:

@@ -773,6 +773,27 @@ def gate_runs_pytest(gate: SelectedGate, *, repo: Path) -> bool:
     return gate.pytest or pytest_arguments(argv, root=repo) is not None
 
 
+SKIP_NODES_OPTION = "--molt-skip-nodes="
+
+
+def _settled_options(
+    argv: Sequence[str], gate: SelectedGate, log_dir: Path, ordinal: int
+) -> tuple[str, ...]:
+    """A base replay skips the nodes its candidate passed (``gate.settled``).
+
+    The runner reads one skip list. A command that already names one (the
+    continuation of ``_isolate_tests``) includes the settled nodes itself.
+    """
+    if not gate.settled or any(arg.startswith(SKIP_NODES_OPTION) for arg in argv):
+        return ()
+    from molt.file_publication import atomic_write_bytes
+
+    path = log_dir / f"gate-{ordinal:03d}.settled.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(path, (json.dumps(gate.settled) + "\n").encode("utf-8"))
+    return (SKIP_NODES_OPTION + str(path),)
+
+
 def _pytest_report_command(
     command: str | tuple[str, ...],
     gate: SelectedGate,
@@ -796,6 +817,7 @@ def _pytest_report_command(
     import shlex
 
     argv = tuple(shlex.split(command)) if isinstance(command, str) else command
+    extra += _settled_options(argv, gate, log_dir, ordinal)
     if gate.collection_command in runtime.inventories:
         extra += (
             "--molt-replay-digest=" + runtime.inventories[gate.collection_command],
@@ -1729,7 +1751,10 @@ def _run_selected_phases(
             continue
         inventory = runtime.output_dir / f"gate-{ordinal:03d}.inventory"
         collect = with_pytest_options(
-            command, f"--molt-replay-inventory={inventory}", repo=runtime.repo
+            command,
+            f"--molt-replay-inventory={inventory}",
+            *_settled_options(command, gate, runtime.output_dir, ordinal),
+            repo=runtime.repo,
         )
         _run_serial_gate(
             ordinal,
@@ -2408,7 +2433,8 @@ def _isolate_tests(
         reported.update(failed)
         rest = with_pytest_options(
             base,
-            "--molt-skip-nodes=" + write(f"skip-{attempt}.json", sorted(reported)),
+            SKIP_NODES_OPTION
+            + write(f"skip-{attempt}.json", sorted(reported.union(gate.settled))),
             repo=runtime.repo,
         )
         runtime.say(

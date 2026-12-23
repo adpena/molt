@@ -279,7 +279,10 @@ def pytest_collection_modifyitems(
     part = config.getoption("molt_replay_part")
     if inventory is not None or part is not None:
         nodes = sorted(item.nodeid for item in items)
-        if not nodes or len(set(nodes)) != len(nodes):
+        # A skip list can leave fewer nodes than strides, or none: the
+        # candidate passed the rest, and the base has nothing to add.
+        skips = config.getoption("molt_skip_nodes") is not None
+        if (not nodes and not skips) or len(set(nodes)) != len(nodes):
             raise pytest.UsageError("base comparison requires distinct collected nodes")
         digest = hashlib.sha256(json.dumps(nodes).encode()).hexdigest()
         if inventory is not None:
@@ -290,7 +293,7 @@ def pytest_collection_modifyitems(
             if config.getoption("molt_replay_digest") != digest:
                 raise pytest.UsageError("base collection changed during replay")
             index, count = map(int, part.split("/"))
-            if not 0 <= index < count <= len(nodes):
+            if not (0 <= index < count and (skips or count <= len(nodes))):
                 raise pytest.UsageError("invalid base comparison partition")
             chosen = set(nodes[index::count])
             dropped = [item for item in items if item.nodeid not in chosen]

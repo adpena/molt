@@ -321,13 +321,35 @@ def needs_comparison(git: Git, base: str) -> bool:
     )
 
 
+def settled_nodes(units: Iterable[Unit], gate: SelectedGate) -> frozenset[str]:
+    """The nodes of ``gate`` whose base result cannot change the verdict.
+
+    The candidate passed them, so none is a failure to excuse or a pass to
+    lose. A node that failed in any attempt stays out: it is a candidate
+    failure, and the base must still run it.
+    """
+    own = [unit for unit in units if unit.gate == gate]
+    return frozenset(node for unit in own for node in unit.passed_tests).difference(
+        failure.subject for unit in own for failure in unit.failures
+    )
+
+
 def _base_parts(
     gate: SelectedGate,
     repo: Path,
     cases: int | None,
     *,
     grant: PytestGrant | None = None,
+    settled: frozenset[str] = frozenset(),
 ) -> Iterable[SelectedGate]:
+    """The base runs that can still change the verdict of ``gate``.
+
+    The rule reads two sets: the base failures that excuse a candidate
+    failure, and the base passes the candidate lost. A node in ``settled``,
+    which the candidate passed, is in neither. The base collects, skips
+    those nodes and runs the rest; when nothing is left it passes with no
+    test run.
+    """
     from tools.molt_dev_gates import LOCAL_CARGO_GATE_BYTES, gate_runs_pytest
     from tools.proof_command_argv import pytest_allocation_request, with_pytest_options
 
@@ -345,6 +367,17 @@ def _base_parts(
     # Seven 17-minute builds in one serial cohort exceeded the 90-minute
     # deadline. Spread neighboring cases over eight independent closed runs.
     count = 8 if memory > LOCAL_CARGO_GATE_BYTES and cases >= 8 else 1
+    skipped = tuple(sorted(settled))
+    if count == 1:
+        # One run is its own partition: no inventory has to hold it stable.
+        yield replace(
+            gate,
+            command=argv,
+            collection_command=None,
+            pytest_grant=grant,
+            settled=skipped,
+        )
+        return
     collect = with_pytest_options(gate.argv, "--collect-only", "-n", "0", repo=repo)
     for index in range(count):
         yield replace(
@@ -354,6 +387,7 @@ def _base_parts(
             ),
             collection_command=collect,
             pytest_grant=grant,
+            settled=skipped,
         )
 
 
@@ -596,7 +630,9 @@ def compare_selection(
                 return Decision(
                     Outcome.UNDECIDED, "candidate lacks pytest worker grant"
                 )
-        for part in _base_parts(parent, git.repo, cases, grant=grant):
+        for part in _base_parts(
+            parent, git.repo, cases, grant=grant, settled=settled_nodes(after, gate)
+        ):
             paired_gates[part] = gate
     # A deleted file cannot occur in the candidate's collection. Run its real
     # parent tests too. A modified file replays through the candidate's own

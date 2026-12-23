@@ -221,6 +221,10 @@ class SelectedGate:
     backend_profile: LandingBackendCargoProfile | None = None
     # Only paired replays carry a grant. It is part of their cache key.
     pytest_grant: PytestGrant | None = None
+    # Only paired replays carry these: the nodes the candidate passed, sorted.
+    # Such a node is neither a failure to excuse nor a pass to lose, so the
+    # base run skips it (landing_verdicts.compare_selection).
+    settled: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -238,6 +242,8 @@ class SelectedGate:
         record = asdict(self)
         if self.pytest_grant is None:
             del record["pytest_grant"]
+        if not self.settled:
+            del record["settled"]
         return record
 
     @classmethod
@@ -246,6 +252,8 @@ class SelectedGate:
         expected = {item.name for item in fields(cls)}
         if grant is None:
             expected.remove("pytest_grant")
+        if "settled" not in record:
+            expected.remove("settled")
         if record.keys() != expected:
             raise ValueError("incomplete or unknown gate execution fields")
 
@@ -269,6 +277,7 @@ class SelectedGate:
             command=command if isinstance(command, str) else arguments("command"),
             toolchains=arguments("toolchains"),
             pytest_grant=grant,
+            settled=arguments("settled") if "settled" in record else (),
             concurrent=flag("concurrent"),
             pytest=flag("pytest"),
             collection_command=(

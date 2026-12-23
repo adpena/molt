@@ -420,6 +420,19 @@ worker controller commits, toolchain fingerprints and the base collection.
 A failure remains a failure. Interrupted attempts, partial reports and
 mutable product producers cannot supply a cached observation.
 
+The base runs only what can change the verdict (2026-12-23). The rule
+reads two sets: the base failures that excuse a candidate failure, and the
+base passes the candidate lost. A node the candidate passed is in neither.
+Each base pytest gate carries those nodes (`SelectedGate.settled`). The
+executor writes them as the runner's skip list, and the base collects,
+skips them and runs the rest. A node that failed in any candidate attempt
+is never skipped. When nothing is left the session passes with no test,
+and its recorded count of zero makes the report complete. Land71 replayed
+936 passed tests on the base: 245 s of 569 s. A replay of one stride takes
+no inventory pass and stores no observation: it has nothing to partition
+and little to rerun. Strided cohorts keep their inventory, taken after the
+skip list. A gate that is not pytest still replays whole.
+
 ARM replay 72e6b0f5 used roughly 17 minutes per build and reached only the
 fifth build before the shared deadline. Base pytest cohorts with at least
 eight observed candidate cases and a worker larger than a Cargo gate use

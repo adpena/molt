@@ -494,6 +494,11 @@ def test_a_continuation_with_nothing_left_passes(
         "--molt-skip-nodes=" + _nodes(tmp_path, "s", sorted(ALL_NODES)),
     )
     assert code == 0, output
+    # The base of a landing whose candidate passed every node: a complete
+    # report of zero tests, which the comparison reads as nothing to add.
+    from molt.pytest_junit import junit_results
+
+    assert junit_results(tmp_path / "none.junit.xml", require_complete=True) == {}
 
 
 def test_base_strides_cover_exactly_one_stable_collection(tmp_path: Path) -> None:
@@ -516,6 +521,21 @@ def test_base_strides_cover_exactly_one_stable_collection(tmp_path: Path) -> Non
         tmp_path, "changed", "--molt-replay-part=0/2", digest, "-k", "test_param"
     )
     assert code != 0 and "base collection changed" in log
+    # A skip list can leave fewer nodes than strides, or none.
+    everything = "--molt-skip-nodes=" + _nodes(tmp_path, "all", sorted(ALL_NODES))
+    code, _, log = _select(
+        tmp_path,
+        "collect-none",
+        "--collect-only",
+        f"--molt-replay-inventory={inventory}",
+        everything,
+    )
+    assert code == 0, log
+    digest = f"--molt-replay-digest={inventory.read_text(encoding='ascii')}"
+    code, results, log = _select(
+        tmp_path, "part-none", "--molt-replay-part=1/2", digest, everything
+    )
+    assert code == 0 and not results, log
 
 
 def test_run_nodes_keeps_only_the_listed_ids(tmp_path: Path) -> None:
