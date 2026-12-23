@@ -52,6 +52,7 @@ from tools import (  # noqa: E402  (must follow the sys.path self-bootstrap abov
     process_sentinel,
     resource_pressure,
 )
+from molt.backend_daemon_paths import unix_socket_parent  # noqa: E402
 from molt.dx import (  # noqa: E402
     CANONICAL_RUN_ENV_KEYS,
     DX_ENV_KEYS,
@@ -3527,8 +3528,12 @@ def tir_corpus(
     if binary is None:
         binary = build_tir_reference()
     cancelled = threading.Event()
+    # A farm slot's temporary directory alone can be longer than sun_path.
+    socket_parent = unix_socket_parent(
+        Path(tempfile.gettempdir()), "tir-" + "x" * 8 + "/judge"
+    )
     with (
-        tempfile.TemporaryDirectory(prefix="tir-") as root,
+        tempfile.TemporaryDirectory(prefix="tir-", dir=socket_parent) as root,
         socket.socket(socket.AF_UNIX) as listener,
         concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool,
     ):
