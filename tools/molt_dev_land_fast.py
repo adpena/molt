@@ -715,6 +715,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
         tree = git.rev_parse(f"{head}^{{tree}}")
         if not args.keep_going:
             try:
+                landing_receipt.refuse_donor_growth(base, head, cwd=repo)
                 landing_receipt.require_review(common_dir, base, head, cwd=repo)
             except (OSError, ValueError) as exc:
                 raise DriverError(f"landing refused: {exc}") from exc

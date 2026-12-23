@@ -664,3 +664,26 @@ def test_a_compiler_change_lands_only_with_an_admitting_review(
         )
         is None
     )
+
+
+def test_the_frozen_python_front_end_takes_no_new_line(
+    pushed: tuple[Path, Path, str],
+) -> None:
+    """4cc6035fb6 added three lines to python_binding_flow.py inside a Rust fix."""
+    repo, _remote, base = pushed
+    donor = repo / "src" / "molt" / "compiler_analysis"
+    donor.mkdir(parents=True)
+    (donor / "flow.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+    _git(repo, "add", "src")
+    _git(repo, "commit", "-q", "-m", "donor as frozen")
+    frozen = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (donor / "flow.py").write_text("a = 1\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "a line leaves")
+    shrunk = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    lr.refuse_donor_growth(frozen, shrunk, cwd=repo)
+    (donor / "flow.py").write_text("a = 1\nc = 3\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "a line enters")
+    with pytest.raises(ValueError, match="takes no new line"):
+        lr.refuse_donor_growth(
+            shrunk, _git(repo, "rev-parse", "HEAD").stdout.strip(), cwd=repo
+        )

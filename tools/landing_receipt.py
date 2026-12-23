@@ -782,6 +782,37 @@ def compiler_patch_id(base: str, head: str, *, cwd: Path) -> str | None:
     return fields[0]
 
 
+DONOR_PATHS = (
+    "src/molt/frontend",
+    "src/molt/compiler_analysis",
+    ":(exclude)*generated*",
+)
+
+
+def refuse_donor_growth(base: str, head: str, *, cwd: Path) -> None:
+    """Refuse a landing that adds a line to the frozen Python front end.
+
+    The Rust path is the only compile path being built. The Python front end
+    is donor text until the switch deletes it: lines may leave it, none enter.
+    """
+    stat = _git(["diff", "--numstat", base, head, "--", *DONOR_PATHS], cwd=cwd)
+    if stat.returncode != 0:
+        raise ValueError(f"cannot read the donor change: {stat.stderr.strip()}")
+    grown = [
+        f"{path} (+{added})"
+        for added, _removed, path in (
+            line.split("\t", 2) for line in stat.stdout.splitlines()
+        )
+        if added != "0"
+    ]
+    if grown:
+        raise ValueError(
+            "the Python front end is frozen donor text and takes no new line: "
+            + ", ".join(grown)
+            + "; change the Rust producer instead"
+        )
+
+
 def review_path(common_dir: Path, patch: str) -> Path:
     if not _OBJECT_ID.fullmatch(patch):
         raise ValueError(f"review patch must be a full object id: {patch!r}")

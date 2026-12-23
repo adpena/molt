@@ -33,7 +33,11 @@
       "Bash(gh run cancel*)",
       "Bash(gh secret*)",
       "Bash(gh run download*)",
-      "Read(**/.env)"
+      "Read(**/.env)",
+      "Edit(src/molt/frontend/**)",
+      "Write(src/molt/frontend/**)",
+      "Edit(src/molt/compiler_analysis/**)",
+      "Write(src/molt/compiler_analysis/**)"
     ]
   }
 }
