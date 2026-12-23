@@ -224,24 +224,23 @@ def _select_nodes(config: pytest.Config, items: list[pytest.Item]) -> None:
 
 
 def _skipped_by_mark(item: pytest.Item) -> bool:
-    """Whether a mark decided at collection that ``item`` cannot pass.
+    """Whether a mark that every process reads the same way stops ``item``.
 
-    This is pytest's own reading of the marks (``evaluate_skip_marks`` in
-    ``_pytest.skipping``), kept to what no later event can change: a ``skip``
-    mark, a ``skipif`` with no condition, or a condition that is the constant
-    ``True``. Setup then skips the item, or fails on a broken mark, before
-    its body runs. A string condition is evaluated at setup and any other
-    object is asked for its truth there, so neither decides anything here.
+    A ``skip`` mark, or a ``skipif`` with no condition, stops the item at
+    setup, before its body runs (``evaluate_skip_marks`` in
+    ``_pytest.skipping``). A ``skipif`` condition is different. Each process
+    that imports the test computes it again, and a probe of the host (the
+    network, a tool on the path) can answer one way in the collection and
+    another way in the run. It decides nothing here, whatever its value.
     """
+    if not item.config.pluginmanager.hasplugin("skipping"):
+        return False
     if next(item.iter_markers(name="skip"), None) is not None:
         return True
-    for mark in item.iter_markers(name="skipif"):
-        conditions = (
-            (mark.kwargs["condition"],) if "condition" in mark.kwargs else mark.args
-        )
-        if not conditions or any(condition is True for condition in conditions):
-            return True
-    return False
+    return any(
+        not mark.args and "condition" not in mark.kwargs
+        for mark in item.iter_markers(name="skipif")
+    )
 
 
 def _covered_by_selection(item: pytest.Item, selections: frozenset[str]) -> bool:

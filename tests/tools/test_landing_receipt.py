@@ -714,6 +714,81 @@ def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> Non
     assert unit.pytest_grant == part.pytest_grant
 
 
+def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
+    pushed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The settled list decides whether a base runs, never what its run proves.
+
+    A base that ran and passed a test the candidate did not pass must still
+    stop the landing. A base that closed without a run records no failure
+    and no pass, and admits what a base with the same passes admits.
+    """
+    from tools import landing_verdicts as verdicts
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import FailureKind, SelectedGate
+    from tools.molt_dev_precheck import GateRun, PrecheckBudget, PrecheckResult
+
+    repo, _, base = pushed
+    git = Git(repo)
+    head = git.head_sha()
+    gate = SelectedGate(
+        ("python", "-m", "pytest", "tests/test_x.py"), ("python",), pytest=True
+    )
+    a, b = "tests/test_x.py::test_a", "tests/test_x.py::test_b"
+    asked: list[frozenset[str]] = []
+    # The retirement lookup collects the candidate's tests; here it finds no row.
+    monkeypatch.setattr(
+        verdicts,
+        "absent_tests",
+        lambda *_, missing_passes, **__: asked.append(missing_passes) or {},
+    )
+
+    def compare(name: str, base_passed: list[str] | None) -> verdicts.Decision:
+        after = tmp_path / name / "after"
+        after.mkdir(parents=True)
+        verdicts._write_unit(gate, after, "gate-001", head, FailureKind.TEST, [], [a])
+        settled = verdicts.settled_nodes(verdicts.recorded_units(after, head), gate)
+        (part,) = verdicts._base_parts(gate, repo, 1, settled=settled)
+        assert part.settled == (a,)
+        before = tmp_path / name / "before"
+        before.mkdir()
+        if base_passed is None:
+            verdicts.record_settled(part, before, 1, base)
+        else:
+            verdicts._write_unit(
+                part, before, "gate-001", base, FailureKind.TEST, [], base_passed
+            )
+        prior = PrecheckResult(
+            (part,),
+            None,
+            PrecheckBudget(seconds=60),
+            (GateRun("try-run", before, (part,)),),
+            toolchain_root=tmp_path,
+        )
+        return verdicts.compare_selection(
+            git,
+            base=base,
+            head=head,
+            programs=verdicts.DifferentialChanges.between(git, base, head),
+            session_id=name,
+            toolchain_root=tmp_path,
+            gates=[gate],
+            failed=[],
+            outputs=[(after, None)],
+            incomplete=False,
+            advanced=lambda: False,
+            remaining_seconds=60,
+            parallel_base=(prior,),
+        )
+
+    assert compare("same", [a]).outcome is verdicts.Outcome.LANDED
+    assert compare("closed", None).outcome is verdicts.Outcome.LANDED
+    assert not any(asked)
+    lost = compare("lost", [a, b])
+    assert lost.outcome is verdicts.Outcome.UNDECIDED and b in lost.detail
+    assert asked[-1] == {b}
+
+
 def test_a_compiler_change_lands_only_with_an_admitting_review(
     pushed: tuple[Path, Path, str],
 ) -> None:

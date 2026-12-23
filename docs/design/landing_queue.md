@@ -426,19 +426,23 @@ lost. A lost pass is a test that can pass on the base and that the
 candidate did not pass. Land71 replayed 936 tests its candidate had passed:
 245 s of 569 s. Each base replay now carries the nodes its candidate gate
 passed (`SelectedGate.settled`; no part of the gate's identity). The base's
-collection writes the nodes that are neither settled nor skipped by a mark:
-a `skip` mark, or a `skipif` whose condition is the constant `True`, stops
-a test before its body, so it cannot pass. When that list is empty the
-replay records a closed observation with no test, does not run and stores
-nothing. When it holds one node the replay runs whole, as before, so every
-result still comes from a whole session. Three cases settle nothing: a gate
-with a candidate failure, which needs the base's failures; an
-owner-approved comparison; and an incomplete red verdict. A node the main
-verdict names red is never settled, so the receipt still records its
-repair. A skip decided at setup or in the body keeps the replay: over 139
-gates of 2026-12-23, 272 skips came from a mark and 274 from the body, and
-the rule removes 40 % of base test time. An environment precondition
-written as a mark removes the rest.
+collection writes the nodes that are neither settled nor stopped by a
+`skip` mark. When that list is empty the replay records a closed
+observation with no test, does not run and stores nothing. When it holds
+one node the replay runs whole, as before, so every result still comes
+from a whole session. A `skipif` condition closes nothing: each process
+computes it again, and a host probe can answer one way in the collection
+and another in the run. A skip decided in a test body closes nothing
+either. Four cases settle nothing: a gate with a candidate failure, which
+needs the base's failures; an owner-approved comparison; an incomplete red
+verdict; and a red verdict that names a pytest gate without its tests. A
+node the main verdict names red is never settled, so the receipt still
+records its repair. Over 491 gates of 2026-12-23 the rule closes 17 % of
+test time: its one source is a `skip` mark set at collection by a
+deterministic authority, today the slow policy. With every `skipif` skip
+also closed the share is 64 %. Those conditions name the platform and the
+Python version. They close when a declared cell requirement, resolved
+once by the plugin into a `skip` mark, replaces the condition.
 
 ARM replay 72e6b0f5 used roughly 17 minutes per build and reached only the
 fifth build before the shared deadline. Base pytest cohorts with at least

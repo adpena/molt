@@ -650,14 +650,20 @@ def compare_selection(
                     Outcome.UNDECIDED, "candidate lacks pytest worker grant"
                 )
         # An owner-approved comparison names tests that must close on each
-        # side, and an incomplete red verdict names no test green: neither
-        # settles anything.
+        # side. A red verdict that is incomplete, or that names a pytest
+        # gate without its tests, names no test green. Neither settles
+        # anything.
         settled = (
             frozenset()
             if approval or red is None
             else settled_nodes(after, gate, red=red)
         )
         for part in _base_parts(parent, git.repo, cases, grant=grant, settled=settled):
+            if part in paired_gates:
+                # Two candidate gates share this replay. What one settled
+                # says nothing for the other, so the replay runs whole.
+                del paired_gates[part]
+                part = replace(part, settled=())
             paired_gates[part] = gate
     # A deleted file cannot occur in the candidate's collection. Run its real
     # parent tests too. A modified file replays through the candidate's own

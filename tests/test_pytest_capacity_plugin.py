@@ -522,17 +522,20 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
     """Land71's base replayed 936 tests its candidate had passed: 245 s of 569 s.
 
     A base result changes a green gate's verdict only as a lost pass: a test
-    that can pass on the base and that the candidate did not pass. A mark
-    that skips a test before its body runs proves it cannot pass. A skip
-    decided at setup or in the body proves nothing here.
+    that can pass on the base and that the candidate did not pass. A ``skip``
+    mark stops a test in every process, so it cannot pass. A ``skipif``
+    condition is computed again by each process, and a skip in the body is
+    decided as it runs: neither proves anything here.
     """
     import json
 
     source = (
         "@pytest.mark.skip(reason='never')\n"
         "def test_marked():\n    pass\n"
-        "@pytest.mark.skipif(True, reason='constant')\n"
-        "def test_constant():\n    pass\n"
+        "@pytest.mark.skipif(reason='no condition')\n"
+        "def test_bare():\n    pass\n"
+        "@pytest.mark.skipif(True, reason='each process computes it')\n"
+        "def test_computed():\n    pass\n"
         "@pytest.mark.skipif('True', reason='read at setup')\n"
         "def test_string():\n    pass\n"
         "@pytest.mark.skipif(False, reason='runs')\n"
@@ -558,6 +561,7 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
         for name in (
             "test_ab",
             "test_param[z]",
+            "test_computed",
             "test_string",
             "test_false",
             "test_body",

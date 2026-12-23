@@ -10781,14 +10781,25 @@ def test_exact_base_cache_replays_only_closed_observations(
     # Only a base whose collection found no test it could still pass closes
     # without a run. It records no failure and no pass, and stores nothing.
     closed = tmp_path / "closed"
-    assert not gates._settled_base(4, gate, runtime, [], closed)
-    settled = replace(
-        runtime, settled_bases={gate.collection_command}, passed=[], failed=[]
+    carried = replace(gate, settled=(node,))
+    answered = replace(
+        runtime,
+        settled_bases={(gate.collection_command, (node,))},
+        passed=[],
+        failed=[],
     )
-    assert gates._settled_base(4, gate, settled, [], closed)
+    # The collection answered for one settled list: no list, or another
+    # list, has no answer and runs.
+    assert not gates._settled_base(4, carried, runtime, [], closed)
+    assert not gates._settled_base(4, gate, answered, [], closed)
+    assert not gates._settled_base(
+        4, replace(gate, settled=("other",)), answered, [], closed
+    )
+    assert not closed.exists() and not answered.passed
+    assert gates._settled_base(4, carried, answered, [], closed)
     (unit,) = landing_verdicts.recorded_units(closed, "0" * 40)
     assert unit.gate == gate and not unit.failures and not unit.passed_tests
-    assert settled.passed == [gate] and not settled.failed
+    assert answered.passed == [carried] and not answered.failed
 
 
 def test_equal_failure_sets_require_the_same_observation_and_passing_statics() -> None:

@@ -538,9 +538,11 @@ class GateRuntime:
     observation_commit: str | None = None
     base_controller: str | None = None
     inventories: dict[tuple[str, ...], str] = field(default_factory=dict)
-    # Collection commands of the base replays that have nothing left to
-    # observe: their candidate passed every test they could pass.
-    settled_bases: set[tuple[str, ...]] = field(default_factory=set)
+    # The base replays with nothing left to observe, as (collection command,
+    # settled nodes): that candidate passed every test this base could pass.
+    settled_bases: set[tuple[tuple[str, ...], tuple[str, ...]]] = field(
+        default_factory=set
+    )
     cancelled: Callable[[], bool] = lambda: False
     # The owner's reason; required of every runtime that can be cancelled.
     cancel_reason: CancelReason | None = None
@@ -1755,7 +1757,7 @@ def _run_selected_phases(
             raise DriverError("incomplete base collection")
         runtime.inventories[command] = digest
         if gate.settled and not json.loads(still_open.read_text(encoding="utf-8")):
-            runtime.settled_bases.add(command)
+            runtime.settled_bases.add((command, gate.settled))
     if collections:
         _check_cancellation(runtime)
         workers = min(len(collections), host_limit())
@@ -2973,8 +2975,11 @@ def _settled_base(
     change the verdict. It records an observation with no test and stores
     nothing: there is no run to reuse.
     """
+    # The collection answered for one settled list. A replay that carries
+    # another list, or none, has no answer and runs.
     if (
-        gate.collection_command not in runtime.settled_bases
+        not gate.settled
+        or (gate.collection_command, gate.settled) not in runtime.settled_bases
         or runtime.observation_commit is None
     ):
         return False

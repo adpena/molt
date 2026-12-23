@@ -419,18 +419,23 @@ def main_red_failures(paths: QueuePaths) -> tuple[MainFailure, ...]:
 def main_red_tests(paths: QueuePaths) -> frozenset[str] | None:
     """The tests the latest decisive main verdict names red.
 
-    None when that verdict stopped before it found every failure: a test it
-    does not name may still be red on main.
+    None when a test it does not name may still be red on main: the verdict
+    stopped before it found every failure, or it names a pytest gate that
+    failed without naming its tests.
     """
     record = _last_decisive_red(paths)
     if record is None:
         return frozenset()
-    if record.get("failures_complete") is False:
+    failures = record_failures(record)
+    if record.get("failures_complete") is False or any(
+        failure.kind is FailureKind.GATE
+        and failure.gate is not None
+        and failure.gate.pytest
+        for failure in failures
+    ):
         return None
     return frozenset(
-        failure.name
-        for failure in record_failures(record)
-        if failure.kind is FailureKind.TEST
+        failure.name for failure in failures if failure.kind is FailureKind.TEST
     )
 
 
