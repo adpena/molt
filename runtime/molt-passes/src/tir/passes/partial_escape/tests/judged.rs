@@ -583,6 +583,7 @@ impl Writer {
     }
 
     fn handler(&mut self) -> BlockId {
+        self.func.has_exception_handling = true;
         let handler = self.func.fresh_block();
         let label = 100 + i64::from(handler.0);
         self.func.label_id_map.insert(handler.0, label);
