@@ -33,6 +33,7 @@ bind_repository_imports(__file__)
 
 from tools.cross_run import (  # noqa: E402
     ExecutionIdentity,
+    SSH_CONNECT_TIMEOUT_S,
     FarmPurpose,
     Host,
     parse_inventory,
@@ -60,7 +61,9 @@ if TYPE_CHECKING:
     from tools.molt_dev_gates import GateRuntime
 
 SCHEMA = "molt.remote-landing.v2"
-REACHABILITY_TIMEOUT_S = 5
+# The connection may take ssh's whole connect timeout (a WSL guest that has
+# idled starts slowly). The probe script itself then needs a few seconds.
+REACHABILITY_TIMEOUT_S = SSH_CONNECT_TIMEOUT_S + 15
 
 
 def _inventory_path(repo: Path) -> Path:
