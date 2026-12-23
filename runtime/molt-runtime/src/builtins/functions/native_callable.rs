@@ -1154,8 +1154,9 @@ pub(crate) unsafe fn admit_native_call(
     }
 }
 
-/// `owner.name` as the C parser spells it: a bound call reports the type of
-/// its receiver, an explicit descriptor its declaring class.
+/// `owner.name` as the C parser spells it: a bound call reports its receiver
+/// when that is a class and the type of its receiver otherwise
+/// (`meth_get__qualname__`), an explicit descriptor its declaring class.
 unsafe fn native_method_error_name(
     py: &PyToken<'_>,
     function: *mut u8,
@@ -1178,17 +1179,24 @@ unsafe fn native_method_error_name(
                     );
                     return Err(());
                 };
-                let class = match crate::object::class_layout::real_type_bits(py, receiver) {
-                    Ok(class) => class,
-                    Err(()) => {
-                        crate::cpython_abi_hooks::propagate_native_failure(
-                            py,
-                            "native receiver type",
-                        );
-                        return Err(());
-                    }
-                };
-                NativeDescriptorReceiver::owned_type(py, class)
+                if obj_from_bits(receiver)
+                    .as_ptr()
+                    .is_some_and(|pointer| object_type_id(pointer) == TYPE_ID_TYPE)
+                {
+                    NativeDescriptorReceiver::borrowed(receiver)
+                } else {
+                    let class = match crate::object::class_layout::real_type_bits(py, receiver) {
+                        Ok(class) => class,
+                        Err(()) => {
+                            crate::cpython_abi_hooks::propagate_native_failure(
+                                py,
+                                "native receiver type",
+                            );
+                            return Err(());
+                        }
+                    };
+                    NativeDescriptorReceiver::owned_type(py, class)
+                }
             }
         };
         let mut message = match owner_qualname_bytes(py, owner.bits()) {
@@ -1206,8 +1214,9 @@ unsafe fn native_method_error_name(
 }
 
 /// Raise the pinned C parser's error when a builtin method rejects the number
-/// of arguments. `positional` starts with the receiver. False means that this
-/// count is accepted, or that no captured parser states it.
+/// of arguments. `positional` starts with the receiver, except for a static
+/// method, which has none. False means that this count is accepted, or that no
+/// captured parser states it.
 pub(crate) unsafe fn reject_native_argument_count(
     py: &PyToken<'_>,
     function: *mut u8,
@@ -1216,15 +1225,20 @@ pub(crate) unsafe fn reject_native_argument_count(
 ) -> bool {
     use crate::intrinsics::public_objects_generated::{MethodArguments, method_arguments};
     unsafe {
-        if !matches!(
-            NativeCallableKind::from_class(py, object_class_bits(function)),
-            Some(NativeCallableKind::MethodDescriptor | NativeCallableKind::ClassMethodDescriptor)
-        ) {
-            return false;
-        }
-        let Some((&receiver, supplied)) = positional.split_first() else {
-            return false;
-        };
+        let (receiver, supplied) =
+            match NativeCallableKind::from_class(py, object_class_bits(function)) {
+                Some(
+                    NativeCallableKind::MethodDescriptor
+                    | NativeCallableKind::ClassMethodDescriptor,
+                ) => match positional.split_first() {
+                    Some((&receiver, supplied)) => (Some(receiver), supplied),
+                    None => return false,
+                },
+                Some(NativeCallableKind::Constructor | NativeCallableKind::Function) => {
+                    (None, positional)
+                }
+                _ => return false,
+            };
         let (Some(owner), Some(name)) = (
             Field::Owner.load(function),
             Field::Name
@@ -1267,7 +1281,7 @@ pub(crate) unsafe fn reject_native_argument_count(
             .into_bytes()
         } else {
             let Ok(mut message) =
-                native_method_error_name(py, function, receiver_origin, Some(receiver))
+                native_method_error_name(py, function, receiver_origin, receiver)
             else {
                 return true;
             };

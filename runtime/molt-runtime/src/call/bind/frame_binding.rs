@@ -491,6 +491,18 @@ pub(super) unsafe fn call_function_with_arguments(
             Ok(view) => view,
             Err(err) => return err,
         };
+        // The pinned C parser counts the arguments before any binder reads
+        // one. A call with keywords fails for its keywords first.
+        if view.kw_names.is_empty()
+            && crate::builtins::functions::native_callable::reject_native_argument_count(
+                _py,
+                func_ptr,
+                receiver_origin,
+                view.pos,
+            )
+        {
+            return MoltObject::none().bits();
+        }
         if let Some(binding) = builtin_args::builtin_call_binding(_py, func_ptr) {
             return binding.call(_py, func_bits, func_ptr, &view);
         }
@@ -520,7 +532,6 @@ pub(super) unsafe fn call_function_with_arguments(
                     _py,
                     func_bits,
                     func_ptr,
-                    receiver_origin,
                     &view,
                 ) {
                     return call_function_obj_bound_vec(_py, func_bits, bound_args.as_ref());

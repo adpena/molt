@@ -477,7 +477,6 @@ pub(super) unsafe fn bind_positional_builtin_call<'a>(
     _py: &PyToken<'_>,
     func_bits: u64,
     func_ptr: *mut u8,
-    receiver_origin: super::ReceiverOrigin,
     args: &CallArgumentView<'a>,
 ) -> Option<Cow<'a, [u64]>> {
     unsafe {
@@ -521,14 +520,6 @@ pub(super) unsafe fn bind_positional_builtin_call<'a>(
             );
             return None;
         };
-        if crate::builtins::functions::native_callable::reject_native_argument_count(
-            _py,
-            func_ptr,
-            receiver_origin,
-            args.pos,
-        ) {
-            return None;
-        }
         if args.pos.len() > arity {
             return raise_exception::<_>(
                 _py,
