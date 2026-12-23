@@ -637,7 +637,6 @@ pub(crate) unsafe fn admits_runtime_candidate(
             && !crate::cpython_abi_hooks::is_cext_callable(ptr)
             && [
                 FunctionMetadataField::SelfValue,
-                FunctionMetadataField::Owner,
                 FunctionMetadataField::ArgumentNames,
                 FunctionMetadataField::BindKind,
             ]

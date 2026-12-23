@@ -628,7 +628,11 @@ pub(crate) unsafe fn configure_native_callable(
         let updates = [
             (
                 Field::Owner,
-                spec.owner.filter(|_| spec.kind.is_descriptor()),
+                // A static method is a plain builtin function. Its declaring
+                // class still selects its pinned argument count.
+                spec.owner.filter(|_| {
+                    spec.kind.is_descriptor() || spec.kind == NativeCallableKind::Function
+                }),
             ),
             (Field::Name, name.as_ref().map(|(bits, _)| *bits)),
             (Field::QualName, qualified.as_ref().map(|(bits, _)| *bits)),
@@ -1234,9 +1238,7 @@ pub(crate) unsafe fn reject_native_argument_count(
                     Some((&receiver, supplied)) => (Some(receiver), supplied),
                     None => return false,
                 },
-                Some(NativeCallableKind::Constructor | NativeCallableKind::Function) => {
-                    (None, positional)
-                }
+                Some(NativeCallableKind::Function) => (None, positional),
                 _ => return false,
             };
         let (Some(owner), Some(name)) = (
