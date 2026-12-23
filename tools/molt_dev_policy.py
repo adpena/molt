@@ -737,6 +737,7 @@ class GateConfig:
             observed_test_targets,
         )
 
+        assert self.dependency_graph is not None
         graph = self.dependency_graph()
         qualified = observed_test_targets(self.commands)
 
@@ -811,6 +812,22 @@ class GateConfig:
             executors,
             [gate for gate in gates if not gate.static and self.runs_on(gate, foreign)],
         )
+
+    def farm_groups(
+        self, executors: Sequence[ExecutionIdentity], gates: Sequence[SelectedGate]
+    ) -> tuple[tuple[SelectedGate, ...], ...]:
+        """Partition before placement. A constrained gate cannot narrow a sibling's hosts."""
+        foreign = tuple(self.foreign_cells(identity) for identity in executors)
+        groups: dict[tuple[int, ...], list[SelectedGate]] = {}
+        for gate in gates:
+            if gate.static:
+                continue
+            allowed = tuple(
+                i for i, cells in enumerate(foreign) if self.runs_on(gate, cells)
+            )
+            if allowed:
+                groups.setdefault(allowed, []).append(gate)
+        return tuple(tuple(group) for group in groups.values())
 
     def whole_share(
         self, executors: Sequence[ExecutionIdentity], gates: Sequence[SelectedGate]

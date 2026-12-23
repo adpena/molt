@@ -14,7 +14,8 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from functools import partial
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import Event
 from pathlib import Path
 from types import ModuleType
 
@@ -48,6 +49,7 @@ REPAIR_SUBJECT = "Apply the landing repairs the read-only gates ask for"
 
 
 if TYPE_CHECKING:
+    from tools.trunk_landing import RemoteRun
     from tools import molt_dev
 
 
@@ -179,7 +181,7 @@ def merge_main(git: molt_dev.Git, repo: Path, base: str) -> str:
 
         try:
             resolved = resolve_generated_merge(
-                lambda arguments: git._run(arguments, check=False)
+                lambda arguments: git._run(list(arguments), check=False)
             )
         except (GeneratedMergeError, OSError, ValueError) as exc:
             resolved = False
@@ -324,6 +326,7 @@ class PrecheckResult:
     postsubmit_only: tuple[str, ...] = ()
     # Selected gates this host cannot prove, each with the cell that owns it.
     deferred: tuple[Deferred, ...] = ()
+    parallel_base: tuple[PrecheckResult, ...] = ()
 
     @property
     def verdict(self) -> GateVerdict:
@@ -634,7 +637,20 @@ def precheck_landing(
     from tools.proof_plan import CellId
 
     # Split before admission so the controller cannot defer a farm-only gate.
-    remote, left_out = config.farm_share(farm_host, selected) if farm_host else ((), ())
+    split = bool(
+        farm_host
+        and not approved_tests
+        and request in (PrecheckMode.LAND, PrecheckMode.REPAIR)
+    )
+    if split and farm_host:
+        remote = tuple(
+            g for group in config.farm_groups(farm_host, selected) for g in group
+        )
+        left_out = ()
+    else:
+        remote, left_out = (
+            config.farm_share(farm_host, selected) if farm_host else ((), ())
+        )
     if approved_tests and any(not g.static and g not in remote for g in selected):
         raise DriverError("approved tests require farm execution")
     if isinstance(request, Replay):
@@ -751,6 +767,8 @@ def precheck_landing(
         else []
     )
 
+    parallel_base: list[PrecheckResult] = []
+
     def finish(refusal: TryRunRefusal | None = None) -> PrecheckResult:
         _say(gate_time_summary(gate_seconds))
         result = PrecheckResult(
@@ -764,6 +782,7 @@ def precheck_landing(
             carried=carried,
             postsubmit_only=postsubmit_only,
             deferred=tuple(deferred),
+            parallel_base=tuple(parallel_base),
         )
         if refusal is not None:
             _warn(result.report())
@@ -796,6 +815,7 @@ def precheck_landing(
         if (
             mode is not PrecheckMode.REPAIR
             and remote
+            and (not split or len(config.farm_groups(farm_host, remote)) == 1)
             and (wait := _farm_wait(repo, remote, config)) is not None
         ):
             # 2026-12-13: a precheck waited 39.5 minutes for room a 2.5-hour
@@ -809,25 +829,93 @@ def precheck_landing(
             trial = [*trial, *admit_here(moved)]
         if remote:
             drv._assert_integration_source(git, head)
-            if isinstance(request, Replay):
-                runner = partial(
-                    run_remote_keep_going,
-                    base_replay=True,
-                    replay_host=request.farm_host,
-                )
-            else:
-                runner = run_remote_keep_going if mode.collect_all else run_remote
-            try:
-                # The worker's observation protocol belongs to the controller.
-                # The separately pinned head selects the tested source tree.
-                farm = runner(
+            from tools.landing_verdicts import (
+                independent_replay,
+                parent_checkout,
+                run_parent,
+            )
+            from tools.trunk_landing import place_when_free
+            from tools.trunk_loop import interrupt_on_termination
+
+            groups = (
+                config.farm_groups(farm_host, remote) if split else (tuple(remote),)
+            )
+            cancel = Event()
+
+            def stopped() -> bool:
+                return cancel.is_set() or upstream_advanced()
+
+            def candidate(
+                group: tuple[SelectedGate, ...], host: str | None
+            ) -> RemoteRun:
+                limit = RunLimit(stopped, clock)
+                if mode.collect_all:
+                    return run_remote_keep_going(
+                        controller_repo,
+                        head,
+                        group,
+                        config=config,
+                        purpose=FarmPurpose.PRECHECK,
+                        limit=limit,
+                        base_replay=isinstance(request, Replay),
+                        replay_host=host,
+                    )
+                return run_remote(
                     controller_repo,
                     head,
-                    remote,
+                    group,
                     config=config,
                     purpose=FarmPurpose.PRECHECK,
-                    limit=RunLimit(upstream_advanced, clock),
+                    limit=limit,
                 )
+
+            def parent(parts: tuple[SelectedGate, ...], host: str) -> PrecheckResult:
+                with parent_checkout(git, base) as root:
+                    return run_parent(
+                        git,
+                        root,
+                        base,
+                        Replay(parts, toolchain_root, host, frozenset()),
+                        session_id,
+                        budget.seconds - clock.elapsed(),
+                        stopped,
+                    )
+
+            # Place each candidate group before binding its parent's exact
+            # host. Both arms still acquire ordinary farm grants. No grant
+            # promises room for its sibling.
+            try:
+                with (
+                    interrupt_on_termination(),
+                    ThreadPoolExecutor(max_workers=2 * len(groups)) as pool,
+                ):
+                    try:
+                        jobs = {}
+                        parents = []
+                        for group in groups:
+                            host = (
+                                request.farm_host
+                                if isinstance(request, Replay)
+                                else None
+                            )
+                            if request is PrecheckMode.REPAIR and not approved_tests:
+                                host, _ = place_when_free(
+                                    controller_repo,
+                                    FarmPurpose.PRECHECK,
+                                    group,
+                                    config=config,
+                                    limit=RunLimit(stopped, clock),
+                                )
+                                parts = independent_replay(git, base, head, group)
+                                if parts:
+                                    parents.append(pool.submit(parent, parts, host))
+                            jobs[pool.submit(candidate, group, host)] = group
+                        for job in as_completed([*jobs, *parents]):
+                            job.result()
+                        parallel_base.extend(job.result() for job in parents)
+                    except BaseException:
+                        cancel.set()
+                        raise
             except RemoteGateSuperseded as exc:
                 # The collector has proved service closure. An incomplete
                 # remote block confers no passes on the landing.
@@ -842,42 +930,44 @@ def precheck_landing(
                     exhausted_budget=True,
                 )
                 return finish(refusal)
-            if approved_tests and farm.deferred:
-                raise DriverError("farm deferred approved comparison")
-            if isinstance(request, Replay) and farm.deferred:
-                raise DriverError(
-                    f"base replay host {request.farm_host} refused a required toolchain"
+            for job, group in jobs.items():
+                farm = job.result()
+                if approved_tests and farm.deferred:
+                    raise DriverError("farm deferred approved comparison")
+                if isinstance(request, Replay) and farm.deferred:
+                    raise DriverError(
+                        f"base replay host {request.farm_host} refused a required toolchain"
+                    )
+                gate_seconds.extend(farm.seconds)
+                ran = tuple(
+                    group[index]
+                    for index in farm.order or range(len(group))
+                    if index not in farm.deferred
                 )
-            gate_seconds.extend(farm.seconds)
-            ran = tuple(
-                remote[index]
-                for index in farm.order or range(len(remote))
-                if index not in farm.deferred
-            )
-            remote_passed = (
-                tuple(remote[o] for o in farm.passed)
-                if farm.failure is not None
-                else ran
-            )
-            logs = {
-                display(gate.command): farm.log(index)
-                for index, gate in enumerate(remote)
-                if gate.changed_differential and gate in remote_passed
-            }
-            runs.append(
-                GateRun(
-                    "try-run",
-                    farm.logs,
-                    ran,
-                    logs,
-                    failure=farm.failure,
-                    farm_host=farm.host,
+                remote_passed = (
+                    tuple(group[o] for o in farm.passed)
+                    if farm.failure is not None
+                    else ran
                 )
-            )
-            passed = (*passed, *remote_passed)
-            # Gates whose toolchains the farm could not admit run here if this
-            # host admits them.
-            trial = [*trial, *admit_here([remote[o] for o in farm.deferred])]
+                logs = {
+                    display(gate.command): farm.log(index)
+                    for index, gate in enumerate(group)
+                    if gate.changed_differential and gate in remote_passed
+                }
+                runs.append(
+                    GateRun(
+                        "try-run",
+                        farm.logs,
+                        ran,
+                        logs,
+                        failure=farm.failure,
+                        farm_host=farm.host,
+                    )
+                )
+                passed = (*passed, *remote_passed)
+                # Gates whose toolchains the farm could not admit run here if this
+                # host admits them.
+                trial = [*trial, *admit_here([group[o] for o in farm.deferred])]
         if trial:
             import sys
 

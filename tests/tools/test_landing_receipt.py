@@ -519,9 +519,11 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     path = lr.write_receipt(common, receipt)
     assert lr.read_receipt(common, tree=tree, base=base) == receipt
     assert "passed on base" not in lr.commit_message("compiler fix", receipt)
+    forced = receipt["forced"]
+    assert isinstance(forced, dict)
     for altered in (
         {**receipt, "status": "passed"},
-        {**receipt, "forced": {**receipt["forced"], "candidate_run": ""}},
+        {**receipt, "forced": {**forced, "candidate_run": ""}},
         {k: v for k, v in receipt.items() if k != "forced"},
     ):
         path.write_text(json.dumps(altered), encoding="utf-8")
@@ -540,3 +542,83 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     lr.add_commit(common, tree=tree, base=base, commit=published)
     lr.write_receipt(common, {**prior_record, "failures": ["different refusal"]})
     assert lr.push_refusals(update, cwd=repo)
+
+
+def test_each_split_gate_requires_its_own_replay_host(pushed, tmp_path: Path) -> None:
+    """Even equal execution cells cannot transfer a replay between hosts."""
+    from tools import landing_verdicts as verdicts
+    from tools.cross_run import ExecutionIdentity, HostOS
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import (
+        GateConfig,
+        LandingMode,
+        PrecheckBudget,
+        SelectedGate,
+    )
+    from tools.molt_dev_precheck import GateRun, PrecheckResult
+
+    repo, _, base = pushed
+    git = Git(repo)
+    head = git.head_sha()
+    fixed = SelectedGate(
+        "echo fixed", ("cargo",), cells=("linux-x86_64-py312-queue-portability",)
+    )
+    mobile = SelectedGate("echo mobile", ("cargo",))
+    config = GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")
+    hosts = (
+        ExecutionIdentity(HostOS.LINUX, "x86_64", "3.12"),
+        ExecutionIdentity(HostOS.LINUX, "aarch64", "3.12"),
+    )
+    assert config.farm_groups(hosts, [fixed, mobile]) == ((fixed,), (mobile,))
+    outputs = []
+    runs = []
+    for gate, host in ((fixed, "gate"), (mobile, "guest")):
+        for commit in (base, head):
+            root = tmp_path / commit / host
+            root.mkdir(parents=True)
+            verdicts.record_unit(
+                gate,
+                1,
+                root,
+                repo=repo,
+                output=root,
+                commit=commit,
+                passed=True,
+                returncode=0,
+                pytest=False,
+                mode=LandingMode.PRESUBMIT,
+            )
+            if commit == base:
+                runs.append(GateRun("try-run", root, (gate,), farm_host=host))
+            else:
+                outputs.append((root, host))
+
+    def compare() -> verdicts.Decision:
+        prior = PrecheckResult(
+            (fixed, mobile),
+            None,
+            PrecheckBudget(seconds=60),
+            tuple(runs),
+            toolchain_root=tmp_path,
+        )
+        return verdicts.compare_selection(
+            git,
+            base=base,
+            head=head,
+            programs=verdicts.DifferentialChanges.between(git, base, head),
+            session_id="split",
+            toolchain_root=tmp_path,
+            gates=(fixed, mobile),
+            failed=(),
+            outputs=outputs,
+            incomplete=False,
+            advanced=lambda: False,
+            remaining_seconds=60,
+            parallel_base=(prior,),
+        )
+
+    assert compare().outcome is verdicts.Outcome.LANDED
+    outputs.reverse()
+    assert compare().outcome is verdicts.Outcome.LANDED
+    outputs[:] = [(outputs[0][0], "gate"), (outputs[1][0], "guest")]
+    assert compare().detail == "mismatched replay host"

@@ -904,6 +904,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                         outputs=(
                             (run.output_dir, run.farm_host) for run in precheck.runs
                         ),
+                        parallel_base=precheck.parallel_base,
                         incomplete=bool(failed_gates and precheck.deferred),
                         advanced=advanced.is_set,
                         remaining_seconds=FAST_LANDING_BUDGET.seconds

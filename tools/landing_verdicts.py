@@ -11,7 +11,9 @@ import hashlib
 import json
 import platform
 import tempfile
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import time
+from contextlib import contextmanager
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
     from tools.landing_receipt import OwnerApproval
     from tools.molt_dev import Git
     from tools.molt_dev_queue import RedVerdict
+    from tools.molt_dev_precheck import PrecheckResult, Replay
 
 
 class Outcome(StrEnum):
@@ -303,7 +306,9 @@ def needs_comparison(git: Git, base: str) -> bool:
     )
 
 
-def _base_parts(gate: SelectedGate, repo: Path, cases: int) -> Iterable[SelectedGate]:
+def _base_parts(
+    gate: SelectedGate, repo: Path, cases: int | None
+) -> Iterable[SelectedGate]:
     from tools.molt_dev_gates import LOCAL_CARGO_GATE_BYTES, gate_runs_pytest
     from tools.proof_command_argv import pytest_allocation_request, with_pytest_options
 
@@ -313,7 +318,12 @@ def _base_parts(gate: SelectedGate, repo: Path, cases: int) -> Iterable[Selected
     _, memory, _ = pytest_allocation_request(gate.argv, root=repo)
     # Seven 17-minute builds in one serial cohort exceeded the 90-minute
     # deadline. Spread neighboring cases over eight independent closed runs.
-    count = 8 if memory > LOCAL_CARGO_GATE_BYTES and cases >= 8 else 1
+    if cases is None and memory > LOCAL_CARGO_GATE_BYTES:
+        # This command depends on the observed candidate count.
+        return
+    count = (
+        8 if memory > LOCAL_CARGO_GATE_BYTES and cases is not None and cases >= 8 else 1
+    )
     collect = with_pytest_options(gate.argv, "--collect-only", "-n", "0", repo=repo)
     for index in range(count):
         yield replace(
@@ -376,6 +386,90 @@ class DifferentialChanges:
         return replace(gate, command=(*gate.argv[: -len(programs)], *present))
 
 
+def _parent_gate(
+    gate: SelectedGate, programs: DifferentialChanges, added: set[str]
+) -> SelectedGate | None:
+    """Project a candidate command onto paths present on its parent."""
+    parent = gate
+    if gate.changed_differential:
+        existing = programs.base_gate(gate)
+        if existing is None:
+            return None
+        parent = existing
+    elif gate.pytest and added:
+
+        def keep(arg: str) -> bool:
+            return arg.partition("::")[0] not in added
+
+        args = tuple(filter(keep, gate.argv))
+        if args != gate.argv:
+            if not any(arg.startswith("tests/") for arg in args):
+                return None
+            collection = gate.collection_command
+            parent = replace(
+                gate,
+                command=args,
+                collection_command=tuple(filter(keep, collection))
+                if collection
+                else None,
+            )
+    return parent
+
+
+def independent_replay(
+    git: Git, base: str, head: str, gates: Sequence[SelectedGate]
+) -> tuple[SelectedGate, ...]:
+    """Only commands whose exact partition is known before candidate execution."""
+    from tools.molt_dev_policy import changed_test_files
+
+    programs = DifferentialChanges.between(git, base, head)
+    added = changed_test_files(git, base, head, "A")
+    return tuple(
+        dict.fromkeys(
+            part
+            for gate in gates
+            if (parent := _parent_gate(gate, programs, added)) is not None
+            for part in _base_parts(parent, git.repo, None)
+        )
+    )
+
+
+@contextmanager
+def parent_checkout(git: Git, base: str) -> Generator[Path, None, None]:
+    with tempfile.TemporaryDirectory(prefix="molt-landing-base-") as scratch:
+        root = Path(scratch) / "base"
+        git._run(["worktree", "add", "--detach", "--quiet", str(root), base])
+        try:
+            yield root
+        finally:
+            git._run(["worktree", "remove", "--force", str(root)])
+
+
+def run_parent(
+    git: Git,
+    root: Path,
+    base: str,
+    request: Replay,
+    session_id: str,
+    seconds: float,
+    advanced: Callable[[], bool],
+) -> PrecheckResult:
+    from tools.molt_dev_policy import PrecheckBudget
+    from tools.molt_dev_precheck import precheck_landing
+
+    return precheck_landing(
+        type(git)(root),
+        root,
+        controller_repo=git.repo,
+        head=base,
+        upstream=base,
+        session_id=session_id,
+        request=request,
+        budget=PrecheckBudget(seconds=seconds),
+        upstream_advanced=advanced,
+    )
+
+
 def compare_selection(
     git: Git,
     *,
@@ -391,17 +485,18 @@ def compare_selection(
     advanced: Callable[[], bool],
     remaining_seconds: float,
     approval: OwnerApproval | None = None,
+    parallel_base: Sequence[PrecheckResult] = (),
 ) -> Decision:
     """Measure the same affected work on the pinned parent, never on a moving ref."""
     from tools.molt_dev_policy import (
-        PrecheckBudget,
         changed_test_files,
         landing_gate_config,
         red_failure_gates,
         uncovered_red_failures,
     )
-    from tools.molt_dev_precheck import Replay, precheck_landing
+    from tools.molt_dev_precheck import Replay
 
+    deadline = time.monotonic() + remaining_seconds
     if incomplete or remaining_seconds <= 0:
         return Decision(Outcome.UNDECIDED, "incomplete candidate comparison")
     if any(g.static for g in failed):
@@ -417,8 +512,10 @@ def compare_selection(
         return Decision(
             Outcome.UNDECIDED, "owner-approved comparison requires one farm host"
         )
-    if len(hosts) > 1:
-        return Decision(Outcome.UNDECIDED, "candidate used multiple farm hosts")
+    placement: dict[SelectedGate, str | None] = {}
+    for unit, host in observed:
+        if placement.setdefault(unit.gate, host) != host:
+            return Decision(Outcome.UNDECIDED, "candidate gate ran on multiple hosts")
     local = {u.gate for u, host in observed if host is None}
     after = tuple(u for u, _ in observed)
     if stop := _incomplete_execution(f for unit in after for f in unit.failures):
@@ -455,35 +552,14 @@ def compare_selection(
     added = set() if approval else changed("A")
     paired_gates: dict[SelectedGate, SelectedGate] = {}
     for gate in trials:
-        parent = gate
-        if gate.changed_differential:
-            existing = programs.base_gate(gate)
-            if existing is None:
-                continue
-            parent = existing
-        elif gate.pytest and added:
-
-            def keep(arg: str) -> bool:
-                return arg.partition("::")[0] not in added
-
-            args = tuple(filter(keep, gate.argv))
-            if args != gate.argv:
-                if not any(arg.startswith("tests/") for arg in args):
-                    if gate in failed or not any(
-                        u.gate == gate and u.passed_tests for u in after
-                    ):
-                        return Decision(
-                            Outcome.UNDECIDED, "new test cohort did not pass"
-                        )
-                    continue
-                collection = gate.collection_command
-                parent = replace(
-                    gate,
-                    command=args,
-                    collection_command=tuple(filter(keep, collection))
-                    if collection
-                    else None,
-                )
+        parent = _parent_gate(gate, programs, added)
+        if parent is None:
+            if gate.pytest and (
+                gate in failed
+                or not any(u.gate == gate and u.passed_tests for u in after)
+            ):
+                return Decision(Outcome.UNDECIDED, "new test cohort did not pass")
+            continue
         cases = sum(
             len(u.passed_tests) + len(u.failures) for u in after if u.gate == gate
         )
@@ -501,11 +577,11 @@ def compare_selection(
     )
     if not paired_gates and not old:
         return Decision(Outcome.LANDED)
-    with tempfile.TemporaryDirectory(prefix="molt-landing-base-") as scratch:
-        root = Path(scratch) / "base"
-        git._run(["worktree", "add", "--detach", "--quiet", str(root), base])
-        try:
-            replay = list(paired_gates)
+    baselines = list(parallel_base)
+    covered = {g for result in baselines for run in result.runs for g in run.gates}
+    replay = list(paired_gates)
+    if old or set(replay) - covered:
+        with parent_checkout(git, base) as root:
             if old:
                 _, config = landing_gate_config(git, root, base)
                 replay.extend(
@@ -520,44 +596,72 @@ def compare_selection(
                     )
                     if part not in replay
                 )
-            baseline = precheck_landing(
-                type(git)(root),
-                root,
-                controller_repo=git.repo,
-                head=base,
-                upstream=base,
-                session_id=session_id,
-                request=Replay(
-                    tuple(replay),
-                    toolchain_root,
-                    next(iter(hosts), None),
-                    frozenset(
-                        part for part, gate in paired_gates.items() if gate in local
-                    ),
-                ),
-                budget=PrecheckBudget(seconds=remaining_seconds),
-                upstream_advanced=advanced,
-            )
-            if baseline.refusal:
-                return Decision(
-                    Outcome.UNDECIDED,
-                    baseline.refusal.detail,
-                    exhausted_budget=baseline.refusal.exhausted_budget
-                    and not advanced(),
+            pending: dict[str | None, list[SelectedGate]] = {}
+            for part in replay:
+                if part in covered:
+                    continue
+                candidate = paired_gates.get(part)
+                if candidate is not None and hosts and candidate not in placement:
+                    return Decision(Outcome.UNDECIDED, "missing candidate placement")
+                host = (
+                    placement.get(candidate)
+                    if candidate is not None
+                    else next(iter(sorted(hosts)), None)
                 )
-            if baseline.deferred:
-                return Decision(Outcome.UNDECIDED, "incomplete base comparison")
-            before = tuple(
-                u for run in baseline.runs for u in recorded_units(run.output_dir, base)
+                pending.setdefault(host, []).append(part)
+            for host, parts in pending.items():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return Decision(
+                        Outcome.UNDECIDED,
+                        "base comparison expired",
+                        exhausted_budget=True,
+                    )
+                baselines.append(
+                    run_parent(
+                        git,
+                        root,
+                        base,
+                        Replay(
+                            tuple(parts),
+                            toolchain_root,
+                            host,
+                            frozenset(
+                                part
+                                for part in parts
+                                if paired_gates.get(part) in local
+                            ),
+                        ),
+                        session_id,
+                        left,
+                        advanced,
+                    )
+                )
+    for baseline in baselines:
+        if baseline.refusal:
+            return Decision(
+                Outcome.UNDECIDED,
+                baseline.refusal.detail,
+                exhausted_budget=baseline.refusal.exhausted_budget and not advanced(),
             )
-        finally:
-            git._run(["worktree", "remove", "--force", str(root)])
+        if baseline.deferred:
+            return Decision(Outcome.UNDECIDED, "incomplete base comparison")
+    base_runs = tuple(run for result in baselines for run in result.runs)
+    before = tuple(u for run in base_runs for u in recorded_units(run.output_dir, base))
+    for run in base_runs:
+        for gate in run.gates:
+            candidate = paired_gates.get(gate)
+            if candidate is not None and (
+                candidate not in placement or placement[candidate] != run.farm_host
+            ):
+                return Decision(Outcome.UNDECIDED, "mismatched replay host")
     if advanced():
         return Decision(Outcome.UNDECIDED, "base changed during comparison")
-    executed = {g for run in baseline.runs for g in run.gates}
+    executed = {g for run in base_runs for g in run.gates}
+    passed = {g for result in baselines for g in result.passed}
     if not set(replay) <= executed or {
         u.gate for u in before if u.failures
-    } != executed.difference(baseline.passed):
+    } != executed.difference(passed):
         return Decision(Outcome.UNDECIDED, "base failures lack complete observations")
     for gate in replay:
         if not any(u.gate == gate for u in before):
@@ -572,7 +676,7 @@ def compare_selection(
         before,
         after,
         base_runs=[
-            (r.output_dir, r.farm_host) for r in baseline.runs if r.phase == "try-run"
+            (r.output_dir, r.farm_host) for r in base_runs if r.phase == "try-run"
         ],
         base=base,
         head=head,
