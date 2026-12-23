@@ -6789,6 +6789,20 @@ def test_landing_gate_executor_projects_the_live_host_grant(
         _heavy_runtime(molt_dev_gates, tmp_path, gates, run),
         host_lease=host_capacity.Lease(1, 1 << 30, 1 << 30),
     )
+    # The default 2.5 GiB worker cannot start in a 1 GiB grant.
+    with pytest.raises(
+        DriverError, match="needs 2684354560 bytes for one worker, grant is 1073741824"
+    ):
+        molt_dev_gates.run_selected_gates(gates[:1], runtime, [], host_limit=lambda: 6)
+    assert not calls
+
+    # Keep the same grant and declare a worker that fits it exactly.
+    gates[0] = replace(gates[0], command=(*gates[0].argv, "--molt-worker-memory-gb=1"))
+    runtime = replace(
+        runtime,
+        output_dir=tmp_path / "admitted.d" / "run",
+        receipt_path=tmp_path / "admitted.json",
+    )
     molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 6)
     assert len(calls) == 2
     assert all(0 < memory <= 1 << 30 for _argv, memory, _jobs in calls)
