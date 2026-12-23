@@ -3,6 +3,7 @@
 use super::{BodyRefusal, Emitter, Lowered};
 use molt_discovery::catalog_generated::compiler_intrinsic_callable;
 use molt_discovery::closed_world::scan::is_compiler_intrinsics_module;
+use molt_discovery::tree::ImportMode;
 use molt_discovery::{Node, NodeId, Position, SourceKey};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_kinds_generated::simpleir_qualified_callable_runtime_symbol;
@@ -23,6 +24,7 @@ pub enum FixedImportRow {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModuleImportDecision {
+    Deferred,
     LiveHook,
     Transaction,
     Fixed { prepare_fromlist: bool },
@@ -37,7 +39,16 @@ pub struct ModuleImportPolicy<'a> {
 }
 
 impl ModuleImportPolicy<'_> {
-    fn decide(self, name: &str, level: u32, fromlist: bool) -> ModuleImportDecision {
+    fn decide(
+        self,
+        mode: ImportMode,
+        name: &str,
+        level: u32,
+        fromlist: bool,
+    ) -> ModuleImportDecision {
+        if mode == ImportMode::Deferred {
+            return ModuleImportDecision::Deferred;
+        }
         if matches!(self.hook, ImportHook::ObserveFrame) {
             return ModuleImportDecision::LiveHook;
         }
@@ -61,6 +72,7 @@ fn plain_import_root(name: &str) -> &str {
 #[derive(Clone)]
 pub(in crate::source_bodies) struct ImportDependency {
     pub(super) site: SourceKey,
+    mode: ImportMode,
     name: Box<str>,
     level: u32,
     fromlist: bool,
@@ -69,7 +81,7 @@ pub(in crate::source_bodies) struct ImportDependency {
 
 impl ImportDependency {
     pub(super) fn holds_under(&self, policy: ModuleImportPolicy<'_>) -> bool {
-        policy.decide(&self.name, self.level, self.fromlist) == self.decision
+        policy.decide(self.mode, &self.name, self.level, self.fromlist) == self.decision
     }
 }
 
@@ -81,16 +93,14 @@ impl Emitter<'_> {
     ) -> Lowered<()> {
         let tree = self.tree;
         let pos = Some(position);
+        let mode = ImportMode::of(tree.node(statement)).ok_or(BodyRefusal::Statement)?;
         match tree.node(statement) {
-            Node::Import {
-                names,
-                is_lazy: false,
-            } => {
+            Node::Import { names, .. } => {
                 for &alias in names {
                     let Node::Alias { name, asname } = tree.node(alias) else {
                         return Err(BodyRefusal::Statement);
                     };
-                    let mut value = self.import_value(alias, name, &[], 0, pos)?;
+                    let mut value = self.import_value(mode, alias, name, &[], 0, pos)?;
                     if asname.is_some() {
                         for attr in name.split('.').skip(1) {
                             value = self.import_member(value, None, attr, pos);
@@ -103,7 +113,7 @@ impl Emitter<'_> {
                 module: imported,
                 names,
                 level,
-                is_lazy: false,
+                ..
             } => {
                 if imported.as_deref() == Some("__future__")
                     && names.iter().any(|&alias| !matches!(tree.node(alias), Node::Alias { name, .. } if name.as_ref() == "annotations"))
@@ -112,7 +122,8 @@ impl Emitter<'_> {
                     // and code-object semantics before entering this owner.
                     return Err(BodyRefusal::ImportDecision);
                 }
-                if *level == 0
+                if mode == ImportMode::Ordinary
+                    && *level == 0
                     && imported
                         .as_deref()
                         .is_some_and(is_compiler_intrinsics_module)
@@ -144,6 +155,7 @@ impl Emitter<'_> {
                     fromlist.push(name.as_ref());
                 }
                 let value = self.import_value(
+                    mode,
                     statement,
                     imported.as_deref().unwrap_or(""),
                     &fromlist,
@@ -155,7 +167,7 @@ impl Emitter<'_> {
                         let module = self.module.clone().expect("admitted module star import");
                         self.emit_effect(OpKind::ModuleImportStar, [value.clone(), module], pos);
                     } else {
-                        let provider = if *level == 0 {
+                        let provider = if mode == ImportMode::Ordinary && *level == 0 {
                             imported.as_deref()
                         } else {
                             None
@@ -214,21 +226,26 @@ impl Emitter<'_> {
 
     fn import_value(
         &mut self,
+        mode: ImportMode,
         site: NodeId,
         name: &str,
         members: &[&str],
         level: u32,
         pos: Option<Position>,
     ) -> Lowered<String> {
-        let decision = self.module_imports.decide(name, level, !members.is_empty());
+        let decision = self
+            .module_imports
+            .decide(mode, name, level, !members.is_empty());
         self.used_module_imports.push(ImportDependency {
             site: self.tree.source_key(site),
+            mode,
             name: name.into(),
             level,
             fromlist: !members.is_empty(),
             decision,
         });
         let runtime = match decision {
+            ModuleImportDecision::Deferred => RuntimeFn::ImportlibLazyStatement,
             ModuleImportDecision::LiveHook => RuntimeFn::ImportlibImportStatement,
             ModuleImportDecision::Transaction => RuntimeFn::ImportlibImportTransaction,
             ModuleImportDecision::Fixed { prepare_fromlist } => {
@@ -251,7 +268,7 @@ impl Emitter<'_> {
         };
         let name = self.string(name);
         let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
-        let globals = if level == 0 {
+        let globals = if level == 0 && mode == ImportMode::Ordinary {
             none.clone()
         } else {
             self.runtime_call(RuntimeFn::GlobalsBuiltin, [], pos)
@@ -262,7 +279,13 @@ impl Emitter<'_> {
             self.load_tuple(site, pos)?
         };
         let level = self.int(i64::from(level));
-        Ok(self.runtime_call(runtime, [name, globals, none, fromlist, level], pos))
+        // Explicit declarations are admitted only in the module scope.
+        let locals = if mode == ImportMode::Deferred {
+            globals.clone()
+        } else {
+            none
+        };
+        Ok(self.runtime_call(runtime, [name, globals, locals, fromlist, level], pos))
     }
 
     fn import_fixed_row(&mut self, row: &str, pos: Option<Position>) -> String {

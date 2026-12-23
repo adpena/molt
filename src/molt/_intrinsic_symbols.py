@@ -1076,6 +1076,12 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_importlib_frozen_external_commit": ("molt_importlib_frozen_external_commit", 1),
     "molt_importlib_import_transaction": ("molt_importlib_import_transaction", 5),
     "molt_importlib_prepare_fromlist": ("molt_importlib_prepare_fromlist", 3),
+    "molt_importlib_lazy_statement": ("molt_importlib_lazy_statement", 5),
+    "molt_importlib_lazy_import": ("molt_importlib_lazy_import", 5),
+    "molt_lazy_import_resolve": ("molt_lazy_import_resolve", 1),
+    "molt_sys_get_lazy_imports_filter": ("molt_sys_get_lazy_imports_filter", 0),
+    "molt_sys_set_lazy_imports_filter": ("molt_sys_set_lazy_imports_filter", 1),
+    "molt_sys_lazy_modules": ("molt_sys_lazy_modules", 0),
     "molt_importlib_import_statement": ("molt_importlib_import_statement", 5),
     "molt_importlib_find_in_path_package_context": ("molt_importlib_find_in_path_package_context", 2),
     "molt_importlib_module_spec_type": ("molt_importlib_module_spec_type", 0),
@@ -2441,7 +2447,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xba4d67df47b3c333
-INTRINSIC_MANIFEST_FINGERPRINT = 0x2953ee04b001ea7c
+INTRINSIC_MANIFEST_FINGERPRINT = 0x76bf7bb3f611f521
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

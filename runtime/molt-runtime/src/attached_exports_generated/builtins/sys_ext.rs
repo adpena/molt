@@ -251,6 +251,34 @@ pub unsafe extern "C" fn molt_sys_get_cpu_count_config(__context: u64) -> u64 {
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_sys_get_cpu_count_config_attached_body(_py)
 }
+#[unsafe(export_name = "molt_sys_get_lazy_imports_filter__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_sys_get_lazy_imports_filter(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_sys_get_lazy_imports_filter,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_sys_get_lazy_imports_filter_attached_body(_py)
+}
+#[unsafe(export_name = "molt_sys_set_lazy_imports_filter__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_sys_set_lazy_imports_filter(__context: u64, filter: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_sys_set_lazy_imports_filter,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_sys_set_lazy_imports_filter_attached_body(_py, filter)
+}
+#[unsafe(export_name = "molt_sys_lazy_modules__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_sys_lazy_modules(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_sys_lazy_modules);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_sys_lazy_modules_attached_body(_py)
+}
 #[unsafe(export_name = "molt_sys_get_int_max_str_digits__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_sys_get_int_max_str_digits(__context: u64) -> u64 {

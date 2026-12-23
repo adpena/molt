@@ -335,6 +335,34 @@ qualname = "id"
 module = "builtins"
 bindings = ["builtins.id"]
 
+[object.molt_sys_get_lazy_imports_filter]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "get_lazy_imports_filter"
+qualname = "get_lazy_imports_filter"
+module = "sys"
+bindings = ["sys.get_lazy_imports_filter"]
+[object.molt_sys_get_lazy_imports_filter.call]
+positional = []
+
+[object.molt_sys_set_lazy_imports_filter]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "set_lazy_imports_filter"
+qualname = "set_lazy_imports_filter"
+module = "sys"
+bindings = ["sys.set_lazy_imports_filter"]
+[object.molt_sys_set_lazy_imports_filter.call]
+positional = ["filter"]
+
+[object.molt_importlib_lazy_import]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "__lazy_import__"
+qualname = "__lazy_import__"
+module = "builtins"
+bindings = ["builtins.__lazy_import__"]
+
 [object.molt_importlib_import_transaction]
 kind = "builtin_function_or_method"
 name = "__import__"

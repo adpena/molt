@@ -784,13 +784,14 @@ mod tests {
 
     #[test]
     fn public_exception_namespace_projects_target_version_and_platform() {
-        for minor in [12, 13, 14, 99] {
+        for minor in [12, 13, 14, 15, 99] {
             for is_windows in [false, true] {
                 let names: std::collections::HashSet<_> = builtin_exception_specs()
                     .iter()
                     .filter_map(|spec| spec.public_name(minor, is_windows))
                     .collect();
                 assert_eq!(names.contains("PythonFinalizationError"), minor >= 13);
+                assert_eq!(names.contains("ImportCycleError"), minor >= 15);
                 assert_eq!(names.contains("WindowsError"), is_windows);
                 assert!(names.contains("EnvironmentError"));
                 assert!(names.contains("IOError"));
@@ -809,8 +810,11 @@ mod tests {
                     }
                     if spec.module() != "builtins" {
                         assert!(!names.contains(spec.name()));
-                    } else if !matches!(spec.name(), "PythonFinalizationError" | "WindowsError") {
-                        assert!(names.contains(spec.name()));
+                    } else if !matches!(
+                        spec.name(),
+                        "PythonFinalizationError" | "ImportCycleError" | "WindowsError"
+                    ) {
+                        assert!(names.contains(spec.name()), "{}", spec.name());
                     }
                 }
             }

@@ -2155,8 +2155,6 @@ pub(crate) fn molt_sys_flags_payload_attached_body(_py: &crate::PyToken<'_>) -> 
                 env_flag_bool("PYTHON_THREAD_INHERIT_CONTEXT").unwrap_or(0),
             ),
             // CPython v3.15.0 Python/initconfig.c uses -1 for normal/unset.
-            // The frontend rejects true lazy imports before dependency facts;
-            // publishing the default flag does not enable PEP 810 execution.
             (b"lazy_imports", -1),
         ];
         let mut pairs: Vec<u64> = Vec::with_capacity(keys_and_values.len() * 2);

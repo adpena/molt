@@ -500,6 +500,20 @@ def test_lazy_import_syntax_obeys_selected_target(source: str, minor: int) -> No
 
     if sys.version_info < (3, 15):
         pytest.skip("requires the CPython 3.15 parser that admits PEP 810")
+    current = molt_target_python.TargetPythonVersion(3, 15, 2)
+    admitted = molt_target_python._parse_source_for_target(
+        source, target_python=current
+    )
+    assert getattr(admitted.body[0], "is_lazy") == 1
+    star = "if True:\n    lazy from os import *"
+    with pytest.raises(SyntaxError) as reference:
+        compile(star, "lazy_import.py", "exec")
+    with pytest.raises(SyntaxError) as rejected:
+        molt_target_python._parse_source_for_target(
+            star, filename="lazy_import.py", target_python=current
+        )
+    for field in ("msg", "filename", "lineno", "offset", "end_lineno", "end_offset"):
+        assert getattr(rejected.value, field) == getattr(reference.value, field)
     for text in (source, "if False:\n    " + source):
         # Independent parser evidence: feature_version alone admits both forms.
         tree = ast.parse(text, feature_version=(3, minor))

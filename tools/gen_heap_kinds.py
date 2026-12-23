@@ -121,6 +121,7 @@ ALLOWED = {
         "filter",
         "code",
         "generic_alias",
+        "lazy_import",
         "async_generator",
         "union",
         "list_int",

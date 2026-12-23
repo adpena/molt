@@ -3132,6 +3132,19 @@ unsafe fn dict_writable_row(
     }
 }
 
+pub(crate) unsafe fn dict_replace_if_same<'a, 'py>(
+    py: &'a PyToken<'py>,
+    ptr: *mut u8,
+    key: u64,
+    expected: u64,
+    replacement: u64,
+) -> Result<Option<DetachedDictReferences<'a, 'py>>, ()> {
+    unsafe {
+        Ok(dict_writable_row(py, ptr, key, None, Some(expected))?
+            .map(|probe| dict_replace_row(py, ptr, probe.row, replacement)))
+    }
+}
+
 unsafe fn dict_remove_row<'a, 'py>(
     py: &'a PyToken<'py>,
     ptr: *mut u8,

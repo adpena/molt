@@ -839,6 +839,11 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
                 }
                 visit_bits(union.parameters.load(), visit);
             }
+            HeapLifecycleHandler::LazyImport => {
+                for slot in crate::builtins::deferred::owned_slots(ptr) {
+                    visit_bits(*slot, visit);
+                }
+            }
             HeapLifecycleHandler::TracebackPayload => {
                 for slot in molt_codegen_abi::TRACEBACK_PAYLOAD_OWNED_SLOTS {
                     visit_bits(slot.address(ptr).read(), visit);
@@ -1935,6 +1940,7 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
             | HeapLifecycleHandler::Filter
             | HeapLifecycleHandler::GenericAlias
             | HeapLifecycleHandler::Union
+            | HeapLifecycleHandler::LazyImport
             | HeapLifecycleHandler::TracebackPayload
             | HeapLifecycleHandler::NativeDescriptor
             | HeapLifecycleHandler::String
@@ -2160,6 +2166,9 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
                 if !cached.is_null() {
                     sink.detach(MoltObject::from_ptr(cached).bits());
                 }
+            }
+            HeapLifecycleHandler::LazyImport => {
+                detach_slots(crate::builtins::deferred::owned_slots(ptr), sink);
             }
             HeapLifecycleHandler::TracebackPayload => {
                 sink.detach_if_heap(crate::builtins::frames::traceback_release_identity(ptr));

@@ -60,10 +60,11 @@ pub(crate) const TYPE_ID_CONTEXT_BITMAP_NODE: u32 = 260;
 pub(crate) const TYPE_ID_CONTEXT_COLLISION_NODE: u32 = 261;
 pub(crate) const TYPE_ID_ENCODING_MAP: u32 = 262;
 pub(crate) const TYPE_ID_FROZENDICT: u32 = 263;
+pub(crate) const TYPE_ID_LAZY_IMPORT: u32 = 264;
 
 pub(crate) const MIN_HEAP_TYPE_ID: u32 = TYPE_ID_STRING;
-pub(crate) const MAX_HEAP_TYPE_ID: u32 = TYPE_ID_FROZENDICT;
-pub(crate) const ALL_HEAP_TYPE_IDS: [u32; 60] = [
+pub(crate) const MAX_HEAP_TYPE_ID: u32 = TYPE_ID_LAZY_IMPORT;
+pub(crate) const ALL_HEAP_TYPE_IDS: [u32; 61] = [
     TYPE_ID_OBJECT,
     TYPE_ID_STRING,
     TYPE_ID_LIST,
@@ -124,6 +125,7 @@ pub(crate) const ALL_HEAP_TYPE_IDS: [u32; 60] = [
     TYPE_ID_CONTEXT_COLLISION_NODE,
     TYPE_ID_ENCODING_MAP,
     TYPE_ID_FROZENDICT,
+    TYPE_ID_LAZY_IMPORT,
 ];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HeapLayoutPolicy {
@@ -204,6 +206,7 @@ pub(crate) enum HeapDropPolicy {
     GenericAlias,
     GlobIter,
     Iter,
+    LazyImport,
     List,
     ListBool,
     ListBuilder,
@@ -350,6 +353,7 @@ pub(crate) enum HeapLifecycleHandler {
     ContextCollisionNode,
     EncodingMap,
     Frozendict,
+    LazyImport,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -370,7 +374,7 @@ pub(crate) struct HeapKindDescriptor {
     pub(crate) acyclic: HeapAcyclicCapability,
 }
 
-pub(crate) const HEAP_KIND_DESCRIPTORS: [Option<HeapKindDescriptor>; 65] = [
+pub(crate) const HEAP_KIND_DESCRIPTORS: [Option<HeapKindDescriptor>; 66] = [
     Some(HeapKindDescriptor {
         type_id: TYPE_ID_OBJECT,
         name: "OBJECT",
@@ -1336,6 +1340,22 @@ pub(crate) const HEAP_KIND_DESCRIPTORS: [Option<HeapKindDescriptor>; 65] = [
         external_gc: HeapExternalGcPolicy::None,
         acyclic: HeapAcyclicCapability::None,
     }),
+    Some(HeapKindDescriptor {
+        type_id: TYPE_ID_LAZY_IMPORT,
+        name: "LAZY_IMPORT",
+        layout: HeapLayoutPolicy::FixedBits,
+        edges: HeapEdgePolicy::Fixed,
+        cycle: HeapCyclePolicy::Always,
+        weakref: HeapWeakrefPolicy::Deny,
+        shape: HeapShapePolicy::Fixed,
+        drop: HeapDropPolicy::LazyImport,
+        metrics: HeapMetricsPolicy::None,
+        track: HeapTrackProjection::Always,
+        handler: HeapLifecycleHandler::LazyImport,
+        publication: HeapPublicationPolicy::Python,
+        external_gc: HeapExternalGcPolicy::None,
+        acyclic: HeapAcyclicCapability::None,
+    }),
 ];
 
 #[inline(always)]
@@ -1417,6 +1437,7 @@ pub(crate) const fn heap_track_projection(type_id: u32) -> Option<HeapTrackProje
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapTrackProjection::Always),
         TYPE_ID_ENCODING_MAP => Some(HeapTrackProjection::Never),
         TYPE_ID_FROZENDICT => Some(HeapTrackProjection::DictDynamic),
+        TYPE_ID_LAZY_IMPORT => Some(HeapTrackProjection::Always),
         _ => None,
     }
 }
@@ -1484,6 +1505,7 @@ pub(crate) const fn heap_drop_policy(type_id: u32) -> Option<HeapDropPolicy> {
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapDropPolicy::None),
         TYPE_ID_ENCODING_MAP => Some(HeapDropPolicy::None),
         TYPE_ID_FROZENDICT => Some(HeapDropPolicy::Dict),
+        TYPE_ID_LAZY_IMPORT => Some(HeapDropPolicy::LazyImport),
         _ => None,
     }
 }
@@ -1551,6 +1573,7 @@ pub(crate) const fn heap_metrics_policy(type_id: u32) -> Option<HeapMetricsPolic
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapMetricsPolicy::None),
         TYPE_ID_ENCODING_MAP => Some(HeapMetricsPolicy::None),
         TYPE_ID_FROZENDICT => Some(HeapMetricsPolicy::Dict),
+        TYPE_ID_LAZY_IMPORT => Some(HeapMetricsPolicy::None),
         _ => None,
     }
 }
@@ -1618,6 +1641,7 @@ pub(crate) const fn heap_weakref_policy(type_id: u32) -> Option<HeapWeakrefPolic
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapWeakrefPolicy::Deny),
         TYPE_ID_ENCODING_MAP => Some(HeapWeakrefPolicy::Deny),
         TYPE_ID_FROZENDICT => Some(HeapWeakrefPolicy::Deny),
+        TYPE_ID_LAZY_IMPORT => Some(HeapWeakrefPolicy::Deny),
         _ => None,
     }
 }
@@ -1685,6 +1709,7 @@ pub(crate) const fn heap_cycle_policy(type_id: u32) -> Option<HeapCyclePolicy> {
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapCyclePolicy::Always),
         TYPE_ID_ENCODING_MAP => Some(HeapCyclePolicy::Never),
         TYPE_ID_FROZENDICT => Some(HeapCyclePolicy::Dynamic),
+        TYPE_ID_LAZY_IMPORT => Some(HeapCyclePolicy::Always),
         _ => None,
     }
 }
@@ -1752,6 +1777,7 @@ pub(crate) const fn heap_layout_policy(type_id: u32) -> Option<HeapLayoutPolicy>
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapLayoutPolicy::Inline),
         TYPE_ID_ENCODING_MAP => Some(HeapLayoutPolicy::Inline),
         TYPE_ID_FROZENDICT => Some(HeapLayoutPolicy::Dict),
+        TYPE_ID_LAZY_IMPORT => Some(HeapLayoutPolicy::FixedBits),
         _ => None,
     }
 }
@@ -1819,6 +1845,7 @@ pub(crate) const fn heap_shape_policy(type_id: u32) -> Option<HeapShapePolicy> {
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapShapePolicy::Fixed),
         TYPE_ID_ENCODING_MAP => Some(HeapShapePolicy::Fixed),
         TYPE_ID_FROZENDICT => Some(HeapShapePolicy::Fixed),
+        TYPE_ID_LAZY_IMPORT => Some(HeapShapePolicy::Fixed),
         _ => None,
     }
 }
@@ -1886,6 +1913,7 @@ pub(crate) const fn heap_publication_policy(type_id: u32) -> Option<HeapPublicat
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapPublicationPolicy::Python),
         TYPE_ID_ENCODING_MAP => Some(HeapPublicationPolicy::Python),
         TYPE_ID_FROZENDICT => Some(HeapPublicationPolicy::Python),
+        TYPE_ID_LAZY_IMPORT => Some(HeapPublicationPolicy::Python),
         _ => None,
     }
 }
@@ -1953,6 +1981,7 @@ pub(crate) const fn heap_external_gc_policy(type_id: u32) -> Option<HeapExternal
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapExternalGcPolicy::None),
         TYPE_ID_ENCODING_MAP => Some(HeapExternalGcPolicy::None),
         TYPE_ID_FROZENDICT => Some(HeapExternalGcPolicy::None),
+        TYPE_ID_LAZY_IMPORT => Some(HeapExternalGcPolicy::None),
         _ => None,
     }
 }
@@ -2020,6 +2049,7 @@ pub(crate) const fn heap_acyclic_capability_policy(type_id: u32) -> Option<HeapA
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapAcyclicCapability::None),
         TYPE_ID_ENCODING_MAP => Some(HeapAcyclicCapability::None),
         TYPE_ID_FROZENDICT => Some(HeapAcyclicCapability::None),
+        TYPE_ID_LAZY_IMPORT => Some(HeapAcyclicCapability::None),
         _ => None,
     }
 }
@@ -2097,6 +2127,7 @@ pub(crate) const fn heap_lifecycle_handler(type_id: u32) -> Option<HeapLifecycle
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapLifecycleHandler::ContextCollisionNode),
         TYPE_ID_ENCODING_MAP => Some(HeapLifecycleHandler::EncodingMap),
         TYPE_ID_FROZENDICT => Some(HeapLifecycleHandler::Frozendict),
+        TYPE_ID_LAZY_IMPORT => Some(HeapLifecycleHandler::LazyImport),
         _ => None,
     }
 }
@@ -2177,6 +2208,7 @@ pub(crate) fn heap_kind_id_by_name(name: &str) -> Option<u32> {
         "CONTEXT_COLLISION_NODE" => Some(TYPE_ID_CONTEXT_COLLISION_NODE),
         "ENCODING_MAP" => Some(TYPE_ID_ENCODING_MAP),
         "FROZENDICT" => Some(TYPE_ID_FROZENDICT),
+        "LAZY_IMPORT" => Some(TYPE_ID_LAZY_IMPORT),
         _ => None,
     }
 }

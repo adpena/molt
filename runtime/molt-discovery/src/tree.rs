@@ -443,6 +443,27 @@ macro_rules! source_kinds {
 
 source_classes!(source_kinds);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImportMode {
+    Ordinary,
+    Deferred,
+}
+
+impl ImportMode {
+    /// Timing belongs to the admitted declaration. Discovery and emission
+    /// must agree even when the binding has no reached reader.
+    pub fn of(node: &Node) -> Option<Self> {
+        match node {
+            Node::Import { is_lazy, .. } | Node::ImportFrom { is_lazy, .. } => Some(if *is_lazy {
+                Self::Deferred
+            } else {
+                Self::Ordinary
+            }),
+            _ => None,
+        }
+    }
+}
+
 impl Node {
     pub fn is_stmt(&self) -> bool {
         matches!(self.family(), NodeFamily::Statement)

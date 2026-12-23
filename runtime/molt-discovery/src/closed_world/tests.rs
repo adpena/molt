@@ -1252,6 +1252,17 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
             &["other", "p", "p.x"],
         ),
     ];
+    // Even without a read, replacement must observe the declaration in
+    // the module dictionary. Ordinary imports keep their cell eligibility.
+    for (statement, line) in [
+        ("lazy import absent", 2),
+        ("lazy from absent import item", 2),
+        ("import absent", 0),
+    ] {
+        let tree = tree_of(&format!("value = 1\n{statement}\n"), 15);
+        let summary = crate::namespace_summary::namespace_summary(&tree, None, TargetMinor::Py315);
+        assert_eq!(summary.own_namespace_line, line, "{statement}");
+    }
     // A lazy declaration cannot prune a branch on the provider's current value.
     let deferred: [(&str, CallbackWritable, &[&str]); 4] = [
         // Reading the deferred binding may run the provider after the

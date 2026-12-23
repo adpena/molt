@@ -900,6 +900,21 @@ pub(crate) fn molt_sys_get_cpu_count_config_attached_body(_py: &crate::PyToken<'
     .bits()
 }
 
+pub(crate) fn molt_sys_get_lazy_imports_filter_attached_body(py: &crate::PyToken<'_>) -> u64 {
+    crate::builtins::module_table::lazy_import_policy(py).get_filter(py)
+}
+
+pub(crate) fn molt_sys_set_lazy_imports_filter_attached_body(
+    py: &crate::PyToken<'_>,
+    filter: u64,
+) -> u64 {
+    crate::builtins::module_table::lazy_import_policy(py).set_filter(py, filter)
+}
+
+pub(crate) fn molt_sys_lazy_modules_attached_body(py: &crate::PyToken<'_>) -> u64 {
+    crate::builtins::module_table::lazy_import_policy(py).modules(py)
+}
+
 /// `sys.get_int_max_str_digits()` -> int
 pub(crate) fn molt_sys_get_int_max_str_digits_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {

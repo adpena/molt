@@ -296,6 +296,14 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         bind_kind=BuiltinBindingPolicy.CLINIC_NAMED,
         text_signature="($module, /, name, globals=None, locals=None, fromlist=(),\n           level=0)",
     ),
+    BuiltinFuncSpec(
+        "molt_importlib_lazy_import",
+        (),
+        (_MOLT_MISSING, _MOLT_MISSING, _MOLT_MISSING, ast.Constant(0)),
+        pos_or_kw_params=("name", "globals", "locals", "fromlist", "level"),
+        bind_kind=BuiltinBindingPolicy.CLINIC_NAMED,
+        text_signature="($module, /, name, globals=None, locals=None,\n                fromlist=(), level=0)",
+    ),
 )
 
 BUILTIN_FUNC_SPECS: dict[str, BuiltinFuncSpec] = {

@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Literal, NamedTuple, assert_never
 
-from molt.compiler_analysis.python_syntax import require_python_syntax_target
+from molt.compiler_analysis.python_syntax import require_eager_python_syntax
 from molt.compiler_analysis.python_identity_catalog_generated import (
     PythonImportArgumentRole,
     PythonImportBehavior,
@@ -1107,7 +1107,7 @@ def _analyze_module_import_flow_uncached(
 
     def record(node: ast.AST, states: _ImportStates) -> None:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            require_python_syntax_target(node, context.target_python)
+            require_eager_python_syntax(node, context.target_python)
         # Source operands capture metadata before later sibling argument effects.
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.Call)) or (
             source_discovery
@@ -1606,7 +1606,7 @@ def _analyze_module_import_flow_uncached(
         # Never erase a site reached through another incoming completion.
         for child in ast.walk(node):
             if isinstance(child, (ast.Import, ast.ImportFrom)):
-                require_python_syntax_target(child, context.target_python)
+                require_eager_python_syntax(child, context.target_python)
             if isinstance(child, (ast.stmt, ast.Call)):
                 by_node.setdefault(source_key(child), _EMPTY_IMPORT_STATES)
 

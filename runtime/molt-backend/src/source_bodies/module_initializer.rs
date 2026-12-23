@@ -2197,7 +2197,10 @@ mod tests {
     #[test]
     fn fixed_imports_bind_the_parent_and_prepare_fromlists_before_the_first_read() {
         let source = ProgramSource::parse(
-            "import package.leaf as aliased, other\nfrom package import first, second\n",
+            concat!(
+                "import package.leaf as aliased, other\nfrom package import first, second\n",
+                "lazy import other as delayed\nlazy from package import first as a, second as b\n",
+            ),
             TargetMinor::from_minor(15).unwrap(),
         )
         .unwrap();
@@ -2234,7 +2237,14 @@ mod tests {
         // The fromlist is a literal in the importing compilation unit.
         assert_eq!(
             slots,
-            ["package.leaf", "package", "other", "package", "__main__"]
+            [
+                "package.leaf",
+                "package",
+                "other",
+                "package",
+                "__main__",
+                "__main__"
+            ]
         );
         let prepare = rows
             .iter()
@@ -2249,8 +2259,26 @@ mod tests {
             .filter(|(_, op)| op.kind == OpKind::ModuleImportFrom)
             .map(|(index, _)| index)
             .collect();
-        assert_eq!(reads.len(), 3);
+        assert_eq!(reads.len(), 5);
         assert!(reads[0] < prepare && prepare < reads[1] && reads[1] < reads[2]);
+        // A fixed provider must still use the declaration hook. The two
+        // deferred members project from a single declaration in source order.
+        let declarations: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, op)| {
+                (op.s_value.as_deref() == Some(RuntimeFn::ImportlibLazyStatement.symbol()))
+                    .then_some(i)
+            })
+            .collect();
+        assert_eq!(declarations.len(), 2);
+        assert!(reads[2] < declarations[0] && declarations[1] < reads[3]);
+        for &index in &reads[3..] {
+            assert_eq!(
+                rows[index].args.as_ref().unwrap().first(),
+                rows[declarations[1]].out.as_ref()
+            );
+        }
         assert!(
             !rows
                 .iter()

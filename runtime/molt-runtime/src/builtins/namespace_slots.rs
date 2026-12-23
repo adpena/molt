@@ -14,7 +14,7 @@
 //! `STORE_GLOBAL`, `globals()[k] = v`, `setattr(module, ...)`,
 //! `module.__dict__[k] = v`, `del`, import machinery and the C-API - reaches
 //! it. Mirror rule S1: for a live table T of dictionary D and every k,
-//! `T.values[k]` is `D[T.names[k]]`, or NAMESPACE_SLOT_UNBOUND when the name is absent, and
+//! `T.values[k]` is `D[T.names[k]]`, or NAMESPACE_SLOT_UNBOUND when absent or pending, and
 //! `T.rows[k]` is that entry's row index, whenever Python or compiled code
 //! can run.
 //!
@@ -302,7 +302,7 @@ impl NamespaceSlots {
             self.degrade();
             return;
         };
-        self.values[k] = NamespaceValueWord::from_abi(value);
+        self.values[k] = project_binding(value);
         self.rows[k] = dict_row;
         if self.row_slots.len() <= row {
             self.row_slots.resize(row + 1, NamespaceSlot::EMPTY);
@@ -325,6 +325,16 @@ impl NamespaceSlots {
     fn degrade(&mut self) {
         self.degraded = true;
         self.unbind_all();
+    }
+}
+
+/// A pending row keeps its dictionary index for stores and deletes. Only
+/// semantic reads take the by-name path. Raw dictionary reads see the object.
+fn project_binding(value: u64) -> NamespaceValueWord {
+    if super::deferred::is_declaration(value) {
+        NamespaceValueWord::UNBOUND
+    } else {
+        NamespaceValueWord::from_abi(value)
     }
 }
 
@@ -415,7 +425,7 @@ pub(crate) unsafe fn note_replace(dict: *mut u8, row: usize, value: u64) {
         let table = &mut *slots;
         if let Some(k) = table.slot_of_row(row) {
             debug_assert_eq!(table.rows[k].index(), Some(row));
-            table.values[k] = NamespaceValueWord::from_abi(value);
+            table.values[k] = project_binding(value);
         }
     }
 }

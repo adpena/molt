@@ -3,6 +3,13 @@
 #[cold]
 pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
+        "molt_sys_get_lazy_imports_filter" => {
+            Some(crate::molt_sys_get_lazy_imports_filter as *const ())
+        }
+        "molt_sys_set_lazy_imports_filter" => {
+            Some(crate::molt_sys_set_lazy_imports_filter as *const ())
+        }
+        "molt_sys_lazy_modules" => Some(crate::molt_sys_lazy_modules as *const ()),
         "molt_sys_executable" => Some(crate::molt_sys_executable as *const ()),
         "molt_sys_version_info" => Some(crate::molt_sys_version_info as *const ()),
         "molt_sys_version" => Some(crate::molt_sys_version as *const ()),

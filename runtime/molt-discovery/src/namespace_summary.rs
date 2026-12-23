@@ -26,7 +26,7 @@ use crate::catalog_generated::{
 };
 use crate::lexical::{self, AnnotationExecution, RegionKind};
 use crate::string_set::{SetPremises, StringSet, string_set};
-use crate::tree::{Constant, Ctx, Node, NodeId, SourceKey, Tree};
+use crate::tree::{Constant, Ctx, ImportMode, Node, NodeId, SourceKey, Tree};
 use molt_python_identity::{IdentityMask, PythonIdentity, builtin_identity};
 
 /// `PythonNamespaceWriteConstruct`. The derived order is irrelevant:
@@ -1556,6 +1556,11 @@ impl<'t> Collector<'t> {
                 site.module_scope = scope;
                 site.executing = true;
                 site.callback_deferred = callback_deferred;
+            }
+            // A pending declaration owns a dictionary row. A direct static
+            // cell read would bypass its first-use resolution.
+            if ImportMode::of(tree.node(node)) == Some(ImportMode::Deferred) {
+                self.reaches_own_namespace(node);
             }
             let (parent, module_scope) = (site.parent, site.module_scope);
             match tree.node(node) {

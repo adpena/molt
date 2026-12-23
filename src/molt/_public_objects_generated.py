@@ -200,6 +200,24 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_id": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "id", "id", "builtins"
     ),
+    "molt_sys_get_lazy_imports_filter": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "get_lazy_imports_filter",
+        "get_lazy_imports_filter",
+        "sys",
+    ),
+    "molt_sys_set_lazy_imports_filter": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "set_lazy_imports_filter",
+        "set_lazy_imports_filter",
+        "sys",
+    ),
+    "molt_importlib_lazy_import": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "__lazy_import__",
+        "__lazy_import__",
+        "builtins",
+    ),
     "molt_importlib_import_transaction": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
         "__import__",
@@ -1215,6 +1233,7 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "builtins.hash": "molt_hash_builtin",
     "builtins.hex": "molt_hex_builtin",
     "builtins.id": "molt_id",
+    "builtins.__lazy_import__": "molt_importlib_lazy_import",
     "builtins.__import__": "molt_importlib_import_transaction",
     "builtins.isinstance": "molt_isinstance",
     "builtins.issubclass": "molt_issubclass",
@@ -1393,6 +1412,12 @@ class PublicCallSignature:
 PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
     "molt_build_class_builtin": PublicCallSignature(
         (), (), (), (), (), "args", "kwargs"
+    ),
+    "molt_sys_get_lazy_imports_filter": PublicCallSignature(
+        (), (), (), (), (), None, None
+    ),
+    "molt_sys_set_lazy_imports_filter": PublicCallSignature(
+        (), ("filter",), (), (), (), None, None
     ),
     "molt_math_fma": PublicCallSignature(("x", "y", "z"), (), (), (), (), None, None),
     "molt_math_gcd": PublicCallSignature((), (), (), (), (), "integers", None),

@@ -1402,6 +1402,8 @@ pub enum RuntimeFn {
     ImportlibImportRequired,
     ImportlibImportStatement,
     ImportlibImportTransaction,
+    ImportlibLazyImport,
+    ImportlibLazyStatement,
     ImportlibLoadModuleFromSpec,
     ImportlibLoadModuleShim,
     ImportlibMetadataDistPaths,
@@ -1634,6 +1636,7 @@ pub enum RuntimeFn {
     KeywordIskeyword,
     KeywordIssoftkeyword,
     KeywordLists,
+    LazyImportResolve,
     Le,
     Len,
     LenDict,
@@ -2650,6 +2653,7 @@ pub enum RuntimeFn {
     SysFloatInfo,
     SysGetCpuCountConfig,
     SysGetIntMaxStrDigits,
+    SysGetLazyImportsFilter,
     SysGetdefaultencoding,
     SysGetfilesystemencodeerrors,
     SysGetfilesystemencoding,
@@ -2664,6 +2668,7 @@ pub enum RuntimeFn {
     SysIntInfo,
     SysIntern,
     SysIsFinalizing,
+    SysLazyModules,
     SysMaxsize,
     SysMaxunicode,
     SysOrigArgv,
@@ -2672,6 +2677,7 @@ pub enum RuntimeFn {
     SysPlatlibdir,
     SysPrefix,
     SysSetIntMaxStrDigits,
+    SysSetLazyImportsFilter,
     SysSetVersionInfo,
     SysSetprofile,
     SysSetswitchinterval,
@@ -4297,6 +4303,8 @@ impl RuntimeFn {
         Self::ImportlibImportRequired,
         Self::ImportlibImportStatement,
         Self::ImportlibImportTransaction,
+        Self::ImportlibLazyImport,
+        Self::ImportlibLazyStatement,
         Self::ImportlibLoadModuleFromSpec,
         Self::ImportlibLoadModuleShim,
         Self::ImportlibMetadataDistPaths,
@@ -4529,6 +4537,7 @@ impl RuntimeFn {
         Self::KeywordIskeyword,
         Self::KeywordIssoftkeyword,
         Self::KeywordLists,
+        Self::LazyImportResolve,
         Self::Le,
         Self::Len,
         Self::LenDict,
@@ -5545,6 +5554,7 @@ impl RuntimeFn {
         Self::SysFloatInfo,
         Self::SysGetCpuCountConfig,
         Self::SysGetIntMaxStrDigits,
+        Self::SysGetLazyImportsFilter,
         Self::SysGetdefaultencoding,
         Self::SysGetfilesystemencodeerrors,
         Self::SysGetfilesystemencoding,
@@ -5559,6 +5569,7 @@ impl RuntimeFn {
         Self::SysIntInfo,
         Self::SysIntern,
         Self::SysIsFinalizing,
+        Self::SysLazyModules,
         Self::SysMaxsize,
         Self::SysMaxunicode,
         Self::SysOrigArgv,
@@ -5567,6 +5578,7 @@ impl RuntimeFn {
         Self::SysPlatlibdir,
         Self::SysPrefix,
         Self::SysSetIntMaxStrDigits,
+        Self::SysSetLazyImportsFilter,
         Self::SysSetVersionInfo,
         Self::SysSetprofile,
         Self::SysSetswitchinterval,
@@ -5921,7 +5933,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2891;
+    pub const COUNT: usize = 2897;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -27089,6 +27101,40 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_importlib_lazy_import",
+        linker_symbol: "molt_importlib_lazy_import__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 5,
+        param_types: PARAMS_WWWWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFB3A726F57D,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_importlib_lazy_statement",
+        linker_symbol: "molt_importlib_lazy_statement__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 5,
+        param_types: PARAMS_WWWWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF2562FB9F8F,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_importlib_load_module_from_spec",
         linker_symbol: "molt_importlib_load_module_from_spec__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
@@ -30916,6 +30962,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF493EA6142E,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_lazy_import_resolve",
+        linker_symbol: "molt_lazy_import_resolve__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFAE8C91E5BC,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -47738,6 +47801,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_sys_get_lazy_imports_filter",
+        linker_symbol: "molt_sys_get_lazy_imports_filter__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFF84FAB2567,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_sys_getdefaultencoding",
         linker_symbol: "molt_sys_getdefaultencoding__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
@@ -47976,6 +48056,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_sys_lazy_modules",
+        linker_symbol: "molt_sys_lazy_modules__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFD82795448E,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_sys_maxsize",
         linker_symbol: "molt_sys_maxsize__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
@@ -48103,6 +48200,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF72B3B6B937,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_sys_set_lazy_imports_filter",
+        linker_symbol: "molt_sys_set_lazy_imports_filter__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFA8B8052007,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -54172,7 +54286,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "69fbd77dbea6e1407a3844fbb3271ef87e1de55d84e136d1b7c073b4da45502e";
+    "18349375d9e329c018cd8c99be93fc4f97d9a28294dcb11bf12fcaa9cb555b76";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

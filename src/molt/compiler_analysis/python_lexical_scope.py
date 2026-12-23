@@ -22,7 +22,7 @@ from molt.compiler_analysis.python_source_keys import (
 )
 from molt.compiler_analysis.python_syntax import (
     PYTHON_SYNTAX_NODE_TYPES,
-    require_python_syntax_target,
+    require_eager_python_syntax,
 )
 from molt.compiler_analysis.python_identity_catalog_generated import (
     ContextExecutionPhase,
@@ -1426,7 +1426,7 @@ class PythonModuleLexicalPlan:
         star_origins: set[PythonSourceKey] = set()
         for node in ast.walk(tree):
             if isinstance(node, PYTHON_SYNTAX_NODE_TYPES):
-                require_python_syntax_target(node, target_python)
+                require_eager_python_syntax(node, target_python)
             if isinstance(node, ast.ImportFrom):
                 star_origins.update(
                     python_node_source_key(alias)

@@ -547,6 +547,11 @@ name_lookup = false
 former_name = "itimer_error"
 renamed_minor = 13
 
+[[builtin]]
+name = "ImportCycleError"
+bases = ["ImportError"]
+since_minor = 15
+
 [[alias]]
 name = "EnvironmentError"
 canonical = "OSError"

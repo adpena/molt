@@ -44,6 +44,58 @@ impl NameId {
     }
 }
 
+/// Public class slots installed as a unit by the runtime. Both the initializer
+/// and the provider's export proof consume the same target-relative rows.
+macro_rules! runtime_class_exports {
+    ($($owner:ident::$slot:ident),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum RuntimeClassExport { $($slot,)* LazyImport }
+        impl RuntimeClassExport {
+            pub fn entries(at_least: impl FnOnce(i64, i64) -> bool) -> impl Iterator<Item = (NameId, Self)> {
+                [$(($owner::$slot, Self::$slot),)*].into_iter().chain(
+                    at_least(3, 15).then_some((NameId::LazyImportType, Self::LazyImport))
+                )
+            }
+        }
+    };
+}
+
+runtime_class_exports! {
+    NameId::AsyncGeneratorType,
+    NameId::BuiltinFunctionType,
+    NameId::BuiltinMethodType,
+    NameId::CapsuleType,
+    NameId::CellType,
+    NameId::ClassMethodDescriptorType,
+    NameId::CodeType,
+    NameId::CoroutineType,
+    NameId::EllipsisType,
+    NameId::FrameType,
+    NameId::FunctionType,
+    NameId::GeneratorType,
+    NameId::MappingProxyType,
+    NameId::MethodType,
+    NameId::MethodDescriptorType,
+    NameId::MethodWrapperType,
+    NameId::ModuleType,
+    NameId::NoneType,
+    NameId::NotImplementedType,
+    NameId::GenericAlias,
+    NameId::GetSetDescriptorType,
+    NameId::LambdaType,
+    NameId::MemberDescriptorType,
+    NameId::SimpleNamespace,
+    NameId::TracebackType,
+    NameId::UnionType,
+    NameId::WrapperDescriptorType,
+}
+
+impl RuntimeClassExport {
+    pub fn publishes_in(provider: Option<NameId>) -> bool {
+        provider == Some(NameId::TypesProvider)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::NameId;

@@ -24,6 +24,7 @@ pub(crate) mod contextvars;
 pub(crate) mod copy_mod;
 #[cfg(feature = "stdlib_dbm")]
 pub(crate) mod dbm_dumb;
+pub(crate) mod deferred;
 pub(crate) mod diagnostic_suggestions;
 pub(crate) mod enum_ext;
 pub(crate) mod exceptions;

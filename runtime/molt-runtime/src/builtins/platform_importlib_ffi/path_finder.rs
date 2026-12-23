@@ -320,7 +320,7 @@ fn path_entry_finder<'a, 'py>(
     entry: u64,
 ) -> Result<ExceptionValue<'a, 'py>, u64> {
     let cache = sys_member(py, crate::NameId::PathImporterCache)?;
-    if let Some(bits) = crate::builtins::modules::lookup_namespace_item(py, cache.bits(), entry)
+    if let Some(bits) = crate::builtins::modules::raw_namespace_item(py, cache.bits(), entry)
         .map_err(|()| none_bits())?
     {
         return Ok(ExceptionValue::adopt(py, bits));

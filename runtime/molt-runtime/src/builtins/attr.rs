@@ -581,7 +581,7 @@ unsafe fn module_attr_lookup_impl(
 ) -> Result<Option<u64>, ()> {
     unsafe {
         if let Some(value) = object_attr_lookup_raw(py, object, name).into_result()? {
-            return Ok(Some(value));
+            return super::deferred::read_binding(py, module_dict_bits(object), name, value);
         }
         let Some(dictionary) = obj_from_bits(module_dict_bits(object)).as_ptr() else {
             return Ok(None);
@@ -665,6 +665,13 @@ unsafe fn module_attr_lookup_impl(
                 .unwrap_or_else(|| MoltObject::none().bits());
             inc_ref_bits(py, value);
             return Ok(Some(value));
+        }
+        if let Some(child) = super::module_table::lazy_import_policy(py).child_on_miss(
+            py,
+            module_dict_bits(object),
+            name,
+        )? {
+            return Ok(Some(child));
         }
         if policy == ModuleLookupPolicy::Default {
             return Ok(None);

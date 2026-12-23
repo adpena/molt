@@ -262,7 +262,11 @@ pub(crate) fn publish_python_native_namespace(
 ) -> bool {
     let is_builtins =
         ModuleNamespaceRole::from_name(provider) == Some(ModuleNamespaceRole::Builtins);
+    let types = molt_codegen_abi::RuntimeClassExport::publishes_in(crate::NameId::from_bytes(
+        provider.as_bytes(),
+    ));
     if !is_builtins
+        && !types
         && !crate::builtins::functions::PYTHON_BUILTIN_FUNCTIONS
             .iter()
             .any(|spec| spec.public.identity().module.as_str() == provider)
@@ -284,6 +288,9 @@ pub(crate) fn publish_python_native_namespace(
         return false;
     };
     let staged = publication.staged_ptr();
+    if types && !crate::builtins::types::publish_runtime_types(py, staged) {
+        return false;
+    }
     if is_builtins {
         for (name, bits) in crate::builtins::classes::public_builtin_classes(py) {
             if bits == 0 || exception_pending(py) {
@@ -314,7 +321,8 @@ pub(crate) fn publish_python_native_namespace(
     for spec in crate::builtins::functions::PYTHON_BUILTIN_FUNCTIONS {
         // The per-app resolver is the executable/profile authority. Excluded
         // providers stay unavailable; allocation errors must never be skipped.
-        if spec.public.identity().module.as_str() != provider
+        if spec.since_minor > crate::object::ops_sys::runtime_target_minor(py)
+            || spec.public.identity().module.as_str() != provider
             || crate::builtins::classes::is_public_builtin_class_name(
                 spec.public.identity().name.as_str(),
             )
@@ -375,8 +383,9 @@ pub(crate) fn publish_python_builtin_aliases(py: &PyToken<'_>, module_bits: u64)
         return false;
     };
     for spec in crate::builtins::functions::PYTHON_BUILTIN_FUNCTIONS {
-        if ModuleNamespaceRole::from_name(spec.public.identity().module.as_str())
-            == Some(ModuleNamespaceRole::Builtins)
+        if spec.since_minor > crate::object::ops_sys::runtime_target_minor(py)
+            || ModuleNamespaceRole::from_name(spec.public.identity().module.as_str())
+                == Some(ModuleNamespaceRole::Builtins)
             || crate::builtins::classes::is_public_builtin_class_name(
                 spec.public.identity().name.as_str(),
             )

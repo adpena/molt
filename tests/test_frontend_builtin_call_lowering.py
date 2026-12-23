@@ -399,8 +399,12 @@ def test_numeric_builtin_signature_errors_reach_the_actual_callable(expression, 
 
 
 def test_frontend_builtin_func_specs_are_wasm_manifest_backed() -> None:
+    from tools.public_objects import load_public_objects
+
+    identities = load_public_objects()
     for func_id, spec in BUILTIN_FUNC_SPECS.items():
-        assert hasattr(builtins, func_id), func_id
+        available = sys.version_info.minor >= identities[spec.runtime].min_python_minor
+        assert hasattr(builtins, func_id) == available, func_id
         manifest_arity = wasm_runtime_callable_arity(spec.runtime)
         assert manifest_arity is not None, func_id
         assert _builtin_func_abi_arity(spec) == manifest_arity

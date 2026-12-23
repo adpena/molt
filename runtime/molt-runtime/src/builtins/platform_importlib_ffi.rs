@@ -60,15 +60,18 @@ pub use bootstrap_loader::{
     molt_traceback_exception_suppress_context,
 };
 pub use find_spec::{molt_importlib_find_in_path_package_context, molt_importlib_find_spec};
-pub(crate) use import_transaction::{ImportlibImportMode, importlib_import_resolved_attempt};
+pub(crate) use import_transaction::{
+    ImportlibImportMode, force_import, importlib_import_resolved_attempt,
+};
 pub(super) use import_transaction::{
     ImportlibTransactionReturn, importlib_import_resolved_transaction,
 };
 pub use import_transaction::{
     molt_importlib_export_attrs, molt_importlib_import_module, molt_importlib_import_optional,
     molt_importlib_import_or_fallback, molt_importlib_import_required,
-    molt_importlib_import_statement, molt_importlib_import_transaction,
-    molt_importlib_load_module_shim, molt_importlib_prepare_fromlist, molt_importlib_resolve_name,
+    molt_importlib_import_statement, molt_importlib_import_transaction, molt_importlib_lazy_import,
+    molt_importlib_lazy_statement, molt_importlib_load_module_shim,
+    molt_importlib_prepare_fromlist, molt_importlib_resolve_name, molt_lazy_import_resolve,
 };
 pub(super) use metadata_spec::{importlib_init_module_attrs_impl, importlib_module_from_spec_impl};
 pub use metadata_spec::{

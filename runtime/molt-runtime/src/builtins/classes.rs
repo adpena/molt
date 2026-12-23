@@ -139,6 +139,7 @@ pub(crate) struct BuiltinClasses {
     pub(crate) classmethod: u64,
     pub(crate) staticmethod: u64,
     pub(crate) property: u64,
+    pub(crate) lazy_import: u64,
     pub(crate) generic_alias: u64,
     pub(crate) union_type: u64,
     pub(crate) reference_type: u64,
@@ -173,7 +174,7 @@ impl BuiltinClasses {
         class == self.proxy_type || class == self.callable_proxy_type
     }
 
-    pub(crate) fn anchors(&self) -> [u64; 90] {
+    pub(crate) fn anchors(&self) -> [u64; 91] {
         [
             self.object,
             self.type_obj,
@@ -260,6 +261,7 @@ impl BuiltinClasses {
             self.classmethod,
             self.staticmethod,
             self.property,
+            self.lazy_import,
             self.generic_alias,
             self.union_type,
             self.reference_type,
@@ -519,6 +521,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let classmethod = make_builtin_class(_py, "classmethod");
     let staticmethod = make_builtin_class(_py, "staticmethod");
     let property = make_builtin_class(_py, "property");
+    let lazy_import = make_builtin_class(_py, "lazy_import");
     let generic_alias = make_builtin_class(_py, "GenericAlias");
     let union_type = make_builtin_class(_py, union_type_class_name(_py));
     let reference_type = make_builtin_class(_py, "ReferenceType");
@@ -611,6 +614,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         classmethod,
         staticmethod,
         property,
+        lazy_import,
         generic_alias,
         union_type,
         reference_type,
@@ -792,6 +796,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
             (frozenset, crate::TYPE_ID_FROZENSET),
             (frozendict, crate::TYPE_ID_FROZENDICT),
             (memoryview, crate::TYPE_ID_MEMORYVIEW),
+            (lazy_import, crate::TYPE_ID_LAZY_IMPORT),
             (generic_alias, crate::TYPE_ID_GENERIC_ALIAS),
         ] {
             crate::object::class_storage::class_declare_native_slots(
@@ -867,6 +872,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         code,
         traceback,
         super_type,
+        lazy_import,
         generic_alias,
         union_type,
         dict_keys,
@@ -995,6 +1001,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let _ = molt_class_set_base_attached_body(_py, classmethod, object);
     let _ = molt_class_set_base_attached_body(_py, staticmethod, object);
     let _ = molt_class_set_base_attached_body(_py, property, object);
+    let _ = molt_class_set_base_attached_body(_py, lazy_import, object);
     let _ = molt_class_set_base_attached_body(_py, generic_alias, object);
     let _ = molt_class_set_base_attached_body(_py, union_type, object);
     for class in [reference_type, proxy_type, callable_proxy_type] {
@@ -1120,6 +1127,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
             classmethod,
             staticmethod,
             property,
+            lazy_import,
             generic_alias,
             union_type,
             reference_type,
@@ -1333,6 +1341,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         classmethod,
         staticmethod,
         property,
+        lazy_import,
         generic_alias,
         union_type,
         reference_type,

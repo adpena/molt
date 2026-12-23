@@ -765,6 +765,7 @@ pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
             crate::TYPE_ID_CELL => crate::builtins::types::cell_class(_py),
             TYPE_ID_MODULE => builtins.module,
             TYPE_ID_TYPE => builtins.type_obj,
+            crate::TYPE_ID_LAZY_IMPORT => builtins.lazy_import,
             TYPE_ID_GENERIC_ALIAS => builtins.generic_alias,
             TYPE_ID_UNION => builtins.union_type,
             TYPE_ID_WEAKREF => builtins.reference_type,

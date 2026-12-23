@@ -1438,6 +1438,13 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
             if type_id == TYPE_ID_SLICE {
                 return format_slice(_py, ptr);
             }
+            if type_id == crate::TYPE_ID_LAZY_IMPORT {
+                return format!(
+                    "<lazy_import '{}'>",
+                    crate::builtins::deferred::display_name(MoltObject::from_ptr(ptr).bits(), true)
+                )
+                .into();
+            }
             if type_id == TYPE_ID_GENERIC_ALIAS {
                 let guard = ReprGuard::new(_py, ptr);
                 if !guard.active() {

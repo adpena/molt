@@ -69,6 +69,7 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_namespace_entry_get" => Some(crate::molt_namespace_entry_get as *const ()),
         "molt_namespace_del" => Some(crate::molt_namespace_del as *const ()),
         "molt_module_import" => Some(crate::molt_module_import as *const ()),
+        "molt_lazy_import_resolve" => Some(crate::molt_lazy_import_resolve as *const ()),
         "molt_imp_acquire_lock" => Some(crate::molt_imp_acquire_lock as *const ()),
         "molt_imp_release_lock" => Some(crate::molt_imp_release_lock as *const ()),
         "molt_imp_lock_held" => Some(crate::molt_imp_lock_held as *const ()),

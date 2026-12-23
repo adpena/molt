@@ -663,7 +663,7 @@ unsafe fn sys_populate_bootstrap_metadata(_py: &PyToken<'_>, sys_ptr: *mut u8) -
 /// Read one namespace item without overloading an object value as a miss/error
 /// sentinel. Exact dictionaries keep their borrowed fast path; subclasses and
 /// custom mappings retain Python's observable `__getitem__` dispatch.
-pub(crate) fn lookup_namespace_item(
+pub(crate) fn raw_namespace_item(
     _py: &PyToken<'_>,
     namespace_bits: u64,
     name_bits: u64,
@@ -705,6 +705,19 @@ pub(crate) fn lookup_namespace_item(
     }
     clear_exception(_py);
     Ok(None)
+}
+
+/// The mapping operation returns an owned reference under the interpreter
+/// lock. Only a semantic read may force the retained value.
+pub(crate) fn lookup_namespace_item(
+    py: &PyToken<'_>,
+    namespace: u64,
+    key: u64,
+) -> Result<Option<u64>, ()> {
+    match raw_namespace_item(py, namespace, key)? {
+        Some(value) => super::deferred::read_binding(py, namespace, key, value),
+        None => Ok(None),
+    }
 }
 
 pub(crate) fn lookup_builtin_global(
@@ -2719,6 +2732,9 @@ pub(crate) fn molt_module_import_from_attached_body(
         if exception_pending(py) {
             return MoltObject::none().bits();
         }
+        if super::deferred::is_declaration(module_bits) {
+            return super::deferred::projection(py, module_bits, attr_bits);
+        }
         let _module = ExceptionValue::pin(py, module_bits);
         let _attr = ExceptionValue::pin(py, attr_bits);
         // IMPORT_FROM also accepts a non-module result from an overridden
@@ -3321,6 +3337,11 @@ pub(crate) fn module_set_attr(
         if !stored {
             return Err(());
         }
+        super::module_table::lazy_import_policy(_py).assigned(
+            _py,
+            module_name_bits(module_ptr),
+            attr_bits,
+        );
     }
     Ok(())
 }

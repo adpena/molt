@@ -5787,6 +5787,38 @@ name = "importlib_prepare_fromlist"
 type = 4
 
 [[import]]
+name = "importlib_lazy_statement"
+type = 10
+
+[[import]]
+name = "importlib_lazy_import"
+boxed_call = true
+type = 10
+runtime_name = "molt_importlib_lazy_import"
+callable_arity = 5
+callable_dispatch = "trampoline"
+
+[[import]]
+name = "lazy_import_resolve"
+boxed_call = true
+type = 2
+runtime_name = "molt_lazy_import_resolve"
+callable_arity = 1
+callable_dispatch = "trampoline"
+
+[[import]]
+name = "sys_get_lazy_imports_filter"
+type = 0
+
+[[import]]
+name = "sys_set_lazy_imports_filter"
+type = 2
+
+[[import]]
+name = "sys_lazy_modules"
+type = 0
+
+[[import]]
 name = "importlib_import_statement"
 type = 10
 
@@ -11164,6 +11196,10 @@ path = "crate::builtins::types::native_constructors::function_new"
 [[runtime_callable]]
 name = "generic_alias_instancecheck"
 path = "crate::builtins::types::descriptor_objects::generic_alias_instancecheck"
+
+[[runtime_callable]]
+name = "molt_lazy_import_resolve"
+path = "crate::molt_lazy_import_resolve"
 
 [[runtime_callable]]
 name = "generic_alias_subclasscheck"

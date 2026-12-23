@@ -8284,6 +8284,22 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_importlib_import_transaction),
     },
     IntrinsicSpec {
+        name: "molt_importlib_lazy_import",
+        symbol: "molt_importlib_lazy_import",
+        arity: 5,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::ImportlibLazyImport),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_importlib_lazy_import),
+    },
+    IntrinsicSpec {
+        name: "molt_importlib_lazy_statement",
+        symbol: "molt_importlib_lazy_statement",
+        arity: 5,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_importlib_lazy_statement),
+    },
+    IntrinsicSpec {
         name: "molt_importlib_load_module_from_spec",
         symbol: "molt_importlib_load_module_from_spec",
         arity: 3,
@@ -9762,6 +9778,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_keyword_lists),
+    },
+    IntrinsicSpec {
+        name: "molt_lazy_import_resolve",
+        symbol: "molt_lazy_import_resolve",
+        arity: 1,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_lazy_import_resolve),
     },
     IntrinsicSpec {
         name: "molt_linecache_detect_encoding",
@@ -16460,6 +16484,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_sys_get_int_max_str_digits),
     },
     IntrinsicSpec {
+        name: "molt_sys_get_lazy_imports_filter",
+        symbol: "molt_sys_get_lazy_imports_filter",
+        arity: 0,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::SysGetLazyImportsFilter),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_sys_get_lazy_imports_filter),
+    },
+    IntrinsicSpec {
         name: "molt_sys_getdefaultencoding",
         symbol: "molt_sys_getdefaultencoding",
         arity: 0,
@@ -16572,6 +16604,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_sys_is_finalizing),
     },
     IntrinsicSpec {
+        name: "molt_sys_lazy_modules",
+        symbol: "molt_sys_lazy_modules",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_sys_lazy_modules),
+    },
+    IntrinsicSpec {
         name: "molt_sys_maxsize",
         symbol: "molt_sys_maxsize",
         arity: 0,
@@ -16634,6 +16674,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_sys_set_int_max_str_digits),
+    },
+    IntrinsicSpec {
+        name: "molt_sys_set_lazy_imports_filter",
+        symbol: "molt_sys_set_lazy_imports_filter",
+        arity: 1,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::SysSetLazyImportsFilter),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_sys_set_lazy_imports_filter),
     },
     IntrinsicSpec {
         name: "molt_sys_set_version_info",
@@ -19085,4 +19133,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x2953ee04b001ea7c;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x76bf7bb3f611f521;

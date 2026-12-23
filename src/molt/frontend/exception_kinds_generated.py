@@ -86,6 +86,7 @@ BUILTIN_EXCEPTION_CODES: Final[dict[str, int]] = {
     "BytesWarning": 77,
     "ResourceWarning": 78,
     "EncodingWarning": 79,
+    "ImportCycleError": 81,
 }
 
 # Every spelling some target binds in builtins (version and platform
@@ -118,6 +119,7 @@ BUILTIN_EXCEPTION_NAMES: Final[frozenset[str]] = frozenset(
         "FutureWarning",
         "GeneratorExit",
         "IOError",
+        "ImportCycleError",
         "ImportError",
         "ImportWarning",
         "IndentationError",
@@ -246,6 +248,7 @@ BUILTIN_EXCEPTION_LAYOUT_KINDS: Final[dict[str, str]] = {
     "BytesWarning": "Base",
     "ResourceWarning": "Base",
     "EncodingWarning": "Base",
+    "ImportCycleError": "Import",
 }
 
 # Each layout's typed members whose slot is the same on every target, as

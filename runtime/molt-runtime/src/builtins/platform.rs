@@ -1977,6 +1977,9 @@ fn importlib_import_via_spec_locked(
     // transactions never reach its parent-publication operation.
     if let Err(error) =
         importlib_bind_submodule_on_parent(_py, resolved, out_bits, registry, parent_owner)
+            .and_then(|()| {
+                crate::builtins::module_table::lazy_import_policy(_py).discard(_py, resolved)
+            })
     {
         dec_ref_bits(_py, out_bits);
         return Err(error);

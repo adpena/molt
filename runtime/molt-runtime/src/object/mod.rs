@@ -4876,6 +4876,7 @@ unsafe fn dec_ref_ptr_terminal_body(
                     | HeapDropPolicy::Classmethod
                     | HeapDropPolicy::Staticmethod
                     | HeapDropPolicy::NativeDescriptor
+                    | HeapDropPolicy::LazyImport
                     | HeapDropPolicy::GenericAlias
                     | HeapDropPolicy::Union
                     | HeapDropPolicy::DictView

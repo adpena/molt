@@ -48,7 +48,7 @@ pub mod method_site;
 pub mod module_ready;
 pub mod module_registry;
 mod name_id;
-pub use name_id::NameId;
+pub use name_id::{NameId, RuntimeClassExport};
 mod object_layout_generated;
 pub use object_layout_generated::*;
 pub mod object_lifecycle;

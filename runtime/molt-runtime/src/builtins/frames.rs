@@ -410,6 +410,13 @@ pub(crate) fn frame_stack_top_entry() -> Option<FrameEntry> {
     records::top().map(records::FrameRecord::entry)
 }
 
+/// Innermost Python source location, skipping runtime namespace records.
+pub(crate) fn frame_stack_source_entry() -> Option<FrameEntry> {
+    records::innermost_first()
+        .map(records::FrameRecord::entry)
+        .find(|entry| entry_has_code(*entry))
+}
+
 /// Transfer an explicitly owned code/namespace triple to the sole Python
 /// frame: link its record as the executing frame, with no binding homes (a
 /// runtime namespace context). A thread whose frame arena cannot hold one
@@ -743,6 +750,12 @@ impl FrameEntry {
             .location_snapshot
             .unwrap_or_else(|| self.bindings.location());
         unsafe { locations::code_location(code, id) }
+    }
+
+    pub(crate) fn frozen_location_word(self) -> u64 {
+        self.location_snapshot
+            .unwrap_or_else(|| self.bindings.location())
+            .word()
     }
 
     pub(crate) fn source_line(self) -> i64 {
@@ -1682,6 +1695,42 @@ pub(crate) fn traceback_head_is(tail_bits: u64, record: records::FrameRecord) ->
 /// inserted beneath its head entry (`below_head`) or in front of it (spliced
 /// frames, docs/design/foundation/spliced_frames.md 4.2). Returns the owned
 /// new head, or `None` with nothing changed when an allocation fails.
+/// A synthetic traceback points at the import statement without retaining
+/// the declaring activation or its locals.
+pub(crate) fn declaration_traceback_payload(
+    py: &PyToken<'_>,
+    code_bits: u64,
+    location: u64,
+) -> Option<u64> {
+    // A declaration traceback has its own synthetic frame, just like
+    // _PyTraceback_Add. It must carry a real namespace without retaining
+    // the declaring application's globals until the import is resolved.
+    let globals = crate::alloc_dict_with_pairs(py, &[]);
+    if globals.is_null() {
+        return None;
+    }
+    let globals = crate::builtins::exceptions::ExceptionValue::adopt(
+        py,
+        MoltObject::from_ptr(globals).bits(),
+    );
+    let location = LocationId::from_word(location);
+    let payload = crate::builtins::exceptions::ExceptionValue::adopt(
+        py,
+        bindings::frozen_location_payload(py, code_bits, location).ok()?,
+    );
+    let entry = FrameEntry {
+        code_bits,
+        globals_bits: globals.bits(),
+        builtins_bits: crate::builtins::module_table::interpreter_builtins_dictionary(py)?,
+        locals_bits: globals.bits(),
+        activation_bits: 0,
+        location_snapshot: Some(location),
+        python_context: PythonFrameContext::default(),
+        bindings: bindings::FrameBindings::captured(payload.bits()),
+    };
+    unsafe { alloc_traceback_payload_obj(py, entry, MoltObject::none().bits()) }
+}
+
 pub(crate) fn traceback_payload_insert(
     py: &PyToken<'_>,
     tail_bits: u64,

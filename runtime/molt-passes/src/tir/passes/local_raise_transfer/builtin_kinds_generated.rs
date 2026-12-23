@@ -91,6 +91,7 @@ pub(super) fn is_builtin_subclass(code: i64, base: i64) -> bool {
         78 => matches!(base, 1 | 3 | 36 | 78),
         79 => matches!(base, 1 | 3 | 36 | 79),
         80 => matches!(base, 1 | 3 | 21 | 80),
+        81 => matches!(base, 1 | 3 | 17 | 81),
         _ => false,
     }
 }
