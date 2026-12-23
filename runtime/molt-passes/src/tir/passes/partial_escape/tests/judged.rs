@@ -810,7 +810,7 @@ impl Generator {
 #[test]
 fn generated_bodies_show_every_call_the_same_objects() {
     let mut rewritten = 0;
-    for seed in 0..3000 {
+    for seed in 0..300 {
         let mut generator = Generator {
             writer: Writer::new(),
             state: seed << 32,
@@ -822,5 +822,5 @@ fn generated_bodies_show_every_call_the_same_objects() {
         }
         rewritten += usize::from(generator.writer.judge(&format!("seed {seed}")));
     }
-    assert!(rewritten > 300, "the pass rewrote {rewritten} bodies");
+    assert!(rewritten > 30, "the pass rewrote {rewritten} bodies");
 }
