@@ -983,6 +983,11 @@ impl Generator {
                 if let Some(name) = self.instance(names) {
                     let item = self.stored();
                     self.writer.store(name.value, item);
+                    // Read at once through a name that may be another of its.
+                    if let Some(other) = self.instance(names).filter(|_| self.pick(2) == 0) {
+                        let read = self.writer.load(other.value, 0);
+                        self.writer.call(vec![read]);
+                    }
                 }
             }
             7 => {
@@ -1067,7 +1072,14 @@ impl Generator {
             }
             15 => {
                 if let Some(name) = self.name(names) {
-                    let value = self.writer.alias(name.value);
+                    let value = if self.pick(2) == 0 {
+                        self.writer.alias(name.value)
+                    } else {
+                        // An edge gives the object a second name.
+                        let next = self.writer.func.fresh_block();
+                        self.writer.go(next, vec![name.value], next);
+                        self.writer.parameter()
+                    };
                     names.push(Name { value, ..name });
                 }
             }
