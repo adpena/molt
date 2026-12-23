@@ -234,70 +234,12 @@ pub(super) unsafe fn builtin_call_binding(
                 },
             ));
         }
-        if matches_builtin!(dict_get_method) {
-            return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_positional_only(_py, args, "dict.get", 1, 2, MoltObject::none().bits())
-            }));
-        }
-        if matches_builtin!(dict_setdefault_method) {
-            return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_positional_only(
-                    _py,
-                    args,
-                    "dict.setdefault",
-                    1,
-                    2,
-                    MoltObject::none().bits(),
-                )
-            }));
-        }
-        if matches_builtin!(dict_fromkeys_method) {
-            return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_positional_only(
-                    _py,
-                    args,
-                    "dict.fromkeys",
-                    1,
-                    2,
-                    MoltObject::none().bits(),
-                )
-            }));
-        }
         if matches_builtin!(dict_update_method) {
             return Some(BuiltinCallBinding::DictionaryUpdate);
-        }
-        if matches_builtin!(molt_dict_pop_method) {
-            return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_positional_only(_py, args, "dict.pop", 1, 2, missing_bits(_py))
-            }));
         }
         if matches_builtin!(molt_list_sort) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
                 bind_builtin_list_sort(_py, args)
-            }));
-        }
-        if matches_builtin!(molt_list_pop) {
-            return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_positional_only(
-                    _py,
-                    args,
-                    "list.pop",
-                    0,
-                    1,
-                    MoltObject::from_int(-1).bits(),
-                )
-            }));
-        }
-        if matches_builtin!(molt_bytearray_pop) {
-            return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_positional_only(
-                    _py,
-                    args,
-                    "bytearray.pop",
-                    0,
-                    1,
-                    MoltObject::from_int(-1).bits(),
-                )
             }));
         }
         if matches_builtin!(molt_list_index_range) || matches_builtin!(molt_tuple_index_range) {
@@ -535,6 +477,7 @@ pub(super) unsafe fn bind_positional_builtin_call<'a>(
     _py: &PyToken<'_>,
     func_bits: u64,
     func_ptr: *mut u8,
+    receiver_origin: super::ReceiverOrigin,
     args: &CallArgumentView<'a>,
 ) -> Option<Cow<'a, [u64]>> {
     unsafe {
@@ -578,6 +521,14 @@ pub(super) unsafe fn bind_positional_builtin_call<'a>(
             );
             return None;
         };
+        if crate::builtins::functions::native_callable::reject_native_argument_count(
+            _py,
+            func_ptr,
+            receiver_origin,
+            args.pos,
+        ) {
+            return None;
+        }
         if args.pos.len() > arity {
             return raise_exception::<_>(
                 _py,
@@ -756,53 +707,6 @@ unsafe fn bind_builtin_dict_update(_py: &PyToken<'_>, args: &CallArgumentView<'_
         }
         MoltObject::none().bits()
     }
-}
-
-/// Bind a positional-only builtin method `(self, required..., optional=default...)`
-/// as CPython's `_PyArg_NoKwnames` and `_PyArg_CheckPositional` do: no
-/// keywords, at least `required` and at most `maximum` arguments after the
-/// receiver, and `default_bits` for each omitted optional one. A required
-/// argument never takes the default (HF-875: `{}.get()` returned None).
-unsafe fn bind_builtin_positional_only(
-    _py: &PyToken<'_>,
-    args: &CallArgumentView<'_>,
-    qualified_name: &str,
-    required: usize,
-    maximum: usize,
-    default_bits: u64,
-) -> Option<Vec<u64>> {
-    debug_assert!(required <= maximum);
-    let Some((&receiver, supplied)) = args.pos.split_first() else {
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            "missing required argument 'self'",
-        );
-    };
-    if !args.kw_names.is_empty() {
-        let msg = format!("{qualified_name}() takes no keyword arguments");
-        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-    }
-    let count = supplied.len();
-    if count < required || count > maximum {
-        let name = qualified_name
-            .rsplit_once('.')
-            .map_or(qualified_name, |(_, name)| name);
-        let (bound, limit) = if count < required {
-            (required, "at least ")
-        } else {
-            (maximum, "at most ")
-        };
-        let limit = if required == maximum { "" } else { limit };
-        let plural = if bound == 1 { "" } else { "s" };
-        let msg = format!("{name} expected {limit}{bound} argument{plural}, got {count}");
-        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-    }
-    let mut out = Vec::with_capacity(maximum + 1);
-    out.push(receiver);
-    out.extend_from_slice(supplied);
-    out.resize(maximum + 1, default_bits);
-    Some(out)
 }
 
 #[derive(Clone, Copy)]

@@ -1,0 +1,28 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.async_generator",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/genobject.c": "640a7d906c81131daaf3036ffe31cb7435e309be"},
+   "functions": {
+    "__class_getitem__": [{"convention": "one_object"}],
+    "__sizeof__": [{"convention": "no_arguments"}],
+    "aclose": [{"convention": "no_arguments"}],
+    "asend": [{"convention": "one_object"}],
+    "athrow": [{"convention": "own_text"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/genobject.c": "3cdc06733363d3e217ed270786046aa24fd6f200"},
+   "functions": {
+    "__class_getitem__": [{"convention": "one_object"}],
+    "__sizeof__": [{"convention": "no_arguments"}],
+    "aclose": [{"convention": "no_arguments"}],
+    "asend": [{"convention": "one_object"}],
+    "athrow": [{"convention": "own_text"}]
+   }
+  }
+ }
+}

@@ -1,0 +1,42 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.frozenset",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/setobject.c": "763f9a3d204f533c28104280462b7f6d50beed45"},
+   "functions": {
+    "__class_getitem__": [{"convention": "one_object"}],
+    "__contains__": [{"convention": "one_object"}],
+    "__reduce__": [{"convention": "no_arguments"}],
+    "__sizeof__": [{"convention": "no_arguments"}],
+    "copy": [{"convention": "no_arguments"}],
+    "difference": [{"convention": "own_text"}],
+    "intersection": [{"convention": "own_text"}],
+    "isdisjoint": [{"convention": "one_object"}],
+    "issubset": [{"convention": "one_object"}],
+    "issuperset": [{"convention": "one_object"}],
+    "symmetric_difference": [{"convention": "one_object"}],
+    "union": [{"convention": "own_text"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/setobject.c.h": "098c4bcb53d3fb1508995a97879568c70107ae8f", "Objects/setobject.c": "bb407ceabadf1c8ffe2234a6e9eb016d6ce28bf6"},
+   "functions": {
+    "__class_getitem__": [{"convention": "one_object"}],
+    "__contains__": [{"convention": "one_object"}],
+    "__reduce__": [{"convention": "no_arguments"}],
+    "__sizeof__": [{"convention": "no_arguments"}],
+    "copy": [{"convention": "no_arguments"}],
+    "difference": [{"convention": "variadic"}],
+    "intersection": [{"convention": "variadic"}],
+    "isdisjoint": [{"convention": "one_object"}],
+    "issubset": [{"convention": "one_object"}],
+    "issuperset": [{"convention": "one_object"}],
+    "symmetric_difference": [{"convention": "one_object"}],
+    "union": [{"convention": "variadic"}]
+   }
+  }
+ }
+}

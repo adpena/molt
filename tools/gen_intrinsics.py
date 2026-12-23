@@ -1759,6 +1759,7 @@ def _render_public_constructors(objects) -> str:
     lines.append("            _ => None,\n        }\n    }\n")
     lines.extend(_render_call_conventions())
     lines.append("}\n")
+    lines.append(_render_method_arguments())
     return "".join(lines)
 
 
@@ -1785,6 +1786,60 @@ def _render_call_conventions() -> list[str]:
         ),
         "            _ => None,\n        }\n    }\n",
     ]
+
+
+def _render_method_arguments() -> str:
+    """The argument count of each builtin method that a C parser checks."""
+    from tools.cpython_census.call_conventions import (
+        CallConvention,
+        load_method_shapes,
+    )
+    from tools.gen_runtime_names import load_names
+
+    def count(shape) -> str | None:
+        match shape and shape.convention:
+            case CallConvention.NO_ARGUMENTS:
+                return "NoArguments"
+            case CallConvention.ONE_OBJECT:
+                return "OneObject"
+            case CallConvention.POSITIONAL | CallConvention.UNPACK_TUPLE:
+                return f"Range({shape.minimum}, {shape.maximum})"
+        return None
+
+    # A runtime method is declared by its NameId, so another name has no caller.
+    name_ids = {spelling: identity for identity, spelling in load_names().items()}
+    lines = [
+        "/// The arguments a pinned C method accepts, without its receiver.\n",
+        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
+        "pub(crate) enum MethodArguments {\n",
+        "    NoArguments,\n    OneObject,\n    Range(usize, usize),\n}\n",
+        "/// None: the release has no captured C source, or the C method writes\n",
+        "/// its own error text.\n",
+        "pub(crate) fn method_arguments(\n",
+        "    classes: &crate::builtins::classes::BuiltinClasses,\n",
+        "    owner: u64,\n    name: crate::NameId,\n    python_minor: i64,\n",
+        ") -> Option<MethodArguments> {\n    use crate::NameId as N;\n",
+        "    use MethodArguments::*;\n",
+    ]
+    for field, methods in sorted(load_method_shapes().items()):
+        arms: dict[tuple[str, str], list[str]] = {}
+        for name, releases in methods.items():
+            for release, shape in releases.items():
+                if name in name_ids and (value := count(shape)) is not None:
+                    arms.setdefault((name_ids[name], value), []).append(
+                        release.partition(".")[2]
+                    )
+        if not arms:
+            continue
+        lines.append(f"    if owner == classes.{field} {{\n")
+        lines.append("        return Some(match (name, python_minor) {\n")
+        lines.extend(
+            f"            (N::{name}, {' | '.join(minors)}) => {value},\n"
+            for (name, value), minors in sorted(arms.items())
+        )
+        lines.append("            _ => return None,\n        });\n    }\n")
+    lines.append("    None\n}\n")
+    return "".join(lines)
 
 
 def _render_publication_sites() -> dict[Path, str]:

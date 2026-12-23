@@ -392,8 +392,15 @@ pub(crate) unsafe fn function_raw_positional_call_needs_binding(
             return false;
         }
         // Wrong Python arity belongs to frame binding even without defaults.
-        // Native callables without a Python signature keep their own admission.
+        // So does the wrong count of a native method: the binder still knows
+        // whether the call supplied the receiver. Another native callable
+        // without a Python signature keeps its own admission.
         crate::builtins::functions::native_callable::fixed_builtin_convention(func_ptr).is_some()
+            || crate::builtins::functions::native_callable::NativeCallableKind::from_class(
+                _py,
+                object_class_bits(func_ptr),
+            )
+            .is_some_and(|kind| kind.is_descriptor())
             || positional_default_count(_py, func_ptr) != Some(0)
             || !obj_from_bits(function_binding_meta(
                 _py,
@@ -509,9 +516,13 @@ pub(super) unsafe fn call_function_with_arguments(
                         MoltObject::none().bits()
                     };
                 }
-                if let Some(bound_args) =
-                    builtin_args::bind_positional_builtin_call(_py, func_bits, func_ptr, &view)
-                {
+                if let Some(bound_args) = builtin_args::bind_positional_builtin_call(
+                    _py,
+                    func_bits,
+                    func_ptr,
+                    receiver_origin,
+                    &view,
+                ) {
                     return call_function_obj_bound_vec(_py, func_bits, bound_args.as_ref());
                 }
                 if exception_pending(_py) {

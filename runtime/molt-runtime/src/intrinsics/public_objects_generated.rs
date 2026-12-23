@@ -3836,3 +3836,703 @@ impl PublicObjectId {
         }
     }
 }
+/// The arguments a pinned C method accepts, without its receiver.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MethodArguments {
+    NoArguments,
+    OneObject,
+    Range(usize, usize),
+}
+/// None: the release has no captured C source, or the C method writes
+/// its own error text.
+pub(crate) fn method_arguments(
+    classes: &crate::builtins::classes::BuiltinClasses,
+    owner: u64,
+    name: crate::NameId,
+    python_minor: i64,
+) -> Option<MethodArguments> {
+    use crate::NameId as N;
+    use MethodArguments::*;
+    if owner == classes.async_generator {
+        return Some(match (name, python_minor) {
+            (N::Aclose, 12 | 15) => NoArguments,
+            (N::Asend, 12 | 15) => OneObject,
+            (N::DunderClassGetitem, 12 | 15) => OneObject,
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.async_generator_asend {
+        return Some(match (name, python_minor) {
+            (N::Close, 12 | 15) => NoArguments,
+            (N::Send, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.async_generator_athrow {
+        return Some(match (name, python_minor) {
+            (N::Close, 12 | 15) => NoArguments,
+            (N::Send, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.base_exception {
+        return Some(match (name, python_minor) {
+            (N::AddNote, 12 | 15) => OneObject,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            (N::WithTraceback, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.builtin_function_or_method {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.bytearray {
+        return Some(match (name, python_minor) {
+            (N::Append, 12 | 15) => OneObject,
+            (N::Capitalize, 12 | 15) => NoArguments,
+            (N::Clear, 12 | 15) => NoArguments,
+            (N::Copy, 12 | 15) => NoArguments,
+            (N::Count, 15) => Range(1, 3),
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderReduceEx, 12 | 15) => Range(0, 1),
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            (N::Endswith, 15) => Range(1, 3),
+            (N::Extend, 12 | 15) => OneObject,
+            (N::Find, 15) => Range(1, 3),
+            (N::Fromhex, 12 | 15) => OneObject,
+            (N::Index, 15) => Range(1, 3),
+            (N::Insert, 12 | 15) => Range(2, 2),
+            (N::Isalnum, 12 | 15) => NoArguments,
+            (N::Isalpha, 12 | 15) => NoArguments,
+            (N::Isascii, 12 | 15) => NoArguments,
+            (N::Isdigit, 12 | 15) => NoArguments,
+            (N::Islower, 12 | 15) => NoArguments,
+            (N::Isspace, 12 | 15) => NoArguments,
+            (N::Istitle, 12 | 15) => NoArguments,
+            (N::Isupper, 12 | 15) => NoArguments,
+            (N::Join, 12 | 15) => OneObject,
+            (N::Lower, 12 | 15) => NoArguments,
+            (N::Lstrip, 12 | 15) => Range(0, 1),
+            (N::Maketrans, 12 | 15) => Range(2, 2),
+            (N::Partition, 12 | 15) => OneObject,
+            (N::Pop, 12 | 15) => Range(0, 1),
+            (N::Remove, 12 | 15) => OneObject,
+            (N::Removeprefix, 12 | 15) => OneObject,
+            (N::Removesuffix, 12 | 15) => OneObject,
+            (N::Replace, 12) => Range(2, 3),
+            (N::Resize, 15) => OneObject,
+            (N::Reverse, 12 | 15) => NoArguments,
+            (N::Rfind, 15) => Range(1, 3),
+            (N::Rindex, 15) => Range(1, 3),
+            (N::Rpartition, 12 | 15) => OneObject,
+            (N::Rstrip, 12 | 15) => Range(0, 1),
+            (N::Startswith, 15) => Range(1, 3),
+            (N::Strip, 12 | 15) => Range(0, 1),
+            (N::Swapcase, 12 | 15) => NoArguments,
+            (N::Title, 12 | 15) => NoArguments,
+            (N::Upper, 12 | 15) => NoArguments,
+            (N::Zfill, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.bytearray_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.bytes {
+        return Some(match (name, python_minor) {
+            (N::Capitalize, 12 | 15) => NoArguments,
+            (N::Count, 15) => Range(1, 3),
+            (N::DunderBytes, 12 | 15) => NoArguments,
+            (N::DunderGetnewargs, 12 | 15) => NoArguments,
+            (N::Endswith, 15) => Range(1, 3),
+            (N::Find, 15) => Range(1, 3),
+            (N::Fromhex, 12 | 15) => OneObject,
+            (N::Index, 15) => Range(1, 3),
+            (N::Isalnum, 12 | 15) => NoArguments,
+            (N::Isalpha, 12 | 15) => NoArguments,
+            (N::Isascii, 12 | 15) => NoArguments,
+            (N::Isdigit, 12 | 15) => NoArguments,
+            (N::Islower, 12 | 15) => NoArguments,
+            (N::Isspace, 12 | 15) => NoArguments,
+            (N::Istitle, 12 | 15) => NoArguments,
+            (N::Isupper, 12 | 15) => NoArguments,
+            (N::Join, 12 | 15) => OneObject,
+            (N::Lower, 12 | 15) => NoArguments,
+            (N::Lstrip, 12 | 15) => Range(0, 1),
+            (N::Maketrans, 12 | 15) => Range(2, 2),
+            (N::Partition, 12 | 15) => OneObject,
+            (N::Removeprefix, 12 | 15) => OneObject,
+            (N::Removesuffix, 12 | 15) => OneObject,
+            (N::Replace, 12) => Range(2, 3),
+            (N::Rfind, 15) => Range(1, 3),
+            (N::Rindex, 15) => Range(1, 3),
+            (N::Rpartition, 12 | 15) => OneObject,
+            (N::Rstrip, 12 | 15) => Range(0, 1),
+            (N::Startswith, 15) => Range(1, 3),
+            (N::Strip, 12 | 15) => Range(0, 1),
+            (N::Swapcase, 12 | 15) => NoArguments,
+            (N::Title, 12 | 15) => NoArguments,
+            (N::Upper, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.bytes_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.callable_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.classmethod {
+        return Some(match (name, python_minor) {
+            (N::DunderClassGetitem, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.code {
+        return Some(match (name, python_minor) {
+            (N::CoPositions, 12) => NoArguments,
+            (N::DunderSizeof, 12) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.complex {
+        return Some(match (name, python_minor) {
+            (N::Conjugate, 12 | 15) => NoArguments,
+            (N::DunderComplex, 12 | 15) => NoArguments,
+            (N::DunderFormat, 12 | 15) => OneObject,
+            (N::DunderGetnewargs, 12 | 15) => NoArguments,
+            (N::FromNumber, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.coroutine {
+        return Some(match (name, python_minor) {
+            (N::Close, 12 | 15) => NoArguments,
+            (N::DunderClassGetitem, 15) => OneObject,
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            (N::Send, 12 | 15) => OneObject,
+            (N::Throw, 12 | 15) => Range(1, 3),
+            _ => return None,
+        });
+    }
+    if owner == classes.coroutine_wrapper {
+        return Some(match (name, python_minor) {
+            (N::Close, 12 | 15) => NoArguments,
+            (N::Send, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict {
+        return Some(match (name, python_minor) {
+            (N::Clear, 12 | 15) => NoArguments,
+            (N::Copy, 12 | 15) => NoArguments,
+            (N::DunderClassGetitem, 12 | 15) => OneObject,
+            (N::DunderContains, 12 | 15) => OneObject,
+            (N::DunderGetitem, 12 | 15) => OneObject,
+            (N::DunderReversed, 12 | 15) => NoArguments,
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            (N::Fromkeys, 12 | 15) => Range(1, 2),
+            (N::Get, 12 | 15) => Range(1, 2),
+            (N::Items, 12 | 15) => NoArguments,
+            (N::Keys, 12 | 15) => NoArguments,
+            (N::Pop, 12 | 15) => Range(1, 2),
+            (N::Popitem, 12 | 15) => NoArguments,
+            (N::Setdefault, 12 | 15) => Range(1, 2),
+            (N::Values, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_itemiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_items {
+        return Some(match (name, python_minor) {
+            (N::DunderReversed, 12 | 15) => NoArguments,
+            (N::Isdisjoint, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_keyiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_keys {
+        return Some(match (name, python_minor) {
+            (N::DunderReversed, 12 | 15) => NoArguments,
+            (N::Isdisjoint, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_reverseitemiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_reversekeyiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_reversevalueiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_valueiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_values {
+        return Some(match (name, python_minor) {
+            (N::DunderReversed, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.ellipsis_type {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.enumerate {
+        return Some(match (name, python_minor) {
+            (N::DunderClassGetitem, 12 | 15) => OneObject,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.filter {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.float {
+        return Some(match (name, python_minor) {
+            (N::AsIntegerRatio, 12 | 15) => NoArguments,
+            (N::Conjugate, 12 | 15) => NoArguments,
+            (N::DunderCeil, 12 | 15) => NoArguments,
+            (N::DunderFloor, 12 | 15) => NoArguments,
+            (N::DunderFormat, 12 | 15) => OneObject,
+            (N::DunderGetformat, 12 | 15) => OneObject,
+            (N::DunderGetnewargs, 12 | 15) => NoArguments,
+            (N::DunderRound, 12 | 15) => Range(0, 1),
+            (N::DunderTrunc, 12 | 15) => NoArguments,
+            (N::FromNumber, 15) => OneObject,
+            (N::Fromhex, 12 | 15) => OneObject,
+            (N::Hex, 12 | 15) => NoArguments,
+            (N::IsInteger, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.frame {
+        return Some(match (name, python_minor) {
+            (N::Clear, 12 | 15) => NoArguments,
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.frozendict {
+        return Some(match (name, python_minor) {
+            (N::Copy, 15) => NoArguments,
+            (N::DunderClassGetitem, 15) => OneObject,
+            (N::DunderContains, 15) => OneObject,
+            (N::DunderGetitem, 15) => OneObject,
+            (N::DunderGetnewargs, 15) => NoArguments,
+            (N::DunderReversed, 15) => NoArguments,
+            (N::DunderSizeof, 15) => NoArguments,
+            (N::Fromkeys, 15) => Range(1, 2),
+            (N::Get, 15) => Range(1, 2),
+            (N::Items, 15) => NoArguments,
+            (N::Keys, 15) => NoArguments,
+            (N::Values, 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.frozenset {
+        return Some(match (name, python_minor) {
+            (N::Copy, 12 | 15) => NoArguments,
+            (N::DunderClassGetitem, 12 | 15) => OneObject,
+            (N::DunderContains, 12 | 15) => OneObject,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            (N::Isdisjoint, 12 | 15) => OneObject,
+            (N::Issubset, 12 | 15) => OneObject,
+            (N::Issuperset, 12 | 15) => OneObject,
+            (N::SymmetricDifference, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.generator {
+        return Some(match (name, python_minor) {
+            (N::Close, 12 | 15) => NoArguments,
+            (N::DunderClassGetitem, 15) => OneObject,
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            (N::Send, 12 | 15) => OneObject,
+            (N::Throw, 12 | 15) => Range(1, 3),
+            _ => return None,
+        });
+    }
+    if owner == classes.generic_alias {
+        return Some(match (name, python_minor) {
+            (N::DunderDir, 12 | 15) => NoArguments,
+            (N::DunderInstancecheck, 12 | 15) => OneObject,
+            (N::DunderMroEntries, 12 | 15) => OneObject,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSubclasscheck, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.int {
+        return Some(match (name, python_minor) {
+            (N::AsIntegerRatio, 12 | 15) => NoArguments,
+            (N::BitCount, 12 | 15) => NoArguments,
+            (N::BitLength, 12 | 15) => NoArguments,
+            (N::Conjugate, 12 | 15) => NoArguments,
+            (N::DunderCeil, 12 | 15) => NoArguments,
+            (N::DunderFloor, 12 | 15) => NoArguments,
+            (N::DunderFormat, 12 | 15) => OneObject,
+            (N::DunderGetnewargs, 12 | 15) => NoArguments,
+            (N::DunderRound, 12 | 15) => Range(0, 1),
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            (N::DunderTrunc, 12 | 15) => NoArguments,
+            (N::IsInteger, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.list {
+        return Some(match (name, python_minor) {
+            (N::Append, 12 | 15) => OneObject,
+            (N::Clear, 12 | 15) => NoArguments,
+            (N::Copy, 12 | 15) => NoArguments,
+            (N::Count, 12 | 15) => OneObject,
+            (N::DunderClassGetitem, 12 | 15) => OneObject,
+            (N::DunderGetitem, 12 | 15) => OneObject,
+            (N::DunderReversed, 12 | 15) => NoArguments,
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            (N::Extend, 12 | 15) => OneObject,
+            (N::Index, 12 | 15) => Range(1, 3),
+            (N::Insert, 12 | 15) => Range(2, 2),
+            (N::Pop, 12 | 15) => Range(0, 1),
+            (N::Remove, 12 | 15) => OneObject,
+            (N::Reverse, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.list_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.list_reverseiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.longrange_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.map {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.memoryview {
+        return Some(match (name, python_minor) {
+            (N::Count, 15) => OneObject,
+            (N::DunderClassGetitem, 15) => OneObject,
+            (N::DunderEnter, 12 | 15) => NoArguments,
+            (N::Index, 15) => Range(1, 3),
+            (N::Release, 12 | 15) => NoArguments,
+            (N::Tolist, 12 | 15) => NoArguments,
+            (N::Toreadonly, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.method_descriptor {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.module {
+        return Some(match (name, python_minor) {
+            (N::DunderDir, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.not_implemented_type {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.object {
+        return Some(match (name, python_minor) {
+            (N::DunderDir, 12 | 15) => NoArguments,
+            (N::DunderFormat, 12 | 15) => OneObject,
+            (N::DunderGetstate, 12 | 15) => NoArguments,
+            (N::DunderInitSubclass, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderReduceEx, 12 | 15) => OneObject,
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            (N::DunderSubclasshook, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.property {
+        return Some(match (name, python_minor) {
+            (N::Deleter, 12 | 15) => OneObject,
+            (N::Getter, 12 | 15) => OneObject,
+            (N::Setter, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.proxy_type {
+        return Some(match (name, python_minor) {
+            (N::DunderBytes, 12 | 15) => NoArguments,
+            (N::DunderReversed, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.range {
+        return Some(match (name, python_minor) {
+            (N::Count, 12 | 15) => OneObject,
+            (N::DunderReduce, 15) => NoArguments,
+            (N::DunderReversed, 12 | 15) => NoArguments,
+            (N::Index, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.range_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.reference_type {
+        return Some(match (name, python_minor) {
+            (N::DunderClassGetitem, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.reversed {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.set {
+        return Some(match (name, python_minor) {
+            (N::Add, 12 | 15) => OneObject,
+            (N::Clear, 12 | 15) => NoArguments,
+            (N::Copy, 12 | 15) => NoArguments,
+            (N::Discard, 12 | 15) => OneObject,
+            (N::DunderClassGetitem, 12 | 15) => OneObject,
+            (N::DunderContains, 12 | 15) => OneObject,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            (N::Isdisjoint, 12 | 15) => OneObject,
+            (N::Issubset, 12 | 15) => OneObject,
+            (N::Issuperset, 12 | 15) => OneObject,
+            (N::Pop, 12 | 15) => NoArguments,
+            (N::Remove, 12 | 15) => OneObject,
+            (N::SymmetricDifference, 12 | 15) => OneObject,
+            (N::SymmetricDifferenceUpdate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.set_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.slice {
+        return Some(match (name, python_minor) {
+            (N::DunderClassGetitem, 15) => OneObject,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::Indices, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.staticmethod {
+        return Some(match (name, python_minor) {
+            (N::DunderClassGetitem, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.str {
+        return Some(match (name, python_minor) {
+            (N::Capitalize, 12 | 15) => NoArguments,
+            (N::Casefold, 12 | 15) => NoArguments,
+            (N::Center, 12 | 15) => Range(1, 2),
+            (N::Count, 15) => Range(1, 3),
+            (N::DunderFormat, 12 | 15) => OneObject,
+            (N::DunderGetnewargs, 12 | 15) => NoArguments,
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            (N::Endswith, 15) => Range(1, 3),
+            (N::Find, 15) => Range(1, 3),
+            (N::FormatMap, 12 | 15) => OneObject,
+            (N::Index, 15) => Range(1, 3),
+            (N::Isalnum, 12 | 15) => NoArguments,
+            (N::Isalpha, 12 | 15) => NoArguments,
+            (N::Isascii, 12 | 15) => NoArguments,
+            (N::Isdecimal, 12 | 15) => NoArguments,
+            (N::Isdigit, 12 | 15) => NoArguments,
+            (N::Isidentifier, 12 | 15) => NoArguments,
+            (N::Islower, 12 | 15) => NoArguments,
+            (N::Isnumeric, 12 | 15) => NoArguments,
+            (N::Isprintable, 12 | 15) => NoArguments,
+            (N::Isspace, 12 | 15) => NoArguments,
+            (N::Istitle, 12 | 15) => NoArguments,
+            (N::Isupper, 12 | 15) => NoArguments,
+            (N::Join, 12 | 15) => OneObject,
+            (N::Ljust, 12 | 15) => Range(1, 2),
+            (N::Lower, 12 | 15) => NoArguments,
+            (N::Lstrip, 12 | 15) => Range(0, 1),
+            (N::Maketrans, 12 | 15) => Range(1, 3),
+            (N::Partition, 12 | 15) => OneObject,
+            (N::Removeprefix, 12 | 15) => OneObject,
+            (N::Removesuffix, 12 | 15) => OneObject,
+            (N::Replace, 12) => Range(2, 3),
+            (N::Rfind, 15) => Range(1, 3),
+            (N::Rindex, 15) => Range(1, 3),
+            (N::Rjust, 12 | 15) => Range(1, 2),
+            (N::Rpartition, 12 | 15) => OneObject,
+            (N::Rstrip, 12 | 15) => Range(0, 1),
+            (N::Startswith, 15) => Range(1, 3),
+            (N::Strip, 12 | 15) => Range(0, 1),
+            (N::Swapcase, 12 | 15) => NoArguments,
+            (N::Title, 12 | 15) => NoArguments,
+            (N::Translate, 12 | 15) => OneObject,
+            (N::Upper, 12 | 15) => NoArguments,
+            (N::Zfill, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.str_ascii_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.str_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.tuple {
+        return Some(match (name, python_minor) {
+            (N::Count, 12 | 15) => OneObject,
+            (N::DunderClassGetitem, 12 | 15) => OneObject,
+            (N::DunderGetnewargs, 12 | 15) => NoArguments,
+            (N::Index, 12 | 15) => Range(1, 3),
+            _ => return None,
+        });
+    }
+    if owner == classes.tuple_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12 | 15) => NoArguments,
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.type_obj {
+        return Some(match (name, python_minor) {
+            (N::DunderDir, 12 | 15) => NoArguments,
+            (N::DunderInstancecheck, 12 | 15) => OneObject,
+            (N::DunderSizeof, 12 | 15) => NoArguments,
+            (N::DunderSubclasscheck, 12 | 15) => OneObject,
+            (N::Mro, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.union_type {
+        return Some(match (name, python_minor) {
+            (N::DunderClassGetitem, 15) => OneObject,
+            (N::DunderMroEntries, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.wrapper_descriptor {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.zip {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12 | 15) => NoArguments,
+            (N::DunderSetstate, 12 | 15) => OneObject,
+            _ => return None,
+        });
+    }
+    None
+}

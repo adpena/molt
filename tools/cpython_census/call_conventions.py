@@ -1,4 +1,5 @@
-"""Derive how pinned CPython parses the arguments of each public C function.
+"""Derive how pinned CPython parses the arguments of each public C function
+and of each method of a builtin type.
 
 A builtin's argument-count text comes from the parser its C function calls, not
 from its signature: `METH_FASTCALL` alone covers two texts. `capture` reads the
@@ -15,6 +16,7 @@ import argparse
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+import itertools
 import json
 from pathlib import Path
 import re
@@ -33,6 +35,7 @@ from tools.cpython_regrtest import load_cpython_sources  # noqa: E402
 from tools.public_objects import (  # noqa: E402
     PublicObjectIdentity,
     PublicSignature,
+    load_builtin_type_names,
     load_public_objects,
 )
 
@@ -171,9 +174,52 @@ def _module_methods(text: str) -> dict[str, str]:
     return found
 
 
+# Field positions of `struct _typeobject` after the object header.
+_TYPE_NAME, _TYPE_METHODS = 0, 26
+
+
+def _initializers(body: str) -> list[str]:
+    """The comma-separated initializers of one brace list."""
+    found, start, depth = [], 0, 0
+    for match in re.finditer(r'"(?:\\.|[^"\\])*"|[({[]|[)}\]]|,', body):
+        token = match[0]
+        if token in "({[":
+            depth += 1
+        elif token in ")}]":
+            depth -= 1
+        elif token == "," and depth == 0:
+            found.append(body[start : match.start()].strip())
+            start = match.end()
+    return [*found, body[start:].strip()]
+
+
+def _type_methods(text: str) -> dict[str, str]:
+    """C type name to the name of its method table."""
+    found = {}
+    for match in re.finditer(r"\bPyTypeObject\s+\w+\s*=\s*\{", text):
+        # Named slots follow the positional ones. The header macro has no comma
+        # after it, so the first field also holds the slot that follows it.
+        fields = _initializers(_braced(text, match.start()))
+        slots = {
+            named[1]: named[2]
+            for field in fields
+            if (named := re.search(r"\.(tp_\w+)\s*=\s*(.*)$", field, re.S))
+        }
+        positional = list(itertools.takewhile(lambda field: "=" not in field, fields))
+        name = slots.get("tp_name") or positional[_TYPE_NAME]
+        table = slots.get("tp_methods") or (
+            positional[_TYPE_METHODS] if len(positional) > _TYPE_METHODS else "0"
+        )
+        spelled = re.search(r'"([\w.]+)"$', name)
+        table = table.rpartition(")")[2].strip()
+        if spelled is not None and table not in ("0", "NULL"):
+            found[spelled[1]] = table
+    return found
+
+
 _ENTRY = re.compile(
     r'\{\s*"(?P<name>\w+)"\s*,\s*(?P<target>[^,{}]+?)\s*,'
-    r"\s*(?P<flags>METH_\w+(?:\s*\|\s*METH_\w+)*)\s*,"
+    r"\s*(?P<flags>METH_\w+(?:\s*\|\s*METH_\w+)*)\s*[,}]"
 )
 
 
@@ -190,7 +236,10 @@ def _table_entries(text: str, table: str) -> dict[str, set[tuple[str, str]]]:
             re.findall(rf"^#\s*define {macro}\b((?:[^\n]*\\\n)*[^\n]*)", text, re.M)
         ).replace("\\\n", " ")
     entries: dict[str, set[tuple[str, str]]] = {}
-    for entry in _ENTRY.finditer(body):
+    found = list(_ENTRY.finditer(body))
+    if len(found) != len(re.findall(r'\{\s*"\w+"', body)):
+        raise ValueError(f"{table} has an entry this reader cannot parse")
+    for entry in found:
         function = re.findall(r"\w+", entry["target"])[-1]
         flags = re.sub(r"\s", "", entry["flags"])
         entries.setdefault(entry["name"], set()).add((function, flags))
@@ -204,6 +253,10 @@ def _function_bodies(text: str, function: str) -> list[str]:
             rf"^{re.escape(function)}\((?:[^;{{]*?)\)\s*\{{", text, re.M
         )
     ]
+
+
+# How the call finds its receiver. The argument parser does not depend on it.
+_RECEIVER_FLAGS = frozenset({"METH_CLASS", "METH_STATIC", "METH_COEXIST"})
 
 
 def _shape(body: str, flags: str) -> CallShape:
@@ -267,6 +320,15 @@ def _shape_row(shape: CallShape) -> dict:
     return row
 
 
+def _loaded_shape(row: dict) -> CallShape:
+    return CallShape(
+        CallConvention(row["convention"]),
+        row.get("minimum"),
+        row.get("maximum"),
+        tuple(row.get("keywords", ())),
+    )
+
+
 def _capture_release(root: Path, revision: str, wanted: set[str]) -> dict[str, dict]:
     """Each wanted module that the release defines to its parsers."""
     head = _git(root, "rev-parse", "HEAD")
@@ -290,22 +352,67 @@ def _capture_release(root: Path, revision: str, wanted: set[str]) -> dict[str, d
                     source += "\n" + _pinned_text(
                         root, clinic.relative_to(root).as_posix(), blobs
                     )
-                functions = {}
-                for name, variants in sorted(_table_entries(source, table).items()):
-                    shapes = {
-                        _shape(body, flags)
-                        for function, flags in variants
-                        for body in _function_bodies(source, function)
-                    } or {CallShape(CallConvention.OWN_TEXT)}
-                    functions[name] = [
-                        _shape_row(shape) for shape in sorted(shapes, key=repr)
-                    ]
                 modules[module] = {
                     "revision": revision,
                     "blobs": blobs,
-                    "functions": functions,
+                    "functions": _functions(source, table),
                 }
+    for path in sorted((root / "Objects").glob("*.c")) + [
+        root / "Python/bltinmodule.c"
+    ]:
+        types = _type_methods(_without_comments(path.read_text(encoding="utf-8")))
+        types = {
+            receipt: table
+            for name, table in types.items()
+            if (receipt := type_receipt(name)) in wanted
+        }
+        if not types:
+            continue
+        blobs = {}
+        source = _pinned_text(root, path.relative_to(root).as_posix(), blobs)
+        clinic = path.parent / "clinic" / f"{path.name}.h"
+        if clinic.is_file():
+            source += "\n" + _pinned_text(
+                root, clinic.relative_to(root).as_posix(), blobs
+            )
+        for receipt, table in types.items():
+            if receipt in modules:
+                raise ValueError(f"two C definitions of {receipt}")
+            modules[receipt] = {
+                "revision": revision,
+                "blobs": blobs,
+                "functions": _functions(source, table),
+            }
     return modules
+
+
+def type_receipt(c_type: str) -> str:
+    """The receipt that holds the methods of a builtin type."""
+    return f"builtins.{c_type}"
+
+
+def _functions(source: str, table: str) -> dict[str, list[dict]]:
+    functions = {}
+    for name, variants in sorted(_table_entries(source, table).items()):
+        shapes = set()
+        for function, flags in variants:
+            parser = "|".join(
+                flag for flag in flags.split("|") if flag not in _RECEIVER_FLAGS
+            )
+            # These two need no body: the interpreter counts the arguments.
+            bodies = (
+                [""]
+                if parser in ("METH_NOARGS", "METH_O")
+                else _function_bodies(source, function)
+            )
+            shapes |= {_shape(body, parser) for body in bodies}
+        functions[name] = [
+            _shape_row(shape)
+            for shape in sorted(
+                shapes or {CallShape(CallConvention.OWN_TEXT)}, key=repr
+            )
+        ]
+    return functions
 
 
 def render(module: str, releases: Mapping[str, dict]) -> str:
@@ -339,6 +446,7 @@ def capture(roots: list[Path], modules: list[str]) -> dict[Path, str]:
     wanted = {path.stem for path in RECEIPTS.glob("*.json")} | set(modules)
     for release in pins:
         wanted |= {row[0] for row in public_rows(_minor(release)).values()}
+    wanted |= {type_receipt(c_type) for c_type in load_builtin_type_names().values()}
     releases: dict[str, dict[str, dict]] = {}
     for root in roots:
         source = tags.get(root.name)
@@ -394,12 +502,7 @@ def load_conventions() -> Mapping[str, Mapping[str, CallConvention | None]]:
                 problems.append(f"{module} on {release} has no capture")
                 continue
             shapes = [
-                CallShape(
-                    CallConvention(row["convention"]),
-                    row.get("minimum"),
-                    row.get("maximum"),
-                    tuple(row.get("keywords", ())),
-                )
+                _loaded_shape(row)
                 for row in captured[module]["functions"].get(name, ())
             ]
             if len({shape.convention for shape in shapes}) != 1 or not any(
@@ -415,6 +518,26 @@ def load_conventions() -> Mapping[str, Mapping[str, CallConvention | None]]:
         raise ValueError(
             "declared signatures that CPython does not have:\n" + "\n".join(problems)
         )
+    return result
+
+
+def load_method_shapes() -> dict[str, dict[str, dict[str, CallShape | None]]]:
+    """Runtime class field to method to release to shape.
+
+    None: a C function that writes its own text, or two preprocessor variants
+    that differ. A release without a capture has no entry.
+    """
+    result: dict[str, dict[str, dict[str, CallShape | None]]] = {}
+    for release, captured in load_receipts().items():
+        for field, c_type in load_builtin_type_names().items():
+            receipt = captured.get(type_receipt(c_type))
+            for name, rows in (receipt or {"functions": {}})["functions"].items():
+                shape = _loaded_shape(rows[0]) if len(rows) == 1 else None
+                if shape and shape.convention is CallConvention.OWN_TEXT:
+                    shape = None
+                result.setdefault(field, {}).setdefault(name, {})[release] = shape
+    if absent := load_builtin_type_names().keys() - result.keys():
+        raise ValueError(f"no captured methods of {sorted(absent)}")
     return result
 
 

@@ -1154,6 +1154,140 @@ pub(crate) unsafe fn admit_native_call(
     }
 }
 
+/// `owner.name` as the C parser spells it: a bound call reports the type of
+/// its receiver, an explicit descriptor its declaring class.
+unsafe fn native_method_error_name(
+    py: &PyToken<'_>,
+    function: *mut u8,
+    receiver_origin: crate::call::bind::ReceiverOrigin,
+    receiver: Option<u64>,
+) -> Result<Vec<u8>, ()> {
+    unsafe {
+        let owner = match receiver_origin {
+            crate::call::bind::ReceiverOrigin::Explicit => NativeDescriptorReceiver::borrowed(
+                Field::Owner
+                    .load(function)
+                    .unwrap_or(MoltObject::none().bits()),
+            ),
+            crate::call::bind::ReceiverOrigin::Bound => {
+                let Some(receiver) = receiver else {
+                    raise_exception::<()>(
+                        py,
+                        BuiltinExc::SystemError,
+                        "bound native call has no receiver",
+                    );
+                    return Err(());
+                };
+                let class = match crate::object::class_layout::real_type_bits(py, receiver) {
+                    Ok(class) => class,
+                    Err(()) => {
+                        crate::cpython_abi_hooks::propagate_native_failure(
+                            py,
+                            "native receiver type",
+                        );
+                        return Err(());
+                    }
+                };
+                NativeDescriptorReceiver::owned_type(py, class)
+            }
+        };
+        let mut message = match owner_qualname_bytes(py, owner.bits()) {
+            Ok(name) => name,
+            Err(()) => return Err(()),
+        };
+        let Some(name) = native_callable_name(function) else {
+            raise_exception::<()>(py, BuiltinExc::SystemError, "native descriptor has no name");
+            return Err(());
+        };
+        message.push(b'.');
+        message.extend_from_slice(&name);
+        Ok(message)
+    }
+}
+
+/// Raise the pinned C parser's error when a builtin method rejects the number
+/// of arguments. `positional` starts with the receiver. False means that this
+/// count is accepted, or that no captured parser states it.
+pub(crate) unsafe fn reject_native_argument_count(
+    py: &PyToken<'_>,
+    function: *mut u8,
+    receiver_origin: crate::call::bind::ReceiverOrigin,
+    positional: &[u64],
+) -> bool {
+    use crate::intrinsics::public_objects_generated::{MethodArguments, method_arguments};
+    unsafe {
+        if !matches!(
+            NativeCallableKind::from_class(py, object_class_bits(function)),
+            Some(NativeCallableKind::MethodDescriptor | NativeCallableKind::ClassMethodDescriptor)
+        ) {
+            return false;
+        }
+        let Some((&receiver, supplied)) = positional.split_first() else {
+            return false;
+        };
+        let (Some(owner), Some(name)) = (
+            Field::Owner.load(function),
+            Field::Name
+                .load(function)
+                .and_then(|bits| crate::NameId::from_bits(py, bits)),
+        ) else {
+            return false;
+        };
+        let given = supplied.len();
+        let Some(accepted) = method_arguments(
+            builtin_classes(py),
+            owner,
+            name,
+            crate::object::ops_sys::runtime_target_minor(py),
+        ) else {
+            return false;
+        };
+        let (minimum, maximum) = match accepted {
+            MethodArguments::NoArguments => (0, 0),
+            MethodArguments::OneObject => (1, 1),
+            MethodArguments::Range(minimum, maximum) => (minimum, maximum),
+        };
+        if (minimum..=maximum).contains(&given) {
+            return false;
+        }
+        let message = if matches!(accepted, MethodArguments::Range(..)) {
+            // `_PyArg_CheckPositional` names the bare method.
+            let (limit, bound) = if minimum == maximum {
+                ("", minimum)
+            } else if given < minimum {
+                ("at least ", minimum)
+            } else {
+                ("at most ", maximum)
+            };
+            let plural = if bound == 1 { "" } else { "s" };
+            format!(
+                "{} expected {limit}{bound} argument{plural}, got {given}",
+                name.as_str()
+            )
+            .into_bytes()
+        } else {
+            let Ok(mut message) =
+                native_method_error_name(py, function, receiver_origin, Some(receiver))
+            else {
+                return true;
+            };
+            let limit = if maximum == 0 {
+                "no arguments"
+            } else {
+                "exactly one argument"
+            };
+            message.extend_from_slice(format!("() takes {limit} ({given} given)").as_bytes());
+            message
+        };
+        crate::builtins::exceptions::raise_exception_bytes::<()>(
+            py,
+            BuiltinExc::TypeError,
+            &message,
+        );
+        true
+    }
+}
+
 /// Fixed native method descriptors whose only ABI slot is the receiver use
 /// CPython's METH_NOARGS contract. Call admission has already validated the
 /// receiver. Preserve boundness separately: a bound subtype reports its own
@@ -1176,44 +1310,11 @@ pub(crate) unsafe fn admit_native_noargs(
         if keyword_count == 0 && positional.len() == 1 {
             return Some(true);
         }
-        let owner = match receiver_origin {
-            crate::call::bind::ReceiverOrigin::Explicit => NativeDescriptorReceiver::borrowed(
-                Field::Owner
-                    .load(function)
-                    .unwrap_or(MoltObject::none().bits()),
-            ),
-            crate::call::bind::ReceiverOrigin::Bound => {
-                let Some(&receiver) = positional.first() else {
-                    raise_exception::<()>(
-                        py,
-                        BuiltinExc::SystemError,
-                        "bound native call has no receiver",
-                    );
-                    return Some(false);
-                };
-                let class = match crate::object::class_layout::real_type_bits(py, receiver) {
-                    Ok(class) => class,
-                    Err(()) => {
-                        crate::cpython_abi_hooks::propagate_native_failure(
-                            py,
-                            "native receiver type",
-                        );
-                        return Some(false);
-                    }
-                };
-                NativeDescriptorReceiver::owned_type(py, class)
-            }
-        };
-        let mut message = match owner_qualname_bytes(py, owner.bits()) {
-            Ok(name) => name,
-            Err(()) => return Some(false),
-        };
-        let Some(name) = native_callable_name(function) else {
-            raise_exception::<()>(py, BuiltinExc::SystemError, "native descriptor has no name");
+        let Ok(mut message) =
+            native_method_error_name(py, function, receiver_origin, positional.first().copied())
+        else {
             return Some(false);
         };
-        message.push(b'.');
-        message.extend_from_slice(&name);
         if keyword_count != 0 {
             message.extend_from_slice(b"() takes no keyword arguments");
         } else {

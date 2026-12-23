@@ -1,0 +1,13 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.classmethod",
+ "releases": {
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/funcobject.c.h": "fec743146466a45e3003d1549f66d21d1c3ffccf", "Objects/funcobject.c": "9cac2e77845a4f895202725eb86c80108efdf365"},
+   "functions": {
+    "__class_getitem__": [{"convention": "one_object"}]
+   }
+  }
+ }
+}

@@ -1,0 +1,17 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.code",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/clinic/codeobject.c.h": "1034627edd75747c28662c5bedaab703d6aadacf", "Objects/codeobject.c": "6f7b8b54dcfa3c911bd30bc4c10b28e5362acc8a"},
+   "functions": {
+    "__sizeof__": [{"convention": "no_arguments"}],
+    "_varname_from_oparg": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["oparg"]}],
+    "co_lines": [{"convention": "no_arguments"}],
+    "co_positions": [{"convention": "no_arguments"}],
+    "replace": [{"convention": "keywords", "minimum": 0, "maximum": 0, "keywords": ["co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals", "co_stacksize", "co_flags", "co_firstlineno", "co_code", "co_consts", "co_names", "co_varnames", "co_freevars", "co_cellvars", "co_filename", "co_name", "co_qualname", "co_linetable", "co_exceptiontable"]}]
+   }
+  }
+ }
+}
