@@ -139,7 +139,7 @@ impl ExecutionHost for Heap<'_> {
         }
         Ok(match op.opcode {
             OpCode::ObjectAllocPlanned => Effect::One(self.allocate(true, &[])),
-            OpCode::Call => Effect::One(self.call(args)),
+            OpCode::Call => Effect::One(self.call(&args[1..])),
             OpCode::Is => Effect::One(Word::Constant(ConstVal::Bool(match (&args[0], &args[1]) {
                 (Word::Object(a), Word::Object(b)) => a == b,
                 (Word::Constant(a), Word::Constant(b)) => a == b,
@@ -201,6 +201,7 @@ struct Writer {
     ops: Vec<TirOp>,
     chosen: HashSet<ValueId>,
     class: ValueId,
+    callable: ValueId,
 }
 
 impl Writer {
@@ -220,8 +221,10 @@ impl Writer {
             ops: Vec::new(),
             chosen: HashSet::default(),
             class: ValueId(0),
+            callable: ValueId(0),
         };
         writer.class = writer.none();
+        writer.callable = writer.none();
         writer
     }
 
@@ -279,9 +282,13 @@ impl Writer {
         value
     }
 
+    /// A call the pass knows nothing of: the first operand is the callable.
     fn call(&mut self, args: Vec<ValueId>) {
         let value = self.value(TirType::DynBox);
-        self.ops.push(op(OpCode::Call, args, vec![value]));
+        let operands = std::iter::once(self.callable).chain(args).collect();
+        let mut call = op(OpCode::Call, operands, vec![value]);
+        call.origin = Some(OpKind::CallFunc);
+        self.ops.push(call);
     }
 
     /// End the open block and open `next`.
@@ -337,20 +344,22 @@ impl Writer {
         let before = self.func;
         let mut after = before.clone();
         run_recording(&mut after);
-        if after == before {
-            return false;
-        }
         // Every outcome of a few choices, else a sample.
         let all = 2 * self.chosen.len() <= 6;
         for run in 0..64 {
             let choices = if all { run } else { mix(run) };
-            assert_eq!(
-                calls(&before, &self.chosen, choices),
-                calls(&after, &self.chosen, choices),
-                "{title}, choices {choices:b}\n{before:#?}\n{after:#?}"
-            );
+            // The input runs even when the pass left it alone: a body the
+            // interpreter cannot run proves nothing.
+            let expected = calls(&before, &self.chosen, choices);
+            if after != before {
+                assert_eq!(
+                    calls(&after, &self.chosen, choices),
+                    expected,
+                    "{title}, choices {choices:b}\n{before:#?}\n{after:#?}"
+                );
+            }
         }
-        true
+        after != before
     }
 }
 
