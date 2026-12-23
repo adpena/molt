@@ -6730,6 +6730,22 @@ def test_landing_gate_memory_uses_its_own_envelope(tmp_path: Path) -> None:
         pytest=True,
     )
     cargo = SelectedGate(("cargo", "check"), ("cargo",))
+    from tools import trunk_landing
+    from tools.molt_dev_policy import LandingMode, changed_differential_gate
+
+    side = changed_differential_gate(
+        ["tests/differential/basic/hello.py"], LandingMode.PRESUBMIT
+    )
+    minimum = molt_dev_gates._gate_work_demand(side, tmp_path, 1).memory_for(1)
+    assert minimum == molt_dev_gates.NATIVE_SHARD_BYTES
+    small = trunk_landing.FarmState(90 << 30, 24, 0, 24 << 30, 24 << 30, (), 0)
+    large = trunk_landing.FarmState(90 << 30, 24, 0, 94 << 30, 94 << 30, (), 0)
+    assert not small.fits_comparison(16 << 30)
+    assert not small.fits_comparison(minimum)
+    assert large.fits_comparison(16 << 30)
+    pressured = trunk_landing.FarmState(90 << 30, 24, 0, 94 << 30, 24 << 30, (), 0)
+    assert not pressured.fits_comparison(16 << 30)
+    assert small.fits_comparison(2 << 30)
     testing = molt_dev_gates._gate_work_demand(tests, tmp_path, 6)
     building = molt_dev_gates._gate_work_demand(cargo, tmp_path, 6)
     assert (testing.cpus, testing.bytes_per_cpu) == (6, int(6.25 * 1024**3))
@@ -13850,6 +13866,15 @@ profile = "portability"
         trunk_landing.place_run(
             tmp_path, FarmPurpose.PRECHECK, [x86], config=config, replay_host="guest"
         )
+    # A product that has won a slot but is still preparing its workspace
+    # excludes a precheck before its first batch grant exists (landing 26).
+    states["guest"] = replace(roomy, holders=(FarmPurpose.EXEC,))
+    selected, report = trunk_landing.place_run(
+        tmp_path, FarmPurpose.PRECHECK, [anywhere], config=config
+    )
+    assert selected == "gate"
+    assert report["candidates"]["guest"]["wait_resources"]
+    states["guest"] = roomy
     states["gate"] = replace(tight, busy_slots=(0,))
     with pytest.raises(
         trunk_landing.FarmHeld,

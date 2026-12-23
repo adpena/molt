@@ -1008,6 +1008,10 @@ def _gate_work_demand(
 
     uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
     floor = LOCAL_CARGO_GATE_BYTES if uses_cargo else 0
+    # A changed-program differential owns the same compiler tree as a
+    # corpus shard even though its command requests just one job.
+    if gate.changed_differential:
+        floor = max(floor, NATIVE_SHARD_BYTES)
     if observation is not None:
         floor = max(floor, observation.budget_bytes)
     if gate.native_corpus:

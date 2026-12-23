@@ -704,6 +704,52 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     _release_file_lock(second.lock)
     _release_file_lock(third.lock)
 
+    # A live product grant cannot leave a queued precheck holding a slot.
+    admission = trunk_loop.WorkerAdmission(tmp_path / "work", 1, 1)
+    with host_capacity.host_work_slot(
+        admission.work_dir,
+        label="product",
+        work=host_capacity.HostWorkClass.DEVELOPMENT,
+        demand=host_capacity.Demand(1, 1),
+        say=lambda _: None,
+    ):
+        with pytest.raises(FileLockTimeout):
+            trunk_loop._acquire_worker_slot(
+                tmp_path,
+                locks,
+                numbered=True,
+                purpose=cross_run.FarmPurpose.PRECHECK,
+                arrival_ns=50,
+                admission=admission,
+            )
+        for path in locks:
+            free = _try_acquire_file_lock(path)
+            assert free is not None
+            _release_file_lock(free)
+    trial = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        numbered=True,
+        purpose=cross_run.FarmPurpose.PRECHECK,
+        arrival_ns=50,
+        admission=admission,
+    )
+    try:
+        assert locks[0].read_text().startswith("precheck ")
+        # The opposite arrival order must also refuse, even before the
+        # precheck's first lease. The second numbered slot remains free.
+        with pytest.raises(FileLockTimeout):
+            trunk_loop._acquire_worker_slot(
+                tmp_path,
+                locks,
+                numbered=True,
+                purpose=cross_run.FarmPurpose.EXEC,
+                arrival_ns=60,
+                admission=admission,
+            )
+    finally:
+        _release_file_lock(trial.lock)
+
 
 @pytest.mark.parametrize("proactive", [True, False])
 def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing(
@@ -1471,6 +1517,7 @@ def test_prepare_checkouts_batches_git_and_stops_on_failure(
 def test_cancel_requires_the_owned_service_before_sending_a_stop(
     tmp_path: Path,
     admit_already_closed: bool,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     import shlex
 
@@ -1496,8 +1543,8 @@ def test_cancel_requires_the_owned_service_before_sending_a_stop(
     )
     executable.chmod(0o755)
 
-    class Transport:
-        def shell_command(self, script: str, *, timeout: int) -> str:
+    class Transport(cross_run.SSHTransport):
+        def shell_command(self, script: str, *, timeout: int = 60) -> str:
             return run_custody_subject_process(
                 ["/bin/sh", "-c", script],
                 capture_output=True,
@@ -1517,8 +1564,33 @@ def test_cancel_requires_the_owned_service_before_sending_a_stop(
         transport="ssh",
         os=cross_run.HostOS.LINUX,
     )
-    transport = Transport()
+    transport = Transport(host)
+    transport.execution_dir = str(stage)
     record = {"stage": str(stage), "nonce": nonce}
+    description.write_text("active", encoding="ascii")
+    notice = "farm wait: trunk-worker.queue for trunk-worker.lock (exec pid 42)"
+    log = stage / "worker.log"
+    log.write_text(notice + "\n", encoding="ascii")
+    assert trunk_loop.observe_farm_service(transport, str(stage), wait_s=0) == (
+        True,
+        None,
+    )
+    assert notice in capsys.readouterr().out
+    (stage / "landing").mkdir()
+    run_log = stage / "landing/run.log"
+    line = "host-work: precheck waits for product (pid 42) on development.queue"
+    run_log.write_text(line + "\n", encoding="ascii")
+    assert trunk_loop.observe_farm_service(transport, str(stage), wait_s=0) == (
+        True,
+        None,
+    )
+    assert line in capsys.readouterr().out
+    run_log.write_text(line + "\nstarted gate\n", encoding="ascii")
+    assert trunk_loop.observe_farm_service(transport, str(stage), wait_s=0) == (
+        True,
+        None,
+    )
+    assert not capsys.readouterr().out
     description.write_text("ambiguous service", encoding="ascii")
     with pytest.raises(subprocess.CalledProcessError):
         trunk_loop.stop_farm_service(

@@ -56,7 +56,7 @@ from tools.trunk_loop import RunLimit as RunLimit  # noqa: E402
 
 if TYPE_CHECKING:
     from molt.disk_capacity import BatchReservation
-    from molt.host_capacity import Lease
+    from molt.host_capacity import HostBudget, Lease
     from tools.molt_dev_gates import GateRuntime
 
 SCHEMA = "molt.remote-landing.v2"
@@ -125,6 +125,26 @@ class FarmState:
     leases: tuple[Lease, ...] = ()
     used_bytes: int = 0
     integration_holder: str | None = None
+
+    def budget(self) -> HostBudget:
+        from molt.host_capacity import HostBudget, reserve_bytes
+
+        reserve = reserve_bytes(self.memory_bytes)
+        return HostBudget(
+            self.cpus,
+            max(0, self.memory_bytes - reserve),
+            max(0, self.available_bytes - reserve),
+        )
+
+    def fits_comparison(self, minimum: int) -> bool:
+        """Simulate both arms at their largest one-worker phase, including live peers."""
+        from molt.host_capacity import Demand, HostWorkClass, Lease, admit
+
+        # One projection charges both arms against the same free-memory
+        # sample. Two successive probes would count that sample twice.
+        demand = Demand(2, max(1, minimum), minimum_cpus=1)
+        grant = admit(self.budget(), demand, self.leases, work=HostWorkClass.TRY_RUN)
+        return isinstance(grant, Lease) and grant.cpus == 2
 
     def protects_postsubmit(self) -> bool:
         # A live run can outlast the inventory that placed it. Only a
@@ -267,26 +287,29 @@ def placement_score(
     cpus: int,
 ) -> tuple[int, ...]:
     """Prefer immediate admission, then less contention. Name breaks ties."""
-    from molt.host_capacity import Demand, HostBudget, Refusal, admit, reserve_bytes
+    from molt.host_capacity import Demand, Refusal, admit
 
     occupied = len(state.busy_slots) if numbered else 0
     queued = state.queued if numbered else 0
     blocked = int(occupied >= host.max_workers or queued > 0)
     wait_integration = int(purpose.integration and state.integration_holder is not None)
     short = int(state.free_bytes < floor)
-    reserve = reserve_bytes(state.memory_bytes)
-    budget = HostBudget(
-        state.cpus,
-        max(0, state.memory_bytes - reserve),
-        max(0, state.available_bytes - reserve),
-    )
+    budget = state.budget()
     # The largest minimum is the phase every viable host must admit.
     grant = (
         admit(budget, Demand(1, memory), state.leases, work=purpose.work_class)
         if memory
         else None
     )
-    pressure = isinstance(grant, Refusal)
+    # A service owns its workspace before the first gate publishes a lease.
+    # Do not pin a pair to a host whose other slot already excludes it.
+    pressure = isinstance(grant, Refusal) or (
+        not purpose.integration
+        and any(
+            purpose.work_class.conflicts_with(peer.work_class if peer else None)
+            for peer in state.holders
+        )
+    )
     # Compare occupied fractions in thousandths. A large build can fit
     # both hosts yet leave too little room for its parallel reader phases.
     # The lease already accounts for the lesser of free and uncommitted RAM.
@@ -537,6 +560,7 @@ def place_run(
                     below_floor=True,
                 )
                 continue
+            observed: tuple[GateObservation | None, ...] = (None,) * len(gates)
             if gates and demand.builds:
                 observed = _observations(
                     repo, gates, purpose, _farm_history(repo, host.name, commit)
@@ -587,7 +611,10 @@ def place_run(
                     backing = host.wsl_disk_gb * 1024**3 - state.used_bytes - growth
             # Peak minimum of independent phases. Actual groups size to
             # the live worker lease, including the pytest worker limit.
-            work = [_gate_work_demand(g, repo, 1) for g in gates]
+            work = [
+                _gate_work_demand(g, repo, 1, seen)
+                for g, seen in zip(gates, observed, strict=True)
+            ]
             memory = max((w.memory_for(1) for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
             try:
@@ -610,6 +637,11 @@ def place_run(
                 asdict(state),
                 backing_margin=backing,
                 minimum_memory=memory,
+                parallel_comparison=(
+                    purpose is FarmPurpose.PRECHECK
+                    and host.max_workers - len(state.busy_slots) >= 2
+                    and state.fits_comparison(memory)
+                ),
                 minimum_cpus=cpus,
                 growth_bytes=growth,
                 reclaim_first=bool(score[0]),

@@ -899,7 +899,7 @@ def precheck_landing(
                                 else None
                             )
                             if request is PrecheckMode.REPAIR and not approved_tests:
-                                host, _ = place_when_free(
+                                host, placement = place_when_free(
                                     controller_repo,
                                     FarmPurpose.PRECHECK,
                                     group,
@@ -908,7 +908,16 @@ def precheck_landing(
                                 )
                                 parts = independent_replay(git, base, head, group)
                                 if parts:
-                                    parents.append(pool.submit(parent, parts, host))
+                                    if placement["candidates"][host][
+                                        "parallel_comparison"
+                                    ]:
+                                        parents.append(pool.submit(parent, parts, host))
+                                    else:
+                                        # The verdict owner replays uncovered parts in
+                                        # the original cell after the candidate closes.
+                                        _say(
+                                            f"    {host}: serial comparison, two peak phases do not fit concurrently"
+                                        )
                             jobs[pool.submit(candidate, group, host)] = group
                         for job in as_completed([*jobs, *parents]):
                             job.result()

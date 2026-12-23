@@ -150,11 +150,17 @@ The inventory declares eligible execution purposes. The planner supplies
 effects before [placement](host_capacity.md#farm-placement-and-admission).
 Landing and precheck have rank zero, postsubmit one, worker proofs two
 and measurements three. Tickets sort by arrival plus one minute per
-rank, then actual arrival. Numbered worker slots also charge estimated
-work seconds before breaking ties. Use the sum of the latest passing
+rank, then actual arrival. Numbered worker slots charge estimated work
+seconds except for prechecks. A short product must not split a queued
+comparison pair by overtaking the second arm. Use the sum of the latest passing
 durations on that host, from the same keys that order the gates. For
 unmeasured work, `trunk_landing.py exec` and `trunk_loop.py run` accept
 `--expected-seconds`. A producer sends a duration only when known. The worker charges zero for an absent estimate.
+Before starting an independent base comparison, project both arms at
+the largest one-worker phase, including live grants and reserved memory.
+Changed native comparisons use the same compiler demand as a corpus shard.
+If both arms cannot fit, the verdict owner replays the uncovered base gates
+on the same host after the candidate closes. Each batch still needs its own grant.
 No new arrival can pass an older job after its priority window. A running
 job keeps its grant. The numbered lock budgets concurrent
 builds. The [host capacity transition table](host_capacity.md#farm-placement-and-admission)
