@@ -5,6 +5,7 @@ import inspect
 import json
 import os
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,12 @@ from molt.cli.build_request import BuildRequest
 from molt.cli.config_resolution import _select_capability_input
 
 from tests.cli.process_guard import run_cli_test_process
+
+
+def _build(request: BuildRequest) -> int:
+    """The default build and its cache budget, in the order `main` runs them."""
+    with ExitStack() as after_recording:
+        return entrypoint._build_then_budget(after_recording)(request)
 
 
 @pytest.mark.parametrize(
@@ -145,7 +152,7 @@ def test_dispatcher_leaves_maintenance_to_build_scope(monkeypatch, returncode):
     monkeypatch.setattr(build_command, "build", build)
     monkeypatch.setattr(dx, "collect_checkout_state_after_result", collect)
     assert (
-        entrypoint._build(BuildRequest(file_path="app.py", cache=False)) == returncode
+        _build(BuildRequest(file_path="app.py", cache=False)) == returncode
     )
     assert order == ["returned"]
 
@@ -469,13 +476,13 @@ def test_cli_build_applies_the_cache_budget_to_its_cache_once_a_day(
     monkeypatch.setattr(build_command, "build", lambda _request: returncode)
     request = BuildRequest(file_path="app.py", cache_dir=str(cache))
 
-    assert entrypoint._build(request) == 1
-    assert entrypoint._build(BuildRequest(file_path="app.py", cache=False)) == 1
+    assert _build(request) == 1
+    assert _build(BuildRequest(file_path="app.py", cache=False)) == 1
     assert entry.exists()
     returncode = 0
-    assert entrypoint._build(BuildRequest(file_path="app.py", cache=False)) == 0
+    assert _build(BuildRequest(file_path="app.py", cache=False)) == 0
     monkeypatch.setenv("MOLT_CACHE_PRUNE", "0")
-    assert entrypoint._build(request) == 0
+    assert _build(request) == 0
     assert entry.exists()
 
     monkeypatch.delenv("MOLT_CACHE_PRUNE")
@@ -484,7 +491,7 @@ def test_cli_build_applies_the_cache_budget_to_its_cache_once_a_day(
         "automatic_retention",
         lambda *_args, **_kwargs: pytest.fail("installed compile ran retention inline"),
     )
-    assert entrypoint._build(request) == 0
+    assert _build(request) == 0
     log = cache / "logs" / "cache_retention" / "automatic" / "prune-initial.log"
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and not log.read_text(encoding="utf-8").endswith(
@@ -500,7 +507,7 @@ def test_cli_build_applies_the_cache_budget_to_its_cache_once_a_day(
         pytest.fail("a build within a day of the last sweep must not sweep")
 
     monkeypatch.setattr(cache_eviction, "schedule_installed_retention", no_second_sweep)
-    assert entrypoint._build(request) == 0
+    assert _build(request) == 0
     assert entry.exists()
 
 
@@ -530,9 +537,11 @@ def test_source_build_dispatches_retention_without_inventory(tmp_path, monkeypat
     monkeypatch.setattr(build_command, "build", lambda _request: 0)
     monkeypatch.setenv("MOLT_CACHE_MAX_GB", "0")
     monkeypatch.delenv("MOLT_CACHE_PRUNE", raising=False)
-    assert (
-        entrypoint._build(BuildRequest(file_path="app.py", cache_dir=str(cache))) == 0
-    )
+    with ExitStack() as after_recording:
+        build = entrypoint._build_then_budget(after_recording)
+        assert build(BuildRequest(file_path="app.py", cache_dir=str(cache))) == 0
+        # The budget waits until every recording scope of the command closed.
+        assert seen == []
     assert seen == ["0"] and entry.exists()
 
 
