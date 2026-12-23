@@ -54,7 +54,9 @@
 //!    pass. The field values are exact builtin scalars or quiet instances, so
 //!    their release time is unobservable (fact 1). A lifetime boundary of a
 //!    field value would end that reference while the virtual object still
-//!    holds the value, so it goes too.
+//!    holds the value, so it goes too. A field value that borrows another
+//!    owner's reference is read only while that borrow lasts, or the
+//!    candidate is refused (`held_borrows`).
 //! 3. Frame state: a reader sees the object a write materializes from the
 //!    field values the eager object held at that point, or `None` where the
 //!    binding held `None`.
@@ -80,8 +82,11 @@ use crate::tir::values::{TirValue, ValueId};
 
 use super::PassStats;
 
+mod held_borrows;
 #[cfg(test)]
 mod tests;
+
+use held_borrows::HeldBorrow;
 
 /// One field word's value at a program point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,6 +360,21 @@ struct Plan {
     publication: PublicationPlan,
 }
 
+impl Plan {
+    /// The values the virtual object holds, each as its field names it.
+    fn held_values(&self) -> HashSet<ValueId> {
+        self.fields_at
+            .values()
+            .chain(self.edge_fields.values().flatten())
+            .flat_map(BTreeMap::values)
+            .filter_map(|field| match field {
+                Field::Value(value) => Some(*value),
+                Field::Missing => None,
+            })
+            .collect()
+    }
+}
+
 /// Why the pass leaves an allocation on the heap: the fact it lacks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EscapeRefusal {
@@ -395,6 +415,12 @@ pub enum EscapeRefusal {
     ReaderObjectUnknown,
     ClassUndefined,
     WriteObjectUnknown,
+    /// A block that no path reaches names the object: the rewrite, which
+    /// follows the paths, would leave that name without a value.
+    NamedOffEveryPath,
+    /// The object holds a value that it borrows, and the borrow may end
+    /// before a deferred read of the field.
+    FieldBorrowEnds,
 }
 
 impl std::fmt::Display for EscapeRefusal {
@@ -441,6 +467,10 @@ impl std::fmt::Display for EscapeRefusal {
             Self::ReaderObjectUnknown => "a reader's object is not known here",
             Self::ClassUndefined => "the class has no definition",
             Self::WriteObjectUnknown => "a write's object is not known here",
+            Self::NamedOffEveryPath => "a block that no path reaches names the object",
+            Self::FieldBorrowEnds => {
+                "a field holds a borrowed value that may end before a deferred read"
+            }
         })
     }
 }
@@ -499,53 +529,81 @@ pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStat
 pub fn run_recording(func: &mut TirFunction) -> (PassStats, Vec<DeclinedSite>) {
     let mut stats = PassStats::default();
     let mut refused: BTreeMap<(BlockId, usize), EscapeRefusal> = BTreeMap::new();
-    // The objects this pass's own materializations make: each sits where an
-    // escape or a write needs it, so it is never a candidate again.
-    let mut made: HashSet<ValueId> = HashSet::default();
+    // The objects still to try: each rewrite takes one out, so the rounds
+    // end. This pass's own materializations never enter: each sits where an
+    // escape or a write needs it.
+    let mut open: Option<HashSet<ValueId>> = None;
     loop {
         let facts = BodyFacts::of(func);
-        let candidates: Vec<(BlockId, usize)> = candidate_sites(func)
-            .into_iter()
-            .filter(|(site, object)| !refused.contains_key(site) && !made.contains(object))
-            .map(|(site, _)| site)
-            .collect();
-        let Some(plan) = candidates
-            .into_iter()
-            .find_map(|site| match plan(func, &facts, site) {
-                Ok(plan) => Some(plan),
+        let candidates = candidate_sites(func, &facts.executable);
+        let open = open.get_or_insert_with(|| candidates.iter().map(|&(_, root)| root).collect());
+        // Positions moved: plan again from the rewritten body.
+        refused.clear();
+        let mut rewrote = false;
+        for (site, root) in candidates {
+            if !open.contains(&root) {
+                continue;
+            }
+            match plan(func, &facts, site).and_then(|plan| rewrite(func, plan, &mut stats)) {
+                Ok(()) => {
+                    assert!(
+                        !allocates(func, root),
+                        "partial escape left {root:?} of {} allocated after its rewrite",
+                        func.name
+                    );
+                    open.remove(&root);
+                    rewrote = true;
+                    break;
+                }
                 Err(refusal) => {
                     refused.insert(site, refusal);
-                    None
                 }
-            })
-        else {
+            }
+        }
+        if !rewrote {
             let unproven = unproven_sites(func).map(|site| (site, EscapeRefusal::NotQuiet));
             refused.extend(unproven);
             let declined = refused
                 .into_iter()
                 .map(|(site, refusal)| DeclinedSite { site, refusal });
             return (stats, declined.collect());
-        };
-        let before: HashSet<ValueId> = candidate_sites(func)
-            .into_iter()
-            .map(|(_, object)| object)
-            .collect();
-        apply(func, plan, &mut stats);
-        made.extend(
-            candidate_sites(func)
-                .into_iter()
-                .map(|(_, object)| object)
-                .filter(|object| !before.contains(object)),
-        );
-        // Positions moved: plan again from the rewritten body.
-        refused.clear();
+        }
     }
+}
+
+/// Whether an operation of `func` makes `root`.
+fn allocates(func: &TirFunction, root: ValueId) -> bool {
+    func.blocks()
+        .flat_map(|block| &block.ops)
+        .any(|op| op.results.contains(&root))
+}
+
+/// Apply `plan`, unless a field borrows a value that may end before a
+/// deferred read of it: the body is then as before.
+fn rewrite(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) -> Result<(), EscapeRefusal> {
+    match held_borrows::held_borrow(func, &plan.held_values()) {
+        HeldBorrow::Lasts => apply(func, plan, stats),
+        HeldBorrow::MayEnd => return Err(EscapeRefusal::FieldBorrowEnds),
+        // The deferred reads and the slot's writes are those of the rewritten
+        // body, so the check that drop insertion makes judges that body.
+        HeldBorrow::HomeView => {
+            let before = (func.clone(), stats.clone());
+            apply(func, plan, stats);
+            if held_borrows::reads_expired_view(func) {
+                (*func, *stats) = before;
+                return Err(EscapeRefusal::FieldBorrowEnds);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What every candidate of one body reads. Built once per rewrite of the
 /// body: a candidate then reads only its own web's edges and uses.
 struct BodyFacts {
     has_handlers: bool,
+    /// The blocks a path from the entry reaches.
+    executable: HashSet<BlockId>,
     labels: HashMap<i64, BlockId>,
     /// Each value's object, through copies and home-store views.
     object_of: HashMap<ValueId, ValueId>,
@@ -643,6 +701,9 @@ impl BodyFacts {
         }
         Self {
             has_handlers: func.has_exception_handlers(),
+            executable: crate::tir::dominators::executable_reverse_postorder(func)
+                .into_iter()
+                .collect(),
             labels: crate::tir::dominators::exception_label_to_block(func),
             nones,
             param_site,
@@ -667,9 +728,13 @@ fn unproven_sites(func: &TirFunction) -> impl Iterator<Item = (BlockId, usize)> 
 }
 
 /// Every candidate allocation (a quiet planned instance or fresh container)
-/// with the object it makes.
-fn candidate_sites(func: &TirFunction) -> Vec<((BlockId, usize), ValueId)> {
+/// that a path reaches, with the object it makes.
+fn candidate_sites(
+    func: &TirFunction,
+    executable: &HashSet<BlockId>,
+) -> Vec<((BlockId, usize), ValueId)> {
     func.block_entries()
+        .filter(|(bid, _)| executable.contains(bid))
         .flat_map(|(bid, block)| {
             block
                 .ops
@@ -806,6 +871,9 @@ fn plan(
         .copied()
         .collect();
     for (bid, index) in sites {
+        if !facts.executable.contains(&bid) {
+            return Err(EscapeRefusal::NamedOffEveryPath);
+        }
         let block = func.block(bid);
         if let Some(op) = block.ops.get(index) {
             if let Some((target, offset)) = op.plain_typed_slot_store() {
@@ -1634,16 +1702,9 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     }
     // The values the virtual object holds, under any name (invariant 2).
     let held_values: HashSet<ValueId> = plan
-        .fields_at
-        .values()
-        .chain(plan.edge_fields.values().flatten())
-        .flat_map(BTreeMap::values)
-        .filter_map(|field| match field {
-            Field::Value(value) => {
-                Some(super::value_identity::resolve_copy(&plan.object_of, *value))
-            }
-            Field::Missing => None,
-        })
+        .held_values()
+        .into_iter()
+        .map(|value| super::value_identity::resolve_copy(&plan.object_of, value))
         .collect();
     let held = |value: ValueId| {
         held_values.contains(&super::value_identity::resolve_copy(&plan.object_of, value))
