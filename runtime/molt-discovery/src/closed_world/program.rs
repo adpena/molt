@@ -488,6 +488,7 @@ impl ProgramSource {
             foreign_writes_builtins: true,
             target_minor: self.target().minor(),
             target_sys_platform: platform,
+            imported_as: None,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Possible {
