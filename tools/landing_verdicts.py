@@ -13,7 +13,14 @@ import platform
 import tempfile
 import time
 from contextlib import contextmanager
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -321,16 +328,38 @@ def needs_comparison(git: Git, base: str) -> bool:
     )
 
 
-def settled_nodes(units: Iterable[Unit], gate: SelectedGate) -> frozenset[str]:
+def settled_nodes(
+    units: Iterable[Unit],
+    gate: SelectedGate,
+    *,
+    touched: Collection[str] = (),
+    red: Collection[str] = (),
+) -> frozenset[str]:
     """The nodes of ``gate`` whose base result cannot change the verdict.
 
     The candidate passed them, so none is a failure to excuse or a pass to
-    lose. A node that failed in any attempt stays out: it is a candidate
-    failure, and the base must still run it.
+    lose. Three kinds of node still run on the base:
+
+    * every node, when the gate has a candidate failure. The base then
+      replays the whole session, so a base pass that needs a neighbour stays
+      a pass and cannot excuse the failure;
+    * a node of a test file the change ``touched``. A deleted, renamed or
+      newly skipped test loses its pass there, and its neighbours run with it;
+    * a node main's verdict names ``red``. The receipt records a repair only
+      against a failure the base observed.
+
+    What is left: a pass lost in an untouched file, on a node whose base
+    result changes when its neighbours do not run. The landing already takes
+    a test's result alone as its verdict when it retries a failure.
     """
     own = [unit for unit in units if unit.gate == gate]
-    return frozenset(node for unit in own for node in unit.passed_tests).difference(
-        failure.subject for unit in own for failure in unit.failures
+    if any(unit.failures for unit in own):
+        return frozenset()
+    return frozenset(
+        node
+        for unit in own
+        for node in unit.passed_tests
+        if node not in red and node.partition("::")[0] not in touched
     )
 
 
@@ -368,8 +397,9 @@ def _base_parts(
     # deadline. Spread neighboring cases over eight independent closed runs.
     count = 8 if memory > LOCAL_CARGO_GATE_BYTES and cases >= 8 else 1
     skipped = tuple(sorted(settled))
-    if count == 1:
-        # One run is its own partition: no inventory has to hold it stable.
+    if skipped and count == 1:
+        # What is left of one stride is small, and one run is its own
+        # partition: it takes no inventory pass and stores no observation.
         yield replace(
             gate,
             command=argv,
@@ -551,6 +581,7 @@ def compare_selection(
         uncovered_red_failures,
     )
     from tools.molt_dev_precheck import Replay
+    from tools.molt_dev_queue import main_red_failures, queue_paths
 
     deadline = time.monotonic() + remaining_seconds
     if incomplete or remaining_seconds <= 0:
@@ -606,6 +637,12 @@ def compare_selection(
         return changed_test_files(git, base, head, status)
 
     added = set() if approval else changed("A")
+    touched = frozenset(changed("ADM"))
+    red = frozenset(
+        failure.name
+        for failure in main_red_failures(queue_paths(git.repo))
+        if failure.kind is FailureKind.TEST
+    )
     paired_gates: dict[SelectedGate, SelectedGate] = {}
     for gate in trials:
         parent = _parent_gate(gate, programs, added)
@@ -630,9 +667,14 @@ def compare_selection(
                 return Decision(
                     Outcome.UNDECIDED, "candidate lacks pytest worker grant"
                 )
-        for part in _base_parts(
-            parent, git.repo, cases, grant=grant, settled=settled_nodes(after, gate)
-        ):
+        # An owner-approved comparison names tests that must close on each
+        # side, so its base skips nothing.
+        settled = (
+            frozenset()
+            if approval or gate in failed
+            else settled_nodes(after, gate, touched=touched, red=red)
+        )
+        for part in _base_parts(parent, git.repo, cases, grant=grant, settled=settled):
             paired_gates[part] = gate
     # A deleted file cannot occur in the candidate's collection. Run its real
     # parent tests too. A modified file replays through the candidate's own

@@ -423,15 +423,31 @@ mutable product producers cannot supply a cached observation.
 The base runs only what can change the verdict (2026-12-23). The rule
 reads two sets: the base failures that excuse a candidate failure, and the
 base passes the candidate lost. A node the candidate passed is in neither.
-Each base pytest gate carries those nodes (`SelectedGate.settled`). The
+Land71 replayed 936 passed tests on the base: 245 s of 569 s. Each base
+pytest gate now carries the settled nodes (`SelectedGate.settled`). The
 executor writes them as the runner's skip list, and the base collects,
-skips them and runs the rest. A node that failed in any candidate attempt
-is never skipped. When nothing is left the session passes with no test,
-and its recorded count of zero makes the report complete. Land71 replayed
-936 passed tests on the base: 245 s of 569 s. A replay of one stride takes
-no inventory pass and stores no observation: it has nothing to partition
-and little to rerun. Strided cohorts keep their inventory, taken after the
-skip list. A gate that is not pytest still replays whole.
+skips them and runs the rest. When nothing is left the session passes with
+no test, and its recorded count of zero makes the report complete.
+
+Three kinds of node are never settled. When the gate has a candidate
+failure, nothing is: the base replays the whole session, so a base pass
+that needs a neighbour stays a pass and cannot excuse the failure. A node
+of a test file the change added, edited or deleted is not: a deleted,
+renamed or newly skipped test loses its pass there, and its neighbours run
+with it. A node the main verdict names red is not: the receipt records a
+repair only against a failure the base observed. An owner-approved
+comparison settles nothing. One case remains: a pass lost in an untouched
+file, on a node whose base result changes when its neighbours do not run.
+The landing already takes a test's result alone as its verdict when it
+retries a failure.
+
+A one-stride replay with settled nodes takes no inventory pass and stores
+no observation: it has nothing to partition and little to rerun. Every
+other replay keeps its inventory, taken after the skip list, and its
+observation slot does not name the settled nodes: they reach the key
+through the inventory. A base whose runner predates this rule refuses a
+stride that the skip list leaves empty; the comparison is then undecided.
+A gate that is not pytest still replays whole.
 
 ARM replay 72e6b0f5 used roughly 17 minutes per build and reached only the
 fifth build before the shared deadline. Base pytest cohorts with at least

@@ -2960,7 +2960,9 @@ def _base_observation(
         base=runtime.observation_commit,
         controller=runtime.base_controller,
         cell=execution_cell(gate),
-        gate=gate.record(),
+        # One slot per stride. What the stride skips reaches the key through
+        # the inventory, which is taken after the skip list.
+        gate=replace(gate, settled=()).record(),
         toolchains=runtime.toolchains,
         inventory=digest,
     )

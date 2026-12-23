@@ -670,52 +670,53 @@ def test_each_split_gate_requires_its_own_replay_host(
 
 
 def test_the_base_skips_only_what_the_candidate_passed(tmp_path: Path) -> None:
-    """Land71 replayed 936 passed tests on the base: 245 s of 569 s."""
+    """Land71 replayed 936 passed tests on the base: 245 s of 569 s.
+
+    The base skips a passed test only where its result cannot change the
+    verdict. Each case below is one it must still run.
+    """
     from tools import landing_verdicts as verdicts
     from tools import molt_dev_gates as gates
     from tools.molt_dev_policy import FailureKind, SelectedGate
 
     gate = SelectedGate(
-        ("python", "-m", "pytest", "tests/test_x.py"), ("python",), pytest=True
+        ("python", "-m", "pytest", "tests/test_x.py", "tests/test_y.py"),
+        ("python",),
+        pytest=True,
     )
-    a, b, c = (f"tests/test_x.py::test_{name}" for name in "abc")
+    a, b, red = (f"tests/test_x.py::test_{name}" for name in ("a", "b", "red"))
+    edited = "tests/test_y.py::test_edited"
     commit = "c" * 40
-    # b failed beside other gates and passed alone: it is still a failure of
-    # this candidate, so only the base can say whether main already had it.
-    for attempt, failed, passed in (("first", [(b, None)], [a, c]), ("alone", [], [b])):
-        (tmp_path / attempt).mkdir()
-        verdicts._write_unit(
-            gate,
-            tmp_path / attempt,
-            "gate-001",
-            commit,
-            FailureKind.TEST,
-            failed,
-            passed,
-        )
-    units = [
-        unit
-        for attempt in ("first", "alone")
-        for unit in verdicts.recorded_units(tmp_path / attempt, commit)
-    ]
-    settled = verdicts.settled_nodes(units, gate)
-    assert settled == {a, c}
-    other = SelectedGate(("python", "-m", "pytest", "tests/test_y.py"), ("python",))
-    assert not verdicts.settled_nodes(units, other)
 
-    (part,) = verdicts._base_parts(gate, tmp_path, 3, settled=settled)
-    assert part.settled == (a, c)
-    assert part.collection_command is None
-    assert not any(arg.startswith("--molt-replay-part=") for arg in part.argv)
-    assert SelectedGate.from_record(part.record()).settled == (a, c)
-    assert "settled" not in gate.record()
+    def units(name: str, failed: list, passed: list[str]) -> list[verdicts.Unit]:
+        (tmp_path / name).mkdir()
+        verdicts._write_unit(
+            gate, tmp_path / name, "gate-001", commit, FailureKind.TEST, failed, passed
+        )
+        return list(verdicts.recorded_units(tmp_path / name, commit))
+
+    green = units("green", [], [a, b, red, edited])
+    # A repair is recorded only against a failure the base observed, and a
+    # test file the change touched can lose a pass with its neighbours.
+    settled = verdicts.settled_nodes(
+        green, gate, touched={"tests/test_y.py"}, red={red}
+    )
+    assert settled == {a, b}
+    # One failure, and the base replays the whole session: a base pass that
+    # needs a neighbour stays a pass, so it cannot excuse the failure.
+    assert not verdicts.settled_nodes(units("failing", [(b, None)], [a]), gate)
+
+    (part,) = verdicts._base_parts(gate, tmp_path, 4, settled=settled)
+    assert part.settled == (a, b) and part.collection_command is None
+    assert SelectedGate.from_record(part.record()).settled == (a, b)
     (option,) = gates._settled_options(part.argv, part, tmp_path, 1)
-    assert option.startswith(gates.SKIP_NODES_OPTION)
     listed = Path(option.removeprefix(gates.SKIP_NODES_OPTION))
-    assert json.loads(listed.read_text(encoding="utf-8")) == [a, c]
+    assert json.loads(listed.read_text(encoding="utf-8")) == [a, b]
     # A command that already names a skip list owns the union.
     assert not gates._settled_options((*part.argv, option), part, tmp_path, 1)
-    assert not gates._settled_options(gate.argv, gate, tmp_path, 1)
+    # With nothing settled the replay is the whole stride, as before.
+    (whole,) = verdicts._base_parts(gate, tmp_path, 4)
+    assert whole.collection_command and "settled" not in whole.record()
 
 
 def test_a_compiler_change_lands_only_with_an_admitting_review(
