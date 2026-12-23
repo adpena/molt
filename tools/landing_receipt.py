@@ -757,6 +757,89 @@ def push_refusals(lines: Iterable[str], *, cwd: Path) -> list[str]:
     return refusals
 
 
+REVIEW_STORE = Path("molt") / "landing-reviews"
+REVIEW_VERDICTS = ("LAND", "LAND WITH NAMED OPEN DEFECTS")
+COMPILER_PATHS = ("runtime", "src/molt", ":(exclude)*generated*")
+
+
+def compiler_patch_id(base: str, head: str, *, cwd: Path) -> str | None:
+    """Identify a landing's compiler change by content, across rebases.
+
+    None means the landing changes no compiler source.
+    """
+    diff = _git(["diff", base, head, "--", *COMPILER_PATHS], cwd=cwd)
+    if diff.returncode != 0:
+        raise ValueError(f"cannot read the compiler change: {diff.stderr.strip()}")
+    if not diff.stdout:
+        return None
+    ident = subprocess.run(
+        ["git", "patch-id", "--stable"],
+        cwd=cwd,
+        input=diff.stdout,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=GIT_TIMEOUT_SECONDS,
+        check=False,
+    )
+    fields = ident.stdout.split()
+    if ident.returncode != 0 or not fields or not _OBJECT_ID.fullmatch(fields[0]):
+        raise ValueError("cannot identify the compiler change")
+    return fields[0]
+
+
+def review_path(common_dir: Path, patch: str) -> Path:
+    if not _OBJECT_ID.fullmatch(patch):
+        raise ValueError(f"review patch must be a full object id: {patch!r}")
+    return common_dir / REVIEW_STORE / f"{patch}.json"
+
+
+def record_review(
+    common_dir: Path, *, patch: str, verdict: str, reviewer: str, report: str
+) -> Path:
+    """Store an independent reviewer's verdict on one compiler change."""
+    if verdict not in REVIEW_VERDICTS:
+        raise ValueError(f"only {REVIEW_VERDICTS} admit a landing, not {verdict!r}")
+    if not reviewer.strip() or not report.strip():
+        raise ValueError("a review names its reviewer and carries its report")
+    path = review_path(common_dir, patch)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "patch": patch,
+        "verdict": verdict,
+        "reviewer": reviewer.strip(),
+        "report_sha256": hashlib.sha256(report.encode("utf-8")).hexdigest(),
+        "report": report,
+    }
+    with tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, delete=False, encoding="utf-8"
+    ) as handle:
+        json.dump(body, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    os.replace(handle.name, path)
+    return path
+
+
+def require_review(common_dir: Path, base: str, head: str, *, cwd: Path) -> str | None:
+    """Refuse a compiler change that no independent reviewer admitted."""
+    patch = compiler_patch_id(base, head, cwd=cwd)
+    if patch is None:
+        return None
+    path = review_path(common_dir, patch)
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValueError(
+            f"compiler change {patch[:12]} has no independent review; record one "
+            "with `python -B tools/landing_receipt.py review`"
+        ) from None
+    if body.get("patch") != patch or body.get("verdict") not in REVIEW_VERDICTS:
+        raise ValueError(
+            f"review {path.name} does not admit compiler change {patch[:12]}"
+        )
+    return patch
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -765,7 +848,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     check.add_argument("remote_name", nargs="?")
     check.add_argument("remote_url", nargs="?")
+    review = sub.add_parser(
+        "review", help="record an independent review of a lane's compiler change"
+    )
+    review.add_argument("--repo", type=Path, default=Path.cwd())
+    review.add_argument("--base", required=True)
+    review.add_argument("--head", required=True)
+    review.add_argument("--verdict", required=True, choices=REVIEW_VERDICTS)
+    review.add_argument("--reviewer", required=True)
+    review.add_argument("--report", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "review":
+        cwd = args.repo.resolve()
+        common = _git(["rev-parse", "--git-common-dir"], cwd=cwd).stdout.strip()
+        patch = compiler_patch_id(args.base, args.head, cwd=cwd)
+        if patch is None:
+            print("review: this change touches no compiler source", file=sys.stderr)
+            return 1
+        path = record_review(
+            (cwd / common).resolve(),
+            patch=patch,
+            verdict=args.verdict,
+            reviewer=args.reviewer,
+            report=args.report.read_text(encoding="utf-8"),
+        )
+        print(path)
+        return 0
     if args.command == "check-push":
         try:
             refusals = push_refusals(sys.stdin, cwd=Path.cwd())

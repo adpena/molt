@@ -713,6 +713,11 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             amend=False,
         )
         tree = git.rev_parse(f"{head}^{{tree}}")
+        if not args.keep_going:
+            try:
+                landing_receipt.require_review(common_dir, base, head, cwd=repo)
+            except (OSError, ValueError) as exc:
+                raise DriverError(f"landing refused: {exc}") from exc
         approval = None
         prior_digest = None
         if (finding := getattr(args, "owner_approval", None)) is not None:

@@ -624,3 +624,43 @@ def test_each_split_gate_requires_its_own_replay_host(
     assert compare().outcome is verdicts.Outcome.LANDED
     outputs[:] = [(outputs[0][0], "gate"), (outputs[1][0], "guest")]
     assert compare().detail == "mismatched replay host"
+
+
+def test_a_compiler_change_lands_only_with_an_admitting_review(
+    pushed: tuple[Path, Path, str],
+) -> None:
+    """7cbf4b5180 reached submission with a name-keyed fast path no one had read."""
+    repo, _remote, base = pushed
+    common = repo / ".git"
+    (repo / "runtime").mkdir(exist_ok=True)
+    (repo / "runtime" / "pass.rs").write_text("fn keyed() {}\n", encoding="utf-8")
+    _git(repo, "add", "runtime/pass.rs")
+    _git(repo, "commit", "-q", "-m", "compiler change")
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    with pytest.raises(ValueError, match="no independent review"):
+        lr.require_review(common, base, head, cwd=repo)
+    patch = lr.compiler_patch_id(base, head, cwd=repo)
+    assert patch is not None
+    with pytest.raises(ValueError, match="admit a landing"):
+        lr.record_review(
+            common, patch=patch, verdict="DO NOT LAND", reviewer="r", report="x"
+        )
+    lr.record_review(common, patch=patch, verdict="LAND", reviewer="r", report="read")
+    assert lr.require_review(common, base, head, cwd=repo) == patch
+    (repo / "runtime" / "pass.rs").write_text("fn other() {}\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "changed after review")
+    with pytest.raises(ValueError, match="no independent review"):
+        lr.require_review(
+            common, base, _git(repo, "rev-parse", "HEAD").stdout.strip(), cwd=repo
+        )
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "note.md").write_text("text\n", encoding="utf-8")
+    _git(repo, "add", "docs/note.md")
+    _git(repo, "commit", "-q", "-m", "prose")
+    tip = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert (
+        lr.require_review(
+            common, _git(repo, "rev-parse", "HEAD~1").stdout.strip(), tip, cwd=repo
+        )
+        is None
+    )
