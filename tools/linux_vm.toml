@@ -58,11 +58,12 @@ maintenance_guest_processes = [
 purpose = "aarch64 Linux reproduction (Ubuntu 26.04, GNU toolchain)"
 vm_type = "vz"
 arch = "aarch64"
-# A farm host too (tools/cross_hosts.toml, one worker): 12 of the Mac's 18
-# cores and 48 of its 128 GB, leaving the Mac 6 cores and 80 GB for local
-# gates and apps (2026-12-08).
+# A farm host too (tools/cross_hosts.toml): 12 of the Mac's 18 cores and
+# 96 of its 128 GB, leaving the Mac 6 cores and 32 GB for local gates and
+# apps. The owner raised it from 48 GiB on 2026-12-22: the Mac sat 90 %
+# free while landings queued.
 cpus = 12
-memory = "48GiB"
+memory = "96GiB"
 disk = "300GiB"
 rosetta = false
 containerd_user = true
