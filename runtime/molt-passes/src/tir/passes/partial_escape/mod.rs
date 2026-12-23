@@ -52,7 +52,9 @@
 //!    keeps its own SSA reference until its last use; a materialization's
 //!    stores retain it as the eager stores did. Drop insertion runs after this
 //!    pass. The field values are exact builtin scalars or quiet instances, so
-//!    their release time is unobservable (fact 1).
+//!    their release time is unobservable (fact 1). A lifetime boundary of a
+//!    field value would end that reference while the virtual object still
+//!    holds the value, so it goes too.
 //! 3. Frame state: a reader sees the object a write materializes from the
 //!    field values the eager object held at that point, or `None` where the
 //!    binding held `None`.
@@ -65,6 +67,7 @@
 use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::backend_environment::BackendEnvironment;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use molt_ir::OpKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
@@ -164,11 +167,13 @@ struct Names {
     publications: Publications,
     /// The pairs, the lower first, that may name one object. An edge into a
     /// web parameter makes them; an allocation makes an object no other name
-    /// has.
-    same: BTreeSet<(ValueId, ValueId)>,
+    /// has. States share the set until one changes it: a state is copied at
+    /// each check and edge, and few of them change the names.
+    same: Rc<BTreeSet<(ValueId, ValueId)>>,
     /// The names whose object may have been built or stored into under
-    /// another name: what the pass knows of them is out of date (invariant
-    /// 1).
+    /// another name while the pass still held it as fields: what the pass
+    /// knows of them is out of date (invariant 1). A `Real` name reads the
+    /// object itself and is never one of them.
     outdated: BTreeSet<ValueId>,
 }
 
@@ -179,7 +184,9 @@ impl Names {
 
     /// `name` stops naming what it named.
     fn forget(&mut self, name: ValueId) {
-        self.same.retain(|&(a, b)| a != name && b != name);
+        if self.same.iter().any(|&(a, b)| a == name || b == name) {
+            Rc::make_mut(&mut self.same).retain(|&(a, b)| a != name && b != name);
+        }
         self.outdated.remove(&name);
         self.publications.remove(&name);
     }
@@ -190,13 +197,22 @@ impl Names {
         self.publications.insert(name, Publication::Virtual);
     }
 
+    /// `name` names the object itself from here on.
+    fn publish(&mut self, name: ValueId, publication: Publication) {
+        self.outdated.remove(&name);
+        self.publications.insert(name, publication);
+    }
+
     /// The object `name` names is built or stored into.
     fn change(&mut self, name: ValueId) {
-        for &(a, b) in &self.same {
-            if a == name {
-                self.outdated.insert(b);
-            } else if b == name {
-                self.outdated.insert(a);
+        for &(a, b) in self.same.iter() {
+            let other = match name {
+                name if a == name => b,
+                name if b == name => a,
+                _ => continue,
+            };
+            if !matches!(self.publications.get(&other), Some(Publication::Real(_))) {
+                self.outdated.insert(other);
             }
         }
     }
@@ -238,7 +254,8 @@ impl Names {
             }
             for &(other, source) in &others {
                 if from.may_be_same(input, source) {
-                    self.same.insert((param.min(other), param.max(other)));
+                    let pair = (param.min(other), param.max(other));
+                    Rc::make_mut(&mut self.same).insert(pair);
                 }
             }
             others.push((param, input));
@@ -247,18 +264,28 @@ impl Names {
 
     /// Meet `other` into this state; whether it changed.
     fn meet(&mut self, other: &Self) -> bool {
-        let before = self.clone();
+        let mut changed = false;
         self.publications
             .retain(|name, publication| match other.publications.get(name) {
                 Some(&other) => {
-                    *publication = publication.meet(other);
+                    let met = publication.meet(other);
+                    changed |= met != *publication;
+                    *publication = met;
                     true
                 }
-                None => false,
+                None => {
+                    changed = true;
+                    false
+                }
             });
-        self.same.extend(&other.same);
-        self.outdated.extend(&other.outdated);
-        *self != before
+        if !Rc::ptr_eq(&self.same, &other.same) && !other.same.is_subset(&self.same) {
+            Rc::make_mut(&mut self.same).extend(other.same.iter().copied());
+            changed = true;
+        }
+        for &name in &other.outdated {
+            changed |= self.outdated.insert(name);
+        }
+        changed
     }
 }
 
@@ -1163,9 +1190,6 @@ fn publications(
         let mut sites = Vec::new();
         let mut out = Vec::new();
         for (index, op) in block.ops.iter().enumerate() {
-            if let Some(handler) = crate::tir::dominators::exception_transfer_target(op, labels) {
-                out.push((handler, state.clone()));
-            }
             if !uses.contains_key(&(bid, index)) && rewrites_slot(op, &slots) {
                 let publications = state.publications.values_mut();
                 publications.for_each(|p| *p = p.clobbered());
@@ -1195,23 +1219,27 @@ fn publications(
                             *publication = publication.clobbered();
                         }
                     }
-                    let holds = Publication::Real(Slot::Holds);
-                    state.publications.insert(key, holds);
+                    state.publish(key, Publication::Real(Slot::Holds));
                 }
                 Some(Use::Escape) => {
                     let key = escape_root[&(bid, index)];
                     let before = state.read(key, EscapeRefusal::EscapeObjectUnknown)?;
                     sites.push(((bid, index), before));
-                    state.publications.insert(key, before.escaped());
+                    state.publish(key, before.escaped());
                 }
                 Some(Use::Copy) | None => {}
+            }
+            // An operation reads its operands before it can leave for the
+            // handler: an object it reads is built on that path too.
+            if let Some(handler) = crate::tir::dominators::exception_transfer_target(op, labels) {
+                out.push((handler, state.clone()));
             }
         }
         let end = (bid, block.ops.len());
         if let Some(&key) = escape_root.get(&end) {
             let before = state.read(key, EscapeRefusal::EscapeObjectUnknown)?;
             sites.push((end, before));
-            state.publications.insert(key, before.escaped());
+            state.publish(key, before.escaped());
         }
         let mut edge = 0;
         block.terminator.for_each_edge(|target, _| {
@@ -1575,6 +1603,22 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             edge += 1;
         });
     }
+    // The values the virtual object holds, under any name (invariant 2).
+    let held_values: HashSet<ValueId> = plan
+        .fields_at
+        .values()
+        .chain(plan.edge_fields.values().flatten())
+        .flat_map(BTreeMap::values)
+        .filter_map(|field| match field {
+            Field::Value(value) => {
+                Some(super::value_identity::resolve_copy(&plan.object_of, *value))
+            }
+            Field::Missing => None,
+        })
+        .collect();
+    let held = |value: ValueId| {
+        held_values.contains(&super::value_identity::resolve_copy(&plan.object_of, value))
+    };
     let is_key = |value: ValueId, key: ValueId| {
         value == key || super::value_identity::resolve_copy(&plan.object_of, value) == key
     };
@@ -1617,7 +1661,12 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             }
         }
         let end = original_len[&bid];
-        let has_work = plan.uses.keys().any(|(block, _)| *block == bid);
+        let has_work = plan.uses.keys().any(|(block, _)| *block == bid)
+            || func
+                .block(bid)
+                .ops
+                .iter()
+                .any(|op| op.is_custody_end() && op.operands.iter().any(|&value| held(value)));
         let old = if has_work {
             std::mem::take(&mut func.get_block_mut(bid).expect("block").ops)
         } else {
@@ -1625,9 +1674,11 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
         };
         let mut ops = Vec::with_capacity(old.len());
         for (index, mut op) in old.into_iter().enumerate() {
-            if let Some(handler) = crate::tir::dominators::exception_transfer_target(&op, &labels) {
-                handler_entry.insert(handler, current.clone());
+            if op.is_custody_end() && op.operands.iter().any(|&value| held(value)) {
+                stats.ops_removed += 1;
+                continue;
             }
+            let handler = crate::tir::dominators::exception_transfer_target(&op, &labels);
             let site = (bid, index);
             let use_ = if index < end {
                 plan.uses.get(&site)
@@ -1754,6 +1805,10 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
                     current.insert(key, Held::Real(object));
                     ops.push(op);
                 }
+            }
+            // As in `publications`: the operation read its operands first.
+            if let Some(handler) = handler {
+                handler_entry.insert(handler, current.clone());
             }
         }
         if let Some(&key) = plan.escape_root.get(&(bid, end)) {

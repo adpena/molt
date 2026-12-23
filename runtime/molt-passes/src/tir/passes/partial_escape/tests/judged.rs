@@ -522,6 +522,21 @@ fn two_names_of_one_object_are_one_object() {
     writer.judge("two names");
 }
 
+/// `f(t); g(x); h(t)`: the first call builds `t` on every path, so the pass
+/// keeps the object virtual before it and reads the built one after.
+#[test]
+fn a_built_object_is_read_under_its_own_name() {
+    let mut writer = Writer::new();
+    let item = writer.item(7);
+    let object = writer.tuple(vec![item]);
+    writer.leave_early();
+    writer.call(vec![object]);
+    let name = merge_with_none(&mut writer, object);
+    writer.call(vec![name]);
+    writer.call(vec![object]);
+    assert!(writer.judge("a built object"));
+}
+
 /// `p.x = 8; f(q.x)`, where `q` is `p` through a merge.
 #[test]
 fn a_store_reaches_every_name_of_the_object() {

@@ -110,6 +110,15 @@ function can reach a set of SSA values, allocated only where something can obser
    boundary (`CustodyEnd`, an inlined callee's scope exit) of a quiet object is no escape:
    its release time is unobservable (fact 1). The pass never takes its own materializations
    as candidates again.
+   As built (2026-12-23), one object may have several names: an edge passes it to a parameter
+   while the old name lives on. The dataflow carries which names may have one object. A build or
+   a store through one name puts the others out of date, unless they read the object already
+   built, and a read through an out-of-date name refuses the candidate. The field values at a
+   block are the fixed point over its edges, so a loop reads what its last turn stored. An
+   operation that can leave for a handler builds the object it reads first, so the handler gets
+   the built one. A lifetime boundary of a value that a virtual object holds goes, since the
+   object still holds the value. The reference interpreter judges the pass: a body and its
+   rewrite must show each call and return the same objects (`tests/judged.rs`).
 
 The existing `escape_analysis` and `sroa` passes become the all-paths special case of part 4 and
 are replaced by it, with the name-keyed SimpleIR escape pass and its switch deleted (HF-682).
