@@ -668,10 +668,13 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
 # --------------------------------------------------------------------------
 
 
-def _git(arguments: Sequence[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+def _git(
+    arguments: Sequence[str], *, cwd: Path, stdin: str | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *arguments],
         cwd=cwd,
+        input=stdin,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -772,16 +775,7 @@ def compiler_patch_id(base: str, head: str, *, cwd: Path) -> str | None:
         raise ValueError(f"cannot read the compiler change: {diff.stderr.strip()}")
     if not diff.stdout:
         return None
-    ident = subprocess.run(
-        ["git", "patch-id", "--stable"],
-        cwd=cwd,
-        input=diff.stdout,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=GIT_TIMEOUT_SECONDS,
-        check=False,
-    )
+    ident = _git(["patch-id", "--stable"], cwd=cwd, stdin=diff.stdout)
     fields = ident.stdout.split()
     if ident.returncode != 0 or not fields or not _OBJECT_ID.fullmatch(fields[0]):
         raise ValueError("cannot identify the compiler change")
