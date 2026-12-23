@@ -60,25 +60,23 @@ impl<'t> Emitter<'t> {
 
     pub(in crate::source_bodies) fn namespace_annotation(
         &mut self,
-        target: NodeId,
         name: &'t str,
         annotation: NodeId,
         value: Option<NodeId>,
         position: Position,
     ) -> Lowered<()> {
         let pos = Some(position);
-        let module = self.module.clone().ok_or(BodyRefusal::DeclarationLayout)?;
+        let module = self.module.clone().ok_or(BodyRefusal::MissingActivation)?;
         if let Some(value) = value {
             let value = self.expression(value)?;
             self.store_source_name(&module, name, value.name, pos);
-            self.bind_poison(target, value.poison);
         }
         let result = match self.source.lexical_scopes().annotation_execution {
             AnnotationExecution::Stringized => {
                 let text = self
                     .tree
                     .annotation_text(annotation)
-                    .ok_or(BodyRefusal::DeclarationLayout)?;
+                    .ok_or(BodyRefusal::AnnotationText)?;
                 self.string(text)
             }
             AnnotationExecution::Eager => self.captured_expression(annotation)?.name,
@@ -87,7 +85,7 @@ impl<'t> Emitter<'t> {
                     let ordinal = self
                         .module_code
                         .and_then(|layout| layout.deferred_annotations.get_index_of(&annotation))
-                        .ok_or(BodyRefusal::DeclarationLayout)?;
+                        .ok_or(BodyRefusal::AnnotationSlot)?;
                     let state = self.load_source_name(
                         module,
                         molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,

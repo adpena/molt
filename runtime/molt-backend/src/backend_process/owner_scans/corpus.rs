@@ -396,7 +396,7 @@ impl Compiler<'_> {
                         source: row.source.key.clone(),
                         sites: super::source_bodies::module_refusal(
                             source,
-                            wire::BodyRefusalKind::DeclarationLayout,
+                            wire::BodyRefusalKind::SymbolReservation,
                         )
                         .sites,
                     })?;
@@ -711,16 +711,9 @@ struct Census {
     groups: Vec<RefusalGroup>,
 }
 
-#[derive(Serialize, PartialEq, Eq, Clone, Copy)]
-#[serde(rename_all = "UPPERCASE")]
-enum Provenance {
-    Root,
-    Derived,
-}
-
 struct RefusalGroup {
     reason: wire::BodyRefusalKind,
-    provenance: Provenance,
+    provenance: wire::RefusalOrigin,
     sites: BTreeSet<(usize, u32, u32, u32, u32, String)>,
     modules: BTreeSet<usize>,
     programs: BTreeSet<usize>,
@@ -729,7 +722,7 @@ struct RefusalGroup {
 #[derive(Serialize)]
 struct Count {
     reason: wire::BodyRefusalKind,
-    provenance: Provenance,
+    provenance: wire::RefusalOrigin,
     sites: usize,
     modules: usize,
     programs: usize,
@@ -758,11 +751,7 @@ impl Census {
                 .entry((module.clone(), source.clone()))
                 .or_insert(next);
             for site in sites {
-                let provenance = if site.origin.is_some() {
-                    Provenance::Derived
-                } else {
-                    Provenance::Root
-                };
+                let provenance = site.provenance;
                 let reason = site.reason;
                 let group = match self
                     .groups
@@ -816,7 +805,7 @@ impl Census {
             .groups
             .iter()
             .rev()
-            .filter(|g| g.provenance == Provenance::Root)
+            .filter(|g| g.provenance == wire::RefusalOrigin::Root)
             .map(|g| (g, g.programs.difference(&covered).count()))
             .filter(|(_, n)| *n > 0)
             .max_by_key(|(_, n)| *n)
@@ -902,6 +891,7 @@ mod tests {
         let root = |reason, line| wire::LoweringSite {
             reason,
             site: location(line),
+            provenance: wire::RefusalOrigin::Root,
             origin: None,
         };
         let program = |sites| Program {
@@ -917,18 +907,24 @@ mod tests {
             root(Closure, 1),
             root(ImportDecision, 2),
             wire::LoweringSite {
+                provenance: wire::RefusalOrigin::Derived,
                 origin: Some(location(1)),
                 ..root(Closure, 3)
+            },
+            wire::LoweringSite {
+                provenance: wire::RefusalOrigin::NotExamined,
+                origin: Some(location(1)),
+                ..root(Closure, 4)
             },
         ]);
         census.record(0, &first);
         census.record(1, &first);
         census.record(2, &program(vec![root(ImportDecision, 2)]));
         let (counts, cover) = census.summary();
-        assert_eq!(counts.len(), 3);
+        assert_eq!(counts.len(), 4);
         let reads = counts
             .iter()
-            .find(|row| row.provenance == Provenance::Derived)
+            .find(|row| row.provenance == wire::RefusalOrigin::Derived)
             .unwrap();
         assert_eq!((reads.sites, reads.modules, reads.programs), (1, 1, 2));
         assert_eq!(cover.len(), 1);

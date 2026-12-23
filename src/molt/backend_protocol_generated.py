@@ -100,7 +100,39 @@ type SyntaxNodeKind = Literal[
 # Why Rust lowering refused a callable body: the mechanism or syntax at one site (`source_bodies::BodyRefusal`).
 type BodyRefusalKind = Literal[
     "execution_kind",
-    "declaration_layout",
+    "activation_dependency",
+    "annotation_slot",
+    "annotation_text",
+    "binding_storage",
+    "callable_plan",
+    "callable_result",
+    "cell_layout",
+    "class_plan",
+    "code_encoding",
+    "conditional_annotations",
+    "duplicate_declaration",
+    "evaluator_plan",
+    "global_layout",
+    "index_overflow",
+    "missing_activation",
+    "missing_cell",
+    "missing_code_layout",
+    "missing_regions",
+    "missing_scope",
+    "missing_symbol",
+    "module_identity",
+    "parameter_layout",
+    "qualified_name",
+    "reserved_parameter",
+    "signature_layout",
+    "source_position",
+    "symbol_reservation",
+    "task_dispatch",
+    "task_layout",
+    "task_registration",
+    "task_slot",
+    "tuple_layout",
+    "type_parameter_layout",
     "app_callable_bindings",
     "non_parameter_read",
     "call_binding",
@@ -207,6 +239,9 @@ type NamespaceWriteConstruct = Literal[
 
 # Why one source's facts came from the store or were computed (a build diagnostic).
 type SyntaxFactsStoreRead = Literal["hit", "disabled", "absent", "invalid_record"]
+
+# Whether a site failed itself, consumed a failed value, or could not be examined.
+type RefusalOrigin = Literal["root", "derived", "not_examined"]
 
 # Whether the admitted program can rebind a running function's fast locals through its frame. An unknown program uses may_write.
 type ProgramFrameLocals = Literal["stable", "may_write"]
@@ -550,7 +585,8 @@ class SourceBodyRefusal(
     owner: SourceKey
     cause: BodyRefusalKind
     site: SourceKey | None
-    # Absent for a root, otherwise the root of this derived refusal.
+    provenance: RefusalOrigin
+    # Absent for a root, otherwise the root blocking this site.
     origin: SourceKey | None
     # Absent when no statement or expression refused (an owner-level refusal).
     node: SyntaxNodeKind | None
@@ -935,10 +971,11 @@ class ProgramInitializerResult(
 class LoweringSite(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """A root refusal or a derived use with its originating site."""
+    """An independent refusal, a dependent use or an unexamined site behind a refusal."""
 
     site: SourceKey
     reason: BodyRefusalKind
+    provenance: RefusalOrigin
     # Absent for a root.
     origin: SourceKey | None
 
@@ -946,7 +983,7 @@ class LoweringSite(
 class ProgramModuleRefusal(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """The first refusal's kind and line, and all sites in traversal order."""
+    """The first refusal's kind and line, with roots followed by dependent and unexamined sites."""
 
     sites: tuple[LoweringSite, ...]
     reason: BodyRefusalKind

@@ -209,10 +209,10 @@ operations that capture a read across callbacks. The
 build's binding facts select the required captures. Python assembles
 declarations in the remaining Python scopes and lowers their closures,
 suspended functions and generated helpers.
-Each refused body carries its owner, its first refusal and the innermost
-statement or expression that met it. The callable publisher issues these
+Each refused body carries its owner, independent refusal sites and the
+origin of dependent and unexamined sites. The callable publisher issues these
 typed facts with the selected program revision after import settlement. The build
-diagnostics list the rows as `source_body_refusals` and count them by cause and
+diagnostics list the rows as `source_body_refusals` and count roots by cause and
 by cause and node class. Missing direct bodies are compiler errors.
 
 Discovery owns the constructor list in `syntax_node_classes!`. It distinguishes
@@ -582,17 +582,20 @@ module and admitted inputs before attributing a cache miss to a refusal.
 The admitted source tree and target drive one lowering traversal. The
 discovery grammar names the rejected syntax. Exhaustive Rust matches
 distinguish syntax from binding, layout and execution failures. Recover
-at statement and expression boundaries. A refused operand carries its
-origin through local homes, namespace bindings and branch joins. Visit
-remaining children once. Use lexical regions to separate the enclosing
-expressions from work that needs a refused activation. Discard the
-activation before publication, including speculative operations. The
-wire projects the same sites for both callable and module bodies.
+at statement and expression boundaries. A refused operand records its originating node.
+Visit remaining expressions in the enclosing lexical region once. A
+declaration can fail before opening its own frame. Report unvisited
+statements and expressions in that region as `NOT_EXAMINED` with the
+blocking site. Discard speculative operations before publication.
 
-Source lowering reports every refused site in traversal order. The first
-unsupported operation on an independent edge is a `ROOT`. An operation
-depending on it is `DERIVED` and carries the root's source key. A failed
-activation cannot publish its operations. Both ordinary compilation and
+Each independent error is a `ROOT`, including an operation that detects
+its own failure after one of its operands refused. Only on refusal, follow
+the admitted program's SSA definitions to entered reads. Writes replace
+old bindings, phi inputs join paths and definition captures feed nested
+entries. Report those uses and consuming parents as `DERIVED` with a
+direct link to the root. Only roots buy coverage or increment the live
+cause counters. The callable and module wires project the same origins.
+Both ordinary compilation and
 `--corpus` use that rule. The latter writes a summary to stderr after
 the per-program JSON lines. Each group counts distinct source sites,
 module revisions (module name and source digest) and selectors. The
@@ -606,6 +609,14 @@ Check accepted closures independently of refused ones. The lowering
 timer excludes discovery and serialization. A dropped independent sibling,
 a second root for a dependent read, a leaked operand, or admission of a
 previously refused body invalidates the measurement.
+
+The source-lowering refusal type does not yet cover the whole compiler.
+First unify `ParseRefusal` with `ProgramSourceRefusal` at source admission,
+preserving spans for invalid trees. Next join `RefusalKind` and `Decline`
+at the decision that owns each unsupported fact. Finally carry typed
+backend causes through `CodegenRefusal` in place of strings. Keep those
+outcomes separate from lowering coverage until their producers and
+readers share the typed projection.
 
 #### Corpus measurements
 

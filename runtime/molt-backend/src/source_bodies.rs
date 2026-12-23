@@ -31,7 +31,7 @@ macro_rules! statements {
             | Node::Continue
     };
 }
-macro_rules! expressions {
+macro_rules! other_expressions {
     () => {
         Node::BoolOp { .. }
             | Node::NamedExpr { .. }
@@ -52,16 +52,19 @@ macro_rules! expressions {
             | Node::Call { .. }
             | Node::FormattedValue { .. }
             | Node::Interpolation { .. }
-            | Node::JoinedStr { .. }
             | Node::TemplateStr { .. }
             | Node::Constant { .. }
             | Node::Attribute { .. }
             | Node::Subscript { .. }
             | Node::Starred { .. }
-            | Node::Name { .. }
             | Node::List { .. }
             | Node::Tuple { .. }
             | Node::Slice { .. }
+    };
+}
+macro_rules! expressions {
+    () => {
+        other_expressions!() | Node::Name { .. } | Node::JoinedStr { .. }
     };
 }
 macro_rules! auxiliary {
@@ -100,7 +103,7 @@ mod module_initializer;
 mod patterns;
 mod protected;
 mod recovery;
-use recovery::Recovery;
+pub use recovery::RefusalOrigin;
 mod publication;
 pub use code_symbols::{CodeSite, reserve_code_symbols};
 use module_initializer::ImportDependency;
@@ -151,7 +154,39 @@ macro_rules! refusal_kinds {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub enum BodyRefusal {
             ExecutionKind,
-            DeclarationLayout,
+            ActivationDependency,
+            AnnotationSlot,
+            AnnotationText,
+            BindingStorage,
+            CallablePlan,
+            CallableResult,
+            CellLayout,
+            ClassPlan,
+            CodeEncoding,
+            ConditionalAnnotations,
+            DuplicateDeclaration,
+            EvaluatorPlan,
+            GlobalLayout,
+            IndexOverflow,
+            MissingActivation,
+            MissingCell,
+            MissingCodeLayout,
+            MissingRegions,
+            MissingScope,
+            MissingSymbol,
+            ModuleIdentity,
+            ParameterLayout,
+            QualifiedName,
+            ReservedParameter,
+            SignatureLayout,
+            SourcePosition,
+            SymbolReservation,
+            TaskDispatch,
+            TaskLayout,
+            TaskRegistration,
+            TaskSlot,
+            TupleLayout,
+            TypeParameterLayout,
             NonParameterRead,
             CallBinding,
             ImportDecision,
@@ -170,7 +205,39 @@ macro_rules! refusal_kinds {
             // format specifier before its enclosing expression returns.
             fn site(self, boundary: NodeId) -> NodeId {
                 match self {
-                    Self::ExecutionKind | Self::DeclarationLayout | Self::NonParameterRead |
+                    Self::ExecutionKind | Self::ActivationDependency |
+                    Self::AnnotationSlot |
+                    Self::AnnotationText |
+                    Self::BindingStorage |
+                    Self::CallablePlan |
+                    Self::CallableResult |
+                    Self::CellLayout |
+                    Self::ClassPlan |
+                    Self::CodeEncoding |
+                    Self::ConditionalAnnotations |
+                    Self::DuplicateDeclaration |
+                    Self::EvaluatorPlan |
+                    Self::GlobalLayout |
+                    Self::IndexOverflow |
+                    Self::MissingActivation |
+                    Self::MissingCell |
+                    Self::MissingCodeLayout |
+                    Self::MissingRegions |
+                    Self::MissingScope |
+                    Self::MissingSymbol |
+                    Self::ModuleIdentity |
+                    Self::ParameterLayout |
+                    Self::QualifiedName |
+                    Self::ReservedParameter |
+                    Self::SignatureLayout |
+                    Self::SourcePosition |
+                    Self::SymbolReservation |
+                    Self::TaskDispatch |
+                    Self::TaskLayout |
+                    Self::TaskRegistration |
+                    Self::TaskSlot |
+                    Self::TupleLayout |
+                    Self::TypeParameterLayout | Self::NonParameterRead |
                     Self::CallBinding | Self::ImportDecision | Self::Closure |
                     Self::AmbiguousOwner | Self::ReservedNameWrite => boundary,
                     $($(Self::$class(site) => { let _ = stringify!($family); site },)?) +
@@ -187,13 +254,7 @@ molt_discovery::source_classes!(refusal_kinds);
 pub struct RefusalSite {
     pub cause: BodyRefusal,
     pub node: NodeId,
-    pub origin: Option<NodeId>,
-}
-
-impl RefusalSite {
-    fn root(self) -> NodeId {
-        self.origin.unwrap_or(self.node)
-    }
+    pub origin: RefusalOrigin,
 }
 
 /// One refusal under a callable owner. Owner-level failures have no node.
@@ -202,7 +263,7 @@ pub struct RefusedBody {
     pub owner: SourceKey,
     pub cause: BodyRefusal,
     pub node: Option<NodeId>,
-    pub origin: Option<NodeId>,
+    pub origin: RefusalOrigin,
 }
 
 pub struct CallableBodies {
@@ -350,9 +411,11 @@ pub fn lower_callable_bodies(
         admitted: Vec::new(),
         refused: Vec::new(),
     };
+    let mut entered = recovery::Entered::default();
     for (owner, node) in source.callable_owners() {
         debug_assert!(owner.line > 0);
         let mut declarations = module_initializer::NamespaceDeclarations::default();
+        std::mem::swap(&mut declarations.entered, &mut entered);
         let body = node
             .ok_or((BodyRefusal::AmbiguousOwner, None))
             .and_then(|node| {
@@ -369,29 +432,43 @@ pub fn lower_callable_bodies(
                     BodyContext::Ordinary(context, &reserved_symbols),
                 )
             });
+        entered = std::mem::take(&mut declarations.entered);
+        if let Err((cause, site)) = &body
+            && *cause != BodyRefusal::ActivationDependency
+        {
+            if let Some(id) = node {
+                declarations.refusals.push(RefusalSite {
+                    node: site.unwrap_or(id),
+                    cause: *cause,
+                    origin: RefusalOrigin::Root,
+                });
+            } else {
+                result.refused.push(RefusedBody {
+                    owner,
+                    cause: *cause,
+                    node: None,
+                    origin: RefusalOrigin::Root,
+                });
+            }
+        }
         if !declarations.refusals.is_empty() {
+            let sites =
+                recovery::resolve(source, &entered, std::mem::take(&mut declarations.refusals));
             result
                 .refused
-                .extend(declarations.refusals.into_iter().map(|site| RefusedBody {
+                .extend(sites.into_iter().map(|site| RefusedBody {
                     owner,
                     cause: site.cause,
                     node: Some(site.node),
                     origin: site.origin,
                 }));
-            continue;
+        } else if let Ok(mut body) = body {
+            NestedBody::finish(&mut body, declarations);
+            result.admitted.push(body);
+        } else {
+            debug_assert!(node.is_none());
         }
-        match body {
-            Ok(mut body) => {
-                NestedBody::finish(&mut body, declarations);
-                result.admitted.push(body);
-            }
-            Err((cause, node)) => result.refused.push(RefusedBody {
-                owner,
-                cause,
-                node,
-                origin: None,
-            }),
-        }
+        entered.clear();
     }
     result
 }
@@ -490,16 +567,21 @@ struct PreparedCall {
     builder: CallBuilder,
 }
 
+#[derive(Clone, Copy)]
+enum Backing {
+    Owned,
+    Home,
+    Refused(NodeId),
+}
+
 struct Operand {
     name: String,
-    /// The frame home this operand reads in place: a binding view.
-    home: Option<usize>,
+    backing: Backing,
     /// The operand becomes a binding view if the frontend removes optional
     /// captures: a removable capture of a home read, or a phi that joins one.
     /// This is the frontend's `borrows_binding`. A return must capture it,
     /// because `trace_exit` releases the homes before `ret` reads the value.
     borrows: bool,
-    poison: Option<RefusalSite>,
 }
 
 impl Operand {
@@ -507,9 +589,8 @@ impl Operand {
     fn owned(name: String) -> Self {
         Self {
             name,
-            home: None,
+            backing: Backing::Owned,
             borrows: false,
-            poison: None,
         }
     }
 }
@@ -532,8 +613,6 @@ enum Home {
     // A unique reaching RHS on the current straight-line path. A frame
     // writer invalidates exactness, never a speculative kernel's guard.
     Stored(NodeId),
-    // This edge depends on an operation that cannot be emitted.
-    Refused(NodeId),
     // Every predecessor has a binding, but a handled exception can
     // bypass the SSA transport. Read the current value from the frame.
     Resident,
@@ -543,7 +622,6 @@ enum Home {
 impl Home {
     fn join(self, other: Self) -> Self {
         match (self, other) {
-            (Self::Refused(origin), _) | (_, Self::Refused(origin)) => Self::Refused(origin),
             (Self::MaybeUnbound, _) | (_, Self::MaybeUnbound) => Self::MaybeUnbound,
             (Self::Resident, _) | (_, Self::Resident) => Self::Resident,
             (Self::Entry, Self::Entry) => Self::Entry,
@@ -650,8 +728,6 @@ struct Emitter<'t> {
     /// Module-scope statements the program proves are own-namespace deletes.
     own_namespace_deletes: &'t [SourceKey],
     used_module_imports: Vec<ImportDependency>,
-    /// Per-activation binding origins, allocated only after the first refusal.
-    recovery: Option<Box<Recovery>>,
 }
 
 fn capture_uses(mut captures: Vec<CaptureSite>, ops: &[SourceOp]) -> Vec<CaptureSite> {
@@ -730,7 +806,6 @@ impl<'t> Emitter<'t> {
             global_layout,
             own_namespace_deletes: &[],
             used_module_imports: Vec::new(),
-            recovery: None,
         }
     }
 
@@ -745,7 +820,7 @@ impl<'t> Emitter<'t> {
         let scopes = source.lexical_scopes();
         let scope = scopes
             .scope_of(owner)
-            .ok_or((BodyRefusal::DeclarationLayout, None))?;
+            .ok_or((BodyRefusal::MissingScope, None))?;
         // The declaration owns type parameters. They affect execution here
         // only when the body actually captures a cell from that scope.
         if source.callable_kind(owner)
@@ -824,7 +899,7 @@ impl<'t> Emitter<'t> {
             .iter()
             .any(|name| name == molt_ir::MOLT_CLOSURE_PARAM_NAME)
         {
-            return Err((BodyRefusal::DeclarationLayout, None));
+            return Err((BodyRefusal::ReservedParameter, None));
         }
         let slots = parameters
             .iter()
@@ -857,7 +932,7 @@ impl<'t> Emitter<'t> {
         } else {
             layout = source
                 .code_name_layout(owner)
-                .ok_or((BodyRefusal::DeclarationLayout, None))?;
+                .ok_or((BodyRefusal::MissingCodeLayout, None))?;
             if !layout.cellvars.is_empty() || !layout.freevars.is_empty() {
                 return Err((BodyRefusal::Closure, None));
             }
@@ -869,7 +944,7 @@ impl<'t> Emitter<'t> {
             .copied()
             .eq(parameters.iter().map(String::as_str))
         {
-            return Err((BodyRefusal::DeclarationLayout, None));
+            return Err((BodyRefusal::ParameterLayout, None));
         }
         for name in &variables[parameters.len()..] {
             emitter.local_slot(name);
@@ -948,20 +1023,20 @@ impl<'t> Emitter<'t> {
         })();
         walked.map_err(|cause| (cause, Some(owner)))?;
         if let Some(site) = emitter.failure_since(checkpoint) {
-            return Err((site.cause, Some(site.node)));
+            return Err((BodyRefusal::ActivationDependency, Some(site.node)));
         }
         emitter.append_callable_unwind();
-        let locals = u32::try_from(emitter.slots.len())
-            .map_err(|_| (BodyRefusal::DeclarationLayout, None))?;
+        let locals =
+            u32::try_from(emitter.slots.len()).map_err(|_| (BodyRefusal::IndexOverflow, None))?;
         if !emitter.rebound_cells.is_empty() && emitter.slots.len() != variables.len() {
-            return Err((BodyRefusal::DeclarationLayout, None));
+            return Err((BodyRefusal::CellLayout, None));
         }
         let mut homes = locals;
         for op in suffix {
             emitter.ops[op].op.value = Some(i64::from(homes));
             homes = homes
                 .checked_add(1)
-                .ok_or((BodyRefusal::DeclarationLayout, None))?;
+                .ok_or((BodyRefusal::IndexOverflow, None))?;
         }
         let shape = FrameShape {
             homes,
@@ -1111,7 +1186,7 @@ impl<'t> Emitter<'t> {
     }
 
     fn exit(&mut self, operand: Operand, pos: Option<Position>) -> Lowered<()> {
-        let value = if operand.home.is_some() || operand.borrows {
+        let value = if matches!(operand.backing, Backing::Home) || operand.borrows {
             let mut capture = OpIR::new(OpKind::BindingAlias);
             capture.args = Some(vec![operand.name]);
             self.value(capture, pos)
@@ -1163,7 +1238,7 @@ impl<'t> Emitter<'t> {
     }
 
     fn statement(&mut self, id: NodeId) -> Lowered<StatementExit> {
-        let before = self.enter_site(id);
+        self.enter_site(id);
         let lowered = if self.namespace.is_some()
             && matches!(
                 self.tree.node(id),
@@ -1173,7 +1248,7 @@ impl<'t> Emitter<'t> {
         } else {
             self.statement_node(id)
         };
-        self.finish_statement(id, before, lowered)
+        self.finish_statement(id, lowered)
     }
 
     fn has_execution_frame(&self) -> bool {
@@ -1246,7 +1321,6 @@ impl<'t> Emitter<'t> {
                 let (_, kind) = molt_ir::binary_operator_kinds!(Operator, op);
                 let result = self.emit_value(kind, [old.name, rhs.name], Some(pos));
                 self.write_place(place, result, pos)?;
-                self.bind_poison(*target, old.poison.or(rhs.poison));
                 Ok(StatementExit::Normal)
             }
             Node::AnnAssign {
@@ -1256,7 +1330,7 @@ impl<'t> Emitter<'t> {
                 simple: true,
             } if self.module.is_some() => {
                 let name = self.assignment_name(*target)?;
-                self.namespace_annotation(*target, name, *annotation, *value, pos)?;
+                self.namespace_annotation(name, *annotation, *value, pos)?;
                 Ok(StatementExit::Normal)
             }
             Node::If { test, body, orelse } => self.if_statement(*test, body, orelse, pos),
@@ -1753,7 +1827,7 @@ impl<'t> Emitter<'t> {
             .and_then(|&slot| frame.lexical_offsets.get(slot))
             .copied()
             .map(Some)
-            .ok_or(BodyRefusal::DeclarationLayout)
+            .ok_or(BodyRefusal::TaskSlot)
     }
 
     fn clear_task_local(&mut self, offset: i64, pos: Option<Position>) {
@@ -1770,12 +1844,12 @@ impl<'t> Emitter<'t> {
             Some(Storage::Cell(_)) => {
                 let cell = self
                     .binding_cell(name, Some(pos))
-                    .ok_or(BodyRefusal::DeclarationLayout)?;
+                    .ok_or(BodyRefusal::MissingCell)?;
                 self.runtime_call(RuntimeFn::CellSet, [cell, value], Some(pos));
                 return Ok(());
             }
             Some(Storage::ClassNamespace) => {
-                return Err(BodyRefusal::DeclarationLayout);
+                return Err(BodyRefusal::BindingStorage);
             }
             Some(Storage::Fast) | None => {}
         }
@@ -1838,7 +1912,6 @@ impl<'t> Emitter<'t> {
     }
 
     fn delete_target(&mut self, target: NodeId, position: Position) -> Lowered<()> {
-        self.bind_poison(target, None);
         let pos = self.tree.position(target).or(Some(position));
         match self.tree.node(target) {
             Node::Tuple { elts, .. } | Node::List { elts, .. } => {
@@ -1862,7 +1935,7 @@ impl<'t> Emitter<'t> {
                     ) {
                         let cell = namespace
                             .inherited_cell(name)
-                            .ok_or(BodyRefusal::DeclarationLayout)?;
+                            .ok_or(BodyRefusal::MissingCell)?;
                         self.load_free_cell(name, cell.clone(), pos);
                         let missing = self.value(OpIR::new(OpKind::Missing), pos).name;
                         self.runtime_call(RuntimeFn::CellSet, [cell, missing], pos);
@@ -1878,7 +1951,7 @@ impl<'t> Emitter<'t> {
                     None if self.module.is_some() => {
                         (self.source.lexical_scopes(), ScopeId::MODULE)
                     }
-                    None => return Err(BodyRefusal::DeclarationLayout),
+                    None => return Err(BodyRefusal::MissingActivation),
                 };
                 match scopes.storage(scope, name) {
                     Storage::Global => {
@@ -1889,14 +1962,14 @@ impl<'t> Emitter<'t> {
                     Storage::Cell(owner) => {
                         let cell = self
                             .binding_cell(name, pos)
-                            .ok_or(BodyRefusal::DeclarationLayout)?;
+                            .ok_or(BodyRefusal::MissingCell)?;
                         self.cell_value(name, owner, cell.clone(), pos);
                         let missing = self.value(OpIR::new(OpKind::Missing), pos).name;
                         self.runtime_call(RuntimeFn::CellSet, [cell, missing], pos);
                         return Ok(());
                     }
                     Storage::ClassNamespace => {
-                        return Err(BodyRefusal::DeclarationLayout);
+                        return Err(BodyRefusal::BindingStorage);
                     }
                 }
                 if let Some(offset) = self.task_local_offset(name)? {
@@ -2027,14 +2100,11 @@ impl<'t> Emitter<'t> {
         let result = self.captured_expression(value)?;
         for &target in targets {
             self.assign_target(target, result.name.clone(), pos)?;
-            self.bind_poison(target, result.poison);
         }
         if let [target] = targets
             && let Some(slot) = self.fast_slot(*target)
         {
-            self.homes[slot] = result
-                .poison
-                .map_or(Home::Stored(value), |site| Home::Refused(site.root()));
+            self.homes[slot] = Home::Stored(value);
         }
         Ok(())
     }
@@ -2228,12 +2298,22 @@ impl<'t> Emitter<'t> {
     }
 
     fn assignment_name(&self, target: NodeId) -> Lowered<&'t str> {
-        let Node::Name {
-            id: name,
-            ctx: Ctx::Store,
-        } = self.tree.node(target)
-        else {
-            return Err(BodyRefusal::syntax(self.tree, target));
+        let name = match self.tree.node(target) {
+            Node::Name {
+                id,
+                ctx: Ctx::Store,
+            } => id,
+            Node::Name {
+                ctx: Ctx::Del | Ctx::Load,
+                ..
+            }
+            | Node::JoinedStr { .. }
+            | other_expressions!()
+            | Node::Module { .. }
+            | statements!()
+            | patterns!()
+            | type_parameters!()
+            | auxiliary!() => return Err(BodyRefusal::syntax(self.tree, target)),
         };
         if molt_discovery::lexical::reserved_name_write(name, Ctx::Store).is_some() {
             return Err(BodyRefusal::ReservedNameWrite);
@@ -2257,9 +2337,7 @@ impl<'t> Emitter<'t> {
         }
         self.begin_if(truth.name, Some(pos));
         let entry = self.homes.clone();
-        let origins = self.namespace_origins();
         let then_exit = self.branch(body, pos)?;
-        let taken_origins = self.swap_origins(origins);
         let mut taken = std::mem::replace(&mut self.homes, entry);
         self.homes.resize(self.slots.len(), Home::MaybeUnbound);
         let mut else_exit = StatementExit::Normal;
@@ -2271,11 +2349,9 @@ impl<'t> Emitter<'t> {
         if then_exit == StatementExit::Normal {
             if else_exit == StatementExit::Normal {
                 self.join_homes(&taken);
-                self.join_origins(taken_origins);
             } else {
                 taken.resize(self.slots.len(), Home::MaybeUnbound);
                 self.homes = taken;
-                let _ = self.swap_origins(taken_origins);
             }
         }
         Ok(
@@ -2328,15 +2404,12 @@ impl<'t> Emitter<'t> {
                 let condition = self.condition(*test)?;
                 self.begin_if(condition.name, pos);
                 let entry = self.homes.clone();
-                let origins = self.namespace_origins();
                 let taken = self.select(*body, demand)?;
-                let taken_origins = self.swap_origins(origins);
                 let taken_homes = std::mem::replace(&mut self.homes, entry);
                 self.homes.resize(self.slots.len(), Home::MaybeUnbound);
                 self.push(OpIR::new(OpKind::Else), pos);
                 let other = self.select(*orelse, demand)?;
                 self.join_homes(&taken_homes);
-                self.join_origins(taken_origins);
                 return Ok(self.join_selection(taken, other, pos));
             }
             Node::UnaryOp {
@@ -2543,8 +2616,18 @@ impl<'t> Emitter<'t> {
     }
 
     fn capture(&mut self, value: Operand, id: NodeId) -> Lowered<Operand> {
-        if value.home.is_none() {
-            return Ok(value);
+        match value.backing {
+            Backing::Home => {}
+            Backing::Owned => return Ok(value),
+            Backing::Refused(root) => {
+                debug_assert!(self.namespace.as_ref().is_some_and(|ns| {
+                    ns.declarations
+                        .refusals
+                        .iter()
+                        .any(|site| site.node == root)
+                }));
+                return Ok(value);
+            }
         }
         self.captures.push(CaptureSite {
             read: self.tree.source_key(id),
@@ -2579,9 +2662,6 @@ impl<'t> Emitter<'t> {
     }
 
     fn read_name(&mut self, id: NodeId, name: &str) -> Lowered<Operand> {
-        if let Some(site) = self.poisoned_read(id) {
-            return Ok(self.poison_operand(site));
-        }
         let pos = self.tree.position(id);
         match self.inline_target(name) {
             Some(InlineTarget::Local(slot)) => {
@@ -2676,9 +2756,8 @@ impl<'t> Emitter<'t> {
         };
         let view = Operand {
             name: value,
-            home: Some(slot),
+            backing: Backing::Home,
             borrows: false,
-            poison: None,
         };
         // Lexical resolution alone cannot prove that a store ran.
         if self.writable_frame || self.homes[slot] == Home::MaybeUnbound {
@@ -2775,13 +2854,12 @@ impl<'t> Emitter<'t> {
                     result.name.clone(),
                     pos.ok_or(BodyRefusal::NamedExpr(id))?,
                 )?;
-                self.bind_poison(*target, result.poison);
                 Ok(result)
             }
             Node::GeneratorExp { .. } | Node::Lambda { .. } => self
                 .emit_callable(id)?
                 .map(Operand::owned)
-                .ok_or(BodyRefusal::DeclarationLayout),
+                .ok_or(BodyRefusal::CallableResult),
             Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
                 if self.has_execution_frame() || self.evaluating_type =>
             {
@@ -3021,12 +3099,16 @@ impl<'t> Emitter<'t> {
     fn format_spec(&mut self, spec: Option<NodeId>, pos: Option<Position>) -> Lowered<Operand> {
         match spec {
             None => Ok(self.literal(&Constant::Str("".into()), pos)),
-            Some(spec) => {
-                let Node::JoinedStr { values } = self.tree.node(spec) else {
-                    return Err(BodyRefusal::syntax(self.tree, spec));
-                };
-                self.joined_string(values, pos)
-            }
+            Some(spec) => match self.tree.node(spec) {
+                Node::JoinedStr { values } => self.joined_string(values, pos),
+                Node::Name { .. }
+                | other_expressions!()
+                | Node::Module { .. }
+                | statements!()
+                | patterns!()
+                | type_parameters!()
+                | auxiliary!() => Err(BodyRefusal::syntax(self.tree, spec)),
+            },
         }
     }
 
@@ -3432,36 +3514,23 @@ mod tests {
         lowered
             .refused
             .iter()
-            .filter(|row| row.cause == cause)
+            .filter(|row| row.origin == RefusalOrigin::Root && row.cause == cause)
             .count()
     }
 
     #[test]
-    fn refused_values_retain_their_origin_and_do_not_hide_siblings() {
-        // No lambda symbols were reserved. Both constructions refuse, while
-        // the dependent read after a branch is not a third independent gap.
-        let text = "def f(flag):\n    x = 1\n    if flag:\n        x = lambda: 2\n    y = x\n    x = 3\n    z = x\n    return (lambda: 4)\ndef good():\n    return 1\n";
-        let source = ProgramSource::parse(text, TargetMinor::Py315).unwrap();
-        let lowered = bodies(text, 15);
-        let line = |id| source.tree().source_key(id).line;
-        let sites: Vec<_> = lowered
-            .refused
-            .iter()
-            .filter(|r| r.owner.line == 1)
-            .map(|r| (line(r.node.unwrap()), r.origin.map(line)))
-            .collect();
-        assert_eq!(
-            sites
+    fn unopened_callable_does_not_claim_to_have_examined_its_suite() {
+        let lowered = bodies("async def f():\n    return 1\n", 15);
+        assert!(lowered.admitted.is_empty());
+        let (owner, blocked) = lowered.refused.split_first().unwrap();
+        assert_eq!(owner.cause, BodyRefusal::ExecutionKind);
+        assert_eq!(owner.origin, RefusalOrigin::Root);
+        assert_eq!(blocked.len(), 2);
+        assert!(
+            blocked
                 .iter()
-                .filter(|(_, origin)| origin.is_none())
-                .copied()
-                .collect::<Vec<_>>(),
-            [(4, None), (8, None)]
+                .all(|row| row.origin == RefusalOrigin::NotExamined(owner.node.unwrap()))
         );
-        assert!(sites.contains(&(5, Some(4))));
-        assert!(!sites.iter().any(|(line, _)| *line == 7));
-        assert!(!lowered.admitted.iter().any(|body| body.owner.line == 1));
-        assert!(lowered.admitted.iter().any(|body| body.owner.line == 9));
     }
 
     #[test]

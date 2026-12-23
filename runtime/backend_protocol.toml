@@ -123,7 +123,39 @@ doc = "Why Rust lowering refused a callable body: the mechanism or syntax at one
 include_variants = "SyntaxNodeKind"
 variants = [
   "execution_kind",
-  "declaration_layout",
+  "activation_dependency",
+  "annotation_slot",
+  "annotation_text",
+  "binding_storage",
+  "callable_plan",
+  "callable_result",
+  "cell_layout",
+  "class_plan",
+  "code_encoding",
+  "conditional_annotations",
+  "duplicate_declaration",
+  "evaluator_plan",
+  "global_layout",
+  "index_overflow",
+  "missing_activation",
+  "missing_cell",
+  "missing_code_layout",
+  "missing_regions",
+  "missing_scope",
+  "missing_symbol",
+  "module_identity",
+  "parameter_layout",
+  "qualified_name",
+  "reserved_parameter",
+  "signature_layout",
+  "source_position",
+  "symbol_reservation",
+  "task_dispatch",
+  "task_layout",
+  "task_registration",
+  "task_slot",
+  "tuple_layout",
+  "type_parameter_layout",
   "app_callable_bindings",
   "non_parameter_read",
   "call_binding",
@@ -382,6 +414,11 @@ fields = [
   { name = "from_imports", type = "[SourceFromImport]?", doc = "Named from-imports in every scope sorted by absolute base and member, without duplicates. Absent when declarations failed. Relative bases above the package root are omitted." },
 ]
 
+[[enum]]
+name = "RefusalOrigin"
+doc = "Whether a site failed itself, consumed a failed value, or could not be examined."
+variants = ["root", "derived", "not_examined"]
+
 [[struct]]
 name = "SourceBodyRefusal"
 doc = "One refusal under a callable owner."
@@ -389,7 +426,8 @@ fields = [
   { name = "owner", type = "SourceKey" },
   { name = "cause", type = "BodyRefusalKind" },
   { name = "site", type = "SourceKey?" },
-  { name = "origin", type = "SourceKey?", doc = "Absent for a root, otherwise the root of this derived refusal." },
+  { name = "provenance", type = "RefusalOrigin" },
+  { name = "origin", type = "SourceKey?", doc = "Absent for a root, otherwise the root blocking this site." },
   { name = "node", type = "SyntaxNodeKind?", doc = "Absent when no statement or expression refused (an owner-level refusal)." },
 ]
 
@@ -742,16 +780,17 @@ fields = [
 
 [[struct]]
 name = "LoweringSite"
-doc = "A root refusal or a derived use with its originating site."
+doc = "An independent refusal, a dependent use or an unexamined site behind a refusal."
 fields = [
   { name = "site", type = "SourceKey" },
   { name = "reason", type = "BodyRefusalKind" },
+  { name = "provenance", type = "RefusalOrigin" },
   { name = "origin", type = "SourceKey?", doc = "Absent for a root." },
 ]
 
 [[struct]]
 name = "ProgramModuleRefusal"
-doc = "The first refusal's kind and line, and all sites in traversal order."
+doc = "The first refusal's kind and line, with roots followed by dependent and unexamined sites."
 fields = [
   { name = "sites", type = "[LoweringSite]" },
   { name = "reason", type = "BodyRefusalKind" },

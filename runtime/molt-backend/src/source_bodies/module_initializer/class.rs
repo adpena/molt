@@ -16,7 +16,7 @@ use std::ops::Range;
 
 #[derive(Default)]
 pub(in crate::source_bodies) struct NamespaceDeclarations {
-    pub(in crate::source_bodies) entered: Vec<u64>,
+    pub(in crate::source_bodies) entered: crate::source_bodies::recovery::Entered,
     pub(in crate::source_bodies) refusals: Vec<crate::source_bodies::RefusalSite>,
     pub(super) functions: Vec<FunctionIR>,
     pub(super) regions: Vec<ClassRegion>,
@@ -37,9 +37,7 @@ impl<'t> Emitter<'t> {
         id: NodeId,
     ) -> Lowered<()> {
         let tree = self.tree;
-        let plan = source
-            .class_statement(id)
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+        let plan = source.class_statement(id).ok_or(BodyRefusal::ClassPlan)?;
         let ClassStatementPlan {
             source: class_key,
             owner,
@@ -59,16 +57,17 @@ impl<'t> Emitter<'t> {
             static_attributes,
             globals: global_names,
         } = plan;
-        if !self.declaration_binding_valid(enclosing, binding_storage)
-            || layout.class_cells.conditional_annotations
-        {
-            return Err(BodyRefusal::DeclarationLayout);
+        if !self.declaration_binding_valid(enclosing, binding_storage) {
+            return Err(BodyRefusal::BindingStorage);
+        }
+        if layout.class_cells.conditional_annotations {
+            return Err(BodyRefusal::ConditionalAnnotations);
         }
         let symbol = input
             .code_symbols
             .get(&CodeSite::Definition(class_key))
             .filter(|symbol| !symbol.is_empty() && **symbol != input.symbol)
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::MissingSymbol)?;
         let position = self.statement_line(owner)?;
         let declaration = CompiledDeclaration {
             first_line,
@@ -92,7 +91,7 @@ impl<'t> Emitter<'t> {
             cellvars: &layout.cellvars,
         }
         .encode()
-        .map_err(|_| BodyRefusal::DeclarationLayout)?;
+        .map_err(|_| BodyRefusal::CodeEncoding)?;
         let mut decorators = Vec::with_capacity(decorator_list.len());
         for &decorator in decorator_list {
             decorators.push((self.expression(decorator)?.name, tree.position(decorator)));
@@ -243,7 +242,7 @@ impl<'t> Emitter<'t> {
             }
             .ok_or_else(|| {
                 self.exception_label = outer_failure;
-                BodyRefusal::DeclarationLayout
+                BodyRefusal::MissingCell
             })?;
             inherited.push((free, cell));
         }
@@ -402,7 +401,7 @@ impl<'t> Emitter<'t> {
         self.store_declaration(binding, class, position)?;
         self.namespace
             .as_mut()
-            .ok_or(BodyRefusal::DeclarationLayout)?
+            .ok_or(BodyRefusal::MissingActivation)?
             .declarations
             .regions
             .push(ClassRegion {
@@ -480,7 +479,7 @@ impl<'t> Emitter<'t> {
         let class = self
             .class_namespace
             .as_ref()
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::MissingActivation)?;
         if class.globals.contains(name) {
             return self.load_module_global(module, name, pos);
         }
@@ -489,11 +488,7 @@ impl<'t> Emitter<'t> {
             self.source.lexical_scopes().storage(class.scope, name),
             Storage::Cell(_)
         ) {
-            Some(
-                class
-                    .inherited_cell(name)
-                    .ok_or(BodyRefusal::DeclarationLayout)?,
-            )
+            Some(class.inherited_cell(name).ok_or(BodyRefusal::MissingCell)?)
         } else if matches!(
             self.source.lexical_scopes().storage(class.scope, name),
             Storage::Global

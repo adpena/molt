@@ -82,11 +82,11 @@ impl Emitter<'_> {
             | type_parameters!() => unreachable!("materialized comprehension"),
         };
         let scopes = self.source.lexical_scopes();
-        let scope = scopes.scope(scopes.scope_of(id).ok_or(BodyRefusal::DeclarationLayout)?);
+        let scope = scopes.scope(scopes.scope_of(id).ok_or(BodyRefusal::MissingScope)?);
         let bindings = &scope
             .regions
             .as_ref()
-            .ok_or(BodyRefusal::DeclarationLayout)?
+            .ok_or(BodyRefusal::MissingRegions)?
             .parameters;
         let Node::Comprehension { iter, is_async, .. } = tree.node(generators[0]) else {
             unreachable!("generator")
@@ -113,7 +113,7 @@ impl Emitter<'_> {
                 let offset = *frame
                     .lexical_offsets
                     .get(slot)
-                    .ok_or(BodyRefusal::DeclarationLayout)?;
+                    .ok_or(BodyRefusal::TaskSlot)?;
                 let saved = self.task_value(offset, Some(pos)).name;
                 let missing = self.value(OpIR::new(OpKind::Missing), None).name;
                 self.store_task_word(offset, missing, Some(pos));

@@ -102,7 +102,39 @@ pub(crate) enum SyntaxNodeKind {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BodyRefusalKind {
     ExecutionKind,
-    DeclarationLayout,
+    ActivationDependency,
+    AnnotationSlot,
+    AnnotationText,
+    BindingStorage,
+    CallablePlan,
+    CallableResult,
+    CellLayout,
+    ClassPlan,
+    CodeEncoding,
+    ConditionalAnnotations,
+    DuplicateDeclaration,
+    EvaluatorPlan,
+    GlobalLayout,
+    IndexOverflow,
+    MissingActivation,
+    MissingCell,
+    MissingCodeLayout,
+    MissingRegions,
+    MissingScope,
+    MissingSymbol,
+    ModuleIdentity,
+    ParameterLayout,
+    QualifiedName,
+    ReservedParameter,
+    SignatureLayout,
+    SourcePosition,
+    SymbolReservation,
+    TaskDispatch,
+    TaskLayout,
+    TaskRegistration,
+    TaskSlot,
+    TupleLayout,
+    TypeParameterLayout,
     AppCallableBindings,
     NonParameterRead,
     CallBinding,
@@ -217,6 +249,15 @@ pub(crate) enum SyntaxFactsStoreRead {
     Disabled,
     Absent,
     InvalidRecord,
+}
+
+/// Whether a site failed itself, consumed a failed value, or could not be examined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RefusalOrigin {
+    Root,
+    Derived,
+    NotExamined,
 }
 
 /// Whether the admitted program can rebind a running function's fast locals through its frame. An unknown program uses may_write.
@@ -599,7 +640,8 @@ pub(crate) struct SourceBodyRefusal {
     pub(crate) owner: SourceKey,
     pub(crate) cause: BodyRefusalKind,
     pub(crate) site: Option<SourceKey>,
-    /// Absent for a root, otherwise the root of this derived refusal.
+    pub(crate) provenance: RefusalOrigin,
+    /// Absent for a root, otherwise the root blocking this site.
     pub(crate) origin: Option<SourceKey>,
     /// Absent when no statement or expression refused (an owner-level refusal).
     pub(crate) node: Option<SyntaxNodeKind>,
@@ -954,17 +996,18 @@ pub(crate) struct ProgramInitializerResult {
     pub(crate) refusal: Option<ProgramModuleRefusal>,
 }
 
-/// A root refusal or a derived use with its originating site.
+/// An independent refusal, a dependent use or an unexamined site behind a refusal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LoweringSite {
     pub(crate) site: SourceKey,
     pub(crate) reason: BodyRefusalKind,
+    pub(crate) provenance: RefusalOrigin,
     /// Absent for a root.
     pub(crate) origin: Option<SourceKey>,
 }
 
-/// The first refusal's kind and line, and all sites in traversal order.
+/// The first refusal's kind and line, with roots followed by dependent and unexamined sites.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramModuleRefusal {

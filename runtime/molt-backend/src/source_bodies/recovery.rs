@@ -1,281 +1,169 @@
-//! Recovery is part of lowering. A failed activation cannot publish code.
-//! Keep the diagnostic graph in the source domain, outside executable IR.
+//! Refusals share the source program's lexical regions and reaching definitions.
+//! Only a refused activation needs a dependency graph. No diagnostic temporary
+//! can be published or passed to the verifier.
 use super::{
-    BodyRefusal, Ctx, Emitter, Lowered, Node, NodeId, Operand, RefusalSite, StatementExit,
+    Backing, BodyRefusal, Emitter, Lowered, NodeId, Operand, ProgramSource, RefusalSite, ScopeId,
+    StatementExit, Tree,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use molt_discovery::closed_world::{
+    cfg::{Cfg, Event, Var, WriteSource},
+    ssa::{EventRef, ValueDef, ValueId},
+};
+use molt_ir::deterministic_hash::{HashMap, HashSet};
+use std::collections::VecDeque;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Binding {
-    Lexical(super::ScopeId, usize),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusalOrigin {
+    Root,
+    Derived(NodeId),
+    NotExamined(NodeId),
 }
 
-/// Allocate only after a refusal. The namespace owns the results across
-/// nested activations; binding provenance belongs to this activation alone.
+impl RefusalOrigin {
+    pub fn source(self) -> Option<NodeId> {
+        match self {
+            Self::Root => None,
+            Self::Derived(id) | Self::NotExamined(id) => Some(id),
+        }
+    }
+}
+
+// One allocation per admitted tree, reused across callable owners. Only reset
+// words touched by the preceding activation, never clear the whole tree per body.
 #[derive(Default)]
-pub(super) struct Recovery {
-    visited: BTreeSet<NodeId>,
-    bindings: BTreeMap<Binding, RefusalSite>,
+pub(super) struct Entered {
+    words: Vec<u64>,
+    touched: Vec<usize>,
+}
+
+impl Entered {
+    fn enter(&mut self, id: NodeId, size: usize) {
+        if self.words.is_empty() {
+            self.words.resize(size.div_ceil(64), 0);
+        }
+        let index = id.index() / 64;
+        if self.words[index] == 0 {
+            self.touched.push(index);
+        }
+        self.words[index] |= 1 << (id.index() % 64);
+    }
+    fn contains(&self, id: NodeId) -> bool {
+        self.words
+            .get(id.index() / 64)
+            .is_some_and(|word| word & (1 << (id.index() % 64)) != 0)
+    }
+    pub(super) fn clear(&mut self) {
+        for index in self.touched.drain(..) {
+            self.words[index] = 0;
+        }
+    }
 }
 
 impl Emitter<'_> {
-    fn sites(&self) -> &[RefusalSite] {
-        self.namespace
-            .as_ref()
-            .map_or(&[], |ns| &ns.declarations.refusals)
-    }
-
-    pub(super) fn failure_since(&self, checkpoint: usize) -> Option<RefusalSite> {
-        self.sites().get(checkpoint).copied()
-    }
-
-    // Keep one bit per visited source node, shared across nested emitters.
-    // Only recovery consults it. Ordinary control-flow expansion may emit
-    // a finally suite on several distinct edges.
     pub(super) fn enter_site(&mut self, id: NodeId) -> usize {
         let ns = self.namespace.as_mut().expect("source activation");
-        let words = &mut ns.declarations.entered;
-        if words.is_empty() {
-            words.resize(self.tree.len().div_ceil(64), 0);
-        }
-        words[id.index() / 64] |= 1u64 << (id.index() % 64);
+        ns.declarations.entered.enter(id, self.tree.len());
         ns.declarations.refusals.len()
     }
 
     pub(super) fn refusal_count(&self) -> usize {
-        self.sites().len()
+        self.namespace
+            .as_ref()
+            .expect("source activation")
+            .declarations
+            .refusals
+            .len()
+    }
+
+    pub(super) fn failure_since(&self, checkpoint: usize) -> Option<RefusalSite> {
+        self.namespace
+            .as_ref()?
+            .declarations
+            .refusals
+            .get(checkpoint)
+            .copied()
     }
 
     pub(super) fn take_refusals(&mut self) -> Option<Vec<RefusalSite>> {
-        let sites = &mut self.namespace.as_mut()?.declarations.refusals;
-        (!sites.is_empty()).then(|| std::mem::take(sites))
+        let ns = self.namespace.as_mut()?;
+        if ns.declarations.refusals.is_empty() {
+            return None;
+        }
+        Some(resolve(
+            self.source,
+            &ns.declarations.entered,
+            std::mem::take(&mut ns.declarations.refusals),
+        ))
     }
 
-    fn remember(&mut self, site: RefusalSite) {
-        let state = self.recovery.get_or_insert_with(Default::default);
-        if state.visited.insert(site.node) {
+    pub(super) fn record_failure(&mut self, id: NodeId, cause: BodyRefusal) {
+        // An already rejected child explicitly unwinds its publication.
+        // All other errors are new causes, even if an operand also failed.
+        if cause != BodyRefusal::ActivationDependency {
+            let node = cause.site(id);
             self.namespace
                 .as_mut()
                 .expect("source activation")
                 .declarations
                 .refusals
-                .push(site);
+                .push(RefusalSite {
+                    node,
+                    cause,
+                    origin: RefusalOrigin::Root,
+                });
         }
     }
 
-    // Slots are authoritative for fast locals. Namespace and cell names
-    // use the ordinal within the declaring lexical scope's bound set, even
-    // when the optimizer did not reserve a direct global slot.
-    fn binding(&self, id: NodeId) -> Option<Binding> {
-        let Node::Name { id: name, .. } = self.tree.node(id) else {
-            return None;
-        };
-        let scopes = self.source.lexical_scopes();
-        let scope = self
-            .class_namespace
-            .as_ref()
-            .map(|class| class.scope)
-            .or_else(|| self.callable_scope.map(|(_, scope)| scope))
-            .unwrap_or(super::ScopeId::MODULE);
-        let defining = match scopes.storage(scope, name) {
-            super::Storage::Fast if self.fast_slot(id).is_some() => return None,
-            super::Storage::Fast | super::Storage::ClassNamespace => scope,
-            super::Storage::Global => super::ScopeId::MODULE,
-            super::Storage::Cell(owner) => owner,
-        };
-        scopes
-            .scope(defining)
-            .declarations
-            .bound
-            .iter()
-            .position(|item| item == name)
-            .map(|slot| Binding::Lexical(defining, slot))
-    }
-
-    pub(super) fn namespace_origins(&self) -> Option<BTreeMap<Binding, RefusalSite>> {
-        self.recovery.as_ref().map(|state| state.bindings.clone())
-    }
-
-    pub(super) fn swap_origins(
-        &mut self,
-        entry: Option<BTreeMap<Binding, RefusalSite>>,
-    ) -> Option<BTreeMap<Binding, RefusalSite>> {
-        let state = self.recovery.as_mut()?;
-        Some(std::mem::replace(
-            &mut state.bindings,
-            entry.unwrap_or_default(),
-        ))
-    }
-
-    pub(super) fn join_origins(&mut self, incoming: Option<BTreeMap<Binding, RefusalSite>>) {
-        if let (Some(state), Some(incoming)) = (&mut self.recovery, incoming) {
-            state.bindings.extend(incoming);
-        }
-    }
-
-    pub(super) fn bind_poison(&mut self, id: NodeId, value: Option<RefusalSite>) {
-        if self.recovery.is_none() && value.is_none() {
-            return;
-        }
-        if let Node::Tuple { elts, .. } | Node::List { elts, .. } = self.tree.node(id) {
-            for &item in elts {
-                self.bind_poison(item, value);
-            }
-            return;
-        }
-        if let Node::Starred { value: inner, .. } = self.tree.node(id) {
-            self.bind_poison(*inner, value);
-            return;
-        }
-        if let Some(slot) = self.fast_slot(id) {
-            if let Some(site) = value {
-                self.homes[slot] = super::Home::Refused(site.root());
-            }
-            return;
-        }
-        let Some(binding) = self.binding(id) else {
-            return;
-        };
-        let state = self.recovery.get_or_insert_with(Default::default);
-        if let Some(site) = value {
-            state.bindings.insert(binding, site);
-        } else {
-            state.bindings.remove(&binding);
-        }
-    }
-
-    pub(super) fn poisoned_read(&self, id: NodeId) -> Option<RefusalSite> {
-        let recovery = self.recovery.as_ref()?;
-        if let Some(slot) = self.fast_slot(id) {
-            if let super::Home::Refused(node) = self.homes[slot] {
-                return self.sites().iter().find(|site| site.node == node).copied();
-            }
-            return None;
-        }
-        recovery.bindings.get(&self.binding(id)?).copied()
-    }
-
-    pub(super) fn poison_operand(&mut self, site: RefusalSite) -> Operand {
-        // Reserve a unique temporary but emit no defining instruction. This
-        // body has already lost publication authority.
-        Operand {
-            poison: Some(site),
-            ..Operand::owned(self.temp())
-        }
-    }
-
-    fn dependent(&mut self, node: NodeId, source: RefusalSite) -> RefusalSite {
-        let site = RefusalSite {
-            node,
-            cause: source.cause,
-            origin: Some(source.root()),
-        };
-        self.remember(site);
-        site
-    }
-
-    fn refused_site(&mut self, id: NodeId, cause: BodyRefusal) -> RefusalSite {
-        let node = cause.site(id);
-        let site = RefusalSite {
-            node,
-            cause,
-            origin: None,
-        };
-        self.remember(site);
-        self.remaining_children(id, site);
-        if node == id {
-            site
-        } else {
-            self.dependent(id, site)
-        }
-    }
-
-    fn store_target(node: &Node) -> bool {
-        matches!(
-            node,
-            Node::Name {
-                ctx: Ctx::Store,
-                ..
-            } | Node::Tuple {
-                ctx: Ctx::Store,
-                ..
-            } | Node::List {
-                ctx: Ctx::Store,
-                ..
-            }
-        )
-    }
-
-    fn entered(&self, id: NodeId) -> bool {
-        self.namespace.as_ref().is_some_and(|ns| {
-            ns.declarations.entered[id.index() / 64] & (1u64 << (id.index() % 64)) != 0
-        })
-    }
-
-    // When a declaration fails before opening its frame, its defaults
-    // and decorators still belong to this owner. Its body and deferred
-    // annotations depend on the missing frame. Never execute those against
-    // the enclosing scope's homes or exception stack.
-    fn remaining_children(&mut self, parent: NodeId, origin: RefusalSite) {
-        let children = if molt_discovery::lexical::is_definition(self.tree, parent) {
-            let regions = molt_discovery::lexical::regions(
+    fn remaining(&mut self, id: NodeId) {
+        let children = if molt_discovery::lexical::is_definition(self.tree, id) {
+            molt_discovery::lexical::regions(
                 self.tree,
-                parent,
+                id,
                 self.source.lexical_scopes().annotation_execution,
-            );
-            for child in regions.annotations.into_iter().chain(regions.body) {
-                if !self.entered(child) {
-                    self.dependent(child, origin);
-                }
-            }
-            regions.enclosing
+            )
+            .enclosing
         } else {
-            self.tree.children(parent)
+            self.tree.children(id)
         };
-        for &child in &children {
-            if self.entered(child) {
-                continue;
-            }
+        for child in children {
             if self
-                .recovery
+                .namespace
                 .as_ref()
-                .is_some_and(|state| state.visited.contains(&child))
+                .expect("source activation")
+                .declarations
+                .entered
+                .contains(child)
             {
-                self.remaining_children(child, origin);
                 continue;
             }
             let node = self.tree.node(child);
-            if Self::store_target(node) {
-                continue;
-            }
             if node.is_stmt() {
                 let _ = self.statement(child);
             } else if node.is_expr()
                 && !matches!(
                     node,
-                    Node::Name {
-                        ctx: Ctx::Store | Ctx::Del,
+                    super::Node::Name {
+                        ctx: super::Ctx::Store | super::Ctx::Del,
                         ..
-                    } | Node::Attribute {
-                        ctx: Ctx::Store | Ctx::Del,
+                    } | super::Node::Attribute {
+                        ctx: super::Ctx::Store | super::Ctx::Del,
                         ..
-                    } | Node::Subscript {
-                        ctx: Ctx::Store | Ctx::Del,
+                    } | super::Node::Subscript {
+                        ctx: super::Ctx::Store | super::Ctx::Del,
                         ..
-                    } | Node::Starred { .. }
-                        | Node::FormattedValue { .. }
+                    } | super::Node::Tuple {
+                        ctx: super::Ctx::Store | super::Ctx::Del,
+                        ..
+                    } | super::Node::List {
+                        ctx: super::Ctx::Store | super::Ctx::Del,
+                        ..
+                    } | super::Node::Starred { .. }
+                        | super::Node::FormattedValue { .. }
                 )
             {
                 let _ = self.expression(child);
             } else {
-                self.remaining_children(child, origin);
-            }
-        }
-        // Stores depend on the missing operation. Process them after reads
-        // so an RHS referring to the old binding never depends on itself.
-        for child in children {
-            if Self::store_target(self.tree.node(child)) {
-                self.bind_poison(child, Some(origin));
+                self.remaining(child);
             }
         }
     }
@@ -286,22 +174,23 @@ impl Emitter<'_> {
         before: usize,
         value: Lowered<Operand>,
     ) -> Lowered<Operand> {
-        let origin = self.sites().get(before).copied();
         match value {
-            Ok(mut value) => {
-                if let Some(site) = value.poison.or(origin) {
-                    value.poison = Some(self.dependent(id, site));
+            Ok(mut operand) => {
+                if let Some(site) = self.failure_since(before) {
+                    operand.backing = Backing::Refused(site.node);
                 }
-                Ok(value)
+                Ok(operand)
             }
             Err(cause) => {
-                let site = if let Some(source) = origin {
-                    self.remaining_children(id, source);
-                    self.dependent(id, source)
-                } else {
-                    self.refused_site(id, cause)
-                };
-                Ok(self.poison_operand(site))
+                self.record_failure(id, cause);
+                self.remaining(id);
+                let root = self
+                    .failure_since(before)
+                    .expect("refused expression has a source");
+                Ok(Operand {
+                    backing: Backing::Refused(root.node),
+                    ..Operand::owned(self.temp())
+                })
             }
         }
     }
@@ -309,17 +198,212 @@ impl Emitter<'_> {
     pub(super) fn finish_statement(
         &mut self,
         id: NodeId,
-        before: usize,
         value: Lowered<StatementExit>,
     ) -> Lowered<StatementExit> {
-        if let Some(origin) = self.sites().get(before).copied() {
-            if value.is_err() {
-                self.remaining_children(id, origin);
+        match value {
+            Ok(exit) => Ok(exit),
+            Err(cause) => {
+                self.record_failure(id, cause);
+                self.remaining(id);
+                Ok(StatementExit::Normal)
             }
-            self.dependent(id, origin);
-        } else if let Err(cause) = value {
-            self.refused_site(id, cause);
         }
-        Ok(value.unwrap_or(StatementExit::Normal))
     }
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum Fact {
+    Site(NodeId),
+    Value(ScopeId, ValueId),
+    Capture(NodeId, Var),
+}
+
+fn event(cfg: &Cfg, at: EventRef) -> &Event {
+    &cfg.blocks[at.block.index()].events[at.index as usize]
+}
+
+fn write_input(cfg: &Cfg, mut source: WriteSource) -> Option<NodeId> {
+    loop {
+        match source {
+            WriteSource::Element(target) => source = *cfg.target_sources.get(&target)?,
+            WriteSource::Value(node)
+            | WriteSource::Iteration(node)
+            | WriteSource::ContextEnter(node)
+            | WriteSource::Definition(node)
+            | WriteSource::Import(node)
+            | WriteSource::Augmented(node)
+            | WriteSource::Pattern(node)
+            | WriteSource::TypeAlias(node)
+            | WriteSource::NamespaceItem(node) => return Some(node),
+            WriteSource::Parameter(_) | WriteSource::Exception(_) | WriteSource::Receiver(_) => {
+                return None;
+            }
+        }
+    }
+}
+
+// A write names the new value, never the displaced value. An import,
+// parameter, handler, capture or ordinary rebinding therefore kills the
+// prior origin. Phi operands already include loop and exception edges.
+fn uses(source: &ProgramSource, entered: &Entered) -> HashMap<Fact, Vec<Fact>> {
+    if entered.touched.is_empty() {
+        return HashMap::default();
+    }
+    let table = source.table();
+    let tree = source.tree();
+    let mut uses = HashMap::<Fact, Vec<Fact>>::default();
+    let mut edge = |from, to| uses.entry(from).or_default().push(to);
+    for graph in &table.graphs {
+        let cfg = graph.cfg();
+        let scope = cfg.scope;
+        let owner = table.scopes.scope(scope).node;
+        if scope != ScopeId::MODULE
+            && !entered.contains(owner)
+            && !cfg.blocks.iter().any(|block| {
+                block
+                    .events
+                    .iter()
+                    .any(|event| matches!(event,Event::Read{node,..} if entered.contains(*node)))
+            })
+        {
+            continue;
+        }
+        let ssa = graph.ssa();
+        let val = |id| Fact::Value(scope, id);
+        for &(at, id) in &ssa.reads {
+            let Event::Read { var, node } = *event(cfg, at) else {
+                unreachable!("SSA read event")
+            };
+            if !entered.contains(node) {
+                continue;
+            }
+            if molt_discovery::lexical::is_definition(tree, node) {
+                edge(val(id), Fact::Capture(node, var));
+            } else {
+                edge(val(id), Fact::Site(node));
+            }
+        }
+        for &id in &ssa.order {
+            let to = val(id);
+            match *ssa.value(id) {
+                ValueDef::Entry(var) => edge(Fact::Capture(owner, *ssa.var(var)), to),
+                ValueDef::Phi { operands, .. } => {
+                    for &input in ssa.phi_operands(operands) {
+                        edge(val(input), to);
+                    }
+                }
+                ValueDef::Clobber { prev, .. } => edge(val(prev), to),
+                ValueDef::Write(at) => {
+                    let Event::Write { node, source, .. } = *event(cfg, at) else {
+                        unreachable!("SSA write event")
+                    };
+                    if let Some(input) = write_input(cfg, source) {
+                        edge(Fact::Site(input), to);
+                    }
+                    if source.binds() {
+                        edge(Fact::Site(node), to);
+                        if let Some(parent) = tree.parent(node)
+                            && tree.node(parent).is_expr()
+                        {
+                            edge(Fact::Site(parent), to);
+                        }
+                    } else if let Some(prev) = ssa.displaced(at) {
+                        edge(val(prev), to);
+                    }
+                }
+                ValueDef::Delete(_) | ValueDef::Unreachable => {}
+            }
+        }
+    }
+    uses
+}
+
+pub(super) fn resolve(
+    source: &ProgramSource,
+    entered: &Entered,
+    roots: Vec<RefusalSite>,
+) -> Vec<RefusalSite> {
+    let tree = source.tree();
+    let mut sites = Vec::new();
+    let mut reached = HashSet::default();
+    let mut work = VecDeque::new();
+    for root in roots {
+        let fact = Fact::Site(root.node);
+        if reached.insert(fact) {
+            work.push_back((fact, root));
+        } else if sites.contains(&root) {
+            continue;
+        }
+        sites.push(root);
+    }
+    let uses = uses(source, entered);
+    while let Some((fact, root)) = work.pop_front() {
+        let mut mark = |next: Fact| {
+            if reached.insert(next) {
+                if let Fact::Site(node) = next {
+                    sites.push(RefusalSite {
+                        node,
+                        cause: root.cause,
+                        origin: RefusalOrigin::Derived(root.node),
+                    });
+                }
+                work.push_back((next, root));
+            }
+        };
+        if let Some(consumers) = uses.get(&fact) {
+            for &consumer in consumers {
+                mark(consumer);
+            }
+        }
+        if let Fact::Site(node) = fact {
+            let mut cursor = node;
+            while let Some(parent) = tree.parent(cursor) {
+                if entered.contains(parent) {
+                    mark(Fact::Site(parent));
+                    break;
+                }
+                cursor = parent;
+            }
+        }
+    }
+    // An unopened lexical region supplied no observation of its statements.
+    // Preserve that distinction even for nested definitions.
+    for site in 0..sites.len() {
+        let failed = sites[site];
+        if failed.origin != RefusalOrigin::Root {
+            continue;
+        }
+        let mut pending = if failed.node == Tree::ROOT {
+            tree.children(failed.node)
+        } else if molt_discovery::lexical::is_definition(tree, failed.node) {
+            let regions = molt_discovery::lexical::regions(
+                tree,
+                failed.node,
+                source.lexical_scopes().annotation_execution,
+            );
+            regions
+                .body
+                .into_iter()
+                .chain(regions.annotations)
+                .collect()
+        } else {
+            continue;
+        };
+        while let Some(node) = pending.pop() {
+            if entered.contains(node) {
+                continue;
+            }
+            if (tree.node(node).is_stmt() || tree.node(node).is_expr())
+                && reached.insert(Fact::Site(node))
+            {
+                sites.push(RefusalSite {
+                    node,
+                    cause: failed.cause,
+                    origin: RefusalOrigin::NotExamined(failed.node),
+                });
+            }
+            pending.extend(tree.children(node));
+        }
+    }
+    sites
 }

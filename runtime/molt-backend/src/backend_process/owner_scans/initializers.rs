@@ -402,7 +402,7 @@ impl OwnerSession {
             let lowered = match reserve_code_symbols(&source, &module.function_prefix) {
                 None => Err(super::source_bodies::module_refusal(
                     &source,
-                    wire::BodyRefusalKind::DeclarationLayout,
+                    wire::BodyRefusalKind::SymbolReservation,
                 )),
                 Some(symbols) => {
                     let code_symbols = symbols
@@ -781,18 +781,30 @@ mod tests {
         let provider = &mut request.initializers.as_mut().unwrap().modules[0];
         provider.context.global_layout.push("value".into());
         let withdrawal = owners.settle_program(&request).unwrap();
-        assert!(matches!(
-            withdrawal.initializers.as_slice(),
-            [row] if row.bodies.is_empty()
-                && row.refusal == Some(wire::ProgramModuleRefusal {
-                    reason: wire::BodyRefusalKind::DeclarationLayout,
-                    line: 0, sites: vec![wire::LoweringSite {
-                        site: wire::SourceKey { line: 0, col: 0, end_line: 0, end_col: 0, kind: molt_discovery::SourceKind::Module.to_string() },
-                        reason: wire::BodyRefusalKind::DeclarationLayout,
-                        origin: None,
-                    }],
-                })
-        ));
+        let [row] = withdrawal.initializers.as_slice() else {
+            panic!("one provider")
+        };
+        assert!(row.bodies.is_empty());
+        let refusal = row.refusal.as_ref().unwrap();
+        assert_eq!(refusal.reason, wire::BodyRefusalKind::GlobalLayout);
+        assert_eq!(refusal.line, 0);
+        let (root, blocked) = refusal.sites.split_first().unwrap();
+        assert_eq!(root.provenance, wire::RefusalOrigin::Root);
+        assert_eq!(root.reason, refusal.reason);
+        assert_eq!(
+            root.site.kind,
+            molt_discovery::SourceKind::Module.to_string()
+        );
+        assert!(root.origin.is_none());
+        assert_eq!(blocked.len(), 3); // assignment, target and constant
+        assert!(
+            blocked
+                .iter()
+                .all(|site| site.provenance == wire::RefusalOrigin::NotExamined
+                    && site.origin.as_ref() == Some(&root.site)
+                    && site.reason == root.reason
+                    && site.site.line == 1)
+        );
         assert!(!owners.holds_initializer(&replaced_digest));
     }
 }

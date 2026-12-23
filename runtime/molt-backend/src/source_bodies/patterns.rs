@@ -15,7 +15,7 @@ impl<'t> Emitter<'t> {
         pos: Position,
     ) -> Lowered<StatementExit> {
         let value = self.expression(subject)?;
-        let value = if value.home.is_some() || value.borrows {
+        let value = if matches!(value.backing, super::Backing::Home) || value.borrows {
             self.emit_value(OpKind::BindingAlias, [value.name], Some(pos))
         } else {
             value.name
