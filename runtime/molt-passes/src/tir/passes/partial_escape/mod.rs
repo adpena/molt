@@ -41,9 +41,13 @@
 //! paths, refuse the candidate.
 //!
 //! Invariants:
-//! 1. Identity: one object per path. A materialization happens at most once
-//!    per path, at the first write or escape; every later use reads that
-//!    object.
+//! 1. Identity: one object per path, whatever its names. A materialization
+//!    happens at most once per path, at the first write or escape; every
+//!    later use reads that object. An object may have several names (an edge
+//!    passes it to a parameter while the old name lives on), and the pass
+//!    keeps its state by name. So the dataflow also carries which names may
+//!    have one object: a build or a store through one puts the others out of
+//!    date, and a candidate read through such a name is refused.
 //! 2. Reference counts: a virtual object owns no reference. Each field value
 //!    keeps its own SSA reference until its last use; a materialization's
 //!    stores retain it as the eager stores did. Drop insertion runs after this
@@ -153,6 +157,111 @@ impl Publication {
 /// Publication of each object root (the allocation, the web parameters).
 type Publications = BTreeMap<ValueId, Publication>;
 
+/// What the paths reaching a point did to the web's objects, by name: the
+/// allocation and each web parameter are names, and two may name one object.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Names {
+    publications: Publications,
+    /// The pairs, the lower first, that may name one object. An edge into a
+    /// web parameter makes them; an allocation makes an object no other name
+    /// has.
+    same: BTreeSet<(ValueId, ValueId)>,
+    /// The names whose object may have been built or stored into under
+    /// another name: what the pass knows of them is out of date (invariant
+    /// 1).
+    outdated: BTreeSet<ValueId>,
+}
+
+impl Names {
+    fn may_be_same(&self, a: ValueId, b: ValueId) -> bool {
+        a == b || self.same.contains(&(a.min(b), a.max(b)))
+    }
+
+    /// `name` stops naming what it named.
+    fn forget(&mut self, name: ValueId) {
+        self.same.retain(|&(a, b)| a != name && b != name);
+        self.outdated.remove(&name);
+        self.publications.remove(&name);
+    }
+
+    /// `name` names a new object.
+    fn allocate(&mut self, name: ValueId) {
+        self.forget(name);
+        self.publications.insert(name, Publication::Virtual);
+    }
+
+    /// The object `name` names is built or stored into.
+    fn change(&mut self, name: ValueId) {
+        for &(a, b) in &self.same {
+            if a == name {
+                self.outdated.insert(b);
+            } else if b == name {
+                self.outdated.insert(a);
+            }
+        }
+    }
+
+    /// The state of the object a write or an escape reads through `name`,
+    /// which builds it on the paths where it is still virtual.
+    fn read(
+        &mut self,
+        name: ValueId,
+        unknown: EscapeRefusal,
+    ) -> Result<Publication, EscapeRefusal> {
+        let before = *self.publications.get(&name).ok_or(unknown)?;
+        if self.outdated.contains(&name) {
+            return Err(EscapeRefusal::ChangedUnderAnotherName);
+        }
+        if !matches!(before, Publication::Real(_)) {
+            self.change(name);
+        }
+        Ok(before)
+    }
+
+    /// Bind each web parameter of an edge out of `from` to the name the edge
+    /// passes, or to `None`.
+    fn bind(&mut self, from: &Self, passed: &[(ValueId, Option<ValueId>)]) {
+        for &(param, _) in passed {
+            self.forget(param);
+        }
+        let mut others: Vec<(ValueId, ValueId)> =
+            self.publications.keys().map(|&name| (name, name)).collect();
+        for &(param, input) in passed {
+            let publication = input.and_then(|input| from.publications.get(&input));
+            let publication = publication.copied().unwrap_or(Publication::Virtual);
+            self.publications.insert(param, publication);
+            let Some(input) = input else {
+                continue;
+            };
+            if from.outdated.contains(&input) {
+                self.outdated.insert(param);
+            }
+            for &(other, source) in &others {
+                if from.may_be_same(input, source) {
+                    self.same.insert((param.min(other), param.max(other)));
+                }
+            }
+            others.push((param, input));
+        }
+    }
+
+    /// Meet `other` into this state; whether it changed.
+    fn meet(&mut self, other: &Self) -> bool {
+        let before = self.clone();
+        self.publications
+            .retain(|name, publication| match other.publications.get(name) {
+                Some(&other) => {
+                    *publication = publication.meet(other);
+                    true
+                }
+                None => false,
+            });
+        self.same.extend(&other.same);
+        self.outdated.extend(&other.outdated);
+        *self != before
+    }
+}
+
 /// The publication dataflow's result for one candidate.
 struct PublicationPlan {
     /// The state before each write and escape.
@@ -242,6 +351,9 @@ pub enum EscapeRefusal {
     GuardInLoopBoundary,
     TwoGuardsInBlock,
     AccessAfterMaterialization,
+    /// The object may be built or stored into under one name and read under
+    /// another (invariant 1).
+    ChangedUnderAnotherName,
     /// An exception handler, which takes no block arguments, joins paths
     /// where the object is materialized and paths where it is not.
     ExceptionEdgeMerge {
@@ -276,6 +388,9 @@ impl std::fmt::Display for EscapeRefusal {
             Self::ClassDoesNotDominate => "the class does not dominate a materialization",
             Self::GuardInLoopBoundary => "a guarded materialization sits in loop boundary metadata",
             Self::TwoGuardsInBlock => "a block holds two guarded materializations",
+            Self::ChangedUnderAnotherName => {
+                "the object may change under one name and be read under another"
+            }
             Self::AccessAfterMaterialization => {
                 "a field access after the object may be materialized"
             }
@@ -1016,7 +1131,7 @@ fn publications(
     root: ValueId,
     edge_roots: &BTreeMap<(BlockId, usize, ValueId), Option<ValueId>>,
 ) -> Result<PublicationPlan, EscapeRefusal> {
-    let mut entry: HashMap<BlockId, Publications> = HashMap::default();
+    let mut entry: HashMap<BlockId, Names> = HashMap::default();
     let mut incoming: HashMap<BlockId, usize> = HashMap::default();
     let mut exception_targets: HashSet<BlockId> = HashSet::default();
     for block in func.blocks() {
@@ -1030,34 +1145,9 @@ fn publications(
             }
         }
     }
-    let meet_into = |entry: &mut HashMap<BlockId, Publications>,
-                     target: BlockId,
-                     state: Publications|
-     -> bool {
-        match entry.get_mut(&target) {
-            None => {
-                entry.insert(target, state);
-                true
-            }
-            Some(current) => {
-                let before = current.clone();
-                current.retain(|key, publication| match state.get(key) {
-                    Some(&other) => {
-                        *publication = publication.meet(other);
-                        true
-                    }
-                    None => false,
-                });
-                *current != before
-            }
-        }
-    };
     // One walk of a block: the state before each site, and the states each
     // successor receives.
-    type Walk = (
-        Vec<((BlockId, usize), Publication)>,
-        Vec<(BlockId, Publications)>,
-    );
+    type Walk = (Vec<((BlockId, usize), Publication)>, Vec<(BlockId, Names)>);
     // The slots the web writes.
     let slots: BTreeSet<Option<usize>> = uses
         .iter()
@@ -1066,7 +1156,7 @@ fn publications(
             super::frame_location_placement::home_slot(&func.block(bid).ops[index])
         })
         .collect();
-    let walk = |bid: BlockId, mut state: Publications| -> Result<Walk, EscapeRefusal> {
+    let walk = |bid: BlockId, mut state: Names| -> Result<Walk, EscapeRefusal> {
         let block = func.block(bid);
         let mut sites = Vec::new();
         let mut out = Vec::new();
@@ -1075,69 +1165,79 @@ fn publications(
                 out.push((handler, state.clone()));
             }
             if !uses.contains_key(&(bid, index)) && rewrites_slot(op, &slots) {
-                state.values_mut().for_each(|p| *p = p.clobbered());
+                let publications = state.publications.values_mut();
+                publications.for_each(|p| *p = p.clobbered());
             }
             match uses.get(&(bid, index)) {
                 Some(Use::Allocation) => {
-                    state.insert(root, Publication::Virtual);
+                    state.allocate(root);
                 }
-                Some(Use::Store | Use::Load) => {
-                    let target = op.operands[0];
-                    if state.get(&object(target)) != Some(&Publication::Virtual) {
+                Some(use_ @ (Use::Store | Use::Load)) => {
+                    let key = object(op.operands[0]);
+                    if state.publications.get(&key) != Some(&Publication::Virtual) {
                         return Err(EscapeRefusal::AccessAfterMaterialization);
+                    }
+                    if state.outdated.contains(&key) {
+                        return Err(EscapeRefusal::ChangedUnderAnotherName);
+                    }
+                    if *use_ == Use::Store {
+                        state.change(key);
                     }
                 }
                 Some(Use::Materialize) => {
                     let key = object(op.operands[0]);
-                    let before = *state.get(&key).ok_or(EscapeRefusal::WriteObjectUnknown)?;
+                    let before = state.read(key, EscapeRefusal::WriteObjectUnknown)?;
                     sites.push(((bid, index), before));
-                    for (other, publication) in state.iter_mut() {
+                    for (other, publication) in state.publications.iter_mut() {
                         if *other != key {
                             *publication = publication.clobbered();
                         }
                     }
-                    state.insert(key, Publication::Real(Slot::Holds));
+                    let holds = Publication::Real(Slot::Holds);
+                    state.publications.insert(key, holds);
                 }
                 Some(Use::Escape) => {
                     let key = escape_root[&(bid, index)];
-                    let before = *state.get(&key).ok_or(EscapeRefusal::EscapeObjectUnknown)?;
+                    let before = state.read(key, EscapeRefusal::EscapeObjectUnknown)?;
                     sites.push(((bid, index), before));
-                    state.insert(key, before.escaped());
+                    state.publications.insert(key, before.escaped());
                 }
                 Some(Use::Copy) | None => {}
             }
         }
         let end = (bid, block.ops.len());
         if let Some(&key) = escape_root.get(&end) {
-            let before = *state.get(&key).ok_or(EscapeRefusal::EscapeObjectUnknown)?;
+            let before = state.read(key, EscapeRefusal::EscapeObjectUnknown)?;
             sites.push((end, before));
-            state.insert(key, before.escaped());
+            state.publications.insert(key, before.escaped());
         }
         let mut edge = 0;
         block.terminator.for_each_edge(|target, _| {
             let mut passed = state.clone();
+            let mut objects = Vec::new();
             for arg in &func.block(target).args {
-                if let Some(input) = edge_roots.get(&(bid, edge, arg.id)) {
-                    let publication = match input {
-                        None => Publication::Virtual,
-                        Some(input) => state.get(input).copied().unwrap_or(Publication::Virtual),
-                    };
-                    passed.insert(arg.id, publication);
+                if let Some(&input) = edge_roots.get(&(bid, edge, arg.id)) {
+                    objects.push((arg.id, input));
                 }
             }
+            passed.bind(&state, &objects);
             out.push((target, passed));
             edge += 1;
         });
         Ok((sites, out))
     };
-    entry.insert(func.entry_block, Publications::new());
+    entry.insert(func.entry_block, Names::default());
     let mut pending = vec![func.entry_block];
     let mut queued: HashSet<BlockId> = HashSet::default();
     while let Some(bid) = pending.pop() {
         queued.remove(&bid);
         let (_, out) = walk(bid, entry[&bid].clone())?;
         for (target, state) in out {
-            if meet_into(&mut entry, target, state) && queued.insert(target) {
+            let grew = match entry.get_mut(&target) {
+                Some(known) => known.meet(&state),
+                None => entry.insert(target, state).is_none(),
+            };
+            if grew && queued.insert(target) {
                 pending.push(target);
             }
         }
@@ -1147,7 +1247,7 @@ fn publications(
     for (&bid, state) in &entry {
         let (sites, _) = walk(bid, state.clone())?;
         at.extend(sites);
-        for (&key, &publication) in state {
+        for (&key, &publication) in &state.publications {
             if publication != Publication::Virtual && incoming.get(&bid).copied().unwrap_or(0) > 1 {
                 if exception_targets.contains(&bid) {
                     return Err(EscapeRefusal::ExceptionEdgeMerge { handler: bid });
@@ -1166,6 +1266,10 @@ fn publications(
     {
         return Err(EscapeRefusal::ReuseWritesTwoSlots);
     }
+    let entry = entry
+        .into_iter()
+        .map(|(bid, state)| (bid, state.publications))
+        .collect();
     Ok(PublicationPlan { at, params, entry })
 }
 
