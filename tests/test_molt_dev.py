@@ -13756,7 +13756,7 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
     with pytest.raises(trunk_landing.RemoteGateSuperseded):
         trunk_landing.place_when_free(
             tmp_path,
-            FarmPurpose.PRECHECK,
+            FarmPurpose.EXEC,
             [],
             config=config,
             limit=limit,
@@ -13764,6 +13764,16 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
             sleep=sleep,
         )
     assert slept.pop() == 3
+    # A stopped try cannot dispatch. Hard refusals still fail immediately.
+    with pytest.raises(trunk_landing.RemoteGateSuperseded):
+        trunk_landing.place_when_free(
+            tmp_path, FarmPurpose.PRECHECK, [], config=config, limit=limit
+        )
+    outcomes[:] = [trunk_landing.FarmHeld("held")]
+    with pytest.raises(trunk_landing.FarmHeld):
+        trunk_landing.place_when_free(
+            tmp_path, FarmPurpose.PRECHECK, [], config=config, sleep=sleep
+        )
     outcomes[:] = [DriverError("no room")]
     with pytest.raises(DriverError, match="no room"):
         trunk_landing.place_when_free(
@@ -13875,14 +13885,21 @@ profile = "portability"
     assert selected == "gate"
     assert report["candidates"]["guest"]["wait_resources"]
     states["guest"] = roomy
-    states["gate"] = replace(tight, busy_slots=(0,))
-    with pytest.raises(
-        trunk_landing.FarmHeld,
-        match="precheck host gate.*wait_target.*guest: .*x86-queue",
-    ):
-        trunk_landing.place_run(
-            tmp_path, FarmPurpose.PRECHECK, [x86], config=config, wait_busy=True
-        )
+    # Land38 waited outside the priority queue while products kept arriving.
+    states["gate"] = replace(tight, busy_slots=(0,), holders=(FarmPurpose.EXEC,))
+    selected, report = trunk_landing.place_when_free(
+        tmp_path,
+        FarmPurpose.PRECHECK,
+        [x86],
+        config=config,
+        sleep=lambda _: pytest.fail("precheck must queue on the executor"),
+    )
+    assert selected == "gate"
+    assert report["rank"] == 0
+    assert report["candidates"]["gate"]["wait_target"]
+    assert report["candidates"]["gate"]["wait_resources"]
+    assert not report["candidates"]["gate"]["parallel_comparison"]
+    assert "x86-queue" in report["candidates"]["guest"]["refused"]
 
 
 def test_farm_placement_uses_live_resources_before_stable_ties(
@@ -13937,10 +13954,16 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     states["a"] = replace(room, busy_slots=(0,), queued=1)
     assert pick(cargo) == "b"
     # A freshly loaded candidate host must not lose its replay to an idle peer.
-    with pytest.raises(trunk_landing.FarmHeld, match="replay host a"):
-        trunk_landing.place_run(
-            tmp_path, FarmPurpose.PRECHECK, [cargo], config=config, replay_host="a"
-        )
+    selected, report = trunk_landing.place_when_free(
+        tmp_path,
+        FarmPurpose.PRECHECK,
+        [cargo],
+        config=config,
+        replay_host="a",
+        sleep=lambda _: pytest.fail("same-cell replay must queue on its host"),
+    )
+    assert selected == "a"
+    assert report["candidates"]["a"]["wait_target"]
     with pytest.raises(trunk_landing.DriverError, match="replay host gone"):
         trunk_landing.place_run(
             tmp_path, FarmPurpose.PRECHECK, [cargo], config=config, replay_host="gone"

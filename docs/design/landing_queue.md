@@ -148,6 +148,10 @@ only the targets a BUILD-file edit changes for the same reason.
 
 The inventory declares eligible execution purposes. The planner supplies
 effects before [placement](host_capacity.md#farm-placement-and-admission).
+A precheck and its same-cell replay take their tickets on the selected
+executor even when a product holds its slots. Placement prefers available
+capacity. Only the executor grants a slot and a resource lease. Waiting
+locally for a free slot would give later workers the first ticket.
 Landing and precheck have rank zero, postsubmit one, worker proofs two
 and measurements three. Tickets sort by arrival plus one minute per
 rank, then actual arrival. Numbered worker slots charge estimated work

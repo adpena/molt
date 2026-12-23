@@ -357,22 +357,20 @@ def place_when_free(
     sleep: Callable[[float], None] = time.sleep,
     replay_host: str | None = None,
 ) -> tuple[str, dict]:
-    """Place the run, waiting while every eligible host is held by another
-    run, up to FARM_HOLDER_WAIT_SECONDS. Any other refusal raises at once."""
+    """Queue a try run at its executor, including a same-cell replay.
 
-    return wait_for_holder(
-        lambda: place_run(
-            repo,
-            purpose,
-            gates,
-            config=config,
-            replay_host=replay_host,
-            wait_busy=purpose is FarmPurpose.PRECHECK,
-        ),
-        limit=limit,
-        clock=clock,
-        sleep=sleep,
-    )
+    A busy eligible host is a placement, not a refusal. Waiting here would
+    hide the try run from the worker queue while later products take slots.
+    """
+
+    def place() -> tuple[str, dict]:
+        return place_run(repo, purpose, gates, config=config, replay_host=replay_host)
+
+    if purpose is FarmPurpose.PRECHECK:
+        if limit.stopped():
+            raise RemoteGateSuperseded("controller stopped farm admission")
+        return place()
+    return wait_for_holder(place, limit=limit, clock=clock, sleep=sleep)
 
 
 _Result = TypeVar("_Result")
@@ -471,7 +469,6 @@ def place_run(
     *,
     config: GateConfig,
     replay_host: str | None = None,
-    wait_busy: bool = False,
 ) -> tuple[str, dict]:
     """Choose the host for ``gates``: among the hosts ``purpose`` allows that
     admit every gate of the share by full executor identity (a host that
@@ -666,19 +663,6 @@ def place_run(
             f"farm: no reachable eligible execution host: {json.dumps(report, sort_keys=True)}"
         )
     _, selected = min(scores)
-    waits = [
-        key
-        for key in ("wait_resources", "wait_target", "wait_integration")
-        if facts[selected][key]
-    ]
-    if (replay_host is not None or wait_busy) and waits:
-        role = "base replay" if replay_host is not None else "precheck"
-        reasons = [f"{role} host {selected} is busy ({', '.join(waits)})"]
-        for name, fact in facts.items():
-            reason = fact.get(GateVerdict.REFUSED) or fact.get(GateVerdict.UNREACHED)
-            if reason:
-                reasons.append(f"{name}: {reason}")
-        raise FarmHeld("; ".join(reasons))
     report["selected"] = selected
     print(f"farm placement: {json.dumps(report, sort_keys=True)}", flush=True)
     return selected, report
