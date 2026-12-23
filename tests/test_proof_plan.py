@@ -11208,7 +11208,7 @@ def test_executor_grants_a_pytest_command_its_demand_or_waits_for_it(
         != 0
     )
     assert not allocations
-    assert "for one worker" in (tmp_path / "refused.json").read_text()
+    assert "for one worker" in (tmp_path / "refused.json").read_text(encoding="utf-8")
 
 
 def test_execution_memory_budget_preserves_the_parent_slice(
