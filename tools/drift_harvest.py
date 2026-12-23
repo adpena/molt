@@ -10,8 +10,9 @@ Policy (patch-id aware, via ``git cherry`` — a rebased/reworded commit already
 main counts as landed):
 
   * SUPERSEDED  — branch has 0 commits not already on origin/main → safe to prune.
-  * FRESH       — a worktree with uncommitted changes OR a commit within
+  * FRESH       — a changed file or a commit within
                   ``--fresh-hours`` (default 24h) → KEEP (active WIP; never prune).
+  * IDLE        — an inactive lane or dirty checkout → report, never prune.
   * SIGNAL      — branch has unique commits and is not fresh → it is listed for
                   landing and never pruned. No bundle stands in for landing: only
                   the owner drops unlanded work (HF-769).
@@ -147,7 +148,8 @@ class WorktreeState(StrEnum):
     PROTECTED = "PROTECTED"  # the judging checkout or a named exception
     LOCKED = "LOCKED"  # `git worktree lock`
     MANAGED = "MANAGED"  # a managed lane: `lane retire` closes its record
-    FRESH = "FRESH"  # a recent commit or uncommitted changes: live work
+    FRESH = "FRESH"  # a recent commit or dirty path
+    IDLE = "IDLE"  # inactive lane or dirty checkout; recall, never prune
     SUPERSEDED = "SUPERSEDED"  # clean, idle, every commit on origin/main
     SIGNAL = "SIGNAL"  # clean, idle, unlanded commits: bundle before pruning
 
@@ -167,8 +169,8 @@ class Worktree:
     registration: WorktreeRegistration
     state: WorktreeState
     dirty: int | None = None  # uncommitted paths
-    last: int | None = None  # last commit, epoch seconds
-    uniq: int = 0  # commits not on origin/main by patch-id (SIGNAL only)
+    last: int | None = None  # latest commit or dirty path, epoch seconds
+    uniq: int = 0  # commits not on origin/main by patch-id (idle work only)
 
     @property
     def path(self) -> Path:
@@ -189,8 +191,9 @@ def _worktrees(root: Path) -> list[WorktreeRegistration]:
 
 def _unique_commit_count(ref: str, root: Path) -> int:
     # git cherry marks commits not present upstream (by patch-id) with '+'.
-    out = _git(["cherry", "origin/main", ref], cwd=root).stdout
-    return sum(1 for ln in out.splitlines() if ln.startswith("+"))
+    result = _git(["cherry", "origin/main", ref], cwd=root)
+    result.check_returncode()
+    return sum(1 for ln in result.stdout.splitlines() if ln.startswith("+"))
 
 
 def _last_commit_epoch(path: Path) -> int:
@@ -201,12 +204,41 @@ def _last_commit_epoch(path: Path) -> int:
         return 0
 
 
-def _dirty_count(path: Path) -> int:
-    # Never refresh another checkout's index: a worker's own Git command there
-    # would meet our index.lock.
-    r = _git(["--no-optional-locks", "status", "--porcelain"], cwd=path)
-    r.check_returncode()
-    return len([ln for ln in r.stdout.splitlines() if ln.strip()])
+def _dirty_paths(path: Path) -> tuple[Path, ...]:
+    # Do not lock a worker's index. Request individual untracked files, since
+    # editing an existing child need not change the directory's mtime.
+    result = _COMMANDS.run(
+        [
+            "git",
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+        ],
+        cwd=str(path),
+        capture_output=True,
+        check=True,
+    )
+    records = iter(result.stdout.split(b"\0"))
+    paths = []
+    for record in records:
+        if not record:
+            break
+        paths.append(path / os.fsdecode(record[3:]))
+        if b"R" in record[:2] or b"C" in record[:2]:
+            next(records)  # -z gives the destination before the old name.
+    return tuple(paths)
+
+
+def _last_activity(last: int, paths: tuple[Path, ...]) -> int:
+    for path in paths:
+        try:
+            last = max(last, int(path.lstat().st_mtime))
+        except FileNotFoundError:
+            # Deleted paths have no timestamp. They still count as dirty.
+            continue
+    return last
 
 
 def _protected(path: Path, root: Path) -> bool:
@@ -261,7 +293,6 @@ def _capacity(
     *,
     main: bool,
     sandboxes: frozenset[str],
-    slots_root: Path | None,
 ) -> Worktree:
     """Settle every exclusion before probing live work for drift."""
     if not _worktree_exists(wt.path):
@@ -270,31 +301,33 @@ def _capacity(
         return Worktree(wt, WorktreeState.MAIN)
     if wt.path.name in sandboxes:
         return Worktree(wt, WorktreeState.SANDBOX)
-    if wt.branch is None and _slot_path(wt, slots_root):
-        dirty = _dirty_count(wt.path)
-        return Worktree(
-            wt, WorktreeState.FRESH if dirty else WorktreeState.SLOT, dirty=dirty
-        )
     return Worktree(wt, WorktreeState.LIVE)
 
 
-def _classify_live(wt: WorktreeRegistration, root: Path, cutoff: float) -> Worktree:
+def _classify_live(
+    wt: WorktreeRegistration, root: Path, cutoff: float, paths: tuple[Path, ...] | None
+) -> Worktree:
     if _protected(wt.path, root):
         return Worktree(wt, WorktreeState.PROTECTED)
     if wt.locked:
         return Worktree(wt, WorktreeState.LOCKED)
-    if (wt.branch or "").startswith(LANE_BRANCH_PREFIX):
-        return Worktree(wt, WorktreeState.MANAGED)
+    managed = (wt.branch or "").startswith(LANE_BRANCH_PREFIX)
+    recent = WorktreeState.MANAGED if managed else WorktreeState.FRESH
     last = _last_commit_epoch(wt.path)
     if last >= cutoff:
-        return Worktree(wt, WorktreeState.FRESH, last=last)
-    dirty = _dirty_count(wt.path)
-    if dirty > 0:
-        return Worktree(wt, WorktreeState.FRESH, dirty=dirty, last=last)
+        return Worktree(wt, recent, last=last)
+    if paths is None:
+        paths = _dirty_paths(wt.path)
+    last = _last_activity(last, paths)
+    if last >= cutoff:
+        return Worktree(wt, recent, dirty=len(paths), last=last)
     ref = wt.branch or wt.head or ""
     uniq = _unique_commit_count(ref, root) if ref else 0
-    state = WorktreeState.SUPERSEDED if uniq == 0 else WorktreeState.SIGNAL
-    return Worktree(wt, state, dirty=0, last=last, uniq=uniq)
+    if managed or paths:
+        state = WorktreeState.IDLE
+    else:
+        state = WorktreeState.SIGNAL if uniq else WorktreeState.SUPERSEDED
+    return Worktree(wt, state, dirty=len(paths), last=last, uniq=uniq)
 
 
 def _inventory(root: Path, cutoff: float | None) -> list[Worktree]:
@@ -308,11 +341,15 @@ def _inventory(root: Path, cutoff: float | None) -> list[Worktree]:
             wt,
             main=index == 0,  # Git lists the main checkout first
             sandboxes=sandboxes,
-            slots_root=slots_root,
         )
-        if row.state is WorktreeState.LIVE and cutoff is not None:
-            return _classify_live(wt, root, cutoff)
-        return row
+        if row.state is not WorktreeState.LIVE:
+            return row
+        paths = None
+        if wt.branch is None and _slot_path(wt, slots_root):
+            paths = _dirty_paths(wt.path)
+            if not paths:
+                return Worktree(wt, WorktreeState.SLOT, dirty=0)
+        return row if cutoff is None else _classify_live(wt, root, cutoff, paths)
 
     # Each worktree's probes read only that worktree, so they run concurrently
     # (measured: seven `git status` probes 526 ms serial, 220 ms on 8 threads);
@@ -337,18 +374,28 @@ def classify(fresh_hours: float, now: float, *, root: Path) -> list[Worktree]:
     return _inventory(root, now - fresh_hours * 3600)
 
 
+def idle_description(row: Worktree, now: float) -> str:
+    assert row.last is not None
+    return (
+        f"{row.state.value} ({(now - row.last) / 3600:.1f}h idle, "
+        f"dirty={row.dirty}, uniq={row.uniq}): "
+        f"{row.branch or '(detached)'} {row.path}"
+    )
+
+
 def gate(
     rows: list[Worktree], now: float, *, max_worktrees: int, max_signal_age_hours: float
 ) -> list[str]:
     """Return a list of drift violations (empty == clean).
 
-    Two failure classes, matching the 100-worktree / 165-branch incident this
+    Three failure classes, matching the 100-worktree / 165-branch incident this
     tool exists to prevent:
 
       * SPRAWL   — more than ``max_worktrees`` live worktrees. Long-lived
                    worktrees are the drift substrate; agents must work in
                    short-lived worktrees off the canonical checkout and prune
                    after landing.
+      * IDLE — inactive managed lanes and dirty worktrees need their owner.
       * STALE-SIGNAL — a SIGNAL worktree (unique unlanded commits) whose tip is
                    older than ``max_signal_age_hours``. Unlanded signal that
                    ages is drift: harvest it (cherry-pick/reconcile onto
@@ -365,7 +412,11 @@ def gate(
         )
     cutoff = now - max_signal_age_hours * 3600
     for r in rows:
-        if r.state is WorktreeState.SIGNAL and r.last and r.last < cutoff:
+        if r.last is None or r.last >= cutoff:
+            continue
+        if r.state is WorktreeState.IDLE:
+            violations.append(idle_description(r, now))
+        elif r.state is WorktreeState.SIGNAL:
             age_h = (now - r.last) / 3600
             violations.append(
                 f"STALE-SIGNAL ({age_h:.0f}h, uniq={r.uniq}): "
@@ -454,7 +505,7 @@ def main() -> int:
     ap.add_argument(
         "--gate",
         action="store_true",
-        help="fail (exit 1) on drift: worktree sprawl or aged unlanded SIGNAL",
+        help="fail (exit 1) on drift: sprawl, idle work or aged unlanded signal",
     )
     ap.add_argument("--max-worktrees", type=int, default=MAX_LIVE_WORKTREES)
     ap.add_argument("--max-signal-age-hours", type=float, default=72.0)
@@ -476,11 +527,12 @@ def main() -> int:
     counts = Counter(r.state.value for r in rows)
     print("drift classification:", dict(sorted(counts.items())))
     for r in sorted(rows, key=lambda x: x.state.value):
-        if r.state in (WorktreeState.SIGNAL, WorktreeState.SUPERSEDED):
-            print(
-                f"  {r.state.value:11s} uniq={r.uniq} dirty={r.dirty} "
-                f"{r.branch or '(detached)'}  {r.path}"
-            )
+        if r.state in (
+            WorktreeState.IDLE,
+            WorktreeState.SIGNAL,
+            WorktreeState.SUPERSEDED,
+        ):
+            print("  " + idle_description(r, now))
 
     if args.gate:
         violations = gate(

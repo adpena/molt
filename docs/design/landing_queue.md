@@ -919,7 +919,13 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
   host-wide bound. Admission and reconciliation count the same registrations.
   They exclude absent checkouts, the queue’s instruction, landing and postsubmit
   sandboxes, and clean detached slots in any managed pool. Dirty slots count.
-  Adopting committed work creates no new checkout or ordinary start.
+  Adoption checks the same live limit before claiming an existing checkout.
+  A recent commit settles activity without reading the index. For older tips
+  the newest dirty file can extend activity. Inactive lanes and dirty checkouts
+  are IDLE and require an owner to recover them. Only clean, superseded work
+  outside managed lanes is eligible for drift pruning. When a registered
+  successor branch reuses a lane's slot, retirement closes the old refs and
+  record without removing the successor's checkout.
 - **No scan.** An open-record index holds one entry per open Change,
   keyed by owner. `lane start` adds the entry; every terminal transition
   removes it. The hook reads one owner directory: a few entries, not 808
