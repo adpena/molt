@@ -1591,81 +1591,94 @@ Binding resolves optional aliases before locations are sealed. Frames
 without a selected relocation retain the original encoded operations.
 This avoids rewalking a Python body or requesting a second lowering pass.
 
-#### Sheet: a module owns its constant pool (2026-12-23; for a fresh critic, no code)
+#### Sheet: constants are image data (2026-12-23; for a fresh critic, no code)
 
-**Finding.** The slots above have the right identity and the wrong owner. `molt_isolate_bootstrap` builds every tuple
-of every listed module, before the program starts, in one function that no other program can reuse.
+This replaces the first form of the sheet (66fc027326), which built each pool at its first read. That was an interim
+design.
 
-**Measured (ARM, a `functools` user, 388 modules).**
+**End state.** A constant is an object the compiler writes into the object file. Loading it is an address. No code
+builds it, no cell guards it and no slot holds it. This holds for `str`, `bytes`, wide `int`, `float`, `complex` and
+every tuple of constants, in library and user code, on every backend. It is stage B of
+[call_anatomy.md 4.9](foundation/call_anatomy.md) (HF-856, first slice of HF-673), and this sheet is its design.
 
-| Fact | Value |
+**Refuted if**, with every source wired, a program still runs one instruction to build a constant, or if the image costs
+more start-up time than the builders it removes.
+
+**Finding.** `molt_isolate_bootstrap` builds every constant tuple of every listed module before the program starts.
+No other program can reuse that function.
+
+| Fact (ARM; a `functools` user lists 388 modules) | Value |
 | --- | ---: |
-| Operations of the bootstrap, as the code generator gets them | 34,874 (24,592 after `lane/partial-escape-line`) |
+| Operations of the bootstrap at code generation | 34,874 (24,592 with `lane/partial-escape-line`) |
 | Time of `partial_escape` on it, before that lane | 31 to 46 s of each second build |
-| Module pipeline that remains after that lane | 0.49 s |
-| Its instructions at start, release: wide hello / narrow hello | 20.1 M / 13.3 M, weak |
+| Start of hello, release: 388 modules / 5 modules | 59,332,017 / 41,869,761 instructions |
+| Bootstrap share of that, callees included | 20.1 M / 13.3 M (weak) |
 
-The last row is weak. Callgrind's call graph is not reliable in these two runs: it gives some functions many times the
-program total. I did not trace why. The totals are direct counts: 59,332,017 and 41,869,761 instructions. The row also
-includes the start-up work that is not tuples.
+The last row is weak: callgrind gives some functions of these runs many times the program total, and I did not trace why.
+It also counts start-up work that is not constants.
+
+**Why it can be data.** The header is 16 bytes: type number, count, flags, size class, auxiliary kind. It holds no
+pointer. The immortal count exists. A `str` keeps its text inline.
 
 **Design.**
 
-1. **One body per source.** A source with tuple rows gets one compiled function, `<initializer symbol>.constants`. It
-   builds the rows in slot order and returns the pool. It carries the source's module name, so the
-   stdlib partition takes it and the object cache keeps it, as it does for any library body.
-2. **The registry row names it.** `ModuleRegistryRowIR` gets one more function word, filled by the backend as a relocation
-   when it binds the document. A source without rows has zero there.
-3. **The first read builds it.** `molt_module_constant` finds an empty slot, calls the word of the row, and installs
-   the result. The empty test exists today and raises `SystemError`. So a read that finds the pool costs what it costs now.
+1. **One emitter.** `molt-codegen-abi` turns a constant into bytes plus the list of words that hold addresses. Its
+   layouts are the ones the runtime reads. Cranelift, LLVM and WASM write its result as a data object. No backend knows
+   a layout.
+2. **Symbols by content.** A `str`, `bytes` or number is named by its kind and payload digest, as the literal cell is
+   now. A tuple is named by its source and slot, since the slots above decide its identity.
+3. **Tuples.** A member is an immediate word or the address of another constant with the pointer tag added. The object is
+   immortal and not tracked by the collector: it can reach only constants.
+4. **Names.** Identifier-like strings must be the interned objects. The linker keeps one copy of each symbol. The
+   application object carries an index of them, with offsets from its own address. The intern pool reads that index before it
+   adds a string.
+5. **Hash.** The hash word starts empty and is filled at the first use, since the seed is chosen at run time. So the
+   data is writable.
+6. **Readers.** A Rust body takes the address. The Python front end takes no new line, so
+   `molt_module_constant(slot, index)` stays for its bodies. The registry row then holds the address of the source's
+   pool. That entry goes with the Python front end.
 
-**Why the first read and not the initializer.** The Python and the Rust emitters both read these slots, and either
-may lower the initializer. The runtime is the one place both use. It needs no new line in the Python front end.
-A module that never reads a slot never builds its pool.
+**Deleted, when every source is wired.** `source_constants` and `emit_tuple_constants`; the `constants` argument of
+`application_entries::build` and its branches; `molt_module_constants_install` and its slots; the literal cells,
+`molt_literal_cell_fill` and the test at every literal load.
+
+**Slices.** Each one is this mechanism with fewer sources wired.
+
+1. The emitter, the name index, and the tuple constants with their members. It empties the bootstrap.
+2. Every `str`, `bytes` and wide `int` literal. It deletes the cells.
+3. Code objects and other start-up data (HF-673).
 
 **What must stay true.**
 
-- *Identity.* One pool for each source and interpreter. Two threads can build at once. The compare-and-exchange keeps
-  one, and both readers return the kept one. A module that runs again keeps its pool, as it does now.
-- *Order.* A tuple of constants runs no Python code, so no program can see when it is built. Out of memory moves from
-  start-up to the first read.
-- *Frames.* The builder publishes no frame and no line. An error belongs to the reading operation.
-- *Collection.* A pool is a GC-tracked tuple, as now. `gc.get_objects()` shows fewer of them until modules read
-  them. CPython also makes them when it loads the module, so this is closer, not farther.
-- *Teardown.* The slot array clears the pools it holds. Nothing else owns them.
-- *WASM.* The word is a table index, as the initializer word is.
+- *Identity.* One tuple for each slot of a source, as now. Interpreters share it. PEP 683 allows that for immortal
+  objects, and stage A already does it for literals.
+- *Collector.* CPython tracks a new tuple and untracks one that holds only atoms at a collection. A differential must
+  show what `gc.is_tracked` and `gc.get_objects` print for a constant tuple on 3.15.2.
+- *Teardown.* Nothing frees image data. The pass that releases owners must skip it.
+- *C API.* An extension may read these objects. The view table is keyed by address, so it needs no change that I know of.
 
-**Deleted.** `source_constants` in `program.rs` and `filesystem.rs`; the `constants` argument of
-`application_entries::build`, its two branches and the shared call that carries it; the running temporary
-number that `emit_tuple_constants` takes and returns; the runtime entry `molt_module_constants_install`,
-with its ABI row and its attached projection.
+**Open, and it can change step 3.** On Mach-O a linker writes pointers as chained fixups, which hold only 8 high bits
+beside the target. Our tag needs 16. ELF, COFF and WASM can hold the full word, as far as I know. I have tested none of them.
 
-**Options.**
-
-| Option | For | Against |
-| --- | --- | --- |
-| **A. The first read builds** (above) | Reused, lazy, one place | One more word for each registry row |
-| **B. The initializer builds** | No registry change | Two emitters would need it, and one takes no new line. It builds pools that no one reads |
-| **C. Static objects in the image** | Nothing to build | A pointer in a position-independent image is a relocation at start for every member. Needs immortal headers, and a rule for `gc` and teardown |
-
-I would build **A**. C can replace the builder later behind the same (slot, index) read.
+**The experiment before the code.** One data object with a tuple that points at a string, both tagged, linked on each
+target and read by the runtime. Its second part counts the address words in the 388-module image, and the instructions the
+loader spends on them. *Prediction:* ELF and WASM pass; Mach-O fails with chained fixups and passes without them; the
+loader spends under 0.5 M instructions.
 
 **Predictions, weakly held.**
 
-- The bootstrap falls from 34,874 operations to under 60, and no longer depends on the listed modules.
-- A second dev build gains 0.5 to 1.5 s, from 45 s. **It does not get under 40 s.** Only discovery can do that now.
-- Wide hello runs 5 to 9 million fewer instructions. Narrow hello changes by under 2 %: it lists five modules.
-- A first build does not get slower by more than 1 s.
+- Slice 1: the bootstrap falls to under 60 operations, whatever the program lists. Hello with 388 modules runs 5 to 9 M
+  fewer instructions.
+- Slice 1 saves 0.5 to 1.5 s of a 45 s second dev build. **It does not get that build under 40 s.** Discovery is the
+  row that can.
+- Slice 2: hello with 5 modules runs 1 to 3 M fewer instructions.
 
-**The experiment before the code.** Count, in wide hello and in a json user, the pools built and the pools read. If more
-than half of the pools are read, the gain at start is small, and C is the better design.
+**Rejected.** *Build at the first read* and *build in the initializer*: both keep code that builds a constant at run time,
+and slots to hold it.
 
-**Proof.** Differentials for identity: a default and a literal that share a tuple; two functions of one module; the
-same tuple in two modules; a module that runs again; two threads at their first read. Each prints `is` and is compared
-with CPython 3.15.2.
-
-**Refuted if** a read before the build can come from a frame without a registry row, or if a listed module's pool
-changes between programs.
+**Proof.** Differentials against CPython 3.15.2 for identity: a default and a literal that share a tuple; two functions of
+one module; the same tuple in two modules; a module that runs again; two threads; an interned name against
+`sys.intern` of a computed string.
 
 ### Observed coverage
 
