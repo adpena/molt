@@ -1206,7 +1206,7 @@ def test_source_comparison_assesses_real_delta_and_reuses_current_families(
         syntax["comprehension-unpacking"]["admission_disposition"]
         == "minimum-version-gated"
     )
-    assert syntax["lazy-imports"]["admission_disposition"] == "unsupported"
+    assert syntax["lazy-imports"]["admission_disposition"] == "minimum-version-gated"
     assert all(row["introduced_in_delta"] for row in syntax.values())
     assert all(row["minimum_version"] == "3.15" for row in syntax.values())
     assert all(row["execution_evidence"] == "UNKNOWN" for row in syntax.values())

@@ -459,7 +459,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `native-callable-abi` | 22 | 0 |
 | `native-callable-lowering-projection` | 2 | 1 |
 | `native-launch-abi` | 9 | 1 |
-| `runtime-regex` | 20 | 2 |
+| `runtime-regex` | 19 | 2 |
 | `stringprep-leaf` | 2 | 1 |
 | `cpython-abi-authorities` | 2 | 1 |
 | `pending-call-source-authority` | 16 | 1 |

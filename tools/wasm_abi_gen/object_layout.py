@@ -3328,6 +3328,17 @@ def render_rust_builtin_type_tags(data: dict) -> str:
             "}",
             "",
             "impl BuiltinTypeTag {",
+            "    pub const fn public_name(self) -> Option<&'static str> {",
+            "        match self {",
+            *(
+                f'            Self::{name} => Some("{spelling}"),'
+                for name, _, spelling in rows
+                if spelling
+            ),
+            "            _ => None,",
+            "        }",
+            "    }",
+            "",
             "    pub const fn from_abi(tag: i64) -> Option<Self> {",
             "        match tag {",
             *(f"            {tag} => Some(Self::{name})," for name, tag, _ in rows),

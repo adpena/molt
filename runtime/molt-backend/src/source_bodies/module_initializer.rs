@@ -131,6 +131,7 @@ impl Serialize for NestedBody {
 }
 
 pub struct ModuleInitializerInput<'a> {
+    pub target_sys_platform: Option<&'a str>,
     pub module: &'a str,
     pub symbol: &'a str,
     pub filename: &'a str,
@@ -244,6 +245,10 @@ pub enum ModulePublicationRefusal {
 }
 
 impl ModuleInitializer {
+    pub fn has_callable_declarations(&self) -> bool {
+        !self.callable_declarations.0.is_empty()
+    }
+
     /// A retained source body may enter the current ordered program only
     /// when the registry decisions and global slots it used still agree.
     pub fn into_fragment(
@@ -333,6 +338,8 @@ impl ImportDependencies {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModuleInitializerRefusal {
     pub source: SourceKey,
+    /// The refused node's `lineno`, or 0 for a refusal of the module itself.
+    pub line: u32,
     pub reason: BodyRefusal,
 }
 
@@ -343,6 +350,7 @@ pub fn lower_module_initializer(
     let tree = source.tree();
     let refused = |id, reason| ModuleInitializerRefusal {
         source: tree.source_key(id),
+        line: tree.line(id),
         reason,
     };
     if input.module.is_empty() || input.symbol.is_empty() || input.filename.is_empty() {
@@ -383,6 +391,9 @@ pub fn lower_module_initializer(
         Default::default(),
         input.imports,
     );
+    if let Some(platform) = input.target_sys_platform {
+        emit.initializer_branches = source.initializer_branches(platform);
+    }
     emit.reserved_code_symbols = Some(&reserved_symbols);
     emit.own_namespace_deletes = input.own_namespace_deletes;
     emit.exception_label = NO_FRAME_FAILURE;
@@ -899,6 +910,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -943,6 +955,7 @@ mod tests {
             imports,
             global_layout: &[],
             frame_locals_may_be_written: true,
+            target_sys_platform: None,
             own_namespace_deletes: &[],
         };
         let initializer = lower_module_initializer(&source, input).unwrap();
@@ -1044,10 +1057,6 @@ mod tests {
             )
             .unwrap(),
         );
-        assert_eq!(
-            source.initializer_shape(),
-            molt_discovery::module_names::InitializerShape::Ordered
-        );
         let tree = source.tree();
         let Node::Module { body } = tree.node(Tree::ROOT) else {
             unreachable!()
@@ -1078,6 +1087,7 @@ mod tests {
             imports,
             global_layout: &[],
             frame_locals_may_be_written: true,
+            target_sys_platform: None,
             own_namespace_deletes: &[],
         };
         let declarations = [body[0], owner.statements[0], owner.statements[1]];
@@ -1311,6 +1321,7 @@ mod tests {
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
                     frame_locals_may_be_written: false,
+                    target_sys_platform: None,
                     own_namespace_deletes: &[],
                 },
             )
@@ -1370,6 +1381,7 @@ mod tests {
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -1413,6 +1425,7 @@ mod tests {
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -1494,11 +1507,21 @@ mod tests {
     #[test]
     fn leaving_a_module_handler_clears_the_exception_on_its_own_module() {
         let initializer = script(concat!(
-            "for item in items:\n",
-            "    try:\n        check(item)\n",
-            "    except ValueError as problem:\n        break\n",
+            "try:\n",
+            "    for item in items:\n",
+            "        try:\n            check(item)\n",
+            "        except ValueError as problem:\n            break\n",
+            "except BaseException:\n    raise\n",
         ))
         .unwrap();
+        // A failing name store must unwind through the dispatch guard before
+        // entering the enclosing handler with its own match reference.
+        let lifted = molt_passes::tir::lower_from_simple::lower_to_tir(
+            &Default::default(),
+            &initializer.function,
+        );
+        let facts = molt_passes::tir::exception_regions::compute_exception_region_facts(&lifted);
+        assert!(facts.diagnostics.is_empty(), "{:?}", facts.diagnostics);
         let ops = &initializer.function.ops;
         let mut clears = 0;
         for (index, op) in ops.iter().enumerate() {
@@ -1685,6 +1708,7 @@ mod tests {
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -1769,6 +1793,7 @@ mod tests {
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
                     frame_locals_may_be_written,
+                    target_sys_platform: None,
                     own_namespace_deletes: &[],
                 },
             )
@@ -1867,6 +1892,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -1977,6 +2003,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -2058,6 +2085,7 @@ mod tests {
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -2172,7 +2200,10 @@ mod tests {
     #[test]
     fn fixed_imports_bind_the_parent_and_prepare_fromlists_before_the_first_read() {
         let source = ProgramSource::parse(
-            "import package.leaf as aliased, other\nfrom package import first, second\n",
+            concat!(
+                "import package.leaf as aliased, other\nfrom package import first, second\n",
+                "lazy import other as delayed\nlazy from package import first as a, second as b\n",
+            ),
             TargetMinor::from_minor(15).unwrap(),
         )
         .unwrap();
@@ -2195,6 +2226,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -2208,7 +2240,14 @@ mod tests {
         // The fromlist is a literal in the importing compilation unit.
         assert_eq!(
             slots,
-            ["package.leaf", "package", "other", "package", "__main__"]
+            [
+                "package.leaf",
+                "package",
+                "other",
+                "package",
+                "__main__",
+                "__main__"
+            ]
         );
         let prepare = rows
             .iter()
@@ -2223,8 +2262,26 @@ mod tests {
             .filter(|(_, op)| op.kind == OpKind::ModuleImportFrom)
             .map(|(index, _)| index)
             .collect();
-        assert_eq!(reads.len(), 3);
+        assert_eq!(reads.len(), 5);
         assert!(reads[0] < prepare && prepare < reads[1] && reads[1] < reads[2]);
+        // A fixed provider must still use the declaration hook. The two
+        // deferred members project from a single declaration in source order.
+        let declarations: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, op)| {
+                (op.s_value.as_deref() == Some(RuntimeFn::ImportlibLazyStatement.symbol()))
+                    .then_some(i)
+            })
+            .collect();
+        assert_eq!(declarations.len(), 2);
+        assert!(reads[2] < declarations[0] && declarations[1] < reads[3]);
+        for &index in &reads[3..] {
+            assert_eq!(
+                rows[index].args.as_ref().unwrap().first(),
+                rows[declarations[1]].out.as_ref()
+            );
+        }
         assert!(
             !rows
                 .iter()
@@ -2267,6 +2324,7 @@ mod tests {
                 },
                 global_layout: &[],
                 frame_locals_may_be_written: true,
+                target_sys_platform: None,
                 own_namespace_deletes: &[],
             },
         )
@@ -2330,6 +2388,7 @@ mod tests {
                     imports: OPEN_IMPORTS,
                     global_layout: &layout,
                     frame_locals_may_be_written: true,
+                    target_sys_platform: None,
                     own_namespace_deletes: &[],
                 },
             )
@@ -2395,6 +2454,7 @@ mod tests {
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
                     frame_locals_may_be_written: true,
+                    target_sys_platform: None,
                     own_namespace_deletes: &[],
                 },
             )

@@ -997,6 +997,7 @@ pub enum BuiltinExc {
     ResourceWarning = 78,
     EncodingWarning = 79,
     SignalItimerError = 80,
+    ImportCycleError = 81,
 }
 
 /// Exception classes a Python stdlib module defines; the runtime takes
@@ -1005,30 +1006,30 @@ pub enum BuiltinExc {
 #[repr(u16)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ModuleExc {
-    AsyncioInvalidStateError = 81,
-    AsyncioQueueEmpty = 82,
-    AsyncioQueueFull = 83,
-    AsyncioQueueShutDown = 84,
-    CopyError = 85,
-    DataclassesFrozenInstanceError = 86,
-    DecimalClamped = 87,
-    DecimalInvalidOperation = 88,
-    DecimalDivisionByZero = 89,
-    DecimalInexact = 90,
-    DecimalInvalidContext = 91,
-    DecimalRounded = 92,
-    DecimalSubnormal = 93,
-    DecimalOverflow = 94,
-    DecimalUnderflow = 95,
-    HttpClientInvalidURL = 96,
-    SslError = 97,
-    SubprocessCalledProcessError = 98,
-    TarfileReadError = 99,
-    TarfileExtractError = 100,
-    UrllibURLError = 101,
-    UrllibHTTPError = 102,
-    ElementTreeParseError = 103,
-    ZoneInfoNotFoundError = 104,
+    AsyncioInvalidStateError = 82,
+    AsyncioQueueEmpty = 83,
+    AsyncioQueueFull = 84,
+    AsyncioQueueShutDown = 85,
+    CopyError = 86,
+    DataclassesFrozenInstanceError = 87,
+    DecimalClamped = 88,
+    DecimalInvalidOperation = 89,
+    DecimalDivisionByZero = 90,
+    DecimalInexact = 91,
+    DecimalInvalidContext = 92,
+    DecimalRounded = 93,
+    DecimalSubnormal = 94,
+    DecimalOverflow = 95,
+    DecimalUnderflow = 96,
+    HttpClientInvalidURL = 97,
+    SslError = 98,
+    SubprocessCalledProcessError = 99,
+    TarfileReadError = 100,
+    TarfileExtractError = 101,
+    UrllibURLError = 102,
+    UrllibHTTPError = 103,
+    ElementTreeParseError = 104,
+    ZoneInfoNotFoundError = 105,
 }
 
 /// Python modules that own `ModuleExc` rows.
@@ -1072,7 +1073,7 @@ impl From<ModuleExc> for ExcKind {
 }
 
 impl BuiltinExc {
-    pub const COUNT: usize = 80;
+    pub const COUNT: usize = 81;
     pub const ALL: [Self; Self::COUNT] = [
         Self::BaseException,
         Self::BaseExceptionGroup,
@@ -1154,6 +1155,7 @@ impl BuiltinExc {
         Self::ResourceWarning,
         Self::EncodingWarning,
         Self::SignalItimerError,
+        Self::ImportCycleError,
     ];
 
     /// The class `__name__`.
@@ -1239,6 +1241,7 @@ impl BuiltinExc {
             Self::ResourceWarning => "ResourceWarning",
             Self::EncodingWarning => "EncodingWarning",
             Self::SignalItimerError => "ItimerError",
+            Self::ImportCycleError => "ImportCycleError",
         }
     }
 
@@ -1325,6 +1328,7 @@ impl BuiltinExc {
             Self::ResourceWarning => "builtins",
             Self::EncodingWarning => "builtins",
             Self::SignalItimerError => "signal",
+            Self::ImportCycleError => "builtins",
         }
     }
 
@@ -1416,6 +1420,7 @@ impl BuiltinExc {
             "BytesWarning" => Some(Self::BytesWarning),
             "ResourceWarning" => Some(Self::ResourceWarning),
             "EncodingWarning" => Some(Self::EncodingWarning),
+            "ImportCycleError" => Some(Self::ImportCycleError),
             _ => None,
         }
     }
@@ -1713,7 +1718,7 @@ pub const MODULE_EXCEPTION_SPECS: [ModuleExceptionSpec; ModuleExc::COUNT] = [
 ];
 
 /// Canonical rows in `BuiltinExc` order, then alias spellings.
-pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 83] = [
+pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
     exception_spec(
         "BaseException",
         BuiltinExc::BaseException,
@@ -2235,6 +2240,13 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 83] = [
     .without_builtin_binding()
     .without_name_lookup()
     .renamed_in_python_minor(13, "itimer_error"),
+    exception_spec(
+        "ImportCycleError",
+        BuiltinExc::ImportCycleError,
+        ExceptionBaseSpec::One(BuiltinExc::ImportError),
+        None,
+    )
+    .since_python_minor(15),
     exception_alias("EnvironmentError", BuiltinExc::OSError),
     exception_alias("IOError", BuiltinExc::OSError),
     exception_alias("WindowsError", BuiltinExc::OSError).on_windows_only(),
@@ -2243,9 +2255,9 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 83] = [
 /// Resolve a builtin alias spelling to its schema row.
 pub(crate) fn builtin_exception_alias(name: &str) -> Option<&'static BuiltinExceptionSpec> {
     match name {
-        "EnvironmentError" => Some(&BUILTIN_EXCEPTION_SPECS[80]),
-        "IOError" => Some(&BUILTIN_EXCEPTION_SPECS[81]),
-        "WindowsError" => Some(&BUILTIN_EXCEPTION_SPECS[82]),
+        "EnvironmentError" => Some(&BUILTIN_EXCEPTION_SPECS[81]),
+        "IOError" => Some(&BUILTIN_EXCEPTION_SPECS[82]),
+        "WindowsError" => Some(&BUILTIN_EXCEPTION_SPECS[83]),
         _ => None,
     }
 }

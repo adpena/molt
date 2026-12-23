@@ -35,7 +35,6 @@ pub struct ModuleNames {
     pub initializer_bindings: BTreeSet<Box<str>>,
     /// A star import can write bindings absent from the lexical symbols.
     pub has_star_import: bool,
-    pub initializer: InitializerShape,
     /// The first line whose string literal names the isolate spawn intrinsic.
     pub isolate_spawn_line: Option<u32>,
     /// Top-level definitions used to bind calls from another module.
@@ -57,16 +56,6 @@ pub struct ImportedName {
     pub level: u32,
     pub module: Box<str>,
     pub name: Box<str>,
-}
-
-/// A lexical eligibility test, before lowering verifies the complete module.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InitializerShape {
-    /// No imports, deferred writers, callable declarations or reads.
-    Literal,
-    /// Imports, declarations and expression evaluation need ordered emission.
-    Ordered,
-    Unsupported,
 }
 
 /// The compact projection of a source declaration needed by external callers.
@@ -150,14 +139,10 @@ pub(crate) fn module_functions(
 /// it (CPython raises `SyntaxError` from `symtable.symtable`).
 pub fn module_names(tree: &Tree, target: TargetMinor) -> Option<ModuleNames> {
     let table = symtable::build(tree, target).ok()?;
-    Some(from_symbols(tree, &table, initializer_shape(tree)))
+    Some(from_symbols(tree, &table))
 }
 
-pub(crate) fn from_symbols(
-    tree: &Tree,
-    table: &SymbolTable,
-    initializer: InitializerShape,
-) -> ModuleNames {
+pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
     let mut universe: BTreeSet<Box<str>> = BTreeSet::new();
     universe.extend(table.entry(SymbolTable::TOP).names().map(Box::from));
     let mut pending: Vec<usize> = table.children(SymbolTable::TOP).to_vec();
@@ -269,68 +254,10 @@ pub(crate) fn from_symbols(
         universe,
         initializer_bindings,
         has_star_import,
-        initializer,
         isolate_spawn_line,
         functions: module_functions(tree, table, None),
         callable_candidates: flat_callable_declarations(tree),
     }
-}
-
-/// Classify the source once. Only the literal result can skip import and
-/// deferred writer premises. Ordered candidates still require full lowering.
-pub fn initializer_shape(tree: &Tree) -> InitializerShape {
-    fn literal(tree: &Tree, node: NodeId) -> bool {
-        match tree.node(node) {
-            Node::Constant { .. } => true,
-            Node::Tuple { elts, .. } | Node::List { elts, .. } | Node::Set { elts } => {
-                elts.iter().all(|&item| literal(tree, item))
-            }
-            Node::Dict { keys, values } => {
-                keys.iter()
-                    .all(|key| key.is_some_and(|id| literal(tree, id)))
-                    && values.iter().all(|&id| literal(tree, id))
-            }
-            _ => false,
-        }
-    }
-    let Node::Module { body } = tree.node(Tree::ROOT) else {
-        return InitializerShape::Unsupported;
-    };
-    let mut shape = InitializerShape::Literal;
-    for &statement in body {
-        match tree.node(statement) {
-            Node::Pass => (),
-            Node::Expr { value } if matches!(tree.node(*value), Node::Constant { .. }) => (),
-            Node::Assign { targets, value, .. }
-                if targets
-                    .iter()
-                    .all(|target| matches!(tree.node(*target), Node::Name { .. })) =>
-            {
-                if targets.len() != 1 || !literal(tree, *value) {
-                    shape = InitializerShape::Ordered;
-                }
-            }
-            Node::ImportFrom { names, .. }
-                if names.iter().any(|&alias| matches!(tree.node(alias), Node::Alias { name, .. } if name.as_ref() == "*")) =>
-            {
-                return InitializerShape::Unsupported;
-            }
-            Node::AnnAssign { target, simple: true, .. }
-                if tree.future_annotations() && matches!(tree.node(*target), Node::Name { .. }) =>
-            {
-                shape = InitializerShape::Ordered;
-            }
-            Node::Expr { .. }
-            | Node::If { .. }
-            | Node::Global { .. }
-            | Node::Import { is_lazy: false, .. }
-            | Node::ImportFrom { is_lazy: false, .. }
-            | Node::FunctionDef { .. }
-            | Node::ClassDef { .. } => shape = InitializerShape::Ordered,
-            _ => return InitializerShape::Unsupported,
-        }
-    }
-    shape
 }
 
 /// `re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)`.

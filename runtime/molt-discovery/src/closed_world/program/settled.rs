@@ -2,8 +2,8 @@
 //! generations needed to interpret its module IDs, source keys and obligations.
 use super::{
     CatalogReads, DemandDiscovery, DemandError, DemandOwner, DemandTransfers, LocalScans, ModuleId,
-    OwnerEvaluationCache, ProgramCatalog, ProgramModule, ProgramScanCache, ProgramSource,
-    SourceAdmission, UnitScan,
+    OpenSolve, OwnerEvaluationCache, OwnerQuery, ProgramCatalog, ProgramModule, ProgramScanCache,
+    ProgramSource, SourceAdmission,
 };
 use crate::closed_world::premise::CallbackWritable;
 use crate::closed_world::transfer::UnitPolicyInputs;
@@ -64,7 +64,7 @@ pub struct SettledProgram {
 /// While a lookup is unresolved only the provider questions escape. Drop
 /// the intermediate flow graph. Its local reads prove those questions on
 /// the next edit, including calls under finite activation arguments.
-type OwnerReads = BTreeMap<ModuleId, Box<[(DemandOwner, Arc<UnitScan>)]>>;
+type OwnerReads = BTreeMap<ModuleId, Box<[DemandOwner]>>;
 
 pub struct ProviderQueries {
     reads: Arc<CatalogReads>,
@@ -86,6 +86,9 @@ type ProviderSteps = Vec<(Vec<ModuleId>, CatalogAction)>;
 pub struct ProviderSequence {
     steps: ProviderSteps,
     transfers: DemandTransfers,
+    /// The fixpoint of the latest solved wave. The next wave resumes it
+    /// unless that wave changed a fact it consumed. `finish` ends it.
+    open: Option<OpenSolve>,
 }
 
 impl ProviderSequence {
@@ -109,27 +112,15 @@ impl ProviderSequence {
             if previous != &entries {
                 return None;
             }
-            let transfers = Some(&prior.transfers);
             match action {
                 CatalogAction::Resolve(queries) => {
                     if !admissible(catalog, &queries.reads, &queries.sources) {
                         return None;
                     }
-                    let sources = scans.renew_sources(
-                        &queries.sources,
-                        catalog,
-                        evaluation,
-                        transfers,
-                        |id| {
-                            Some(
-                                queries
-                                    .owners
-                                    .get(&id)?
-                                    .iter()
-                                    .map(|(owner, scan)| (owner, scan.as_ref())),
-                            )
-                        },
-                    )?;
+                    let sources =
+                        scans.renew_sources(&queries.sources, catalog, evaluation, |id| {
+                            Some(queries.owners.get(&id)?.iter())
+                        })?;
                     Some(CatalogAction::Resolve(Arc::new(ProviderQueries {
                         sources,
                         reads: Arc::clone(&queries.reads),
@@ -137,7 +128,7 @@ impl ProviderSequence {
                     })))
                 }
                 CatalogAction::Settled(program) if program.admissible(catalog) => scans
-                    .replay_settled(program, catalog, evaluation, transfers)
+                    .replay_settled(program, catalog, evaluation)
                     .map(CatalogAction::Settled),
                 CatalogAction::Settled(_) => None,
             }
@@ -155,38 +146,22 @@ impl ProviderSequence {
         } else {
             // Even the first build is a series of widening catalogs.
             // Only a standalone solve can discard earlier policy views.
-            let answer =
-                scans.settle_resident(catalog, &entries, evaluation, Some(&prior.transfers))?;
-            if answer.pending_providers().next().is_some() {
-                let owners = answer
-                    .demand
-                    .modules
-                    .iter()
-                    .map(|(&id, module)| {
-                        (
-                            id,
-                            module
-                                .demanded
-                                .iter()
-                                .map(|(owner, unit)| (owner.clone(), Arc::clone(&unit.scan)))
-                                .collect(),
-                        )
-                    })
-                    .collect();
-                CatalogAction::Resolve(Arc::new(ProviderQueries {
-                    sources: Arc::clone(&answer.sources),
-                    reads: Arc::clone(&answer.catalog_reads),
-                    owners: Arc::new(owners),
-                }))
-            } else {
-                CatalogAction::Settled(answer)
-            }
+            scans.settle_resident(
+                catalog,
+                &entries,
+                evaluation,
+                Request::Providers {
+                    prior: &prior.transfers,
+                    open: &mut self.open,
+                },
+            )?
         };
         self.steps.push((entries, action.clone()));
         Ok(action)
     }
 
     pub fn finish(mut self, scans: &mut ProgramScanCache) -> Self {
+        self.open = None;
         self.transfers.publish(std::mem::take(&mut scans.demands));
         self
     }
@@ -306,18 +281,28 @@ impl SettledOutputs {
     }
 }
 
+/// A standalone caller consumes a complete result even for a partial
+/// catalog. The provider sequence asks only for unresolved reads until
+/// the catalog can answer every question.
+enum Request<'a> {
+    Complete,
+    Providers {
+        prior: &'a DemandTransfers,
+        open: &'a mut Option<OpenSolve>,
+    },
+}
+
 impl ProgramScanCache {
     /// Cumulative demand solves. Replaying an admissible answer does no solve.
     pub fn demand_solves(&self) -> usize {
         self.settled.solves
     }
 
-    fn renew_sources<'a, I: Iterator<Item = (&'a DemandOwner, &'a UnitScan)>>(
+    fn renew_sources<'a, I: Iterator<Item = &'a DemandOwner>>(
         &mut self,
         sources: &Arc<Generations>,
         catalog: &ProgramCatalog<'_, '_, '_>,
         evaluation: &mut OwnerEvaluationCache,
-        prior_transfers: Option<&DemandTransfers>,
         owners: impl Fn(ModuleId) -> Option<I>,
     ) -> Option<Arc<Generations>> {
         let mut current = Arc::clone(sources);
@@ -331,12 +316,31 @@ impl ProgramScanCache {
             if *before != local || !same_coordinates(&generation.source, module.source, &local) {
                 return None;
             }
-            for (owner, previous) in owners(id)? {
-                let scan = self
-                    .demands
-                    .scan(id, module, owner, evaluation, prior_transfers)
+            // The admitted generation and matching policy reproduce the
+            // old observation on an edit. An unchanged generation never
+            // reopens an owner or holds its prior scan here.
+            let old = ProgramModule {
+                name: module.name,
+                source: &generation.source,
+                context: module.context.clone(),
+                policy: module.policy,
+                opaque_activation_sources: module.opaque_activation_sources,
+            };
+            let mut earlier = OwnerEvaluationCache::default();
+            for owner in owners(id)? {
+                let query = OwnerQuery {
+                    owner: owner.source,
+                    arguments: &owner.arguments,
+                    opaque_activation_sources: old.opaque_activation_sources,
+                };
+                let queries = [query];
+                let (previous, _) = old
+                    .scan_owners_observed(Some(id), &queries, &mut earlier)
                     .ok()?;
-                if previous != scan.as_ref() {
+                let (current, _) = module
+                    .scan_owners_observed(Some(id), &queries, evaluation)
+                    .ok()?;
+                if previous != current {
                     return None;
                 }
             }
@@ -351,20 +355,10 @@ impl ProgramScanCache {
         prior: &Arc<SettledProgram>,
         catalog: &ProgramCatalog<'_, '_, '_>,
         evaluation: &mut OwnerEvaluationCache,
-        prior_transfers: Option<&DemandTransfers>,
     ) -> Option<Arc<SettledProgram>> {
-        let sources =
-            self.renew_sources(&prior.sources, catalog, evaluation, prior_transfers, |id| {
-                Some(
-                    prior
-                        .demand
-                        .modules
-                        .get(&id)?
-                        .demanded
-                        .iter()
-                        .map(|(owner, unit)| (owner, unit.scan())),
-                )
-            })?;
+        let sources = self.renew_sources(&prior.sources, catalog, evaluation, |id| {
+            Some(prior.demand.modules.get(&id)?.demanded.keys())
+        })?;
         if Arc::ptr_eq(&sources, &prior.sources) {
             return Some(Arc::clone(prior));
         }
@@ -382,7 +376,17 @@ impl ProgramScanCache {
         catalog: &ProgramCatalog<'_, '_, '_>,
         roots: &[ModuleId],
     ) -> Result<Arc<SettledProgram>, DemandError> {
-        self.settle_resident(catalog, roots, &mut OwnerEvaluationCache::default(), None)
+        match self.settle_resident(
+            catalog,
+            roots,
+            &mut OwnerEvaluationCache::default(),
+            Request::Complete,
+        )? {
+            CatalogAction::Settled(answer) => Ok(answer),
+            CatalogAction::Resolve(_) => {
+                unreachable!("standalone requests always project the program")
+            }
+        }
     }
 
     /// Retain shareable answers in the workspace. The mutable evaluator
@@ -392,59 +396,47 @@ impl ProgramScanCache {
         catalog: &ProgramCatalog<'_, '_, '_>,
         roots: &[ModuleId],
         evaluation: &mut OwnerEvaluationCache,
-        prior_transfers: Option<&DemandTransfers>,
-    ) -> Result<Arc<SettledProgram>, DemandError> {
+        request: Request<'_>,
+    ) -> Result<CatalogAction, DemandError> {
+        let providers = matches!(request, Request::Providers { .. });
+        let mut standalone = None;
+        let (prior_transfers, open) = match request {
+            Request::Complete => (None, &mut standalone),
+            Request::Providers { prior, open } => (Some(prior), open),
+        };
         self.settled.enter(catalog);
         let entries = root_set(roots);
         if let Some(prior) = self.settled.outputs.get(&entries).cloned() {
-            if let Some(answer) = self.replay_settled(&prior, catalog, evaluation, prior_transfers)
-            {
+            if let Some(answer) = self.replay_settled(&prior, catalog, evaluation) {
                 if !Arc::ptr_eq(&prior, &answer) {
                     self.settled.outputs.insert(entries, Arc::clone(&answer));
                 }
-                return Ok(answer);
+                if providers && answer.pending_providers().next().is_some() {
+                    // A standalone reader may already hold this partial result.
+                    let owners = answer
+                        .demand
+                        .modules
+                        .iter()
+                        .map(|(&id, module)| (id, module.demanded.keys().cloned().collect()))
+                        .collect();
+                    return Ok(CatalogAction::Resolve(Arc::new(ProviderQueries {
+                        sources: Arc::clone(&answer.sources),
+                        reads: Arc::clone(&answer.catalog_reads),
+                        owners: Arc::new(owners),
+                    })));
+                }
+                return Ok(CatalogAction::Settled(answer));
             }
             self.settled.outputs.remove(&entries);
         }
-        let mut catalog_reads = CatalogReads::new();
-        self.settled.solves += 1;
         let start = std::time::Instant::now();
-        let demand = self.solve_catalog_demands(
-            catalog,
-            &entries,
-            Some(&mut catalog_reads),
-            evaluation,
-            prior_transfers,
-        )?;
-        let elapsed = start.elapsed();
-        evaluation.demand_us += elapsed.as_micros() as u64;
-        if let Some(profile) = &mut evaluation.profile {
-            use std::hash::{DefaultHasher, Hash, Hasher};
-            let mut key = DefaultHasher::new();
-            entries.hash(&mut key);
-            catalog.require_provider_read.hash(&mut key);
-            catalog.providers.hash(&mut key);
-            catalog
-                .leaf_names
-                .iter()
-                .collect::<BTreeMap<_, _>>()
-                .hash(&mut key);
-            for (id, module) in catalog.modules.iter().collect::<BTreeMap<_, _>>() {
-                id.hash(&mut key);
-                module.name.hash(&mut key);
-                profile.context(module, module.policy).hash(&mut key);
-            }
-            (profile.observe)(
-                super::SolveEvent::Demand {
-                    catalog: key.finish(),
-                },
-                elapsed,
-            );
-        }
+        let solved = self.settle_open(open, catalog, &entries, evaluation, prior_transfers)?;
+        let catalog_reads = solved.reads();
+        let captured = std::time::Instant::now();
         // Publication can also consult a provider's name table without
         // scheduling the provider. Retain its source lease with the answer.
-        let touched: BTreeSet<_> = demand
-            .modules
+        let touched: BTreeSet<_> = solved
+            .modules()
             .keys()
             .copied()
             .chain(
@@ -462,12 +454,76 @@ impl ProgramScanCache {
                 (id, Arc::new(SettledSource::capture(module, local)))
             })
             .collect();
-        let answer = Arc::new(SettledProgram {
-            demand: Arc::new(demand),
-            sources: Arc::new(sources),
-            catalog_reads: Arc::new(catalog_reads),
-        });
-        self.settled.outputs.insert(entries, Arc::clone(&answer));
-        Ok(answer)
+        evaluation.capture_us += captured.elapsed().as_micros() as u64;
+        let action = if providers && pending_providers(catalog_reads).next().is_some() {
+            // Transfer the keys and exact observations. The open solve keeps
+            // the graph for the next wave; no terminal projection escapes.
+            let owners = solved
+                .modules()
+                .iter()
+                .map(|(&id, module)| (id, module.demanded.keys().cloned().collect()))
+                .collect();
+            CatalogAction::Resolve(Arc::new(ProviderQueries {
+                reads: Arc::new(catalog_reads.clone()),
+                sources: Arc::new(sources),
+                owners: Arc::new(owners),
+            }))
+        } else {
+            let finished = std::time::Instant::now();
+            let demand = Arc::new(solved.discovery());
+            evaluation.finish_us += finished.elapsed().as_micros() as u64;
+            CatalogAction::Settled(Arc::new(SettledProgram {
+                demand,
+                sources: Arc::new(sources),
+                catalog_reads: Arc::new(catalog_reads.clone()),
+            }))
+        };
+        let elapsed = start.elapsed();
+        evaluation.demand_us += elapsed.as_micros() as u64;
+        if let Some(profile) = &mut evaluation.profile {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let hashing = std::time::Instant::now();
+            let mut key = DefaultHasher::new();
+            entries.hash(&mut key);
+            catalog.require_provider_read.hash(&mut key);
+            catalog.providers.hash(&mut key);
+            catalog
+                .leaf_names
+                .iter()
+                .collect::<BTreeMap<_, _>>()
+                .hash(&mut key);
+            for (id, module) in catalog.modules.iter().collect::<BTreeMap<_, _>>() {
+                id.hash(&mut key);
+                module.name.hash(&mut key);
+                profile.context(module, module.policy).hash(&mut key);
+            }
+            evaluation.profile_us += hashing.elapsed().as_micros() as u64;
+            (profile.observe)(
+                super::SolveEvent::Demand {
+                    catalog: key.finish(),
+                    work: super::DemandWork {
+                        reached: solved.modules().len(),
+                        solves: self.settled.solves,
+                        rounds: evaluation.demand_rounds,
+                        unit_visits: evaluation.unit_visits,
+                        propagation_us: evaluation.propagation_us,
+                        local_us: self.local_us,
+                        initializer_us: evaluation.initializer_us,
+                        owner_us: evaluation.owner_us,
+                        owner_evaluations: evaluation.owner_evaluations,
+                        contextual_evaluations: evaluation.contextual_evaluations,
+                        carry_us: evaluation.carry_us,
+                        capture_us: evaluation.capture_us,
+                        finish_us: evaluation.finish_us,
+                        profile_us: evaluation.profile_us,
+                    },
+                },
+                elapsed,
+            );
+        }
+        if let CatalogAction::Settled(answer) = &action {
+            self.settled.outputs.insert(entries, Arc::clone(answer));
+        }
+        Ok(action)
     }
 }

@@ -1392,7 +1392,7 @@ before deduplication. No profile below is qualified for deployment.
 | Device | Store + slots × workspace + reserve | Enforcement today |
 |---|---|---|
 | WSL ext4, 196 | 72 + 2 × 36 + 52 = 196 | Two thin ext4 mounts of 35,115,700,224 B each. Check VHDX backing separately. |
-| Lima ext4, 310.911 | 120 + 2 × 48 + 94 = 310 | Two thin ext4 mounts of 46,922,952,704 B each. |
+| Lima ext4, 310.911 | 120 + 4 × 48 capped, charged as used + 94 = 310 at most two full slots | Four thin ext4 mounts of 46,922,952,704 B each (2026-12-23). |
 | Mac APFS MoltHot, 150.000 | 48 + 2 × 32 + 38 = 150 | Volume limit only. |
 | Mac external VertigoDataTier, 2,000.189 | 400 + 2 × 64 + 1,472 = 2,000 | Separate device. Stage same-volume immutable inputs once. |
 | Mac APFS container, 1,995.166 | Reserve 322.123 for Lima's entire sparse disk + 150 for MoltHot + 1,523 for other use = 1,995.123 | Shared container. Count guest backing once. |
@@ -1403,9 +1403,18 @@ the operator runs `install ROOT OWNER COUNT BYTES` for a new host or
 `remove ROOT COUNT` after draining and retiring the profile. ROOT is
 the absolute custody path ending in `/slots`. The boot unit mounts
 `.images/slot-N.img` at `N`. The worker must verify mount and size,
-never mount, resize or provision. Before each host switches, retire
-resident products and reserve both images as the farm user with
-`fallocate -l BYTES ROOT/.images/slot-N.img`. No discard. A slot bounds
+never mount, resize or provision.
+
+**Thin slots (owner, 2026-12-23).** A slot's size is a cap, not an
+allocation. The image is sparse and the mount uses `discard`, so blocks a
+run frees return to the host volume when the run removes its directory.
+Placement charges a run's declared growth against the host's real free
+bytes. `mount` trims and remounts a slot it finds mounted without
+`discard`. This replaces the 2026-12-14 rule (reserve each image with
+`fallocate`, no discard). Measured on the Lima guest on 2026-12-23: two
+45,777 MB images held 2.6 MB and 9.0 GB of files and occupied 44.9 GB and
+44.5 GB; one `fstrim` each returned 43.7 GiB and 34.5 GiB, and the guest's
+free space went from 38 GB to 115 GB. A slot bounds
 private bytes only after the worker routes all writes there. Cross-device
 immutable inputs need read-only references or charged copies.
 

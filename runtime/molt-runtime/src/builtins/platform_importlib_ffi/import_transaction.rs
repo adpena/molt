@@ -1503,16 +1503,32 @@ pub(crate) fn molt_importlib_import_transaction_attached_body(
 /// The frame's `__import__` when it is not the original (CPython
 /// `import_name`): `Ok(None)` when it is the builtin, owned otherwise.
 fn statement_import_hook(py: &PyToken<'_>) -> Result<Option<u64>, u64> {
-    let builtins = match crate::builtins::frames::frame_stack_active_builtins() {
-        // Functions capture the mapping. A later assignment to
-        // globals["__builtins__"] changes which mapping new functions capture.
-        Some(bits) => bits,
-        None => {
-            crate::builtins::frames::frame_effective_builtins_bits(py, MoltObject::none().bits())
-                .map_err(|()| MoltObject::none().bits())?
-        }
+    let builtins = frame_import_builtins(py, MoltObject::none().bits())?;
+    import_hook_in_builtins(py, builtins, ImportHook::Eager)
+}
+
+enum ImportHook {
+    Eager,
+    Deferred,
+}
+
+fn import_hook_in_builtins(
+    py: &PyToken<'_>,
+    builtins: u64,
+    hook: ImportHook,
+) -> Result<Option<u64>, u64> {
+    use crate::builtins::functions::RuntimeCallable;
+    let (name, original) = match hook {
+        ImportHook::Eager => (
+            crate::NameId::DunderImport,
+            RuntimeCallable::molt_importlib_import_transaction,
+        ),
+        ImportHook::Deferred => (
+            crate::NameId::DunderLazyImport,
+            RuntimeCallable::molt_importlib_lazy_import,
+        ),
     };
-    let key = crate::NameId::DunderImport.bits(py);
+    let key = name.bits(py);
     if key == 0 {
         return Err(MoltObject::none().bits());
     }
@@ -1522,15 +1538,13 @@ fn statement_import_hook(py: &PyToken<'_>) -> Result<Option<u64>, u64> {
         return Err(raise_exception::<u64>(
             py,
             BuiltinExc::ImportError,
-            "__import__ not found",
+            &format!("{} not found", name.as_str()),
         ));
     };
     let original = obj_from_bits(hook).as_ptr().is_some_and(|function| unsafe {
         object_type_id(function) == TYPE_ID_FUNCTION
-            && crate::builtins::functions::CallableIdentity::of_function(function).is(
-                crate::builtins::functions::RuntimeCallable::molt_importlib_import_transaction
-                    .key(),
-            )
+            && crate::builtins::functions::CallableIdentity::of_function(function)
+                .is(original.key())
     });
     if original {
         dec_ref_bits(py, hook);
@@ -1598,6 +1612,359 @@ pub(crate) fn molt_importlib_import_statement_attached_body(
             Ok(bits) | Err(bits) => bits,
         }
     })
+}
+
+fn frame_import_builtins(py: &PyToken<'_>, globals: u64) -> Result<u64, u64> {
+    if let Some(captured) = crate::builtins::frames::frame_stack_active_builtins() {
+        return Ok(captured);
+    }
+    crate::builtins::frames::frame_effective_builtins_bits(py, globals)
+        .map_err(|()| MoltObject::none().bits())
+}
+
+fn lazy_absolute_name(py: &PyToken<'_>, name: u64, globals: u64, level: u64) -> Result<u64, u64> {
+    let spelling = string_arg_from_bits(py, name, "module name")?;
+    let Some(level) = to_i64(obj_from_bits(level)) else {
+        return Err(raise_exception(
+            py,
+            BuiltinExc::TypeError,
+            "level must be an integer",
+        ));
+    };
+    if level < 0 {
+        return Err(raise_exception(
+            py,
+            BuiltinExc::ValueError,
+            "level must be >= 0",
+        ));
+    }
+    if level == 0 && spelling.is_empty() {
+        return Err(raise_exception(
+            py,
+            BuiltinExc::ValueError,
+            "Empty module name",
+        ));
+    }
+    if level == 0 {
+        inc_ref_bits(py, name);
+        return Ok(name);
+    }
+    alloc_str_bits(
+        py,
+        &importlib_transaction_resolved_name(py, &spelling, globals, level)?,
+    )
+}
+
+/// Borrowed namespace bindings selected by the import entry point.
+struct ImportNamespaces {
+    builtins: u64,
+    globals: u64,
+    locals: u64,
+}
+
+fn declare_lazy_import(
+    py: &PyToken<'_>,
+    ImportNamespaces {
+        builtins,
+        globals,
+        locals,
+    }: ImportNamespaces,
+    name: u64,
+    fromlist: u64,
+    level: u64,
+    absolute: u64,
+) -> Result<u64, u64> {
+    let caller_globals = ExceptionValue::adopt(
+        py,
+        crate::builtins::frames::molt_globals_builtin_attached_body(py),
+    );
+    let caller_locals = ExceptionValue::adopt(
+        py,
+        crate::builtins::frames::molt_locals_builtin_attached_body(py),
+    );
+    if exception_pending(py) {
+        return Err(MoltObject::none().bits());
+    }
+    if caller_globals.bits() != caller_locals.bits()
+        || crate::builtins::frames::frame_stack_active_code_is_optimized()
+    {
+        return Err(raise_exception(
+            py,
+            BuiltinExc::SyntaxError,
+            "'lazy import' is only allowed at module level",
+        ));
+    }
+    let fromlist = if obj_from_bits(fromlist)
+        .as_ptr()
+        .is_some_and(|p| unsafe { object_type_id(p) == TYPE_ID_STRING })
+    {
+        let tuple = alloc_tuple(py, &[fromlist]);
+        if tuple.is_null() {
+            return Err(MoltObject::none().bits());
+        }
+        ExceptionValue::adopt(py, MoltObject::from_ptr(tuple).bits())
+    } else {
+        ExceptionValue::pin(py, fromlist)
+    };
+    let policy = crate::builtins::module_table::lazy_import_policy(py);
+    let filter = ExceptionValue::adopt(py, policy.get_filter(py));
+    if !obj_from_bits(filter.bits()).is_none() {
+        let module = crate::builtins::modules::raw_namespace_item(
+            py,
+            globals,
+            crate::NameId::DunderName.bits(py),
+        )
+        .map_err(|()| MoltObject::none().bits())?
+        .unwrap_or(MoltObject::none().bits());
+        let module = ExceptionValue::adopt(py, module);
+        let decision = ExceptionValue::adopt(
+            py,
+            call_callable_positional(
+                py,
+                filter.bits(),
+                &[module.bits(), absolute, fromlist.bits()],
+            )?,
+        );
+        let lazy = crate::object::ops::truth_value(py, obj_from_bits(decision.bits()))
+            .map_err(|()| MoltObject::none().bits())?;
+        if !lazy {
+            return Ok(molt_importlib_import_statement_attached_body(
+                py,
+                name,
+                globals,
+                locals,
+                fromlist.bits(),
+                level,
+            ));
+        }
+    }
+    if let Some(tuple) = obj_from_bits(fromlist.bits()).as_ptr()
+        && unsafe { object_type_id(tuple) == TYPE_ID_TUPLE }
+    {
+        let invalid = unsafe {
+            crate::object::seq_access::with_immutable_tuple_slice(tuple, |items| {
+                items.iter().copied().find(|item| {
+                    !obj_from_bits(*item)
+                        .as_ptr()
+                        .is_some_and(|p| object_type_id(p) == TYPE_ID_STRING)
+                })
+            })
+        };
+        if let Some(invalid) = invalid.flatten() {
+            return Err(raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                &format!(
+                    "Item in ``from list'' must be str, not {}",
+                    crate::type_name(py, obj_from_bits(invalid))
+                ),
+            ));
+        }
+    } else if !obj_from_bits(fromlist.bits()).is_none() {
+        return Err(raise_exception(
+            py,
+            BuiltinExc::TypeError,
+            "lazy_import: fromlist must be None, a string, or a tuple",
+        ));
+    }
+    let root = ExceptionValue::adopt(
+        py,
+        crate::builtins::deferred::root(py, builtins, absolute, fromlist.bits()),
+    );
+    if exception_pending(py) {
+        return Err(MoltObject::none().bits());
+    }
+    policy.register(py, root.bits(), absolute, fromlist.bits())?;
+    Ok(root.into_bits())
+}
+
+pub(crate) fn molt_importlib_lazy_import_attached_body(
+    py: &crate::PyToken<'_>,
+    name: u64,
+    globals: u64,
+    locals: u64,
+    fromlist: u64,
+    level: u64,
+) -> u64 {
+    let result = (|| {
+        let missing = crate::missing_bits(py);
+        let globals = if globals == missing {
+            ExceptionValue::adopt(
+                py,
+                crate::builtins::frames::molt_globals_builtin_attached_body(py),
+            )
+        } else {
+            ExceptionValue::pin(py, globals)
+        };
+        if exception_pending(py) {
+            return Err(MoltObject::none().bits());
+        }
+        let dict = crate::builtins::frames::globals_namespace_storage_bits(py, globals.bits())
+            .map_err(|()| MoltObject::none().bits())?
+            .ok_or_else(|| {
+                raise_exception::<u64>(
+                    py,
+                    BuiltinExc::TypeError,
+                    &format!(
+                        "expect dict for globals, got {}",
+                        crate::type_name(py, obj_from_bits(globals.bits()))
+                    ),
+                )
+            })?;
+        let builtins = crate::builtins::modules::raw_namespace_item(
+            py,
+            dict,
+            crate::NameId::DunderBuiltins.bits(py),
+        )
+        .map_err(|()| MoltObject::none().bits())?
+        .ok_or_else(|| {
+            raise_exception::<u64>(
+                py,
+                BuiltinExc::ValueError,
+                "unable to get builtins for lazy import",
+            )
+        })?;
+        let builtins = ExceptionValue::adopt(py, builtins);
+        let mapping = obj_from_bits(builtins.bits())
+            .as_ptr()
+            .filter(|p| unsafe { object_type_id(*p) == TYPE_ID_MODULE })
+            .map_or(builtins.bits(), |p| unsafe { crate::module_dict_bits(p) });
+        let locals = if locals == missing {
+            globals.bits()
+        } else {
+            locals
+        };
+        let fromlist = if fromlist == missing {
+            MoltObject::none().bits()
+        } else {
+            fromlist
+        };
+        let absolute =
+            ExceptionValue::adopt(py, lazy_absolute_name(py, name, globals.bits(), level)?);
+        declare_lazy_import(
+            py,
+            ImportNamespaces {
+                builtins: mapping,
+                globals: globals.bits(),
+                locals,
+            },
+            name,
+            fromlist,
+            level,
+            absolute.bits(),
+        )
+    })();
+    match result {
+        Ok(value) | Err(value) => value,
+    }
+}
+
+/// IMPORT_NAME's 3.15 module-level undecided/explicit policy. Forced-eager
+/// statements continue through the ordinary import protocol.
+pub(crate) fn molt_importlib_lazy_statement_attached_body(
+    py: &crate::PyToken<'_>,
+    name: u64,
+    globals: u64,
+    locals: u64,
+    fromlist: u64,
+    level: u64,
+) -> u64 {
+    let result = (|| -> Result<u64, u64> {
+        let builtins = ExceptionValue::pin(py, frame_import_builtins(py, globals)?);
+        if let Some(hook) = import_hook_in_builtins(py, builtins.bits(), ImportHook::Deferred)? {
+            let hook = ExceptionValue::adopt(py, hook);
+            return call_callable_positional(
+                py,
+                hook.bits(),
+                &[name, globals, locals, fromlist, level],
+            );
+        }
+        let absolute = ExceptionValue::adopt(py, lazy_absolute_name(py, name, globals, level)?);
+        declare_lazy_import(
+            py,
+            ImportNamespaces {
+                builtins: builtins.bits(),
+                globals,
+                locals,
+            },
+            name,
+            fromlist,
+            level,
+            absolute.bits(),
+        )
+    })();
+    match result {
+        Ok(value) | Err(value) => value,
+    }
+}
+
+pub(crate) fn molt_lazy_import_resolve_attached_body(
+    py: &crate::PyToken<'_>,
+    declaration: u64,
+) -> u64 {
+    crate::builtins::deferred::resolve(py, declaration)
+}
+
+/// Use the declaring frame's builtins and the current mapping at force.
+/// Only the default hook can split a dotted request across package rows.
+pub(crate) fn force_import(
+    py: &PyToken<'_>,
+    builtins: u64,
+    name: u64,
+    fromlist: u64,
+    projection: crate::builtins::deferred::ImportProjection,
+) -> u64 {
+    let result = (|| -> Result<u64, u64> {
+        let hook = import_hook_in_builtins(py, builtins, ImportHook::Eager)?
+            .map(|h| ExceptionValue::adopt(py, h));
+        let zero = MoltObject::from_int(0).bits();
+        if let Some(hook) = hook {
+            let globals = ExceptionValue::adopt(
+                py,
+                crate::builtins::frames::molt_globals_builtin_attached_body(py),
+            );
+            if exception_pending(py) {
+                return Err(MoltObject::none().bits());
+            }
+            return call_callable_positional(
+                py,
+                hook.bits(),
+                &[name, globals.bits(), globals.bits(), fromlist, zero],
+            );
+        }
+        let absolute = string_arg_from_bits(py, name, "module name")?;
+        use crate::builtins::deferred::ImportProjection;
+        let load = |target: &str| {
+            let dictionary = crate::builtins::module_table::module_dictionary(py)
+                .ok_or(MoltObject::none().bits())?;
+            let dictionary = ExceptionValue::pin(py, dictionary);
+            let plan = if matches!(projection, ImportProjection::Child) {
+                ImportlibTransactionReturn::Leaf
+            } else {
+                ImportlibTransactionReturn::Dunder {
+                    requested_name: target,
+                    level: 0,
+                    fromlist_bits: fromlist,
+                }
+            };
+            importlib_import_resolved_transaction(
+                py,
+                target,
+                ptr_from_bits(dictionary.bits()),
+                plan,
+            )
+        };
+        if matches!(projection, ImportProjection::Package)
+            && let Some(root) = crate::builtins::deferred::package_prefix(py, builtins, &absolute)?
+        {
+            let module = ExceptionValue::adopt(py, load(root)?);
+            if crate::builtins::deferred::is_package(py, module.bits())? {
+                return Ok(module.into_bits());
+            }
+        }
+        load(&absolute)
+    })();
+    result.unwrap_or_else(|error| error)
 }
 
 #[cfg(test)]

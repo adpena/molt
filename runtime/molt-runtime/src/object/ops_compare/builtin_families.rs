@@ -41,6 +41,7 @@ comparison_families! {
     Float => float, "float";
     Complex => complex, "complex";
     Dict => dict, "dict";
+    Frozendict => frozendict, "frozendict";
     Set => set, "set";
     Frozenset => frozenset, "frozenset";
     Range => range, "range";
@@ -89,6 +90,7 @@ impl BuiltinComparison {
                 object_type_id(ptr) == TYPE_ID_DICT
                     || crate::object::layout::dict_subclass_storage_slot(ptr).is_some()
             }),
+            Self::Frozendict => physical_type(value) == Some(TYPE_ID_FROZENDICT),
             Self::Set => physical_type(value) == Some(TYPE_ID_SET),
             Self::Frozenset => physical_type(value) == Some(TYPE_ID_FROZENSET),
             Self::Range => physical_type(value) == Some(TYPE_ID_RANGE),
@@ -166,7 +168,7 @@ impl BuiltinComparison {
         let _right = Pin::borrow(py, right.bits());
         match self {
             Self::Int | Self::Float | Self::Complex => numeric(self, left, right, op),
-            Self::Dict => containers::dict(py, left, right, op),
+            Self::Dict | Self::Frozendict => containers::dict(py, left, right, op),
             Self::Set | Self::Frozenset | Self::DictKeys | Self::DictItems => {
                 containers::set_like(py, self, left, right, op)
             }
@@ -194,6 +196,7 @@ pub(crate) fn family_for_value(_py: &PyToken<'_>, value: MoltObject) -> Option<B
     match physical_type(value)? {
         TYPE_ID_COMPLEX => Some(Complex),
         TYPE_ID_DICT => Some(Dict),
+        TYPE_ID_FROZENDICT => Some(Frozendict),
         TYPE_ID_OBJECT if Dict.accepts(value) => Some(Dict),
         TYPE_ID_SET => Some(Set),
         TYPE_ID_FROZENSET => Some(Frozenset),

@@ -19,7 +19,7 @@ super::native_method_table!(builtin_special_method_bits, publish_special_methods
     )),
     crate::NameId::DunderBuffer => builtin_buffer_method_bits(py, class_bits, false),
     crate::NameId::DunderReleaseBuffer => builtin_buffer_method_bits(py, class_bits, true),
-    crate::NameId::DunderClassGetitem [if [builtins.list, builtins.dict, builtins.tuple, builtins.set, builtins.frozenset, builtins.type_obj].contains(&class_bits) ] => Some(builtin_func_bits(
+    crate::NameId::DunderClassGetitem [if [builtins.list, builtins.dict, builtins.frozendict, builtins.tuple, builtins.set, builtins.frozenset, builtins.type_obj].contains(&class_bits) ] => Some(builtin_func_bits(
         py, NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, class_bits, crate::NameId::DunderClassGetitem), fn_ref!(molt_generic_alias_new), 2,
     )),
     crate::NameId::DunderGet [if [builtins.method_descriptor, builtins.wrapper_descriptor, builtins.classmethod_descriptor].contains(&class_bits) ] => Some(builtin_func_bits_with_defaults_tuple(
@@ -302,6 +302,7 @@ native_method_families! {
     dict_keys => super::specialized::dict_keys_method_bits, super::specialized::publish_dict_keys_methods;
     dict_items => super::specialized::dict_items_method_bits, super::specialized::publish_dict_items_methods;
     dict_values => super::specialized::dict_values_method_bits, super::specialized::publish_dict_values_methods;
+    lazy_import => super::specialized::lazy_import_method_bits, super::specialized::publish_lazy_import_methods;
     generic_alias => super::specialized::generic_alias_method_bits, super::specialized::publish_generic_alias_methods;
     object => super::core_types::object_method_bits, super::core_types::publish_object_methods;
     type_obj => super::core_types::type_method_bits, super::core_types::publish_type_methods;
@@ -311,6 +312,7 @@ native_method_families! {
     float => super::numeric::float_method_bits, super::numeric::publish_float_methods;
     complex => super::numeric::complex_method_bits, super::numeric::publish_complex_methods;
     dict => crate::builtins::containers::dict_method_bits, crate::builtins::containers::publish_dict_methods;
+    frozendict => crate::builtins::containers::frozendict_method_bits, crate::builtins::containers::publish_frozendict_methods;
     tuple => crate::builtins::containers::tuple_method_bits, crate::builtins::containers::publish_tuple_methods;
     list => crate::builtins::containers::list_method_bits, crate::builtins::containers::publish_list_methods;
     set => crate::builtins::containers::set_method_bits, crate::builtins::containers::publish_set_methods;

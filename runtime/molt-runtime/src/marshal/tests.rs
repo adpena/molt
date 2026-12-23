@@ -232,12 +232,45 @@ fn admitted_target_facts_select_slice_version_and_aot_errors() {
     let transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::concurrency::gil::with_gil(|py| {
         let py = &py;
-        for (minor, version) in [(12, 4), (13, 4), (14, 5), (15, 5)] {
+        for (minor, version) in [(12, 4), (13, 4), (14, 5), (15, 6)] {
             transaction.with_target_python_minor(py, minor, || {
                 assert_eq!(
                     obj_from_bits(molt_marshal_version_attached_body(py)).as_int(),
                     Some(version)
                 );
+                let frozen =
+                    crate::builtins::classes::builtin_class_bits_from_name(py, "frozendict");
+                assert_eq!(
+                    frozen,
+                    (minor >= 15).then_some(builtin_classes(py).frozendict)
+                );
+                if let Some(bits) = frozen {
+                    dec_ref_bits(py, bits);
+                }
+                if minor >= 15 {
+                    // CPython 3.15 marshal.c uses '}' followed by a NULL-terminated
+                    // sequence of pairs. The temporary dict must never escape.
+                    let map = decoded(py, b"}FT0");
+                    assert_eq!(type_of_bits(py, map.bits()), builtin_classes(py).frozendict);
+                    let encoded = write::encode(py, map.bits(), 6).unwrap();
+                    assert_eq!(encoded[0] & 0x7f, b'}');
+                    assert_eq!(&encoded[1..], b"FT0");
+                    assert!(write::encode(py, map.bits(), 5).is_err());
+                    clear_exception(py);
+                    // Reference zero is reserved until the terminator.
+                    assert!(read::decode(py, read::Source::memory(b"\xfdFr\0\0\0\x000")).is_err());
+                    clear_exception(py);
+                    let shared = decoded(py, b")\x02\xfdFT0r\0\0\0\0");
+                    let tuple = obj_from_bits(shared.bits()).as_ptr().unwrap();
+                    let pair = [0, 1].map(|index| {
+                        unsafe { crate::object::seq_access::item(tuple, index) }.unwrap()
+                    });
+                    assert_eq!(pair[0], pair[1]);
+                    assert_eq!(type_of_bits(py, pair[0]), builtin_classes(py).frozendict);
+                } else {
+                    assert!(read::decode(py, read::Source::memory(b"}0")).is_err());
+                    clear_exception(py);
+                }
                 if minor >= 14 {
                     let slice = decoded(py, b":NNN");
                     assert_eq!(write::encode(py, slice.bits(), 5).unwrap(), b":NNN");

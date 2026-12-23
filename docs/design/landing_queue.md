@@ -148,13 +148,32 @@ only the targets a BUILD-file edit changes for the same reason.
 
 The inventory declares eligible execution purposes. The planner supplies
 effects before [placement](host_capacity.md#farm-placement-and-admission).
+A precheck and its same-cell replay take their tickets on the selected
+executor even when a product holds its slots. Placement prefers available
+capacity. Only the executor grants a slot and a resource lease. Waiting
+locally for a free slot would give later workers the first ticket.
 Landing and precheck have rank zero, postsubmit one, worker proofs two
 and measurements three. Tickets sort by arrival plus one minute per
-rank, then actual arrival. Numbered worker slots also charge estimated
-work seconds before breaking ties. Use the sum of the latest passing
+rank, then actual arrival. Numbered worker slots charge estimated work
+seconds except for prechecks. A short product must not split a queued
+comparison pair by overtaking the second arm. Use the sum of the latest passing
 durations on that host, from the same keys that order the gates. For
 unmeasured work, `trunk_landing.py exec` and `trunk_loop.py run` accept
 `--expected-seconds`. A producer sends a duration only when known. The worker charges zero for an absent estimate.
+A pytest comparison needs the candidate's
+actual grant before it can start. The execution unit carries the worker
+count and declared bytes. Bind the replay to that count and the same
+total memory grant, including any spare bytes. Admit the full group or wait for its share.
+A different grant cannot establish a comparison, even on the same host.
+A replay also runs a gate that its parts need, such as the backend build, on
+its own host. That run is no observation of the cell where the candidate ran
+the gate. The verdict compares each gate in the candidate's cell only, and it
+requires a base run there. A refusal names the gate and both hosts.
+Before starting an independent base comparison, project both arms at
+the largest one-worker phase, including live grants and reserved memory.
+Changed native comparisons use the same compiler demand as a corpus shard.
+If both arms cannot fit, the verdict owner replays the uncovered base gates
+on the same host after the candidate closes. Each batch still needs its own grant.
 No new arrival can pass an older job after its priority window. A running
 job keeps its grant. The numbered lock budgets concurrent
 builds. The [host capacity transition table](host_capacity.md#farm-placement-and-admission)
@@ -337,7 +356,23 @@ audit. Its actual run on `5e37e16043` admitted all 44 gates, including
 postsubmit gate. A repair that passes its entire presubmit and fixes
 the recorded failure could be refused by an unrelated deferred gate.
 
-On 2026-12-20 the owner chose per-repair A/B admission. While main is
+On 2026-12-23 the owner authorized a complete same-cell comparison
+to land on red main when no test gets worse. The receipt records both
+failure identity lists and `red.change` as `unchanged` or `reduced`.
+A full repair has an empty candidate list. Compiler lanes still require
+fresh review. Static failures refuse admission. Incomplete evidence leaves
+the comparison undecided.
+
+The comparator checks recorded passes, including pytest cases and
+differential programs. For direct `cargo test` gates the closed libtest summaries
+and case rows identify passes and failures by command, cell and test path.
+Removing or ignoring a passing case loses that pass. A failed case can
+remain red or pass. Timings and Cargo build output do not identify it.
+An incomplete binary or a duplicate path across binaries makes the
+comparison undecided. Target labels on stderr cannot order stdout rows.
+A cache entry without test identities requires replay.
+
+While main is
 red or awaiting a verdict since its last green commit, fast landing and
 the queue select the candidate's affected work once. Static checks must
 pass on the candidate. Run the trials on the candidate and on a detached
@@ -352,6 +387,32 @@ the comparison. The verdict still checks the recorded target triple, Python
 version, backend profile and gate cells independently. A cached pass
 can serve a comparison only with its closed observation for the exact
 commit, gate and execution cell. A missing observation requires execution.
+
+The owner alone may authorize one fundamental compiler fix after an ordinary
+comparison meets the stated refusal condition. Use `land --fast --owner-approval HF-ID`
+with the pinned controller. The owner ruling in the named ledger row must
+already be on main and remain byte-identical. It contains the literal
+`Owner forced landing (fundamental compiler fix)` followed by a backtick
+quoted JSON object. Record the owner's verbatim `quote`, ISO `date`, named
+`change`, full pre-approval `source` SHA, `reason` and explicit pytest node IDs in `tests`,
+including the `defect` node ID. An integrator or worker cannot grant this.
+Only `budget` qualifies. The ordinary farm comparison must have reached
+its 5,400-second deadline. The forced receipt cites the digest of that
+failed receipt for this tree and base. Publish the ruling before the attempt.
+The tested commit must be the exact clean merge of that source and this
+base. An ancestor of main has spent its approval, even after a revert.
+
+Run all static checks and compare the declared tests through the ordinary
+same-cell comparator. Each ID must close on each side. The named failure
+must pass and no base pass may fail. A missing or timed-out observation
+inside this set refuses admission. Record all unpaired gates, including
+unfinished base results outside this set, as not compared. The resulting
+`forced` receipt binds the tested commit and tree, base, ruling, cell,
+failed IDs on both sides and unpaired work. The hook rechecks the row
+and ancestry before the ordinary lease push. This status never advances
+last-green. Start postsubmit immediately. If it attributes a new failure
+to the change, the integrator reverts it through normal landing within
+one hour.
 
 Base replay retains the latest closed result per gate and cell in the gate
 cache, separate from ordinary passes. Its key binds the exact upstream and
@@ -378,10 +439,12 @@ invalidates the comparison.
 `tools/landing_verdicts.py` pairs commands and execution cells. Each
 claimed repair needs a failure on that base and a pass on that candidate.
 If the base selection is green the candidate must also be green. Otherwise
-the observed failures must strictly shrink. A pytest call failing on both
-sides of a matched command and cell retains its full node ID. A different
-diagnostic hash is reported as “red on both, diagnostic changed” and does
-not count as a repair. Gate failures still require the original observation.
+every candidate failure must have the same identity on the base. Pytest
+identity includes the full node ID on the matched command and cell.
+When the sets are equal a changed diagnostic refuses admission, since
+the comparison cannot rule out a worse failure. With a proper subset
+record “red on both, diagnostic changed” for a remaining call whose
+diagnostic changed. Gate failures require the original observation.
 A new failure, missing result, skip in place of a pass or unresolved process
 cannot prove a fix. An inconclusive background run supplies no evidence
 for either side.
@@ -423,8 +486,8 @@ same gate on the same cell. A test gate must report a passing case.
 An exit code alone, a cancelled run, an unresolved cleanup or a missing
 replay supplies no such evidence. A candidate memory stop never qualifies.
 
-The pre-push check validates the exact base and strict subset in a
-`passed-on-red` receipt. Even a full repair of this selection cannot
+The pre-push check validates the exact base, both failure lists and their
+recorded relation in a `passed-on-red` receipt. Even a full repair of this selection cannot
 advance last green or discharge unrelated obligations. Postsubmit runs
 behind main. Identify and revert a culprit within an hour of a red result.
 
@@ -885,7 +948,13 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
   host-wide bound. Admission and reconciliation count the same registrations.
   They exclude absent checkouts, the queue’s instruction, landing and postsubmit
   sandboxes, and clean detached slots in any managed pool. Dirty slots count.
-  Adopting committed work creates no new checkout or ordinary start.
+  Adoption checks the same live limit before claiming an existing checkout.
+  A recent commit settles activity without reading the index. For older tips
+  the newest dirty file can extend activity. Inactive lanes and dirty checkouts
+  are IDLE and require an owner to recover them. Only clean, superseded work
+  outside managed lanes is eligible for drift pruning. When a registered
+  successor branch reuses a lane's slot, retirement closes the old refs and
+  record without removing the successor's checkout.
 - **No scan.** An open-record index holds one entry per open Change,
   keyed by owner. `lane start` adds the entry; every terminal transition
   removes it. The hook reads one owner directory: a few entries, not 808
@@ -1700,7 +1769,9 @@ remote ref is `refs/heads/main`, it runs `tools/landing_receipt.py check-push
 - the remote sha is not the zero id (main must already exist);
 - `git rev-parse <local sha>^{tree}` succeeds (an unknown object refuses);
 - `landing-receipts/<tree>.<remote sha>.json` exists, parses, has
-  `status == "passed"`, and lists the local sha in `commits`.
+  an admitting status and lists the local sha in `commits`. The hook checks
+  the comparison for `passed-on-red` and the owner evidence for `forced`.
+  A green run records `passed`.
 
 A refusal exits 1 and prints, for example, `pre-push: refused main update to
 <sha>: no landing receipt for tree <T> on base <B>; land through
@@ -1733,11 +1804,12 @@ and `lane start` provisions it for every later lane.
 ### 5. Invariants
 
 - **I1.** Once the hook is installed, a push from a managed checkout
-  advances `main` only to a commit `L` whose tree has a passing receipt for
+  advances `main` only to a commit `L` whose tree has an admitting receipt for
   the main it replaces, listing `L`. It guards against mistakes; anything that
   can push can also write a receipt or pass `--no-verify`.
-- **I2.** A receipt lists only commands that exited 0 on `T`; a failed,
-  refused or cancelled run writes none.
+- **I2.** Only passed gates enter the reusable list. A red comparison
+  records failures separately. Failed and interrupted receipts cannot
+  authorize a push.
 - **I3.** A crate's lib-test cells come from declared plan commands; Cargo
   defaults appear only as the declared truth unit for a crate no command names.
 - **I4.** A crate named by a declared source that runs 0 tests fails.

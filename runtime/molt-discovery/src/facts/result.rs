@@ -200,18 +200,35 @@ pub struct Deferred {
 /// `ClassCallProof` bits.
 pub const DEFAULT_CONSTRUCTOR: u8 = 1;
 pub const DEFAULT_INIT_SUBCLASS: u8 = 2;
+/// The value is a class the runtime itself defines: its metaclass is `type`
+/// and it inherits `object.__init_subclass__`.
+pub const NATIVE_CLASS: u8 = 4;
+/// The value's type is a [`NATIVE_CLASS`].
+pub const NATIVE_INSTANCE: u8 = 8;
+/// The proofs a write to the class may end. Python code can write neither a
+/// native class nor the type of a native value.
+pub const MUTABLE_CLASS_PROOFS: u8 = DEFAULT_CONSTRUCTOR | DEFAULT_INIT_SUBCLASS;
 
 pub type KeySet = Id<Box<[SourceKey]>>;
 pub type DeferredSet = Id<Box<[Deferred]>>;
 pub type Items = Id<Rc<[Item]>>;
 pub type ResultId = Id<ResultData>;
 
-/// Contextual spellings that may occur. They carry source custody, never
-/// an exact value or authority to remove runtime import binding.
+/// The most members a closed string set keeps. A larger join is unknown, so
+/// one value climbs at most this many steps in a loop.
+const MAX_CLOSED_STRINGS: usize = 32;
+
+/// The exact strings a value with no one known `value` may be (HF-1306).
+///
+/// `Closed` is complete: the value is an exact `str` equal to one member on
+/// every path. `Witnessed` is not: a contextual activation saw its members,
+/// and the value may be anything else. Witnesses add graph roots. They never
+/// name what a computed name selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum StringWitnesses {
-    Unobserved,
-    Observed(Id<Box<[crate::PythonString]>>),
+pub(crate) enum StringSpellings {
+    Unknown,
+    Closed(Id<Box<[crate::PythonString]>>),
+    Witnessed(Id<Box<[crate::PythonString]>>),
     Saturated,
 }
 
@@ -254,7 +271,7 @@ pub struct ResultData {
     pub truth: Option<bool>,
     /// `value` when `value_known`.
     pub value: Option<LiteralKey>,
-    pub(crate) string_witnesses: StringWitnesses,
+    pub(crate) strings: StringSpellings,
     pub kind: Kind,
     pub scalar_kinds: KindSet,
     pub evaluation_required: bool,
@@ -288,7 +305,7 @@ pub struct ResultData {
 pub struct Fields {
     pub truth: Option<bool>,
     pub value: Option<Scalar>,
-    pub(crate) string_witnesses: StringWitnesses,
+    pub(crate) strings: StringSpellings,
     pub kind: Kind,
     pub evaluation_required: bool,
     pub items: Option<Items>,
@@ -366,7 +383,7 @@ impl Results {
         Fields {
             truth: None,
             value: None,
-            string_witnesses: StringWitnesses::Unobserved,
+            strings: StringSpellings::Unknown,
             kind: Kind::Unknown,
             evaluation_required: true,
             items: None,
@@ -396,7 +413,7 @@ impl Results {
         Fields {
             truth: data.truth,
             value: data.value.as_ref().map(|key| key.0.clone()),
-            string_witnesses: data.string_witnesses,
+            strings: data.strings,
             kind: data.kind,
             evaluation_required: data.evaluation_required,
             items: data.items,
@@ -433,33 +450,67 @@ impl Results {
         if let Some(LiteralKey(Scalar::Str(text))) = &data.value {
             return std::slice::from_ref(text);
         }
-        match data.string_witnesses {
-            StringWitnesses::Observed(set) => self.string_sets.get(set),
-            StringWitnesses::Unobserved | StringWitnesses::Saturated => &[],
+        match data.strings {
+            StringSpellings::Closed(set) | StringSpellings::Witnessed(set) => {
+                self.string_sets.get(set)
+            }
+            StringSpellings::Unknown | StringSpellings::Saturated => &[],
         }
     }
 
-    /// Accumulate bounded possible spellings like `join_python_static_values`
-    /// during contextual activation. Saturation is absorbing across joins.
-    pub(crate) fn join_string_witnesses(&mut self, values: &[ResultId]) -> StringWitnesses {
+    /// Every string the value may be, or `None` when it may be another value.
+    /// A literal is its one-element set.
+    pub(crate) fn closed_strings(&self, result: ResultId) -> Option<&[crate::PythonString]> {
+        let data = self.get(result);
+        if let Some(LiteralKey(Scalar::Str(text))) = &data.value {
+            return Some(std::slice::from_ref(text));
+        }
+        match data.strings {
+            StringSpellings::Closed(set) => Some(self.string_sets.get(set)),
+            _ => None,
+        }
+    }
+
+    /// The union of closed alternatives, up to the bound. One unknown
+    /// alternative makes the value unknown.
+    fn join_closed_strings(&mut self, values: &[ResultId]) -> Option<StringSpellings> {
+        let mut strings = BTreeSet::new();
+        for &value in values {
+            strings.extend(self.closed_strings(value)?.iter().cloned());
+            if strings.len() > MAX_CLOSED_STRINGS {
+                return None;
+            }
+        }
+        Some(StringSpellings::Closed(
+            self.string_sets.intern(strings.into_iter().collect()),
+        ))
+    }
+
+    /// The strings of a control-flow join. When it is not closed, accumulate
+    /// bounded possible spellings like `join_python_static_values` during
+    /// contextual activation. Saturation is absorbing across joins.
+    pub(crate) fn join_strings(&mut self, values: &[ResultId]) -> StringSpellings {
         const MAX_WITNESSES: usize = 8;
+        if let Some(closed) = self.join_closed_strings(values) {
+            return closed;
+        }
         if !self.contextual_string_witnesses {
-            return StringWitnesses::Unobserved;
+            return StringSpellings::Unknown;
         }
         let mut strings = BTreeSet::new();
         for &value in values {
-            if self.get(value).string_witnesses == StringWitnesses::Saturated {
-                return StringWitnesses::Saturated;
+            if self.get(value).strings == StringSpellings::Saturated {
+                return StringSpellings::Saturated;
             }
             strings.extend(self.string_witnesses(value).iter().cloned());
             if strings.len() > MAX_WITNESSES {
-                return StringWitnesses::Saturated;
+                return StringSpellings::Saturated;
             }
         }
         if strings.is_empty() {
-            StringWitnesses::Unobserved
+            StringSpellings::Unknown
         } else {
-            StringWitnesses::Observed(self.string_sets.intern(strings.into_iter().collect()))
+            StringSpellings::Witnessed(self.string_sets.intern(strings.into_iter().collect()))
         }
     }
 
@@ -629,7 +680,7 @@ impl Results {
         let data = ResultData {
             truth: fields.truth,
             value: fields.value.map(LiteralKey),
-            string_witnesses: fields.string_witnesses,
+            strings: fields.strings,
             kind,
             scalar_kinds,
             evaluation_required: fields.evaluation_required,
@@ -733,7 +784,7 @@ impl Results {
         }
         let mut fields = self.fields();
         fields.identities = identities;
-        fields.string_witnesses = StringWitnesses::Saturated;
+        fields.strings = StringSpellings::Saturated;
         fields.source_origins = self.intern_keys(keys);
         fields.deferred = self.intern_deferred(deferred);
         fields.exposes_module_globals = exposes_module_globals;

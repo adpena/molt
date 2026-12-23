@@ -25,12 +25,13 @@ mod activity;
 mod call_shapes;
 mod calls;
 mod classes;
+pub(crate) mod creation;
 mod expressions;
 mod operations;
 mod values;
 
 use crate::SourceKind;
-use crate::string_set::StringSet;
+use crate::string_set::{SetPremises, StringSet};
 use std::collections::{HashMap, HashSet};
 
 use crate::catalog_generated::{
@@ -58,6 +59,7 @@ use crate::facts::builtin_shapes::{
 use crate::facts::effects;
 use crate::facts::result::{Deferred, DemandPhase, ResultId, Results};
 use crate::symbol::LocalSymbol;
+pub use creation::{ImportedValue, SourceCreation, is_creation_hook};
 use molt_python_identity::{IdentityMask, MemberMask, PythonIdentity, PythonMember};
 
 /// No effects (`NO_EFFECTS`).
@@ -98,6 +100,8 @@ pub struct UnitPolicy<'p> {
     pub target_minor: u8,
     /// The target `sys.platform`, when the build fixes it.
     pub target_sys_platform: Option<&'p str>,
+    /// Name supplied at module entry for a known import.
+    pub imported_as: Option<&'p str>,
     /// Molt prepares a class with no bases or keywords natively
     /// (`PythonClassPreparation.MOLT_NATIVE`).
     pub native_class_preparation: bool,
@@ -110,8 +114,9 @@ pub struct UnitPolicy<'p> {
     pub code_rebinding: CodeRebinding<'p>,
 }
 
-/// Non-callback premises of a local solve. Preserve all exact inputs; only
-/// the callback premise can change under a validated read certificate.
+/// Non-callback premises of a local solve. Preserve all exact inputs. The
+/// callback premise, the feature-dependent results and the graph's member
+/// writes can change under a validated read certificate.
 #[derive(PartialEq, Eq)]
 pub(super) struct UnitPolicyInputs {
     canonical_imports: bool,
@@ -122,6 +127,7 @@ pub(super) struct UnitPolicyInputs {
     foreign_writes_builtins: bool,
     target_minor: u8,
     target_sys_platform: Option<String>,
+    imported_as: Option<String>,
     native_class_preparation: bool,
     activation_arguments: Vec<(NodeId, Box<str>)>,
     code_rebinding: CodeRebindingInputs,
@@ -140,6 +146,8 @@ impl UnitPolicyInputs {
     ) -> Self {
         let mut inputs = Self::from(policy);
         inputs.normal_none_intrinsics &= reads.normal_results();
+        inputs.callback_member_writes &= reads.member_reads();
+        inputs.entry_invalid_members &= reads.member_reads();
         inputs
     }
 
@@ -158,15 +166,19 @@ impl UnitPolicyInputs {
             ) => prior.as_deref() == opaque_activation_sources,
             _ => false,
         };
+        // Compare only the bits the reads consulted. Either side may hold
+        // the full premise: an observation masks its own copy already.
+        let members = reads.member_reads();
+        let results = reads.normal_results();
         self.canonical_imports == policy.canonical_imports
             && self.noncanonical_imports == policy.noncanonical_imports
-            && self.callback_member_writes == policy.callback_member_writes
-            && self.entry_invalid_members == policy.entry_invalid_members
-            && self.normal_none_intrinsics
-                == (policy.normal_none_intrinsics & reads.normal_results())
+            && self.callback_member_writes & members == policy.callback_member_writes & members
+            && self.entry_invalid_members & members == policy.entry_invalid_members & members
+            && self.normal_none_intrinsics & results == policy.normal_none_intrinsics & results
             && self.foreign_writes_builtins == policy.foreign_writes_builtins
             && self.target_minor == policy.target_minor
             && self.target_sys_platform.as_deref() == policy.target_sys_platform
+            && self.imported_as.as_deref() == policy.imported_as
             && self.native_class_preparation == policy.native_class_preparation
             && self.activation_arguments == policy.activation_arguments
             && code_rebinding_holds
@@ -185,6 +197,7 @@ impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
             foreign_writes_builtins,
             target_minor,
             target_sys_platform,
+            imported_as,
             native_class_preparation,
             activation_arguments,
             code_rebinding,
@@ -206,6 +219,7 @@ impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
             foreign_writes_builtins,
             target_minor,
             target_sys_platform: target_sys_platform.map(str::to_owned),
+            imported_as: imported_as.map(str::to_owned),
             native_class_preparation,
             activation_arguments: activation_arguments.to_vec(),
             code_rebinding,
@@ -330,6 +344,26 @@ struct GuardedRows {
     group: Vec<SourceKey>,
     opaque: Vec<Deferred>,
     owned: Vec<Deferred>,
+}
+
+impl GuardedRows {
+    /// An ordinary call and an implicit decorator application hand their
+    /// operands to the same formal slots. Only a complete group of source
+    /// functions can replace the opaque exposure at this boundary.
+    fn activation_group(results: &Results, callee: Fact) -> Option<Vec<SourceKey>> {
+        if callee.identities != PythonIdentity::USER_FUNCTION.mask() {
+            return None;
+        }
+        let origins = results.keys(results.get(callee.result).source_origins);
+        (!origins.is_empty()
+            && origins.iter().all(|origin| {
+                matches!(
+                    origin.kind,
+                    SourceKind::FunctionDef | SourceKind::AsyncFunctionDef | SourceKind::Lambda
+                )
+            }))
+        .then(|| origins.to_vec())
+    }
 }
 
 /// One class statement's creation and the inputs it was made from.
@@ -568,8 +602,10 @@ struct SolvedScope {
     /// For a class body: its namespace comes from an unproven `__prepare__`
     /// (`dynamic_class_namespace`), so every lookup it owns may call.
     dynamic_namespace: bool,
-    /// Decorated definitions whose decoration runs no code.
-    inert_decorations: std::collections::BTreeSet<NodeId>,
+    /// The class body names a reader of its own namespace.
+    reflects_class_namespace: bool,
+    /// Decorated definitions and calls that wrap their operand and run no code.
+    inert_wrappers: std::collections::BTreeSet<NodeId>,
     /// Conversion sites whose solved operand rules out Python dispatch
     /// and a finalizer when the temporary reference is released.
     inert_truth_conversions: HashSet<EventRef>,
@@ -579,8 +615,8 @@ struct SolvedScope {
     /// For a generator expression body: the first iterable, which its
     /// definer evaluates and passes as the implicit argument `.0`.
     enclosing_facts: HashMap<NodeId, Fact>,
-    /// `inherited_plain_classes` once this body has settled.
-    inherited_classes: Option<HashMap<NodeId, bool>>,
+    /// `inherited_source_classes` once this body has settled.
+    inherited_classes: Option<HashMap<NodeId, Option<SourceCreation>>>,
     /// Whether this body's values have settled enough to create its
     /// classes (`class_result`).
     classes_final: bool,
@@ -588,9 +624,16 @@ struct SolvedScope {
     /// the inputs it was created from and what its creation records
     /// (`class_result`): a round whose inputs agree reuses it.
     class_results: HashMap<NodeId, ClassCreation>,
-    /// Whether each class an enclosing scope defines has a plain metaclass
+    /// The creation facts of each class an enclosing scope defines
     /// (`PythonSourceClass.plain_metaclass`), decided by its definer.
-    plain_classes: HashMap<NodeId, bool>,
+    source_classes: HashMap<NodeId, Option<SourceCreation>>,
+    /// The creation facts of each class this scope defines, once settled.
+    creations: HashMap<NodeId, Option<SourceCreation>>,
+    /// The bindings of this scope's reached statements, once settled.
+    writes: Option<std::sync::Arc<creation::ScopeWrites>>,
+    /// What this scope is now deciding: a branch test or a bound value may
+    /// ask for the same fact again, and that proves nothing.
+    solving: creation::Solving,
     /// For a class body: each captured global's later module bindings, which
     /// a function defined in the body may also see on activation.
     outer_futures: HashMap<LocalSymbol, Resolution>,
@@ -607,9 +650,11 @@ struct SolvedScope {
     /// The calls of source callables this scope's evaluation makes
     /// (`source_calls`), joined per site.
     calls: HashMap<SourceKey, SourceCall>,
-    /// The member name of each call this scope dispatches by name, and its
-    /// call row (`publish_member_call`).
-    member_calls: HashMap<SourceKey, Box<str>>,
+    /// The member name and the selecting attribute of each call this scope
+    /// dispatches by name, and its call row (`publish_member_call`).
+    member_calls: HashMap<SourceKey, (Box<str>, SourceKey, Vec<SourceKey>)>,
+    /// Each exact `super` call's classes (`super_classes`).
+    supers: HashMap<SourceKey, Vec<SourceKey>>,
     member_call_rows: HashMap<SourceKey, SourceCall>,
     /// Each `await` or `yield from` of a source value, with that value's
     /// origins (`source_completions`).
@@ -907,11 +952,15 @@ impl<'a> Evaluator<'a> {
                 entry_tainted,
                 tainted_local: vec![false; graph.cfg().blocks.len()],
                 dynamic_namespace: false,
-                inert_decorations: std::collections::BTreeSet::new(),
+                reflects_class_namespace: false,
+                inert_wrappers: std::collections::BTreeSet::new(),
                 inert_truth_conversions: HashSet::new(),
                 parameter_defaults: HashMap::new(),
                 enclosing_facts: HashMap::new(),
-                plain_classes: HashMap::new(),
+                source_classes: HashMap::new(),
+                creations: HashMap::new(),
+                writes: None,
+                solving: creation::Solving::default(),
                 class_results: HashMap::new(),
                 classes_final: false,
                 inherited_classes: None,
@@ -922,6 +971,7 @@ impl<'a> Evaluator<'a> {
                 classes: HashMap::new(),
                 calls: HashMap::new(),
                 member_calls: HashMap::new(),
+                supers: HashMap::new(),
                 member_call_rows: HashMap::new(),
                 completions: HashMap::new(),
                 class_escapes: Vec::new(),
@@ -977,18 +1027,19 @@ impl<'a> Evaluator<'a> {
             self.runtime_values.clear();
             self.calls.clear();
             self.member_calls.clear();
+            self.supers.clear();
             self.member_call_rows.clear();
             self.completions.clear();
             self.deferred_rows.clear();
             self.guarded_rows.clear();
             self.solve_activity();
             self.solve_values(results);
-            let inert = self.inert_decorations(results);
+            let inert = self.inert_wrappers(results);
             let truth_changed = self.refine_truth_activity(results);
-            if inert == self.inert_decorations && !truth_changed {
+            if inert == self.inert_wrappers && !truth_changed {
                 break;
             }
-            self.inert_decorations = inert;
+            self.inert_wrappers = inert;
             self.active.clear();
             self.memo.fill(None);
         }
@@ -1004,19 +1055,43 @@ impl<'a> Evaluator<'a> {
     /// runs no code when applied (`_fresh_function_wrapper_result`): one
     /// exact `property`, `classmethod` or `staticmethod` on a plain `def`
     /// whose defaults are literals (and, for the method wrappers, no
-    /// annotations).
-    fn inert_decorations(&mut self, results: &mut Results) -> std::collections::BTreeSet<NodeId> {
+    /// annotations). Also the calls of such a wrapper whose own solved
+    /// effects run no code (`wrapper_call`).
+    fn inert_wrappers(&mut self, results: &mut Results) -> std::collections::BTreeSet<NodeId> {
         let mut inert = std::collections::BTreeSet::new();
         let cfg = self.table.graphs[self.scope.index()].cfg();
-        let definitions: Vec<NodeId> = cfg
-            .blocks
-            .iter()
-            .flat_map(|block| &block.events)
-            .filter_map(|event| match event {
-                Event::Define { node } => Some(*node),
-                _ => None,
-            })
-            .collect();
+        let mut definitions = Vec::new();
+        let mut calls = Vec::new();
+        for event in cfg.blocks.iter().flat_map(|block| &block.events) {
+            match *event {
+                Event::Define { node } => definitions.push(node),
+                Event::Effect {
+                    node,
+                    kind: EffectKind::Operation,
+                } => {
+                    if let Node::Call { func, .. } = self.tree.node(node) {
+                        calls.push((node, *func));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (call, func) in calls {
+            let callee = self.expression(results, func).identities;
+            let wraps = PythonIdentity::ALL
+                .into_iter()
+                .find(|identity| identity.mask() == callee)
+                .is_some_and(|callee| {
+                    crate::catalog_generated::builtin_return_capture(callee).is_some()
+                });
+            if wraps
+                && self.expression(results, call).effects
+                    & crate::effects_generated::PYTHON_EFFECT_EXECUTES_ARBITRARY_PYTHON
+                    == NO_EFFECTS
+            {
+                inert.insert(call);
+            }
+        }
         for definition in definitions {
             let Node::FunctionDef {
                 decorator_list,
@@ -1341,7 +1416,7 @@ impl<'a> Evaluator<'a> {
                 entry_tainted,
             );
             body.enclosing_facts = enclosing_facts;
-            body.plain_classes = self.inherited_plain_classes(results);
+            body.source_classes = self.inherited_source_classes(results);
             body.solve(results);
             return Some(body);
         }
@@ -1361,6 +1436,44 @@ impl<'a> Evaluator<'a> {
         } else {
             Some(self.function_body(results, definition, body))
         }
+    }
+
+    /// Whether a star import or a store through the module's own mapping may
+    /// bind global `var` before the read `at`. Neither is a binding event of
+    /// the name. The module scope orders its star imports by `star_clean` and
+    /// its mapping stores by their place in the flow. Code in another scope
+    /// may run after any of them.
+    fn silently_bound(&mut self, var: Var, at: EventRef) -> bool {
+        if var.storage != Storage::Global {
+            return false;
+        }
+        if self.scope != ScopeId::MODULE {
+            return self.callback.initializer_writes(var.name)
+                || self
+                    .table
+                    .star_import_origins
+                    .iter()
+                    .any(|&star| self.callback.star_writes(star, var.name, &self.table.names));
+        }
+        self.callback.initializer_writes(var.name) && self.initializer_store_precedes(var.name, at)
+    }
+
+    /// Whether a store of `name` through the module's own mapping can run
+    /// before `at` in the module scope. The store follows the expression that
+    /// yields the mapping, so that point bounds it. A store without a point
+    /// in this scope, as in a class body, counts as earlier.
+    fn initializer_store_precedes(&mut self, name: LocalSymbol, at: EventRef) -> bool {
+        let Some(mappings) = self.callback.initializer_mappings(name) else {
+            return true;
+        };
+        mappings.into_iter().any(|mapping| {
+            let tree = self.tree;
+            let Some(point) = self.point_where(|node| tree.source_key(node) == mapping) else {
+                return true;
+            };
+            (point.block == at.block && point.index < at.index)
+                || self.block_reaches(point.block, at.block)
+        })
     }
 
     /// Settle a function body's facts owned by its lexical definer.
@@ -1396,7 +1509,7 @@ impl<'a> Evaluator<'a> {
                 body.parameter_defaults.insert(parameter, fact);
             }
         }
-        body.plain_classes = self.inherited_plain_classes(results);
+        body.source_classes = self.inherited_source_classes(results);
         body.solve(results);
         body
     }
@@ -1444,7 +1557,7 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        let plain = self.class_preparation_plain(results, definition);
+        let plain = self.class_preparation(results, definition).is_some();
         // The namespace's preparation decides its lookups from the start,
         // the decorators' identities and so the inert wrappers included.
         let mut body = Evaluator::new_scope(
@@ -1457,9 +1570,10 @@ impl<'a> Evaluator<'a> {
             entry_tainted,
         );
         body.dynamic_namespace = !plain;
+        body.reflects_class_namespace = body.scope_reflects_namespace(scope);
         body.initializer_globals = self.initializer_globals;
         body.outer_futures = outer_futures;
-        body.plain_classes = self.inherited_plain_classes(results);
+        body.source_classes = self.inherited_source_classes(results);
         body.solve(results);
         Some(body)
     }
@@ -1524,6 +1638,8 @@ pub struct SourceAttribute {
 pub struct SourceClass {
     pub source: SourceKey,
     pub bases: Vec<SourceKey>,
+    /// The source origins of an explicit `metaclass=` argument.
+    pub metaclass: Vec<SourceKey>,
     pub members: Vec<(Box<str>, Option<Vec<SourceKey>>)>,
     pub definitions: Vec<SourceKey>,
     /// The `def` and `class` statements of the body itself, with the names
@@ -1531,18 +1647,21 @@ pub struct SourceClass {
     /// facts cannot name its value.
     pub defined: Vec<(Box<str>, SourceKey)>,
     pub open: bool,
+    /// The facts name every `__new__` that the class has or takes from a base
+    /// with no source.
+    pub known_constructor: bool,
 }
 
 /// How a source call's argument reaches the callee: by position, by
 /// keyword, or after an unpacked operand (`PythonSourceArgument` name).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Selector {
     Position(usize),
     Keyword(Box<str>),
 }
 
 /// A bounded call proof (`PythonSourceCallDispatch`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CallDispatch {
     Open,
     SourceFunction,
@@ -1563,13 +1682,15 @@ impl CallDispatch {
 
 /// A call of a source callable (`PythonSourceCall`), with its argument
 /// facts bound by the analysis; each key set in key order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SourceCall {
     pub owner: SourceKey,
     pub callees: Vec<SourceKey>,
     pub intrinsic_result: IdentityMask,
     pub arguments: Vec<(Option<Selector>, Vec<SourceKey>, Vec<SourceKey>)>,
     pub argument_strings: Vec<Option<Box<str>>>,
+    /// Positions supplied exclusively by imports on every incoming SSA edge.
+    pub(super) imported_arguments: Vec<usize>,
     pub bound_update_keys: Option<Vec<Box<str>>>,
     pub unbound_update_keys: Option<Vec<Box<str>>>,
     pub dispatch: CallDispatch,
@@ -1579,9 +1700,15 @@ pub struct SourceCall {
 
 /// A call `receiver.member(...)` whose receiver may be an instance: the
 /// member name the program dispatches on, and the call's argument row.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MemberCall {
     pub member: Box<str>,
+    /// The `receiver.member` expression: its value holds the callees the
+    /// receiver's origins select.
+    pub selection: SourceKey,
+    /// When the receiver is exactly `super(...)`: the classes after which
+    /// the MRO is searched for the member.
+    pub supers: Vec<SourceKey>,
     pub call: SourceCall,
 }
 
@@ -1599,6 +1726,9 @@ fn publish_call(calls: &mut HashMap<SourceKey, SourceCall>, call: SourceCall) {
     };
     union(&mut prior.callees, &call.callees);
     prior.intrinsic_result |= call.intrinsic_result;
+    prior
+        .imported_arguments
+        .retain(|i| call.imported_arguments.contains(i));
     if prior.dispatch != call.dispatch {
         prior.dispatch = CallDispatch::Open;
     }
@@ -1677,6 +1807,28 @@ fn literal_mapping_update_keys(tree: &Tree, call: NodeId, unbound: bool) -> Opti
     Some(names.into_iter().collect())
 }
 
+/// The names a computed name may be, when the value facts close them.
+///
+/// Several names reach one use through a binding, and code that holds the
+/// frame may rebind it (`frame.f_locals`, PEP 667). Such a set holds only
+/// while the program has no frame-locals writer.
+fn closed_names(results: &Results, premise: PolicyReader<'_>, name: ResultId) -> Option<StringSet> {
+    let names: std::collections::BTreeSet<Box<str>> = results
+        .closed_strings(name)?
+        .iter()
+        .map(|text| text.as_utf8().map(Box::from))
+        .collect::<Option<_>>()?;
+    let local = names.len() > 1;
+    if local && premise.writes_frame_locals() {
+        return None;
+    }
+    let premises = SetPremises {
+        local,
+        ..SetPremises::default()
+    };
+    Some(StringSet { names, premises })
+}
+
 /// One element read the transfer projects: where, how and by which key.
 struct ElementRead {
     source: SourceKey,
@@ -1688,6 +1840,14 @@ struct ElementRead {
 pub fn contains(outer: SourceKey, inner: SourceKey) -> bool {
     (outer.line, outer.col) <= (inner.line, inner.col)
         && (inner.end_line, inner.end_col) <= (outer.end_line, outer.end_col)
+}
+
+/// Synthetic call identity shared by execution, transfer and class demand.
+pub(super) fn decorator_application(tree: &Tree, expression: NodeId) -> SourceKey {
+    SourceKey {
+        kind: SourceKind::DecoratorApply,
+        ..tree.source_key(expression)
+    }
 }
 
 /// `result` with `key` added to its source origins.
@@ -1733,8 +1893,8 @@ fn source_element(
 }
 
 /// Record one element read with its owner's origins. A later read of the
-/// same element joins its origins; a key survives only while every read
-/// agrees on it.
+/// same element joins its origins and its key's names; one unknown key makes
+/// the key unknown.
 fn record_element(
     elements: &mut HashMap<SourceKey, SourceElement>,
     read: ElementRead,
@@ -1751,8 +1911,9 @@ fn record_element(
     row.origins.extend(origins);
     row.origins.sort();
     row.origins.dedup();
-    if row.key != read.key {
-        row.key = None;
+    match (&mut row.key, &read.key) {
+        (Some(known), Some(key)) => known.join(key),
+        _ => row.key = None,
     }
 }
 
@@ -1843,7 +2004,7 @@ fn blocks_after(cfg: &crate::closed_world::cfg::Cfg, from: BlockId) -> Vec<bool>
     seen
 }
 
-fn event(table: &ModuleTable, scope: ScopeId, at: EventRef) -> &Event {
+pub(super) fn event(table: &ModuleTable, scope: ScopeId, at: EventRef) -> &Event {
     &table.graphs[scope.index()].cfg().blocks[at.block.index()].events[at.index as usize]
 }
 
@@ -1891,12 +2052,17 @@ impl<'a> Evaluator<'a> {
     /// The program point of an expression: the event its evaluation ends at
     /// (its own effect point, or the first event after its operands).
     fn point_of(&self, node: NodeId) -> Option<EventRef> {
+        self.point_where(|effect| effect == node)
+    }
+
+    /// The first effect point of an expression that `is` selects.
+    fn point_where(&self, is: impl Fn(NodeId) -> bool) -> Option<EventRef> {
         let cfg = self.table.graphs[self.scope.index()].cfg();
         for (block_index, block) in cfg.blocks.iter().enumerate() {
             for (index, candidate) in block.events.iter().enumerate() {
                 let found = match candidate {
                     Event::Effect { node: effect, kind } => {
-                        *effect == node && *kind != EffectKind::TruthConversion
+                        *kind != EffectKind::TruthConversion && is(*effect)
                     }
                     _ => false,
                 };
@@ -2009,6 +2175,15 @@ impl<'a> ModuleEvaluation<'a> {
             initializer_activation: retained.initializer_activation,
             all_exports: retained.all_exports,
         }
+    }
+
+    /// Each module global that can only hold a class whose creation facts
+    /// hold, with those facts.
+    pub(super) fn exported_classes(&mut self) -> Vec<(Box<str>, SourceCreation)> {
+        self.evaluators
+            .get_mut(&ScopeId::MODULE)
+            .expect("the module body")
+            .exported_classes(&mut self.results)
     }
 
     pub(super) fn all_exports(&mut self) -> crate::closed_world::exports::SourceAllExports {
@@ -2177,7 +2352,9 @@ impl<'a> ModuleEvaluation<'a> {
             }
             let mut resolution = module.resolve(&self.results, value);
             let data = self.results.get(resolution.result);
-            if !data.recursively_stable || data.class_call_proofs != 0 {
+            if !data.recursively_stable
+                || data.class_call_proofs & crate::facts::result::MUTABLE_CLASS_PROOFS != 0
+            {
                 // Keep possible origins while dropping mutable contents and hook contracts.
                 resolution.result = self.results.without_value_facts(resolution.result);
             }
@@ -2286,6 +2463,12 @@ impl<'a> ModuleEvaluation<'a> {
         self.evaluator(scope)?;
         let evaluator = self.evaluators.get_mut(&scope)?;
         Some(evaluator.expression(&mut self.results, node))
+    }
+
+    pub(super) fn import_succeeded(&self, block: super::cfg::BlockId) -> bool {
+        self.evaluators[&ScopeId::MODULE]
+            .callback
+            .import_succeeded(block)
     }
 
     /// The static truth of a module- or class-body expression, when known.
@@ -2464,6 +2647,7 @@ impl<'a> ModuleEvaluation<'a> {
         scopes: &std::collections::HashSet<ScopeId>,
         opaque: Option<&[SourceKey]>,
         read_opaque: &mut bool,
+        projected: &mut Vec<Deferred>,
     ) -> Vec<crate::facts::result::Deferred> {
         let mut refs: Vec<crate::facts::result::Deferred> = Vec::new();
         for evaluator in self.unit_evaluators(scopes) {
@@ -2480,6 +2664,15 @@ impl<'a> ModuleEvaluation<'a> {
                 let generic = opaque.is_none_or(|opaque| {
                     guarded.group.iter().any(|origin| opaque.contains(origin))
                 });
+                if !generic
+                    && guarded
+                        .group
+                        .iter()
+                        .any(|key| key.kind == SourceKind::Attribute)
+                {
+                    // The program must still prove the selected providers.
+                    projected.extend_from_slice(&guarded.opaque);
+                }
                 refs.extend(if generic {
                     &guarded.opaque
                 } else {
@@ -2561,7 +2754,7 @@ impl<'a> ModuleEvaluation<'a> {
         scopes: &std::collections::HashSet<ScopeId>,
     ) -> Vec<MemberCall> {
         let mut calls: HashMap<SourceKey, SourceCall> = HashMap::new();
-        let mut names: HashMap<SourceKey, Box<str>> = HashMap::new();
+        let mut names: HashMap<SourceKey, (Box<str>, SourceKey, Vec<SourceKey>)> = HashMap::new();
         for evaluator in self.unit_evaluators(scopes) {
             for call in evaluator.member_call_rows.values() {
                 if region.is_none_or(|region| contains(region, call.owner)) {
@@ -2574,9 +2767,14 @@ impl<'a> ModuleEvaluation<'a> {
         }
         let mut rows: Vec<MemberCall> = calls
             .into_values()
-            .map(|call| MemberCall {
-                member: names[&call.owner].clone(),
-                call,
+            .map(|call| {
+                let (member, selection, supers) = names[&call.owner].clone();
+                MemberCall {
+                    member,
+                    selection,
+                    supers,
+                    call,
+                }
             })
             .collect();
         rows.sort_by_key(|row| row.call.owner);
@@ -2702,6 +2900,13 @@ impl<'a> ModuleEvaluation<'a> {
             .value
             .as_ref()
             .map(|key| key.0.clone())
+    }
+
+    /// Every name `node` may be, or `None` when it may be another value.
+    pub(crate) fn closed_names(&mut self, node: NodeId) -> Option<StringSet> {
+        let fact = self.fact(node)?;
+        let premise = self.evaluators[&self.table.owner(node)].callback;
+        closed_names(&self.results, premise, fact.result)
     }
 
     pub(crate) fn string_witnesses(&mut self, node: NodeId) -> Vec<crate::PythonString> {

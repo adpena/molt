@@ -75,6 +75,7 @@ struct OwnerNamespace {
     own_writes: Option<Vec<Box<str>>>,
     refinements: HashSet<SourceKey>,
     initializer_builtin_writes: InitializerBuiltinWrites,
+    initializer_writes: Vec<molt_discovery::namespace_summary::InitializerWrite>,
     builtin_writes: Box<[builtin_bindings::NamedWrite]>,
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
     foreign_writes: Vec<molt_discovery::namespace_summary::WriteRow>,
@@ -97,7 +98,8 @@ impl OwnerNamespace {
                 .filter(|row| row.key_source.is_some() || !row.borrowed_if.is_empty())
                 .filter_map(|row| row.source_owner)
                 .collect(),
-            initializer_builtin_writes: summary.initializer_builtin_writes,
+            initializer_builtin_writes: summary.initializer_builtin_writes(),
+            initializer_writes: summary.initializer_writes.clone(),
             builtin_writes: builtin_bindings::builtin_writes(&summary),
             #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
             own_namespace_line: summary.own_namespace_line,
@@ -592,7 +594,8 @@ impl OwnerSession {
             premise.foreign_writes.as_deref().map(words).as_deref(),
             premise.foreign_universe.as_deref().map(words).as_deref(),
             namespace.own_writes.as_deref(),
-        );
+        )
+        .with_initializer_writes(&source.table().names, &namespace.initializer_writes);
         let opaque = premise
             .opaque_activation_sources
             .as_ref()
@@ -622,6 +625,7 @@ impl OwnerSession {
             }),
             target_minor: target.minor(),
             target_sys_platform: request.target_sys_platform.as_deref(),
+            imported_as: None,
             native_class_preparation: true,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,

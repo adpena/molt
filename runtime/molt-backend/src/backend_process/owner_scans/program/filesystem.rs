@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::marker::PhantomData;
 mod namespace;
 mod native_support;
+mod qualified;
 use molt_discovery::closed_world::scan::LoweringImportRequirement;
 use molt_discovery::namespace_graph::ImportRedirects;
 use std::path::{Path, PathBuf};
@@ -395,9 +396,7 @@ impl DiscoveredSources {
                         .collect(),
                     source: admitted_source.body_source(),
                     can_publish: source.products.declarations.needs_body_publication
-                        || (admitted_source.view.support_roots.is_empty()
-                            && source.products.declarations.initializer
-                                != wire::InitializerShape::Unsupported),
+                        || admitted_source.view.support_roots.is_empty(),
                     demanded_callables: keys.into_iter().map(source_key).collect(),
                     declarations: source.products.declarations.clone(),
                     resolver_context: source.resolver_context.clone(),
@@ -1158,7 +1157,14 @@ struct DiscoveryStage<'prior> {
     resolved: BTreeMap<Box<str>, ProviderSelection>,
     work: VecDeque<Arc<Input>>,
     scheduled: BTreeSet<ModuleId>,
+    /// Only reached star sites read their definer's export proof. Revisit
+    /// those sites when settlement adds a provider or widens a writer.
+    star_readers: BTreeMap<String, Vec<(molt_discovery::SourceKey, String)>>,
+    /// The reached from-imports of each initializer. Their providers prove
+    /// what they bind (`qualified::imported_value`).
+    value_readers: BTreeMap<String, Vec<ValueImport>>,
     entry_slots: BTreeSet<ModuleId>,
+    external_entries: &'prior [ModuleName],
     entry_packages: BTreeSet<PathBuf>,
     closed_native_imports: BTreeSet<ModuleId>,
     /// Pinned CPython members whose runtime imports are resolved.
@@ -1174,6 +1180,18 @@ struct DiscoveryStage<'prior> {
 }
 
 impl DiscoveryStage<'_> {
+    /// Reflection can observe a namespace. It cannot change the initial
+    /// binding supplied by the loader. Subsequent writes use the SSA
+    /// clobber and callback premises, even when the key is computed.
+    fn loader_name<'a>(&self, input: &'a Input) -> Option<&'a str> {
+        (!self.entry_slots.contains(&input.id)
+            && !self
+                .external_entries
+                .iter()
+                .any(|entry| entry.as_str() == input.name))
+        .then_some(input.name.as_str())
+    }
+
     fn with_catalog<T>(
         &mut self,
         target: TargetMinor,
@@ -1183,7 +1201,14 @@ impl DiscoveryStage<'_> {
         let policies = self
             .sources
             .values()
-            .map(|source| (&source.input, source.input.policy(target, platform)))
+            .map(|source| {
+                (
+                    &source.input,
+                    source
+                        .input
+                        .policy(target, platform, self.loader_name(&source.input)),
+                )
+            })
             .collect::<Vec<_>>();
         let modules = policies
             .iter()
@@ -1928,14 +1953,55 @@ impl DiscoveryStage<'_> {
         platform: Option<&str>,
         source_policy: &mut impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
     ) -> Result<(), String> {
+        let mut readers = Vec::new();
         while let Some(importer) = self.work.pop_front() {
-            let policy = importer.policy(target, platform);
+            if !qualified::suites(&importer).is_empty() {
+                readers.push(importer.name.clone());
+            }
+            let policy = importer.policy(target, platform, self.loader_name(&importer));
             for unit in session
                 .filesystem
                 .scans
                 .initializer_units(&importer.module(&policy))
             {
-                for name in &unit.imports {
+                self.value_readers
+                    .entry(importer.name.clone())
+                    .or_default()
+                    .extend(unit.bindings.iter().filter_map(|binding| {
+                        match (&binding.member, &*binding.bases) {
+                            (
+                                molt_discovery::closed_world::scan::ImportedMember::Name(member),
+                                [provider],
+                            ) => Some(ValueImport {
+                                alias: binding.alias,
+                                provider: provider.clone(),
+                                member: member.clone(),
+                            }),
+                            _ => None,
+                        }
+                    }));
+                // A preliminary scan cannot yet know which slots a star
+                // writes. Admit its providers first. The ordinary solver
+                // issues the remaining imports under the answered premise.
+                let names = if unit.star_modules.is_empty() {
+                    &unit.imports
+                } else {
+                    for binding in &unit.bindings {
+                        if matches!(
+                            binding.member,
+                            molt_discovery::closed_world::scan::ImportedMember::All
+                        ) && let [base] = binding.bases.as_slice()
+                            && unit.star_modules.contains(base)
+                        {
+                            self.star_readers
+                                .entry(importer.name.clone())
+                                .or_default()
+                                .push((binding.alias, base.clone()));
+                        }
+                    }
+                    &unit.star_modules
+                };
+                for name in names {
                     for candidate in import_ancestors(name).chain(std::iter::once(name.as_str())) {
                         match self.resolve(
                             session,
@@ -1959,8 +2025,96 @@ impl DiscoveryStage<'_> {
                 }
             }
         }
-        Ok(())
+        for (name, sites) in &self.star_readers {
+            let answers: Vec<_> = sites
+                .iter()
+                .filter_map(|(alias, base)| {
+                    let provider = &self.sources.get(base)?.input;
+                    let policy = provider.policy(target, platform, self.loader_name(provider));
+                    let scan = session
+                        .filesystem
+                        .scans
+                        .initializer_units(&provider.module(&policy))
+                        .next()?;
+                    let reader = &self.sources.get(name)?.input;
+                    let answer = qualified::import_window(self, reader, *alias, provider)
+                        .unwrap_or_else(|| {
+                            molt_discovery::closed_world::premise::StarImport::Exit(
+                                scan.all_exports.clone(),
+                            )
+                        });
+                    Some((*alias, answer))
+                })
+                .collect();
+            let input =
+                Arc::get_mut(&mut self.sources.get_mut(name).expect("scheduled reader").input)
+                    .ok_or("star importer still held after initializer expansion")?;
+            input
+                .callback
+                .set_star_exports(&input.source.table().names, &answers);
+        }
+        qualified::update(
+            self,
+            readers,
+            &ImportRedirects::default(),
+            true,
+            session.revisions.profile.as_ref(),
+        )?;
+        self.close_imported_values(session, target, platform)
     }
+
+    /// Give each from-import what its provider proves of the bound value.
+    /// A class header can name an imported class, so an answer can prove
+    /// the next provider's. The premise only widens within a revision, so
+    /// the answers settle.
+    fn close_imported_values(
+        &mut self,
+        session: &mut OwnerSession,
+        target: TargetMinor,
+        platform: Option<&str>,
+    ) -> Result<(), String> {
+        loop {
+            let mut changed = Vec::new();
+            for (name, sites) in &self.value_readers {
+                let reader = &self.sources.get(name).ok_or("missing import reader")?.input;
+                let mut values = Vec::new();
+                for site in sites {
+                    let Some(provider) = self.sources.get(&site.provider) else {
+                        continue;
+                    };
+                    let provider = &provider.input;
+                    let policy = provider.policy(target, platform, self.loader_name(provider));
+                    let module = provider.module(&policy);
+                    let Some(unit) = session.filesystem.scans.initializer_units(&module).next()
+                    else {
+                        continue;
+                    };
+                    values.extend(
+                        qualified::imported_value(self, reader, site, &unit.classes_exported)
+                            .map(|value| (site.alias, value)),
+                    );
+                }
+                changed.push((name.clone(), values));
+            }
+            let mut settled = true;
+            for (name, values) in changed {
+                let input =
+                    Arc::get_mut(&mut self.sources.get_mut(&name).expect("scheduled reader").input)
+                        .ok_or("import reader still held after initializer expansion")?;
+                settled &= !input.callback.set_imported(values);
+            }
+            if settled {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// One reached `from provider import member`.
+pub(super) struct ValueImport {
+    alias: molt_discovery::SourceKey,
+    provider: String,
+    member: Box<str>,
 }
 
 /// The compiler sets the program's target, search policy and each source's
@@ -3128,9 +3282,25 @@ pub(super) fn discover(
                     WorkResult::Computed,
                 )
                 .emit(&stream),
-                SolveEvent::Demand { catalog } => CompilerEvent::new(
+                SolveEvent::Demand { catalog, work } => CompilerEvent::new(
                     CompilerStage::Demand,
-                    Unit::Demand { catalog },
+                    Unit::Demand {
+                        catalog,
+                        reached: work.reached,
+                        solves: work.solves,
+                        rounds: work.rounds,
+                        unit_visits: work.unit_visits,
+                        propagation_us: work.propagation_us,
+                        local_us: work.local_us,
+                        initializer_us: work.initializer_us,
+                        owner_us: work.owner_us,
+                        owner_evaluations: work.owner_evaluations,
+                        contextual_evaluations: work.contextual_evaluations,
+                        carry_us: work.carry_us,
+                        capture_us: work.capture_us,
+                        finish_us: work.finish_us,
+                        profile_us: work.profile_us,
+                    },
                     elapsed,
                     WorkResult::Computed,
                 )
@@ -3212,7 +3382,10 @@ pub(super) fn discover(
         resolved: BTreeMap::new(),
         work: VecDeque::new(),
         scheduled: BTreeSet::new(),
+        star_readers: BTreeMap::new(),
+        value_readers: BTreeMap::new(),
         entry_slots: BTreeSet::new(),
+        external_entries: support.explicit,
         entry_packages: BTreeSet::new(),
         closed_native_imports: BTreeSet::new(),
         closed_upstream_imports: BTreeSet::new(),
@@ -3405,7 +3578,13 @@ pub(super) fn discover(
         let scope = (stage.native_artifacts.len(), stage.sources.len());
         if scope.0 != 0 && native_premise != Some(scope) {
             let start = Instant::now();
-            namespace::close(&mut stage, &support_roots, &mut reached_writes, None)?;
+            namespace::close(
+                &mut stage,
+                &support_roots,
+                &mut reached_writes,
+                None,
+                session.revisions.profile.as_ref(),
+            )?;
             work.namespace_passes += 1;
             work.namespace_us += start.elapsed().as_micros() as u64;
             native_premise = Some(scope);
@@ -3537,6 +3716,7 @@ pub(super) fn discover(
             &support_roots,
             &mut reached_writes,
             Some(&answer),
+            session.revisions.profile.as_ref(),
         )?;
         work.namespace_passes += 1;
         work.namespace_us += start.elapsed().as_micros() as u64;
@@ -3661,6 +3841,13 @@ pub(super) fn discover(
         work.distinct_units = evaluation.distinct_units;
         work.propagation_us = evaluation.propagation_us;
         work.initializer_us = evaluation.initializer_us;
+        work.owner_us = evaluation.owner_us;
+        work.owner_evaluations = evaluation.owner_evaluations;
+        work.contextual_evaluations = evaluation.contextual_evaluations;
+        work.carry_us = evaluation.carry_us;
+        work.capture_us = evaluation.capture_us;
+        work.finish_us = evaluation.finish_us;
+        work.profile_us = evaluation.profile_us;
         work.local_solves = session.filesystem.scans.local_solves() - local_solves;
         work.local_us = session.filesystem.scans.local_us() - local_us;
         work.demand_solves = session.filesystem.scans.demand_solves() - before;

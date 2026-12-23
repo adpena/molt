@@ -17,7 +17,7 @@
 
 use crate::SourceKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::catalog_generated::{
     IMPORT_CALLABLE_IDENTITIES, ImportArgumentRole, ImportBehavior, ImportCallable,
@@ -31,7 +31,7 @@ use crate::closed_world::scope::{ScopeId, ScopeKind};
 use crate::closed_world::table::ModuleTable;
 use crate::closed_world::transfer::{
     LoaderImportAnchor, MemberCall, ModuleEvaluation, SourceAttribute, SourceCall, SourceClass,
-    SourceElement, is_loaded,
+    SourceElement, decorator_application, is_loaded,
 };
 use crate::facts::result::DemandPhase;
 use crate::tree::{Node, NodeId, SourceKey, Tree};
@@ -429,6 +429,35 @@ pub(super) struct InitializerFlow {
 /// What one scan unit's execution imports and declares.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnitScan {
+    pub(super) body: Arc<UnitBody>,
+    /// The calls whose receiver may be an instance, which the program
+    /// dispatches by member name, in key order.
+    pub member_calls: Vec<Arc<MemberCall>>,
+    /// The calls of source callables in the unit's region, in key order
+    /// (`source_values.calls`).
+    pub calls: Vec<Arc<SourceCall>>,
+    /// What each call of a source callable would import if it were an
+    /// import callable, in evaluation order (`source_values.call_imports`).
+    pub call_imports: Vec<CallImport>,
+    /// The demands the unit's execution makes of source values
+    /// (`source_demands`). A set: the consumer joins each incidence once and
+    /// drains to a fixed point, so the order carries no meaning.
+    pub demands: Arc<[SourceDemand]>,
+}
+
+impl std::ops::Deref for UnitScan {
+    type Target = UnitBody;
+
+    fn deref(&self) -> &Self::Target {
+        &self.body
+    }
+}
+
+/// Body facts apart from contextual call and demand columns. Their
+/// equality is checked independently because a new argument can change
+/// a call without changing the rest of the transfer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnitBody {
     pub imports: Vec<String>,
     /// A reachable call may invoke the runtime import protocol.
     pub uses_runtime_import_protocol: bool,
@@ -439,6 +468,9 @@ pub struct UnitScan {
     /// The module-level export proof shared by its initializer and owner scans.
     pub all_exports: SourceAllExports,
     pub star_modules: Vec<String>,
+    /// The module globals that can only hold a class whose creation facts
+    /// hold, in name-table order (a module initializer's unit).
+    pub classes_exported: Vec<(Box<str>, super::transfer::SourceCreation)>,
     pub bindings: Vec<SourceBinding>,
     pub sites: Vec<ImportSite>,
     /// In source-key order, the unit's owner first among equals.
@@ -452,9 +484,6 @@ pub struct UnitScan {
     /// The member facts of each class statement executed in the unit's
     /// region, in key order.
     pub classes: Vec<SourceClass>,
-    /// The calls whose receiver may be an instance, which the program
-    /// dispatches by member name, in key order.
-    pub member_calls: Vec<MemberCall>,
     /// Each evaluated expression in the unit's region that may be a source
     /// callable, with those identities, in key order
     /// (`source_values.callables`).
@@ -468,9 +497,13 @@ pub struct UnitScan {
     /// The member writes the unit's execution makes on a source receiver,
     /// in evaluation order (`source_values.attribute_writes`).
     pub attribute_writes: Vec<AttributeWrite>,
-    /// The calls of source callables in the unit's region, in key order
-    /// (`source_values.calls`).
-    pub calls: Vec<SourceCall>,
+    /// Origins whose namespace is observed without a finite member name.
+    pub open_members: Vec<SourceKey>,
+    /// Reads and stores of the runtime module registry, including aliases.
+    pub registry: Vec<RegistryAccess>,
+    /// Values stored directly into module slots by reached global statements.
+    pub(super) global_stores: Vec<(Box<str>, Vec<SourceKey>)>,
+    pub(super) unary_invocations: Vec<(SourceKey, MappingOperand)>,
     /// Exact local callees of reachable initializer sites, in evaluation order.
     pub local_calls: Vec<LocalFunctionCall>,
     pub(super) initializer_flow: Option<InitializerFlow>,
@@ -480,25 +513,20 @@ pub struct UnitScan {
     /// Each `await` or `yield from` of a source value in the unit's region,
     /// with that value's origins, in key order (`source_values.completions`).
     pub completions: Vec<(SourceKey, Vec<SourceKey>)>,
-    /// What each call of a source callable would import if it were an
-    /// import callable, in evaluation order (`source_values.call_imports`).
-    pub call_imports: Vec<CallImport>,
-    /// The demands the unit's execution makes of source values
-    /// (`source_demands`). A set: the consumer joins each incidence once and
-    /// drains to a fixed point, so the order carries no meaning.
-    pub demands: Vec<SourceDemand>,
 }
 
 /// One demand of a source value (`_SourceValueDemand`): why the value's
 /// deferred code may run, with the call's operand count, the scanned owner
 /// and the argument call that reaches it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SourceDemand {
     pub source: SourceKey,
     pub phase: DemandPhase,
     pub argument_count: Option<u32>,
     pub owner: Option<SourceKey>,
     pub argument_call: Option<SourceKey>,
+    /// The program can discharge this exposure by closing this call's targets.
+    pub(super) projected_call: Option<SourceKey>,
 }
 
 /// A conditional import plan of a source call and its returned-value
@@ -522,8 +550,24 @@ pub struct AttributeWrite {
     pub owner: Option<SourceKey>,
     /// The receiver's source origins, in key order.
     pub receivers: Vec<SourceKey>,
+    /// Direct values assigned to this field, consumed when its name is selected.
+    pub stored: Vec<SourceKey>,
     /// The member names, when finite.
     pub names: Option<Vec<Box<str>>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistryAccess {
+    Read(Option<Box<str>>, SourceKey),
+    Write(Option<Box<str>>, Vec<SourceKey>),
+}
+
+/// The operand of an exact unary observation cannot escape via the
+/// return value. A second, unresolved execution loses the proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MappingOperand {
+    Observed,
+    Open,
 }
 
 pub fn is_compiler_intrinsics_module(module: &str) -> bool {
@@ -584,9 +628,26 @@ pub fn package_relative_name(mut package: &str, level: usize, module: &str) -> O
     Some(base)
 }
 
+/// What a walk of one graph's edges asks of its evaluation.
+pub(super) trait FlowFacts {
+    fn test_truth(&mut self, test: NodeId) -> Option<bool>;
+    /// Whether the import-only suite that `handler` guards always succeeds.
+    fn suite_succeeded(&self, handler: super::cfg::BlockId) -> bool;
+}
+
+impl FlowFacts for ModuleEvaluation<'_> {
+    fn test_truth(&mut self, test: NodeId) -> Option<bool> {
+        self.truth(test)
+    }
+
+    fn suite_succeeded(&self, handler: super::cfg::BlockId) -> bool {
+        self.import_succeeded(handler)
+    }
+}
+
 /// The blocks of `cfg` reachable from its entry, with each conditional edge
 /// whose test has a static truth pruned to the taken side.
-pub(super) fn reachable_blocks(cfg: &Cfg, evaluation: &mut ModuleEvaluation<'_>) -> Vec<bool> {
+pub(super) fn reachable_blocks(cfg: &Cfg, evaluation: &mut impl FlowFacts) -> Vec<bool> {
     let mut seen = vec![false; cfg.blocks.len()];
     let mut work = vec![cfg.entry];
     while let Some(block) = work.pop() {
@@ -595,10 +656,18 @@ pub(super) fn reachable_blocks(cfg: &Cfg, evaluation: &mut ModuleEvaluation<'_>)
         }
         let data = &cfg.blocks[block.index()];
         if let Some(handler) = data.exception {
-            work.push(handler);
+            // A disjoint exception bypasses the inner handlers, but can still
+            // reach an outer handler, finally suite or context manager exit.
+            let target = cfg
+                .import_suites
+                .iter()
+                .find(|suite| suite.dispatch == handler)
+                .filter(|_| evaluation.suite_succeeded(handler))
+                .map_or(handler, |suite| suite.unhandled);
+            work.push(target);
         }
         match &data.terminator {
-            Terminator::Branch { test, then, orelse } => match evaluation.truth(*test) {
+            Terminator::Branch { test, then, orelse } => match evaluation.test_truth(*test) {
                 Some(true) => work.push(*then),
                 Some(false) => work.push(*orelse),
                 None => work.extend([*then, *orelse]),
@@ -733,7 +802,7 @@ pub fn scan_unit(
         executed: &executed,
         evaluation,
         context,
-        out: UnitScan::default(),
+        out: UnitBody::default(),
     };
     match unit {
         ScanUnit::Module => {
@@ -751,6 +820,9 @@ pub fn scan_unit(
     }
     let mut out = projector.out;
     out.all_exports = evaluation.all_exports();
+    if unit == ScanUnit::Module {
+        out.classes_exported = evaluation.exported_classes();
+    }
     out.declarations = declarations;
     out.function = function;
     let region = match unit {
@@ -780,20 +852,51 @@ pub fn scan_unit(
         unit == ScanUnit::Module,
         table.scopes.annotation_execution,
     );
-    let reachable_calls = regions.iter().filter_map(|&(site, phase)| {
-        if phase == RegionPhase::Evaluate
-            && executed.contains(&site)
-            && let Node::Call { func, .. } = tree.node(site)
-        {
-            Some((site, *func))
-        } else {
-            None
+    let mut calls = Vec::new();
+    for &(node, phase) in &regions {
+        match tree.node(node) {
+            Node::Call { func, .. }
+                if phase == RegionPhase::Evaluate && executed.contains(&node) =>
+            {
+                calls.push((node, *func));
+                out.reached_call_sites.push(tree.source_key(node));
+            }
+            // Applying a decorator is a call even for a bare name.
+            Node::ClassDef { decorator_list, .. } | Node::FunctionDef { decorator_list, .. }
+                if !decorator_list.is_empty() && executed.contains(&node) =>
+            {
+                out.reached_call_sites.extend(
+                    decorator_list
+                        .iter()
+                        .map(|&expression| decorator_application(tree, expression)),
+                );
+            }
+            _ => {}
         }
-    });
-    out.reached_call_sites = reachable_calls
-        .clone()
-        .map(|(site, _)| tree.source_key(site))
-        .collect();
+    }
+    let reachable_calls = calls.iter().copied();
+    for (site, func) in reachable_calls.clone() {
+        if let Node::Call { args, keywords, .. } = tree.node(site)
+            && let [arg] = args.as_slice()
+            && keywords.is_empty()
+            && !matches!(tree.node(*arg), Node::Starred { .. })
+            // A proved scalar cannot be a namespace mapping. Keeping
+            // its call site would invalidate the cross-module transfer
+            // after an edit unrelated to any binding or mapping use.
+            && evaluation.value(*arg).is_none()
+        {
+            let callee = evaluation.identities(func);
+            let effect = if callee.count() == 1
+                && callee
+                    .intersects(crate::catalog_generated::BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES)
+            {
+                MappingOperand::Observed
+            } else {
+                MappingOperand::Open
+            };
+            out.unary_invocations.push((tree.source_key(site), effect));
+        }
+    }
     out.reached_call_sites.sort_unstable();
     out.reached_call_sites.dedup();
     if unit == ScanUnit::Module {
@@ -835,13 +938,11 @@ pub fn scan_unit(
         ScanUnit::Owner(owner) => Some(tree.source_key(owner)),
     };
     out.attribute_writes = attribute_writes(tree, evaluation, &executed, &regions, owner_key);
-    out.call_imports = call_imports(tree, evaluation, reachable_calls);
+    let call_imports = call_imports(tree, evaluation, reachable_calls);
     evaluation.prepare_iterations(&scopes);
-    (
-        out.demands,
-        out.uses_runtime_import_protocol,
-        out.read_opaque,
-    ) = Demands {
+    let demands;
+    let mut dictionary_stores = HashSet::new();
+    (demands, out.uses_runtime_import_protocol, out.read_opaque) = Demands {
         tree,
         table,
         evaluation,
@@ -850,6 +951,12 @@ pub fn scan_unit(
         owner: owner_key,
         opaque,
         rows: Vec::new(),
+        writes: &mut out.attribute_writes,
+        open_members: &mut out.open_members,
+        dictionary_stores: &mut dictionary_stores,
+        registry: &mut out.registry,
+        global_stores: &mut out.global_stores,
+        imports: &out.bindings,
         read_opaque: false,
         uses_runtime_import_protocol: false,
     }
@@ -878,17 +985,29 @@ pub fn scan_unit(
         out.partitions = vec![(tree.source_key(owner), classes)];
     }
     out.attributes = evaluation.source_attributes(region, &scopes);
+    for attribute in &out.attributes {
+        if Some(attribute.name.as_ref()) == crate::symbol::sym::DUNDER_DICT.catalog_spelling()
+            && !dictionary_stores.contains(&attribute.source)
+        {
+            out.open_members.extend(attribute.receivers.iter().copied());
+        }
+    }
     out.runtime_values = evaluation.runtime_values(region, &scopes);
     out.classes = evaluation.source_classes(region, &scopes);
     out.elements = evaluation.source_elements(region, &scopes);
-    out.calls = evaluation.source_calls(region, &scopes);
-    out.member_calls = evaluation.source_member_calls(region, &scopes);
+    let calls: Vec<_> = evaluation
+        .source_calls(region, &scopes)
+        .into_iter()
+        .map(Arc::new)
+        .collect();
+    let member_calls: Vec<_> = evaluation
+        .source_member_calls(region, &scopes)
+        .into_iter()
+        .map(Arc::new)
+        .collect();
     out.reached_call_sites.retain(|site| {
-        out.calls
-            .binary_search_by_key(site, |call| call.owner)
-            .is_ok()
-            || out
-                .member_calls
+        calls.binary_search_by_key(site, |call| call.owner).is_ok()
+            || member_calls
                 .binary_search_by_key(site, |row| row.call.owner)
                 .is_ok()
     });
@@ -900,7 +1019,13 @@ pub fn scan_unit(
         providers.observe(tree.node(node));
     }
     out.imports.extend(providers.names());
-    Some(out)
+    Some(UnitScan {
+        body: Arc::new(out),
+        calls,
+        member_calls,
+        call_imports,
+        demands,
+    })
 }
 
 #[derive(Default)]
@@ -987,7 +1112,7 @@ pub(super) fn lowering_import_inventory(
         executed: &included,
         evaluation,
         context,
-        out: UnitScan::default(),
+        out: UnitBody::default(),
     };
     let mut extra = BTreeSet::new();
     let mut obligations = BTreeMap::new();
@@ -1153,6 +1278,12 @@ struct Demands<'t, 'e, 'a> {
     opaque: Option<&'t [SourceKey]>,
     read_opaque: bool,
     rows: Vec<SourceDemand>,
+    writes: &'e mut [AttributeWrite],
+    open_members: &'e mut Vec<SourceKey>,
+    dictionary_stores: &'e mut HashSet<SourceKey>,
+    registry: &'e mut Vec<RegistryAccess>,
+    global_stores: &'e mut Vec<(Box<str>, Vec<SourceKey>)>,
+    imports: &'e [SourceBinding],
     uses_runtime_import_protocol: bool,
 }
 
@@ -1161,7 +1292,7 @@ impl Demands<'_, '_, '_> {
         mut self,
         regions: &[(NodeId, RegionPhase)],
         unit: ScanUnit,
-    ) -> (Vec<SourceDemand>, bool, bool) {
+    ) -> (Arc<[SourceDemand]>, bool, bool) {
         // A generator expression's clauses advance with its body, never
         // with the creation of the generator: their facts come first and
         // name no consumer.
@@ -1187,10 +1318,11 @@ impl Demands<'_, '_, '_> {
                 row.argument_count,
                 row.owner,
                 row.argument_call,
+                row.projected_call,
             ))
         });
         (
-            self.rows,
+            self.rows.into(),
             self.uses_runtime_import_protocol,
             self.read_opaque,
         )
@@ -1205,6 +1337,7 @@ impl Demands<'_, '_, '_> {
                     phase: deferred.phase,
                     argument_count: None,
                     owner,
+                    projected_call: None,
                     argument_call: deferred.argument_call,
                 });
             }
@@ -1217,6 +1350,7 @@ impl Demands<'_, '_, '_> {
             phase,
             argument_count,
             owner: self.owner,
+            projected_call: None,
             argument_call: None,
         });
     }
@@ -1277,6 +1411,7 @@ impl Demands<'_, '_, '_> {
         if view.exposes_module_globals && !matches!(phase, DemandPhase::Read | DemandPhase::Factory)
         {
             let module = self.tree.source_key(Tree::ROOT);
+            self.open_members.push(module);
             self.row(module, DemandPhase::Expose, None);
         }
     }
@@ -1286,6 +1421,83 @@ impl Demands<'_, '_, '_> {
     fn publishes(&self, node: NodeId, name: &str) -> bool {
         let declarations = &self.table.scopes.scope(self.table.owner(node)).declarations;
         declarations.globals.contains(name) || declarations.nonlocals.contains(name)
+    }
+
+    fn registry_key(&mut self, key: NodeId) -> Option<Box<str>> {
+        match self.evaluation.value(key)? {
+            Scalar::Str(text) => text.as_utf8().map(Into::into),
+            _ => None,
+        }
+    }
+
+    /// Route direct stores through the receiver, retaining the ordinary
+    /// publication for containers, unknown receivers and composite targets.
+    fn store(&mut self, statement: NodeId, target: NodeId, value: NodeId) {
+        if !self.publishes_target(statement, target) {
+            return;
+        }
+        if let Node::Name { id, .. } = self.tree.node(target)
+            && self
+                .table
+                .scopes
+                .scope(self.table.owner(statement))
+                .declarations
+                .globals
+                .contains(id)
+            && let Some(view) = self.evaluation.demand_view(value)
+            && !view.origins.is_empty()
+        {
+            self.global_stores.push((id.clone(), view.origins));
+        }
+        if let Node::Subscript {
+            value: owner,
+            slice,
+            ..
+        } = self.tree.node(target)
+            && self
+                .evaluation
+                .identities(*owner)
+                .intersects(PythonIdentity::SYS_MODULES.mask())
+            && let Some(view) = self.evaluation.demand_view(value)
+        {
+            let key = self.registry_key(*slice);
+            let direct = key.is_some()
+                && !view.origins.is_empty()
+                && view.origins == view.exposed
+                && !view.exposes_module_globals
+                && self.evaluation.identities(*owner) == PythonIdentity::SYS_MODULES.mask();
+            self.registry.push(RegistryAccess::Write(key, view.origins));
+            if direct {
+                return;
+            }
+        }
+        if matches!(self.tree.node(target), Node::Attribute { .. })
+            && let Some(write) = self
+                .writes
+                .iter_mut()
+                .find(|w| w.source == self.tree.source_key(target))
+            && let Some(view) = self.evaluation.demand_view(value)
+        {
+            write.stored = view.origins;
+            // Import aliases resolve through the provider graph. Non-module
+            // receivers can invoke setters and expose the value immediately.
+            if write.receivers.iter().all(|r| {
+                r.kind == SourceKind::Alias
+                    && self.imports.iter().any(|binding| {
+                        binding.alias == *r && binding.member == ImportedMember::Module
+                    })
+            }) && !write.stored.is_empty()
+                && write.stored == view.exposed
+                && !view.exposes_module_globals
+                && !view
+                    .exposed_deferred
+                    .iter()
+                    .any(|d| d.phase == DemandPhase::Escape)
+            {
+                return;
+            }
+        }
+        self.demand(value, DemandPhase::Escape, true, None);
     }
 
     /// `publishes_target`.
@@ -1317,18 +1529,64 @@ impl Demands<'_, '_, '_> {
         if (data.is_stmt() || matches!(data, Node::Call { .. })) && !self.may_execute(node) {
             return;
         }
+        if let Node::Subscript {
+            value,
+            slice,
+            ctx: crate::tree::Ctx::Load,
+        } = data
+            && self
+                .evaluation
+                .identities(*value)
+                .intersects(PythonIdentity::SYS_MODULES.mask())
+        {
+            let key = self.registry_key(*slice);
+            self.registry
+                .push(RegistryAccess::Read(key, tree.source_key(node)));
+        }
+        if let Node::Call { func, args, .. } = data
+            && let Some(&receiver) = args.first()
+        {
+            let callee = self.evaluation.identities(*func);
+            let vars = PythonIdentity::BUILTIN_VARS.mask();
+            let open = (callee.intersects(vars)
+                && (callee != vars || !crate::namespace_summary::mapping_store_only(tree, node)))
+                || (callee.intersects(
+                    PythonIdentity::BUILTIN_GETATTR.mask() | PythonIdentity::BUILTIN_HASATTR.mask(),
+                ) && args.get(1).is_some_and(|&arg| {
+                    !matches!(self.evaluation.value(arg), Some(Scalar::Str(_)))
+                }));
+            if open && let Some((origins, _)) = self.evaluation.origins(receiver) {
+                self.open_members.extend(origins);
+            }
+        }
+        if let Node::Attribute { attr, .. } = data
+            && Some(attr.as_ref()) == crate::symbol::sym::DUNDER_DICT.catalog_spelling()
+            && crate::namespace_summary::mapping_store_only(tree, node)
+        {
+            self.dictionary_stores.insert(tree.source_key(node));
+        }
         // The statement's or expression's recorded executions; the call
         // visit below owns the invocation demand.
-        for deferred in
-            self.evaluation
-                .node_deferred(node, self.scopes, self.opaque, &mut self.read_opaque)
-        {
+        let mut projected = Vec::new();
+        let unconditional = self.evaluation.node_deferred(
+            node,
+            self.scopes,
+            self.opaque,
+            &mut self.read_opaque,
+            &mut projected,
+        );
+        for (deferred, projected_call) in unconditional.into_iter().map(|d| (d, None)).chain(
+            projected
+                .into_iter()
+                .map(|d| (d, Some(tree.source_key(node)))),
+        ) {
             if deferred.phase != DemandPhase::Call {
                 self.rows.push(SourceDemand {
                     source: deferred.source,
                     phase: deferred.phase,
                     argument_count: None,
                     owner: self.owner,
+                    projected_call,
                     argument_call: deferred.argument_call,
                 });
             }
@@ -1400,20 +1658,20 @@ impl Demands<'_, '_, '_> {
                     self.row(tree.source_key(node), DemandPhase::Expose, None);
                 }
             }
+            Node::MatchClass { cls, .. } => {
+                self.demand(*cls, DemandPhase::InstanceCheck, false, None);
+            }
             Node::Assign { targets, value, .. } => {
-                if targets
-                    .iter()
-                    .any(|&target| self.publishes_target(node, target))
-                {
-                    self.demand(*value, DemandPhase::Escape, true, None);
+                for &target in targets {
+                    self.store(node, target, *value);
                 }
             }
             Node::AnnAssign {
                 target,
                 value: Some(value),
                 ..
-            }
-            | Node::AugAssign { target, value, .. } => {
+            } => self.store(node, *target, *value),
+            Node::AugAssign { target, value, .. } => {
                 if self.publishes_target(node, *target) {
                     self.demand(*value, DemandPhase::Escape, true, None);
                 }
@@ -1843,10 +2101,9 @@ fn attribute_writes(
                 {
                     continue;
                 }
-                let names = match evaluation.value(args[1]) {
-                    Some(Scalar::Str(name)) => name.as_utf8().map(|name| vec![name.into()]),
-                    _ => None,
-                };
+                let names = evaluation
+                    .closed_names(args[1])
+                    .map(|set| set.names.into_iter().collect());
                 (args[0], names)
             }
             _ => continue,
@@ -1863,6 +2120,7 @@ fn attribute_writes(
             source: tree.source_key(node),
             owner,
             receivers,
+            stored: Vec::new(),
             names,
         };
         if !writes.contains(&write) {
@@ -2128,7 +2386,7 @@ struct Projector<'t, 'e, 'a> {
     executed: &'t HashSet<NodeId>,
     evaluation: &'e mut ModuleEvaluation<'a>,
     context: &'t ModuleContext<'t>,
-    out: UnitScan,
+    out: UnitBody,
 }
 
 impl Projector<'_, '_, '_> {
@@ -2428,8 +2686,9 @@ impl Projector<'_, '_, '_> {
             Scalar::Str(name) => name.as_utf8(),
             _ => None,
         }) else {
+            // The call stays bound at run time. Each name it may ask for is
+            // one more graph root.
             if callable.behavior == ImportBehavior::Leaf
-                && self.evaluation.binds_activation_arguments()
                 && let Some(name) = bound.role(ImportArgumentRole::Name)
             {
                 self.out.imports.extend(absolute_import_name_witnesses(

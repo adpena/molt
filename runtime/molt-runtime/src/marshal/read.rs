@@ -190,6 +190,11 @@ enum KeyVisit {
     Leave(u64),
 }
 
+enum MappingInput<'py> {
+    Key,
+    ValueFor(Value<'py>),
+}
+
 enum FrameKind<'py> {
     Tuple {
         index: usize,
@@ -199,7 +204,10 @@ enum FrameKind<'py> {
         remaining: usize,
     },
     Dict {
-        key: Option<Value<'py>>,
+        input: MappingInput<'py>,
+    },
+    FrozenDict {
+        input: MappingInput<'py>,
     },
     Set {
         remaining: usize,
@@ -422,7 +430,9 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                 )
             }
             MarshalTag::Dict => (
-                FrameKind::Dict { key: None },
+                FrameKind::Dict {
+                    input: MappingInput::Key,
+                },
                 Some(allocated(py, alloc_dict_with_pairs(py, &[]))?),
                 false,
             ),
@@ -472,10 +482,22 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                 false,
             ),
             MarshalTag::Slice => return bad(py, "bad marshal data (unknown type code)"),
+            MarshalTag::FrozenDict if target_minor(py) >= 15 => (
+                FrameKind::FrozenDict {
+                    input: MappingInput::Key,
+                },
+                Some(allocated(py, alloc_dict_with_pairs(py, &[]))?),
+                false,
+            ),
             MarshalTag::FrozenDict => return bad(py, "bad marshal data (unknown type code)"),
             _ => return self.atom(tag, flag).map(Some),
         };
-        let reference = self.register(flag, owner.as_ref().map(Value::bits))?;
+        // Only the sealed value can be named by a frozendict back-reference.
+        let published = match kind {
+            FrameKind::FrozenDict { .. } => None,
+            _ => owner.as_ref().map(Value::bits),
+        };
+        let reference = self.register(flag, published)?;
         if complete {
             return Ok(Some(Record::Value(owner.unwrap())));
         }
@@ -563,6 +585,22 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
         let mut frame = self.frames.pop().unwrap();
         let Record::Value(value) = record else {
             match frame.kind {
+                FrameKind::FrozenDict { .. } => {
+                    let temporary = frame.owner.take().unwrap();
+                    let result = allocated(
+                        py,
+                        crate::object::builders::alloc_frozendict(
+                            py,
+                            builtin_classes(py).frozendict,
+                            Some(temporary.bits()),
+                            std::iter::empty(),
+                        ),
+                    )?;
+                    if let Some(RefId(index)) = frame.reference {
+                        self.references[index] = Reference::Ready(retained(py, result.bits()));
+                    }
+                    return Ok(Some(Record::Value(result)));
+                }
                 FrameKind::Dict { .. } => {
                     return Ok(Some(Record::Value(frame.owner.take().unwrap())));
                 }
@@ -616,8 +654,10 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                 *remaining -= 1;
                 *remaining == 0
             }
-            FrameKind::Dict { key } => {
-                if let Some(key_value) = key.take() {
+            FrameKind::Dict { input } | FrameKind::FrozenDict { input } => {
+                if let MappingInput::ValueFor(key_value) =
+                    std::mem::replace(input, MappingInput::Key)
+                {
                     self.key_ready(key_value.bits())?;
                     let ptr = obj_from_bits(frame.owner.as_ref().unwrap().bits())
                         .as_ptr()
@@ -626,7 +666,7 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                         return Err(());
                     }
                 } else {
-                    *key = Some(value);
+                    *input = MappingInput::ValueFor(value);
                 }
                 false
             }

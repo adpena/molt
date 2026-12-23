@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from molt.cli.module_source import PythonSourceSnapshot
     from molt.cli.syntax_facts import SyntaxFactsTable
 
+from molt._public_objects_generated import PUBLIC_OBJECTS
 from molt.target_python import TargetPythonVersion, _parse_source_for_target
 from molt.compiler_analysis.python_imports import (
     StaticImportRequest,
@@ -168,9 +169,10 @@ class StdlibIntrinsicBinding:
 class StdlibModuleIntrinsicUse:
     """The intrinsics a module reads, and the requirements it never reads.
 
-    A module reads a requirement when it loads or exports (public name or
-    ``__all__`` entry) the module-level name bound to it, requires it inside a
-    function or class body, or consumes it in an expression. A requirement
+    A module reads a requirement when it loads or exports (public name,
+    ``__all__`` entry or registered public object) the module-level name bound
+    to it, requires it inside a function or class body, or consumes it in an
+    expression. A requirement
     whose value a statement discards is not a read, and neither is a private
     module-level binding the module never loads. Another module can still
     import such a binding by name, so classification decides it over the
@@ -212,6 +214,17 @@ def _module_all_names(tree: ast.Module) -> frozenset[str]:
             if isinstance(item, ast.Constant) and isinstance(item.value, str)
         )
     return frozenset(names)
+
+
+def _binds_public_object(intrinsic: str, binding: str) -> bool:
+    """Whether ``binding`` is the name ``public_objects.toml`` gives ``intrinsic``.
+
+    The registry names each object a program reaches by its CPython name, so
+    that name is an export even where CPython spells it with a leading
+    underscore (``sys._get_cpu_count_config``, ``posix._exit``).
+    """
+    identity = PUBLIC_OBJECTS.get(intrinsic)
+    return identity is not None and identity.name == binding
 
 
 def _intrinsic_use_from_tree(tree: ast.Module) -> StdlibModuleIntrinsicUse:
@@ -261,6 +274,7 @@ def _intrinsic_use_from_tree(tree: ast.Module) -> StdlibModuleIntrinsicUse:
                     binding in loads
                     or not binding.startswith("_")
                     or binding in exported
+                    or _binds_public_object(name, binding)
                     for binding in bound
                 ):
                     used.add(name)

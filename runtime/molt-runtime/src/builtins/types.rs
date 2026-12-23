@@ -17,19 +17,18 @@ use crate::{
     call_callable2, class_bases_bits, class_bases_vec, class_bump_layout_version, class_dict_bits,
     class_layout_version_bits, class_mro_vec, class_name_for_error, class_set_qualname_bits,
     clear_exception, dec_ref_bits, dict_del_in_place, dict_get_in_place, dict_set_in_place,
-    dict_update_apply, dict_update_set_in_place, dynamic_attr_name_bits, exception_pending,
-    generic_alias_origin_bits, inc_ref_bits, init_atomic_bits, instance_dict_bits, is_truthy,
-    isinstance_runtime, issubclass_bits, issubclass_runtime, missing_bits,
-    molt_call_bind_attached_body, molt_callargs_new_attached_body,
-    molt_callargs_push_pos_attached_body, molt_contains_attached_body,
-    molt_dict_from_obj_attached_body, molt_dict_get_attached_body, molt_eq_attached_body,
-    molt_getattr_builtin_attached_body, molt_hash_builtin_attached_body, molt_index_attached_body,
-    molt_iter_attached_body, molt_len_attached_body, molt_repr_from_obj_attached_body,
-    molt_set_attr_name_attached_body, molt_setitem_method_attached_body,
-    molt_str_from_obj_attached_body, molt_string_isidentifier_attached_body, obj_from_bits,
-    object_class_bits, object_type_id, property_del_bits, property_get_bits, property_set_bits,
-    raise_exception, raise_not_iterable, runtime_state, string_obj_to_owned, to_i64,
-    tuple_from_iter_bits, type_name, type_of_bits,
+    dict_update_apply, dynamic_attr_name_bits, exception_pending, generic_alias_origin_bits,
+    inc_ref_bits, init_atomic_bits, instance_dict_bits, is_truthy, isinstance_runtime,
+    issubclass_bits, issubclass_runtime, missing_bits, molt_call_bind_attached_body,
+    molt_callargs_new_attached_body, molt_callargs_push_pos_attached_body,
+    molt_contains_attached_body, molt_dict_from_obj_attached_body, molt_dict_get_attached_body,
+    molt_eq_attached_body, molt_getattr_builtin_attached_body, molt_hash_builtin_attached_body,
+    molt_index_attached_body, molt_iter_attached_body, molt_len_attached_body,
+    molt_repr_from_obj_attached_body, molt_set_attr_name_attached_body,
+    molt_setitem_method_attached_body, molt_str_from_obj_attached_body,
+    molt_string_isidentifier_attached_body, obj_from_bits, object_class_bits, object_type_id,
+    property_del_bits, property_get_bits, property_set_bits, raise_exception, raise_not_iterable,
+    runtime_state, string_obj_to_owned, to_i64, tuple_from_iter_bits, type_name, type_of_bits,
 };
 
 pub(crate) mod class_construction;
@@ -610,6 +609,108 @@ pub(crate) fn molt_types_coroutine_attached_body(_py: &crate::PyToken<'_>, func_
     })
 }
 
+/// Shared native class identities for the C provider and the type bootstrap.
+/// The caller owns the staged namespace until every insertion succeeds.
+pub(crate) fn publish_runtime_types(_py: &PyToken<'_>, dict_ptr: *mut u8) -> bool {
+    let debug_bootstrap = runtime_flags::enabled(RuntimeFlag::MOLT_DEBUG_TYPES_BOOTSTRAP);
+    let trace_stage = |stage: &str| {
+        if debug_bootstrap {
+            eprintln!("molt types bootstrap stage={stage}");
+        }
+    };
+    let builtins = builtin_classes(_py);
+    trace_stage("builtins");
+    let mappingproxy_bits = mappingproxy_class(_py);
+    trace_stage("mappingproxy");
+    if mappingproxy_bits == 0 {
+        return false;
+    }
+    let simplenamespace_bits = simplenamespace_class(_py);
+    trace_stage("simplenamespace");
+    if simplenamespace_bits == 0 {
+        return false;
+    }
+    let capsule_bits = capsule_class(_py);
+    trace_stage("capsule");
+    if capsule_bits == 0 {
+        return false;
+    }
+    let cell_bits = cell_class(_py);
+    trace_stage("cell");
+    if cell_bits == 0 {
+        return false;
+    }
+    let method_type_bits = method_class(_py);
+    trace_stage("method_type_done");
+    if method_type_bits == 0 {
+        return false;
+    }
+
+    // Bootstrap-critical descriptor exports must come from stable runtime
+    // type objects, not reflective attribute probing that can recurse back
+    // into the still-initializing attribute/type machinery.
+    let wrapper_descriptor_bits = builtins.wrapper_descriptor;
+    trace_stage("wrapper_descriptor");
+    let method_wrapper_bits = builtins.method_wrapper;
+    trace_stage("method_wrapper");
+    let method_descriptor_bits = builtins.method_descriptor;
+    trace_stage("method_descriptor");
+    let classmethod_descriptor_bits = builtins.classmethod_descriptor;
+    trace_stage("classmethod_descriptor");
+    let getset_descriptor_bits = getset_descriptor_class(_py);
+    trace_stage("getset_descriptor");
+    if getset_descriptor_bits == 0 {
+        return false;
+    }
+    let member_descriptor_bits = member_descriptor_class(_py);
+    trace_stage("member_descriptor");
+    if member_descriptor_bits == 0 {
+        return false;
+    }
+
+    use molt_codegen_abi::RuntimeClassExport;
+    for (name, slot) in RuntimeClassExport::entries(|major, minor| {
+        crate::object::ops_sys::runtime_target_at_least(_py, major, minor)
+    }) {
+        let value = match slot {
+            RuntimeClassExport::AsyncGeneratorType => builtins.async_generator,
+            RuntimeClassExport::BuiltinFunctionType => builtins.builtin_function_or_method,
+            RuntimeClassExport::BuiltinMethodType => builtins.builtin_function_or_method,
+            RuntimeClassExport::CapsuleType => capsule_bits,
+            RuntimeClassExport::CellType => cell_bits,
+            RuntimeClassExport::ClassMethodDescriptorType => classmethod_descriptor_bits,
+            RuntimeClassExport::CodeType => builtins.code,
+            RuntimeClassExport::CoroutineType => builtins.coroutine,
+            RuntimeClassExport::EllipsisType => builtins.ellipsis_type,
+            RuntimeClassExport::FrameType => builtins.frame,
+            RuntimeClassExport::FunctionType => builtins.function,
+            RuntimeClassExport::GeneratorType => builtins.generator,
+            RuntimeClassExport::MappingProxyType => mappingproxy_bits,
+            RuntimeClassExport::MethodType => method_type_bits,
+            RuntimeClassExport::MethodDescriptorType => method_descriptor_bits,
+            RuntimeClassExport::MethodWrapperType => method_wrapper_bits,
+            RuntimeClassExport::ModuleType => builtins.module,
+            RuntimeClassExport::NoneType => builtins.none_type,
+            RuntimeClassExport::NotImplementedType => builtins.not_implemented_type,
+            RuntimeClassExport::GenericAlias => builtins.generic_alias,
+            RuntimeClassExport::GetSetDescriptorType => getset_descriptor_bits,
+            RuntimeClassExport::LambdaType => builtins.function,
+            RuntimeClassExport::MemberDescriptorType => member_descriptor_bits,
+            RuntimeClassExport::SimpleNamespace => simplenamespace_bits,
+            RuntimeClassExport::TracebackType => builtins.traceback,
+            RuntimeClassExport::UnionType => builtins.union_type,
+            RuntimeClassExport::WrapperDescriptorType => wrapper_descriptor_bits,
+            RuntimeClassExport::FrameLocalsProxyType => frame_locals_proxy_class(_py),
+            RuntimeClassExport::LazyImportType => builtins.lazy_import,
+        };
+        let key = name.bits(_py);
+        if value == 0 || key == 0 || !unsafe { dict_set_in_place(_py, dict_ptr, key, value) } {
+            return false;
+        }
+    }
+    true
+}
+
 fn build_types_bootstrap_dict(_py: &PyToken<'_>) -> u64 {
     let debug_bootstrap = runtime_flags::enabled(RuntimeFlag::MOLT_DEBUG_TYPES_BOOTSTRAP);
     let trace_stage = |stage: &str| {
@@ -627,26 +728,7 @@ fn build_types_bootstrap_dict(_py: &PyToken<'_>) -> u64 {
         dec_ref_bits(_py, dict_bits);
         0
     };
-    let builtins = builtin_classes(_py);
-    trace_stage("builtins");
-    let mappingproxy_bits = mappingproxy_class(_py);
-    trace_stage("mappingproxy");
-    if mappingproxy_bits == 0 {
-        return release_failed_payload();
-    }
-    let simplenamespace_bits = simplenamespace_class(_py);
-    trace_stage("simplenamespace");
-    if simplenamespace_bits == 0 {
-        return release_failed_payload();
-    }
-    let capsule_bits = capsule_class(_py);
-    trace_stage("capsule");
-    if capsule_bits == 0 {
-        return release_failed_payload();
-    }
-    let cell_bits = cell_class(_py);
-    trace_stage("cell");
-    if cell_bits == 0 {
+    if !publish_runtime_types(_py, dict_ptr) {
         return release_failed_payload();
     }
     let dynamic_class_attr_bits = dynamic_class_attribute_class(_py);
@@ -655,75 +737,9 @@ fn build_types_bootstrap_dict(_py: &PyToken<'_>) -> u64 {
         return release_failed_payload();
     }
 
-    let method_type_bits = method_class(_py);
-    trace_stage("method_type_done");
-    if method_type_bits == 0 {
+    let key = crate::NameId::DynamicClassAttribute.bits(_py);
+    if key == 0 || !unsafe { dict_set_in_place(_py, dict_ptr, key, dynamic_class_attr_bits) } {
         return release_failed_payload();
-    }
-
-    // Bootstrap-critical descriptor exports must come from stable runtime
-    // type objects, not reflective attribute probing that can recurse back
-    // into the still-initializing attribute/type machinery.
-    let wrapper_descriptor_bits = builtins.wrapper_descriptor;
-    trace_stage("wrapper_descriptor");
-    let method_wrapper_bits = builtins.method_wrapper;
-    trace_stage("method_wrapper");
-    let method_descriptor_bits = builtins.method_descriptor;
-    trace_stage("method_descriptor");
-    let classmethod_descriptor_bits = builtins.classmethod_descriptor;
-    trace_stage("classmethod_descriptor");
-    let getset_descriptor_bits = getset_descriptor_class(_py);
-    trace_stage("getset_descriptor");
-    if getset_descriptor_bits == 0 {
-        return release_failed_payload();
-    }
-    let member_descriptor_bits = member_descriptor_class(_py);
-    trace_stage("member_descriptor");
-    if member_descriptor_bits == 0 {
-        return release_failed_payload();
-    }
-
-    let names = [
-        ("AsyncGeneratorType", builtins.async_generator),
-        ("BuiltinFunctionType", builtins.builtin_function_or_method),
-        ("BuiltinMethodType", builtins.builtin_function_or_method),
-        ("CapsuleType", capsule_bits),
-        ("CellType", cell_bits),
-        ("ClassMethodDescriptorType", classmethod_descriptor_bits),
-        ("CodeType", builtins.code),
-        ("CoroutineType", builtins.coroutine),
-        ("EllipsisType", builtins.ellipsis_type),
-        ("FrameType", builtins.frame),
-        ("FunctionType", builtins.function),
-        ("GeneratorType", builtins.generator),
-        ("MappingProxyType", mappingproxy_bits),
-        ("MethodType", method_type_bits),
-        ("MethodDescriptorType", method_descriptor_bits),
-        ("MethodWrapperType", method_wrapper_bits),
-        ("ModuleType", builtins.module),
-        ("NoneType", builtins.none_type),
-        ("NotImplementedType", builtins.not_implemented_type),
-        ("GenericAlias", builtins.generic_alias),
-        ("GetSetDescriptorType", getset_descriptor_bits),
-        ("LambdaType", builtins.function),
-        ("MemberDescriptorType", member_descriptor_bits),
-        ("SimpleNamespace", simplenamespace_bits),
-        ("TracebackType", builtins.traceback),
-        ("UnionType", builtins.union_type),
-        ("WrapperDescriptorType", wrapper_descriptor_bits),
-        ("DynamicClassAttribute", dynamic_class_attr_bits),
-    ];
-    for (name, value_bits) in names.iter() {
-        let key_ptr = alloc_string(_py, name.as_bytes());
-        if key_ptr.is_null() {
-            return release_failed_payload();
-        }
-        let key_bits = MoltObject::from_ptr(key_ptr).bits();
-        let stored = unsafe { dict_set_in_place(_py, dict_ptr, key_bits, *value_bits) };
-        dec_ref_bits(_py, key_bits);
-        if !stored {
-            return release_failed_payload();
-        }
     }
     // Each bootstrap result owns its helper functions. types.py moves public
     // helpers into its module namespace and keeps coroutine under its private

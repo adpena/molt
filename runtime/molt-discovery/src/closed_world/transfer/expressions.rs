@@ -246,6 +246,18 @@ impl<'a> Evaluator<'a> {
                         fields.deferred = results.union_deferred(fields.deferred, escape);
                         result = results.make(fields);
                     }
+                    // A callback can bind a module slot after capture. Its direct
+                    // stores and an attribute read on the module share a location.
+                    if let Node::Name { id, .. } = self.tree.node(node)
+                        && fact.invalidated
+                        && var.storage == Storage::Global
+                        && self.table.resolution.global_writes(var.name).is_some()
+                    {
+                        let site = self.tree.source_key(node);
+                        let root = self.tree.source_key(Tree::ROOT);
+                        result = with_origin(results, result, site);
+                        publish_attribute(&mut self.attributes, site, id, &[root]);
+                    }
                     // An unbound or rebound name may raise `NameError`; a
                     // lookup in a mapping that may run Python reads object
                     // state through it.
@@ -291,7 +303,7 @@ impl<'a> Evaluator<'a> {
                         })
                     && self.point_of(node).is_some_and(|at| {
                         !self
-                            .invalid_members_at(at)
+                            .invalid_members_at(at, PythonMember::SYS_PLATFORM.mask())
                             .maybe
                             .intersects(PythonMember::SYS_PLATFORM.mask())
                     })
@@ -376,7 +388,8 @@ impl<'a> Evaluator<'a> {
                     Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => text
                         .as_utf8()
                         .map(|text| crate::string_set::StringSet::exact(text.into())),
-                    _ => crate::string_set::string_set(self.tree, slice),
+                    _ => crate::string_set::string_set(self.tree, slice)
+                        .or_else(|| closed_names(results, self.callback, index.result)),
                 };
                 let source = self.tree.source_key(node);
                 // A store or delete target writes the mapping, a projection
@@ -422,7 +435,25 @@ impl<'a> Evaluator<'a> {
                         result,
                     };
                 }
-                let (effects, result) = self.subscription(results, node, owner, index, result);
+                let result = if owner
+                    .identities
+                    .intersects(PythonIdentity::SYS_MODULES.mask())
+                {
+                    with_origin(results, result, source)
+                } else {
+                    result
+                };
+                let (effects, mut result) = self.subscription(results, node, owner, index, result);
+                // Subscribing an exact builtin gives a native generic alias
+                // or raises.
+                if PythonIdentity::ALL.into_iter().any(|identity| {
+                    identity.mask() == owner.identities
+                        && crate::catalog_generated::builtin_guard_mask(identity).is_some()
+                }) {
+                    let mut fields = results.fields_of(result);
+                    fields.class_call_proofs |= crate::facts::result::NATIVE_INSTANCE;
+                    result = results.make(fields);
+                }
                 Fact {
                     effects,
                     identities,

@@ -1848,6 +1848,8 @@ macro_rules! attached_symbol {
     ("molt_importlib_import_required") => { "molt_importlib_import_required__molt_context_b975588d9db84349" };
     ("molt_importlib_import_statement") => { "molt_importlib_import_statement__molt_context_b975588d9db84349" };
     ("molt_importlib_import_transaction") => { "molt_importlib_import_transaction__molt_context_b975588d9db84349" };
+    ("molt_importlib_lazy_import") => { "molt_importlib_lazy_import__molt_context_b975588d9db84349" };
+    ("molt_importlib_lazy_statement") => { "molt_importlib_lazy_statement__molt_context_b975588d9db84349" };
     ("molt_importlib_load_module_from_spec") => { "molt_importlib_load_module_from_spec__molt_context_b975588d9db84349" };
     ("molt_importlib_load_module_shim") => { "molt_importlib_load_module_shim__molt_context_b975588d9db84349" };
     ("molt_importlib_metadata_dist_paths") => { "molt_importlib_metadata_dist_paths__molt_context_b975588d9db84349" };
@@ -2157,6 +2159,7 @@ macro_rules! attached_symbol {
     ("molt_keyword_iskeyword") => { "molt_keyword_iskeyword__molt_context_b975588d9db84349" };
     ("molt_keyword_issoftkeyword") => { "molt_keyword_issoftkeyword__molt_context_b975588d9db84349" };
     ("molt_keyword_lists") => { "molt_keyword_lists__molt_context_b975588d9db84349" };
+    ("molt_lazy_import_resolve") => { "molt_lazy_import_resolve__molt_context_b975588d9db84349" };
     ("molt_le") => { "molt_le__molt_context_b975588d9db84349" };
     ("molt_len") => { "molt_len__molt_context_b975588d9db84349" };
     ("molt_len_builtin") => { "molt_len_builtin__molt_context_b975588d9db84349" };
@@ -3346,6 +3349,7 @@ macro_rules! attached_symbol {
     ("molt_sys_float_info") => { "molt_sys_float_info__molt_context_b975588d9db84349" };
     ("molt_sys_get_cpu_count_config") => { "molt_sys_get_cpu_count_config__molt_context_b975588d9db84349" };
     ("molt_sys_get_int_max_str_digits") => { "molt_sys_get_int_max_str_digits__molt_context_b975588d9db84349" };
+    ("molt_sys_get_lazy_imports_filter") => { "molt_sys_get_lazy_imports_filter__molt_context_b975588d9db84349" };
     ("molt_sys_getdefaultencoding") => { "molt_sys_getdefaultencoding__molt_context_b975588d9db84349" };
     ("molt_sys_getfilesystemencodeerrors") => { "molt_sys_getfilesystemencodeerrors__molt_context_b975588d9db84349" };
     ("molt_sys_getfilesystemencoding") => { "molt_sys_getfilesystemencoding__molt_context_b975588d9db84349" };
@@ -3360,6 +3364,7 @@ macro_rules! attached_symbol {
     ("molt_sys_int_info") => { "molt_sys_int_info__molt_context_b975588d9db84349" };
     ("molt_sys_intern") => { "molt_sys_intern__molt_context_b975588d9db84349" };
     ("molt_sys_is_finalizing") => { "molt_sys_is_finalizing__molt_context_b975588d9db84349" };
+    ("molt_sys_lazy_modules") => { "molt_sys_lazy_modules__molt_context_b975588d9db84349" };
     ("molt_sys_maxsize") => { "molt_sys_maxsize__molt_context_b975588d9db84349" };
     ("molt_sys_maxunicode") => { "molt_sys_maxunicode__molt_context_b975588d9db84349" };
     ("molt_sys_orig_argv") => { "molt_sys_orig_argv__molt_context_b975588d9db84349" };
@@ -3368,6 +3373,7 @@ macro_rules! attached_symbol {
     ("molt_sys_platlibdir") => { "molt_sys_platlibdir__molt_context_b975588d9db84349" };
     ("molt_sys_prefix") => { "molt_sys_prefix__molt_context_b975588d9db84349" };
     ("molt_sys_set_int_max_str_digits") => { "molt_sys_set_int_max_str_digits__molt_context_b975588d9db84349" };
+    ("molt_sys_set_lazy_imports_filter") => { "molt_sys_set_lazy_imports_filter__molt_context_b975588d9db84349" };
     ("molt_sys_set_version_info") => { "molt_sys_set_version_info__molt_context_b975588d9db84349" };
     ("molt_sys_setprofile") => { "molt_sys_setprofile__molt_context_b975588d9db84349" };
     ("molt_sys_setswitchinterval") => { "molt_sys_setswitchinterval__molt_context_b975588d9db84349" };

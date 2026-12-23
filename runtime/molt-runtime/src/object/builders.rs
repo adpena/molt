@@ -374,7 +374,7 @@ fn alloc_hash_aggregate_for_class_unpublished(
 ) -> *mut u8 {
     debug_assert!(matches!(
         type_id,
-        TYPE_ID_DICT | TYPE_ID_SET | TYPE_ID_FROZENSET
+        TYPE_ID_DICT | TYPE_ID_FROZENDICT | TYPE_ID_SET | TYPE_ID_FROZENSET
     ));
     let capacity = match size {
         TableSize::Hint(capacity) | TableSize::Entries(capacity) => capacity,
@@ -398,7 +398,7 @@ fn alloc_hash_aggregate_for_class_unpublished(
             class.is_none(),
             "dict subclasses keep an exact backing dict"
         );
-        return alloc_dict_unpublished(_py, table_capacity, None);
+        return alloc_dict_unpublished(_py, table_capacity, DictAllocation::Plain);
     }
     let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<SetStorage>();
     let ptr = if let Some(class) = class {
@@ -413,7 +413,7 @@ fn alloc_hash_aggregate_for_class_unpublished(
             _py,
             total,
             type_id,
-            if type_id == TYPE_ID_FROZENSET {
+            if matches!(type_id, TYPE_ID_FROZENSET | TYPE_ID_FROZENDICT) {
                 ObjectAuxPreselection::StateInline
             } else {
                 ObjectAuxPreselection::Default
@@ -449,7 +449,17 @@ fn alloc_hash_aggregate_for_class_unpublished(
 /// An exact dictionary with a table of `table_capacity` slots, still
 /// unpublished: its keys block first (the shared empty block for no table),
 /// then the object, which owns the block from its first write.
-fn alloc_dict_unpublished(_py: &PyToken<'_>, table_capacity: usize, state: Option<i64>) -> *mut u8 {
+enum DictAllocation {
+    Plain,
+    Namespace(i64),
+    Frozen(u64),
+}
+
+fn alloc_dict_unpublished(
+    _py: &PyToken<'_>,
+    table_capacity: usize,
+    allocation: DictAllocation,
+) -> *mut u8 {
     let keys = if table_capacity == 0 {
         crate::object::dict_keys::empty()
     } else {
@@ -461,17 +471,28 @@ fn alloc_dict_unpublished(_py: &PyToken<'_>, table_capacity: usize, state: Optio
             }
         }
     };
-    let aux = if state.is_some() {
-        ObjectAuxPreselection::StateInline
+    let ptr = if let DictAllocation::Frozen(class) = allocation {
+        unsafe {
+            super::native_instance::alloc_unpublished(
+                _py,
+                class,
+                super::native_instance::NativePayload::Frozendict,
+                0,
+            )
+        }
     } else {
-        ObjectAuxPreselection::Default
+        let aux = if matches!(allocation, DictAllocation::Namespace(_)) {
+            ObjectAuxPreselection::StateInline
+        } else {
+            ObjectAuxPreselection::Default
+        };
+        crate::object::alloc_object_zeroed_unpublished_with_aux(
+            _py,
+            std::mem::size_of::<MoltHeader>() + std::mem::size_of::<DictStorage>(),
+            TYPE_ID_DICT,
+            aux,
+        )
     };
-    let ptr = crate::object::alloc_object_zeroed_unpublished_with_aux(
-        _py,
-        std::mem::size_of::<MoltHeader>() + std::mem::size_of::<DictStorage>(),
-        TYPE_ID_DICT,
-        aux,
-    );
     unsafe {
         if ptr.is_null() {
             crate::object::dict_keys::free(keys);
@@ -488,7 +509,7 @@ fn alloc_dict_unpublished(_py: &PyToken<'_>, table_capacity: usize, state: Optio
             lock: crate::object::backing::MutationLock::new(),
         });
     }
-    if let Some(state) = state {
+    if let DictAllocation::Namespace(state) = allocation {
         crate::object::object_set_state(ptr, state);
     }
     ptr
@@ -625,6 +646,45 @@ unsafe fn fill_fresh_dict(
     ptr
 }
 
+/// Populate the real dictionary payload before publishing a frozen receiver.
+pub(crate) fn alloc_frozendict(
+    py: &PyToken<'_>,
+    class: u64,
+    source: Option<u64>,
+    keywords: impl IntoIterator<Item = (u64, u64)>,
+) -> *mut u8 {
+    build_frozendict(py, class, |ptr| unsafe {
+        let target = crate::DictUpdateTarget::Storage(MoltObject::from_ptr(ptr).bits());
+        source
+            .into_iter()
+            .all(|source| crate::dict_update_apply(py, target, source))
+            && keywords
+                .into_iter()
+                .all(|(key, value)| dict_set_in_place(py, ptr, key, value))
+    })
+}
+
+pub(crate) fn build_frozendict(
+    py: &PyToken<'_>,
+    class: u64,
+    initialize: impl FnOnce(*mut u8) -> bool,
+) -> *mut u8 {
+    let ptr = alloc_dict_unpublished(py, 0, DictAllocation::Frozen(class));
+    let ptr = unsafe { super::native_instance::prepare_publication(py, ptr, class) };
+    if ptr.is_null() {
+        return ptr;
+    }
+    if !initialize(ptr) {
+        dec_ref_bits(py, MoltObject::from_ptr(ptr).bits());
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        (*super::header_from_obj_ptr(ptr)).fetch_or_flags(super::HEADER_FLAG_FROZEN_DICT_STORAGE);
+        crate::object::gc::gc_publish_initialized(py, ptr);
+    }
+    ptr
+}
+
 /// Allocate private runtime storage without a public GC-observable interval.
 /// The ordinary dictionary owner still supplies tracking, mutation and cleanup.
 pub(crate) fn alloc_internal_dict(py: &PyToken<'_>) -> *mut u8 {
@@ -645,7 +705,7 @@ pub(crate) fn alloc_dict_with_pairs(_py: &PyToken<'_>, pairs: &[u64]) -> *mut u8
 /// An empty exact dict whose inline aux state word starts at `state`. Plain
 /// dicts carry no state word; a namespace dict uses it for binding guards.
 pub(crate) fn alloc_dict_with_state(_py: &PyToken<'_>, state: i64) -> *mut u8 {
-    let ptr = alloc_dict_unpublished(_py, 0, Some(state));
+    let ptr = alloc_dict_unpublished(_py, 0, DictAllocation::Namespace(state));
     if ptr.is_null() {
         return ptr;
     }

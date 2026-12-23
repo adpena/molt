@@ -26,7 +26,7 @@ from molt.compiler_analysis.python_binding_flow import (
     PythonBindingPolicy,
     analyze_python_bindings,
 )
-from molt.compiler_analysis.python_syntax import require_python_syntax_target
+from molt.compiler_analysis.python_syntax import require_eager_python_syntax
 from molt.compiler_analysis.python_lexical_scope import python_scope_syntax_error
 from molt.compiler_analysis.python_source_keys import (
     python_ast_digest,
@@ -597,7 +597,7 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
         return None
 
     def visit_Import(self, node: ast.Import) -> None:
-        require_python_syntax_target(node, self.target_python)
+        require_eager_python_syntax(node, self.target_python)
         for alias in node.names:
             module_name = alias.name
             bind_name = python_import_binding(alias)
@@ -620,7 +620,7 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
         return None
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        require_python_syntax_target(node, self.target_python)
+        require_eager_python_syntax(node, self.target_python)
         if any(alias.name == "*" for alias in node.names) and (
             self.current_func_name != "molt_main" or self._class_ns_stack
         ):

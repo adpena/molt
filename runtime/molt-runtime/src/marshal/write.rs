@@ -18,6 +18,7 @@ enum Kind {
     Tuple,
     List,
     Dict,
+    FrozenDict,
     Set,
     FrozenSet,
     Slice,
@@ -33,7 +34,8 @@ enum Identity {
 #[derive(Clone, Copy)]
 enum Publication {
     Ready,
-    SliceChildren,
+    PendingSlice,
+    PendingFrozenDict,
 }
 
 struct Reference<'py> {
@@ -94,7 +96,7 @@ enum Action<'a, 'py> {
     Null {
         depth: usize,
     },
-    CompleteSlice(Identity),
+    CompleteReference(Identity),
 }
 
 struct Context<'a, 'py> {
@@ -178,6 +180,9 @@ fn kind(py: &PyToken<'_>, bits: u64) -> Result<Kind> {
     }
     if class == builtins.list {
         return Ok(Kind::List);
+    }
+    if class == builtins.frozendict {
+        return Ok(Kind::FrozenDict);
     }
     if class == builtins.dict
         && value
@@ -335,7 +340,7 @@ impl<'a, 'py> Writer<'a, 'py> {
                 }
                 Snapshot::Owned(values)
             }
-            Kind::Dict => Snapshot::Pinned(
+            Kind::Dict | Kind::FrozenDict => Snapshot::Pinned(
                 unsafe {
                     crate::object::ops_dict::dict_snapshot(
                         py,
@@ -418,8 +423,14 @@ impl<'a, 'py> Writer<'a, 'py> {
             }
         };
         if let Some(reference) = self.context().references.get(&identity) {
-            if matches!(reference.state, Publication::SliceChildren) {
-                return bad(self.py, "cannot marshal recursion slice objects");
+            match reference.state {
+                Publication::PendingSlice => {
+                    return bad(self.py, "cannot marshal recursion slice objects");
+                }
+                Publication::PendingFrozenDict => {
+                    return bad(self.py, "cannot marshal recursion frozendict objects");
+                }
+                Publication::Ready => {}
             }
             let id = reference.id.0 as i32;
             self.tag(MarshalTag::Ref, false)?;
@@ -436,11 +447,12 @@ impl<'a, 'py> Writer<'a, 'py> {
             .try_reserve(1)
             .map_err(|_| memory_error(py))?;
         let id = RefId(context.references.len());
-        let state = if matches!(kind, Kind::Slice) {
-            Publication::SliceChildren
-        } else {
-            Publication::Ready
+        let state = match kind {
+            Kind::Slice => Publication::PendingSlice,
+            Kind::FrozenDict => Publication::PendingFrozenDict,
+            _ => Publication::Ready,
         };
+        let deferred = !matches!(state, Publication::Ready);
         context.references.insert(
             identity,
             Reference {
@@ -449,8 +461,8 @@ impl<'a, 'py> Writer<'a, 'py> {
                 _owner: retained(py, bits),
             },
         );
-        if matches!(kind, Kind::Slice) {
-            self.push(Action::CompleteSlice(identity))?;
+        if deferred {
+            self.push(Action::CompleteReference(identity))?;
         }
         Ok(Some(true))
     }
@@ -686,6 +698,12 @@ impl<'a, 'py> Writer<'a, 'py> {
             }
             Kind::StopIteration => return self.tag(MarshalTag::StopIteration, false),
             Kind::Ellipsis => return self.tag(MarshalTag::Ellipsis, false),
+            Kind::FrozenDict
+                if !MarshalVersion::FrozenDict.is_supported_by(self.version)
+                    || target_minor(py) < 15 =>
+            {
+                return bad(py, "unmarshallable object");
+            }
             Kind::Slice
                 if !MarshalVersion::Slice.is_supported_by(self.version)
                     || target_minor(py) < 14 =>
@@ -753,7 +771,13 @@ impl<'a, 'py> Writer<'a, 'py> {
                 self.length(buffer.as_slice().len())?;
                 self.bytes(buffer.as_slice())
             }
-            Kind::Tuple | Kind::List | Kind::Dict | Kind::Set | Kind::FrozenSet | Kind::Slice => {
+            Kind::Tuple
+            | Kind::List
+            | Kind::Dict
+            | Kind::FrozenDict
+            | Kind::Set
+            | Kind::FrozenSet
+            | Kind::Slice => {
                 let values = self.snapshot(bits, kind)?;
                 let length = values.len();
                 match kind {
@@ -774,8 +798,13 @@ impl<'a, 'py> Writer<'a, 'py> {
                         self.tag(tag, flag)?;
                         self.length(length)?;
                     }
-                    Kind::Dict => {
-                        self.tag(MarshalTag::Dict, flag)?;
+                    Kind::Dict | Kind::FrozenDict => {
+                        let tag = if matches!(kind, Kind::FrozenDict) {
+                            MarshalTag::FrozenDict
+                        } else {
+                            MarshalTag::Dict
+                        };
+                        self.tag(tag, flag)?;
                         self.push(Action::Null { depth: depth + 1 })?;
                     }
                     Kind::Slice => self.tag(MarshalTag::Slice, flag)?,
@@ -983,7 +1012,7 @@ impl<'a, 'py> Writer<'a, 'py> {
                     }
                     self.tag(MarshalTag::Null, false)?;
                 }
-                Action::CompleteSlice(identity) => {
+                Action::CompleteReference(identity) => {
                     self.context().references.get_mut(&identity).unwrap().state =
                         Publication::Ready;
                 }

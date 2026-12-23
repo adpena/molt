@@ -134,14 +134,18 @@ fn platform_test_path(parts: &[&str]) -> String {
 fn importlib_spec_exec_publication_custody_is_exact_and_scoped() {
     assert!(!importlib_spec_exec_owns(0x11));
     {
-        let _outer = ImportlibSpecExecTargetGuard::enter(0x11);
+        let _outer = ImportlibSpecExecTargetGuard::enter(SpecTarget::Fresh(0x11));
+        assert!(!take_native_publication(0x22));
         assert!(importlib_spec_exec_owns(0x11));
         assert!(!importlib_spec_exec_owns(0x22));
         {
-            let _inner = ImportlibSpecExecTargetGuard::enter(0x22);
+            let _inner = ImportlibSpecExecTargetGuard::enter(SpecTarget::Executing(0x22));
+            assert!(!take_native_publication(0x22));
             assert!(!importlib_spec_exec_owns(0x11));
             assert!(importlib_spec_exec_owns(0x22));
         }
+        assert!(take_native_publication(0x11));
+        assert!(!take_native_publication(0x11));
         assert!(importlib_spec_exec_owns(0x11));
     }
     assert!(!importlib_spec_exec_owns(0x11));

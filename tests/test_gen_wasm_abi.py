@@ -2129,9 +2129,11 @@ def test_python_builtin_module_metadata_matches_cpython() -> None:
     entries = gen._python_builtin_global_callables(gen.load_manifest())
     assert entries
     for entry in entries:
-        assert (
-            entry["python_module"] == getattr(builtins, entry["python_name"]).__module__
-        ), entry["python_name"]
+        name = entry["python_name"]
+        available = sys.version_info.minor >= entry["since_minor"]
+        assert hasattr(builtins, name) == available, name
+        if available:
+            assert entry["python_module"] == getattr(builtins, name).__module__, name
 
 
 def test_wasm_runtime_callable_resolver_is_app_local_in_production() -> None:

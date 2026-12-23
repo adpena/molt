@@ -484,13 +484,17 @@ def execute_commands[CommandT: ReceiptCommand](
                                 if active:
                                     waiting.add(resource)
                                     continue
-                                print(
-                                    f"proof-plan: {command.id} launches alone with "
-                                    f"{available_memory} bytes, below its demand "
-                                    f"of {demand} bytes",
-                                    file=sys.stderr,
-                                )
-                            memory_bytes = min(demand, available_memory)
+                                # The first ready command is alone. Its workers
+                                # must fit here: nested guards see the whole block.
+                                cpus = available_memory // worker_bytes
+                                if not cpus or floor > available_memory:
+                                    stop_all(
+                                        f"{command.id} needs {max(worker_bytes, floor)} "
+                                        f"bytes for one worker, grant is {available_memory}"
+                                    )
+                                    break
+                                demand = max(worker_bytes * cpus, floor)
+                            memory_bytes = demand
                         if (
                             available_memory is not None
                             and memory_bytes is None

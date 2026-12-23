@@ -333,7 +333,7 @@ pub(crate) fn molt_functools_partial_new_attached_body(
             }
             if !obj_from_bits(keywords).is_none()
                 && !unsafe {
-                    dict_update_apply(py, copy.bits(), dict_update_set_in_place, keywords)
+                    dict_update_apply(py, crate::DictUpdateTarget::Storage(copy.bits()), keywords)
                 }
             {
                 return MoltObject::none().bits();

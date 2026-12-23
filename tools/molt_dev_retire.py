@@ -260,11 +260,12 @@ def _checked_out_branches(git: Git) -> dict[str, Path]:
     return held
 
 
-def _retire_merged_lane(git: Git, name: str, tip: str, upstream_ref: str) -> str | None:
+def _retire_merged_lane(
+    main: Path | None, name: str, tip: str, upstream_ref: str
+) -> str | None:
     """Retire a merged lane through its record; None, or why it stayed."""
     from tools import molt_dev_lanes as lanes
 
-    main = _driver()._main_worktree(git)
     slug = name.removeprefix(lanes.LANE_BRANCH_PREFIX)
     if main is None:
         return "no main worktree"
@@ -355,7 +356,7 @@ def retire_landed_branches(
         name = ref.removeprefix("refs/heads/")
         if ref in keep or name == source or not name.startswith("lane/"):
             continue
-        reason = _retire_merged_lane(git, name, tip, upstream_ref)
+        reason = _retire_merged_lane(main, name, tip, upstream_ref)
         if reason is not None:
             _warn(f"kept {name}: {reason}")
     return kept

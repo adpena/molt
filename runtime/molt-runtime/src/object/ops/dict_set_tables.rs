@@ -80,10 +80,11 @@ pub(crate) unsafe fn dict_publish_staged(py: &PyToken<'_>, live: *mut u8, staged
         assert_eq!(object_type_id(live), TYPE_ID_DICT);
         assert_eq!(object_type_id(staged), TYPE_ID_DICT);
         assert!(
-            !(*header_from_obj_ptr(live)).has_flag(crate::object::HEADER_FLAG_FROZEN_LAYOUT_MAP)
+            !(*header_from_obj_ptr(live)).has_flag(crate::object::HEADER_FLAG_FROZEN_DICT_STORAGE)
         );
         assert!(
-            !(*header_from_obj_ptr(staged)).has_flag(crate::object::HEADER_FLAG_FROZEN_LAYOUT_MAP)
+            !(*header_from_obj_ptr(staged))
+                .has_flag(crate::object::HEADER_FLAG_FROZEN_DICT_STORAGE)
         );
         crate::object::field_storage::debug::dictionary(
             py,
@@ -399,99 +400,105 @@ pub(crate) extern "C" fn dict_fromkeys_method(
             return MoltObject::none().bits() as i64;
         }
         let result = crate::builtins::exceptions::ExceptionValue::adopt(_py, dict_bits);
-        let exact_target = type_of_bits(_py, dict_bits) == builtins.dict;
-        if exact_target {
-            let target = obj_from_bits(dict_bits).as_ptr().unwrap();
-            let source_class = type_of_bits(_py, iterable_bits);
-            let modern = crate::object::ops_sys::runtime_target_at_least(_py, 3, 13);
-            if (modern || unsafe { dict_len(target) } == 0)
-                && (source_class == builtins.dict
-                    || source_class == builtins.set
-                    || source_class == builtins.frozenset)
-            {
-                let source = obj_from_bits(iterable_bits).as_ptr().unwrap();
-                unsafe {
-                    let is_dict = source_class == builtins.dict;
-                    let (length, kind) = if is_dict {
-                        (dict_len(source), (*dict_storage_ptr(source)).kind)
-                    } else {
-                        (set_len(source), DictKeyKind::General)
-                    };
-                    let Some(capacity) = checked_dict_capacity(length) else {
-                        crate::record_memory_error_without_allocation(_py);
-                        return MoltObject::none().bits() as i64;
-                    };
-                    // 3.13+ also admits a nonempty exact dict returned by
-                    // subclass __new__; its live storage may not be shrunk.
-                    let capacity = if modern {
-                        capacity.max(dict_table_slots(target))
-                    } else {
-                        capacity
-                    };
-                    if !dict_require_writable(_py, target)
-                        || !dict_resize(_py, target, capacity, kind, &mut [])
-                    {
-                        return MoltObject::none().bits() as i64;
-                    }
-                    let mut cursor = 0;
-                    loop {
-                        let next = if is_dict {
-                            dict_next_entry(source, &mut cursor)
-                                .map(|row| (row.key, row.hash.unwrap().get()))
-                        } else {
-                            set_next_entry(source, &mut cursor)
-                                .map(|row| (row.key, row.hash.unwrap().get()))
-                        };
-                        let Some((key, hash)) = next else {
-                            break;
-                        };
-                        // The source can change during a destination comparison;
-                        // only this current key crosses it, never a row borrow.
-                        inc_ref_bits(_py, key);
-                        let inserted =
-                            dict_set_with_hash_in_place(_py, target, key, default_bits, hash);
-                        dec_ref_bits(_py, key);
-                        if !inserted {
-                            return MoltObject::none().bits() as i64;
-                        }
-                    }
-                }
-                return result.into_bits() as i64;
-            }
-        }
-        // Generic iterables have no presize/length-hint phase. The iterator
-        // retires before the partial result on every failure, as PyDict_FromKeys.
-        let Some(mut iter) = crate::object::iterable::OwnedIterator::new(_py, iterable_bits) else {
-            return MoltObject::none().bits() as i64;
+        let target = if type_of_bits(_py, dict_bits) == builtins.dict {
+            DictUpdateTarget::Storage(dict_bits)
+        } else {
+            DictUpdateTarget::ItemAssignment(dict_bits)
         };
-        loop {
-            let key = match iter.next() {
-                Ok(Some(key)) => key,
-                Ok(None) => break,
-                Err(molt_runtime_core::ErrorIndicatorSet) => {
-                    return MoltObject::none().bits() as i64;
-                }
-            };
-            let inserted = unsafe {
-                if exact_target {
-                    dict_set_in_place(
-                        _py,
-                        obj_from_bits(dict_bits).as_ptr().unwrap(),
-                        key,
-                        default_bits,
-                    )
-                } else {
-                    dict_update_set_via_store(_py, dict_bits, key, default_bits)
-                }
-            };
-            dec_ref_bits(_py, key);
-            if !inserted {
-                return MoltObject::none().bits() as i64;
-            }
+        if populate_dict_fromkeys(_py, target, iterable_bits, default_bits) {
+            result.into_bits() as i64
+        } else {
+            MoltObject::none().bits() as i64
         }
-        drop(iter);
-        result.into_bits() as i64
     })
+}
+
+pub(crate) fn populate_dict_fromkeys(
+    _py: &PyToken<'_>,
+    target: DictUpdateTarget,
+    iterable_bits: u64,
+    default_bits: u64,
+) -> bool {
+    let builtins = builtin_classes(_py);
+    if let DictUpdateTarget::Storage(dict_bits) = target {
+        let target = obj_from_bits(dict_bits).as_ptr().unwrap();
+        let source_class = type_of_bits(_py, iterable_bits);
+        let modern = crate::object::ops_sys::runtime_target_at_least(_py, 3, 13);
+        if (modern || unsafe { dict_len(target) } == 0)
+            && ([builtins.dict, builtins.frozendict].contains(&source_class)
+                || source_class == builtins.set
+                || source_class == builtins.frozenset)
+        {
+            let source = obj_from_bits(iterable_bits).as_ptr().unwrap();
+            unsafe {
+                let is_dict = [builtins.dict, builtins.frozendict].contains(&source_class);
+                let (length, kind) = if is_dict {
+                    (dict_len(source), (*dict_storage_ptr(source)).kind)
+                } else {
+                    (set_len(source), DictKeyKind::General)
+                };
+                let Some(capacity) = checked_dict_capacity(length) else {
+                    crate::record_memory_error_without_allocation(_py);
+                    return false;
+                };
+                // 3.13+ also admits a nonempty exact dict returned by
+                // subclass __new__; its live storage may not be shrunk.
+                let capacity = if modern {
+                    capacity.max(dict_table_slots(target))
+                } else {
+                    capacity
+                };
+                if !dict_require_writable(_py, target)
+                    || !dict_resize(_py, target, capacity, kind, &mut [])
+                {
+                    return false;
+                }
+                let mut cursor = 0;
+                loop {
+                    let next = if is_dict {
+                        dict_next_entry(source, &mut cursor)
+                            .map(|row| (row.key, row.hash.unwrap().get()))
+                    } else {
+                        set_next_entry(source, &mut cursor)
+                            .map(|row| (row.key, row.hash.unwrap().get()))
+                    };
+                    let Some((key, hash)) = next else {
+                        break;
+                    };
+                    // The source can change during a destination comparison;
+                    // only this current key crosses it, never a row borrow.
+                    inc_ref_bits(_py, key);
+                    let inserted =
+                        dict_set_with_hash_in_place(_py, target, key, default_bits, hash);
+                    dec_ref_bits(_py, key);
+                    if !inserted {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+    }
+    // Generic iterables have no presize/length-hint phase. The iterator
+    // retires before the partial result on every failure, as PyDict_FromKeys.
+    let Some(mut iter) = crate::object::iterable::OwnedIterator::new(_py, iterable_bits) else {
+        return false;
+    };
+    loop {
+        let key = match iter.next() {
+            Ok(Some(key)) => key,
+            Ok(None) => break,
+            Err(molt_runtime_core::ErrorIndicatorSet) => {
+                return false;
+            }
+        };
+        let inserted = unsafe { target.insert(_py, key, default_bits) };
+        dec_ref_bits(_py, key);
+        if !inserted {
+            return false;
+        }
+    }
+    true
 }
 
 pub(crate) extern "C" fn dict_update_method(
@@ -522,21 +529,22 @@ pub(crate) unsafe fn dict_update_set_via_store(
     result != MoltObject::none().bits() && result == target_bits
 }
 
-/// Class layout metadata maps refuse every write.
+/// Published immutable dictionary storage refuses every write.
 #[inline]
-unsafe fn dict_layout_frozen(dict: *mut u8) -> bool {
-    unsafe { (*header_from_obj_ptr(dict)).has_flag(crate::object::HEADER_FLAG_FROZEN_LAYOUT_MAP) }
+unsafe fn dict_storage_frozen(dict: *mut u8) -> bool {
+    unsafe { (*header_from_obj_ptr(dict)).has_flag(crate::object::HEADER_FLAG_FROZEN_DICT_STORAGE) }
 }
 
 /// Shared write admission, including callback-free dictionary publications.
 pub(crate) unsafe fn dict_require_writable(py: &PyToken<'_>, dict: *mut u8) -> bool {
     unsafe {
-        if dict_layout_frozen(dict) {
-            raise_exception::<()>(
-                py,
-                BuiltinExc::TypeError,
-                "class layout metadata is immutable",
-            );
+        if dict_storage_frozen(dict) {
+            let message = if object_type_id(dict) == TYPE_ID_FROZENDICT {
+                "'frozendict' object does not support item assignment"
+            } else {
+                "class layout metadata is immutable"
+            };
+            raise_exception::<()>(py, BuiltinExc::TypeError, message);
             false
         } else {
             true
@@ -644,7 +652,7 @@ pub(crate) unsafe fn dict_increment_exact_statement(
             return Ok(false);
         };
         if !object_is_exact_builtin_dict(py, dict)
-            || dict_layout_frozen(dict)
+            || dict_storage_frozen(dict)
             || !exact_int_or_bool_bits(delta_bits)
         {
             return Ok(false);
@@ -893,7 +901,7 @@ unsafe fn split_dict_increment_exact(
             return SplitIncrement::Declined;
         };
         if !object_is_exact_builtin_dict(py, dict)
-            || dict_layout_frozen(dict)
+            || dict_storage_frozen(dict)
             || !exact_int_or_bool_bits(delta_bits)
         {
             return SplitIncrement::Declined;
@@ -2339,7 +2347,7 @@ pub(crate) unsafe fn dict_setdefault_with_hash_in_place(
             exact_str.is_none() && crate::object::ops_sys::runtime_target_at_least(py, 3, 13);
         if exact_str.is_none()
             && !convert_after_lookup
-            && !dict_layout_frozen(dict)
+            && !dict_storage_frozen(dict)
             && !dict_prepare_key(py, dict, key)
         {
             return None;
@@ -3053,7 +3061,7 @@ pub(crate) unsafe fn dict_remove_identity_with_hash_deferred<'a, 'py>(
     hash: u64,
 ) -> Option<DetachedDictReferences<'a, 'py>> {
     unsafe {
-        assert!(!dict_layout_frozen(dict));
+        assert!(!dict_storage_frozen(dict));
         let block = dict_keys(dict);
         let len = crate::object::dict_keys::slots(block);
         if len == 0 {
@@ -3138,6 +3146,19 @@ unsafe fn dict_writable_row(
         };
         Ok(dict_probe_with_hash(py, ptr, key, hash)?
             .filter(|probe| expected.is_none_or(|bits| dict_entries(ptr)[probe.row].value == bits)))
+    }
+}
+
+pub(crate) unsafe fn dict_replace_if_same<'a, 'py>(
+    py: &'a PyToken<'py>,
+    ptr: *mut u8,
+    key: u64,
+    expected: u64,
+    replacement: u64,
+) -> Result<Option<DetachedDictReferences<'a, 'py>>, ()> {
+    unsafe {
+        Ok(dict_writable_row(py, ptr, key, None, Some(expected))?
+            .map(|probe| dict_replace_row(py, ptr, probe.row, replacement)))
     }
 }
 

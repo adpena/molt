@@ -798,6 +798,10 @@ pub enum DemandPhase {
     Protocol,
     Truth,
     ClassSubscription,
+    SubclassCheck,
+    Create,
+    ClassValues,
+    InstanceCheck,
     InitSubclass,
     Descriptor,
     Mutate,
@@ -833,6 +837,10 @@ impl DemandPhase {
         DemandPhase::Protocol,
         DemandPhase::Truth,
         DemandPhase::ClassSubscription,
+        DemandPhase::SubclassCheck,
+        DemandPhase::Create,
+        DemandPhase::ClassValues,
+        DemandPhase::InstanceCheck,
         DemandPhase::InitSubclass,
         DemandPhase::Descriptor,
         DemandPhase::Mutate,
@@ -868,6 +876,10 @@ impl DemandPhase {
             Self::Protocol => "protocol",
             Self::Truth => "truth",
             Self::ClassSubscription => "class_subscription",
+            Self::SubclassCheck => "subclass_check",
+            Self::Create => "create",
+            Self::ClassValues => "class_values",
+            Self::InstanceCheck => "instance_check",
             Self::InitSubclass => "init_subclass",
             Self::Descriptor => "descriptor",
             Self::Mutate => "mutate",
@@ -2667,6 +2679,9 @@ pub fn intrinsic_callable_identity(name: &str) -> Option<PythonIdentity> {
         "molt_importlib_zip_archive_path" => PythonIdentity::INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH,
         "molt_dataclasses_init_globals" => PythonIdentity::INTRINSIC_DATACLASSES_INIT_GLOBALS,
         "molt_namespace_entry_get" => PythonIdentity::INTRINSIC_NAMESPACE_ENTRY_GET,
+        "molt_abc_init" => PythonIdentity::INTRINSIC_ABC_INIT,
+        "molt_abc_register" => PythonIdentity::INTRINSIC_ABC_REGISTER,
+        "molt_abc_subclasscheck" => PythonIdentity::INTRINSIC_ABC_SUBCLASSCHECK,
         "molt_dataclasses_init" => PythonIdentity::INTRINSIC_DATACLASSES_INIT,
         "molt_os_name" => PythonIdentity::INTRINSIC_OS_NAME,
         "molt_module_import" => PythonIdentity::INTRINSIC_MODULE_IMPORT,
@@ -2701,7 +2716,7 @@ pub const ALL_INTRINSIC_CALLABLE_IDENTITIES: IdentityMask = Bits([
     0x1ffe000020000000,
     0x000000000000c000,
     0xa000000000000000,
-    0x0000000000114aab,
+    0x0000000003914aab,
 ]);
 
 pub const FEATURE_DEPENDENT_NONE_INTRINSICS: IdentityMask = Bits([
@@ -2855,7 +2870,7 @@ pub const SOURCE_CALLABLE_IDENTITIES: IdentityMask = Bits([
     0x1ffe200022000042,
     0x00104130c000c000,
     0xa000000000000000,
-    0x000000000033ffff,
+    0x0000000003b3ffff,
 ]);
 
 /// An exact builtin whose call has a catalogued result shape
@@ -2937,6 +2952,18 @@ pub fn intrinsic_namespace_entry_read(identity: PythonIdentity) -> Option<(usize
         _ => return None,
     })
 }
+
+/// The exact intrinsic callables that take a class and read one attribute on
+/// each value of its namespace, with that attribute. They call and keep none.
+pub const CLASS_VALUE_READERS: [(PythonIdentity, &str); 1] =
+    [(PythonIdentity::INTRINSIC_ABC_INIT, "__isabstractmethod__")];
+
+/// The exact intrinsic callables that run the subclass protocol of their two
+/// class arguments, and whether they return the second one.
+pub const SUBCLASS_CHECKS: [(PythonIdentity, bool); 2] = [
+    (PythonIdentity::INTRINSIC_ABC_REGISTER, true),
+    (PythonIdentity::INTRINSIC_ABC_SUBCLASSCHECK, false),
+];
 
 /// What an import callable does with its request (`PythonImportBehavior`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

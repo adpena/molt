@@ -757,6 +757,10 @@ fn frozenset_hash_from_member_hashes(
     for member in member_hashes {
         hash ^= shuffle_frozenset_hash(member);
     }
+    finish_unordered_hash(hash, len)
+}
+
+fn finish_unordered_hash(mut hash: Py_uhash_t, len: usize) -> i64 {
     hash ^= (len as Py_uhash_t).wrapping_add(1).wrapping_mul(1927868237);
     hash ^= (hash >> 11) ^ (hash >> 25);
     hash = hash.wrapping_mul(69069).wrapping_add(907133923);
@@ -779,6 +783,34 @@ fn hash_frozenset(_py: &PyToken<'_>, ptr: *mut u8) -> i64 {
             .filter_map(|row| row.hash.map(|stored| stored.get() as Py_uhash_t)),
         unsafe { set_len(ptr) },
     );
+    super::object_set_state(ptr, hash.wrapping_add(1));
+    hash
+}
+
+pub(crate) fn hash_frozendict(py: &PyToken<'_>, ptr: *mut u8) -> i64 {
+    let cached = super::object_state(ptr);
+    if cached != 0 {
+        return cached.wrapping_sub(1);
+    }
+    let Some(_guard) = crate::state::recursion::RecursionGuard::enter_with_message(
+        py,
+        "maximum recursion depth exceeded while hashing a frozendict",
+    ) else {
+        return -1;
+    };
+    let mut hash = 0;
+    let mut index = 0;
+    while let Some(row) = unsafe { dict_next_entry(ptr, &mut index) } {
+        let value = hash_bits_signed(py, row.value);
+        if value == -1 || exception_pending(py) {
+            return -1;
+        }
+        let mut pair = TupleHashAccumulator::new();
+        pair.push(row.hash.expect("live dictionary row").get() as i64);
+        pair.push(value);
+        hash ^= shuffle_frozenset_hash(pair.finish_tuple(2) as Py_uhash_t);
+    }
+    let hash = finish_unordered_hash(hash, unsafe { dict_len(ptr) });
     super::object_set_state(ptr, hash.wrapping_add(1));
     hash
 }
@@ -1053,6 +1085,9 @@ pub(crate) fn hash_bits_signed(_py: &PyToken<'_>, bits: u64) -> i64 {
             }
             if type_id == TYPE_ID_FROZENSET {
                 return hash_frozenset(_py, ptr);
+            }
+            if type_id == TYPE_ID_FROZENDICT {
+                return hash_frozendict(_py, ptr);
             }
             if type_id == crate::TYPE_ID_WEAKREF
                 && object_class_bits(ptr) == builtin_classes(_py).reference_type

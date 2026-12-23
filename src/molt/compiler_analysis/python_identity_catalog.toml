@@ -67,7 +67,12 @@ other = ["BUILTIN_DICT"]
 # visible metadata. `method`: a method call through an attribute of the
 # value; the attribute selection binds the receiver to each selected
 # function's first parameter, and the value escapes only where that
-# binding is incomplete.
+# binding is incomplete. `subclass_check`: the runtime runs the subclass
+# protocol of a class, or gives the class to that of another one.
+# `class_values`: the runtime reads one attribute of each value in the
+# namespace of a class.
+# `create`: `super().__new__` receives the class to make an instance of.
+# `instance_check`: a class pattern asks a class about its subject.
 [demand_phase]
 phases = [
     "read",
@@ -83,6 +88,10 @@ phases = [
     "protocol",
     "truth",
     "class_subscription",
+    "subclass_check",
+    "create",
+    "class_values",
+    "instance_check",
     "init_subclass",
     "descriptor",
     "mutate",
@@ -384,6 +393,9 @@ TYPE_DELATTR = 211
 INTRINSIC_OPERATOR_METHODCALLER_TYPE = 212
 OPERATOR_METHODCALLER = 213
 OPERATOR_MODULE = 214
+INTRINSIC_ABC_INIT = 215
+INTRINSIC_ABC_REGISTER = 216
+INTRINSIC_ABC_SUBCLASSCHECK = 217
 
 # The attributes whose write changes an instance's type or a closure cell's
 # contents. A computed member store whose name may spell one writes that
@@ -573,6 +585,27 @@ attribute_read = { argument = 0, member = "__dict__" }
 name = "molt_namespace_entry_get"
 identity = "INTRINSIC_NAMESPACE_ENTRY_GET"
 namespace_entry_read = { owner = 0, name = 1, missing = 2 }
+
+# Creation of an abstract class reads this one attribute on each value of the
+# class namespace, and on each value an inherited abstract name selects. It
+# neither calls nor keeps the values. The read runs a descriptor of that name.
+[[intrinsic_callable]]
+name = "molt_abc_init"
+identity = "INTRINSIC_ABC_INIT"
+class_value_read = "__isabstractmethod__"
+
+# These entries run the subclass protocol of two classes: `__subclasscheck__`
+# of a metaclass and `__subclasshook__`, each with the other class. Both keep
+# the classes only weakly. The facet names the result.
+[[intrinsic_callable]]
+name = "molt_abc_register"
+identity = "INTRINSIC_ABC_REGISTER"
+subclass_check = "SUBCLASS"
+
+[[intrinsic_callable]]
+name = "molt_abc_subclasscheck"
+identity = "INTRINSIC_ABC_SUBCLASSCHECK"
+subclass_check = "ANSWER"
 
 [[intrinsic_callable]]
 name = "molt_dataclasses_init"

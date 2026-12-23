@@ -139,6 +139,8 @@ class IntrinsicCallable:
     attribute_read: tuple[int, str] | None = None
     native_initializer: str | None = None
     namespace_entry_read: tuple[int, int, int] | None = None
+    class_value_read: str | None = None
+    subclass_check: str | None = None
     none_without_feature: str | None = None
     result_identity: str | None = None
     iterator_payload: IteratorPayload | None = None
@@ -694,6 +696,8 @@ def load_schema(
             {"name", "identity", "acquisition"},
             {"name", "identity", "attribute_read"},
             {"name", "identity", "namespace_entry_read"},
+            {"name", "identity", "class_value_read"},
+            {"name", "identity", "subclass_check"},
             {"name", "identity", "none_without_feature"},
             {"name", "identity", "native_initializer"},
             {"name", "identity"},
@@ -808,6 +812,17 @@ def load_schema(
                     "namespace entry read maps three distinct manifest parameters"
                 )
             namespace_entry_read = positions
+        class_value_read = row.get("class_value_read")
+        if class_value_read is not None:
+            class_value_read = _name(class_value_read, "class value attribute")
+            if producer.arity != 1:
+                raise SchemaError("class value reader takes exactly the class")
+        subclass_check = row.get("subclass_check")
+        if subclass_check is not None:
+            if subclass_check not in {"SUBCLASS", "ANSWER"}:
+                raise SchemaError("subclass check names its result")
+            if producer.arity != 2:
+                raise SchemaError("subclass check takes exactly two classes")
         native_initializer = row.get("native_initializer")
         if native_initializer is not None:
             _reference(native_initializer, set(raw_initializers), "native initializer")
@@ -881,6 +896,8 @@ def load_schema(
                 attribute_read,
                 native_initializer,
                 namespace_entry_read,
+                class_value_read,
+                subclass_check,
                 missing_feature,
                 result_identity,
                 iterator_payload,
@@ -2183,6 +2200,29 @@ def render_discovery_rust(schema: Schema) -> str:
         if row.namespace_entry_read is not None
     )
     lines.append("        _ => return None,\n    })\n}\n")
+    readers = [row for row in schema.intrinsic_callables if row.class_value_read]
+    lines.append(
+        "\n/// The exact intrinsic callables that take a class and read one attribute on\n"
+        "/// each value of its namespace, with that attribute. They call and keep none.\n"
+        f"pub const CLASS_VALUE_READERS: [(PythonIdentity, &str); {len(readers)}] = [\n"
+    )
+    lines.extend(
+        f"    (PythonIdentity::{row.identity}, {json.dumps(row.class_value_read)}),\n"
+        for row in readers
+    )
+    lines.append("];\n")
+    checks = [row for row in schema.intrinsic_callables if row.subclass_check]
+    lines.append(
+        "\n/// The exact intrinsic callables that run the subclass protocol of their two\n"
+        "/// class arguments, and whether they return the second one.\n"
+        f"pub const SUBCLASS_CHECKS: [(PythonIdentity, bool); {len(checks)}] = [\n"
+    )
+    lines.extend(
+        f"    (PythonIdentity::{row.identity}, "
+        f"{str(row.subclass_check == 'SUBCLASS').lower()}),\n"
+        for row in checks
+    )
+    lines.append("];\n")
     lines.append(
         "\n/// What an import callable does with its request (`PythonImportBehavior`).\n"
         "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum ImportBehavior {\n"

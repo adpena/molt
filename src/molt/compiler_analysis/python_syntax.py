@@ -37,7 +37,7 @@ _LAZY_IMPORTS = PythonSyntaxDelta(
     PythonSyntaxFamily.LAZY_IMPORTS,
     (3, 15),
     "https://peps.python.org/pep-0810/",
-    "unsupported",
+    "minimum-version-gated",
     ("tests/cli/test_cli_target_python.py", "tests/test_python_binding_flow.py"),
 )
 PYTHON_SYNTAX_DELTAS = (_COMPREHENSION_UNPACKING, _LAZY_IMPORTS)
@@ -51,40 +51,65 @@ PYTHON_SYNTAX_NODE_TYPES = (
 )
 
 
-def require_python_syntax_target(
-    node: ast.ListComp
+_SyntaxNode = (
+    ast.ListComp
     | ast.SetComp
     | ast.DictComp
     | ast.GeneratorExp
     | ast.Import
-    | ast.ImportFrom,
-    target_python: tuple[int, int],
-    *,
-    filename: str | None = None,
+    | ast.ImportFrom
+)
+
+
+def _syntax_error(node: _SyntaxNode, filename: str | None, message: str) -> SyntaxError:
+    end = getattr(node, "end_col_offset", None)
+    return SyntaxError(
+        message,
+        (
+            filename,
+            getattr(node, "lineno", 1),
+            getattr(node, "col_offset", 0) + 1,
+            None,
+            getattr(node, "end_lineno", None),
+            end + 1 if end is not None else None,
+        ),
+    )
+
+
+def require_eager_python_syntax(
+    node: _SyntaxNode, target_python: tuple[int, int]
 ) -> None:
+    """An eager consumer must never turn first use into an import at declaration."""
+    if (
+        require_python_syntax_target(node, target_python)
+        is PythonSyntaxFamily.LAZY_IMPORTS
+    ):
+        raise _syntax_error(
+            node, None, "lazy imports (PEP 810) require Rust ownership of the module"
+        )
+
+
+def require_python_syntax_target(
+    node: _SyntaxNode, target_python: tuple[int, int], *, filename: str | None = None
+) -> PythonSyntaxFamily | None:
     if isinstance(node, (ast.Import, ast.ImportFrom)):
-        # Pinned v3.15.0 ASDL adds optional integer is_lazy to both statements.
-        # Refuse before analysis can silently manufacture eager import facts.
         lazy = getattr(node, "is_lazy", None)
         if lazy is not None and (type(lazy) not in (bool, int) or lazy not in (0, 1)):
-            raise SyntaxError("invalid import is_lazy metadata")
+            raise _syntax_error(node, filename, "invalid import is_lazy metadata")
         if not lazy:
-            return
-        minimum = ".".join(map(str, _LAZY_IMPORTS.minimum_version))
-        message = (
-            f"lazy imports require Python {minimum} or newer (PEP 810)"
-            if target_python < _LAZY_IMPORTS.minimum_version
-            else "lazy imports (PEP 810) are not implemented; eager execution is refused"
-        )
-        raise SyntaxError(
-            message,
-            (
+            return None
+        if isinstance(node, ast.ImportFrom) and any(
+            alias.name == "*" for alias in node.names
+        ):
+            raise _syntax_error(node, filename, "lazy from ... import * is not allowed")
+        if target_python < _LAZY_IMPORTS.minimum_version:
+            minimum = ".".join(map(str, _LAZY_IMPORTS.minimum_version))
+            raise _syntax_error(
+                node,
                 filename,
-                getattr(node, "lineno", 1),
-                getattr(node, "col_offset", 0) + 1,
-                None,
-            ),
-        )
+                f"lazy imports require Python {minimum} or newer (PEP 810)",
+            )
+        return _LAZY_IMPORTS.family
     expanded = (
         node.value is None
         if isinstance(node, ast.DictComp)
@@ -96,12 +121,5 @@ def require_python_syntax_target(
             if isinstance(node, ast.DictComp)
             else "iterable unpacking cannot be used in comprehension"
         )
-        raise SyntaxError(
-            message,
-            (
-                filename,
-                getattr(node, "lineno", 1),
-                getattr(node, "col_offset", 0) + 1,
-                None,
-            ),
-        )
+        raise _syntax_error(node, filename, message)
+    return _COMPREHENSION_UNPACKING.family if expanded else None

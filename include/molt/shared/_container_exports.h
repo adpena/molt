@@ -5,6 +5,9 @@
 extern PyObject *PyDictProxy_New (PyObject *mapping);
 extern int PyDict_Check (PyObject *op);
 extern int PyDict_CheckExact(PyObject *op);
+extern int PyFrozenDict_Check(PyObject *op);
+extern int PyFrozenDict_CheckExact(PyObject *op);
+extern PyObject *PyFrozenDict_New(PyObject *iterable);
 extern void PyDict_Clear (PyObject *op);
 extern int PyDict_Contains (PyObject *op, PyObject *key);
 extern int PyDict_ContainsString(PyObject *op, const char *key);
@@ -68,6 +71,7 @@ extern int PySlice_Unpack(PyObject *slice, Py_ssize_t *start, Py_ssize_t *stop, 
 extern PyObject *_PyDict_GetItem_KnownHash(PyObject *op, PyObject *key, Py_hash_t hash);
 extern PyObject *_PyDict_NewPresized (Py_ssize_t minused);
 PyAPI_DATA(PyTypeObject) PyDict_Type;
+PyAPI_DATA(PyTypeObject) PyFrozenDict_Type;
 PyAPI_DATA(PyTypeObject) PySet_Type;
 PyAPI_DATA(PyTypeObject) PyFrozenSet_Type;
 PyAPI_DATA(PyTypeObject) PySlice_Type;
@@ -76,6 +80,9 @@ PyAPI_DATA(PyTypeObject) PySlice_Type;
 #define PyDictProxy_New ((PyObject * (*)(PyObject *))_molt_host_abi_symbol("PyDictProxy_New"))
 #define PyDict_Check ((int (*)(PyObject *))_molt_host_abi_symbol("PyDict_Check"))
 #define PyDict_CheckExact ((int (*)(PyObject *))_molt_host_abi_symbol("PyDict_CheckExact"))
+#define PyFrozenDict_Check ((int (*)(PyObject *))_molt_host_abi_symbol("PyFrozenDict_Check"))
+#define PyFrozenDict_CheckExact ((int (*)(PyObject *))_molt_host_abi_symbol("PyFrozenDict_CheckExact"))
+#define PyFrozenDict_New ((PyObject * (*)(PyObject *))_molt_host_abi_symbol("PyFrozenDict_New"))
 #define PyDict_Clear ((void (*)(PyObject *))_molt_host_abi_symbol("PyDict_Clear"))
 #define PyDict_Contains ((int (*)(PyObject *, PyObject *))_molt_host_abi_symbol("PyDict_Contains"))
 #define PyDict_ContainsString ((int (*)(PyObject *, const char *))_molt_host_abi_symbol("PyDict_ContainsString"))
@@ -139,11 +146,14 @@ PyAPI_DATA(PyTypeObject) PySlice_Type;
 #define _PyDict_GetItem_KnownHash ((PyObject * (*)(PyObject *, PyObject *, Py_hash_t))_molt_host_abi_symbol("_PyDict_GetItem_KnownHash"))
 #define _PyDict_NewPresized ((PyObject * (*)(Py_ssize_t))_molt_host_abi_symbol("_PyDict_NewPresized"))
 #define PyDict_Type (*(PyTypeObject *)_molt_host_abi_symbol("PyDict_Type"))
+#define PyFrozenDict_Type (*(PyTypeObject *)_molt_host_abi_symbol("PyFrozenDict_Type"))
 #define PySet_Type (*(PyTypeObject *)_molt_host_abi_symbol("PySet_Type"))
 #define PyFrozenSet_Type (*(PyTypeObject *)_molt_host_abi_symbol("PyFrozenSet_Type"))
 #define PySlice_Type (*(PyTypeObject *)_molt_host_abi_symbol("PySlice_Type"))
 #endif
 
+#define PyAnyDict_Check(op) (PyDict_Check((PyObject *)(op)) || PyFrozenDict_Check((PyObject *)(op)))
+#define PyAnyDict_CheckExact(op) (PyDict_CheckExact((PyObject *)(op)) || PyFrozenDict_CheckExact((PyObject *)(op)))
 #define PyDict_GET_SIZE(op) PyDict_Size((PyObject *)(op))
 #define PySet_GET_SIZE(op) PySet_Size((PyObject *)(op))
 #define PyAnySet_Check(op) (PySet_Check((PyObject *)(op)) || PyFrozenSet_Check((PyObject *)(op)))

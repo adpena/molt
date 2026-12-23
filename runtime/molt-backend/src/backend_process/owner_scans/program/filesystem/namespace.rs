@@ -15,18 +15,18 @@ use molt_discovery::namespace_graph::{
     GraphWrites, ImportKey, ImportRedirects, ImportWriter, NamespacePremise, PremiseInputs, Writer,
     canonical_member_writes_of,
 };
-use molt_discovery::namespace_summary::{StringBound, WriteConstruct, WriteRow};
+use molt_discovery::namespace_summary::{StringBound, WriteConstruct, WriteRow, WriteSite};
 use molt_discovery::string_set::SetPremises;
 use molt_python_identity::PythonMember;
 
 // Source slots can be sparse after edits. Within one source the scan
 // owns a dense, immutable row order for the entire discovery revision.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 enum Reach {
     #[default]
     Dormant,
     Reached,
-    WritableEscape,
+    WritableEscape(BTreeSet<Option<Box<str>>>),
 }
 
 #[derive(Default)]
@@ -92,15 +92,19 @@ impl ReachedWrites {
                                     // An escape is a write only where `close`
                                     // writes its shadow: the demand proved the
                                     // escaped operand reaches a member write.
-                                    WriteConstruct::ModuleEscape
-                                        if !matches!(reach, Reach::WritableEscape) =>
-                                    {
-                                        false
-                                    }
+                                    WriteConstruct::ModuleEscape => match reach {
+                                        Reach::WritableEscape(keys) => {
+                                            row.module.is_some()
+                                                && keys.iter().any(|key| {
+                                                    imports(row.module.as_deref(), key.as_deref())
+                                                })
+                                        }
+                                        _ => false,
+                                    },
                                     WriteConstruct::Attribute
                                     | WriteConstruct::Setattr
                                     | WriteConstruct::Namespace
-                                    | WriteConstruct::ModuleEscape => {
+                                    | WriteConstruct::Forward { .. } => {
                                         row.module.is_some()
                                             && imports(
                                                 row.module.as_deref(),
@@ -119,6 +123,29 @@ impl ReachedWrites {
     }
 }
 
+/// A certified import bypasses its handlers, including their type tests.
+/// A wider premise can revoke that certificate on the next solve. Only
+/// dormant writes may be excluded, so a later proof never erases history.
+fn bypassed(input: &super::super::Input, operation: Option<molt_discovery::NodeId>) -> bool {
+    let approved = input.callback.successful_imports();
+    if approved.is_empty() {
+        return false;
+    }
+    let tree = input.source.tree();
+    let mut current = operation;
+    while let Some(node) = current {
+        current = tree.parent(node);
+        if matches!(tree.node(node), molt_discovery::Node::ExceptHandler { .. })
+            && super::qualified::suites(input)
+                .iter()
+                .any(|suite| Some(suite.statement) == current && approved.contains(&suite.dispatch))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Evaluate the current source slots before planning any dormant body.
 /// The queue has drained, so no initializer still borrows an input. A
 /// previous revision shares immutable syntax, never the mutable policy.
@@ -127,6 +154,7 @@ pub(super) fn close(
     roots: &BTreeMap<SupportRole, BTreeSet<ModuleId>>,
     reached: &mut ReachedWrites,
     answer: Option<&SettledProgram>,
+    profile: Option<&molt_ir::backend_environment::ProfileStream>,
 ) -> Result<Option<ImportRedirects>, String> {
     let sources = &stage.sources;
     let resolve = |name: &str| sources.get(name).map(|source| source.input.id);
@@ -169,7 +197,9 @@ pub(super) fn close(
                     module: Some(target.into()),
                     name,
                     line: mutation.site.line,
-                    source_site: Some(mutation.site),
+                    operation: None,
+                    stores_boolean: false,
+                    site: Some(WriteSite::Mapping(mutation.site)),
                     construct: WriteConstruct::Namespace,
                     source_owner: None,
                     key_bound: None,
@@ -200,19 +230,42 @@ pub(super) fn close(
             for (row, reach) in rows.iter().zip(seen.iter_mut()) {
                 if module.is_some() && row.source_owner.is_none_or(|owner| owners.contains(&owner))
                 {
+                    if matches!(reach, Reach::Dormant) && bypassed(input, row.operation) {
+                        continue;
+                    }
+                    // Only an agreed observation of this exact positional
+                    // operand can discharge a lexical mapping forward.
+                    if matches!(reach, Reach::Dormant)
+                        && let WriteConstruct::Forward { position: 0 } = row.construct
+                        && let Some(WriteSite::Mapping(call)) = row.site
+                        && program
+                            .demand()
+                            .observed_mappings
+                            .contains(&(input.id, call))
+                    {
+                        continue;
+                    }
                     if matches!(reach, Reach::Dormant) {
                         *reach = Reach::Reached;
                     }
                     if matches!(
                         row.construct,
                         WriteConstruct::ModuleEscape | WriteConstruct::OwnModuleEscape
-                    ) && row.borrowed_if.iter().any(|&(call, position)| {
-                        program
-                            .demand()
-                            .member_write_operands
-                            .contains(&(input.id, call, position))
-                    }) {
-                        *reach = Reach::WritableEscape;
+                    ) {
+                        for &(call, position) in &row.borrowed_if {
+                            if let Some(names) = program
+                                .demand()
+                                .member_write_operands
+                                .get(&(input.id, call, position))
+                            {
+                                match reach {
+                                    Reach::WritableEscape(keys) => {
+                                        keys.extend(names.iter().cloned())
+                                    }
+                                    _ => *reach = Reach::WritableEscape(names.clone()),
+                                }
+                            }
+                        }
                     }
                 }
                 // A wider scan may lose the path that exposed this writer.
@@ -222,20 +275,22 @@ pub(super) fn close(
                     continue;
                 }
                 writes.add((&input.name, &input.id), row, resolve);
-                if matches!(reach, Reach::WritableEscape) {
-                    let shadow = WriteRow {
-                        module: if matches!(row.construct, WriteConstruct::OwnModuleEscape) {
-                            Some(input.name.as_str().into())
-                        } else {
-                            row.module.clone()
-                        },
-                        name: None,
-                        construct: WriteConstruct::Setattr,
-                        borrowed_if: Vec::new(),
-                        name_premises: None,
-                        ..row.clone()
-                    };
-                    writes.add((&input.name, &input.id), &shadow, resolve);
+                if let Reach::WritableEscape(names) = reach {
+                    for name in names.iter() {
+                        let shadow = WriteRow {
+                            module: if matches!(row.construct, WriteConstruct::OwnModuleEscape) {
+                                Some(input.name.as_str().into())
+                            } else {
+                                row.module.clone()
+                            },
+                            name: name.clone(),
+                            construct: WriteConstruct::Setattr,
+                            borrowed_if: Vec::new(),
+                            name_premises: None,
+                            ..row.clone()
+                        };
+                        writes.add((&input.name, &input.id), &shadow, resolve);
+                    }
                 }
             }
         }
@@ -290,9 +345,18 @@ pub(super) fn close(
     // A definition whose value escapes or is exposed to code the solver
     // cannot follow may run under any activation.
     let mut opaque: BTreeMap<ModuleId, BTreeSet<SourceKey>> = BTreeMap::new();
+    // Code the solver cannot follow may hold an exposed class and store on
+    // it through any receiver.
+    let mut replaced: BTreeMap<ModuleId, BTreeSet<SourceKey>> = BTreeMap::new();
+    let stores_hook = writes.stores_creation_hook(native_code);
     if let Some(program) = answer {
         for (&id, facts) in &program.demand().receivers {
             opaque.entry(id).or_default().extend(&facts.exposed_classes);
+            let row = replaced.entry(id).or_default();
+            row.extend(&facts.replaced_hooks);
+            if stores_hook {
+                row.extend(&facts.exposed_classes);
+            }
         }
         for demand in &program.demand().open_demands {
             if matches!(demand.phase, DemandPhase::Escape | DemandPhase::Expose)
@@ -308,6 +372,7 @@ pub(super) fn close(
         }
     }
     let none = BTreeSet::new();
+    let mut readers = Vec::new();
     let mut changed = false;
     let mut redirects = writes.redirects().clone();
     for (name, source) in &mut stage.sources {
@@ -329,6 +394,7 @@ pub(super) fn close(
                 opaque_activation_sources: (!top(name)
                     .is_some_and(|top| native_packages.contains(&top)))
                 .then(|| opaque.remove(&id).unwrap_or_default().into_iter().collect()),
+                replaced_hooks: replaced.remove(&id).into_iter().flatten().collect(),
                 native_code,
             },
         );
@@ -338,24 +404,38 @@ pub(super) fn close(
         premise.namespace_reflected |= roots
             .get(&SupportRole::Explicit)
             .is_some_and(|external| external.contains(&id));
+        if !input.callback.successful_imports().is_empty() {
+            readers.push(name.clone());
+        }
         if input.premise.admit(premise) {
+            let held = input.callback.successful_imports().to_vec();
             changed = true;
             input.callback = CallbackWritable::from_spelled_premise(
                 &input.source.table().names,
                 input.premise.foreign_writes.as_deref(),
                 None,
                 input.namespace.own_writes.as_deref(),
-            );
+            )
+            .with_initializer_writes(
+                &input.source.table().names,
+                &input.namespace.initializer_writes,
+            )
+            .with_frame_locals_writer(input.premise.frame_locals_writer.is_some())
+            .with_replaced_hooks(&input.premise.replaced_hooks);
+            input.callback.set_successful_imports(held);
         }
         let namespace = &input.namespace;
         if namespace.own_writes.is_none() {
-            redirects.spec_writers.insert((
-                Some(name.as_str().into()),
-                ImportWriter {
-                    site: format!("{name}:{}", namespace.own_namespace_line.max(1)),
-                    construct: "write to an unknown global".into(),
-                },
-            ));
+            redirects.spec_writers.insert(
+                (
+                    Some(name.as_str().into()),
+                    ImportWriter {
+                        site: format!("{name}:{}", namespace.own_namespace_line.max(1)),
+                        construct: "write to an unknown global".into(),
+                    },
+                ),
+                molt_discovery::namespace_graph::SpecEffect::Unknown,
+            );
         }
     }
     if native_code {
@@ -366,6 +446,7 @@ pub(super) fn close(
             .insert((ImportKey::Unbounded, native.clone(), Vec::new()));
         redirects.import_hook_writers.insert(native);
     }
+    changed |= super::qualified::update(stage, readers, &redirects, false, profile)?;
     Ok((!changed).then_some(redirects))
 }
 
@@ -477,7 +558,7 @@ pub(super) fn wire_redirects(redirects: &ImportRedirects) -> wire::ProgramImport
             .collect(),
         spec_writers: redirects
             .spec_writers
-            .iter()
+            .keys()
             .map(|(module, w)| wire::ProgramSpecWriter {
                 module: module.as_deref().map(str::to_owned),
                 writer: writer(w),

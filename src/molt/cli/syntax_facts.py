@@ -52,6 +52,7 @@ from molt.backend_protocol_generated import (
     ProgramInitializerBody,
     ProgramInitializerResult,
     ProgramInitializers,
+    ProgramModuleRefusal,
     ProgramFilesystemInputs,
     ProgramSourceAssessment,
     ProgramUndiagnosedSource,
@@ -521,6 +522,12 @@ class SyntaxFactsStats:
     )
     # Builtin loads whose binding a writer reaches: (module, name, writer).
     builtin_refusals: list[tuple[str, str, str]] = field(default_factory=list)
+    # Whole modules the Rust lowering initializes, and those it refused with
+    # the first refusal. A refused module keeps its transitional lowering.
+    initializers_owned: int = 0
+    initializer_refusals: list[tuple[str, ProgramModuleRefusal]] = field(
+        default_factory=list
+    )
 
     def payload(self) -> dict[str, object]:
         return {
@@ -552,6 +559,20 @@ class SyntaxFactsStats:
                 for module, name, writer in self.builtin_refusals
             ],
             **self._source_body_refusals(),
+            **self._initializer_refusals(),
+        }
+
+    def _initializer_refusals(self) -> dict[str, object]:
+        by_reason: dict[str, int] = {}
+        for _, refusal in self.initializer_refusals:
+            by_reason[refusal.reason] = by_reason.get(refusal.reason, 0) + 1
+        return {
+            "initializers_owned": self.initializers_owned,
+            "initializer_refusals": [
+                {"module": module, "reason": refusal.reason, "line": refusal.line}
+                for module, refusal in self.initializer_refusals
+            ],
+            "initializer_refusals_by_reason": dict(sorted(by_reason.items())),
         }
 
     def _source_body_refusals(self) -> dict[str, object]:
@@ -584,37 +605,21 @@ def _source_key(site: SourceKey) -> PythonSourceKey:
     return (site.line, site.col, site.end_line, site.end_col, site.kind)
 
 
+def _namespace_fields(value: object) -> object:
+    """Read positional cache fields in generated protocol order, including nested rows."""
+    if isinstance(value, msgspec.Struct):
+        value = msgspec.structs.astuple(value)
+    if isinstance(value, tuple):
+        return [_namespace_fields(field) for field in value]
+    return value
+
+
 def _decode_namespace(facts: NamespaceSummaryFacts) -> PythonNamespaceSummary:
     """Decode the Rust summary into the domain type through its one validator."""
     return PythonNamespaceSummary(
         None if facts.own_names is None else frozenset(facts.own_names),
         tuple(
-            decode_python_namespace_write(
-                [
-                    row.module,
-                    row.name,
-                    row.construct,
-                    row.line,
-                    _source_key(row.source_owner) if row.source_owner else None,
-                    _source_key(row.source_site) if row.source_site else None,
-                    None
-                    if row.key_bound is None
-                    else [
-                        row.key_bound.prefix,
-                        row.key_bound.suffix,
-                        row.key_bound.minimum,
-                    ],
-                    list(row.initialized),
-                    _source_key(row.key_source) if row.key_source else None,
-                    [
-                        [_source_key(item.call), item.position]
-                        for item in row.borrowed_if
-                    ],
-                    None
-                    if row.name_premises is None
-                    else [row.name_premises.local, list(row.name_premises.builtins)],
-                ]
-            )
+            decode_python_namespace_write(_namespace_fields(row))
             for row in facts.foreign_writes
         ),
         facts.own_reflection_line,
@@ -645,7 +650,6 @@ def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
         ),
         names.has_star_import,
         names.needs_body_publication,
-        names.initializer,
         _decode_publications(names.publications),
     )
 
@@ -1227,7 +1231,14 @@ class SyntaxFactsTable:
                 raise SyntaxFactsError(
                     "the compiler published an unrelated initializer"
                 )
+            if row.refusal is not None and row.bodies:
+                raise SyntaxFactsError("a refused initializer published bodies")
             seen.add(module)
+            if materialize is None:
+                if row.refusal is None:
+                    self.stats.initializers_owned += 1
+                else:
+                    self.stats.initializer_refusals.append((module, row.refusal))
         return store, published
 
     def publish_callables(

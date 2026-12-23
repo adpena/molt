@@ -5178,6 +5178,16 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_importlib_lazy_import",
+        arity: 5,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_importlib_lazy_statement",
+        arity: 5,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_importlib_load_module_from_spec",
         arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -6155,6 +6165,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_keyword_lists",
         arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_lazy_import_resolve",
+        arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -10378,6 +10393,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_sys_get_lazy_imports_filter",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_sys_getdefaultencoding",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -10448,6 +10468,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_sys_lazy_modules",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_sys_maxsize",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -10484,6 +10509,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_sys_set_int_max_str_digits",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_sys_set_lazy_imports_filter",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -19959,6 +19989,14 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_import_transaction__molt_context_b975588d9db84349",
         },
+        "molt_importlib_lazy_import" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_lazy_import__molt_context_b975588d9db84349",
+        },
+        "molt_importlib_lazy_statement" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_lazy_statement__molt_context_b975588d9db84349",
+        },
         "molt_importlib_load_module_from_spec" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_load_module_from_spec__molt_context_b975588d9db84349",
@@ -21206,6 +21244,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_keyword_lists" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_keyword_lists__molt_context_b975588d9db84349",
+        },
+        "molt_lazy_import_resolve" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_lazy_import_resolve__molt_context_b975588d9db84349",
         },
         "molt_le" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -26071,6 +26113,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_sys_get_int_max_str_digits__molt_context_b975588d9db84349",
         },
+        "molt_sys_get_lazy_imports_filter" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_sys_get_lazy_imports_filter__molt_context_b975588d9db84349",
+        },
         "molt_sys_getdefaultencoding" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_sys_getdefaultencoding__molt_context_b975588d9db84349",
@@ -26127,6 +26173,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_sys_is_finalizing__molt_context_b975588d9db84349",
         },
+        "molt_sys_lazy_modules" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_sys_lazy_modules__molt_context_b975588d9db84349",
+        },
         "molt_sys_maxsize" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_sys_maxsize__molt_context_b975588d9db84349",
@@ -26158,6 +26208,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_sys_set_int_max_str_digits" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_sys_set_int_max_str_digits__molt_context_b975588d9db84349",
+        },
+        "molt_sys_set_lazy_imports_filter" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_sys_set_lazy_imports_filter__molt_context_b975588d9db84349",
         },
         "molt_sys_set_version_info" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

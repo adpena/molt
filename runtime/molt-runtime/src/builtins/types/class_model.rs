@@ -495,8 +495,7 @@ pub(crate) fn molt_type_new_attached_body(
         if !unsafe {
             dict_update_apply(
                 _py,
-                copied_namespace,
-                dict_update_set_in_place,
+                crate::DictUpdateTarget::Storage(copied_namespace),
                 namespace_bits,
             )
         } {

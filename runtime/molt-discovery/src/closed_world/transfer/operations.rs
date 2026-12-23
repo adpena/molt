@@ -613,11 +613,9 @@ impl<'a> Evaluator<'a> {
             let decorator = self.expression(results, expression);
             let mut wrappers = Vec::new();
             if function {
-                // A decorator that is not a proven wrapper receives the
-                // function as an argument to unknown code, and may still be
-                // `classmethod` or `staticmethod`: its successful builtin path
-                // publishes a descriptor that holds the function
-                // (`_possible_function_wrappers`).
+                // An unknown decorator may call the function immediately.
+                // A source decorator receives it through the application
+                // row below. Its body decides whether to call or hold it.
                 let data = results.get(subject);
                 let escaped: Vec<Deferred> = results
                     .keys(data.exposed_source_origins)
@@ -628,7 +626,18 @@ impl<'a> Evaluator<'a> {
                         argument_call: None,
                     })
                     .collect();
-                self.record_operation(definition, escaped);
+                if let Some(group) = GuardedRows::activation_group(results, decorator) {
+                    self.guarded_rows
+                        .entry(definition)
+                        .or_default()
+                        .push(GuardedRows {
+                            group,
+                            opaque: escaped,
+                            owned: Vec::new(),
+                        });
+                } else {
+                    self.record_operation(definition, escaped);
+                }
                 let origins = results.keys(results.get(subject).source_origins).to_vec();
                 for (identity, kind) in [
                     (
@@ -671,10 +680,7 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             callees.sort();
-            let site = SourceKey {
-                kind: SourceKind::DecoratorApply,
-                ..self.tree.source_key(expression)
-            };
+            let site = decorator_application(self.tree, expression);
             let data = results.get(subject);
             let mut direct = results.keys(data.source_origins).to_vec();
             let mut exposed = results.keys(data.exposed_source_origins).to_vec();
@@ -686,6 +692,7 @@ impl<'a> Evaluator<'a> {
                 intrinsic_result: IdentityMask::EMPTY,
                 arguments: vec![(Some(Selector::Position(0)), direct, exposed)],
                 argument_strings: vec![None],
+                imported_arguments: Vec::new(),
                 bound_update_keys: None,
                 unbound_update_keys: None,
                 dispatch: CallDispatch::Open,
@@ -762,9 +769,17 @@ impl<'a> Evaluator<'a> {
             return;
         };
         if let Some(call) = self.source_call_row(results, node, callee, args, keywords, arguments) {
+            let supers = match tree.node(*func) {
+                Node::Attribute { value, .. } => self
+                    .supers
+                    .get(&tree.source_key(*value))
+                    .cloned()
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
             self.member_calls
                 .entry(call.owner)
-                .or_insert_with(|| attr.clone());
+                .or_insert_with(|| (attr.clone(), tree.source_key(*func), supers));
             publish_call(&mut self.member_call_rows, call);
         }
     }
@@ -828,6 +843,7 @@ impl<'a> Evaluator<'a> {
                     Node::Keyword { value, .. } => *value,
                     _ => keyword,
                 }));
+        let mut imported_arguments = Vec::new();
         for ((selector, argument), fact) in selectors.zip(nodes).zip(arguments) {
             let data = results.get(fact.result);
             let mut direct = results.keys(data.source_origins).to_vec();
@@ -850,6 +866,12 @@ impl<'a> Evaluator<'a> {
             for keys in [&mut direct, &mut exposed] {
                 keys.sort();
                 keys.dedup();
+            }
+            if !direct.is_empty()
+                && direct.iter().all(|key| key.kind == SourceKind::Alias)
+                && self.import_operand(results, argument, &direct)
+            {
+                imported_arguments.push(call_arguments.len());
             }
             call_arguments.push((selector, direct, exposed));
         }
@@ -897,6 +919,7 @@ impl<'a> Evaluator<'a> {
             intrinsic_result: self.intrinsic_acquisition(results, args, keywords, arguments),
             arguments: call_arguments,
             argument_strings: strings,
+            imported_arguments,
             bound_update_keys: literal_mapping_update_keys(tree, node, false),
             unbound_update_keys: literal_mapping_update_keys(tree, node, true),
             dispatch,
@@ -907,8 +930,8 @@ impl<'a> Evaluator<'a> {
 
     /// `setattr(owner, "name", value)` through the exact builtin
     /// (`_call_semantics`): it mutates the owner's sources and, for a
-    /// literal member and a callee with no source origins, writes that
-    /// member on an exposed owner (`_member_store_demand`); an unknown
+    /// closed set of names and a callee with no source origins, writes those
+    /// members on an exposed owner (`_member_store_demand`); an unknown
     /// member may shadow any class attribute, so the owner's contents escape.
     pub(super) fn setattr_store(
         &mut self,
@@ -932,19 +955,24 @@ impl<'a> Evaluator<'a> {
                 argument_call: None,
             })
             .collect();
-        let member = args.get(1).and_then(|&name| match self.tree.node(name) {
-            Node::Constant {
-                value: crate::tree::Constant::Str(text),
-            } => text.as_utf8().map(Box::from),
-            _ => None,
-        });
+        let members = arguments
+            .get(1)
+            .filter(|_| {
+                args.len() > 1
+                    && !args[..2]
+                        .iter()
+                        .any(|&arg| matches!(self.tree.node(arg), Node::Starred { .. }))
+            })
+            .and_then(|name| closed_names(results, self.callback, name.result));
         let exposed = results.keys(data.exposed_source_origins).to_vec();
         let source_callee = results.get(callee.result).source_origins != results.empty_keys;
-        match member {
-            Some(member) if !source_callee => {
+        match members {
+            Some(members) if !source_callee => {
                 if !exposed.is_empty() {
                     let site = self.tree.source_key(node);
-                    publish_attribute(&mut self.attributes, site, &member, &exposed);
+                    for member in &members.names {
+                        publish_attribute(&mut self.attributes, site, member, &exposed);
+                    }
                     refs.push(Deferred {
                         source: site,
                         phase: DemandPhase::Mutate,
@@ -1026,12 +1054,7 @@ impl<'a> Evaluator<'a> {
             kind: SourceKind::CallMappingValue,
             ..site
         };
-        let key = match results.get(arguments[name].result).value.as_ref() {
-            Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => text
-                .as_utf8()
-                .map(|text| crate::string_set::StringSet::exact(text.into())),
-            _ => None,
-        };
+        let key = closed_names(results, self.callback, arguments[name].result);
         let read = ElementRead {
             source: selected,
             protocol: ElementProtocol::Subscript,
@@ -1084,12 +1107,7 @@ impl<'a> Evaluator<'a> {
             kind: SourceKind::CallMappingValue,
             ..self.tree.source_key(node)
         };
-        let key = match results.get(arguments[1].result).value.as_ref() {
-            Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => text
-                .as_utf8()
-                .map(|text| crate::string_set::StringSet::exact(text.into())),
-            _ => None,
-        };
+        let key = closed_names(results, self.callback, arguments[1].result);
         let origins = results.keys(results.get(owner).source_origins).to_vec();
         let read = ElementRead {
             source: selected,
@@ -1118,6 +1136,42 @@ impl<'a> Evaluator<'a> {
             deferred: Vec::new(),
             projected: true,
         })
+    }
+
+    /// The classes a `super` call searches after: the class whose body
+    /// encloses this `def` for `super()`, or the first operand's source
+    /// origins for `super(C, x)`. Empty for any other shape.
+    pub(super) fn super_classes(
+        &self,
+        results: &Results,
+        args: &[NodeId],
+        keywords: &[NodeId],
+        arguments: &[Fact],
+    ) -> Vec<SourceKey> {
+        use crate::closed_world::scope::ScopeKind;
+        if !keywords.is_empty()
+            || args
+                .iter()
+                .any(|argument| matches!(self.tree.node(*argument), Node::Starred { .. }))
+        {
+            return Vec::new();
+        }
+        match args.len() {
+            0 => {
+                let scopes = &self.table.scopes;
+                if scopes.scope(self.scope).kind != ScopeKind::Function {
+                    return Vec::new();
+                }
+                std::iter::successors(Some(self.scope), |&scope| scopes.scope(scope).parent)
+                    .find(|&scope| scopes.scope(scope).kind == ScopeKind::Class)
+                    .map(|scope| vec![self.tree.source_key(scopes.scope(scope).node)])
+                    .unwrap_or_default()
+            }
+            2 => results
+                .keys(results.get(arguments[0].result).source_origins)
+                .to_vec(),
+            _ => Vec::new(),
+        }
     }
 
     /// `super().name` in a `def` (`_super_receiver_origins`): when the callee
@@ -1178,7 +1232,7 @@ impl<'a> Evaluator<'a> {
 
     /// `getattr`, `hasattr` or `delattr` on an owner (`_call_semantics`).
     ///
-    /// With a known member name, the call selects that member the way
+    /// With a closed set of member names, the call selects each member the way
     /// `obj.member` does: its `Call.attribute` projection publishes the
     /// selection on the owner's origins, an exact `getattr` yields the
     /// member's identities, and every `getattr` value is that projection,
@@ -1225,14 +1279,8 @@ impl<'a> Evaluator<'a> {
         let owners = results
             .keys(results.get(arguments[0].result).source_origins)
             .to_vec();
-        let member = match results.get(arguments[1].result).value.as_ref() {
-            Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(member))) => {
-                member.as_utf8().map(Box::<str>::from)
-            }
-            _ => None,
-        };
-        let member = match member {
-            Some(member) => member,
+        let members = match closed_names(results, self.callback, arguments[1].result) {
+            Some(members) => members.names,
             None => {
                 if !may_getattr {
                     return None;
@@ -1281,10 +1329,12 @@ impl<'a> Evaluator<'a> {
             kind: SourceKind::CallAttribute,
             ..site
         };
-        if may_getattr {
-            self.runtime_method(selected, &member);
+        for member in &members {
+            if may_getattr {
+                self.runtime_method(selected, member);
+            }
+            publish_attribute(&mut self.attributes, selected, member, &owners);
         }
-        publish_attribute(&mut self.attributes, selected, &member, &owners);
         // An exact reflector reads the owner's descriptors and its value is
         // the projection, not a source call.
         let mut effects = if exact {
@@ -1334,7 +1384,9 @@ impl<'a> Evaluator<'a> {
             .deferred
             .push(read_of(selected, DemandPhase::Read));
         let mut identities = match self.point_of(node) {
-            Some(at) if exact => self.member_value(arguments[0].identities, &member, at),
+            Some(at) if exact => members.iter().fold(IdentityMask::EMPTY, |value, member| {
+                value | self.member_value(arguments[0].identities, member, at)
+            }),
             _ => OTHER_IDENTITY,
         };
         let mut result = with_only_origin(results, results.unknown, selected);

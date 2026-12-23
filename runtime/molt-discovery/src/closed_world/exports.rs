@@ -49,18 +49,21 @@ impl ExportUncertainty {
     }
 }
 
-fn literal_names(tree: &Tree, value: NodeId) -> Option<Arc<[Box<str>]>> {
-    let (Node::List { elts, .. } | Node::Tuple { elts, .. }) = tree.node(value) else {
-        return None;
-    };
-    elts.iter()
-        .map(|&element| match tree.node(element) {
-            Node::Constant {
-                value: Constant::Str(name),
-            } => name.as_utf8().map(Box::from),
-            _ => None,
-        })
-        .collect()
+impl SourceAllExports {
+    /// The literal export declaration shared by exit and in-progress reads.
+    pub fn literal_names(tree: &Tree, value: NodeId) -> Option<Arc<[Box<str>]>> {
+        let (Node::List { elts, .. } | Node::Tuple { elts, .. }) = tree.node(value) else {
+            return None;
+        };
+        elts.iter()
+            .map(|&element| match tree.node(element) {
+                Node::Constant {
+                    value: Constant::Str(name),
+                } => name.as_utf8().map(Box::from),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 pub(super) fn project(
@@ -105,7 +108,7 @@ pub(super) fn project(
             _ => None,
         };
         let uncertainty = if let Some(value) = assigned {
-            if !observed && let Some(names) = literal_names(tree, value) {
+            if !observed && let Some(names) = SourceAllExports::literal_names(tree, value) {
                 proof = SourceAllExports::Known(names);
                 continue;
             }

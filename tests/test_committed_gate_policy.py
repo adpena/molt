@@ -7,6 +7,8 @@ reads changes (HF-457); the driver's own tests run only when the driver does.
 
 from __future__ import annotations
 
+from dataclasses import replace
+from functools import cache
 import shlex
 from pathlib import Path, PurePosixPath
 import tomllib
@@ -27,13 +29,24 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 COMMITTED_GATES = REPO_ROOT / "tools" / "proof_plan.toml"
 
 
+@cache
+def _committed_plan() -> GateConfig:
+    """One parse of the unchanged checkout manifest per pytest worker."""
+    return GateConfig.load(COMMITTED_GATES)
+
+
+def _gate_config() -> GateConfig:
+    # Each test owns its execution identity and per-request graph selections.
+    return replace(_committed_plan(), _graph_selections={})
+
+
 def _presubmit_always(cfg: GateConfig) -> list[str]:
     return [gate for gate, modes in cfg.always.items() if "presubmit" in modes]
 
 
 def test_committed_gate_manifest_is_valid():
     # The shipped manifest must parse and carry rules + always-gates.
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     assert cfg.always, "the committed manifest must define `always` gates"
     assert cfg.rules, "the committed manifest must define rules"
     names = {r.name for r in cfg.rules}
@@ -134,7 +147,7 @@ def _assert_covered(cfg, paths, expected):
 def test_clippy_selector_edits_do_not_run_landing_simulations(
     path: str, expected: set[str]
 ) -> None:
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     assert _selected_pytest_targets(cfg, [path]) == {
         "tests/tools/test_import_file.py",
         *expected,
@@ -160,14 +173,14 @@ def test_clippy_selector_edits_do_not_run_landing_simulations(
 def test_clippy_shared_authorities_retain_selector_consumer(path):
     # A transitive consumer: presubmit runs direct readers only, and postsubmit
     # owns the closure (docs/design/observed_inputs.md).
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     assert "tests/tools/test_check_changed_clippy.py" in _selected_pytest_targets(
         cfg, [path], mode=LandingMode.POSTSUBMIT
     )
 
 
 def test_cargo_workspace_edits_keep_driver_and_selector_consumers():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     assert _selected_pytest_targets(cfg, ["src/molt/cargo_workspace.py"]) >= {
         "tests/test_cargo_workspace.py",
         "tests/test_molt_dev.py",
@@ -176,7 +189,7 @@ def test_cargo_workspace_edits_keep_driver_and_selector_consumers():
 
 
 def test_cargo_source_projection_selects_both_consumer_oracles():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     selected = _selected_pytest_targets(
         cfg, ["src/molt/cli/cargo_source_closure.py"], mode=LandingMode.POSTSUBMIT
     )
@@ -194,7 +207,7 @@ def test_cargo_source_projection_selects_both_consumer_oracles():
 
 
 def test_source_closure_test_edits_do_not_compile_compression_providers():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     path = "tests/cli/test_runtime_source_closure.py"
     selected = _selected_pytest_targets(cfg, [path])
     assert "tests/tools/test_import_file.py" in selected
@@ -206,7 +219,7 @@ def test_source_closure_test_edits_do_not_compile_compression_providers():
 
 
 def test_compression_provider_edits_keep_compiled_and_source_oracles():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     gates, _ = cfg.select(["vendor/rust/zlib-rs/src/inflate.rs"])
     commands = {gate.command for gate in gates}
     assert (
@@ -225,7 +238,7 @@ def test_compression_provider_edits_keep_compiled_and_source_oracles():
 
 
 def test_clippy_command_policy_edits_retain_selector_tests():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     assert "tests/tools/test_check_changed_clippy.py" in _selected_pytest_targets(
         cfg,
         ["tools/proof_plan.toml"],
@@ -234,7 +247,7 @@ def test_clippy_command_policy_edits_retain_selector_tests():
 
 
 def test_scanner_gate_edits_select_direct_owners_without_ci_siblings():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     paths = [
         "docs/design/foundation/56_dx_buildspeed_tooling.md",
         "tools/check_generator_manifest.py",
@@ -308,7 +321,7 @@ def test_portability_cells_of_another_os_defer_to_their_own_cell(
     monkeypatch: pytest.MonkeyPatch, host: str, local: bool
 ) -> None:
     monkeypatch.setattr("molt.native_target._host_target_triple", lambda **_: host)
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     foreign = cfg.foreign_cells()
     assert ("linux-x86_64-py312-queue-portability" in foreign) is not local
     assert "windows-x86_64-py312-queue-portability" in foreign
@@ -384,7 +397,7 @@ def test_portability_cells_of_another_os_defer_to_their_own_cell(
     ],
 )
 def test_scanner_leaf_source_and_test_select_their_owner(source, owner, readers):
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     # A source edit covers its owner and every test that reads it; a test
     # edit selects only itself (and the host-entrypoint import check).
     _assert_covered(
@@ -404,7 +417,7 @@ def test_scanner_leaf_source_and_test_select_their_owner(source, owner, readers)
 
 
 def test_second_hop_readers_run_in_postsubmit_only():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     # tools/check_environment_registry.py imports tools/_io_utf8.py, so its test
     # reads that module at the second hop: postsubmit runs it, presubmit does not.
     reader = "tests/tools/test_check_environment_registry.py"
@@ -415,7 +428,7 @@ def test_second_hop_readers_run_in_postsubmit_only():
 
 
 def test_guard_wiring_audit_changes_select_their_direct_consumers():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     direct = {
         "tests/tools/test_import_file.py",
         "tests/tools/test_check_memory_guard_wiring.py",
@@ -438,7 +451,7 @@ def test_guard_wiring_audit_changes_select_their_direct_consumers():
     ],
 )
 def test_structural_audit_producers_select_all_parser_consumers(source):
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     selected = _selected_pytest_targets(cfg, [source], mode=LandingMode.POSTSUBMIT)
     assert selected >= {
         "tests/test_structural_audit.py",
@@ -460,12 +473,12 @@ def test_structural_audit_producers_select_all_parser_consumers(source):
     ],
 )
 def test_build_control_path_producers_select_their_consumer_contract(source):
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     assert "tests/test_build_state_layout.py" in _selected_pytest_targets(cfg, [source])
 
 
 def test_unicode_source_facts_select_their_complete_pinned_source_owner():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     assert _selected_pytest_targets(cfg, ["tools/gen_unicode_width.py"]) == {
         "tests/tools/test_import_file.py",
         "tests/test_runtime_build_python.py",
@@ -480,7 +493,7 @@ def test_unicode_source_facts_select_their_complete_pinned_source_owner():
     ["tests/test_structural_audit.py", "tests/tools/test_structural_audit_records.py"],
 )
 def test_structural_audit_test_edits_do_not_select_sibling_consumers(owner):
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     assert _selected_pytest_targets(cfg, [owner]) == {
         "tests/tools/test_import_file.py",
         owner,
@@ -497,7 +510,7 @@ def test_structural_audit_test_edits_do_not_select_sibling_consumers(owner):
     ],
 )
 def test_shared_scan_record_producers_select_all_consumer_owners(source):
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     assert _selected_pytest_targets(cfg, [source]) >= {
         "tests/tools/test_encoding_gate.py",
         "tests/tools/test_signed_ratio.py",
@@ -516,7 +529,7 @@ def test_shared_scan_record_producers_select_all_consumer_owners(source):
     ["tools/generator_io.py", "tools/proof_plan.toml", ".github/workflows/ci.yml"],
 )
 def test_shared_generator_and_ci_inputs_retain_ci_consumer_closure(source):
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     assert _selected_pytest_targets(cfg, [source]) >= {
         "tests/test_proof_plan.py",
         "tests/test_ci_workflow_topology.py",
@@ -537,7 +550,7 @@ def test_shared_generator_and_ci_inputs_retain_ci_consumer_closure(source):
 
 
 def test_proof_plan_test_leaf_runs_complete_file_without_production_consumers():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     target = "tests/test_proof_plan.py"
     gates, matched = cfg.select([target])
     names = {rule.name for rule in matched}
@@ -566,7 +579,7 @@ def test_proof_plan_test_leaf_runs_complete_file_without_production_consumers():
 
 
 def test_combined_proof_plan_leaf_and_ci_share_one_complete_cargo_cohort():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     target = "tests/test_proof_plan.py"
     gates, matched = cfg.select([target, ".github/workflows/ci.yml"])
     assert {"proof-plan-tests", "ci-wiring"} <= {rule.name for rule in matched}
@@ -591,7 +604,7 @@ def test_combined_proof_plan_leaf_and_ci_share_one_complete_cargo_cohort():
 def test_proof_plan_producers_keep_complete_cargo_and_extension_consumer_union(
     producer,
 ):
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     gates, matched = cfg.select([producer])
     assert {"ci-wiring", "source-extension-proof-policy"} <= {
         rule.name for rule in matched
@@ -615,7 +628,7 @@ def test_proof_plan_producers_keep_complete_cargo_and_extension_consumer_union(
 
 
 def test_landing_pytest_preserves_each_actual_owning_envelope():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     gates, _rules = cfg.select(
         [
             "src/molt/cli/backend_compile.py",
@@ -703,7 +716,7 @@ def _gate_args(gate):
     ],
 )
 def test_proof_policy_edits_select_receivers_without_package_production(path):
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     # A plan edit reaches these receivers through the toolchain policy they read.
     gates, matched = cfg.select(
         [path],
@@ -759,7 +772,7 @@ def test_proof_policy_edits_select_receivers_without_package_production(path):
     ],
 )
 def test_producer_edits_retain_package_and_proof_boundary_checks(path):
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     gates, matched = cfg.select([path])
     identities = [(gate.command, gate.cells) for gate in gates]
     gates = [gate.command for gate in gates]
@@ -779,7 +792,7 @@ def test_producer_edits_retain_package_and_proof_boundary_checks(path):
 
 
 def test_mixed_rust_python_change_checks_rust_before_consumer_cohorts():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     selected, _ = cfg.select(
         [
             "runtime/molt-backend/src/backend_process/input/mod.rs",
@@ -801,7 +814,7 @@ def test_mixed_rust_python_change_checks_rust_before_consumer_cohorts():
 
 
 def test_every_producer_trigger_also_selects_its_proof_boundary():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     rules = {rule.name: rule for rule in cfg.rules}
     # Both actions depend on these inputs. A new producer trigger must not
     # silently leave its proof-admission consumer behind.
@@ -820,7 +833,7 @@ def test_every_producer_trigger_also_selects_its_proof_boundary():
     ],
 )
 def test_committed_gate_manifest_selects_tir_midend_ratchet(path):
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     # tests/test_gen_op_kinds.py reads TIR pass and verifier sources.
     reads_op_kind_sources = path.startswith(
         ("runtime/molt-passes/src/tir/", "runtime/molt-tir/src/tir/")
@@ -883,7 +896,7 @@ def test_committed_gate_manifest_selects_tir_midend_ratchet(path):
     ],
 )
 def test_committed_native_policy_includes_owning_crate(path):
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     # backend-native is postsubmit-only (HF-1047).
     gates, matched = cfg.select([path], mode=LandingMode.POSTSUBMIT)
     gates = [gate.command for gate in gates]
@@ -919,7 +932,7 @@ def test_committed_native_policy_includes_owning_crate(path):
     ],
 )
 def test_committed_facts_policy_excludes_compiler_codegen(path):
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     # wasm-facts-host-tool is postsubmit-only (HF-1047).
     gates, matched = cfg.select([path], mode=LandingMode.POSTSUBMIT)
     gates = [gate.command for gate in gates]
@@ -953,7 +966,7 @@ def test_committed_facts_policy_excludes_compiler_codegen(path):
 
 
 def test_committed_source_checks_precede_complete_native_build_selection():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     # Presubmit orders admitted backend owners.
     gates, matched = cfg.select(
         [
@@ -1008,7 +1021,7 @@ def test_committed_source_checks_precede_complete_native_build_selection():
 
 
 def test_committed_gate_manifest_selects_molt_ir_op_kind_registry():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     gates, matched = cfg.select(["tools/op_kinds/render_rust.py"])
     gates = [gate.command for gate in gates]
 
@@ -1046,7 +1059,7 @@ def test_committed_gate_manifest_selects_molt_ir_op_kind_registry():
 
 
 def test_committed_gate_manifest_selects_backend_native_llvm():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     path = "runtime/molt-backend-native/src/llvm_backend/lowering/codegen_builder.rs"
     _, presubmit = cfg.select([path])
     assert [r.name for r in presubmit] == [
@@ -1091,7 +1104,7 @@ def test_committed_gate_manifest_selects_backend_native_llvm():
 def test_codec_table_inputs_select_their_generator_oracle(path):
     # tests/test_gen_codecs.py reads every one of these through the generator
     # it imports; the dependency graph selects it once, with no hand rule.
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     gates, matched = cfg.select([path])
     gates = [gate.command for gate in gates]
     assert "codec-tables" not in {rule.name for rule in cfg.rules}
@@ -1114,7 +1127,7 @@ def test_codec_table_inputs_select_their_generator_oracle(path):
 
 
 def test_committed_gate_manifest_selects_wasm_host_ratchet():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     _, presubmit = cfg.select(["runtime/molt-wasm-host/src/main.rs"])
     # Gate yield moved wasm-host to postsubmit.
     assert [r.name for r in presubmit] == [
@@ -1144,7 +1157,7 @@ def test_committed_gate_manifest_selects_wasm_host_ratchet():
 
 def test_land_precheck_runs_static_gates_and_the_lane_try_run():
     # The committed policy, for a frontend source and a runtime source.
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     touched = [
         "src/molt/cli/backend_compile.py",
         "runtime/molt-runtime/src/builtins/exceptions.rs",
@@ -1234,7 +1247,7 @@ def test_land_precheck_runs_static_gates_and_the_lane_try_run():
 
 
 def test_transitive_cargo_metadata_availability_adds_no_build_requirement():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     gates, _ = cfg.select(["docs/agent/V1_HANDOFF_FINDINGS.md"])
     # This is the real ledger-only policy, including its generator dependency.
     assert ("python", "git", "generators") in [gate.toolchains for gate in gates]
@@ -1278,7 +1291,7 @@ def test_transitive_cargo_metadata_availability_adds_no_build_requirement():
 def test_a_ci_command_edit_skips_the_driver_and_source_extension_suites():
     # HF-457: the 2026-10-22 deps landing changed one CI command, and the plan
     # glob ran the dev-tooling and source-extension suites, 278 s of its gates.
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     _gates, matched = cfg.select(
         ["tools/proof_plan.toml"], plan_changes=CI_COMMAND_EDIT
     )
@@ -1288,7 +1301,7 @@ def test_a_ci_command_edit_skips_the_driver_and_source_extension_suites():
 
 
 def test_an_edited_rule_selects_itself():
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     _gates, matched = cfg.select(
         ["tools/proof_plan.toml"], plan_changes=frozenset({("rule", "dev-tooling")})
     )
@@ -1298,7 +1311,7 @@ def test_an_edited_rule_selects_itself():
 def test_a_plan_edit_without_its_changes_is_refused():
     from tools.driver_errors import DriverError  # noqa: E402
 
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     with pytest.raises(DriverError, match="changed entries are unknown"):
         cfg.select(["tools/proof_plan.toml"])
 
@@ -1306,7 +1319,7 @@ def test_a_plan_edit_without_its_changes_is_refused():
 def test_an_unreadable_plan_change_selects_every_rule():
     from tools.molt_dev_policy import EVERY_PLAN_ENTITY
 
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     _gates, matched = cfg.select(
         ["tools/proof_plan.toml"], plan_changes=EVERY_PLAN_ENTITY
     )
@@ -1364,7 +1377,7 @@ def test_a_rule_reorder_selects_the_order_sensitive_consumers():
     )
     changes = changed_plan_entities(data, swapped)
     assert changes == {("rule", None)}
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     _gates, matched = cfg.select(["tools/proof_plan.toml"], plan_changes=changes)
     assert {"committed-gate-policy", "ci-wiring"} <= {rule.name for rule in matched}
 
@@ -1379,7 +1392,7 @@ def test_a_rule_reorder_selects_the_order_sensitive_consumers():
 )
 def test_a_pact_lane_edit_reaches_the_source_extension_cohort(lane):
     # The source-extension rule's Pact cohort reads these named lanes.
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     _gates, matched = cfg.select(
         ["tools/proof_plan.toml"], plan_changes=frozenset({("named_lane", lane)})
     )
@@ -1417,7 +1430,7 @@ def test_plan_changes_read_the_upstream_plan_through_git():
 def test_rule_curated_direct_readers_run_in_the_lane_try_run():
     """HF-701: tests/test_molt_dev.py reads tools/molt_dev.py; the dev-tooling
     rule also runs it, which once left it to the batch alone."""
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     gates, _rules = cfg.select(["tools/molt_dev.py"])
     lane = {
         argument
@@ -1449,7 +1462,7 @@ POSTSUBMIT_ONLY_RULES = {
 def test_release_fast_rules_run_at_postsubmit_and_not_in_the_presubmit_batch(
     rule: str,
 ) -> None:
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     (declared,) = [entry for entry in cfg.rules if entry.name == rule]
     assert declared.modes == ("postsubmit",)
     path = POSTSUBMIT_ONLY_RULES[rule]
@@ -1461,7 +1474,7 @@ def test_release_fast_rules_run_at_postsubmit_and_not_in_the_presubmit_batch(
 
 def test_a_postsubmit_only_always_gate_still_runs_at_postsubmit() -> None:
     # Moving an always gate out of presubmit must never drop it altogether.
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     moved = set(cfg.always) - set(_presubmit_always(cfg))
     assert moved
     path = "tools/gate_yield.py"
@@ -1489,7 +1502,7 @@ def test_gate_yield_moves_zero_catch_rules_to_postsubmit() -> None:
     """A presubmit gate needs a recorded catch or a cost under 1 s per run
     (docs/design/presubmit_test_strategy.md, "Yield drives policy"); these
     rules' gates had neither, so only postsubmit selects them."""
-    cfg = GateConfig.load(COMMITTED_GATES)
+    cfg = _gate_config()
     rules = {rule.name: rule for rule in cfg.rules}
     for name in (
         "backend-daemon-cache",

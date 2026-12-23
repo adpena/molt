@@ -54,27 +54,7 @@ pub(crate) use ascii_bytes::{
     simd_is_all_ascii_text_whitespace, simd_is_all_ascii_whitespace,
 };
 pub(crate) use dict_set_tables::{
-    DICT_STRING_BINDING_LIMIT, DetachedDictReferences, DictAllocationFailure, DictEnd,
-    ExactStringLookup, checked_set_table_capacity, dict_bind_string_entries, dict_clear_deferred,
-    dict_clear_in_place, dict_clear_in_place_shutdown, dict_clear_method, dict_clone_into_empty,
-    dict_copy_method, dict_del_deferred, dict_del_if_value_deferred, dict_del_in_place,
-    dict_del_with_hash_deferred, dict_detach_contents, dict_exact_string_lookup,
-    dict_fill_fresh_string_keys, dict_find_entry, dict_find_entry_kv_with_hash,
-    dict_find_entry_with_hash, dict_first_row, dict_fromkeys_method, dict_get_i64_in_place,
-    dict_get_in_place, dict_get_method, dict_get_str_borrowed, dict_get_str_bytes_borrowed,
-    dict_get_with_hash_in_place, dict_inc_with_hash_in_place, dict_increment_exact_statement,
-    dict_items_method, dict_key_hash, dict_keys_method, dict_last_row, dict_layout_epoch,
-    dict_literal_capacity, dict_move_row, dict_physical_string_row, dict_popitem_method,
-    dict_presize_capacity, dict_publish_staged, dict_remove_at, dict_remove_dead_weakref,
-    dict_remove_identity_with_hash_deferred, dict_remove_last, dict_replace_row,
-    dict_require_writable, dict_reserve_merge, dict_set_deferred, dict_set_in_place,
-    dict_set_in_place_with_allocation, dict_set_inline_int_in_place, dict_set_with_hash_in_place,
-    dict_setdefault_in_place, dict_setdefault_method, dict_setdefault_with_hash_in_place,
-    dict_structural_epoch, dict_update_method, dict_update_set_via_store, dict_usable_capacity,
-    dict_values_method, exact_string_bytes, set_add_in_place, set_add_with_hash_in_place,
-    set_clear_in_place, set_copy_into_empty, set_del_in_place, set_del_with_hash_in_place,
-    set_find_entry, set_find_entry_in_place_with_hash, set_pin_next, set_pop_owned,
-    set_publish_staged,
+    DICT_STRING_BINDING_LIMIT, DetachedDictReferences, DictAllocationFailure, DictEnd, ExactStringLookup, checked_set_table_capacity, dict_bind_string_entries, dict_clear_deferred, dict_clear_in_place, dict_clear_in_place_shutdown, dict_clear_method, dict_clone_into_empty, dict_copy_method, dict_del_deferred, dict_del_if_value_deferred, dict_del_in_place, dict_del_with_hash_deferred, dict_detach_contents, dict_exact_string_lookup, dict_fill_fresh_string_keys, dict_find_entry, dict_find_entry_kv_with_hash, dict_find_entry_with_hash, dict_first_row, dict_fromkeys_method, dict_get_i64_in_place, dict_get_in_place, dict_get_method, dict_get_str_borrowed, dict_get_str_bytes_borrowed, dict_get_with_hash_in_place, dict_inc_with_hash_in_place, dict_increment_exact_statement, dict_items_method, dict_key_hash, dict_keys_method, dict_last_row, dict_layout_epoch, dict_literal_capacity, dict_move_row, dict_physical_string_row, dict_popitem_method, dict_presize_capacity, dict_publish_staged, dict_remove_at, dict_remove_dead_weakref, dict_remove_identity_with_hash_deferred, dict_remove_last, dict_replace_if_same, dict_replace_row, dict_require_writable, dict_reserve_merge, dict_set_deferred, dict_set_in_place, dict_set_in_place_with_allocation, dict_set_inline_int_in_place, dict_set_with_hash_in_place, dict_setdefault_in_place, dict_setdefault_method, dict_setdefault_with_hash_in_place, dict_structural_epoch, dict_update_method, dict_update_set_via_store, dict_usable_capacity, dict_values_method, exact_string_bytes, populate_dict_fromkeys, set_add_in_place, set_add_with_hash_in_place, set_clear_in_place, set_copy_into_empty, set_del_in_place, set_del_with_hash_in_place, set_find_entry, set_find_entry_in_place_with_hash, set_pin_next, set_pop_owned, set_publish_staged,
 };
 pub(super) use dict_set_tables::{concat_bytes_like, fill_repeated_bytes, simd_bytes_eq};
 pub(super) use equality::{
@@ -1904,6 +1884,17 @@ unsafe fn dict_subclass_storage_bits(py: &PyToken<'_>, ptr: *mut u8) -> Result<O
 /// Returned backing bits are borrowed from the original receiver. Completion
 /// depends on the actual storage operation, never an admitted prior exception.
 /// Exact dictionaries retain their boxed identity without registering it again.
+pub(crate) fn dict_read_backing_bits(py: &PyToken<'_>, bits: u64) -> Result<Option<u64>, ()> {
+    if obj_from_bits(bits)
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_FROZENDICT })
+    {
+        Ok(Some(bits))
+    } else {
+        dict_backing_bits(py, bits)
+    }
+}
+
 pub(crate) fn dict_backing_bits(py: &PyToken<'_>, bits: u64) -> Result<Option<u64>, ()> {
     let Some(ptr) = obj_from_bits(bits).as_ptr() else {
         return Ok(None);
@@ -2155,7 +2146,7 @@ pub(crate) fn truth_value(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()
             if type_id == TYPE_ID_TUPLE {
                 return Ok(tuple_len(ptr) > 0);
             }
-            if type_id == TYPE_ID_DICT {
+            if is_dict_storage_type(type_id) {
                 return Ok(dict_len(ptr) > 0);
             }
             if type_id == TYPE_ID_SET {
@@ -2257,6 +2248,7 @@ pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str>
                 TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL => Cow::Borrowed("list"),
                 TYPE_ID_TUPLE => Cow::Borrowed("tuple"),
                 TYPE_ID_DICT => Cow::Borrowed("dict"),
+                TYPE_ID_FROZENDICT => Cow::Borrowed(crate::builtins::classes::FROZENDICT_NAME),
                 TYPE_ID_DICT_KEYS_VIEW => Cow::Borrowed("dict_keys"),
                 TYPE_ID_DICT_VALUES_VIEW => Cow::Borrowed("dict_values"),
                 TYPE_ID_DICT_ITEMS_VIEW => Cow::Borrowed("dict_items"),
@@ -2284,6 +2276,7 @@ pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str>
                 TYPE_ID_CODE => Cow::Borrowed("code"),
                 TYPE_ID_MODULE => Cow::Borrowed("module"),
                 TYPE_ID_TYPE => Cow::Borrowed("type"),
+                crate::TYPE_ID_LAZY_IMPORT => Cow::Borrowed("lazy_import"),
                 TYPE_ID_GENERIC_ALIAS => Cow::Borrowed("types.GenericAlias"),
                 TYPE_ID_UNION => Cow::Borrowed(union_type_display_name(_py)),
                 TYPE_ID_GENERATOR => Cow::Borrowed("generator"),

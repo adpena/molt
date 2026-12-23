@@ -186,7 +186,7 @@ pub(super) fn lowering_fields(
     (proven, refusals)
 }
 
-fn module_builtins<'a>(
+pub(super) fn module_builtins<'a>(
     module: &'a ModuleInputs<'a>,
     program: &'a [ModuleInputs<'a>],
 ) -> impl Iterator<Item = (&'a str, PythonIdentity, Result<(), BuiltinWriter>)> {

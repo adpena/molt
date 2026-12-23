@@ -2396,3 +2396,112 @@ fn physical_string_reads_select_the_first_matching_string_row_without_equality()
         }
     });
 }
+
+#[test]
+fn frozendict_constructor_shares_read_storage_and_rejects_mutation() {
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    crate::with_gil_entry_nopanic!(py, {
+        use crate::builtins::exceptions::ExceptionValue;
+        let int = |value| MoltObject::from_int(value).bits();
+        let source = ExceptionValue::adopt(
+            py,
+            MoltObject::from_ptr(alloc_dict_with_pairs(py, &[int(1), int(2), int(3), int(4)]))
+                .bits(),
+        );
+        let class = ExceptionValue::adopt(
+            py,
+            crate::builtins::classes::builtin_class_bits_from_name(py, "frozendict").unwrap(),
+        );
+        let frozen = ExceptionValue::adopt(py, unsafe {
+            call_callable1(py, class.bits(), source.bits())
+        });
+        assert!(!exception_pending(py));
+        let ptr = obj_from_bits(frozen.bits()).as_ptr().unwrap();
+        unsafe { assert_eq!(object_type_id(ptr), TYPE_ID_FROZENDICT) };
+        use crate::object::ops_iter::{
+            molt_iter_attached_body, molt_iter_next_unboxed_attached_body,
+            molt_reversed_builtin_attached_body,
+        };
+        for (make, keys) in [
+            (
+                molt_iter_attached_body as fn(&PyToken<'_>, u64) -> u64,
+                [1, 3],
+            ),
+            (molt_reversed_builtin_attached_body, [3, 1]),
+        ] {
+            let iterator = ExceptionValue::adopt(py, make(py, frozen.bits()));
+            for expected in keys.into_iter().map(Some).chain([None]) {
+                let mut key = MoltObject::none().bits();
+                let done = unsafe {
+                    molt_iter_next_unboxed_attached_body(
+                        py,
+                        iterator.bits(),
+                        (&raw mut key) as usize as u64,
+                    )
+                };
+                assert!(!exception_pending(py));
+                assert_eq!(
+                    MoltObject::from_bits(done).as_bool(),
+                    Some(expected.is_none())
+                );
+                if let Some(expected) = expected {
+                    let key = ExceptionValue::adopt(py, key);
+                    assert_eq!(key.bits(), int(expected));
+                }
+            }
+        }
+        assert_eq!(
+            crate::object::ops::dict_read_backing_bits(py, frozen.bits()),
+            Ok(Some(frozen.bits()))
+        );
+        assert_eq!(
+            crate::object::ops::dict_backing_bits(py, frozen.bits()),
+            Ok(None)
+        );
+        let copied = ExceptionValue::adopt(py, unsafe {
+            call_callable1(py, class.bits(), frozen.bits())
+        });
+        assert_eq!(frozen.bits(), copied.bits());
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            crate::object::ops_hash::hash_bits_signed(py, frozen.bits()),
+            4_486_445_898_448_503_724
+        );
+        let keys =
+            ExceptionValue::adopt(py, crate::molt_dict_keys_attached_body(py, frozen.bits()));
+        let mut iterator = crate::object::iterable::OwnedIterator::new(py, keys.bits()).unwrap();
+        assert_eq!(iterator.next().unwrap(), Some(int(1)));
+        // A direct storage caller still cannot bypass the publication fence.
+        assert!(!unsafe { dict_set_in_place(py, ptr, int(1), int(8)) });
+        assert!(exception_pending(py));
+        clear_exception(py);
+        assert_eq!(
+            unsafe { dict_get_in_place(py, ptr, int(1)) },
+            Ok(Some(int(2)))
+        );
+        assert!(crate::cpython_abi_hooks::register_cpython_hooks());
+        unsafe {
+            use molt_cpython_abi::abi_types::PyExc_TypeError;
+            use molt_cpython_abi::api::{abstract_mapping, errors, mapping, numbers, refcount};
+            use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
+            let source_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(source.bits());
+            let key = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(int(1));
+            let mapping = mapping::PyFrozenDict_New(source_view);
+            assert!(!mapping.is_null());
+            assert_eq!(mapping::PyDict_Check(mapping), 0);
+            assert_eq!(mapping::PyFrozenDict_CheckExact(mapping), 1);
+            assert_eq!(abstract_mapping::PyMapping_Size(mapping), 2);
+            let mut value = std::ptr::null_mut();
+            assert_eq!(mapping::PyDict_GetItemRef(mapping, key, &raw mut value), 1);
+            assert_eq!(numbers::PyLong_AsLong(value), 2);
+            assert_eq!(mapping::PyDict_SetItem(mapping, key, key), -1);
+            assert_eq!(
+                errors::PyErr_ExceptionMatches((&raw mut PyExc_TypeError).cast()),
+                1
+            );
+            errors::PyErr_Clear();
+            refcount::Py_DECREF(value);
+            refcount::Py_DECREF(mapping);
+        }
+    });
+}

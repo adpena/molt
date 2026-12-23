@@ -52,8 +52,7 @@ fn pickle_apply_dict_state(
     let completed = unsafe {
         crate::dict_update_apply(
             _py,
-            dictionary,
-            crate::dict_update_set_in_place,
+            crate::DictUpdateTarget::Storage(dictionary),
             dict_state_bits,
         )
     };

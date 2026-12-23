@@ -656,6 +656,17 @@ shape = "fixed"
 drop = "none"
 metrics = "none"
 
+[[kind]]
+name = "LAZY_IMPORT"
+id = 264
+layout = "fixed_bits"
+edges = "fixed"
+cycle = "always"
+weakref = "deny"
+shape = "fixed"
+drop = "lazy_import"
+metrics = "none"
+
 # Immutable OBJECT subshape ABI. Selected before publication and used directly
 # for visit/clear/terminal-drop dispatch; poll functions and class identities are
 # construction inputs only and are never lifecycle rediscovery authorities.
@@ -1186,6 +1197,18 @@ weakref = "deny"
 shape = "fixed"
 drop = "none"
 metrics = "none"
+
+[[kind]]
+name = "FROZENDICT"
+id = 263
+layout = "dict"
+edges = "dynamic"
+cycle = "dynamic"
+track = "dict_dynamic"
+weakref = "deny"
+shape = "fixed"
+drop = "dict"
+metrics = "dict"
 
 [[object_shape]]
 name = "CONTEXT"

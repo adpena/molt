@@ -7,18 +7,20 @@ pub(super) fn dict(
     right: MoltObject,
     op: RichCompareOp,
 ) -> CompareValueOutcome {
-    if !op.is_equality() || !BuiltinComparison::Dict.accepts(right) {
+    if !op.is_equality()
+        || !(BuiltinComparison::Dict.accepts(right) || BuiltinComparison::Frozendict.accepts(right))
+    {
         return CompareValueOutcome::NotComparable;
     }
     // compare() pins both receivers. Their sealed backing edges cannot be
     // replaced while alive, so borrowing also covers callbacks without extra
     // retains on every exact-dict comparison. Declaring slots bypass overrides.
-    let left = match crate::object::ops::dict_backing_bits(py, left.bits()) {
+    let left = match crate::object::ops::dict_read_backing_bits(py, left.bits()) {
         Ok(Some(bits)) => obj_from_bits(bits).as_ptr().unwrap(),
         Ok(None) => return CompareValueOutcome::NotComparable,
         Err(()) => return CompareValueOutcome::Error,
     };
-    let right = match crate::object::ops::dict_backing_bits(py, right.bits()) {
+    let right = match crate::object::ops::dict_read_backing_bits(py, right.bits()) {
         Ok(Some(bits)) => obj_from_bits(bits).as_ptr().unwrap(),
         Ok(None) => return CompareValueOutcome::NotComparable,
         Err(()) => return CompareValueOutcome::Error,

@@ -243,7 +243,7 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "native_target_shape.py": _P,
         # GPU_PYTHON_BODY_REFERENCES in frontend/lowering/gpu_kernel_descriptor.py.
         "gpu/__init__.py": _FrontendInputRole.REFERENCE,
-        "stdlib/struct.py": _FrontendInputRole.REFERENCE,
+        "stdlib/_struct.py": _FrontendInputRole.REFERENCE,
         "__init__.py": _FrontendInputRole.PACKAGE,
         "cli/__init__.py": _FrontendInputRole.PACKAGE,
         "cli/cache_fingerprints.py": _FrontendInputRole.IDENTITY,
@@ -293,9 +293,6 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "host_python.py": _BUILD,
         "process_spawn.py": _BUILD,
         "source_root.py": _BUILD,
-        # Managed interpreter discovery supplies the root only. The target,
-        # selected member and verified source bytes already key the graph.
-        "uv_environment.py": _BUILD,
     }
 )
 del _P, _BUILD

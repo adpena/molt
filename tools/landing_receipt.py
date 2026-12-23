@@ -12,8 +12,8 @@ without one (`check-push`). A receipt is an unsigned local file: it guards
 against mistakes, not against an adversary. See docs/design/landing_queue.md,
 section 9.
 
-The module is stdlib-only: the pre-push hook runs it before any project
-environment is selected.
+The module needs only the stdlib and its own checkout: the pre-push hook runs
+it before any project environment is selected.
 
 Run:
     python tools/landing_receipt.py check-push <remote-name> <remote-url> < refs
@@ -33,9 +33,20 @@ import textwrap
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, TypeGuard
-from datetime import UTC, datetime
+from dataclasses import asdict, dataclass
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
+
+# The pre-push hook launches this file by path, so tools/ and not the
+# repository is on sys.path until this binding.
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from tools.import_file import bind_repository_imports  # noqa: E402
+
+bind_repository_imports(__file__)
 
 SCHEMA = "molt.landing-receipt.v1"
 STORE = Path("molt") / "landing-receipts"
@@ -64,14 +75,38 @@ class ReceiptStatus(StrEnum):
     PASSED = "passed"
     # Every failure of the tree is one the base's red verdict names.
     PASSED_ON_RED = "passed-on-red"
+    FORCED = "forced"
     INTERRUPTED = "interrupted"
     FAILED = "failed"
 
 
 # The statuses that admit a tree to main.
 ADMITTING: frozenset[ReceiptStatus] = frozenset(
-    {ReceiptStatus.PASSED, ReceiptStatus.PASSED_ON_RED}
+    {ReceiptStatus.PASSED, ReceiptStatus.PASSED_ON_RED, ReceiptStatus.FORCED}
 )
+
+
+class FailureChange(StrEnum):
+    REDUCED = "reduced"
+    UNCHANGED = "unchanged"
+
+    @classmethod
+    def compare(
+        cls, before: set[str], after: set[str], diagnostics: Sequence[str]
+    ) -> FailureChange:
+        if added := after - before:
+            raise ValueError(
+                "candidate adds a failure or changes its observation: "
+                + ", ".join(sorted(added)[:3])
+            )
+        if after != before:
+            return cls.REDUCED
+        if diagnostics:
+            raise ValueError(
+                "unchanged failures require matching diagnostics\n"
+                + "\n".join(diagnostics)
+            )
+        return cls.UNCHANGED
 
 
 def _red_refusal(red: object, expected_base: object) -> str | None:
@@ -79,7 +114,7 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
 
     The record names the red verdict's commit, the base's failures and the
     tree's failures, each identified by subject and cell, plus the observation for non-test failures.
-    The tree must remove at least one failure and introduce none. A full
+    The tree may retain any subset of the failures, including all. A full
     repair records an empty remaining set."""
     if not isinstance(red, Mapping):
         return "a passed-on-red receipt must name its red verdict"
@@ -94,7 +129,8 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
         return "a passed-on-red receipt lists its failures as text"
     if not base:
         return "a passed-on-red receipt needs a red base"
-    if not _text_list(red.get("diagnostic_changes", [])):
+    diagnostics = red.get("diagnostic_changes", [])
+    if not _text_list(diagnostics):
         return "diagnostic changes must be a list of messages"
     retired = red.get("retired", {})
     if not isinstance(retired, Mapping) or not set(retired) <= set(base) - set(
@@ -111,11 +147,167 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
             or not _OBJECT_ID.fullmatch(proof["commit"])
         ):
             return "a retirement must cite the ruling, source and deleting commit"
-    if set(candidate) == set(base):
-        return "a repair requires a strict reduction"
-    new = sorted(set(candidate) - set(base))
-    if new:
-        return f"failures the red base lacks: {', '.join(new[:3])}"
+    before, after = set(base), set(candidate)
+    if len(before) != len(base) or len(after) != len(candidate):
+        return "failure identities must be unique"
+    try:
+        expected = FailureChange.compare(before, after, diagnostics)
+    except ValueError as error:
+        return str(error)
+    if red.get("change") != expected:
+        return "failure change disagrees with the recorded identities"
+    return None
+
+
+class ApprovalReason(StrEnum):
+    BUDGET = "budget"
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerApproval:
+    reason: ApprovalReason
+    finding: str
+    source: str
+    date: str
+    quote: str
+    change: str
+    defect: str
+    tests: tuple[str, ...]
+
+    @classmethod
+    def read(cls, cwd: Path, base: str, head: str, finding: str) -> OwnerApproval:
+        from tools.finding_status import LEDGER_PATH, STATE_OPEN, project
+
+        if not re.fullmatch(r"HF-[1-9][0-9]*", finding):
+            raise ValueError("owner approval needs one numbered finding")
+
+        def git(*args: str) -> str:
+            result = _git(args, cwd=cwd)
+            if result.returncode:
+                raise ValueError(
+                    f"cannot establish forced landing authority for {finding}"
+                )
+            return result.stdout.strip()
+
+        def row(commit: str) -> str:
+            text = git("show", f"{commit}:{LEDGER_PATH}")
+            ledger = project(text)
+            matches = [r for r in ledger.rows if r.key == finding]
+            if ledger.problems or len(matches) != 1 or matches[0].state != STATE_OPEN:
+                raise ValueError(f"expected one owner ruling in {finding} on {commit}")
+            return text.splitlines()[matches[0].line - 1]
+
+        line = row(base)
+        if row(head) != line:
+            raise ValueError("owner ruling changed in the candidate")
+        marker = "Owner forced landing (fundamental compiler fix) `"
+        if line.count(marker) != 1:
+            raise ValueError("missing owner approval for a fundamental compiler fix")
+        encoded, end, _ = line.partition(marker)[2].partition("`")
+        facts = json.loads(encoded)
+        if not end or not isinstance(facts, dict) or not _text_list(facts.get("tests")):
+            raise ValueError("missing declared comparison")
+        tests = tuple(facts.pop("tests"))
+        reason = ApprovalReason(facts.pop("reason", None))
+        required = {"date", "quote", "change", "source", "defect"}
+        if set(facts) != required or not all(
+            isinstance(v, str) and v.strip() for v in facts.values()
+        ):
+            raise ValueError("incomplete owner ruling")
+        grant = cls(finding=finding, reason=reason, tests=tests, **facts)
+        date.fromisoformat(grant.date)
+        if (
+            not _OBJECT_ID.fullmatch(grant.source)
+            or grant.defect not in tests
+            or len(set(tests)) != len(tests)
+            or any(not re.fullmatch(r"tests/[\w/]+\.py::[^\s]+", t) for t in tests)
+        ):
+            raise ValueError("invalid source, prior run or comparison in approval")
+        # The row cannot contain the ID of the commit that contains it. Pin
+        # its pre-approval source and accept only its exact clean merge.
+        if (
+            _git(
+                ["merge-base", "--is-ancestor", grant.source, base], cwd=cwd
+            ).returncode
+            != 1
+        ):
+            raise ValueError("approval source already landed or missing")
+        tree = git("merge-tree", "--write-tree", grant.source, base)
+        if git("rev-parse", f"{head}^{{tree}}", f"{head}^@").splitlines() != [
+            tree,
+            grant.source,
+            base,
+        ]:
+            raise ValueError(
+                "candidate is not the approved source merged with this base"
+            )
+        if not git("diff", "--name-only", base, head, "--", "runtime", "src/molt"):
+            raise ValueError("forced landing requires a compiler change")
+        return grant
+
+    def record(self) -> dict[str, object]:
+        return {**asdict(self), "tests": list(self.tests)}
+
+
+def refusal_proof(
+    common_dir: Path, *, tree: str, base: str, reason: ApprovalReason
+) -> str:
+    """Only a normal comparison on this exact merge can qualify."""
+    path = receipt_path(common_dir, tree=tree, base=base).with_suffix(".failed.json")
+    prior = _read_receipt(path, frozenset({ReceiptStatus.FAILED}))
+    if (
+        not prior
+        or prior.get("tree") != tree
+        or prior.get("base") != base
+        or prior.get("mode") != "fast"
+        or prior.get("deferred") != []
+        or not str(prior.get("controller", "")).startswith("pinned:")
+        or prior.get("comparison_refusal") != reason
+        or not prior.get("failures")
+    ):
+        raise ValueError(f"missing {reason} refusal on this tree and base")
+    return hashlib.sha256(json.dumps(prior, sort_keys=True).encode()).hexdigest()
+
+
+def _forced_refusal(receipt: Mapping[str, Any]) -> str | None:
+    evidence = receipt.get("forced")
+    if receipt.get("status") != ReceiptStatus.FORCED:
+        return "unexpected forced evidence" if "forced" in receipt else None
+    if (
+        not isinstance(evidence, dict)
+        or receipt.get("mode") != "fast"
+        or receipt.get("deferred")
+    ):
+        return "missing forced landing evidence"
+    tests = evidence.get("tests")
+    prior = evidence.get("base_failed")
+    remaining = evidence.get("candidate_failed")
+    if (
+        evidence.get("reason") not in tuple(ApprovalReason)
+        or not re.fullmatch("[0-9a-f]{64}", str(evidence.get("prior_receipt_sha256")))
+        or not _text_list(tests)
+        or not _text_list(prior)
+        or not _text_list(remaining)
+        or not set(remaining) < set(prior) <= set(tests)
+        or evidence.get("defect") not in set(prior) - set(remaining)
+        or any(
+            evidence.get(f"{side}_passed") != sorted(set(tests) - set(failed))
+            or not re.fullmatch(
+                r"\d{8}T\d{6}Z-[0-9a-f]{32}", str(evidence.get(f"{side}_run"))
+            )
+            for side, failed in (("base", prior), ("candidate", remaining))
+        )
+        or evidence["base_run"] == evidence["candidate_run"]
+        or not evidence.get("farm_host")
+        or not str(receipt.get("controller", "")).startswith("pinned:")
+        or not isinstance(receipt.get("gates"), list)
+        or not all(isinstance(g, dict) for g in receipt["gates"])
+        or not evidence.get("cell")
+        or not evidence.get("finding")
+        or not any(g.get("phase") == "static" for g in receipt["gates"])
+        or evidence.get("not_compared") != receipt["deferred_to_postsubmit"]
+    ):
+        return "incomplete or regressing forced comparison"
     return None
 
 
@@ -219,6 +411,7 @@ def build_receipt(
     failures: Sequence[str] = (),
     deferred: Sequence[str] = (),
     red: Mapping[str, object] | None = None,
+    forced: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """``deferred_to_postsubmit`` lists selected commands outside fast precheck.
     Postsubmit selects independently. Its own result establishes coverage.
@@ -258,6 +451,10 @@ def build_receipt(
         if refusal is not None:
             raise ValueError(refusal)
         receipt["red"] = {key: red[key] for key in sorted(red)}
+    if forced is not None:
+        receipt["forced"] = dict(forced)
+    if reason := _forced_refusal(receipt):
+        raise ValueError(reason)
     return receipt
 
 
@@ -292,6 +489,8 @@ def retire_old(common_dir: Path, *, now: float | None = None) -> None:
 
 
 def write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
+    if reason := _forced_refusal(receipt):
+        raise ValueError(reason)
     status = receipt.get("status")
     if receipt.get("schema") != SCHEMA or status not in tuple(ReceiptStatus):
         raise ValueError("invalid landing receipt")
@@ -366,6 +565,8 @@ def _read_receipt(path: Path, statuses: frozenset[ReceiptStatus]) -> dict | None
         or payload.get("status") not in statuses
     ):
         return None
+    if _forced_refusal(payload):
+        return None
     if (payload["status"] == ReceiptStatus.PASSED_ON_RED) != ("red" in payload):
         return None
     if payload["status"] == ReceiptStatus.PASSED_ON_RED and _red_refusal(
@@ -415,20 +616,35 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
     gates = list(receipt["gates"])
     static = [gate for gate in gates if gate["phase"] == "static"]
     tried = [gate for gate in gates if gate["phase"] != "static"]
+    action = (
+        "compared" if receipt["status"] == ReceiptStatus.PASSED_ON_RED else "passed"
+    )
     lines = [
         f"Landed by molt_dev.py land --fast: tree {str(receipt['tree'])[:12]} "
-        f"passed on base {str(receipt['base'])[:12]} (tested commit "
+        f"{action} on base {str(receipt['base'])[:12]} (tested commit "
         f"{str(receipt['tested_commit'])[:12]}).",
         f"Static gates: {len(static)} passed.",
     ]
+    if receipt["status"] == ReceiptStatus.FORCED:
+        evidence = receipt["forced"]
+        lines[0] = (
+            f"Owner-authorized forced landing under {evidence['finding']} on {receipt['base']}. "
+            f"Tested {receipt['tested_commit']} with tree {receipt['tree']}. "
+            f"Normal refusal {evidence['reason']} ({evidence['prior_receipt_sha256']}). Revert attributed regressions through normal landing within one hour."
+        )
+        lines.append(
+            f"Farm {evidence['farm_host']}, cell {evidence['cell']}. "
+            f"Base failures {evidence['base_failed']}. Candidate failures {evidence['candidate_failed']}."
+        )
     red = receipt.get("red")
     if receipt.get("status") == ReceiptStatus.PASSED_ON_RED and isinstance(
         red, Mapping
     ):
         candidate = list(red["candidate_failures"])
         lines.append(
-            f"Landed on a red main: verdict {str(red['verdict_commit'])[:12]} "
-            f"names {len(red['base_failures'])} failure(s); this tree fails "
+            f"Landed on a red main with failures {red['change']}. "
+            f"Verdict {str(red['verdict_commit'])[:12]} names "
+            f"{len(red['base_failures'])} failure(s). This tree fails "
             f"{len(candidate)} of them and no other"
             + (f": {'; '.join(candidate)}." if candidate else ".")
         )
@@ -476,10 +692,13 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
 # --------------------------------------------------------------------------
 
 
-def _git(arguments: Sequence[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+def _git(
+    arguments: Sequence[str], *, cwd: Path, stdin: str | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *arguments],
         cwd=cwd,
+        input=stdin,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -544,7 +763,130 @@ def push_refusals(lines: Iterable[str], *, cwd: Path) -> list[str]:
                 f"refused main update to {local}: the receipt for tree {tree_id} "
                 f"on base {remote} does not list this commit"
             )
+        elif receipt["status"] == ReceiptStatus.FORCED:
+            try:
+                evidence = receipt["forced"]
+                tested = receipt["tested_commit"]
+                grant = OwnerApproval.read(cwd, remote, tested, evidence["finding"])
+                if any(evidence.get(k) != v for k, v in grant.record().items()):
+                    raise ValueError("forced receipt does not match owner ruling")
+                if evidence["prior_receipt_sha256"] != refusal_proof(
+                    common_dir, tree=tree_id, base=remote, reason=grant.reason
+                ):
+                    raise ValueError("normal refusal changed")
+                shape = _git(["rev-parse", f"{local}^@", f"{tested}^{{tree}}"], cwd=cwd)
+                if shape.returncode or shape.stdout.splitlines() != [tested, tree_id]:
+                    raise ValueError(
+                        "forced push requires the tested candidate's landing commit"
+                    )
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                refusals.append(f"refused forced landing: {exc}")
     return refusals
+
+
+REVIEW_STORE = Path("molt") / "landing-reviews"
+REVIEW_VERDICTS = ("LAND", "LAND WITH NAMED OPEN DEFECTS")
+COMPILER_PATHS = ("runtime", "src/molt", ":(exclude)*generated*")
+
+
+def compiler_patch_id(base: str, head: str, *, cwd: Path) -> str | None:
+    """Identify a landing's compiler change by content, across rebases.
+
+    None means the landing changes no compiler source.
+    """
+    diff = _git(["diff", base, head, "--", *COMPILER_PATHS], cwd=cwd)
+    if diff.returncode != 0:
+        raise ValueError(f"cannot read the compiler change: {diff.stderr.strip()}")
+    if not diff.stdout:
+        return None
+    ident = _git(["patch-id", "--stable"], cwd=cwd, stdin=diff.stdout)
+    fields = ident.stdout.split()
+    if ident.returncode != 0 or not fields or not _OBJECT_ID.fullmatch(fields[0]):
+        raise ValueError("cannot identify the compiler change")
+    return fields[0]
+
+
+DONOR_PATHS = (
+    "src/molt/frontend",
+    "src/molt/compiler_analysis",
+    ":(exclude)*generated*",
+)
+
+
+def refuse_donor_growth(base: str, head: str, *, cwd: Path) -> None:
+    """Refuse a landing that adds a line to the frozen Python front end.
+
+    The Rust path is the only compile path being built. The Python front end
+    is donor text until the switch deletes it: lines may leave it, none enter.
+    """
+    stat = _git(["diff", "--numstat", base, head, "--", *DONOR_PATHS], cwd=cwd)
+    if stat.returncode != 0:
+        raise ValueError(f"cannot read the donor change: {stat.stderr.strip()}")
+    grown = [
+        f"{path} (+{added})"
+        for added, _removed, path in (
+            line.split("\t", 2) for line in stat.stdout.splitlines()
+        )
+        if added != "0"
+    ]
+    if grown:
+        raise ValueError(
+            "the Python front end is frozen donor text and takes no new line: "
+            + ", ".join(grown)
+            + "; change the Rust producer instead"
+        )
+
+
+def review_path(common_dir: Path, patch: str) -> Path:
+    if not _OBJECT_ID.fullmatch(patch):
+        raise ValueError(f"review patch must be a full object id: {patch!r}")
+    return common_dir / REVIEW_STORE / f"{patch}.json"
+
+
+def record_review(
+    common_dir: Path, *, patch: str, verdict: str, reviewer: str, report: str
+) -> Path:
+    """Store an independent reviewer's verdict on one compiler change."""
+    if verdict not in REVIEW_VERDICTS:
+        raise ValueError(f"only {REVIEW_VERDICTS} admit a landing, not {verdict!r}")
+    if not reviewer.strip() or not report.strip():
+        raise ValueError("a review names its reviewer and carries its report")
+    path = review_path(common_dir, patch)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "patch": patch,
+        "verdict": verdict,
+        "reviewer": reviewer.strip(),
+        "report_sha256": hashlib.sha256(report.encode("utf-8")).hexdigest(),
+        "report": report,
+    }
+    with tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, delete=False, encoding="utf-8"
+    ) as handle:
+        json.dump(body, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    os.replace(handle.name, path)
+    return path
+
+
+def require_review(common_dir: Path, base: str, head: str, *, cwd: Path) -> str | None:
+    """Refuse a compiler change that no independent reviewer admitted."""
+    patch = compiler_patch_id(base, head, cwd=cwd)
+    if patch is None:
+        return None
+    path = review_path(common_dir, patch)
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValueError(
+            f"compiler change {patch[:12]} has no independent review; record one "
+            "with `python -B tools/landing_receipt.py review`"
+        ) from None
+    if body.get("patch") != patch or body.get("verdict") not in REVIEW_VERDICTS:
+        raise ValueError(
+            f"review {path.name} does not admit compiler change {patch[:12]}"
+        )
+    return patch
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -555,7 +897,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     check.add_argument("remote_name", nargs="?")
     check.add_argument("remote_url", nargs="?")
+    review = sub.add_parser(
+        "review", help="record an independent review of a lane's compiler change"
+    )
+    review.add_argument("--repo", type=Path, default=Path.cwd())
+    review.add_argument("--base", required=True)
+    review.add_argument("--head", required=True)
+    review.add_argument("--verdict", required=True, choices=REVIEW_VERDICTS)
+    review.add_argument("--reviewer", required=True)
+    review.add_argument("--report", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "review":
+        cwd = args.repo.resolve()
+        common = _git(["rev-parse", "--git-common-dir"], cwd=cwd).stdout.strip()
+        patch = compiler_patch_id(args.base, args.head, cwd=cwd)
+        if patch is None:
+            print("review: this change touches no compiler source", file=sys.stderr)
+            return 1
+        path = record_review(
+            (cwd / common).resolve(),
+            patch=patch,
+            verdict=args.verdict,
+            reviewer=args.reviewer,
+            report=args.report.read_text(encoding="utf-8"),
+        )
+        print(path)
+        return 0
     if args.command == "check-push":
         try:
             refusals = push_refusals(sys.stdin, cwd=Path.cwd())

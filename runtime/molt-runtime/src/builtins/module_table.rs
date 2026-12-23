@@ -1044,6 +1044,7 @@ pub(crate) struct ModuleTable {
     dictionary: AtomicU64,
     initialization: OnceLock<ModuleInitialization>,
     execution: OnceLock<Mutex<ModuleExecutionLocks>>,
+    imports: super::deferred::ImportPolicy,
 }
 
 struct ModuleInitialization {
@@ -1060,12 +1061,20 @@ struct ModuleInitialization {
     keys: Box<[AtomicU64]>,
 }
 
+pub(crate) fn lazy_import_policy<'a>(py: &'a PyToken<'_>) -> &'a super::deferred::ImportPolicy {
+    &runtime_state(py)
+        .module_table
+        .get_or_init(ModuleTable::new)
+        .imports
+}
+
 impl ModuleTable {
     fn new() -> Self {
         Self {
             dictionary: AtomicU64::new(0),
             initialization: OnceLock::new(),
             execution: OnceLock::new(),
+            imports: Default::default(),
         }
     }
 
@@ -1126,6 +1135,7 @@ impl<'a> ModuleKey<'a> {
 /// The execution lock key: a registry name always locks by its id (IC4).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum LockKey {
+    Deferred { declaration: u64, thread: u64 },
     Row(u32),
     Name(Arc<str>),
 }
@@ -1196,6 +1206,22 @@ pub(crate) fn test_module_execution_depth(py: &PyToken<'_>, key: ModuleKey<'_>) 
 
 impl ModuleExecutionGuard {
     pub(crate) fn acquire(py: &PyToken<'_>, key: ModuleKey<'_>) -> Result<Self, ModuleLockFailure> {
+        Self::enter(py, key.lock_key())
+    }
+
+    /// The caller pins the declaration until the guard drops. Unlike module
+    /// imports, a recursive force cannot return a partially initialized object.
+    pub(super) fn force(py: &PyToken<'_>, declaration: u64) -> Result<Self, ModuleLockFailure> {
+        Self::enter(
+            py,
+            LockKey::Deferred {
+                declaration,
+                thread: crate::concurrency::current_thread_id(),
+            },
+        )
+    }
+
+    fn enter(py: &PyToken<'_>, key: LockKey) -> Result<Self, ModuleLockFailure> {
         if exception_pending(py) || module_dictionary(py).is_none() {
             return Err(ModuleLockFailure::Exception);
         }
@@ -1216,7 +1242,6 @@ impl ModuleExecutionGuard {
                 );
                 return Err(ModuleLockFailure::Exception);
             }
-            let key = key.lock_key();
             if let Some(record) = locks.active.get(&key) {
                 Arc::clone(record)
             } else {
@@ -1251,6 +1276,9 @@ impl ModuleExecutionGuard {
                     return Err(ModuleLockFailure::Exception);
                 }
                 let owner = guard.record.owner.load(Ordering::Acquire);
+                if owner == thread && matches!(guard.record.key, LockKey::Deferred { .. }) {
+                    return Err(ModuleLockFailure::Cycle);
+                }
                 if owner == 0 || owner == thread {
                     let Some(depth) = guard.record.depth.load(Ordering::Relaxed).checked_add(1)
                     else {
@@ -1264,9 +1292,9 @@ impl ModuleExecutionGuard {
                         return Err(ModuleLockFailure::Exception);
                     };
                     locks.waiting.remove(&thread);
+                    guard.acquired = true;
                     guard.record.owner.store(thread, Ordering::Release);
                     guard.record.depth.store(depth, Ordering::Relaxed);
-                    guard.acquired = true;
                     return Ok(guard);
                 }
                 locks.waiting.insert(thread, Arc::clone(&guard.record));
@@ -1492,6 +1520,7 @@ fn retire_execution_locks(table: &ModuleTable) {
 pub(crate) fn retire_module_dictionary(py: &PyToken<'_>) {
     if let Some(table) = runtime_state(py).module_table.get() {
         retire_execution_locks(table);
+        table.imports.retire(py);
         let bits = table.dictionary.swap(none_bits(), Ordering::AcqRel);
         if bits != 0 && !is_none_bits(bits) {
             dec_ref_bits(py, bits);
@@ -2960,7 +2989,9 @@ fn run_init_transaction(
         dec_ref_bits(py, result);
         return none_bits();
     }
-    if let Err(error) = bind_parent_attr(py, registry, table, id, result) {
+    if let Err(error) = bind_parent_attr(py, registry, table, id, result)
+        .and_then(|()| lazy_import_policy(py).discard(py, registry.name_of(id)))
+    {
         dec_ref_bits(py, result);
         return error;
     }

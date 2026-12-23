@@ -599,6 +599,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         function_prefix="py.fixture.",
         filename="fixture.py",
         mode="imported",
+        requires_app_bindings=False,
         package_directory=None,
         global_layout=("value",),
         import_hook="observe_frame",
@@ -667,6 +668,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
             ),
         ),
         source_parsed=False,
+        refusal=None,
     )
     source = _ModuleSourceLease.path_backed(path)
     admitted = read_module_initializer(

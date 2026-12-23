@@ -608,9 +608,18 @@ def test_catalog_covers_every_builtin_the_frontend_lowers_by_name() -> None:
     from molt.frontend.exception_kinds_generated import BUILTIN_EXCEPTION_NAMES
 
     catalogued = set(catalog.BUILTIN_IDENTITIES)
-    assert set(BUILTIN_FUNC_SPECS) - {"pow", "round"} <= catalogued
-    assert set(BUILTIN_TYPE_TAGS) - {"memoryview"} <= catalogued
-    target_gated = {"PythonFinalizationError", "WindowsError"}
+    # The catalog grants target-independent identities. CPython 3.15
+    # adds a declaration hook, a public exception and an immutable mapping.
+    target_gated = {
+        "PythonFinalizationError",
+        "WindowsError",
+        "ImportCycleError",
+        "frozendict",
+    }
+    assert "__lazy_import__" not in catalogued
+    assert set(BUILTIN_FUNC_SPECS) - {"pow", "round", "__lazy_import__"} <= catalogued
+    assert BUILTIN_TYPE_TAGS["frozendict"] == 20
+    assert set(BUILTIN_TYPE_TAGS) - {"memoryview", "frozendict"} <= catalogued
     exceptions = set(BUILTIN_EXCEPTION_NAMES) - target_gated
     assert exceptions <= catalogued and not target_gated & catalogued
     assert {"NotImplemented", "Ellipsis"} <= catalogued

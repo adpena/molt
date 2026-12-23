@@ -179,6 +179,14 @@ pub struct Block {
     pub exception: Option<BlockId>,
 }
 
+/// The two exceptional continuations of an import-only statement suite.
+#[derive(Clone, Copy, Debug)]
+pub struct ImportSuite {
+    pub statement: NodeId,
+    pub dispatch: BlockId,
+    pub unhandled: BlockId,
+}
+
 /// The graph of one scope.
 #[derive(Clone, Debug)]
 pub struct Cfg {
@@ -190,6 +198,9 @@ pub struct Cfg {
     pub target_sources: HashMap<NodeId, WriteSource>,
     /// Each `return` statement and the block that executes it.
     pub returns: Vec<(NodeId, BlockId)>,
+    /// Initializer import suites and the dispatch block shared by all
+    /// exceptional edges from each suite, including its final empty block.
+    pub import_suites: Vec<ImportSuite>,
     /// Entry block of each top-level module statement, in source order.
     pub(super) module_statements: Vec<Option<BlockId>>,
     /// Relative imports read this global without evaluating a name expression.
@@ -263,6 +274,7 @@ struct Builder<'t> {
     isolates: Vec<(NodeId, Vec<Box<str>>)>,
     target_sources: HashMap<NodeId, WriteSource>,
     returns: Vec<(NodeId, BlockId)>,
+    import_suites: Vec<ImportSuite>,
 }
 
 /// Build the graph of one scope.
@@ -287,6 +299,7 @@ pub fn build(tree: &Tree, scopes: &ScopeTree, scope: ScopeId, names: &mut LocalS
         isolates: Vec::new(),
         target_sources: HashMap::new(),
         returns: Vec::new(),
+        import_suites: Vec::new(),
     };
     let entry = builder.new_block();
     builder.current = entry;
@@ -344,6 +357,7 @@ pub fn build(tree: &Tree, scopes: &ScopeTree, scope: ScopeId, names: &mut LocalS
         entry,
         target_sources: builder.target_sources,
         returns: builder.returns,
+        import_suites: builder.import_suites,
         module_statements,
         package_binding: builder
             .names
@@ -736,7 +750,7 @@ impl Builder<'_> {
                     orelse.clone(),
                     finalbody.clone(),
                 );
-                self.try_statement(&body, &handlers, &orelse, &finalbody);
+                self.try_statement(statement, &body, &handlers, &orelse, &finalbody);
             }
             Node::Assert { test, msg } => {
                 let (test, msg) = (*test, *msg);
@@ -984,6 +998,7 @@ impl Builder<'_> {
 
     fn try_statement(
         &mut self,
+        statement: NodeId,
         body: &[NodeId],
         handlers: &[NodeId],
         orelse: &[NodeId],
@@ -1037,6 +1052,26 @@ impl Builder<'_> {
         } else {
             self.new_block()
         };
+        if self.scope == ScopeId::MODULE
+            && !handlers.is_empty()
+            && finalbody.is_empty()
+            && body.iter().all(|&n| {
+                matches!(
+                    self.tree.node(n),
+                    Node::ImportFrom {
+                        level: 0,
+                        is_lazy: false,
+                        ..
+                    } | Node::Import { is_lazy: false, .. }
+                )
+            })
+        {
+            self.import_suites.push(ImportSuite {
+                statement,
+                dispatch,
+                unhandled,
+            });
+        }
         // The body.
         let body_start = self.new_block();
         self.goto(body_start);

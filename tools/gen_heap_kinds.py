@@ -121,6 +121,7 @@ ALLOWED = {
         "filter",
         "code",
         "generic_alias",
+        "lazy_import",
         "async_generator",
         "union",
         "list_int",
@@ -376,18 +377,17 @@ def render_constants(kinds: list[dict[str, object]], visibility: str = "pub") ->
         dense_ids = [int(row["id"]) for row in kinds if row["name"] != "OBJECT"]
         base = min(dense_ids)
         span = max(dense_ids) - base + 1
-        if span > 64:
-            raise ValueError(
-                "inline heap membership needs a multiword projection above 64 ids"
-            )
-        mask = sum(1 << (value - base) for value in dense_ids)
-        lines.append(f"pub const HEAP_TYPE_ID_SPAN: u64 = {span};\n")
-        lines.append(f"pub const HEAP_TYPE_ID_VALID_MASK: u64 = 0x{mask:016x};\n")
+        words = [0] * ((span + 63) // 64)
+        for value in dense_ids:
+            word, bit = divmod(value - base, 64)
+            words[word] |= 1 << bit
+        mask = ", ".join(f"0x{word:016x}" for word in words)
+        lines.append(f"const HEAP_TYPE_ID_WORDS: [u64; {len(words)}] = [{mask}];\n")
         lines.append(
             "#[inline(always)]\npub const fn is_valid_heap_type_id(type_id: u32) -> bool {\n"
-            "    let index = type_id.wrapping_sub(MIN_HEAP_TYPE_ID);\n"
-            "    type_id == TYPE_ID_OBJECT || (index < HEAP_TYPE_ID_SPAN as u32\n"
-            "        && (HEAP_TYPE_ID_VALID_MASK >> (index & 63)) & 1 != 0)\n}\n"
+            "    let index = type_id.wrapping_sub(MIN_HEAP_TYPE_ID) as usize;\n"
+            "    type_id == TYPE_ID_OBJECT || (index / 64 < HEAP_TYPE_ID_WORDS.len()\n"
+            "        && (HEAP_TYPE_ID_WORDS[index / 64] >> (index % 64)) & 1 != 0)\n}\n"
         )
     return "".join(lines)
 

@@ -640,9 +640,9 @@ pub use crate::builtins::concurrent::*;
 pub(crate) use crate::builtins::containers::{
     DictKeyKind, DictStorage, SetStorage, dict_entries, dict_keys, dict_len, dict_live_entries,
     dict_method_bits, dict_next_entry, dict_storage_ptr, dict_table_slots, dict_view_dict_bits,
-    dict_view_len, frozenset_method_bits, is_set_like_type, is_set_view_type, list_len,
-    list_method_bits, set_entries_ptr, set_len, set_method_bits, set_next_entry, set_storage_ptr,
-    set_table_ptr, tuple_len,
+    dict_view_len, frozenset_method_bits, is_dict_storage_type, is_set_like_type, is_set_view_type,
+    list_len, list_method_bits, set_entries_ptr, set_len, set_method_bits, set_next_entry,
+    set_storage_ptr, set_table_ptr, tuple_len,
 };
 pub(crate) use crate::builtins::containers_alloc::{DictSeqError, dict_pair_from_item};
 pub use crate::builtins::contextlib::*;
@@ -835,7 +835,9 @@ pub use crate::object::ops_compare::*;
 pub use crate::object::ops_convert::*;
 pub use crate::object::ops_dict::*;
 #[allow(unused_imports)]
-pub(crate) use crate::object::ops_dict::{dict_update_apply, dict_update_set_in_place};
+pub(crate) use crate::object::ops_dict::{
+    DictUpdateTarget, dict_update_apply, dict_update_set_in_place,
+};
 pub use crate::object::ops_heapq::*;
 pub use crate::object::ops_iter::*;
 pub use crate::object::ops_list::*;

@@ -99,6 +99,10 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
     landing = not (args.no_push or args.dry_run or args.keep_going)
     try:
         subject = (args.subject or "").strip()
+        if getattr(args, "owner_approval", None) is not None and (
+            not landing or getattr(args, "candidate_controller", False)
+        ):
+            raise DriverError("owner approval requires a live pinned landing")
         if args.keep_going and not args.no_push:
             raise DriverError("--keep-going reports and never lands: add --no-push")
         if landing and not subject:
@@ -268,6 +272,7 @@ def _receipt_for(
     started_at: str,
     failures: Sequence[str] = (),
     red: dict[str, object] | None = None,
+    forced: dict[str, object] | None = None,
 ) -> dict:
     from tools.molt_dev_gates import display
 
@@ -288,6 +293,7 @@ def _receipt_for(
         if gate in passed
     ]
     gates.extend(precheck.carried)
+    outside = [display(gate.command) for gate in precheck.outside_precheck]
     return landing_receipt.build_receipt(
         mode="fast",
         base=base,
@@ -296,9 +302,7 @@ def _receipt_for(
         controller=controller,
         started_at=started_at,
         gates=gates,
-        deferred_to_postsubmit=[
-            display(gate.command) for gate in precheck.outside_precheck
-        ],
+        deferred_to_postsubmit=outside,
         postsubmit_only=precheck.postsubmit_only,
         deferred=[
             f"deferred: {item.owner or 'no proof cell'}: {display(item.command.command)}"
@@ -307,12 +311,15 @@ def _receipt_for(
         status=(
             landing_receipt.ReceiptStatus.FAILED
             if failures
+            else landing_receipt.ReceiptStatus.FORCED
+            if forced
             else landing_receipt.ReceiptStatus.PASSED_ON_RED
             if red
             else landing_receipt.ReceiptStatus.PASSED
         ),
         failures=failures,
         red=red,
+        forced={**forced, "not_compared": outside} if forced else None,
     )
 
 
@@ -445,6 +452,8 @@ def split_carried(
     """
     from tools.molt_dev_gates import display
 
+    if prior.get("status") == landing_receipt.ReceiptStatus.FORCED:
+        return gates, []
     passed = {
         (_gate_identity(str(record["command"])), record.get("backend_profile")): record
         for record in prior["gates"]
@@ -704,11 +713,29 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             amend=False,
         )
         tree = git.rev_parse(f"{head}^{{tree}}")
+        if not args.keep_going:
+            try:
+                landing_receipt.refuse_donor_growth(base, head, cwd=repo)
+                landing_receipt.require_review(common_dir, base, head, cwd=repo)
+            except (OSError, ValueError) as exc:
+                raise DriverError(f"landing refused: {exc}") from exc
+        approval = None
+        prior_digest = None
+        if (finding := getattr(args, "owner_approval", None)) is not None:
+            try:
+                if controller == "candidate":
+                    raise ValueError("owner approval needs the pinned controller")
+                approval = landing_receipt.OwnerApproval.read(repo, base, head, finding)
+                prior_digest = landing_receipt.refusal_proof(
+                    common_dir, tree=tree, base=base, reason=approval.reason
+                )
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                raise DriverError(f"forced landing refused: {exc}") from exc
         receipt = landing_receipt.read_receipt(common_dir, tree=tree, base=base)
         # Reusing a receipt implies main was not red: nothing to discharge.
         if args.keep_going:
             mode = PrecheckMode.DIAGNOSE
-        elif needs_comparison(git, base):
+        elif approval or needs_comparison(git, base):
             mode = PrecheckMode.REPAIR
         else:
             mode = PrecheckMode.LAND
@@ -783,6 +810,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                             upstream_advanced=advanced.is_set,
                             carry_prior=carry_prior,
                             request=request,
+                            approved_tests=approval.tests if approval else (),
                         )
                 except GateCancellation as exc:
                     if (
@@ -816,7 +844,34 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     if failed or precheck.verdict is not GateVerdict.PASSED
                     else EXIT_OK
                 )
+
+            def record_refusal(detail: str, verdict: Decision) -> Path:
+                drv._assert_integration_source(git, head)
+                record = _receipt_for(
+                    precheck,
+                    base=base,
+                    tree=tree,
+                    head=head,
+                    controller=controller,
+                    started_at=started_at,
+                    failures=(detail,),
+                )
+                if verdict.exhausted_budget:
+                    record["comparison_refusal"] = landing_receipt.ApprovalReason.BUDGET
+                return landing_receipt.write_receipt(common_dir, record)
+
             if precheck.verdict not in (GateVerdict.PASSED, GateVerdict.FAILED):
+                if (
+                    not approval
+                    and mode is PrecheckMode.REPAIR
+                    and precheck.refusal
+                    and precheck.refusal.exhausted_budget
+                ):
+                    path = record_refusal(
+                        precheck.refusal.detail,
+                        Decision(Outcome.UNDECIDED, exhausted_budget=True),
+                    )
+                    _say(f"Budget refusal receipt {path}")
                 return progress.stop(
                     StopReason.INCOMPLETE,
                     f"land --fast pushes only a complete run; {git.short(head)} is not landed",
@@ -845,49 +900,54 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                         session_id=session_id,
                         toolchain_root=precheck.toolchain_root,
                         gates=gates,
+                        approval=approval,
                         failed=failed_gates,
                         outputs=(
                             (run.output_dir, run.farm_host) for run in precheck.runs
                         ),
+                        parallel_base=precheck.parallel_base,
                         incomplete=bool(failed_gates and precheck.deferred),
                         advanced=advanced.is_set,
                         remaining_seconds=FAST_LANDING_BUDGET.seconds
                         - (time.monotonic() - comparison_start),
                     )
                 red = decision.red
-            if failed_gates and red is None:
-                table, _ = keep_going_report(precheck)
-                drv._assert_integration_source(git, head)
-                failed_receipt = _receipt_for(
-                    precheck,
-                    base=base,
-                    tree=tree,
-                    head=head,
-                    controller=controller,
-                    started_at=started_at,
-                    failures=(table,),
+            if approval and not decision.forced:
+                return progress.stop(
+                    StopReason.RED_MAIN,
+                    decision.detail or "missing approved comparison",
                 )
+            if prior_digest and decision.forced:
+                decision.forced["prior_receipt_sha256"] = prior_digest
+            if decision.outcome is Outcome.LANDED:
+                try:
+                    regressions = _differential_regressions(
+                        git, base, precheck, added=programs.added
+                    )
+                except (OSError, ValueError) as exc:
+                    raise DriverError(
+                        f"unreadable differential evidence: {exc}"
+                    ) from exc
+                if regressions:
+                    return progress.stop(StopReason.CANDIDATE, "\n".join(regressions))
+            if failed_gates and red is None and not decision.forced:
+                table, _ = keep_going_report(precheck)
                 _say(table)
-                path = landing_receipt.write_receipt(common_dir, failed_receipt)
+                path = record_refusal(table, decision)
                 return progress.stop(
                     StopReason.CANDIDATE,
                     f"{len(failed_gates)} gate(s) failed on a red main; receipt {path}. {decision.detail}"
                     + controller_repair_hint(git, base, head, controller),
                 )
             if mode is PrecheckMode.REPAIR and decision.outcome is not Outcome.LANDED:
+                if decision.exhausted_budget:
+                    path = record_refusal(decision.detail, decision)
+                    _say(f"Budget refusal receipt {path}")
                 return progress.stop(
                     StopReason.RED_MAIN,
                     decision.detail
                     + controller_repair_hint(git, base, head, controller),
                 )
-            try:
-                regressions = _differential_regressions(
-                    git, base, precheck, added=programs.added
-                )
-            except (OSError, ValueError) as exc:
-                raise DriverError(f"unreadable differential evidence: {exc}") from exc
-            if regressions:
-                return progress.stop(StopReason.CANDIDATE, "\n".join(regressions))
             drv._assert_integration_source(git, head)
             receipt = _receipt_for(
                 precheck,
@@ -896,6 +956,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 head=head,
                 controller=controller,
                 red=red,
+                forced=decision.forced,
                 started_at=started_at,
             )
             path = landing_receipt.write_receipt(common_dir, receipt)
@@ -1019,6 +1080,7 @@ def _dry_run(git, repo: Path, *, head: str, base: str) -> int:
     Selection diffs the lane against its merge base with main, which is the
     lane's own change once main is merged in."""
     from tools.git_identity import merge_base
+    from tools.landing_verdicts import needs_comparison
     from tools.molt_dev_gates import display
     from tools.molt_dev_policy import left_to_postsubmit, select_landing_gates
 
@@ -1029,8 +1091,9 @@ def _dry_run(git, repo: Path, *, head: str, base: str) -> int:
     )
     _say(f"    merge: {merge}")
     fork = merge_base(head, base, run_git=lambda args: git._run(args).stdout)
+    comparison = needs_comparison(git, base)
     _policy, config, touched, gates, matched = select_landing_gates(
-        git, repo, head, fork, extra=[]
+        git, repo, head, fork, extra=[], comparison=comparison, fail_fast=not comparison
     )
     _say(
         f"    {len(touched)} touched path(s); matched rules: "

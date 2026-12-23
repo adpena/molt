@@ -45,7 +45,7 @@ impl CallArgs {
 /// edges out of an object needs this proof; without it a call retains copies.
 unsafe fn exclusively_owned(ptr: *mut u8) -> bool {
     const SHARED_AUTHORITY: u32 = crate::object::HEADER_FLAG_HAS_ABI_VIEW
-        | crate::object::HEADER_FLAG_FROZEN_LAYOUT_MAP
+        | crate::object::HEADER_FLAG_FROZEN_DICT_STORAGE
         | crate::object::HEADER_FLAG_IMMORTAL;
     let header = unsafe { &*header_from_obj_ptr(ptr) };
     header.is_uniquely_owned() && header.load_synchronized_flags() & SHARED_AUTHORITY == 0

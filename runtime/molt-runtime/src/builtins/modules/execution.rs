@@ -540,6 +540,20 @@ pub(super) fn on_module_publish(
         return Ok(());
     };
 
+    // A compiled loader publishes through this private body instead of
+    // the direct cache-set path. Consume before calling into the runtime,
+    // which can recursively import or execute another loader.
+    if matches!(metadata, ExecutionMetadata::LoaderNamespace { module_bits: target } if target == module_bits)
+        && crate::builtins::module_table::module_execution_owns_initializing_namespace(
+            _py,
+            name,
+            module_bits,
+        )
+        && crate::builtins::platform::take_native_publication(module_bits)
+        && !crate::intrinsics::registry::publish_python_native_namespace(_py, name, module_bits)
+    {
+        return Err(MoltObject::none().bits());
+    }
     let module_dict_ptr = unsafe { module_dict_ptr(_py, module_bits)? };
     if let Some(init_bits) = init_globals_bits {
         let Some(init_ptr) = obj_from_bits(init_bits)

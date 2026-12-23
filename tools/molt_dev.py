@@ -287,7 +287,8 @@ class Git:
         env = immutable_git_environment(os.environ)
         env["GIT_TERMINAL_PROMPT"] = "0"
         proc = _run_fast_captured_command(
-            ["git", "-C", str(self.repo), *args],
+            ["git", "-C", str(self.repo.absolute()), *args],
+            cwd=self.repo,
             env=ProcessEnvironment(env),
             input_text=input_text,
             timeout=timeout,

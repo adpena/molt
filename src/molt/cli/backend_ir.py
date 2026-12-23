@@ -13,7 +13,7 @@ from molt.source_callable_bodies import (
 )
 from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind
 
-from molt.compilation_target import ArtifactTarget, Target
+from molt.compilation_target import ArtifactTarget, Target, is_wasm_target
 
 from dataclasses import dataclass, field, replace
 
@@ -1949,6 +1949,7 @@ def _run_tir_materialization(
                 registry,
                 entry_module,
                 target_python,
+                requires_app_bindings=is_wasm_target(target),
                 hold_for_link=hold_initializers,
             )
         except (SyntaxFactsError, SourceBodyPublicationError) as error:

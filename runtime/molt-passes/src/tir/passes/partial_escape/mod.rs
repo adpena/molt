@@ -270,7 +270,9 @@ impl std::fmt::Display for EscapeRefusal {
             Self::LoadWordUnheld => "a load of a word the object may not hold",
             Self::EdgeFieldsUnknown => "an edge passes an object whose fields are not known",
             Self::EdgeFieldNeverStored => "an edge passes a field the object never stored",
-            Self::NothingToDefer => "every materialization already sits with the allocation",
+            Self::NothingToDefer => {
+                "every path from the allocation reaches its materializations and reads no field"
+            }
             Self::ClassDoesNotDominate => "the class does not dominate a materialization",
             Self::GuardInLoopBoundary => "a guarded materialization sits in loop boundary metadata",
             Self::TwoGuardsInBlock => "a block holds two guarded materializations",
@@ -352,6 +354,7 @@ pub fn run_recording(func: &mut TirFunction) -> (PassStats, Vec<DeclinedSite>) {
     // escape or a write needs it, so it is never a candidate again.
     let mut made: HashSet<ValueId> = HashSet::default();
     loop {
+        let facts = BodyFacts::of(func);
         let candidates: Vec<(BlockId, usize)> = candidate_sites(func)
             .into_iter()
             .filter(|(site, object)| !refused.contains_key(site) && !made.contains(object))
@@ -359,7 +362,7 @@ pub fn run_recording(func: &mut TirFunction) -> (PassStats, Vec<DeclinedSite>) {
             .collect();
         let Some(plan) = candidates
             .into_iter()
-            .find_map(|site| match plan(func, site) {
+            .find_map(|site| match plan(func, &facts, site) {
                 Ok(plan) => Some(plan),
                 Err(refusal) => {
                     refused.insert(site, refusal);
@@ -387,6 +390,119 @@ pub fn run_recording(func: &mut TirFunction) -> (PassStats, Vec<DeclinedSite>) {
         );
         // Positions moved: plan again from the rewritten body.
         refused.clear();
+    }
+}
+
+/// What every candidate of one body reads. Built once per rewrite of the
+/// body: a candidate then reads only its own web's edges and uses.
+struct BodyFacts {
+    has_handlers: bool,
+    labels: HashMap<i64, BlockId>,
+    /// Each value's object, through copies and home-store views.
+    object_of: HashMap<ValueId, ValueId>,
+    nones: HashSet<ValueId>,
+    param_site: HashMap<ValueId, (BlockId, usize)>,
+    /// Each block parameter's incoming edges: (pred, edge index, object).
+    inputs: HashMap<ValueId, Vec<(BlockId, usize, ValueId)>>,
+    /// The parameters outside a handler that an edge passes each object.
+    passed_to: HashMap<ValueId, Vec<ValueId>>,
+    /// The operations and terminators (index `ops.len()`) that name each
+    /// object, once each, in body order.
+    sites_of: HashMap<ValueId, Vec<(BlockId, usize)>>,
+    /// The first block of each block's line: a chain of jumps into blocks
+    /// with one incoming edge. Apart from an exit that raises, control that
+    /// enters a line runs all of it, once and in order.
+    line: HashMap<BlockId, BlockId>,
+}
+
+impl BodyFacts {
+    fn of(func: &TirFunction) -> Self {
+        let object_of = super::value_identity::build_forwarding_map(
+            func,
+            super::value_identity::forwarded_python_value_source,
+        );
+        let object = |value: ValueId| super::value_identity::resolve_copy(&object_of, value);
+        let mut nones = HashSet::default();
+        let mut param_site: HashMap<ValueId, (BlockId, usize)> = HashMap::default();
+        let mut inputs: HashMap<ValueId, Vec<(BlockId, usize, ValueId)>> = HashMap::default();
+        let mut sites_of: HashMap<ValueId, Vec<(BlockId, usize)>> = HashMap::default();
+        let mut incoming: HashMap<BlockId, usize> = HashMap::default();
+        let handlers = crate::tir::type_refine::handler_entry_blocks(func);
+        for (bid, block) in func.block_entries() {
+            for (index, arg) in block.args.iter().enumerate() {
+                param_site.insert(arg.id, (bid, index));
+            }
+            let mut name = |value: ValueId, index: usize| {
+                let sites = sites_of.entry(object(value)).or_default();
+                if sites.last() != Some(&(bid, index)) {
+                    sites.push((bid, index));
+                }
+            };
+            for (index, op) in block.ops.iter().enumerate() {
+                if op.opcode == OpCode::ConstNone {
+                    nones.extend(op.results.iter().copied());
+                }
+                op.operands.iter().for_each(|&value| name(value, index));
+            }
+            let end = block.ops.len();
+            block
+                .terminator
+                .for_each_direct_value(|value| name(value, end));
+            let mut edge = 0;
+            block.terminator.for_each_edge(|target, args| {
+                args.iter().for_each(|&arg| name(arg, end));
+                *incoming.entry(target).or_default() += 1;
+                if let Some(params) = func.get_block(target).map(|t| &t.args) {
+                    for (param, &arg) in params.iter().zip(args) {
+                        inputs
+                            .entry(param.id)
+                            .or_default()
+                            .push((bid, edge, object(arg)));
+                    }
+                }
+                edge += 1;
+            });
+        }
+        let mut passed_to: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
+        for (&param, edges) in &inputs {
+            if !handlers.contains(&param_site[&param].0) {
+                for &(_, _, input) in edges {
+                    passed_to.entry(input).or_default().push(param);
+                }
+            }
+        }
+        let next = |bid: BlockId| match func.block(bid).terminator {
+            Terminator::Branch { target, .. }
+                if incoming[&target] == 1
+                    && target != func.entry_block
+                    && !handlers.contains(&target) =>
+            {
+                Some(target)
+            }
+            _ => None,
+        };
+        let inner: HashSet<BlockId> = func.block_ids().filter_map(next).collect();
+        let mut line = HashMap::default();
+        // A closed ring of jumps has no first block and no entry: it is
+        // unreachable, and its blocks stay out of the map.
+        for first in func.block_ids().filter(|bid| !inner.contains(bid)) {
+            let mut at = Some(first);
+            while let Some(bid) = at {
+                line.insert(bid, first);
+                at = next(bid);
+            }
+        }
+        Self {
+            has_handlers: func.has_exception_handlers(),
+            labels: crate::tir::dominators::exception_label_to_block(func),
+            nones,
+            param_site,
+            inputs,
+            passed_to,
+            sites_of,
+            line,
+            object_of,
+        }
     }
 }
 
@@ -422,7 +538,11 @@ fn candidate_sites(func: &TirFunction) -> Vec<((BlockId, usize), ValueId)> {
         .collect()
 }
 
-fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusal> {
+fn plan(
+    func: &TirFunction,
+    facts: &BodyFacts,
+    site: (BlockId, usize),
+) -> Result<Plan, EscapeRefusal> {
     let allocation_op = &func.block(site.0).ops[site.1];
     let layout = super::typed_slot_access::boxed_allocation_layout(allocation_op);
     let (root, kind) = match (layout, allocation_op.fresh_container()) {
@@ -446,52 +566,26 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
     };
     // A materialization may sit in another exception region than the
     // allocation; region facts per point are the next slice.
-    if func.has_exception_handlers() {
+    if facts.has_handlers {
         return Err(EscapeRefusal::Handlers);
     }
-    let labels = crate::tir::dominators::exception_label_to_block(func);
-    let object_of = super::value_identity::build_forwarding_map(
-        func,
-        super::value_identity::forwarded_python_value_source,
-    );
-    let object = |value: ValueId| super::value_identity::resolve_copy(&object_of, value);
-    let nones: HashSet<ValueId> = func
-        .blocks()
-        .flat_map(|block| &block.ops)
-        .filter(|op| op.opcode == OpCode::ConstNone)
-        .flat_map(|op| op.results.iter().copied())
-        .collect();
+    let BodyFacts {
+        labels,
+        object_of,
+        nones,
+        param_site,
+        inputs,
+        ..
+    } = facts;
+    let object = |value: ValueId| super::value_identity::resolve_copy(object_of, value);
 
     // Web parameters: every edge passes the web or `None` (optimistic).
-    let mut inputs: HashMap<ValueId, Vec<(BlockId, usize, ValueId)>> = HashMap::default();
-    let mut param_site: HashMap<ValueId, (BlockId, usize)> = HashMap::default();
-    for (bid, block) in func.block_entries() {
-        for (index, arg) in block.args.iter().enumerate() {
-            param_site.insert(arg.id, (bid, index));
-        }
-    }
-    for (bid, block) in func.block_entries() {
-        let mut edge = 0;
-        block.terminator.for_each_edge(|target, args| {
-            if let Some(params) = func.get_block(target).map(|t| &t.args) {
-                for (param, &arg) in params.iter().zip(args) {
-                    inputs
-                        .entry(param.id)
-                        .or_default()
-                        .push((bid, edge, object(arg)));
-                }
-            }
-            edge += 1;
-        });
-    }
-    let handlers = crate::tir::type_refine::handler_entry_blocks(func);
-    let mut web: HashSet<ValueId> = inputs
-        .iter()
-        .filter(|(param, edges)| {
-            !handlers.contains(&param_site[param].0)
-                && edges.iter().any(|&(_, _, input)| input == root)
-        })
-        .map(|(&param, _)| param)
+    let mut web: HashSet<ValueId> = facts
+        .passed_to
+        .get(&root)
+        .into_iter()
+        .flatten()
+        .copied()
         .collect();
     loop {
         let refuted: Vec<ValueId> = web
@@ -517,12 +611,10 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
     let mut maybe_none: BTreeSet<ValueId> = BTreeSet::new();
     loop {
         let before = maybe_none.len();
-        for (&param, edges) in &inputs {
-            if web.contains(&param)
-                && param != root
-                && edges
-                    .iter()
-                    .any(|&(_, _, input)| nones.contains(&input) || maybe_none.contains(&input))
+        for &param in web.iter().filter(|&&param| param != root) {
+            if inputs[&param]
+                .iter()
+                .any(|&(_, _, input)| nones.contains(&input) || maybe_none.contains(&input))
             {
                 maybe_none.insert(param);
             }
@@ -557,15 +649,16 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
             }
             Ok(root)
         };
-    for (bid, block) in func.block_entries() {
-        for (index, op) in block.ops.iter().enumerate() {
-            if (bid, index) == site {
-                uses.insert((bid, index), Use::Allocation);
-                continue;
-            }
-            if !op.operands.iter().any(|&value| in_web(value)) {
-                continue;
-            }
+    uses.insert(site, Use::Allocation);
+    let sites: BTreeSet<(BlockId, usize)> = web
+        .iter()
+        .filter_map(|object| facts.sites_of.get(object))
+        .flatten()
+        .copied()
+        .collect();
+    for (bid, index) in sites {
+        let block = func.block(bid);
+        if let Some(op) = block.ops.get(index) {
             if let Some((target, offset)) = op.plain_typed_slot_store() {
                 if !in_web(target) {
                     // The object is stored into another object: an escape.
@@ -621,6 +714,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
                 escape_of(&mut op.operands.iter().copied())?.expect("the operation reads the web");
             uses.insert((bid, index), Use::Escape);
             escape_root.insert((bid, index), root);
+            continue;
         }
         // A terminator that returns the object, tests it, or passes it to a
         // parameter outside the web escapes it at the block's end.
@@ -641,6 +735,23 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
             uses.insert(at, Use::Escape);
             escape_root.insert(at, root);
         }
+    }
+
+    // An allocation whose every materialization sits on its own line, with no
+    // field read and no parameter, is built once on every path that does not
+    // raise, wherever the pass puts it: nothing moves (and this pass's own
+    // materializations stay put).
+    let materializes = |use_: &Use| matches!(use_, Use::Materialize | Use::Escape);
+    let line = facts.line.get(&site.0);
+    if web.len() == 1
+        && line.is_some()
+        && uses
+            .iter()
+            .all(|(&(bid, _), use_)| !materializes(use_) || facts.line.get(&bid) == line)
+        && !uses.values().any(|use_| *use_ == Use::Load)
+        && uses.values().any(materializes)
+    {
+        return Err(EscapeRefusal::NothingToDefer);
     }
 
     // Field values along the CFG: a must analysis over the web's roots.
@@ -705,8 +816,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
                 }
             }
             for (index, op) in block.ops.iter().enumerate() {
-                if let Some(handler) =
-                    crate::tir::dominators::exception_transfer_target(op, &labels)
+                if let Some(handler) = crate::tir::dominators::exception_transfer_target(op, labels)
                 {
                     handler_states
                         .entry(handler)
@@ -808,19 +918,6 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
             return Err(EscapeRefusal::EdgeFieldNeverStored);
         }
     }
-    // An allocation every materialization of which sits in its own block
-    // already is its own materialization: nothing moves (and this pass's own
-    // materializations stay put).
-    let materializes = |use_: &Use| matches!(use_, Use::Materialize | Use::Escape);
-    if uses
-        .iter()
-        .all(|(&(bid, _), use_)| !materializes(use_) || bid == site.0)
-        && web.len() == 1
-        && !uses.values().any(|use_| *use_ == Use::Load)
-        && uses.values().any(&materializes)
-    {
-        return Err(EscapeRefusal::NothingToDefer);
-    }
     // An instance's class must be available at every materialization (a
     // constructor's operands are its fields, whose values the dataflow
     // above proved available there).
@@ -851,17 +948,15 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
         params.entry(bid).or_default().push(index);
     }
     let mut edge_roots: BTreeMap<(BlockId, usize, ValueId), Option<ValueId>> = BTreeMap::new();
-    for (&param, edges) in &inputs {
-        if web.contains(&param) {
-            for &(pred, edge, input) in edges {
-                let passed = (!nones.contains(&input)).then_some(input);
-                edge_roots.insert((pred, edge, param), passed);
-            }
+    for &param in web.iter().filter(|&&param| param != root) {
+        for &(pred, edge, input) in &inputs[&param] {
+            let passed = (!nones.contains(&input)).then_some(input);
+            edge_roots.insert((pred, edge, param), passed);
         }
     }
     let publication = publications(
         func,
-        &labels,
+        labels,
         &uses,
         &escape_root,
         &object,

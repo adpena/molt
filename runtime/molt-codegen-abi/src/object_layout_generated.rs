@@ -34,7 +34,7 @@ pub const QNAN_TAG_PTR_I64: i64 = (QNAN | TAG_PTR) as i64;
 pub const TAG_PENDING: u64 = 0x0005000000000000;
 pub const QNAN_TAG_PENDING_I64: i64 = (QNAN | TAG_PENDING) as i64;
 
-pub const HEADER_LAYOUT_FINGERPRINT: u64 = 0xa426937b3c7f208c;
+pub const HEADER_LAYOUT_FINGERPRINT: u64 = 0x8b94e9811b508bab;
 pub const HEADER_SIZE_BYTES: i32 = 16;
 pub const HEADER_ALLOC_ALIGN_BYTES: usize = 8;
 pub const HEADER_TYPE_ID_OFFSET: i32 = -16;
@@ -95,7 +95,7 @@ pub const HEADER_FLAG_GC_ACCOUNTED: u32 = 1 << 14;
 pub const HEADER_FLAG_IMMORTAL: u32 = 1 << 15;
 pub const HEADER_FLAG_FINALIZER_RAN: u32 = 1 << 16;
 pub const HEADER_FLAG_INTERNED: u32 = 1 << 17;
-pub const HEADER_FLAG_FROZEN_LAYOUT_MAP: u32 = 1 << 18;
+pub const HEADER_FLAG_FROZEN_DICT_STORAGE: u32 = 1 << 18;
 pub const HEADER_FLAG_CONTAINS_REFS: u32 = 1 << 19;
 pub const HEADER_FLAG_RAW_ALLOC: u32 = 1 << 20;
 pub const HEADER_FLAG_SCOPED: u32 = 1 << 21;
@@ -528,6 +528,7 @@ impl MarshalVersion {
 
     pub const fn default_for_python_minor(minor: i64) -> Self {
         match minor {
+            15.. => Self::FrozenDict,
             14.. => Self::Slice,
             _ => Self::CompactAscii,
         }
@@ -3776,6 +3777,7 @@ pub enum BuiltinTypeTag {
     List = 8,
     Tuple = 9,
     Dict = 10,
+    FrozenDict = 20,
     Set = 17,
     FrozenSet = 18,
     Range = 11,
@@ -3796,6 +3798,35 @@ pub enum BuiltinTypeTag {
 }
 
 impl BuiltinTypeTag {
+    pub const fn public_name(self) -> Option<&'static str> {
+        match self {
+            Self::Int => Some("int"),
+            Self::Float => Some("float"),
+            Self::Bool => Some("bool"),
+            Self::Str => Some("str"),
+            Self::Bytes => Some("bytes"),
+            Self::ByteArray => Some("bytearray"),
+            Self::List => Some("list"),
+            Self::Tuple => Some("tuple"),
+            Self::Dict => Some("dict"),
+            Self::FrozenDict => Some("frozendict"),
+            Self::Set => Some("set"),
+            Self::FrozenSet => Some("frozenset"),
+            Self::Range => Some("range"),
+            Self::Slice => Some("slice"),
+            Self::MemoryView => Some("memoryview"),
+            Self::Object => Some("object"),
+            Self::Type => Some("type"),
+            Self::ClassMethod => Some("classmethod"),
+            Self::StaticMethod => Some("staticmethod"),
+            Self::Property => Some("property"),
+            Self::Super => Some("super"),
+            Self::BaseException => Some("BaseException"),
+            Self::Exception => Some("Exception"),
+            _ => None,
+        }
+    }
+
     pub const fn from_abi(tag: i64) -> Option<Self> {
         match tag {
             1 => Some(Self::Int),
@@ -3807,6 +3838,7 @@ impl BuiltinTypeTag {
             8 => Some(Self::List),
             9 => Some(Self::Tuple),
             10 => Some(Self::Dict),
+            20 => Some(Self::FrozenDict),
             17 => Some(Self::Set),
             18 => Some(Self::FrozenSet),
             11 => Some(Self::Range),
@@ -3839,6 +3871,7 @@ pub const BUILTIN_TYPE_TAGS_ABI: u64 = crate::fingerprint_words([
     BuiltinTypeTag::List as u64,
     BuiltinTypeTag::Tuple as u64,
     BuiltinTypeTag::Dict as u64,
+    BuiltinTypeTag::FrozenDict as u64,
     BuiltinTypeTag::Set as u64,
     BuiltinTypeTag::FrozenSet as u64,
     BuiltinTypeTag::Range as u64,
@@ -7404,12 +7437,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x6dd1aeca2c8ba948;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x39e5319d0bbbc345;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_6dd1aeca2c8ba948_", $mode)
+        concat!("molt_generated_object_abi_39e5319d0bbbc345_", $mode)
     };
 }

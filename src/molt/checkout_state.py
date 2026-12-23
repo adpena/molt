@@ -328,6 +328,10 @@ def _global_storage_coordinate(root: Path) -> _ManagedStateRoot | None:
         if root.name == storage_rule(kind).relative[0]:
             physical = resolve_owned_path(root)
             return _ManagedStateRoot(physical, physical.parent, kind)
+    # _toolchain_owner_root requires this exact component. Most process
+    # paths have none, so avoid constructing Path objects for every ancestor.
+    if "toolchains" not in root.parts:
+        return None
     for candidate in (root, *root.parents):
         if _toolchain_owner_root(candidate) is None:
             continue

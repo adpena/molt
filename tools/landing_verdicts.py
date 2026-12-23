@@ -11,16 +11,20 @@ import hashlib
 import json
 import platform
 import tempfile
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import time
+from contextlib import contextmanager
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tools.landing_receipt import FailureChange
 from tools.molt_dev_policy import (
     FailureKind,
     LandingMode,
     MainFailure,
+    PytestGrant,
     SelectedGate,
     _red_gate_execution,
     collect_red_tests,
@@ -28,13 +32,14 @@ from tools.molt_dev_policy import (
 
 if TYPE_CHECKING:
     from tools.finding_status import RetiredTest
+    from tools.landing_receipt import OwnerApproval
     from tools.molt_dev import Git
     from tools.molt_dev_queue import RedVerdict
+    from tools.molt_dev_precheck import GateRun, PrecheckResult, Replay
 
 
 class Outcome(StrEnum):
     LANDED = "landed"
-    UNCHANGED = "unchanged"
     REFUSED = "refused"
     UNDECIDED = "undecided"
 
@@ -74,15 +79,24 @@ ResourceObservation = GateTimeout | GateMemoryStop
 
 
 @dataclass(frozen=True, slots=True)
+class CargoFailure:
+    rust_test: str
+
+
+Observation = str | ResourceObservation | CargoFailure | None
+
+
+@dataclass(frozen=True, slots=True)
 class FailureId:
     kind: FailureKind
     subject: str
     cell: str
-    observation: str | ResourceObservation
+    # None records a collected node whose setup failed before any call.
+    observation: Observation
 
     def identity(
         self,
-    ) -> tuple[FailureKind, str, str, str | ResourceObservation | None]:
+    ) -> tuple[FailureKind, str, str, Observation]:
         """A closed pytest call is red by node and cell, independent of its traceback."""
         return (
             self.kind,
@@ -99,7 +113,7 @@ class FailureId:
                 subject,
                 cell,
                 asdict(evidence)
-                if isinstance(evidence, ResourceObservation)
+                if isinstance(evidence, ResourceObservation | CargoFailure)
                 else evidence,
             ],
             separators=(",", ":"),
@@ -111,13 +125,21 @@ class Decision:
     outcome: Outcome
     detail: str = ""
     red: dict[str, object] | None = None
+    forced: dict[str, object] | None = None
+    exhausted_budget: bool = False
 
 
-def _resource_stop(failures: Iterable[FailureId]) -> Decision | None:
-    if any(isinstance(f.observation, ResourceObservation) for f in failures):
-        return Decision(
-            Outcome.UNDECIDED, "a candidate resource stop cannot match a base failure"
-        )
+def _incomplete_execution(failures: Iterable[FailureId]) -> Decision | None:
+    for failure in failures:
+        if failure.observation is None:
+            return Decision(
+                Outcome.UNDECIDED, f"pytest setup failed: {failure.subject}"
+            )
+        if isinstance(failure.observation, ResourceObservation):
+            return Decision(
+                Outcome.UNDECIDED,
+                "a candidate resource stop cannot match a base failure",
+            )
     return None
 
 
@@ -127,6 +149,7 @@ class Unit:
     cell: str
     failures: frozenset[FailureId]
     passed_tests: frozenset[str]
+    pytest_grant: PytestGrant | None = None
 
     def covers(self, failure: FailureId) -> bool:
         if self.cell != failure.cell:
@@ -142,8 +165,18 @@ class Unit:
                 and self.passed_tests.issuperset(observation.timed_out)
                 and self.passed_tests.issuperset(observation.other_failed)
             )
-        if any(f.identity() == failure.identity() for f in self.failures):
+        if observation is None:
+            return failure.subject in self.passed_tests
+        if any(
+            f.observation is not None and f.identity() == failure.identity()
+            for f in self.failures
+        ):
             return True
+        if isinstance(observation, CargoFailure):
+            return (
+                failure.subject == gate_key(self.gate)
+                and observation.rust_test in self.passed_tests
+            )
         if failure.kind is FailureKind.TEST:
             return failure.subject in self.passed_tests
         return not self.failures and failure.subject == gate_key(self.gate)
@@ -287,14 +320,27 @@ def needs_comparison(git: Git, base: str) -> bool:
     )
 
 
-def _base_parts(gate: SelectedGate, repo: Path, cases: int) -> Iterable[SelectedGate]:
+def _base_parts(
+    gate: SelectedGate,
+    repo: Path,
+    cases: int | None,
+    *,
+    grant: PytestGrant | None = None,
+) -> Iterable[SelectedGate]:
     from tools.molt_dev_gates import LOCAL_CARGO_GATE_BYTES, gate_runs_pytest
     from tools.proof_command_argv import pytest_allocation_request, with_pytest_options
 
     if not gate_runs_pytest(gate, repo=repo):
         yield gate
         return
-    _, memory, _ = pytest_allocation_request(gate.argv, root=repo)
+    _, memory, requested = pytest_allocation_request(gate.argv, root=repo)
+    # Until the candidate closes even a serial session has an unknown
+    # memory grant (the executor can assign a lone session spare bytes).
+    if cases is None:
+        return
+    argv = gate.argv
+    if grant is not None and grant.workers != requested:
+        argv = with_pytest_options(argv, "-n", str(grant.workers), repo=repo)
     # Seven 17-minute builds in one serial cohort exceeded the 90-minute
     # deadline. Spread neighboring cases over eight independent closed runs.
     count = 8 if memory > LOCAL_CARGO_GATE_BYTES and cases >= 8 else 1
@@ -303,9 +349,10 @@ def _base_parts(gate: SelectedGate, repo: Path, cases: int) -> Iterable[Selected
         yield replace(
             gate,
             command=with_pytest_options(
-                gate.argv, f"--molt-replay-part={index}/{count}", repo=repo
+                argv, f"--molt-replay-part={index}/{count}", repo=repo
             ),
             collection_command=collect,
+            pytest_grant=grant,
         )
 
 
@@ -360,6 +407,90 @@ class DifferentialChanges:
         return replace(gate, command=(*gate.argv[: -len(programs)], *present))
 
 
+def _parent_gate(
+    gate: SelectedGate, programs: DifferentialChanges, added: set[str]
+) -> SelectedGate | None:
+    """Project a candidate command onto paths present on its parent."""
+    parent = gate
+    if gate.changed_differential:
+        existing = programs.base_gate(gate)
+        if existing is None:
+            return None
+        parent = existing
+    elif gate.pytest and added:
+
+        def keep(arg: str) -> bool:
+            return arg.partition("::")[0] not in added
+
+        args = tuple(filter(keep, gate.argv))
+        if args != gate.argv:
+            if not any(arg.startswith("tests/") for arg in args):
+                return None
+            collection = gate.collection_command
+            parent = replace(
+                gate,
+                command=args,
+                collection_command=tuple(filter(keep, collection))
+                if collection
+                else None,
+            )
+    return parent
+
+
+def independent_replay(
+    git: Git, base: str, head: str, gates: Sequence[SelectedGate]
+) -> tuple[SelectedGate, ...]:
+    """Only commands whose exact partition is known before candidate execution."""
+    from tools.molt_dev_policy import changed_test_files
+
+    programs = DifferentialChanges.between(git, base, head)
+    added = changed_test_files(git, base, head, "A")
+    return tuple(
+        dict.fromkeys(
+            part
+            for gate in gates
+            if (parent := _parent_gate(gate, programs, added)) is not None
+            for part in _base_parts(parent, git.repo, None)
+        )
+    )
+
+
+@contextmanager
+def parent_checkout(git: Git, base: str) -> Generator[Path, None, None]:
+    with tempfile.TemporaryDirectory(prefix="molt-landing-base-") as scratch:
+        root = Path(scratch) / "base"
+        git._run(["worktree", "add", "--detach", "--quiet", str(root), base])
+        try:
+            yield root
+        finally:
+            git._run(["worktree", "remove", "--force", str(root)])
+
+
+def run_parent(
+    git: Git,
+    root: Path,
+    base: str,
+    request: Replay,
+    session_id: str,
+    seconds: float,
+    advanced: Callable[[], bool],
+) -> PrecheckResult:
+    from tools.molt_dev_policy import PrecheckBudget
+    from tools.molt_dev_precheck import precheck_landing
+
+    return precheck_landing(
+        type(git)(root),
+        root,
+        controller_repo=git.repo,
+        head=base,
+        upstream=base,
+        session_id=session_id,
+        request=request,
+        budget=PrecheckBudget(seconds=seconds),
+        upstream_advanced=advanced,
+    )
+
+
 def compare_selection(
     git: Git,
     *,
@@ -374,30 +505,43 @@ def compare_selection(
     incomplete: bool,
     advanced: Callable[[], bool],
     remaining_seconds: float,
+    approval: OwnerApproval | None = None,
+    parallel_base: Sequence[PrecheckResult] = (),
 ) -> Decision:
     """Measure the same affected work on the pinned parent, never on a moving ref."""
     from tools.molt_dev_policy import (
-        PrecheckBudget,
+        changed_test_files,
         landing_gate_config,
         red_failure_gates,
         uncovered_red_failures,
     )
-    from tools.molt_dev_precheck import Replay, precheck_landing
+    from tools.molt_dev_precheck import Replay
 
+    deadline = time.monotonic() + remaining_seconds
     if incomplete or remaining_seconds <= 0:
         return Decision(Outcome.UNDECIDED, "incomplete candidate comparison")
     if any(g.static for g in failed):
         return Decision(Outcome.REFUSED, "a static check failed")
     trials = [gate for gate in gates if not gate.static]
+    outputs = tuple(outputs)
     observed = [(u, host) for root, host in outputs for u in recorded_units(root, head)]
     hosts = {host for _, host in observed if host is not None}
-    if len(hosts) > 1:
-        return Decision(Outcome.UNDECIDED, "candidate used multiple farm hosts")
+    if approval and (
+        len(hosts) != 1
+        or any(host is None and not u.gate.static for u, host in observed)
+    ):
+        return Decision(
+            Outcome.UNDECIDED, "owner-approved comparison requires one farm host"
+        )
+    placement: dict[SelectedGate, str | None] = {}
+    for unit, host in observed:
+        if placement.setdefault(unit.gate, host) != host:
+            return Decision(Outcome.UNDECIDED, "candidate gate ran on multiple hosts")
     local = {u.gate for u, host in observed if host is None}
     after = tuple(u for u, _ in observed)
-    if stop := _resource_stop(f for unit in after for f in unit.failures):
+    if stop := _incomplete_execution(f for unit in after for f in unit.failures):
         return stop
-    if loss := programs.loss(gates):
+    if not approval and (loss := programs.loss(gates)):
         return Decision(Outcome.REFUSED, loss)
     # A resolved pass includes the harness's checked expected outcome. A
     # skipped or missing program supplies no pass, even on a green command.
@@ -424,73 +568,52 @@ def compare_selection(
         )
 
     def changed(status: str) -> set[str]:
-        return set(
-            git._run(
-                [
-                    "diff",
-                    "--no-renames",
-                    "--name-only",
-                    f"--diff-filter={status}",
-                    "-z",
-                    base,
-                    head,
-                    "--",
-                    "tests/test_*.py",
-                    "tests/**/test_*.py",
-                ]
-            ).stdout.split("\0")
-        ) - {""}
+        return changed_test_files(git, base, head, status)
 
-    added = changed("A")
+    added = set() if approval else changed("A")
     paired_gates: dict[SelectedGate, SelectedGate] = {}
     for gate in trials:
-        parent = gate
-        if gate.changed_differential:
-            existing = programs.base_gate(gate)
-            if existing is None:
-                continue
-            parent = existing
-        elif gate.pytest and added:
-
-            def keep(arg: str) -> bool:
-                return arg.partition("::")[0] not in added
-
-            args = tuple(filter(keep, gate.argv))
-            if args != gate.argv:
-                if not any(arg.startswith("tests/") for arg in args):
-                    if gate in failed or not any(
-                        u.gate == gate and u.passed_tests for u in after
-                    ):
-                        return Decision(
-                            Outcome.UNDECIDED, "new test cohort did not pass"
-                        )
-                    continue
-                collection = gate.collection_command
-                parent = replace(
-                    gate,
-                    command=args,
-                    collection_command=tuple(filter(keep, collection))
-                    if collection
-                    else None,
-                )
+        parent = _parent_gate(gate, programs, added)
+        if parent is None:
+            if gate.pytest and (
+                gate in failed
+                or not any(u.gate == gate and u.passed_tests for u in after)
+            ):
+                return Decision(Outcome.UNDECIDED, "new test cohort did not pass")
+            continue
         cases = sum(
             len(u.passed_tests) + len(u.failures) for u in after if u.gate == gate
         )
-        for part in _base_parts(parent, git.repo, cases):
+        grants = {u.pytest_grant for u in after if u.gate == gate}
+        if len(grants) > 1:
+            return Decision(Outcome.UNDECIDED, "candidate changed its worker grant")
+        grant = next(iter(grants), None)
+        if gate in placement and placement[gate] is not None and grant is None:
+            from tools.molt_dev_gates import gate_runs_pytest
+
+            if gate_runs_pytest(gate, repo=git.repo):
+                return Decision(
+                    Outcome.UNDECIDED, "candidate lacks pytest worker grant"
+                )
+        for part in _base_parts(parent, git.repo, cases, grant=grant):
             paired_gates[part] = gate
     # A deleted file cannot occur in the candidate's collection. Run its real
     # parent tests too, including parameter IDs no longer in a surviving file.
-    old = uncovered_red_failures(
-        [MainFailure(FailureKind.TEST, path) for path in sorted(changed("DM"))],
-        trials,
+    old = (
+        []
+        if approval
+        else uncovered_red_failures(
+            [MainFailure(FailureKind.TEST, path) for path in sorted(changed("DM"))],
+            trials,
+        )
     )
     if not paired_gates and not old:
         return Decision(Outcome.LANDED)
-    with tempfile.TemporaryDirectory(prefix="molt-landing-base-") as scratch:
-        root = Path(scratch) / "base"
-        git._run(["worktree", "add", "--detach", "--quiet", str(root), base])
-        try:
-            replay = list(paired_gates)
+    baselines = list(parallel_base)
+    covered = {g for result in baselines for run in result.runs for g in run.gates}
+    replay = list(paired_gates)
+    if old or set(replay) - covered:
+        with parent_checkout(git, base) as root:
             if old:
                 _, config = landing_gate_config(git, root, base)
                 replay.extend(
@@ -505,44 +628,198 @@ def compare_selection(
                     )
                     if part not in replay
                 )
-            baseline = precheck_landing(
-                type(git)(root),
-                root,
-                controller_repo=git.repo,
-                head=base,
-                upstream=base,
-                session_id=session_id,
-                request=Replay(
-                    tuple(replay),
-                    toolchain_root,
-                    next(iter(hosts), None),
-                    frozenset(
-                        part for part, gate in paired_gates.items() if gate in local
-                    ),
-                ),
-                budget=PrecheckBudget(seconds=remaining_seconds),
-                upstream_advanced=advanced,
+            pending: dict[str | None, list[SelectedGate]] = {}
+            for part in replay:
+                if part in covered:
+                    continue
+                candidate = paired_gates.get(part)
+                if candidate is not None and hosts and candidate not in placement:
+                    return Decision(Outcome.UNDECIDED, "missing candidate placement")
+                host = (
+                    placement.get(candidate)
+                    if candidate is not None
+                    else next(iter(sorted(hosts)), None)
+                )
+                pending.setdefault(host, []).append(part)
+            for host, parts in pending.items():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return Decision(
+                        Outcome.UNDECIDED,
+                        "base comparison expired",
+                        exhausted_budget=True,
+                    )
+                baselines.append(
+                    run_parent(
+                        git,
+                        root,
+                        base,
+                        Replay(
+                            tuple(parts),
+                            toolchain_root,
+                            host,
+                            frozenset(
+                                part
+                                for part in parts
+                                if paired_gates.get(part) in local
+                            ),
+                        ),
+                        session_id,
+                        left,
+                        advanced,
+                    )
+                )
+    for baseline in baselines:
+        if baseline.refusal:
+            return Decision(
+                Outcome.UNDECIDED,
+                baseline.refusal.detail,
+                exhausted_budget=baseline.refusal.exhausted_budget and not advanced(),
             )
-            if baseline.refusal:
-                return Decision(Outcome.UNDECIDED, baseline.refusal.detail)
-            if baseline.deferred:
-                return Decision(Outcome.UNDECIDED, "incomplete base comparison")
-            before = tuple(
-                u for run in baseline.runs for u in recorded_units(run.output_dir, base)
-            )
-        finally:
-            git._run(["worktree", "remove", "--force", str(root)])
+        if baseline.deferred:
+            return Decision(Outcome.UNDECIDED, "incomplete base comparison")
+    base_runs = tuple(run for result in baselines for run in result.runs)
+
+    # A replay also runs a gate that its parts need (the backend build) on its
+    # own host. That run is no observation of the cell where the candidate ran
+    # the gate. Compare each paired gate in the candidate's cell only, and
+    # require a base run there.
+    def same_cell(run: GateRun, gate: SelectedGate) -> bool:
+        candidate = paired_gates.get(gate)
+        return candidate is None or (
+            candidate in placement and placement[candidate] == run.farm_host
+        )
+
+    executed = {g for run in base_runs for g in run.gates if same_cell(run, g)}
+    for run in base_runs:
+        for gate in run.gates:
+            if gate not in executed:
+                from tools.molt_dev_gates import display
+
+                return Decision(
+                    Outcome.UNDECIDED,
+                    f"mismatched replay host: the base ran {display(gate.command)} "
+                    f"on {run.farm_host}, the candidate on "
+                    f"{placement.get(paired_gates[gate])}",
+                )
+    before = tuple(
+        u
+        for run in base_runs
+        for u in recorded_units(run.output_dir, base)
+        if same_cell(run, u.gate)
+    )
     if advanced():
         return Decision(Outcome.UNDECIDED, "base changed during comparison")
-    executed = {g for run in baseline.runs for g in run.gates}
+    passed = {
+        g
+        for result in baselines
+        for run in result.runs
+        for g in run.gates
+        if g in result.passed and same_cell(run, g)
+    }
     if not set(replay) <= executed or {
         u.gate for u in before if u.failures
-    } != executed.difference(baseline.passed):
+    } != executed.difference(passed):
         return Decision(Outcome.UNDECIDED, "base failures lack complete observations")
     for gate in replay:
-        if not any(u.gate == gate for u in before):
+        seen = {u.pytest_grant for u in before if u.gate == gate}
+        if not seen:
             return Decision(Outcome.UNDECIDED, "missing base execution")
-    return _compare_observations(git, base, head, paired_gates, before, after, failed)
+        if (candidate := paired_gates.get(gate)) is not None and seen != {
+            u.pytest_grant for u in after if u.gate == candidate
+        }:
+            return Decision(
+                Outcome.UNDECIDED, "mismatched pytest worker or memory grant"
+            )
+    decision = _compare_observations(
+        git, base, head, paired_gates, before, after, failed
+    )
+    if not approval or decision.outcome is not Outcome.LANDED:
+        return decision
+    return _approved_comparison(
+        approval,
+        before,
+        after,
+        base_runs=[
+            (r.output_dir, r.farm_host) for r in base_runs if r.phase == "try-run"
+        ],
+        base=base,
+        head=head,
+        candidate_runs=[(root, host) for root, host in outputs if host],
+    )
+
+
+def _approved_comparison(
+    approval: OwnerApproval,
+    before: Sequence[Unit],
+    after: Sequence[Unit],
+    *,
+    base: str,
+    head: str,
+    base_runs: Sequence[tuple[Path, str | None]],
+    candidate_runs: Sequence[tuple[Path, str | None]],
+) -> Decision:
+    """The ordinary comparison may discharge retirements. Here every ID must run."""
+    wanted = set(approval.tests)
+    evidence = approval.record()
+    if (
+        len(base_runs) != 1
+        or len(candidate_runs) != 1
+        or not base_runs[0][1]
+        or base_runs[0][1] != candidate_runs[0][1]
+    ):
+        return Decision(Outcome.UNDECIDED, "missing same-host farm proof")
+    for (directory, host), commit in ((base_runs[0], base), (candidate_runs[0], head)):
+        try:
+            farm = json.loads((directory / "receipt.json").read_bytes())
+        except (OSError, ValueError):
+            return Decision(Outcome.UNDECIDED, "missing farm receipt")
+        if (
+            not isinstance(farm, dict)
+            or farm.get("source_commit") != commit
+            or farm.get("status") not in ("success", "failure")
+            or farm.get("deferred") != []
+            or directory.parent.parent.name != host
+        ):
+            return Decision(Outcome.UNDECIDED, "incomplete or mismatched farm receipt")
+    evidence.update(
+        farm_host=base_runs[0][1],
+        base_run=base_runs[0][0].name,
+        candidate_run=candidate_runs[0][0].name,
+    )
+    cells: set[str] = set()
+    failures = []
+    for side, units in (("base", before), ("candidate", after)):
+        passed: set[str] = set()
+        failed: set[str] = set()
+        for unit in units:
+            if _incomplete_execution(unit.failures):
+                return Decision(
+                    Outcome.UNDECIDED, "incomplete execution inside approved comparison"
+                )
+            if not unit.gate.pytest:
+                if unit.failures:
+                    return Decision(
+                        Outcome.UNDECIDED, "unproved comparison prerequisite"
+                    )
+                continue
+            cells.add(unit.cell)
+            passed.update(unit.passed_tests)
+            failed.update(f.subject for f in unit.failures)
+        if passed & failed or passed | failed != wanted or len(cells) != 1:
+            return Decision(
+                Outcome.UNDECIDED, f"incomplete {side} side of approved comparison"
+            )
+        evidence[f"{side}_passed"] = sorted(passed)
+        evidence[f"{side}_failed"] = sorted(failed)
+        failures.append(failed)
+    prior, remaining = failures
+    if not remaining <= prior or approval.defect not in prior - remaining:
+        return Decision(
+            Outcome.REFUSED, "named defect did not pass or a base pass regressed"
+        )
+    evidence["cell"] = cells.pop()
+    return Decision(Outcome.LANDED, forced=evidence)
 
 
 def _compare_observations(
@@ -605,6 +882,10 @@ def _compare_observations(
         candidate_gate = paired_gates.get(prior.gate, prior.gate)
         paired = [u for u in after if u.gate == candidate_gate and u.cell == prior.cell]
         lost = prior.passed_tests.difference(*(u.passed_tests for u in paired))
+        if lost and _cargo_test(prior.gate):
+            return Decision(
+                Outcome.REFUSED, "lost Rust passes: " + ", ".join(sorted(lost))
+            )
         if lost and not prior.gate.pytest:
             return Decision(Outcome.UNDECIDED, "previously passing programs missing")
         missing.update(lost)
@@ -703,7 +984,7 @@ def decide(
     absent: Mapping[str, Retirement | None],
     incomplete: bool = False,
 ) -> Decision:
-    """Apply the strict reduction transition to a completed selection.
+    """Admit a complete selection that preserves passes and adds no failure.
 
     A historical report may require replay but cannot excuse a failure.
     Only a certified retirement can discharge an absent test.
@@ -743,20 +1024,16 @@ def decide(
     remaining = frozenset(f for unit in units for f in unit.failures)
     if any(f.kind is FailureKind.TEST and f.subject in absent for f in remaining):
         return Decision(Outcome.UNDECIDED, "an absent test also reported a failure")
-    if stop := _resource_stop(remaining):
+    if stop := _incomplete_execution(remaining):
         return stop
-    base_ids = {f.identity() for f in before}
-    candidate_ids = {f.identity() for f in remaining}
-    if candidate_ids - base_ids:
-        return Decision(
-            Outcome.REFUSED, "candidate adds a failure or changes its observation"
-        )
+    base_ids = {f.receipt_key() for f in before}
+    candidate_ids = {f.receipt_key() for f in remaining}
     retired = {
         f.receipt_key(): asdict(ruling)
         for f in before
         if f.kind is FailureKind.TEST and (ruling := absent.get(f.subject)) is not None
     }
-    if any(
+    if candidate_ids <= base_ids and any(
         f.receipt_key() not in retired and not any(unit.covers(f) for unit in units)
         for f in before
     ):
@@ -770,17 +1047,17 @@ def decide(
         for old in before
         if f.identity() == old.identity()
     )
-    if not candidate_ids < base_ids:
-        return Decision(
-            Outcome.UNCHANGED,
-            "\n".join(["candidate leaves every base failure unresolved", *changes]),
-        )
+    try:
+        change = FailureChange.compare(base_ids, candidate_ids, changes)
+    except ValueError as error:
+        return Decision(Outcome.REFUSED, str(error))
     return Decision(
         Outcome.LANDED,
         red={
             "verdict_commit": base,
-            "base_failures": sorted({f.receipt_key() for f in before}),
-            "candidate_failures": sorted({f.receipt_key() for f in remaining}),
+            "change": change,
+            "base_failures": sorted(base_ids),
+            "candidate_failures": sorted(candidate_ids),
             **({"diagnostic_changes": changes} if changes else {}),
             **({"retired": retired} if retired else {}),
         },
@@ -801,6 +1078,10 @@ def _digest(parts: Iterable[str], repo: Path, output: Path) -> str:
     return digest.hexdigest()
 
 
+def _cargo_test(gate: SelectedGate) -> bool:
+    return gate.argv[:2] == ("cargo", "test") and "--no-run" not in gate.argv
+
+
 def record_unit(
     gate: SelectedGate,
     ordinal: int,
@@ -813,18 +1094,22 @@ def record_unit(
     returncode: int,
     pytest: bool,
     mode: LandingMode,
+    base_replay: bool = False,
+    pytest_grant: PytestGrant | None = None,
 ) -> None:
     """Bind the executor to the closed attempt alongside its existing streams."""
     from molt.pytest_junit import PytestOutcome, junit_results
     from tools.molt_dev_gates import gate_logs, junit_path
 
     name = f"gate-{ordinal:03d}"
-    failures: list[tuple[str, str | dict[str, object]]] = []
+    failures: list[tuple[str, str | dict[str, object] | None]] = []
     called: list[str] = []
     if pytest:
         report = junit_path(directory, ordinal)
         try:
-            results = junit_results(report, require_complete=True)
+            results = junit_results(
+                report, require_complete=True, allow_setup_errors=base_replay
+            )
         except ValueError:
             return
         for node, result in results.items():
@@ -832,7 +1117,8 @@ def record_unit(
                 called.append(node)
             elif result.outcome is PytestOutcome.FAILED:
                 if (call := result.failure) is None:
-                    return
+                    failures.append((node, None))
+                    continue
                 failures.append(
                     (
                         node,
@@ -872,6 +1158,18 @@ def record_unit(
                 tuple(sorted(expired)), tuple(sorted(failed - expired))
             )
             failures.append((gate_key(gate), asdict(timeout)))
+    elif _cargo_test(gate):
+        from tools.libtest_results import cargo_cases
+
+        try:
+            with (directory / f"{name}.stdout.log").open(encoding="utf-8") as stream:
+                cases = cargo_cases(stream, gate.argv)
+        except (OSError, ValueError):
+            return
+        called = sorted(test for test, status in cases.items() if status == "pass")
+        for test, status in cases.items():
+            if status == "fail":
+                failures.append((gate_key(gate), asdict(CargoFailure(test))))
     elif not passed:
         try:
             streams = [
@@ -885,7 +1183,8 @@ def record_unit(
         if not any(streams):
             return
         failures.append((gate_key(gate), _digest(streams, repo, output)))
-    if bool(failures) == passed or returncode != (0 if passed else 1):
+    expected_exit = 0 if passed else 101 if _cargo_test(gate) else 1
+    if bool(failures) == passed or returncode != expected_exit:
         return
     _write_unit(
         gate,
@@ -895,6 +1194,7 @@ def record_unit(
         FailureKind.TEST if pytest else FailureKind.GATE,
         failures,
         called,
+        pytest_grant=pytest_grant,
     )
 
 
@@ -918,8 +1218,10 @@ def _write_unit(
     name: str,
     commit: str,
     kind: FailureKind,
-    failures: list[tuple[str, str | dict[str, object]]],
+    failures: list[tuple[str, str | dict[str, object] | None]],
     called: list[str],
+    *,
+    pytest_grant: PytestGrant | None = None,
 ) -> None:
     from molt.file_publication import atomic_write_bytes
 
@@ -930,6 +1232,7 @@ def _write_unit(
         "kind": kind,
         "failed": failures,
         "passed": called,
+        "pytest_grant": asdict(pytest_grant) if pytest_grant else None,
     }
     atomic_write_bytes(
         directory / f"{name}.failure-units.json",
@@ -975,13 +1278,25 @@ def restore_unit(
     ):
         return False
     try:
+        if (
+            PytestGrant.read(record) != gate.pytest_grant
+            and gate.pytest_grant is not None
+        ):
+            return False
         if SelectedGate.from_record(record["gate"]) != gate:
             return False
-        FailureKind(record["kind"])
+        kind = FailureKind(record["kind"])
         for subject, observation in failed:
             if not isinstance(subject, str) or not subject:
                 return False
-            _read_observation(observation)
+            observed = _read_observation(observation, kind)
+            if _cargo_test(gate) and not isinstance(
+                observed, CargoFailure | ResourceObservation
+            ):
+                return False
+        if _cargo_test(gate) and passed and not called:
+            # Older passes have only a command result. Replay for the names.
+            return False
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
     atomic_write_bytes(
@@ -991,10 +1306,16 @@ def restore_unit(
     return True
 
 
-def _read_observation(value: str | dict[str, object]) -> str | ResourceObservation:
+def _read_observation(
+    value: str | dict[str, object] | None, kind: FailureKind
+) -> Observation:
+    if value is None and kind is FailureKind.TEST:
+        return None
     if isinstance(value, str):
         return value
     match value:
+        case {"rust_test": str(test)} if kind is FailureKind.GATE and test:
+            return CargoFailure(test)
         case {
             "first_peak_bytes": int(first),
             "replay_peak_bytes": int(replay),
@@ -1027,11 +1348,12 @@ def recorded_units(output: Path, commit: str) -> Iterable[Unit]:
                         kind,
                         subject,
                         cell,
-                        _read_observation(observation),
+                        _read_observation(observation, kind),
                     )
                     for subject, observation in record["failed"]
                 ),
                 frozenset(record["passed"]),
+                PytestGrant.read(record),
             )
 
 

@@ -56,6 +56,41 @@ pub struct ModuleTable {
 }
 
 impl ModuleTable {
+    /// A fast parameter reaching a store without an intervening assignment.
+    pub(super) fn formal_source(
+        &self,
+        tree: &Tree,
+        scope: ScopeId,
+        read: NodeId,
+    ) -> Option<SourceKey> {
+        use super::cfg::{Event, WriteSource};
+        use super::ssa::ValueDef;
+        let super::resolved::Resolved::Local { owner, .. } = self.resolution.get(read) else {
+            return None;
+        };
+        if owner != scope {
+            return None;
+        }
+        let graph = &self.graphs[scope.index()];
+        let ssa = graph.ssa();
+        let event = |at| super::transfer::event(self, scope, at);
+        let &(_, value) = ssa
+            .reads
+            .iter()
+            .find(|&&(at, _)| matches!(*event(at),Event::Read{node,..} if node==read))?;
+        let ValueDef::Write(at) = *ssa.value(value) else {
+            return None;
+        };
+        let Event::Write {
+            source: WriteSource::Parameter(node),
+            ..
+        } = *event(at)
+        else {
+            return None;
+        };
+        Some(tree.source_key(node))
+    }
+
     /// The scope whose code evaluates `node`: the nearest enclosing scope,
     /// except that a definition's enclosing expressions (decorators,
     /// defaults, bases, a generator expression's first iterable) run in the
@@ -183,7 +218,7 @@ pub(super) fn module_table_with_scopes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::closed_world::premise::CallbackWritable;
+    use crate::closed_world::premise::ANY_CALLBACK_WITHOUT_STORES;
     use crate::closed_world::scan::{ModuleContext, ScanUnit, scan_unit};
     use crate::closed_world::tests::tree_of;
     use crate::closed_world::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
@@ -221,7 +256,7 @@ mod tests {
         assert!(dormant.ssa.get().is_none());
         assert!(clone.ssa.get().is_none());
         let policy = UnitPolicy {
-            callback: &CallbackWritable::ALL,
+            callback: &ANY_CALLBACK_WITHOUT_STORES,
             canonical_imports: true,
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
@@ -230,6 +265,7 @@ mod tests {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
+            imported_as: None,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,

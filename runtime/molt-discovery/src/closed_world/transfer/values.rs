@@ -295,6 +295,17 @@ impl<'a> Evaluator<'a> {
             ValueDef::Entry(var) => {
                 let var = ssa.var(var);
                 match (self.scope == ScopeId::MODULE, var.storage) {
+                    (true, Storage::Global)
+                        if var.name.catalog() == Some(crate::symbol::sym::DUNDER_NAME)
+                            && let Some(name) = self.policy.imported_as =>
+                    {
+                        Resolution {
+                            identities: PythonIdentity::INERT_VALUE.mask(),
+                            result: results.scalar(crate::value::Scalar::Str(name.into()), false),
+                            clean: true,
+                            star_clean: true,
+                        }
+                    }
                     (false, Storage::Global | Storage::Cell(_)) => {
                         self.entries.get(&var.name).copied().unwrap_or(Resolution {
                             identities: UNBOUND_IDENTITY,
@@ -344,9 +355,9 @@ impl<'a> Evaluator<'a> {
                     let exposed = results.deferred_set(data.exposed_deferred).to_vec();
                     self.class_escapes.extend(exposed.iter().copied());
                     // `_namespace_can_call(write=True)`: a custom mapping, or
-                    // a native one a callback may have reached since the body
+                    // a native one a callback may have written since the body
                     // began (reflection can add callback-bearing keys).
-                    if self.dynamic_namespace || self.tainted_locally_before(at) {
+                    if self.class_namespace_open(at) {
                         let mut refs: Vec<Deferred> = exposed
                             .iter()
                             .map(|reference| Deferred {
@@ -405,12 +416,14 @@ impl<'a> Evaluator<'a> {
             ValueDef::Clobber {
                 effect,
                 prev,
+                var,
                 memory,
             } => {
                 let mut prev = self.resolve(results, prev);
                 let data = results.get(prev.result);
-                let contents =
-                    data.element.is_some() || data.items.is_some() || data.class_call_proofs != 0;
+                let contents = data.element.is_some()
+                    || data.items.is_some()
+                    || data.class_call_proofs & crate::facts::result::MUTABLE_CLASS_PROOFS != 0;
                 if !prev.identities.is_empty() && contents {
                     // `invalidate_mutable_contents`: an alias may have
                     // written the bound object at this point.
@@ -422,11 +435,27 @@ impl<'a> Evaluator<'a> {
                 if !memory {
                     return prev;
                 }
-                let active = self.active.get(&effect).copied().unwrap_or(false);
+                // An import has two effects: acquisition and publication.
+                // A held source cycle can do both without handing control to
+                // an arbitrary writer. Its own bindings still clobber below.
+                let mut active = self.active.get(&effect).copied().unwrap_or(false);
+                if active
+                    && self.scope == ScopeId::MODULE
+                    && ssa.var(var).storage == Storage::Global
+                    && let Event::Effect {
+                        node,
+                        kind: EffectKind::Import,
+                    } = *event(self.table, self.scope, effect)
+                {
+                    let alias = self.tree.star_import_alias(node).unwrap_or(node);
+                    active = !self.callback.reentrant_import(self.tree.source_key(alias));
+                }
                 let star = matches!(
                     event(self.table, self.scope, effect),
                     Event::Effect { node, .. }
                         if matches!(self.tree.node(*node), Node::Alias { name, .. } if &**name == "*")
+                        && (ssa.var(var).storage != Storage::Global ||
+                            self.callback.star_writes(self.tree.source_key(*node), ssa.var(var).name, &self.table.names))
                 );
                 Resolution {
                     clean: prev.clean && !active,
@@ -611,6 +640,18 @@ impl<'a> Evaluator<'a> {
                         ..
                     } => {
                         let provider = module.as_deref().filter(|_| *level == 0);
+                        // The provider can prove which runtime entry its name
+                        // holds. A lazy import binds a proxy, not the entry.
+                        if !*is_lazy
+                            && let Some(ImportedValue::Entry(entry)) =
+                                self.callback.imported(self.tree.source_key(alias))
+                        {
+                            return Fact {
+                                effects: NO_EFFECTS,
+                                identities: entry.mask(),
+                                result: with_origin(results, unknown, self.tree.source_key(alias)),
+                            };
+                        }
                         let member = match provider {
                             Some(module) if is_compiler_intrinsics_module(module) => {
                                 match compiler_intrinsic_callable(name) {
@@ -691,13 +732,27 @@ impl<'a> Evaluator<'a> {
                         results.make(fields)
                     }
                 };
+                // A settled class statement knows whether its value is exactly
+                // the class it creates (`class_result`). A creation it could
+                // not follow keeps the unknown identity.
+                let exact = PythonIdentity::USER_CLASS.mask();
+                let mask = match self.tree.node(node) {
+                    Node::ClassDef { decorator_list, .. }
+                        if self.classes_final
+                            && decorator_list.is_empty()
+                            && results.get(result).identities == exact =>
+                    {
+                        exact
+                    }
+                    _ => mask,
+                };
                 let mut fields = results.fields_of(result);
                 fields.identities = mask;
                 result = results.make(fields);
                 if let Some(wrapper) = self.function_wrapper(results, node, result) {
                     return wrapper;
                 }
-                if !self.inert_decorations.contains(&node) {
+                if !self.inert_wrappers.contains(&node) {
                     result = self.apply_source_decorators(results, node, result);
                 }
                 Fact {
@@ -1083,9 +1138,16 @@ impl<'a> Evaluator<'a> {
         member: &str,
         at: EventRef,
     ) -> IdentityMask {
-        let members = self.invalid_members_at(at);
+        let rows = canonical_member_identities(member);
+        let asked = rows
+            .iter()
+            .filter(|(owner, ..)| base.intersects(owner.mask()))
+            .fold(MemberMask::EMPTY, |asked, &(_, _, guard)| {
+                asked | guard.mask()
+            });
+        let members = self.invalid_members_at(at, asked);
         let mut value = IdentityMask::EMPTY;
-        for &(owner, identity, guard) in canonical_member_identities(member) {
+        for &(owner, identity, guard) in rows {
             if base.intersects(owner.mask()) {
                 value |= guarded_member_identity(members, base, owner, identity, guard);
             }
@@ -1117,7 +1179,7 @@ impl<'a> Evaluator<'a> {
         let name = self.table.names.get(var.name);
         let class_lookup = scope_info.kind == ScopeKind::Class
             && !scope_info.declarations.globals.contains(name)
-            && (self.dynamic_namespace || self.tainted_locally_before(at));
+            && self.class_namespace_open(at);
         let live_annotation_lookup =
             self.table
                 .scopes
@@ -1137,10 +1199,9 @@ impl<'a> Evaluator<'a> {
                 star_clean: true,
             };
             let (mut identities, result) = (resolution.identities, resolution.result);
-            let members = self.invalid_members_at(at);
             let mut fallback = match var.name.catalog().and_then(Symbol::builtin) {
                 Some((identity, guard)) => guarded_member_identity(
-                    members,
+                    self.invalid_members_at(at, guard.mask()),
                     PythonIdentity::BUILTINS_MODULE.mask(),
                     PythonIdentity::BUILTINS_MODULE,
                     identity,
@@ -1219,10 +1280,9 @@ impl<'a> Evaluator<'a> {
         }
         let bound = identities != UNBOUND_IDENTITY;
         if identities.intersects(UNBOUND_IDENTITY) {
-            let members = self.invalid_members_at(at);
             let mut fallback = match var.name.catalog().and_then(Symbol::builtin) {
                 Some((identity, guard)) => guarded_member_identity(
-                    members,
+                    self.invalid_members_at(at, guard.mask()),
                     PythonIdentity::BUILTINS_MODULE.mask(),
                     PythonIdentity::BUILTINS_MODULE,
                     identity,
@@ -1241,13 +1301,19 @@ impl<'a> Evaluator<'a> {
             };
             identities = (identities & !UNBOUND_IDENTITY) | fallback;
         }
-        let mut invalidated = callback_dirty || (admits && !resolution.star_clean);
+        let mut invalidated = callback_dirty || !resolution.star_clean;
         if self.activation_lookup(var) {
             // Another globals mapping may hold any value under the name.
             identities |= OTHER_IDENTITY;
             invalidated = true;
         }
-        if invalidated {
+        let silently_bound = self.silently_bound(var, at);
+        if silently_bound {
+            // The value may be another one. The callables that the name's own
+            // bindings publish stay possible origins.
+            identities |= OTHER_IDENTITY;
+        }
+        if invalidated || silently_bound {
             result = results.without_value_facts(result);
         }
         (

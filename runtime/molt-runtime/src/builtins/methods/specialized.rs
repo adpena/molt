@@ -254,6 +254,14 @@ crate::builtins::methods::native_method_table!(weakref_method_bits, publish_weak
             )),
 });
 
+crate::builtins::methods::native_method_table!(lazy_import_method_bits, publish_lazy_import_methods, py, name, [], {
+}, {
+    crate::NameId::Resolve => Some(builtin_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).lazy_import, crate::NameId::Resolve).with_text_signature("($self, /)"),
+        fn_ref!(molt_lazy_import_resolve), 1,
+    )),
+});
+
 crate::builtins::methods::native_method_table!(generic_alias_method_bits, publish_generic_alias_methods, py, name, [],
     comparison: crate::object::ops_compare::builtin_families::BuiltinComparison::GenericAlias => [generic_alias_richcompare_eq, generic_alias_richcompare_ne, generic_alias_richcompare_lt, generic_alias_richcompare_le, generic_alias_richcompare_gt, generic_alias_richcompare_ge], {
 }, {

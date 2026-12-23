@@ -2,8 +2,21 @@
 //! shapes, `globals()` items and target properties.
 
 use super::*;
+use crate::catalog_generated::{CLASS_VALUE_READERS, SUBCLASS_CHECKS};
 
 impl<'a> Evaluator<'a> {
+    /// CPython checks tuple classinfo recursively. Short-circuiting can
+    /// skip any suffix, so every possible leaf must exclude a custom
+    /// instance check. An unpacked sequence has no such proof here.
+    fn plain_classinfo(&mut self, results: &mut Results, operand: NodeId) -> bool {
+        match self.tree.node(operand) {
+            Node::Tuple { elts, .. } => {
+                elts.iter().all(|&item| self.plain_classinfo(results, item))
+            }
+            _ => self.plain_class_value(results, operand),
+        }
+    }
+
     /// `_call_semantics`: the normal result of invoking `callee` with
     /// `arguments` and what the invocation does beside it: its effects,
     /// which arguments its result retains, and which argument protocols it
@@ -84,6 +97,14 @@ impl<'a> Evaluator<'a> {
                 // Attribute storage may publish the value to an opaque consumer.
                 semantics.escape = ArgumentSet::of(&[2]);
             }
+            return semantics;
+        }
+        if plain_arguments
+            && let [operand] = arguments
+            && let Some((wrapper, protocol)) =
+                exact_callee.and_then(crate::catalog_generated::builtin_return_capture)
+            && let Some(semantics) = self.wrapper_call(results, node, wrapper, protocol, *operand)
+        {
             return semantics;
         }
         let shaped = Self::shape_arguments(self.tree, args, keywords, arguments);
@@ -314,7 +335,7 @@ impl<'a> Evaluator<'a> {
         if exact_callee == Some(PythonIdentity::BUILTIN_ISINSTANCE)
             && args.len() == 2
             && plain_arguments
-            && self.plain_class_value(results, args[1])
+            && self.plain_classinfo(results, args[1])
         {
             // The default instance check reads the real type and may look up
             // the subject's `__class__`; a class with no custom
@@ -342,10 +363,77 @@ impl<'a> Evaluator<'a> {
             }
             return semantics;
         }
+        if let Some(&(_, returns_subclass)) = SUBCLASS_CHECKS
+            .iter()
+            .find(|&&(entry, _)| Some(entry) == exact_callee)
+            && args.len() == 2
+            && plain_arguments
+        {
+            // The entry runs the subclass protocol of both classes and keeps
+            // neither. That protocol is Python code with its own demands.
+            let mut semantics = CallSemantics::of(
+                if returns_subclass {
+                    Fact {
+                        effects: NO_EFFECTS,
+                        ..arguments[1]
+                    }
+                } else {
+                    other(results)
+                },
+                UNKNOWN_PYTHON_EFFECTS,
+            );
+            semantics.protocol = Some(ArgumentSet::EMPTY);
+            semantics.projected = true;
+            for argument in arguments {
+                semantics.deferred.extend(
+                    results
+                        .keys(results.get(argument.result).source_origins)
+                        .iter()
+                        .map(|&source| Deferred {
+                            source,
+                            phase: DemandPhase::SubclassCheck,
+                            argument_call: None,
+                        }),
+                );
+            }
+            return semantics;
+        }
+        if one_plain_argument
+            && CLASS_VALUE_READERS
+                .iter()
+                .any(|&(entry, _)| Some(entry) == exact_callee)
+        {
+            // The entry reads one attribute of each namespace value and keeps
+            // neither the values nor the class.
+            let mut semantics = CallSemantics::of(other(results), UNKNOWN_PYTHON_EFFECTS);
+            semantics.protocol = Some(ArgumentSet::EMPTY);
+            semantics.projected = true;
+            semantics.deferred.extend(
+                results
+                    .keys(results.get(arguments[0].result).source_origins)
+                    .iter()
+                    .map(|&source| Deferred {
+                        source,
+                        phase: DemandPhase::ClassValues,
+                        argument_call: None,
+                    }),
+            );
+            return semantics;
+        }
         if exact_callee == Some(PythonIdentity::BUILTIN_TYPE) && one_plain_argument {
             // `type(x)` reads the class edge of `x`'s header: it runs no
             // Python, cannot fail, and neither calls nor publishes `x`.
-            let mut semantics = CallSemantics::of(other(results), NO_EFFECTS);
+            use crate::facts::result::{Kind, NATIVE_CLASS, NATIVE_INSTANCE};
+            let operand = results.get(arguments[0].result);
+            let native =
+                operand.kind != Kind::Unknown || operand.class_call_proofs & NATIVE_INSTANCE != 0;
+            let mut class = other(results);
+            if native {
+                let mut fields = results.fields_of(class.result);
+                fields.class_call_proofs = NATIVE_CLASS;
+                class.result = results.make(fields);
+            }
+            let mut semantics = CallSemantics::of(class, NO_EFFECTS);
             semantics.protocol = Some(ArgumentSet::EMPTY);
             return semantics;
         }

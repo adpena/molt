@@ -425,7 +425,10 @@ def project(text: str) -> FindingStatus:
                         r"retired-test `([^`]+::[^`]+)`"
                         r"(?: renamed to `([^`]+::[^`]+)` with the same assertions"
                         r"| deleted with `([^`]+)`)?",
-                        evidence,
+                        # Markdown escapes table separators even inside code
+                        # spans. Compare decoded IDs, but keep the raw row for
+                        # the base-to-head identity check.
+                        evidence.replace(r"\|", "|"),
                     )
                 ),
                 provider_cycles=tuple(

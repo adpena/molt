@@ -2332,6 +2332,8 @@ def cmd_land(args: argparse.Namespace) -> int:
         from tools.molt_dev_land_fast import cmd_land_fast
 
         return cmd_land_fast(args)
+    if getattr(args, "owner_approval", None) is not None:
+        raise DriverError("--owner-approval requires land --fast")
     if args.subject is not None or args.no_push or args.dry_run or args.keep_going:
         raise DriverError(
             "--subject, --no-push, --keep-going and --dry-run belong to land --fast"
@@ -3206,6 +3208,11 @@ def add_queue_arguments(
         help="the integrator's push: merge main into the lane, run its static gates "
         "and complete try run on the merged tree, write a landing receipt, and push "
         "one landing commit with a lease (docs/design/landing_queue.md, section 9)",
+    )
+    p_land.add_argument(
+        "--owner-approval",
+        metavar="HF-ID",
+        help="land --fast with a one-use compiler approval already published on main",
     )
     p_land.add_argument(
         "--subject",

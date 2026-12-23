@@ -596,17 +596,17 @@ def work_in_progress_refusal(repo: Path, *, now: float) -> str | None:
         row
         for row in drift_harvest.classify(IDLE_LANE_HOURS, now, root=repo)
         if row.state
-        in (drift_harvest.WorktreeState.SIGNAL, drift_harvest.WorktreeState.SUPERSEDED)
+        in (
+            drift_harvest.WorktreeState.IDLE,
+            drift_harvest.WorktreeState.SIGNAL,
+            drift_harvest.WorktreeState.SUPERSEDED,
+        )
     ]
     lines = [
         f"{live} live worktrees: a new lane would pass the limit of {limit}. "
         "Land or retire one first."
     ]
-    lines += [
-        f"  idle over {IDLE_LANE_HOURS:.0f} h ({row.state.value.lower()}): "
-        f"{row.branch or '(detached)'} {row.path}"
-        for row in idle
-    ]
+    lines += ["  " + drift_harvest.idle_description(row, now) for row in idle]
     return "\n".join(lines)
 
 
@@ -1077,6 +1077,13 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
     with _lane_slug_lock(repo, slug), _lane_slots_lock(repo):
         status = (_coordination_record(main, slug) or {}).get("status")
         adopt = getattr(args, "adopt", None)
+        if (
+            adopt is not None
+            and args.dispatch_reason != dag_dispatch.DispatchReason.LANDING_REPAIR
+        ):
+            refusal = work_in_progress_refusal(repo, now=time.time())
+            if refusal is not None:
+                raise DriverError(refusal)
         if status not in coordination_records.ACTIVE_STATUSES and (
             adopt is None or _record_path(main, slug).exists()
         ):
@@ -1311,17 +1318,31 @@ def content_superseded(git: GitPlumbing, tip: str, upstream: str) -> bool:
     ]
 
 
+def _slot_reassigned(
+    worktrees: list[WorktreeRegistration], path: Path, branch: str
+) -> bool:
+    """A different registered branch now owns the path. Never remove it."""
+    return any(
+        row.path.resolve() == path and row.branch is not None and row.branch != branch
+        for row in worktrees
+    )
+
+
 def _verify_retirement_absence(
     git: molt_dev.Git, branch: str, worktree: Path, remote: str
 ) -> None:
     """A retired lane leaves neither refs nor a registered checkout."""
     ref = f"refs/heads/{branch}"
+    worktrees = _worktrees(git)
     if (
-        worktree.exists()
-        or worktree.is_symlink()
-        or any(
-            row.branch == branch or row.path.resolve() == worktree
-            for row in _worktrees(git)
+        any(row.branch == branch for row in worktrees)
+        or (
+            not _slot_reassigned(worktrees, worktree, branch)
+            and (
+                worktree.exists()
+                or worktree.is_symlink()
+                or any(row.path.resolve() == worktree for row in worktrees)
+            )
         )
         or _ref_sha(git, ref) is not None
         or _remote_lane_tip(git, remote, ref) is not None
@@ -1472,8 +1493,12 @@ def _retire_lane(
             raise DriverError(f"{branch} still holds its starting commit")
     worktree = _lane_worktree(worktrees, branch)
     if worktree is not None:
+        if worktree.resolve() != recorded_worktree:
+            raise DriverError(f"{branch} moved outside its recorded checkout")
         validate_lane_handoff(git, branch, worktree, tip, ignore_globs=ignore_globs)
-    elif recorded_worktree.exists():
+    elif recorded_worktree.exists() and not _slot_reassigned(
+        worktrees, recorded_worktree, branch
+    ):
         raise DriverError(
             f"{recorded_worktree} exists outside its managed Git registration"
         )

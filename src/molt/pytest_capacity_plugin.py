@@ -47,13 +47,14 @@ import os
 import signal
 import subprocess
 import time
+from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from molt import host_capacity
-from molt.pytest_junit import COLLECTED_PROPERTY, NODE_ID_PROPERTY
+from molt.pytest_junit import COLLECTED_PROPERTY, ERROR_PHASE_PROPERTY, NODE_ID_PROPERTY
 
 if TYPE_CHECKING:
     from xdist.scheduler.protocol import Scheduling
@@ -128,6 +129,21 @@ def _node_list(config: pytest.Config, option: str) -> frozenset[str] | None:
 def pytest_itemcollected(item: pytest.Item) -> None:
     # JUnit writes an item's user properties into its testcase.
     item.user_properties.append((NODE_ID_PROPERTY, item.nodeid))
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(
+    item: pytest.Item,
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    report = yield
+    if report.failed and report.when != "call":
+        # JUnit finalizes from the teardown report, which copies the item's
+        # properties. At teardown that copy has already been made.
+        properties = (
+            item.user_properties if report.when == "setup" else report.user_properties
+        )
+        properties.append((ERROR_PHASE_PROPERTY, report.when))
+    return report
 
 
 def _record_collected(config: pytest.Config, count: int) -> None:

@@ -125,6 +125,7 @@ struct Compiler<'a> {
     environment: &'a BackendEnvironment,
     through: Stage,
     target: TargetMinor,
+    target_sys_platform: Option<String>,
     session: OwnerSession,
     shared: BTreeMap<String, Shared>,
 }
@@ -408,7 +409,13 @@ impl Compiler<'_> {
                 hook: ImportHook::ObserveFrame,
             };
             let deletes = initializers::own_namespace_deletes(context).map_err(invalid)?;
-            let input = initializers::lowering_input(context, &code_symbols, imports, &deletes);
+            let input = initializers::lowering_input(
+                context,
+                &code_symbols,
+                imports,
+                self.target_sys_platform.as_deref(),
+                &deletes,
+            );
             let frame_writer = input.frame_locals_may_be_written;
             let initializer = lower_module_initializer(source, input).map_err(|refusal| {
                 Diagnostic::Lowering {
@@ -572,6 +579,7 @@ fn context(
         module: row.name.clone(),
         filename: filename.clone(),
         mode,
+        requires_app_bindings: false,
         package_directory,
         symbol: format!("pyinit.{spelling}"),
         function_prefix: format!("py.{spelling}."),
@@ -598,6 +606,7 @@ fn visit(
     let mut compiler = Compiler {
         environment,
         target,
+        target_sys_platform: request.target_sys_platform.clone(),
         through: request.through,
         session: OwnerSession::default(),
         shared: BTreeMap::new(),

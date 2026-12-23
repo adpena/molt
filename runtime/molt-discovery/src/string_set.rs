@@ -1,9 +1,11 @@
 //! Finite string sets for computed names (HF-1306).
 //!
-//! The one producer of "the finite set of strings an expression can evaluate
-//! to". `string_spelling_with_facts` reads it, so every reader of a computed
-//! name (namespace-write keys, computed member stores, the closed world's
-//! `getattr` names) sees the same fact. Rules and their soundness:
+//! [`StringSet`] is the one form of "the finite set of strings an expression
+//! can evaluate to". Two producers fill it. [`string_set`] reads the syntax,
+//! for readers that run before any value is solved: `string_spelling_with_facts`
+//! gives it to namespace-write keys and computed member stores. The closed
+//! world reads the solved value instead (`Results::closed_strings`), for the
+//! names of `getattr`, `setattr` and mapping keys. Rules and their soundness:
 //! `docs/design/verified_namespace_premises.md`, "Finite string sets for
 //! computed names".
 //!
@@ -52,6 +54,14 @@ impl StringSet {
             names: BTreeSet::from([name]),
             premises: SetPremises::default(),
         }
+    }
+
+    /// The set of a read that takes either value: the members of both, under
+    /// the premises of both.
+    pub(crate) fn join(&mut self, other: &Self) {
+        self.names.extend(other.names.iter().cloned());
+        self.premises.local |= other.premises.local;
+        self.premises.builtins.extend(&other.premises.builtins);
     }
 
     /// The one name of a literal set; `None` for a set of several names or

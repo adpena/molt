@@ -173,6 +173,27 @@ PRECHECK_BUDGET = PrecheckBudget(seconds=10 * 60)
 FAST_LANDING_BUDGET = PrecheckBudget(seconds=90 * 60)
 
 
+@dataclass(frozen=True, slots=True)
+class PytestGrant:
+    workers: int
+    memory_bytes: int
+
+    def __post_init__(self) -> None:
+        if type(self.workers) is not int or self.workers < 0:
+            raise ValueError("invalid pytest worker count")
+        if type(self.memory_bytes) is not int or self.memory_bytes < 1:
+            raise ValueError("invalid pytest memory grant")
+
+    @classmethod
+    def read(cls, record: Mapping[str, object]) -> PytestGrant | None:
+        grant = record.get("pytest_grant")
+        if grant is None:
+            return None
+        if not isinstance(grant, dict) or set(grant) != {"workers", "memory_bytes"}:
+            raise ValueError("invalid pytest grant")
+        return cls(**grant)
+
+
 @dataclass(frozen=True)
 class SelectedGate:
     command: str | tuple[str, ...]
@@ -198,6 +219,8 @@ class SelectedGate:
     # A `backend = true` rule declares it: it runs after the backend prebuild.
     backend: bool = False
     backend_profile: LandingBackendCargoProfile | None = None
+    # Only paired replays carry a grant. It is part of their cache key.
+    pytest_grant: PytestGrant | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -212,11 +235,18 @@ class SelectedGate:
         return self.cargo_target_access.shares_target
 
     def record(self) -> dict[str, object]:
-        return asdict(self)
+        record = asdict(self)
+        if self.pytest_grant is None:
+            del record["pytest_grant"]
+        return record
 
     @classmethod
     def from_record(cls, record: Mapping[str, object]) -> SelectedGate:
-        if record.keys() != {item.name for item in fields(cls)}:
+        grant = PytestGrant.read(record)
+        expected = {item.name for item in fields(cls)}
+        if grant is None:
+            expected.remove("pytest_grant")
+        if record.keys() != expected:
             raise ValueError("incomplete or unknown gate execution fields")
 
         def arguments(key: str) -> tuple[str, ...]:
@@ -238,6 +268,7 @@ class SelectedGate:
         return cls(
             command=command if isinstance(command, str) else arguments("command"),
             toolchains=arguments("toolchains"),
+            pytest_grant=grant,
             concurrent=flag("concurrent"),
             pytest=flag("pytest"),
             collection_command=(
@@ -737,6 +768,7 @@ class GateConfig:
             observed_test_targets,
         )
 
+        assert self.dependency_graph is not None
         graph = self.dependency_graph()
         qualified = observed_test_targets(self.commands)
 
@@ -811,6 +843,22 @@ class GateConfig:
             executors,
             [gate for gate in gates if not gate.static and self.runs_on(gate, foreign)],
         )
+
+    def farm_groups(
+        self, executors: Sequence[ExecutionIdentity], gates: Sequence[SelectedGate]
+    ) -> tuple[tuple[SelectedGate, ...], ...]:
+        """Partition before placement. A constrained gate cannot narrow a sibling's hosts."""
+        foreign = tuple(self.foreign_cells(identity) for identity in executors)
+        groups: dict[tuple[int, ...], list[SelectedGate]] = {}
+        for gate in gates:
+            if gate.static:
+                continue
+            allowed = tuple(
+                i for i, cells in enumerate(foreign) if self.runs_on(gate, cells)
+            )
+            if allowed:
+                groups.setdefault(allowed, []).append(gate)
+        return tuple(tuple(group) for group in groups.values())
 
     def whole_share(
         self, executors: Sequence[ExecutionIdentity], gates: Sequence[SelectedGate]
@@ -1731,8 +1779,16 @@ def changed_differential_gate(
     )
 
 
-def red_test_gate(tests: Sequence[str]) -> SelectedGate:
+def red_test_gate(tests: Sequence[str], config: GateConfig) -> SelectedGate:
     """Run affected base tests that have no declared producer gate."""
+    from tools.molt_dev_gates import LOCAL_CARGO_GATE_BYTES
+    from tools.proof_plan import PYTEST_WORKER_MEMORY_OPTION
+
+    # Without a producer, each worker can start its own compiler tree.
+    # A single session floor admitted four such workers in 8 GiB.
+    unit = config.pytest_memory_units.memory_gb(
+        tests, build_floor_gb=LOCAL_CARGO_GATE_BYTES / 2**30
+    )
     return SelectedGate(
         command=(
             "python",
@@ -1741,7 +1797,7 @@ def red_test_gate(tests: Sequence[str]) -> SelectedGate:
             "-q",
             "-n",
             "auto",
-            "--molt-worker-memory-gb=1.75",
+            f"{PYTEST_WORKER_MEMORY_OPTION}={unit}",
             *tests,
         ),
         toolchains=DIFFERENTIAL_TOOLCHAINS,
@@ -2010,6 +2066,26 @@ def collect_red_tests(git: Git, head: str, names: Sequence[str]) -> TestCollecti
     return TestCollection(collected.absent.union(removed), collected.broken)
 
 
+def changed_test_files(git: Git, base: str, head: str, status: str) -> set[str]:
+    """The test files ``head`` changed over ``base`` with a diff status in ``status``."""
+    return set(
+        git._run(
+            [
+                "diff",
+                "--no-renames",
+                "--name-only",
+                f"--diff-filter={status}",
+                "-z",
+                base,
+                head,
+                "--",
+                "tests/test_*.py",
+                "tests/**/test_*.py",
+            ]
+        ).stdout.split("\0")
+    ) - {""}
+
+
 def red_failure_gates(
     failures: Sequence[MainFailure], config: GateConfig, *, upstream_commit: str
 ) -> list[SelectedGate]:
@@ -2059,7 +2135,7 @@ def red_failure_gates(
             )
     rest = [test for test in tests if test not in owned]
     return [
-        *([red_test_gate(rest)] if rest else []),
+        *([red_test_gate(rest, config)] if rest else []),
         *dict.fromkeys(declared),
         *(failure.gate for failure in failures if failure.gate is not None),
     ]
@@ -2206,6 +2282,21 @@ def select_landing_gates(
         )
         if programs:
             gates.append(changed_differential_gate(programs, mode))
+    # A comparison replays each modified test file whole on the base. Run it
+    # on the candidate too, or every base pass in it lacks a partner.
+    if comparison and upstream is not None and trigger_paths is None:
+        modified = uncovered_red_failures(
+            [
+                MainFailure(FailureKind.TEST, path)
+                for path in sorted(changed_test_files(git, upstream, commit, "M"))
+            ],
+            gates,
+        )
+        gates.extend(
+            gate
+            for gate in red_failure_gates(modified, config, upstream_commit=upstream)
+            if gate not in gates
+        )
     try:
         gates = [
             replace(

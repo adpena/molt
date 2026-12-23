@@ -51,8 +51,9 @@ def pushed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (repo / ".githooks").mkdir()
     for name in ("pre-push", "molt-hook-launch.sh"):
         shutil.copy(REPO_ROOT / ".githooks" / name, repo / ".githooks" / name)
-    (repo / "tools").mkdir()
-    shutil.copy(REPO_ROOT / "tools" / "landing_receipt.py", repo / "tools")
+    # The checker binds the checkout its real path names, so link the live one
+    # instead of listing the files it needs.
+    (repo / "tools").symlink_to(REPO_ROOT / "tools", target_is_directory=True)
     # The repository is its own common checkout; its environment is this one.
     (repo / ".venv" / "bin").mkdir(parents=True)
     (repo / ".venv" / "bin" / "python").symlink_to(Path(sys.executable))
@@ -127,6 +128,39 @@ def test_a_matching_receipt_admits_the_exact_commit(pushed) -> None:
     record["selection_sha256"] = hashlib.sha256(selection).hexdigest()
     path.write_text(json.dumps(record), encoding="utf-8")
     assert lr.read_receipt(repo / ".git", tree=record["tree"], base=base) is None
+    _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
+    assert _remote_main(remote) == head
+
+
+def test_red_push_checks_relation_against_both_failure_lists(
+    pushed: tuple[Path, Path, str],
+) -> None:
+    repo, remote, base = pushed
+    head = _out(repo, "rev-parse", "HEAD")
+    path = _receipt(repo, base=base, commit=head)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["status"] = "passed-on-red"
+    red = record["red"] = {
+        "verdict_commit": base,
+        "base_failures": ["a", "b"],
+        "candidate_failures": ["a", "b"],
+        "change": "unchanged",
+    }
+    for invalid in (
+        {"change": "reduced"},
+        {"diagnostic_changes": ["diagnostic changed"]},
+        {"candidate_failures": ["a"]},
+        {"candidate_failures": ["a", "c"]},
+        {"candidate_failures": ["a", "a"]},
+    ):
+        path.write_text(
+            json.dumps({**record, "red": {**red, **invalid}}), encoding="utf-8"
+        )
+        assert _git(
+            repo, "push", "origin", "HEAD:refs/heads/main", check=False
+        ).returncode
+        assert _remote_main(remote) == base
+    path.write_text(json.dumps(record), encoding="utf-8")
     _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
     assert _remote_main(remote) == head
 
@@ -354,3 +388,343 @@ def test_postsubmit_only_is_recorded_digested_and_counted_not_listed() -> None:
     assert "Left to postsubmit: 2 data-reader test file(s)" in message
     assert "tests/test_a.py" not in message
     assert "Left to postsubmit" not in lr.commit_message("Land a change", none)
+
+
+@pytest.mark.parametrize("reason", [lr.ApprovalReason.BUDGET, "no-shrink"])
+def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
+    pushed: tuple[Path, Path, str], reason: str
+) -> None:
+    from tools.finding_status import LEDGER_PATH
+    from tools.landing_verdicts import (
+        Decision,
+        FailureId,
+        Outcome,
+        Unit,
+        _approved_comparison,
+    )
+    from tools.molt_dev_policy import FailureKind, GateConfig, red_test_gate
+
+    repo, _, initial = pushed
+    ledger = repo / LEDGER_PATH
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text("## Open\n", encoding="utf-8")
+    _git(repo, "add", str(LEDGER_PATH))
+    _git(repo, "commit", "-qm", "no approval")
+    empty = _out(repo, "rev-parse", "HEAD")
+    (repo / "runtime").mkdir()
+    (repo / "runtime/lib.rs").write_text("fn f() {}\n", encoding="utf-8")
+    _git(repo, "add", "runtime/lib.rs")
+    _git(repo, "commit", "-qm", "compiler fix")
+    source = _out(repo, "rev-parse", "HEAD")
+    with pytest.raises(ValueError):
+        lr.OwnerApproval.read(repo, empty, source, "HF-123")
+    defect, control = "tests/test_a.py::test_bad", "tests/test_a.py::test_good"
+    tests = (defect, control)
+    facts = dict(
+        source=source,
+        date="2026-12-21",
+        quote="I approve this compiler fix",
+        change="solve module bindings",
+        reason=reason,
+        defect=defect,
+        tests=tests,
+    )
+    _git(repo, "checkout", "-q", "--detach", empty)
+    ledger.write_text(
+        "## Open\n| HF-123 | Solver | Owner forced landing (fundamental compiler fix) `"
+        + json.dumps(facts)
+        + "` |\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-qam", "approve")
+    base = _out(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "--detach", source)
+    _git(repo, "merge", "--no-ff", "-qm", "merge approval", base)
+    head = _out(repo, "rev-parse", "HEAD")
+    # A new row on this side cannot authorize itself.
+    with pytest.raises(ValueError):
+        lr.OwnerApproval.read(repo, empty, head, "HF-123")
+    with pytest.raises(ValueError):
+        lr.OwnerApproval.read(repo, base, initial, "HF-123")
+    with pytest.raises(ValueError):
+        lr.OwnerApproval.read(repo, head, head, "HF-123")
+    if reason == "no-shrink":
+        # A historical grant for equal failures cannot authorize a partial run.
+        with pytest.raises(ValueError, match="no-shrink"):
+            lr.OwnerApproval.read(repo, base, head, "HF-123")
+        return
+    grant = lr.OwnerApproval.read(repo, base, head, "HF-123")
+    gate = red_test_gate(tests, GateConfig.load(REPO_ROOT / "tools/proof_plan.toml"))
+
+    def observation(*failed: str, cell: str = "x86") -> Unit:
+        return Unit(
+            gate,
+            cell,
+            frozenset(FailureId(FailureKind.TEST, n, cell, "error") for n in failed),
+            frozenset(tests) - set(failed),
+        )
+
+    prior = [observation(defect)]
+    host = "molt-gate"
+
+    def evidence(commit: str, side: str) -> Path:
+        path = (
+            repo.parent / commit / host / "landing" / ("20261222T012345Z-" + side * 32)
+        )
+        path.mkdir(parents=True)
+        return path
+
+    left, right = evidence(base, "b"), evidence(head, "c")
+
+    def compare(after: list[Unit]) -> Decision:
+        return _approved_comparison(
+            grant,
+            prior,
+            after,
+            base=base,
+            head=head,
+            base_runs=[(left, host)],
+            candidate_runs=[(right, host)],
+        )
+
+    assert compare([observation()]).outcome is Outcome.UNDECIDED
+    for path, commit in ((left, base), (right, head)):
+        (path / "receipt.json").write_text(
+            json.dumps(
+                {
+                    "source_commit": commit,
+                    "status": "failure" if commit == base else "success",
+                    "deferred": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+    for after in (
+        [],
+        [observation(control)],
+        [observation(cell="arm")],
+        [observation(defect)],
+    ):
+        assert compare(after).outcome is not Outcome.LANDED
+    decision = compare([observation()])
+    assert decision.forced
+    tree = _out(repo, "rev-parse", "HEAD^{tree}")
+    common = repo / ".git"
+    prior_record = lr.build_receipt(
+        mode="fast",
+        base=base,
+        tree=tree,
+        tested_commit=head,
+        controller="pinned:controller",
+        started_at="now",
+        gates=[],
+        status=lr.ReceiptStatus.FAILED,
+        failures=["incomplete"],
+    )
+
+    def proof() -> str:
+        return lr.refusal_proof(common, tree=tree, base=base, reason=grant.reason)
+
+    for bad in (
+        {},
+        {"comparison_refusal": "undecided"},
+        {"comparison_refusal": reason, "base": initial},
+    ):
+        lr.write_receipt(common, {**prior_record, **bad})
+        with pytest.raises(ValueError):
+            proof()
+    prior_record["comparison_refusal"] = reason
+    lr.write_receipt(common, prior_record)
+    decision.forced["prior_receipt_sha256"] = proof()
+    receipt = lr.build_receipt(
+        mode="fast",
+        base=base,
+        tree=tree,
+        tested_commit=head,
+        controller="pinned:controller",
+        started_at="now",
+        gates=[{"phase": "static", "command": "check"}],
+        status=lr.ReceiptStatus.FORCED,
+        forced={**decision.forced, "not_compared": ["cargo test"]},
+        deferred_to_postsubmit=["cargo test"],
+    )
+    common = repo / ".git"
+    path = lr.write_receipt(common, receipt)
+    assert lr.read_receipt(common, tree=tree, base=base) == receipt
+    assert "passed on base" not in lr.commit_message("compiler fix", receipt)
+    forced = receipt["forced"]
+    assert isinstance(forced, dict)
+    for altered in (
+        {**receipt, "status": "passed"},
+        {**receipt, "forced": {**forced, "candidate_run": ""}},
+        {k: v for k, v in receipt.items() if k != "forced"},
+    ):
+        path.write_text(json.dumps(altered), encoding="utf-8")
+        assert lr.read_receipt(common, tree=tree, base=base) is None
+    lr.write_receipt(common, receipt)
+    _git(repo, "commit", "--allow-empty", "-qm", "landing")
+    published = _out(repo, "rev-parse", "HEAD")
+    lr.add_commit(common, tree=tree, base=base, commit=published)
+    update = [f"HEAD {published} refs/heads/main {base}"]
+    assert not lr.push_refusals(update, cwd=repo)
+    edited = json.loads(path.read_bytes())
+    edited["forced"]["source"] = initial
+    path.write_text(json.dumps(edited), encoding="utf-8")
+    assert lr.push_refusals(update, cwd=repo)
+    lr.write_receipt(common, receipt)
+    lr.add_commit(common, tree=tree, base=base, commit=published)
+    lr.write_receipt(common, {**prior_record, "failures": ["different refusal"]})
+    assert lr.push_refusals(update, cwd=repo)
+
+
+def test_each_split_gate_requires_its_own_replay_host(
+    pushed: tuple[Path, Path, str], tmp_path: Path
+) -> None:
+    """Even equal execution cells cannot transfer a replay between hosts."""
+    from tools import landing_verdicts as verdicts
+    from tools.cross_run import ExecutionIdentity, HostOS
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import (
+        GateConfig,
+        LandingMode,
+        PrecheckBudget,
+        SelectedGate,
+    )
+    from tools.molt_dev_precheck import GateRun, PrecheckResult
+
+    repo, _, base = pushed
+    git = Git(repo)
+    head = git.head_sha()
+    fixed = SelectedGate(
+        "echo fixed", ("cargo",), cells=("linux-x86_64-py312-queue-portability",)
+    )
+    mobile = SelectedGate("echo mobile", ("cargo",))
+    config = GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")
+    hosts = (
+        ExecutionIdentity(HostOS.LINUX, "x86_64", "3.12"),
+        ExecutionIdentity(HostOS.LINUX, "aarch64", "3.12"),
+    )
+    assert config.farm_groups(hosts, [fixed, mobile]) == ((fixed,), (mobile,))
+    outputs = []
+    runs = []
+    for gate, host in ((fixed, "gate"), (mobile, "guest")):
+        for commit in (base, head):
+            root = tmp_path / commit / host
+            root.mkdir(parents=True)
+            verdicts.record_unit(
+                gate,
+                1,
+                root,
+                repo=repo,
+                output=root,
+                commit=commit,
+                passed=True,
+                returncode=0,
+                pytest=False,
+                mode=LandingMode.PRESUBMIT,
+            )
+            if commit == base:
+                runs.append(GateRun("try-run", root, (gate,), farm_host=host))
+            else:
+                outputs.append((root, host))
+
+    def compare() -> verdicts.Decision:
+        prior = PrecheckResult(
+            (fixed, mobile),
+            None,
+            PrecheckBudget(seconds=60),
+            tuple(runs),
+            toolchain_root=tmp_path,
+        )
+        return verdicts.compare_selection(
+            git,
+            base=base,
+            head=head,
+            programs=verdicts.DifferentialChanges.between(git, base, head),
+            session_id="split",
+            toolchain_root=tmp_path,
+            gates=(fixed, mobile),
+            failed=(),
+            outputs=outputs,
+            incomplete=False,
+            advanced=lambda: False,
+            remaining_seconds=60,
+            parallel_base=(prior,),
+        )
+
+    assert compare().outcome is verdicts.Outcome.LANDED
+    outputs.reverse()
+    assert compare().outcome is verdicts.Outcome.LANDED
+    # A replay also runs a gate that its parts need on its own host. That run
+    # is no observation of the other cell.
+    paired = runs[0]
+    runs[0] = GateRun(
+        "try-run", paired.output_dir, (fixed, mobile), farm_host=paired.farm_host
+    )
+    assert compare().outcome is verdicts.Outcome.LANDED
+    runs[0] = paired
+    outputs[:] = [(outputs[0][0], "gate"), (outputs[1][0], "guest")]
+    assert compare().detail.startswith("mismatched replay host: ")
+
+
+def test_a_compiler_change_lands_only_with_an_admitting_review(
+    pushed: tuple[Path, Path, str],
+) -> None:
+    """7cbf4b5180 reached submission with a name-keyed fast path no one had read."""
+    repo, _remote, base = pushed
+    common = repo / ".git"
+    (repo / "runtime").mkdir(exist_ok=True)
+    (repo / "runtime" / "pass.rs").write_text("fn keyed() {}\n", encoding="utf-8")
+    _git(repo, "add", "runtime/pass.rs")
+    _git(repo, "commit", "-q", "-m", "compiler change")
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    with pytest.raises(ValueError, match="no independent review"):
+        lr.require_review(common, base, head, cwd=repo)
+    patch = lr.compiler_patch_id(base, head, cwd=repo)
+    assert patch is not None
+    with pytest.raises(ValueError, match="admit a landing"):
+        lr.record_review(
+            common, patch=patch, verdict="DO NOT LAND", reviewer="r", report="x"
+        )
+    lr.record_review(common, patch=patch, verdict="LAND", reviewer="r", report="read")
+    assert lr.require_review(common, base, head, cwd=repo) == patch
+    (repo / "runtime" / "pass.rs").write_text("fn other() {}\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "changed after review")
+    with pytest.raises(ValueError, match="no independent review"):
+        lr.require_review(
+            common, base, _git(repo, "rev-parse", "HEAD").stdout.strip(), cwd=repo
+        )
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "note.md").write_text("text\n", encoding="utf-8")
+    _git(repo, "add", "docs/note.md")
+    _git(repo, "commit", "-q", "-m", "prose")
+    tip = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert (
+        lr.require_review(
+            common, _git(repo, "rev-parse", "HEAD~1").stdout.strip(), tip, cwd=repo
+        )
+        is None
+    )
+
+
+def test_the_frozen_python_front_end_takes_no_new_line(
+    pushed: tuple[Path, Path, str],
+) -> None:
+    """4cc6035fb6 added three lines to python_binding_flow.py inside a Rust fix."""
+    repo, _remote, base = pushed
+    donor = repo / "src" / "molt" / "compiler_analysis"
+    donor.mkdir(parents=True)
+    (donor / "flow.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+    _git(repo, "add", "src")
+    _git(repo, "commit", "-q", "-m", "donor as frozen")
+    frozen = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (donor / "flow.py").write_text("a = 1\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "a line leaves")
+    shrunk = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    lr.refuse_donor_growth(frozen, shrunk, cwd=repo)
+    (donor / "flow.py").write_text("a = 1\nc = 3\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "a line enters")
+    with pytest.raises(ValueError, match="takes no new line"):
+        lr.refuse_donor_growth(
+            shrunk, _git(repo, "rev-parse", "HEAD").stdout.strip(), cwd=repo
+        )

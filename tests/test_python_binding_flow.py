@@ -5237,7 +5237,7 @@ def test_direct_ast_lazy_import_admission_precedes_eager_and_dead_code_facts(sou
                     if type(lazy) not in (bool, int) or lazy not in (0, 1)
                     else "lazy imports require Python 3.15"
                     if target < (3, 15)
-                    else "PEP 810.*not implemented"
+                    else "PEP 810.*require Rust ownership of the module"
                 )
                 with pytest.raises(SyntaxError, match=message):
                     python_binding_flow.analyze_python_bindings(

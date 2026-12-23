@@ -104,6 +104,8 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_importlib_prepare_fromlist" => {
             Some(crate::molt_importlib_prepare_fromlist as *const ())
         }
+        "molt_importlib_lazy_statement" => Some(crate::molt_importlib_lazy_statement as *const ()),
+        "molt_importlib_lazy_import" => Some(crate::molt_importlib_lazy_import as *const ()),
         "molt_importlib_import_statement" => {
             Some(crate::molt_importlib_import_statement as *const ())
         }

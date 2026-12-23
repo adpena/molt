@@ -509,7 +509,7 @@ pub(crate) fn molt_sys_getsizeof_attached_body(
                 let len = unsafe { crate::builtins::containers::tuple_len(ptr) } as i64;
                 40 + len * 8 // CPython tuple: 40 + 8 per element
             }
-            TYPE_ID_DICT => {
+            TYPE_ID_DICT | crate::TYPE_ID_FROZENDICT => {
                 let len = unsafe { crate::builtins::containers::dict_len(ptr) } as i64;
                 64 + len * 3 * 8 // CPython dict: ~64 + 3*8 per entry (hash, key, value)
             }
@@ -898,6 +898,21 @@ pub(crate) fn molt_sys_get_cpu_count_config_attached_body(_py: &crate::PyToken<'
         molt_runtime_core::cpu_count_config::cpu_count_config(),
     ))
     .bits()
+}
+
+pub(crate) fn molt_sys_get_lazy_imports_filter_attached_body(py: &crate::PyToken<'_>) -> u64 {
+    crate::builtins::module_table::lazy_import_policy(py).get_filter(py)
+}
+
+pub(crate) fn molt_sys_set_lazy_imports_filter_attached_body(
+    py: &crate::PyToken<'_>,
+    filter: u64,
+) -> u64 {
+    crate::builtins::module_table::lazy_import_policy(py).set_filter(py, filter)
+}
+
+pub(crate) fn molt_sys_lazy_modules_attached_body(py: &crate::PyToken<'_>) -> u64 {
+    crate::builtins::module_table::lazy_import_policy(py).modules(py)
 }
 
 /// `sys.get_int_max_str_digits()` -> int

@@ -110,7 +110,7 @@ impl<'a> Evaluator<'a> {
             return false;
         }
         if kind != EffectKind::Import {
-            return !self.inert_decorations.contains(&node);
+            return !self.inert_wrappers.contains(&node);
         }
         let canonical_before = self.canonical_imports_available(at);
         match self.tree.node(node) {
@@ -186,54 +186,9 @@ impl<'a> Evaluator<'a> {
     pub(super) fn canonical_imports_available(&self, at: EventRef) -> bool {
         self.policy.canonical_imports
             && !self
-                .invalid_members_at(at)
+                .invalid_members_at(at, PythonMember::IMPORT_HOOKS.mask())
                 .maybe
                 .intersects(PythonMember::IMPORT_HOOKS.mask())
-    }
-
-    /// The members invalid just before event `at`.
-    /// `plain_preparation` for a class statement of this scope: a native
-    /// root under Molt's preparation, or the exact builder with no keywords
-    /// and bases that are `object` or plain local classes.
-    pub(super) fn class_preparation_plain(
-        &mut self,
-        results: &mut Results,
-        definition: NodeId,
-    ) -> bool {
-        let Node::ClassDef {
-            bases, keywords, ..
-        } = self.tree.node(definition)
-        else {
-            return false;
-        };
-        let (bases, keywords) = (bases.clone(), keywords.clone());
-        let object = PythonIdentity::BUILTIN_OBJECT.mask();
-        let mut base_identities = Vec::with_capacity(bases.len());
-        for base in &bases {
-            base_identities.push(if matches!(self.tree.node(*base), Node::Starred { .. }) {
-                None
-            } else {
-                Some(self.expression(results, *base).identities)
-            });
-        }
-        let native_root =
-            bases.is_empty() || (bases.len() == 1 && base_identities[0] == Some(object));
-        if self.policy.native_class_preparation
-            && self.scope_is_stable()
-            && native_root
-            && keywords.is_empty()
-        {
-            return true;
-        }
-        if !keywords.is_empty() || !self.builder_exact(definition) {
-            return false;
-        }
-        bases
-            .iter()
-            .zip(&base_identities)
-            .all(|(base, identities)| {
-                *identities == Some(object) || self.plain_class_value(results, *base)
-            })
     }
 
     /// Whether `__build_class__` at a class statement is the exact builtin.
@@ -250,7 +205,7 @@ impl<'a> Evaluator<'a> {
                         index: index as u32,
                     };
                     return !self
-                        .invalid_members_at(at)
+                        .invalid_members_at(at, PythonMember::BUILTINS_BUILD_CLASS.mask())
                         .maybe
                         .intersects(PythonMember::BUILTINS_BUILD_CLASS.mask());
                 }
@@ -259,63 +214,16 @@ impl<'a> Evaluator<'a> {
         false
     }
 
-    /// `_plain_class_value`: a base that reads exactly one local class
-    /// statement whose metaclass is `type`.
-    pub(super) fn plain_class_value(&mut self, results: &mut Results, base: NodeId) -> bool {
-        if !matches!(self.tree.node(base), Node::Name { .. }) {
-            return false;
-        }
-        let Some((at, var, value)) = self.reads.get(&base).copied() else {
-            return false;
-        };
-        let (fact, result) = self.name_read(results, at, var, value);
-        if fact.invalidated {
-            return false;
-        }
-        let allowed = PythonIdentity::USER_CLASS.mask() | OTHER_IDENTITY | UNBOUND_IDENTITY;
-        let identities = results.get(result).identities | fact.identities;
-        if !(fact.identities & !allowed).is_empty()
-            || !fact
-                .identities
-                .intersects(PythonIdentity::USER_CLASS.mask())
-        {
-            return false;
-        }
-        let _ = identities;
-        // A cut child (HF-1042) unions the origins of nested contents; its
-        // origins are a may-set and never name the value itself.
-        if results.get(result).cut {
-            return false;
-        }
-        let origins = results.keys(results.get(result).source_origins).to_vec();
-        let [origin] = origins.as_slice() else {
-            return false;
-        };
-        let Some(class) = self.tree.walk(Tree::ROOT).into_iter().find(|&node| {
-            matches!(self.tree.node(node), Node::ClassDef { .. })
-                && self.tree.source_key(node) == *origin
-        }) else {
-            return false;
-        };
-        // The defining scope decides the class's preparation
-        // (`PythonSourceClass.plain_metaclass`).
-        if self.define_event(class).is_some() {
-            self.class_plain_metaclass(results, class)
-        } else {
-            self.plain_classes.get(&class).copied().unwrap_or(false)
-        }
-    }
-
-    /// The plain-metaclass fact of every class this scope or a scope
-    /// enclosing it defines, as an activation defined here inherits it.
-    pub(super) fn inherited_plain_classes(
+    /// The creation facts of every class this scope or a scope enclosing
+    /// it defines, as an activation defined here inherits them.
+    pub(super) fn inherited_source_classes(
         &mut self,
         results: &mut Results,
-    ) -> HashMap<NodeId, bool> {
+    ) -> HashMap<NodeId, Option<SourceCreation>> {
         if let Some(classes) = &self.inherited_classes {
             return classes.clone();
         }
-        let mut classes = self.plain_classes.clone();
+        let mut classes = self.source_classes.clone();
         let defined: Vec<NodeId> = self.table.graphs[self.scope.index()]
             .cfg()
             .blocks
@@ -331,28 +239,13 @@ impl<'a> Evaluator<'a> {
             })
             .collect();
         for class in defined {
-            let plain = self.class_plain_metaclass(results, class);
-            classes.insert(class, plain);
+            let creation = self.class_creation_facts(results, class);
+            classes.insert(class, creation);
         }
         if self.classes_final {
             self.inherited_classes = Some(classes.clone());
         }
         classes
-    }
-
-    /// `PythonSourceClass.plain_metaclass`: plain preparation, the exact
-    /// builder and no decorators.
-    pub(super) fn class_plain_metaclass(
-        &mut self,
-        results: &mut Results,
-        definition: NodeId,
-    ) -> bool {
-        let Node::ClassDef { decorator_list, .. } = self.tree.node(definition) else {
-            return false;
-        };
-        decorator_list.is_empty()
-            && self.builder_exact(definition)
-            && self.class_preparation_plain(results, definition)
     }
 
     /// Whether this scope's activation namespace is the module's own
@@ -369,6 +262,49 @@ impl<'a> Evaluator<'a> {
             }
         }
         true
+    }
+
+    /// Whether a class-namespace access at `at` may meet a custom mapping,
+    /// or a key a callback added since the body began. A callback holds the
+    /// body's own dictionary only through a frame whose locals it writes, or
+    /// when the body itself reflects its namespace. The graph inventories
+    /// frame-locals writers from 3.13 on (PEP 667); a class frame exposed
+    /// its dictionary before that too.
+    pub(super) fn class_namespace_open(&self, at: EventRef) -> bool {
+        self.dynamic_namespace
+            || (self.tainted_locally_before(at)
+                && (self.reflects_class_namespace
+                    || self.policy.target_minor < 13
+                    || self.callback.writes_frame_locals()))
+    }
+
+    /// Whether the body names a builtin that yields or runs code in the
+    /// calling frame's namespace. An alias of one is a reflection the
+    /// namespace graph reports (`escaped_namespace_builtin`).
+    pub(super) fn scope_reflects_namespace(&self, scope: ScopeId) -> bool {
+        const READERS: IdentityMask = LOCALS_READER_CALL_IDENTITIES
+            .union(PythonIdentity::BUILTIN_EVAL.mask())
+            .union(PythonIdentity::BUILTIN_EXEC.mask());
+        self.table.graphs[scope.index()]
+            .cfg()
+            .blocks
+            .iter()
+            .flat_map(|block| &block.events)
+            .any(|event| {
+                let Event::Effect { node, .. } = event else {
+                    return false;
+                };
+                let Node::Call { func, .. } = self.tree.node(*node) else {
+                    return false;
+                };
+                let (Node::Name { id: name, .. } | Node::Attribute { attr: name, .. }) =
+                    self.tree.node(*func)
+                else {
+                    return false;
+                };
+                molt_python_identity::builtin_identity(name)
+                    .is_some_and(|(identity, _)| identity.mask().intersects(READERS))
+            })
     }
 
     /// Whether a callback may have run in this body before event `at`.
@@ -399,14 +335,17 @@ impl<'a> Evaluator<'a> {
             })
     }
 
-    pub(super) fn invalid_members_at(&self, at: EventRef) -> InvalidMembers {
+    /// Which of `asked` may be invalid just before event `at`. The answer
+    /// holds no other bit, so the recorded question certifies every use.
+    pub(super) fn invalid_members_at(&self, at: EventRef, asked: MemberMask) -> InvalidMembers {
+        self.callback.observe_members(asked);
         let tainted = self.tainted_before(at);
         let mut maybe = self.policy.entry_invalid_members;
         if tainted {
             maybe |= self.policy.callback_member_writes;
         }
         InvalidMembers {
-            maybe,
+            maybe: maybe & asked,
             definitely: MemberMask::EMPTY,
         }
     }

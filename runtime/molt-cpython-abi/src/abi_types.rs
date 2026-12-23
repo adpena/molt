@@ -576,6 +576,9 @@ static mut MOLT_TUPLE_AS_MAPPING: PyMappingMethods = unsafe { std::mem::zeroed()
 pub static mut PyDict_Type: PyTypeObject = unsafe { std::mem::zeroed() };
 #[allow(non_upper_case_globals)]
 #[unsafe(no_mangle)]
+pub static mut PyFrozenDict_Type: PyTypeObject = unsafe { std::mem::zeroed() };
+#[allow(non_upper_case_globals)]
+#[unsafe(no_mangle)]
 pub static mut PyDictProxy_Type: PyTypeObject = unsafe { std::mem::zeroed() };
 #[allow(non_upper_case_globals)]
 #[unsafe(no_mangle)]
@@ -1119,6 +1122,7 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         set_name!(PyRange_Type, b"range\0");
         set_name!(PyTuple_Type, b"tuple\0");
         set_name!(PyDict_Type, b"dict\0");
+        set_name!(PyFrozenDict_Type, b"frozendict\0");
         set_name!(PyDictProxy_Type, b"mappingproxy\0");
         set_name!(Py_GenericAliasType, b"types.GenericAlias\0");
         set_name!(PyContextVar_Type, b"_contextvars.ContextVar\0");
@@ -1165,6 +1169,7 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         PySet_Type.tp_as_number = &raw mut MOLT_SET_AS_NUMBER;
         PyFrozenSet_Type.tp_as_number = &raw mut MOLT_FROZENSET_AS_NUMBER;
         PyDict_Type.tp_as_number = &raw mut MOLT_DICT_AS_NUMBER;
+        crate::api::typeobj::install_frozendict_slots();
 
         // The builtin list owns physical sequence slots. Managed/native
         // descendants inherit these exact functions through declared owners.
@@ -1206,6 +1211,7 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         PyList_Type.tp_free = Some(crate::api::memory::PyObject_GC_Del);
         for ty in [
             &raw mut PyDict_Type,
+            &raw mut PyFrozenDict_Type,
             &raw mut PySet_Type,
             &raw mut PyFrozenSet_Type,
             &raw mut PyModule_Type,
@@ -1221,6 +1227,7 @@ pub(crate) unsafe fn initialize_static_type_storage() {
             (*ty).tp_clear = Some(crate::api::memory::molt_managed_gc_clear);
         }
         PyDict_Type.tp_richcompare = Some(crate::api::mapping::molt_dict_richcompare);
+        PyFrozenDict_Type.tp_richcompare = Some(crate::api::mapping::molt_frozendict_richcompare);
         PySet_Type.tp_richcompare = Some(crate::api::sequences::molt_set_richcompare);
         PyFrozenSet_Type.tp_richcompare = Some(crate::api::sequences::molt_set_richcompare);
 
@@ -1478,6 +1485,7 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         PyBaseObject_Type.tp_hash = Some(crate::api::typeobj::molt_type_identity_hash);
         PyList_Type.tp_hash = Some(crate::api::typeobj::PyObject_HashNotImplemented);
         PyDict_Type.tp_hash = Some(crate::api::typeobj::PyObject_HashNotImplemented);
+        PyFrozenDict_Type.tp_hash = Some(crate::api::typeobj::molt_generic_hash);
         PySet_Type.tp_hash = Some(crate::api::typeobj::PyObject_HashNotImplemented);
         PyByteArray_Type.tp_hash = Some(crate::api::typeobj::PyObject_HashNotImplemented);
         // type — the metaclass. HAVE_GC|BASETYPE|TYPE_SUBCLASS|HAVE_VECTORCALL|
@@ -1613,6 +1621,15 @@ pub(crate) unsafe fn initialize_static_type_storage() {
             object
         );
         PyDict_Type.tp_basicsize = std::mem::size_of::<PyDictObject>() as Py_ssize_t;
+        shell!(
+            PyFrozenDict_Type,
+            Py_TPFLAGS_DEFAULT
+                | Py_TPFLAGS_HAVE_GC
+                | Py_TPFLAGS_BASETYPE
+                | _Py_TPFLAGS_MATCH_SELF
+                | Py_TPFLAGS_MAPPING,
+            object
+        );
         // set / frozenset — HAVE_GC|BASETYPE|MATCH_SELF.
         shell!(
             PySet_Type,
@@ -1685,6 +1702,7 @@ pub fn type_static_ptrs() -> impl Iterator<Item = *mut PyObject> {
         &raw mut PyDictProxy_Type as *mut PyObject,
         &raw mut PyDict_Type as *mut PyObject,
         &raw mut PyFloat_Type as *mut PyObject,
+        &raw mut PyFrozenDict_Type as *mut PyObject,
         &raw mut PyFrozenSet_Type as *mut PyObject,
         &raw mut PyGetSetDescr_Type as *mut PyObject,
         &raw mut PyList_Type as *mut PyObject,

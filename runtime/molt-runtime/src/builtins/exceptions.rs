@@ -515,7 +515,7 @@ pub(crate) fn raise_module_not_found(py: &PyToken<'_>, message: &[u8], name: u64
     )
 }
 
-fn raise_structured_import_error(
+pub(crate) fn raise_structured_import_error(
     py: &PyToken<'_>,
     kind: BuiltinExc,
     message: &[u8],

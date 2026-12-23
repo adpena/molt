@@ -5083,6 +5083,7 @@ def test_scratch_rule_preserves_every_existing_control_container(tmp_path):
         "path",
         "guard",
         "nested-guard",
+        "keyed-guard",
         "cargo-lock",
         "lease-lock",
         "guard-scratch-lock",
@@ -5101,6 +5102,7 @@ def test_scratch_live_custody_keeps_an_old_root(tmp_path, protection):
     # protect a legacy root. A stamped root's users hold its use lock.
     walked = protection in {
         "nested-guard",
+        "keyed-guard",
         "cargo-lock",
         "lease-lock",
         "guard-scratch-lock",
@@ -5113,6 +5115,14 @@ def test_scratch_live_custody_keeps_an_old_root(tmp_path, protection):
     now = 2_000_000_000.0
     if protection == "path":
         env["MOLT_PROOF_SCRATCH_ROOT"] = str(root / "child")
+    if protection == "keyed-guard":
+        state = root / "memory_guard"
+        markers = state / "active-v2" / "73"
+        markers.mkdir(parents=True)
+        (state / "active").touch()
+        _guard_marker(
+            markers, 73, "child_running", path=str(owner / "tools/memory_guard.py")
+        )
     if protection in {"guard", "nested-guard"}:
         markers = (
             ext / "tmp" if protection == "guard" else root
@@ -5647,7 +5657,7 @@ def test_scratch_command_use_holds_only_its_declared_managed_ancestor(tmp_path):
     assert str(root) in _reclaimed(_gc(ext, env, now))
 
 
-@pytest.mark.parametrize("held", ["nested-lock", "recent-file", "guard"])
+@pytest.mark.parametrize("held", ["nested-lock", "recent-file", "guard", "keyed-guard"])
 def test_expired_scratch_retirement_stays_while_custody_or_activity_holds_it(
     tmp_path, held
 ):
@@ -5679,6 +5689,10 @@ def test_expired_scratch_retirement_stays_while_custody_or_activity_holds_it(
             os.utime(retired.path / "nested/deep/value", (now, now))
         else:
             markers = retired.path / "memory_guard/active"
+            if held == "keyed-guard":
+                markers.parent.mkdir(parents=True)
+                markers.touch()
+                markers = markers.with_name("active-v2") / "91"
             markers.mkdir(parents=True)
             marker = _guard_marker(markers, 91, "child_running")
             _age_scratch_tree(retired.path, now - 20 * DAY)
@@ -5686,7 +5700,7 @@ def test_expired_scratch_retirement_stays_while_custody_or_activity_holds_it(
         assert (
             retired.path / "nested/deep/value"
         ).read_bytes() == b"keep until quiescent"
-        if held == "guard":
+        if held in {"guard", "keyed-guard"}:
             marker.unlink()
     _age_scratch_tree(retired.path, now - 20 * DAY)
     assert str(retired.path) in _reclaimed(_gc(ext, env, now))

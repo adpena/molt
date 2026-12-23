@@ -78,6 +78,14 @@ pub enum ImportKey {
     Bound(StringBound),
 }
 
+/// Whether reading the changed spec can itself execute Python. Even an
+/// inert flag is a writer for closed import lowering (bedrock D2b).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpecEffect {
+    InitializationFlag,
+    Unknown,
+}
+
 /// The program's one answer to "can `import M` yield something other than
 /// the registry's `M`?" (bedrock §13, IC1). Every part is a sorted set, so
 /// equal facts compare equal.
@@ -93,7 +101,7 @@ pub struct ImportRedirects {
     /// completed whenever the import runs.
     pub guarded: BTreeSet<(ImportKey, ImportWriter, Vec<Box<str>>)>,
     /// Spec writers of one module, or of every module (`None`).
-    pub spec_writers: BTreeSet<(Option<Box<str>>, ImportWriter)>,
+    pub spec_writers: BTreeMap<(Option<Box<str>>, ImportWriter), SpecEffect>,
     /// Spec-attribute stores on receivers that are not syntactically modules.
     pub spec_member_stores: BTreeSet<ImportWriter>,
     /// Modules whose values escape; `None` when some value escapes unbounded.
@@ -109,7 +117,7 @@ impl Default for ImportRedirects {
             key_writers: BTreeSet::new(),
             bound_writers: BTreeSet::new(),
             guarded: BTreeSet::new(),
-            spec_writers: BTreeSet::new(),
+            spec_writers: BTreeMap::new(),
             spec_member_stores: BTreeSet::new(),
             escaped: Some(BTreeSet::new()),
             import_hook_writers: BTreeSet::new(),
@@ -233,6 +241,9 @@ pub struct NamespacePremise {
     pub opaque_activation_sources: Option<Vec<SourceKey>>,
     pub namespace_reflected: bool,
     pub code_rebinding: bool,
+    /// Classes of this module on which reached code may store a name that
+    /// class creation selects.
+    pub replaced_hooks: Vec<SourceKey>,
     /// Names stored through an escaped value of this module, each with its
     /// first writer, sorted by name.
     pub escape_writes: Vec<(Box<str>, Site)>,
@@ -279,6 +290,10 @@ impl NamespacePremise {
             .take()
             .or(incoming.instance_class_writer);
         self.cell_writer = self.cell_writer.take().or(incoming.cell_writer);
+        // The site of a frame-locals writer is a publication fact. Its
+        // existence opens every class body a callback runs under.
+        let frame_locals =
+            self.frame_locals_writer.is_none() && incoming.frame_locals_writer.is_some();
         self.frame_locals_writer = self
             .frame_locals_writer
             .take()
@@ -292,7 +307,8 @@ impl NamespacePremise {
             || !self
                 .entry_member_writes
                 .contains(incoming.entry_member_writes)
-            || (!self.code_rebinding && incoming.code_rebinding);
+            || (!self.code_rebinding && incoming.code_rebinding)
+            || frame_locals;
         self.member_writes |= incoming.member_writes;
         self.entry_member_writes |= incoming.entry_member_writes;
         self.code_rebinding |= incoming.code_rebinding;
@@ -301,6 +317,7 @@ impl NamespacePremise {
             &mut self.noncanonical_imports,
             incoming.noncanonical_imports,
         );
+        changed |= union(&mut self.replaced_hooks, incoming.replaced_hooks);
         changed |= open(
             &mut self.opaque_activation_sources,
             incoming.opaque_activation_sources,
@@ -315,6 +332,7 @@ pub struct PremiseInputs<'a> {
     pub children: &'a BTreeSet<Box<str>>,
     pub noncanonical_imports: &'a BTreeSet<Box<str>>,
     pub opaque_activation_sources: Option<Vec<SourceKey>>,
+    pub replaced_hooks: Vec<SourceKey>,
     /// A native extension's C code can perform any write.
     pub native_code: bool,
 }
@@ -335,6 +353,8 @@ pub struct GraphWrites<K> {
     member_stores: BTreeMap<Box<str>, Site>,
     local_definition_stores: BTreeMap<Box<str>, Site>,
     computed_member_writes: BTreeMap<IdentityWrite, Site>,
+    /// A member store on an unresolved receiver may name a creation hook.
+    stores_creation_hook: bool,
     /// Targets whose module value escapes; `None` when an unknown one does.
     escaped: Option<BTreeSet<K>>,
     frame_locals: Option<Site>,
@@ -360,6 +380,7 @@ impl<K> Default for GraphWrites<K> {
             member_stores: BTreeMap::new(),
             local_definition_stores: BTreeMap::new(),
             computed_member_writes: BTreeMap::new(),
+            stores_creation_hook: false,
             escaped: Some(BTreeSet::new()),
             frame_locals: None,
             redirects: ImportRedirects::default(),
@@ -404,23 +425,39 @@ impl<K: Ord + Clone> GraphWrites<K> {
         let module = row.module.as_deref();
         let redirects = &mut self.redirects;
         match row.construct {
-            WriteConstruct::Attribute | WriteConstruct::Setattr | WriteConstruct::Namespace
+            WriteConstruct::Attribute
+            | WriteConstruct::Setattr
+            | WriteConstruct::Namespace
+            | WriteConstruct::Forward { .. }
                 if name.is_none_or(|name| IMPORT_SPEC_ATTRIBUTES.contains(&name)) =>
             {
-                redirects.spec_writers.insert((
-                    module.map(Into::into),
-                    import_writer(format!(
-                        "{} store of {}",
-                        row.construct.name(),
-                        name.unwrap_or("a name")
-                    )),
-                ));
+                redirects.spec_writers.insert(
+                    (
+                        module.map(Into::into),
+                        import_writer(format!(
+                            "{} store of {}",
+                            row.construct.name(),
+                            name.unwrap_or("a name")
+                        )),
+                    ),
+                    SpecEffect::Unknown,
+                );
             }
             WriteConstruct::MemberStore if name == Some(IMPORT_SPEC_INITIALIZING) => {
-                redirects.spec_writers.insert((
+                let key = (
                     None,
                     import_writer(format!("a {IMPORT_SPEC_INITIALIZING} store")),
-                ));
+                );
+                // Distinct writes may share a source line. One unknown
+                // value suffices to lose the proof for that location.
+                if row.stores_boolean {
+                    redirects
+                        .spec_writers
+                        .entry(key)
+                        .or_insert(SpecEffect::InitializationFlag);
+                } else {
+                    redirects.spec_writers.insert(key, SpecEffect::Unknown);
+                }
             }
             WriteConstruct::MemberStore
                 if name.is_some_and(|name| IMPORT_SPEC_ATTRIBUTES.contains(&name)) =>
@@ -469,6 +506,7 @@ impl<K: Ord + Clone> GraphWrites<K> {
                 }
             }
             WriteConstruct::ComputedMemberStore => {
+                self.stores_creation_hook = true;
                 for identity in IdentityWrite::ALL {
                     if row
                         .key_bound
@@ -481,6 +519,8 @@ impl<K: Ord + Clone> GraphWrites<K> {
             }
             WriteConstruct::MemberStore => {
                 if let Some(name) = name {
+                    self.stores_creation_hook |=
+                        crate::closed_world::transfer::is_creation_hook(name);
                     keep_first(&mut self.member_stores, name.into(), site);
                 }
             }
@@ -548,6 +588,7 @@ impl<K: Ord + Clone> GraphWrites<K> {
             WriteConstruct::Attribute
             | WriteConstruct::Setattr
             | WriteConstruct::Namespace
+            | WriteConstruct::Forward { .. }
             | WriteConstruct::ImportHooks => {
                 let written = canonical_member_writes_of(module, name);
                 self.members |= written;
@@ -670,6 +711,12 @@ impl<K: Ord + Clone> GraphWrites<K> {
         })
     }
 
+    /// Whether a reached member store on a receiver the summary cannot name
+    /// may replace a name that class creation selects.
+    pub fn stores_creation_hook(&self, native_code: bool) -> bool {
+        self.stores_creation_hook || native_code
+    }
+
     /// The premise of `target`, a module the graph admitted.
     pub fn premise(&self, target: &K, inputs: PremiseInputs<'_>) -> NamespacePremise {
         let native = inputs.native_code.then_some(Writer::NativeExtension);
@@ -731,6 +778,7 @@ impl<K: Ord + Clone> GraphWrites<K> {
                 .as_ref()
                 .is_none_or(|reflected| reflected.contains(target)),
             code_rebinding: self.code_rebinding || inputs.native_code,
+            replaced_hooks: inputs.replaced_hooks,
             escape_writes: escape_writes.into_iter().collect(),
             instance_class_writer: stored(IdentityWrite::InstanceClass).or(native.clone()),
             cell_writer: stored(IdentityWrite::CellContents)

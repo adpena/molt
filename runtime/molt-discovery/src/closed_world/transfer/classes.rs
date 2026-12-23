@@ -17,7 +17,7 @@ impl<'a> Evaluator<'a> {
         definition: NodeId,
     ) -> (ResultId, Vec<Deferred>, bool) {
         let mut records = Vec::new();
-        use crate::facts::result::{DEFAULT_CONSTRUCTOR, DEFAULT_INIT_SUBCLASS};
+        use crate::facts::result::{DEFAULT_CONSTRUCTOR, DEFAULT_INIT_SUBCLASS, NATIVE_CLASS};
         let Node::ClassDef {
             bases,
             keywords,
@@ -50,8 +50,12 @@ impl<'a> Evaluator<'a> {
         }
         let object = PythonIdentity::BUILTIN_OBJECT.mask();
         let native_root = bases.is_empty() || (bases.len() == 1 && base_identities[0] == object);
-        let plain_preparation = self.class_preparation_plain(results, definition);
+        let creation = self.class_preparation(results, definition);
+        let plain_preparation = creation.is_some();
+        // A source metaclass may add its own constructor and attributes.
+        let source_metaclass = creation.is_some_and(|creation| creation.source_metaclass);
         let mut default_init_subclass = plain_preparation
+            && !source_metaclass
             && arguments
                 .iter()
                 .zip(
@@ -62,7 +66,9 @@ impl<'a> Evaluator<'a> {
                 )
                 .all(|(&argument, identities)| {
                     identities == Some(&object)
-                        || results.get(argument).class_call_proofs & DEFAULT_INIT_SUBCLASS != 0
+                        || results.get(argument).class_call_proofs
+                            & (DEFAULT_INIT_SUBCLASS | NATIVE_CLASS)
+                            != 0
                 });
         let argument_data: Vec<crate::facts::result::ResultData> = arguments
             .iter()
@@ -88,6 +94,23 @@ impl<'a> Evaluator<'a> {
             }
             records.extend(refs);
         }
+        // Creation calls the explicit metaclass. A base's metaclass was
+        // called when the base was created.
+        for data in argument_data[bases.len()..]
+            .iter()
+            .filter(|_| source_metaclass)
+        {
+            records.extend(
+                results
+                    .keys(data.source_origins)
+                    .iter()
+                    .map(|&source| Deferred {
+                        source,
+                        phase: DemandPhase::Call,
+                        argument_call: None,
+                    }),
+            );
+        }
         let base_origins: Vec<SourceKey> = argument_data[..bases.len()]
             .iter()
             .flat_map(|data| results.keys(data.source_origins).iter().copied())
@@ -100,8 +123,21 @@ impl<'a> Evaluator<'a> {
             .any(|(identities, data)| {
                 *identities != object && data.source_origins == results.empty_keys
             });
+        // The explicit metaclass: a class attribute missing from the class
+        // and its bases is looked up on it (`type.__getattribute__`).
+        let metaclass: Vec<SourceKey> = keywords
+            .iter()
+            .zip(&argument_data[bases.len()..])
+            .filter(|(keyword, _)| {
+                matches!(
+                    self.tree.node(**keyword),
+                    Node::Keyword { arg: Some(name), .. } if &**name == "metaclass"
+                )
+            })
+            .flat_map(|(_, data)| results.keys(data.source_origins).iter().copied())
+            .collect();
         let Some(mut body) = self.class_body(results, definition) else {
-            self.record_class(definition, base_origins, Vec::new(), true);
+            self.record_class(definition, base_origins, metaclass, Vec::new(), true, false);
             return (results.unknown, records, false);
         };
         let class_scope = body.scope;
@@ -150,13 +186,30 @@ impl<'a> Evaluator<'a> {
             .collect();
         let nested = std::mem::take(&mut body.classes);
         self.classes.extend(nested);
-        let open = unknown_base || !keywords.is_empty() || decorated || body.dynamic_namespace;
-        self.record_class(definition, base_origins, members, open);
+        let open = unknown_base || decorated || body.dynamic_namespace;
+        // The preparation proof names each base's class.
+        let known_constructor = plain_preparation && !decorated && !body.dynamic_namespace;
+        if let Some(creation) = creation {
+            let values: Vec<ResultId> = namespace
+                .iter()
+                .map(|(_, resolution)| resolution.result)
+                .collect();
+            records.extend(self.creation_reads(results, definition, creation.readers, &values));
+        }
+        self.record_class(
+            definition,
+            base_origins,
+            metaclass,
+            members,
+            open,
+            known_constructor,
+        );
         let held = PythonIdentity::INERT_VALUE.mask()
             | PythonIdentity::STATIC_FALSE.mask()
             | PythonIdentity::USER_FUNCTION.mask()
             | PythonIdentity::RETAINED_CALLABLE_WRAPPER.mask();
         let plain_creation = default_init_subclass
+            && !source_metaclass
             && !decorated
             && !body.dynamic_namespace
             && namespace.iter().all(|(_, resolution)| {
@@ -170,10 +223,10 @@ impl<'a> Evaluator<'a> {
                 .find(|(bound, _)| &**bound == name)
                 .map(|(_, resolution)| *resolution)
         };
+        // type_new calls __set_name__ only on entries of the new
+        // namespace. Bases remain visible when the class escapes, and
+        // contribute lookup hooks without replaying descriptor creation.
         let mut namespace_refs: Vec<Deferred> = Vec::new();
-        for data in &argument_data {
-            namespace_refs.extend(results.deferred_set(data.exposed_deferred).iter().copied());
-        }
         for (_, resolution) in &namespace {
             namespace_refs.extend(
                 results
@@ -221,7 +274,7 @@ impl<'a> Evaluator<'a> {
             .iter()
             .map(|data| data.instance_attribute_hooks)
             .collect();
-        let hooks_known = keywords.is_empty()
+        let hooks_known = !source_metaclass
             && !decorated
             && !unknown_descriptor
             && inherited.iter().all(Option::is_some);
@@ -247,6 +300,12 @@ impl<'a> Evaluator<'a> {
             })
             .collect();
         let (class_hooks, instance_hooks) = if hooks_known {
+            let mut class = descriptor_refs.clone();
+            for data in &argument_data {
+                if let Some(hooks) = data.attribute_hooks {
+                    class.extend(results.deferred_set(hooks).iter().copied());
+                }
+            }
             let mut instance = descriptor_refs.clone();
             instance.extend(property_getters);
             for hooks in inherited.into_iter().flatten() {
@@ -264,7 +323,10 @@ impl<'a> Evaluator<'a> {
             }
             let instance = crate::closed_world::deferred::sorted(instance);
             (
-                Some(results.intern_deferred(descriptor_refs.clone())),
+                argument_data
+                    .iter()
+                    .all(|data| data.attribute_hooks.is_some())
+                    .then(|| results.intern_deferred(crate::closed_world::deferred::sorted(class))),
                 Some(results.intern_deferred(instance)),
             )
         } else {
@@ -303,7 +365,11 @@ impl<'a> Evaluator<'a> {
         }
         let mut class_call_proofs = 0;
         if plain_creation {
-            if constructors.is_empty() {
+            // A native base other than `object` has its own constructor.
+            let native_base = argument_data
+                .iter()
+                .any(|data| data.class_call_proofs & NATIVE_CLASS != 0);
+            if constructors.is_empty() && !native_base {
                 class_call_proofs |= DEFAULT_CONSTRUCTOR;
             }
             if lookup("__init_subclass__").is_none() {
@@ -325,7 +391,14 @@ impl<'a> Evaluator<'a> {
                 .iter()
                 .any(|(_, resolution)| results.get(resolution.result).exposes_module_globals);
         let mut fields = results.fields();
-        fields.identities = PythonIdentity::USER_CLASS.mask() | OTHER_IDENTITY;
+        // With `type` as metaclass and no decorator the statement binds
+        // exactly the class it creates; otherwise `__new__` of a metaclass or
+        // a decorator may bind anything.
+        fields.identities = if plain_preparation && !decorated {
+            PythonIdentity::USER_CLASS.mask()
+        } else {
+            PythonIdentity::USER_CLASS.mask() | OTHER_IDENTITY
+        };
         fields.source_origins = results.intern_keys(vec![key]);
         fields.deferred = results.intern_deferred(crate::closed_world::deferred::sorted(deferred));
         fields.exposed_deferred =
@@ -346,8 +419,10 @@ impl<'a> Evaluator<'a> {
         &mut self,
         definition: NodeId,
         mut bases: Vec<SourceKey>,
+        mut metaclass: Vec<SourceKey>,
         members: Vec<(Box<str>, Option<Vec<SourceKey>>)>,
         open: bool,
+        known_constructor: bool,
     ) {
         use crate::closed_world::scope::ScopeKind;
         let scopes = &self.table.scopes;
@@ -380,16 +455,20 @@ impl<'a> Evaluator<'a> {
         defined.sort_by_key(|(_, key)| *key);
         bases.sort();
         bases.dedup();
+        metaclass.sort();
+        metaclass.dedup();
         let source = self.tree.source_key(definition);
         self.classes.insert(
             source,
             SourceClass {
                 source,
                 bases,
+                metaclass,
                 members,
                 definitions,
                 defined,
                 open,
+                known_constructor,
             },
         );
     }
@@ -470,7 +549,7 @@ impl<'a> Evaluator<'a> {
         definition: NodeId,
         function: ResultId,
     ) -> Option<Fact> {
-        if !self.inert_decorations.contains(&definition) {
+        if !self.inert_wrappers.contains(&definition) {
             return None;
         }
         let Node::FunctionDef { decorator_list, .. } = self.tree.node(definition) else {
@@ -483,7 +562,20 @@ impl<'a> Evaluator<'a> {
             .find(|identity| identity.mask() == constructor)
             .and_then(crate::catalog_generated::builtin_return_capture)?;
         let owner = self.tree.source_key(decorator);
-        let origins = results.keys(results.get(function).source_origins).to_vec();
+        Some(self.wrapper_value(results, owner, wrapper, protocol, function))
+    }
+
+    /// The wrapper `owner` creates over `held`: its element reads `held`
+    /// through the wrapper's protocol, and holding it runs nothing.
+    pub(super) fn wrapper_value(
+        &mut self,
+        results: &mut Results,
+        owner: SourceKey,
+        wrapper: PythonIdentity,
+        protocol: ElementProtocol,
+        held: ResultId,
+    ) -> Fact {
+        let origins = results.keys(results.get(held).source_origins).to_vec();
         let read = ElementRead {
             source: owner,
             protocol,
@@ -495,11 +587,63 @@ impl<'a> Evaluator<'a> {
         fields.source_origins = results.intern_keys(vec![owner]);
         fields.deferred_complete = true;
         fields.evaluation_required = true;
-        Some(Fact {
+        Fact {
             effects: NO_EFFECTS,
             identities: wrapper.mask(),
             result: results.make(fields),
-        })
+        }
+    }
+
+    /// The same wrapper from a call, `classmethod(X)`: it holds `X` and
+    /// neither calls nor publishes it. Only a class or function statement's
+    /// own value, or a native class, is known to be the whole operand; any
+    /// other operand keeps the general call.
+    pub(super) fn wrapper_call(
+        &mut self,
+        results: &mut Results,
+        node: NodeId,
+        wrapper: PythonIdentity,
+        protocol: ElementProtocol,
+        operand: Fact,
+    ) -> Option<CallSemantics> {
+        use crate::effects_generated::{
+            PYTHON_EFFECT_ALLOCATES as ALLOCATES,
+            PYTHON_EFFECT_EXECUTES_ARBITRARY_PYTHON as EXECUTES_ARBITRARY_PYTHON,
+            PYTHON_EFFECT_INVOKES_DESCRIPTOR as INVOKES_DESCRIPTOR, PYTHON_EFFECT_RAISES as RAISES,
+            PYTHON_EFFECT_READS_OBJECT_STATE as READS_OBJECT_STATE,
+        };
+        use crate::facts::result::NATIVE_CLASS;
+        let data = results.get(operand.result).clone();
+        let native = data.class_call_proofs & NATIVE_CLASS != 0;
+        if protocol == ElementProtocol::Property {
+            // An instance read calls what a property holds.
+            return None;
+        }
+        let source = data.source_origins != results.empty_keys
+            && (operand.identities == PythonIdentity::USER_CLASS.mask()
+                || operand.identities == PythonIdentity::USER_FUNCTION.mask());
+        if !native && !source {
+            return None;
+        }
+        let owner = self.tree.source_key(node);
+        let fact = self.wrapper_value(results, owner, wrapper, protocol, operand.result);
+        // `functools_wraps` (funcobject.c) copies four attributes of the
+        // operand. `type` and `function` answer them; only a `__doc__` with
+        // its own `__get__` runs source, and the class creation or the store
+        // that bound such an object already published it.
+        let hooks = data
+            .attribute_hooks
+            .map(|hooks| results.deferred_set(hooks).to_vec());
+        let mut effects = ALLOCATES | READS_OBJECT_STATE | RAISES;
+        if !native && hooks.as_ref().is_none_or(|hooks| !hooks.is_empty()) {
+            effects |= INVOKES_DESCRIPTOR | EXECUTES_ARBITRARY_PYTHON;
+        }
+        let mut semantics = CallSemantics::of(fact, effects);
+        semantics.deferred = hooks.unwrap_or_default();
+        semantics.protocol = Some(ArgumentSet::EMPTY);
+        semantics.retained = ArgumentSet::ALL;
+        semantics.projected = true;
+        Some(semantics)
     }
 
     /// `_deferred_function_result`: a function object is the source of its

@@ -60,7 +60,12 @@ impl Input {
         }
     }
 
-    fn policy<'a>(&'a self, target: TargetMinor, platform: Option<&'a str>) -> UnitPolicy<'a> {
+    fn policy<'a>(
+        &'a self,
+        target: TargetMinor,
+        platform: Option<&'a str>,
+        imported_as: Option<&'a str>,
+    ) -> UnitPolicy<'a> {
         UnitPolicy {
             callback: &self.callback,
             canonical_imports: self.analysis.canonical_imports,
@@ -75,6 +80,7 @@ impl Input {
             }),
             target_minor: target.minor(),
             target_sys_platform: platform,
+            imported_as,
             native_class_preparation: self.analysis.native_class_preparation,
             activation_arguments: &[],
             code_rebinding: if self.premise.code_rebinding {
@@ -109,6 +115,13 @@ pub(super) struct DiscoveryWork {
     local_solves: usize,
     local_us: u64,
     initializer_us: u64,
+    owner_us: u64,
+    owner_evaluations: usize,
+    contextual_evaluations: usize,
+    carry_us: u64,
+    capture_us: u64,
+    finish_us: u64,
+    profile_us: u64,
     settling_passes: usize,
     demand_solves: usize,
     provider_us: u64,
@@ -221,6 +234,7 @@ impl OwnerSession {
             member_writes: Bits::EMPTY,
             namespace_reflected: false,
             escape_writes: Vec::new(),
+            replaced_hooks: Vec::new(),
             instance_class_writer: None,
             cell_writer: None,
             frame_locals_writer: None,
@@ -230,6 +244,11 @@ impl OwnerSession {
             premise.foreign_writes.as_deref(),
             None,
             namespace.own_writes.as_deref(),
+        )
+        .with_frame_locals_writer(premise.frame_locals_writer.is_some())
+        .with_initializer_writes(
+            &revision.source.table().names,
+            &namespace.initializer_writes,
         );
         Arc::new(Input {
             #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]

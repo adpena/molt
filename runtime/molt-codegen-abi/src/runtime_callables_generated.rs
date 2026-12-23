@@ -193,6 +193,7 @@ pub enum RuntimeCallable {
     dict_richcompare_ne = 0xFFFFFFB707045BD2,
     dict_ror_slot = 0xFFFFFF223AC43FD9,
     dict_setdefault_method = 0xFFFFFFFACB9860A6,
+    dict_sizeof_method = 0xFFFFFF79699D66FB,
     dict_update_method = 0xFFFFFF13272F07F5,
     dict_values_length = 0xFFFFFF0532438DB7,
     dict_values_method = 0xFFFFFF72211391D5,
@@ -230,6 +231,17 @@ pub enum RuntimeCallable {
     float_truediv_slot = 0xFFFFFF386AC9B862,
     formatter_field_name_next = 0xFFFFFFEFDB7A54AE,
     formatter_parse_next = 0xFFFFFF0DE2ABC816,
+    frozendict_copy_method = 0xFFFFFF5BE32FA562,
+    frozendict_fromkeys_method = 0xFFFFFFE4E2A99A15,
+    frozendict_getnewargs_method = 0xFFFFFF17003818F7,
+    frozendict_hash_slot = 0xFFFFFF2232F10C3D,
+    frozendict_new = 0xFFFFFF373ECBCA05,
+    frozendict_richcompare_eq = 0xFFFFFF8EFBEA50F7,
+    frozendict_richcompare_ge = 0xFFFFFF21FE3A10C1,
+    frozendict_richcompare_gt = 0xFFFFFFEBA4D1DDE6,
+    frozendict_richcompare_le = 0xFFFFFF31CD959B67,
+    frozendict_richcompare_lt = 0xFFFFFFA17CECE4B9,
+    frozendict_richcompare_ne = 0xFFFFFF776D46F0C3,
     frozenset_new = 0xFFFFFFB1E59D3CB2,
     frozenset_richcompare_eq = 0xFFFFFF61CD3AAF86,
     frozenset_richcompare_ge = 0xFFFFFF846B5C72E2,
@@ -1596,6 +1608,8 @@ pub enum RuntimeCallable {
     molt_importlib_import_required = 0xFFFFFF7351DECDD4,
     molt_importlib_import_statement = 0xFFFFFFB8EC9997CC,
     molt_importlib_import_transaction = 0xFFFFFFE584486A1F,
+    molt_importlib_lazy_import = 0xFFFFFFB3A726F57D,
+    molt_importlib_lazy_statement = 0xFFFFFF2562FB9F8F,
     molt_importlib_load_module_from_spec = 0xFFFFFFB244FEEF30,
     molt_importlib_load_module_shim = 0xFFFFFF9BCB3AB608,
     molt_importlib_metadata_dist_paths = 0xFFFFFFF78979B9E7,
@@ -1837,6 +1851,7 @@ pub enum RuntimeCallable {
     molt_keyword_iskeyword = 0xFFFFFF8E4AB06968,
     molt_keyword_issoftkeyword = 0xFFFFFF15283959CB,
     molt_keyword_lists = 0xFFFFFF493EA6142E,
+    molt_lazy_import_resolve = 0xFFFFFFAE8C91E5BC,
     molt_len = 0xFFFFFFE4E9611869,
     molt_len_builtin = 0xFFFFFFDE3776046C,
     molt_len_dict = 0xFFFFFF238C9299B5,
@@ -2801,6 +2816,7 @@ pub enum RuntimeCallable {
     molt_sys_float_info = 0xFFFFFF93F4303C85,
     molt_sys_get_cpu_count_config = 0xFFFFFF06FFA13898,
     molt_sys_get_int_max_str_digits = 0xFFFFFF0F6EEDACBB,
+    molt_sys_get_lazy_imports_filter = 0xFFFFFFF84FAB2567,
     molt_sys_getdefaultencoding = 0xFFFFFFA48D624EA0,
     molt_sys_getfilesystemencodeerrors = 0xFFFFFF8C20016609,
     molt_sys_getfilesystemencoding = 0xFFFFFF72C3659370,
@@ -2815,6 +2831,7 @@ pub enum RuntimeCallable {
     molt_sys_int_info = 0xFFFFFF4018D82604,
     molt_sys_intern = 0xFFFFFF3155411A51,
     molt_sys_is_finalizing = 0xFFFFFF96FACF50EC,
+    molt_sys_lazy_modules = 0xFFFFFFD82795448E,
     molt_sys_maxsize = 0xFFFFFF1F72F3AC9B,
     molt_sys_maxunicode = 0xFFFFFF42E1959057,
     molt_sys_orig_argv = 0xFFFFFFFC00ECB506,
@@ -2823,6 +2840,7 @@ pub enum RuntimeCallable {
     molt_sys_platlibdir = 0xFFFFFFAFB7B052F1,
     molt_sys_prefix = 0xFFFFFF95796590E2,
     molt_sys_set_int_max_str_digits = 0xFFFFFF72B3B6B937,
+    molt_sys_set_lazy_imports_filter = 0xFFFFFFA8B8052007,
     molt_sys_set_version_info = 0xFFFFFFD320D4746D,
     molt_sys_setprofile = 0xFFFFFF87EDE96204,
     molt_sys_setswitchinterval = 0xFFFFFFA104FB9748,
@@ -3574,6 +3592,7 @@ const _: () = {
     assert!(RuntimeCallable::dict_richcompare_ne.key() == runtime_callable_key("dict_richcompare_ne"));
     assert!(RuntimeCallable::dict_ror_slot.key() == runtime_callable_key("dict_ror_slot"));
     assert!(RuntimeCallable::dict_setdefault_method.key() == runtime_callable_key("dict_setdefault_method"));
+    assert!(RuntimeCallable::dict_sizeof_method.key() == runtime_callable_key("dict_sizeof_method"));
     assert!(RuntimeCallable::dict_update_method.key() == runtime_callable_key("dict_update_method"));
     assert!(RuntimeCallable::dict_values_length.key() == runtime_callable_key("dict_values_length"));
     assert!(RuntimeCallable::dict_values_method.key() == runtime_callable_key("dict_values_method"));
@@ -3611,6 +3630,17 @@ const _: () = {
     assert!(RuntimeCallable::float_truediv_slot.key() == runtime_callable_key("float_truediv_slot"));
     assert!(RuntimeCallable::formatter_field_name_next.key() == runtime_callable_key("formatter_field_name_next"));
     assert!(RuntimeCallable::formatter_parse_next.key() == runtime_callable_key("formatter_parse_next"));
+    assert!(RuntimeCallable::frozendict_copy_method.key() == runtime_callable_key("frozendict_copy_method"));
+    assert!(RuntimeCallable::frozendict_fromkeys_method.key() == runtime_callable_key("frozendict_fromkeys_method"));
+    assert!(RuntimeCallable::frozendict_getnewargs_method.key() == runtime_callable_key("frozendict_getnewargs_method"));
+    assert!(RuntimeCallable::frozendict_hash_slot.key() == runtime_callable_key("frozendict_hash_slot"));
+    assert!(RuntimeCallable::frozendict_new.key() == runtime_callable_key("frozendict_new"));
+    assert!(RuntimeCallable::frozendict_richcompare_eq.key() == runtime_callable_key("frozendict_richcompare_eq"));
+    assert!(RuntimeCallable::frozendict_richcompare_ge.key() == runtime_callable_key("frozendict_richcompare_ge"));
+    assert!(RuntimeCallable::frozendict_richcompare_gt.key() == runtime_callable_key("frozendict_richcompare_gt"));
+    assert!(RuntimeCallable::frozendict_richcompare_le.key() == runtime_callable_key("frozendict_richcompare_le"));
+    assert!(RuntimeCallable::frozendict_richcompare_lt.key() == runtime_callable_key("frozendict_richcompare_lt"));
+    assert!(RuntimeCallable::frozendict_richcompare_ne.key() == runtime_callable_key("frozendict_richcompare_ne"));
     assert!(RuntimeCallable::frozenset_new.key() == runtime_callable_key("frozenset_new"));
     assert!(RuntimeCallable::frozenset_richcompare_eq.key() == runtime_callable_key("frozenset_richcompare_eq"));
     assert!(RuntimeCallable::frozenset_richcompare_ge.key() == runtime_callable_key("frozenset_richcompare_ge"));
@@ -4977,6 +5007,8 @@ const _: () = {
     assert!(RuntimeCallable::molt_importlib_import_required.key() == runtime_callable_key("molt_importlib_import_required"));
     assert!(RuntimeCallable::molt_importlib_import_statement.key() == runtime_callable_key("molt_importlib_import_statement"));
     assert!(RuntimeCallable::molt_importlib_import_transaction.key() == runtime_callable_key("molt_importlib_import_transaction"));
+    assert!(RuntimeCallable::molt_importlib_lazy_import.key() == runtime_callable_key("molt_importlib_lazy_import"));
+    assert!(RuntimeCallable::molt_importlib_lazy_statement.key() == runtime_callable_key("molt_importlib_lazy_statement"));
     assert!(RuntimeCallable::molt_importlib_load_module_from_spec.key() == runtime_callable_key("molt_importlib_load_module_from_spec"));
     assert!(RuntimeCallable::molt_importlib_load_module_shim.key() == runtime_callable_key("molt_importlib_load_module_shim"));
     assert!(RuntimeCallable::molt_importlib_metadata_dist_paths.key() == runtime_callable_key("molt_importlib_metadata_dist_paths"));
@@ -5218,6 +5250,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_keyword_iskeyword.key() == runtime_callable_key("molt_keyword_iskeyword"));
     assert!(RuntimeCallable::molt_keyword_issoftkeyword.key() == runtime_callable_key("molt_keyword_issoftkeyword"));
     assert!(RuntimeCallable::molt_keyword_lists.key() == runtime_callable_key("molt_keyword_lists"));
+    assert!(RuntimeCallable::molt_lazy_import_resolve.key() == runtime_callable_key("molt_lazy_import_resolve"));
     assert!(RuntimeCallable::molt_len.key() == runtime_callable_key("molt_len"));
     assert!(RuntimeCallable::molt_len_builtin.key() == runtime_callable_key("molt_len_builtin"));
     assert!(RuntimeCallable::molt_len_dict.key() == runtime_callable_key("molt_len_dict"));
@@ -6182,6 +6215,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_sys_float_info.key() == runtime_callable_key("molt_sys_float_info"));
     assert!(RuntimeCallable::molt_sys_get_cpu_count_config.key() == runtime_callable_key("molt_sys_get_cpu_count_config"));
     assert!(RuntimeCallable::molt_sys_get_int_max_str_digits.key() == runtime_callable_key("molt_sys_get_int_max_str_digits"));
+    assert!(RuntimeCallable::molt_sys_get_lazy_imports_filter.key() == runtime_callable_key("molt_sys_get_lazy_imports_filter"));
     assert!(RuntimeCallable::molt_sys_getdefaultencoding.key() == runtime_callable_key("molt_sys_getdefaultencoding"));
     assert!(RuntimeCallable::molt_sys_getfilesystemencodeerrors.key() == runtime_callable_key("molt_sys_getfilesystemencodeerrors"));
     assert!(RuntimeCallable::molt_sys_getfilesystemencoding.key() == runtime_callable_key("molt_sys_getfilesystemencoding"));
@@ -6196,6 +6230,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_sys_int_info.key() == runtime_callable_key("molt_sys_int_info"));
     assert!(RuntimeCallable::molt_sys_intern.key() == runtime_callable_key("molt_sys_intern"));
     assert!(RuntimeCallable::molt_sys_is_finalizing.key() == runtime_callable_key("molt_sys_is_finalizing"));
+    assert!(RuntimeCallable::molt_sys_lazy_modules.key() == runtime_callable_key("molt_sys_lazy_modules"));
     assert!(RuntimeCallable::molt_sys_maxsize.key() == runtime_callable_key("molt_sys_maxsize"));
     assert!(RuntimeCallable::molt_sys_maxunicode.key() == runtime_callable_key("molt_sys_maxunicode"));
     assert!(RuntimeCallable::molt_sys_orig_argv.key() == runtime_callable_key("molt_sys_orig_argv"));
@@ -6204,6 +6239,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_sys_platlibdir.key() == runtime_callable_key("molt_sys_platlibdir"));
     assert!(RuntimeCallable::molt_sys_prefix.key() == runtime_callable_key("molt_sys_prefix"));
     assert!(RuntimeCallable::molt_sys_set_int_max_str_digits.key() == runtime_callable_key("molt_sys_set_int_max_str_digits"));
+    assert!(RuntimeCallable::molt_sys_set_lazy_imports_filter.key() == runtime_callable_key("molt_sys_set_lazy_imports_filter"));
     assert!(RuntimeCallable::molt_sys_set_version_info.key() == runtime_callable_key("molt_sys_set_version_info"));
     assert!(RuntimeCallable::molt_sys_setprofile.key() == runtime_callable_key("molt_sys_setprofile"));
     assert!(RuntimeCallable::molt_sys_setswitchinterval.key() == runtime_callable_key("molt_sys_setswitchinterval"));

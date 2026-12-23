@@ -233,6 +233,14 @@ impl<'a> Evaluator<'a> {
         let mut fact = semantics.fact;
         // A call's value is not its callee: a source callee makes the call a
         // source of its own (`_publish_source_call`).
+        // `super()` or `super(C, x)`: the classes after which the MRO is
+        // searched, for a member call on its value.
+        if callee.identities == PythonIdentity::BUILTIN_SUPER.mask() {
+            let classes = self.super_classes(results, args, keywords, &published);
+            if !classes.is_empty() {
+                self.supers.insert(key, classes);
+            }
+        }
         let mut super_modelled = false;
         if callee_data.source_origins == results.empty_keys {
             if let Some(result) = self.super_receiver(results, node, callee, fact.result) {
@@ -301,18 +309,13 @@ impl<'a> Evaluator<'a> {
         // A call of proven source functions hands its arguments to the
         // call/formal graph unless the unit's premise makes one of those
         // functions' activation opaque: the unit chooses (`GuardedRows`).
-        let activation_group: Option<Vec<SourceKey>> = (protocol.is_none()
-            && callee.identities == PythonIdentity::USER_FUNCTION.mask())
-        .then(|| results.keys(callee_data.source_origins).to_vec())
-        .filter(|origins| {
-            !origins.is_empty()
-                && origins.iter().all(|origin| {
-                    matches!(
-                        origin.kind,
-                        SourceKind::FunctionDef | SourceKind::AsyncFunctionDef | SourceKind::Lambda
-                    )
-                })
-        });
+        let activation_group = protocol
+            .is_none()
+            .then(|| {
+                GuardedRows::activation_group(results, callee)
+                    .or_else(|| self.projected_group(results, func, callee))
+            })
+            .flatten();
         let truth_test = callee.identities == PythonIdentity::BUILTIN_BOOL.mask()
             && semantics.specialization_valid
             && published.len() == 1;
@@ -352,6 +355,17 @@ impl<'a> Evaluator<'a> {
                 argument_call = Some(key);
             }
         }
+        // `super().__new__(cls, ...)` makes an instance of its first operand.
+        // The demand solve knows which `__new__` the bases have.
+        let creates = matches!(
+            tree.node(func),
+            Node::Attribute { value, attr, .. }
+                if &**attr == molt_codegen_abi::NameId::DunderNew.as_str()
+                    && matches!(tree.node(*value), Node::Call { args, .. } if args.is_empty())
+                    && self.supers.contains_key(&tree.source_key(*value))
+        ) && args
+            .first()
+            .is_some_and(|&first| !matches!(tree.node(first), Node::Starred { .. }));
         // The operands' protocol or exposure rows under `protocol`.
         let argument_rows =
             |results: &mut Results, protocol: Option<ArgumentSet>| {
@@ -409,10 +423,12 @@ impl<'a> Evaluator<'a> {
                                 argument_call: None,
                             },
                         ));
-                        let phase = if opaque_dispatch {
-                            DemandPhase::OpaqueArgument
+                        let (phase, argument_call) = if creates && index == 0 {
+                            (DemandPhase::Create, Some(key))
+                        } else if opaque_dispatch {
+                            (DemandPhase::OpaqueArgument, argument_call)
                         } else {
-                            DemandPhase::Expose
+                            (DemandPhase::Expose, argument_call)
                         };
                         refs.extend(results.keys(data.exposed_source_origins).iter().map(
                             |&source| Deferred {
@@ -454,7 +470,21 @@ impl<'a> Evaluator<'a> {
                 Some(site) if self.attributes.contains_key(&site) => &receiver_origins,
                 _ => &[],
             };
-            for reference in results.deferred_set(receiver_data.exposed_deferred) {
+            // Every value of the exact identity is a class with proven
+            // creation. Its contents are reached by the member selected.
+            // What a callback binds instead is demanded where it is stored.
+            let class = self.stored_identities(results, func, receiver.identities)
+                == PythonIdentity::USER_CLASS.mask()
+                && !receiver_data.cut
+                && !bound.is_empty()
+                && bound
+                    .iter()
+                    .all(|origin| origin.kind == SourceKind::ClassDef);
+            for reference in results
+                .deferred_set(receiver_data.exposed_deferred)
+                .iter()
+                .filter(|reference| !class || bound.contains(&reference.source))
+            {
                 refs.push(match method_source {
                     Some(site)
                         if bound.contains(&reference.source)
@@ -604,6 +634,85 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Every successful local definition must name a source function or
+    /// select a field on a module slot. A union of positive origins alone
+    /// cannot certify this: an opaque arm can have no origin at all.
+    fn projected_group(
+        &mut self,
+        results: &mut Results,
+        func: NodeId,
+        callee: Fact,
+    ) -> Option<Vec<SourceKey>> {
+        let data = results.get(callee.result);
+        let group = results.keys(data.source_origins);
+        if data.cut
+            || !group.iter().any(|key| key.kind == SourceKind::Attribute)
+            || !group
+                .iter()
+                .all(|key| matches!(key.kind, SourceKind::FunctionDef | SourceKind::Attribute))
+        {
+            return None;
+        }
+        let group = group.to_vec();
+        let (at, var, value) = self.reads.get(&func).copied()?;
+        if var.storage != Storage::Fast || self.name_read(results, at, var, value).0.invalidated {
+            return None;
+        }
+        self.reaching_writes(value,|source| match source {
+            WriteSource::Definition(node) => matches!(self.tree.node(node), Node::FunctionDef{decorator_list,..} if decorator_list.is_empty())
+                && group.contains(&self.tree.source_key(node)),
+            WriteSource::Value(node) => {
+                let Node::Attribute {value,..}=self.tree.node(node) else {return false};
+                let Some(&(_,slot,_))=self.reads.get(value) else {return false};
+                slot.storage==Storage::Global && self.table.resolution.global_writes(slot.name).is_some()
+                    && !self.callback.is_unrestricted() && !self.callback.foreign_write(Some(slot.name))
+                    && group.contains(&self.tree.source_key(node))
+            }
+            _=>false,
+        }).then_some(group)
+    }
+
+    pub(super) fn import_operand(
+        &mut self,
+        results: &mut Results,
+        node: NodeId,
+        origins: &[SourceKey],
+    ) -> bool {
+        let Some(&(at, var, value)) = self.reads.get(&node) else {
+            return false;
+        };
+        if self.name_read(results, at, var, value).0.invalidated {
+            return false;
+        }
+        self.reaching_writes(value,|source| matches!(source,WriteSource::Import(alias) if origins.contains(&self.tree.source_key(alias))))
+    }
+
+    /// A clean read excludes the callback arm of a clobber. Every other
+    /// incoming write needs its own witness, including arms with no origin.
+    fn reaching_writes(&self, value: ValueId, accept: impl Fn(WriteSource) -> bool) -> bool {
+        let ssa = self.table.graphs[self.scope.index()].ssa();
+        let mut pending = vec![value];
+        let mut seen = HashSet::new();
+        let mut reaches = false;
+        while let Some(value) = pending.pop() {
+            if !seen.insert(value) {
+                continue;
+            }
+            match *ssa.value(value) {
+                ValueDef::Phi { operands, .. } => {
+                    pending.extend_from_slice(ssa.phi_operands(operands))
+                }
+                ValueDef::Clobber { prev, .. } => pending.push(prev),
+                ValueDef::Unreachable => {}
+                ValueDef::Write(at) if matches!(*event(self.table,self.scope,at),Event::Write{source,..} if accept(source)) => {
+                    reaches = true
+                }
+                _ => return false,
+            }
+        }
+        reaches
+    }
+
     /// Whether `name` loads a module global from a function or module
     /// scope (`name_lookup == "global"`) whose binding no callback may have
     /// replaced.
@@ -617,6 +726,23 @@ impl<'a> Evaluator<'a> {
                     && !self.name_read(results, at, var, value).0.invalidated
             }
             None => false,
+        }
+    }
+
+    /// The identities of a method receiver before a callback could rebind the
+    /// name that holds it. Any other receiver keeps the ones it has.
+    fn stored_identities(
+        &mut self,
+        results: &mut Results,
+        func: NodeId,
+        receiver: IdentityMask,
+    ) -> IdentityMask {
+        let Node::Attribute { value, .. } = self.tree.node(func) else {
+            return receiver;
+        };
+        match self.reads.get(value).copied() {
+            Some((_, _, stored)) => self.resolve(results, stored).identities,
+            None => receiver,
         }
     }
 }

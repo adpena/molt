@@ -518,6 +518,16 @@ pub(crate) unsafe fn construct_regular_class(
                 ),
             );
         }
+        // The exact class's vectorcall can reuse an immutable input. Calling
+        // the declaring __new__ descriptor still performs a fresh allocation.
+        if class_bits == builtin_classes(py).frozendict
+            && let [source] = arguments.positional()
+            && arguments.keyword_count() == 0
+            && type_of_bits(py, *source) == class_bits
+        {
+            inc_ref_bits(py, *source);
+            return *source;
+        }
         let new_name = crate::NameId::DunderNew.bits(py);
         let new = match class_attr_lookup_raw_mro(py, class, new_name) {
             Ok(value) => value,

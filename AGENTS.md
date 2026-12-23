@@ -35,6 +35,11 @@ Reconcile history, WIP, donors and handoffs before replacement. Verify source, o
 and live commands. Messages, memory, age, paths and worktrees grant no lock or write
 permission. Resolve overlap or doubt with the integrator.
 
+**Recall before you rule** (owner, 2026-12-23). Before a ruling, a brief, a design
+acceptance or a claim that something does not exist, run
+`uv run --no-project python -B tools/venv_exec.py python tools/agent_coordination.py recall TERM...`
+and read what it returns.
+
 **When choosing V1 work**, rank by distance to the flagship demos in the published
 `docs/agent/V1_HANDOFF_FINDINGS.md`. Applications steer and kernels verify. Only this
 ledger owns V1 priority, burndown, blockers and qualification. Update it when those facts
@@ -107,6 +112,14 @@ consumers. Change the source or generator and regenerate projections together.
   partial form is that mechanism with fewer sources wired. An open class stays red with a
   ledger row. Never close it with a case, a tolerance or a workaround. The Python pipeline's
   behaviour is evidence, not specification. Distill its contract and never port its cases.
+- **Rust front end** (owner, 2026-12-23). Rust owns source to sealed TIR. No change adds
+  a line under `src/molt/frontend` or `src/molt/compiler_analysis`. That Python is frozen
+  donor text. Judge behavior against CPython, never against it. A refusal is one closed
+  Rust type. Lowering continues past it and reports every independent cause.
+- **Structure follows the work** (owner, 2026-12-23). Existing module, crate and stage
+  boundaries, Python or Rust, constrain no design. Derive structure from the work that
+  must be done and the machine. Reopen ported Rust on the same terms: keep, integrate,
+  rewrite, consolidate, replace or delete.
 - **Lifetime.** Nothing is created without its end. Every piece of state (bytes, refs,
   branches, worktrees, tests, rows, records) gets an owner, a bound and an ending event when
   it is created. The writer enforces the bound. Never police what is left over with floors,
@@ -136,6 +149,9 @@ wall time and owner, the dependency forcing work and where the normal product wi
 Prerequisites need a named consumer and work removed. Milestones require matched cold
 and ready product receipts, a held-out workload and counters showing work ceased.
 Report ports, line counts, cache hits and isolated pass gains as implementation evidence.
+The Python a Rust stage replaced is its speed floor (owner, 2026-12-23). A Rust stage that
+is not far faster on the same input is a defect. Name its cause: a ported algorithm, a
+crossing into Python, serialization or missing parallelism.
 
 Prioritize compile/edit/rebuild latency over self-build time without losing correctness,
 conformance or generated speed. Aim for Cargo/Go/uv millisecond unchanged rebuilds.
@@ -187,7 +203,9 @@ Prefer differentials to implementation pins. No mirrors, mock-only success or qu
 Extend existing authorities in `docs/spec/areas/testing/0007-testing.md`.
 **Add a test only for a named defect nothing else catches. Prefer deleting one to adding
 one** (owner, 2026-12-07). Every test file belongs to a cell that runs it. Give load-bearing
-changes adversarial review and follow up on findings. Read-only work has no proof quota.
+changes adversarial review and follow up on findings. A reviewer with no context from
+the author reads every compiler lane, design first and then code, before it lands (owner,
+2026-12-23). Landing refuses a compiler change with no recorded review. Read-only work has no proof quota.
 Prose and scratch need no new tests or apparatus.
 
 Steps for proof selection, execution, commit, handoff, integration and completion are the
@@ -244,7 +262,8 @@ decides independently of the untrusted finder.
 ## Dispatched work
 
 Only integrators dispatch. Workers never delegate or spawn subagents. At most one Opus worker
-and one Codex worker run at a time (owner, 2026-12-21). Codex workers are `gpt-6.3-astra` at
+and one Codex worker run at a time (owner, 2026-12-21). The integrator may add one read-only
+reviewer per compiler lane, which edits nothing (owner, 2026-12-23). Codex workers are `gpt-6.3-astra` at
 `medium` effort on the standard tier; the fast tier needs explicit owner authorization. Never
 use `ultra`. Claude follows the same evidence and custody rules. Briefing, bounds, review and
 closure steps are the `dispatch` skill (`.agents/skills/dispatch/SKILL.md`).

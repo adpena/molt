@@ -552,7 +552,7 @@ def test_key_changes_whenever_a_compiler_edit_changes_lowered_ir(
         ],
     )
     (copy / "src/molt/stdlib").mkdir()
-    shutil.copy2(MOLT / "stdlib" / "struct.py", copy / "src/molt/stdlib/struct.py")
+    shutil.copy2(MOLT / "stdlib" / "_struct.py", copy / "src/molt/stdlib/_struct.py")
 
     def lower() -> dict:
         result = _run_with_compiler(

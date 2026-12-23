@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::cfg::{self, BlockId, Cfg, Event, Var};
+use super::premise::ANY_CALLBACK_WITHOUT_STORES;
 use super::program::{ModuleDiscovery, ModuleId, ProgramInputError, SourceAdmission};
 use super::scope::{ScopeId, ScopeTree, Storage};
 use super::ssa::{self, EventRef, Ssa, ValueDef, ValueId};
@@ -38,8 +39,12 @@ pub(super) fn run_program_fixture(
     roots: &[ModuleId],
     activation_arguments: &[(crate::tree::NodeId, Box<str>)],
 ) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
-    use super::premise::CallbackWritable;
-    run_program_fixture_with_callback(sources, roots, activation_arguments, &CallbackWritable::ALL)
+    run_program_fixture_with_callback(
+        sources,
+        roots,
+        activation_arguments,
+        &super::premise::CallbackWritable::ALL,
+    )
 }
 
 pub(super) fn run_program_fixture_with_callback(
@@ -58,7 +63,17 @@ pub(super) fn run_program_fixture_with_callback(
         .iter()
         .map(|(_, text)| Arc::new(ProgramSource::parse(text, target).unwrap()))
         .collect();
-    let policy = UnitPolicy {
+    // Each module states its own initializer stores, as production does.
+    let callbacks: Vec<_> = revisions
+        .iter()
+        .map(|source| {
+            let own = crate::namespace_summary::namespace_summary(source.tree(), None, target);
+            callback
+                .clone()
+                .with_initializer_writes(&source.table().names, &own.initializer_writes)
+        })
+        .collect();
+    let policies = callbacks.iter().map(|callback| UnitPolicy {
         callback,
         canonical_imports: true,
         noncanonical_imports: &[],
@@ -68,21 +83,24 @@ pub(super) fn run_program_fixture_with_callback(
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
+        imported_as: None,
         native_class_preparation: false,
         activation_arguments,
         code_rebinding: CodeRebinding::Closed,
-    };
+    });
+    let policies: Vec<_> = policies.collect();
     let modules: Vec<_> = sources
         .iter()
         .zip(&revisions)
-        .map(|(&(name, _), source)| ProgramModule {
+        .zip(&policies)
+        .map(|((&(name, _), source), policy)| ProgramModule {
             name,
             source,
             context: ModuleContext {
                 module_name: Some(name),
                 is_package: false,
             },
-            policy: &policy,
+            policy,
             opaque_activation_sources: None,
         })
         .collect();
@@ -437,7 +455,8 @@ fn class_visible_deferred_annotations_keep_live_lookup_and_delay_imports() {
     let target = TargetMinor::Py314;
     let tree = tree_of(code, target.minor());
     let table = super::table::module_table(&tree, target);
-    let callback = CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
+    let callback =
+        CallbackWritable::from_premise(Some(&[]), None, Some(&[])).without_initializer_writes();
     let policy = UnitPolicy {
         callback: &callback,
         canonical_imports: true,
@@ -448,6 +467,7 @@ fn class_visible_deferred_annotations_keep_live_lookup_and_delay_imports() {
         foreign_writes_builtins: false,
         target_minor: target.minor(),
         target_sys_platform: None,
+        imported_as: None,
         native_class_preparation: true,
         activation_arguments: &[],
         code_rebinding: CodeRebinding::Closed,
@@ -1176,39 +1196,39 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
     let cases: [(&str, CallbackWritable, &[&str]); 13] = [
         (
             "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["typing", "typing.TYPE_CHECKING", "b"],
         ),
         (
             "import typing as t\nif t.TYPE_CHECKING:\n    import a\nimport c\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["typing", "c"],
         ),
         (
             "import typing\nclass K:\n    if typing.TYPE_CHECKING:\n        import a\n    import d\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["typing", "d"],
         ),
         // `__import__` imports its name and each fromlist child; a starred
         // operand leaves the binding to run time.
         (
             "m = __import__(\"a.b\", None, None, (\"C\",), 0)\nn = __import__(*names)\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["a.b", "a.b.C"],
         ),
         (
             "import importlib\nimportlib.import_module(\"x.y\")\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["importlib", "x.y"],
         ),
         (
             "import importlib\nimportlib.import_module(f\"x.{'y'!s}\")\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["importlib", "x.y"],
         ),
         (
             "import importlib\nimportlib.import_module(f\"x.{'y'!r}\")\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["importlib"],
         ),
         (
@@ -1219,59 +1239,74 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
                 "        __import__('dormant')\n",
                 "__import__('tail')\n",
             ),
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["guard", "active", "default", "tail"],
         ),
         // A call in a function body does not run at module init.
         (
             "def f():\n    __import__(\"z\")\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &[],
         ),
         // A nonempty tuple of exception types can still fail to match.
         (
             "try:\n    opaque()\nexcept (KeyError, IndexError):\n    import first\nexcept ValueError:\n    import second\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["first", "second"],
         ),
         // A later package write cannot retroactively redirect an earlier import.
         (
             "__package__ = 'first'\nfrom . import x\n__package__ = 'second'\nfrom . import y\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["first", "first.x", "second", "second.y"],
         ),
         // Before any callback the loader's `__package__` holds.
-        ("from . import x\n", CallbackWritable::ALL, &["p", "p.x"]),
+        (
+            "from . import x\n",
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
+            &["p", "p.x"],
+        ),
         // After an import that may run code, an open premise loses it; the
         // lexical candidates remain as witnesses.
         (
             "import other\nfrom . import x\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["other", "p", "p.x"],
         ),
     ];
+    // Even without a read, replacement must observe the declaration in
+    // the module dictionary. Ordinary imports keep their cell eligibility.
+    for (statement, line) in [
+        ("lazy import absent", 2),
+        ("lazy from absent import item", 2),
+        ("import absent", 0),
+    ] {
+        let tree = tree_of(&format!("value = 1\n{statement}\n"), 15);
+        let summary = crate::namespace_summary::namespace_summary(&tree, None, TargetMinor::Py315);
+        assert_eq!(summary.own_namespace_line, line, "{statement}");
+    }
     // A lazy declaration cannot prune a branch on the provider's current value.
     let deferred: [(&str, CallbackWritable, &[&str]); 4] = [
         // Reading the deferred binding may run the provider after the
         // assignment. Its initializer can set the importing module's flag.
         (
             "lazy import writer\nenabled = False\nalias = writer\nif enabled:\n    import required\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["writer", "required"],
         ),
         (
             "lazy from writer import member as trigger\nenabled = False\nalias = trigger\nif enabled:\n    import required\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["writer", "writer.member", "required"],
         ),
         (
             "lazy from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["typing", "typing.TYPE_CHECKING", "a", "b"],
         ),
         (
             "lazy import typing as t\nif t.TYPE_CHECKING:\n    import a\nimport c\n",
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["typing", "a", "c"],
         ),
     ];
@@ -1292,6 +1327,7 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
             foreign_writes_builtins: false,
             target_minor: minor,
             target_sys_platform: None,
+            imported_as: None,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1363,7 +1399,8 @@ fn module_export_projection_keeps_literal_order_and_rejects_exposure() {
     for (source, expected) in cases {
         let tree = tree_of(source, 15);
         let table = super::table::module_table(&tree, TargetMinor::from_minor(15).unwrap());
-        let callback = super::premise::CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
+        let callback = super::premise::CallbackWritable::from_premise(Some(&[]), None, Some(&[]))
+            .without_initializer_writes();
         let policy = UnitPolicy {
             callback: &callback,
             canonical_imports: true,
@@ -1374,6 +1411,7 @@ fn module_export_projection_keeps_literal_order_and_rejects_exposure() {
             foreign_writes_builtins: false,
             target_minor: 15,
             target_sys_platform: Some("darwin"),
+            imported_as: None,
             native_class_preparation: true,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
@@ -1446,7 +1484,8 @@ fn scan_uses_runtime_import_protocol_for_reached_canonical_calls() {
         let target = TargetMinor::from_minor(12).unwrap();
         let tree = tree_of(source, 12);
         let table = super::table::module_table(&tree, target);
-        let callback = super::premise::CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
+        let callback = super::premise::CallbackWritable::from_premise(Some(&[]), None, Some(&[]))
+            .without_initializer_writes();
         let policy = UnitPolicy {
             callback: &callback,
             canonical_imports: true,
@@ -1457,6 +1496,7 @@ fn scan_uses_runtime_import_protocol_for_reached_canonical_calls() {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
+            imported_as: None,
             native_class_preparation: true,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
@@ -1486,7 +1526,6 @@ fn scan_uses_runtime_import_protocol_for_reached_canonical_calls() {
 
 #[test]
 fn conditional_absolute_import_captures_literal_globals() {
-    use super::premise::CallbackWritable;
     use super::scan::{
         ImportGlobals, ImportGlobalsState, ImportRequestKind, MetadataValue, ModuleContext,
         ScanUnit, scan_unit,
@@ -1504,7 +1543,7 @@ fn conditional_absolute_import_captures_literal_globals() {
         .find(|&node| matches!(tree.node(node), Node::FunctionDef { .. }))
         .unwrap();
     let policy = UnitPolicy {
-        callback: &CallbackWritable::ALL,
+        callback: &ANY_CALLBACK_WITHOUT_STORES,
         canonical_imports: true,
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
@@ -1513,6 +1552,7 @@ fn conditional_absolute_import_captures_literal_globals() {
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
+        imported_as: None,
         native_class_preparation: false,
         activation_arguments: &[],
         code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1580,13 +1620,14 @@ fn relative_imports_preserve_the_spec_check_and_unknown_package() {
     };
     let cases = [
         (
-            CallbackWritable::from_premise(Some(&[]), None, Some(&[])),
+            CallbackWritable::from_premise(Some(&[]), None, Some(&[])).without_initializer_writes(),
             &["p", "p.x"][..],
             &[][..],
             false,
         ),
         (
-            CallbackWritable::from_premise(Some(&[spec]), None, Some(&[])),
+            CallbackWritable::from_premise(Some(&[spec]), None, Some(&[]))
+                .without_initializer_writes(),
             &["p", "p.x"][..],
             &[][..],
             true,
@@ -1594,7 +1635,7 @@ fn relative_imports_preserve_the_spec_check_and_unknown_package() {
         // An unknown package leaves resolution to the loader; the lexical
         // package's candidates still enter the image as witnesses.
         (
-            CallbackWritable::ALL,
+            ANY_CALLBACK_WITHOUT_STORES.clone(),
             &["p", "p.x"][..],
             &[ImportError::UnknownPackage][..],
             false,
@@ -1611,6 +1652,7 @@ fn relative_imports_preserve_the_spec_check_and_unknown_package() {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
+            imported_as: None,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1639,14 +1681,13 @@ fn relative_imports_preserve_the_spec_check_and_unknown_package() {
 
 #[test]
 fn a_dynamic_fromlist_retains_possible_import_return_modules() {
-    use super::premise::CallbackWritable;
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
     use super::transfer::{ModuleEvaluation, UnitPolicy};
 
     let tree = tree_of("result = __import__('a.b', fromlist=external)\n", 12);
     let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
     let policy = UnitPolicy {
-        callback: &CallbackWritable::ALL,
+        callback: &ANY_CALLBACK_WITHOUT_STORES,
         canonical_imports: true,
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
@@ -1655,6 +1696,7 @@ fn a_dynamic_fromlist_retains_possible_import_return_modules() {
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
+        imported_as: None,
         native_class_preparation: false,
         activation_arguments: &[],
         code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1686,7 +1728,6 @@ fn a_dynamic_fromlist_retains_possible_import_return_modules() {
 
 #[test]
 fn formatted_imports_read_proven_activation_arguments() {
-    use super::premise::CallbackWritable;
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
     use super::transfer::{ModuleEvaluation, UnitPolicy};
 
@@ -1709,7 +1750,7 @@ fn formatted_imports_read_proven_activation_arguments() {
     };
     for (activation_arguments, expected) in [(&arguments[..], &["x.y"][..]), (&[][..], &[][..])] {
         let policy = UnitPolicy {
-            callback: &CallbackWritable::ALL,
+            callback: &ANY_CALLBACK_WITHOUT_STORES,
             canonical_imports: true,
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
@@ -1718,6 +1759,7 @@ fn formatted_imports_read_proven_activation_arguments() {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
+            imported_as: None,
             native_class_preparation: false,
             activation_arguments,
             code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1738,11 +1780,10 @@ fn formatted_imports_read_proven_activation_arguments() {
 
 #[test]
 fn contextual_import_witnesses_keep_runtime_binding() {
-    use super::premise::CallbackWritable;
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
     use super::transfer::{ModuleEvaluation, UnitPolicy};
 
-    let callback = CallbackWritable::ALL;
+    let callback = ANY_CALLBACK_WITHOUT_STORES.clone();
     let context = ModuleContext {
         module_name: Some("entry"),
         is_package: false,
@@ -1785,6 +1826,7 @@ fn contextual_import_witnesses_keep_runtime_binding() {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
+            imported_as: None,
             native_class_preparation: false,
             activation_arguments: &arguments,
             code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1814,7 +1856,6 @@ fn contextual_import_witnesses_keep_runtime_binding() {
 /// and a call into source code makes the message an observation.
 #[test]
 fn activation_partitions_follow_literal_tests() {
-    use super::premise::CallbackWritable;
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
     use super::transfer::{ModuleEvaluation, UnitPolicy};
     let cases: [(&str, &[Option<&[&str]>]); 6] = [
@@ -1837,7 +1878,7 @@ fn activation_partitions_follow_literal_tests() {
     for (source, expected) in cases {
         let tree = tree_of(source, 12);
         let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
-        let callback = CallbackWritable::ALL;
+        let callback = ANY_CALLBACK_WITHOUT_STORES.clone();
         let unit = UnitPolicy {
             callback: &callback,
             canonical_imports: true,
@@ -1848,6 +1889,7 @@ fn activation_partitions_follow_literal_tests() {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
+            imported_as: None,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1916,7 +1958,6 @@ fn joining_literal_tuples_keeps_the_common_element_summary() {
 
 #[test]
 fn tuple_alternatives_keep_positional_source_call_origins() {
-    use super::premise::CallbackWritable;
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
     use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
 
@@ -1934,7 +1975,7 @@ def use(left, right, sink, alternate, index):
     );
     let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
     let policy = UnitPolicy {
-        callback: &CallbackWritable::ALL,
+        callback: &ANY_CALLBACK_WITHOUT_STORES,
         canonical_imports: true,
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
@@ -1943,6 +1984,7 @@ def use(left, right, sink, alternate, index):
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
+        imported_as: None,
         native_class_preparation: false,
         activation_arguments: &[],
         code_rebinding: CodeRebinding::Closed,
@@ -2006,7 +2048,6 @@ def use(left, right, sink, alternate, index):
 
 #[test]
 fn truth_conversion_clobbers_bindings_on_normal_and_exceptional_edges() {
-    use super::premise::CallbackWritable;
     use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
     use crate::catalog_generated::OTHER_IDENTITY;
     use molt_python_identity::PythonIdentity;
@@ -2036,7 +2077,7 @@ fn truth_conversion_clobbers_bindings_on_normal_and_exceptional_edges() {
         let tree = tree_of(source, 12);
         let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
         let policy = UnitPolicy {
-            callback: &CallbackWritable::ALL,
+            callback: &ANY_CALLBACK_WITHOUT_STORES,
             canonical_imports: true,
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
@@ -2045,6 +2086,7 @@ fn truth_conversion_clobbers_bindings_on_normal_and_exceptional_edges() {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
+            imported_as: None,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
@@ -2093,13 +2135,12 @@ fn initializer_call_remains_exact_before_its_result_is_truth_tested() {
 
 /// Scan the first function of `source` with the closed default policy.
 fn scan_first_function(tree: &Tree) -> super::scan::UnitScan {
-    use super::premise::CallbackWritable;
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
     use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
 
     let table = super::table::module_table(tree, TargetMinor::from_minor(12).unwrap());
     let policy = UnitPolicy {
-        callback: &CallbackWritable::ALL,
+        callback: &ANY_CALLBACK_WITHOUT_STORES,
         canonical_imports: true,
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
@@ -2108,6 +2149,7 @@ fn scan_first_function(tree: &Tree) -> super::scan::UnitScan {
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
+        imported_as: None,
         native_class_preparation: false,
         activation_arguments: &[],
         code_rebinding: CodeRebinding::Closed,

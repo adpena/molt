@@ -5,6 +5,7 @@
 //! drop the entire block when no dict builtins are referenced.
 
 use crate::BuiltinExc;
+use crate::object::ops::dict_read_backing_bits;
 use crate::*;
 use molt_codegen_abi::{DictionaryViewKind, DictionaryViewPayload};
 use molt_obj_model::MoltObject;
@@ -170,7 +171,7 @@ pub(crate) fn molt_dict_contains_attached_body(
         let container = obj_from_bits(container_bits);
         if container.as_ptr().is_some() {
             unsafe {
-                if let Some(dict_bits) = match dict_backing_bits(_py, container_bits) {
+                if let Some(dict_bits) = match dict_read_backing_bits(_py, container_bits) {
                     Ok(storage) => storage,
                     Err(()) => return MoltObject::none().bits(),
                 } {
@@ -189,7 +190,22 @@ pub(crate) fn molt_dict_contains_attached_body(
     })
 }
 
-type DictUpdateSetter = unsafe fn(&PyToken<'_>, u64, u64, u64) -> bool;
+#[derive(Clone, Copy)]
+pub(crate) enum DictUpdateTarget {
+    Storage(u64),
+    ItemAssignment(u64),
+}
+
+impl DictUpdateTarget {
+    pub(crate) unsafe fn insert(self, py: &PyToken<'_>, key: u64, value: u64) -> bool {
+        unsafe {
+            match self {
+                Self::Storage(bits) => dict_update_set_in_place(py, bits, key, value),
+                Self::ItemAssignment(bits) => dict_update_set_via_store(py, bits, key, value),
+            }
+        }
+    }
+}
 
 #[must_use]
 pub(crate) unsafe fn dict_update_set_in_place(
@@ -204,7 +220,7 @@ pub(crate) unsafe fn dict_update_set_in_place(
         let Some(dict_ptr) = dict_obj.as_ptr() else {
             return false;
         };
-        if object_type_id(dict_ptr) != TYPE_ID_DICT {
+        if !is_dict_storage_type(object_type_id(dict_ptr)) {
             return false;
         }
         dict_set_in_place(_py, dict_ptr, key_bits, val_bits)
@@ -213,16 +229,24 @@ pub(crate) unsafe fn dict_update_set_in_place(
 
 unsafe fn dict_mapping_merge(
     py: &PyToken<'_>,
-    target_bits: u64,
-    set_fn: DictUpdateSetter,
+    target: DictUpdateTarget,
     source: u64,
 ) -> crate::object::mapping_merge::MergeOutcome {
-    let direct_target = std::ptr::fn_addr_eq(set_fn, dict_update_set_in_place as DictUpdateSetter)
-        .then(|| obj_from_bits(target_bits).as_ptr())
-        .flatten();
-    if direct_target.is_some() && target_bits == source {
-        return crate::object::mapping_merge::MergeOutcome::Complete;
-    }
+    let direct_target = match target {
+        DictUpdateTarget::Storage(bits) if bits == source => {
+            return crate::object::mapping_merge::MergeOutcome::Complete;
+        }
+        DictUpdateTarget::Storage(bits) => {
+            let Some(ptr) = obj_from_bits(bits)
+                .as_ptr()
+                .filter(|ptr| unsafe { is_dict_storage_type(object_type_id(*ptr)) })
+            else {
+                return crate::object::mapping_merge::MergeOutcome::Error;
+            };
+            Some(ptr)
+        }
+        DictUpdateTarget::ItemAssignment(_) => None,
+    };
     unsafe {
         crate::object::mapping_merge::apply(
             py,
@@ -233,7 +257,7 @@ unsafe fn dict_mapping_merge(
                 if let Some(target) = direct_target {
                     crate::object::mapping_merge::insert_dict(py, target, key, value, hash)
                 } else {
-                    set_fn(py, target_bits, key, value)
+                    target.insert(py, key, value)
                 }
             },
         )
@@ -244,7 +268,7 @@ unsafe fn dict_mapping_merge(
 /// missing keys member at this stage is an error, not a new admission decision.
 unsafe fn dict_update_mapping_only(py: &PyToken<'_>, target_bits: u64, source: u64) -> bool {
     use crate::object::mapping_merge::MergeOutcome;
-    match unsafe { dict_mapping_merge(py, target_bits, dict_update_set_in_place, source) } {
+    match unsafe { dict_mapping_merge(py, crate::DictUpdateTarget::Storage(target_bits), source) } {
         MergeOutcome::Complete => true,
         MergeOutcome::Error => false,
         MergeOutcome::NotMapping => {
@@ -269,7 +293,9 @@ unsafe fn dict_update_mapping_only(py: &PyToken<'_>, target_bits: u64, source: u
 /// lookup; a subclass is observed before choosing storage or a pair iterator.
 pub(super) fn dict_union_update_right(py: &PyToken<'_>, target_bits: u64, source: u64) -> bool {
     if type_of_bits(py, source) == builtin_classes(py).dict {
-        return unsafe { dict_update_apply(py, target_bits, dict_update_set_in_place, source) };
+        return unsafe {
+            dict_update_apply(py, crate::DictUpdateTarget::Storage(target_bits), source)
+        };
     }
     let name = crate::NameId::Keys.bits(py);
     if name == 0 {
@@ -286,7 +312,7 @@ pub(super) fn dict_union_update_right(py: &PyToken<'_>, target_bits: u64, source
         }
         AttributeLookup::Error => false,
         AttributeLookup::Missing => unsafe {
-            dict_update_pairs(py, target_bits, dict_update_set_in_place, source)
+            dict_update_pairs(py, crate::DictUpdateTarget::Storage(target_bits), source)
         },
     }
 }
@@ -294,27 +320,21 @@ pub(super) fn dict_union_update_right(py: &PyToken<'_>, target_bits: u64, source
 #[must_use]
 pub(crate) unsafe fn dict_update_apply(
     py: &PyToken<'_>,
-    target_bits: u64,
-    set_fn: DictUpdateSetter,
+    target: DictUpdateTarget,
     source: u64,
 ) -> bool {
     use crate::object::mapping_merge::MergeOutcome;
-    match unsafe { dict_mapping_merge(py, target_bits, set_fn, source) } {
+    match unsafe { dict_mapping_merge(py, target, source) } {
         MergeOutcome::Complete => true,
         MergeOutcome::Error => false,
         MergeOutcome::NotMapping => {
             crate::builtins::attr::clear_attribute_error_if_pending(py);
-            unsafe { dict_update_pairs(py, target_bits, set_fn, source) }
+            unsafe { dict_update_pairs(py, target, source) }
         }
     }
 }
 
-unsafe fn dict_update_pairs(
-    _py: &PyToken<'_>,
-    target_bits: u64,
-    set_fn: DictUpdateSetter,
-    other_bits: u64,
-) -> bool {
+unsafe fn dict_update_pairs(_py: &PyToken<'_>, target: DictUpdateTarget, other_bits: u64) -> bool {
     unsafe {
         let Some(mut iter) = crate::object::iterable::OwnedIterator::new(_py, other_bits) else {
             return false;
@@ -330,7 +350,7 @@ unsafe fn dict_update_pairs(
             dec_ref_bits(_py, item);
             match pair {
                 Ok((key, value)) => {
-                    let completed = set_fn(_py, target_bits, key, value);
+                    let completed = target.insert(_py, key, value);
                     dec_ref_bits(_py, key);
                     dec_ref_bits(_py, value);
                     if !completed {
@@ -430,7 +450,7 @@ pub(crate) fn molt_dict_get_attached_body(
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "dict.get expects dict");
         }
         unsafe {
-            let Some(dict_bits) = (match dict_backing_bits(_py, dict_bits) {
+            let Some(dict_bits) = (match dict_read_backing_bits(_py, dict_bits) {
                 Ok(storage) => storage,
                 Err(()) => return MoltObject::none().bits(),
             }) else {
@@ -439,7 +459,7 @@ pub(crate) fn molt_dict_get_attached_body(
             let Some(dict_ptr) = obj_from_bits(dict_bits).as_ptr() else {
                 return MoltObject::none().bits();
             };
-            if object_type_id(dict_ptr) != TYPE_ID_DICT {
+            if !is_dict_storage_type(object_type_id(dict_ptr)) {
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, "dict.get expects dict");
             }
             let found = match dict_get_in_place(_py, dict_ptr, key_bits) {
@@ -724,7 +744,7 @@ pub(crate) fn molt_dict_update_attached_body(
             };
             // Terminal boxed mutation: both statuses use None; failure remains pending.
             let _completed =
-                dict_update_apply(_py, dict_bits, dict_update_set_in_place, other_bits);
+                dict_update_apply(_py, crate::DictUpdateTarget::Storage(dict_bits), other_bits);
             MoltObject::none().bits()
         }
     })
@@ -796,7 +816,7 @@ pub(crate) fn copy_dict(_py: &PyToken<'_>, dict_bits: u64) -> u64 {
             {
                 super::ops::dict_clone_into_empty(_py, dict_ptr, out_ptr)
             } else {
-                dict_update_apply(_py, result, dict_update_set_in_place, original)
+                dict_update_apply(_py, crate::DictUpdateTarget::Storage(result), original)
             }
         } else {
             dict_update_mapping_only(_py, result, original)
@@ -905,8 +925,7 @@ pub(crate) fn molt_dict_update_kwstar_attached_body(
             // Terminal boxed mutation; retain failure indicator.
             let _completed = dict_update_apply(
                 _py,
-                MoltObject::from_ptr(dict).bits(),
-                dict_update_set_in_place,
+                crate::DictUpdateTarget::Storage(MoltObject::from_ptr(dict).bits()),
                 MoltObject::from_ptr(keywords).bits(),
             );
             MoltObject::none().bits()
@@ -923,7 +942,7 @@ fn allocate_dict_view(py: &PyToken<'_>, dict_bits: u64, kind: DictionaryViewKind
         };
         raise_exception::<u64>(py, BuiltinExc::TypeError, message)
     };
-    let dictionary = match dict_backing_bits(py, dict_bits) {
+    let dictionary = match dict_read_backing_bits(py, dict_bits) {
         Ok(Some(backing)) => backing,
         Ok(None) => return invalid_dictionary(),
         Err(()) => return MoltObject::none().bits(),
@@ -931,7 +950,7 @@ fn allocate_dict_view(py: &PyToken<'_>, dict_bits: u64, kind: DictionaryViewKind
     let Some(dict) = obj_from_bits(dictionary).as_ptr() else {
         return MoltObject::none().bits();
     };
-    if unsafe { object_type_id(dict) } != TYPE_ID_DICT {
+    if !is_dict_storage_type(unsafe { object_type_id(dict) }) {
         return invalid_dictionary();
     }
     allocate_view(py, dictionary, 0, kind, 0)

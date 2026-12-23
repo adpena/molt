@@ -19,6 +19,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 NODE_ID_PROPERTY = "molt_nodeid"
+ERROR_PHASE_PROPERTY = "molt_error_phase"
 COLLECTED_PROPERTY = "molt_collected"
 
 
@@ -80,7 +81,11 @@ class PytestResult:
 
 
 def junit_results(
-    path: Path, *, require_call_outcomes: bool = False, require_complete: bool = False
+    path: Path,
+    *,
+    require_call_outcomes: bool = False,
+    require_complete: bool = False,
+    allow_setup_errors: bool = False,
 ) -> dict[str, PytestResult]:
     """Every executed test of one report, by collected node ID.
 
@@ -88,7 +93,9 @@ def junit_results(
     (``crashed_nodeid``) or a collection error, which names no executed test
     and raises, since no rerun can select it; a module-level skip is dropped. Setup, call and teardown may each
     report; a later phase never erases an earlier failure. A strict report
-    rejects setup and teardown errors, which cannot qualify an execution.
+    rejects errors outside the call. A complete retirement inventory may
+    include named setup failures without a call diagnostic. Teardown errors
+    could conceal a passing call and remain inadmissible.
     """
     try:
         tree = ElementTree.parse(path)
@@ -97,8 +104,25 @@ def junit_results(
     require_call_outcomes = require_call_outcomes or require_complete
     outcomes: dict[str, PytestResult] = {}
     for case in tree.iter("testcase"):
-        error = case.find("error") is not None
-        if require_call_outcomes and error:
+        errors = case.findall("error")
+        error = bool(errors)
+        phases = [
+            prop.get("value")
+            for prop in case.findall("./properties/property")
+            if prop.get("name") == ERROR_PHASE_PROPERTY
+        ]
+        if (
+            require_call_outcomes
+            and (error or phases)
+            and not (
+                allow_setup_errors
+                and require_complete
+                and len(errors) == 1
+                and phases == ["setup"]
+                and case.find("failure") is None
+                and case.find("skipped") is None
+            )
+        ):
             raise ValueError(f"{path}: pytest reported an error outside the test body")
         failure = case.find("failure")
         failed = failure is not None or error

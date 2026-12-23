@@ -101,6 +101,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # tests beside builds, where a slow child is not a stuck one. The properties
 # under test are orderings, which the barriers, events and files assert.
 _HANG_BOUND_S = 300.0
+# In-process callback rendezvous do not wait for a child build or a checkout.
+_CALLBACK_BOUND_S = 10.0
 TOOLS_ROOT = REPO_ROOT / "tools"
 
 
@@ -436,7 +438,8 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
     repo = tmp_path / "repo"
     _init_repo(repo)
     base = _commit_file(repo, "value.py", "VALUE = 1\n", "known green")
-    head = _commit_file(repo, "value.py", "VALUE = 2\n", "pushed change")
+    # Distinguish the second write even on a coarse Git stat clock.
+    head = _commit_file(repo, "value.py", "VALUE = 20\n", "pushed change")
     starting_green = None if outcome == "missing-baseline" else base
     if starting_green is not None:
         _git(repo, "update-ref", queue.LAST_GREEN_REF, starting_green)
@@ -739,10 +742,14 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
         str(LEDGER_PATH): (
             f"## Open\n\n| HF-1 | feature | retired-test `{gone}::test_gone`. "
             f"retired-test `{gone}::test_obsolete` deleted with `{owner}`. "
+            rf"retired-test `{gone}::test_pattern[a\|b]` deleted with `{owner}`. "
             f"retired-test `{old}` renamed to `{new}` with the same assertions. |\n"
         ),
         owner: "def value(): return 1\n",
         gone: (
+            "import pytest\n"
+            "@pytest.mark.parametrize('x', ['a|b'])\n"
+            "def test_pattern(x):\n    from molt.retired import value\n    assert value() == x\n"
             "def test_gone():\n    from molt.retired import value\n    assert value() == 1\n"
             "def test_unrelated():\n    pass\n"
             "def test_obsolete():\n    from molt.retired import value\n    assert value()\n"
@@ -804,6 +811,18 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
             [candidate],
             [gate] if failing else [],
         )
+
+    # A deleted command leaves no candidate unit. Only the exact parameter
+    # in the prior ruling can discharge its uncalled setup failure.
+    for pattern, expected in (
+        ("a|b", admission.Outcome.LANDED),
+        (r"a\|b", admission.Outcome.UNDECIDED),
+    ):
+        node = f"{gone}::test_pattern[{pattern}]"
+        error = admission.FailureId(FailureKind.TEST, node, "arm", None)
+        unit = admission.Unit(gate, "arm", frozenset({error}), frozenset())
+        decision = admission._compare_observations(git, base, head, {}, [unit], [], [])
+        assert decision.outcome is expected
 
     losses = frozenset([*removed, *kept, old])
     refusal = admission._compare_observations(
@@ -2652,6 +2671,10 @@ def test_cleanup_allows_clean_pushed(drv, origin_and_clone, tmp_path, monkeypatc
 
     _origin, main = origin_and_clone
     wt = _worktree_off(main, "wt_clean")
+    _git(wt, "switch", "-c", "stack/published")
+    # A surviving merged lane makes retirement consult the main checkout
+    # after removing the checkout from which the controller was invoked.
+    _git(main, "branch", "lane/no-record", "origin/main")
     original_readme = (main / "README.md").read_bytes()
     # Model a driver loaded from the disposable checkout. The actual launch
     # boundary must leave it before removal, even on POSIX where Git may allow
@@ -2671,11 +2694,12 @@ def test_cleanup_allows_clean_pushed(drv, origin_and_clone, tmp_path, monkeypatc
         return run(self, command, **kwargs)
 
     monkeypatch.setattr(executor_type, "run", check_removal_cwd)
-    # No commits beyond origin/main, no dirty tree -> cleanup proceeds.
-    rc = molt_dev_retire.cleanup_worktree(
-        drv.Git(wt), wt, "origin/main", drv.DEFAULT_IGNORE_GLOBS, force_sha=None
+    kept = molt_dev_retire.retire_landed_branches(
+        drv.Git(wt), "origin/main", drv.DEFAULT_IGNORE_GLOBS, source="stack/published"
     )
-    assert rc == EXIT_OK
+    assert kept == []
+    assert _git(main, "branch", "--list", "stack/published").stdout == ""
+    assert "lane/no-record" in _git(main, "branch", "--list", "lane/no-record").stdout
     assert removal_cwds == [main.resolve()]
     assert not wt.exists()
     assert (main / "README.md").read_bytes() == original_readme
@@ -4458,6 +4482,7 @@ def test_postsubmit_continuation_preserves_real_cancelled_streams(
         assert runtime.passed_logs[molt_dev_gates.display(gate.command)].is_file()
 
 
+@pytest.mark.usefixtures("ample_host_memory")
 def test_postsubmit_stops_on_runner_fault_after_candidate_failure(
     drv: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4483,11 +4508,11 @@ def test_postsubmit_stops_on_runner_fault_after_candidate_failure(
         for path in streams:
             path.open("x").close()
         if name == "tests/red.py":
-            assert started.wait(_HANG_BOUND_S)
+            assert started.wait(_CALLBACK_BOUND_S)
             return _gate_outcome(3, "", "")
         assert name == "tests/runner.py"
         started.set()
-        deadline = time.monotonic() + _HANG_BOUND_S
+        deadline = time.monotonic() + _CALLBACK_BOUND_S
         while not cancelled() and time.monotonic() < deadline:
             threading.Event().wait(0.01)
         assert cancelled()
@@ -4788,6 +4813,7 @@ def test_closed_postsubmit_memory_stop_releases_the_lease_before_one_replay(
 
 
 @pytest.mark.parametrize("mode", ["presubmit", "postsubmit", "try-run"])
+@pytest.mark.usefixtures("ample_host_memory")
 def test_development_gate_groups_release_their_host_share(
     drv: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
@@ -5719,6 +5745,7 @@ def test_a_farm_landing_is_sent_cheapest_first_from_collected_receipts(
         molt_dev_gates.CancelReason.UPSTREAM_ADVANCED,
     ],
 )
+@pytest.mark.usefixtures("ample_host_memory")
 def test_owner_cancellation_preserves_the_reason_and_unresolved_guard(
     tmp_path: Path,
     parallel: bool,
@@ -5803,6 +5830,7 @@ def test_owner_cancellation_preserves_the_reason_and_unresolved_guard(
     assert runtime.passed == []
 
 
+@pytest.mark.usefixtures("ample_host_memory")
 def test_gate_adapter_preserves_real_outcomes_after_shared_cancellation(
     tmp_path, monkeypatch
 ):
@@ -5836,9 +5864,9 @@ def test_gate_adapter_preserves_real_outcomes_after_shared_cancellation(
     }
 
     def run(command, repo, environment, cancelled, streams=None):
-        entered.wait(timeout=_HANG_BOUND_S)
+        entered.wait(timeout=_CALLBACK_BOUND_S)
         if command != ("race", "2"):
-            assert events[command].wait(timeout=_HANG_BOUND_S), (
+            assert events[command].wait(timeout=_CALLBACK_BOUND_S), (
                 "executor did not cancel siblings"
             )
             assert cancelled()
@@ -6692,7 +6720,9 @@ def test_gates_overlap_across_classes_and_rules_cargo_gates_overlap(
     assert len(set(slices[2:])) == 1
 
 
-def test_landing_gate_memory_uses_its_own_envelope(tmp_path: Path) -> None:
+def test_landing_gate_memory_uses_its_own_envelope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tools import molt_dev_gates
 
     tests = SelectedGate(
@@ -6709,6 +6739,22 @@ def test_landing_gate_memory_uses_its_own_envelope(tmp_path: Path) -> None:
         pytest=True,
     )
     cargo = SelectedGate(("cargo", "check"), ("cargo",))
+    from tools import trunk_landing
+    from tools.molt_dev_policy import LandingMode, changed_differential_gate
+
+    side = changed_differential_gate(
+        ["tests/differential/basic/hello.py"], LandingMode.PRESUBMIT
+    )
+    minimum = molt_dev_gates._gate_work_demand(side, tmp_path, 1).memory_for(1)
+    assert minimum == molt_dev_gates.NATIVE_SHARD_BYTES
+    small = trunk_landing.FarmState(90 << 30, 24, 0, 24 << 30, 24 << 30, (), 0)
+    large = trunk_landing.FarmState(90 << 30, 24, 0, 94 << 30, 94 << 30, (), 0)
+    assert not small.fits_comparison(16 << 30)
+    assert not small.fits_comparison(minimum)
+    assert large.fits_comparison(16 << 30)
+    pressured = trunk_landing.FarmState(90 << 30, 24, 0, 94 << 30, 24 << 30, (), 0)
+    assert not pressured.fits_comparison(16 << 30)
+    assert small.fits_comparison(2 << 30)
     testing = molt_dev_gates._gate_work_demand(tests, tmp_path, 6)
     building = molt_dev_gates._gate_work_demand(cargo, tmp_path, 6)
     assert (testing.cpus, testing.bytes_per_cpu) == (6, int(6.25 * 1024**3))
@@ -6717,6 +6763,54 @@ def test_landing_gate_memory_uses_its_own_envelope(tmp_path: Path) -> None:
     measured = molt_dev_gates._gate_work_demand(cargo, tmp_path, 6, observed)
     assert measured.cpus == 3
     assert measured.memory_for(1) == 8 << 30
+
+    # Land37: candidate ran 11 workers, the replay took the last one and
+    # spent 600 seconds waiting for callbacks that could never be admitted.
+    from dataclasses import replace
+    from molt import host_capacity
+    from tools import landing_verdicts
+
+    monkeypatch.setattr(host_capacity, "cpu_count", lambda: 24)
+    cohort = replace(
+        tests,
+        command=(
+            "python",
+            "-m",
+            "pytest",
+            "-n",
+            "auto",
+            "--molt-worker-memory-gb=1.75",
+            "tests/test_fixture.py",
+        ),
+    )
+    assert not list(landing_verdicts._base_parts(cohort, tmp_path, None))
+    from tools.molt_dev_policy import PytestGrant
+
+    expected = PytestGrant(11, 20_669_530_112)
+    (part,) = landing_verdicts._base_parts(cohort, tmp_path, 717, grant=expected)
+    assert SelectedGate.from_record(part.record()).pytest_grant == expected
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, [part], lambda *_: None),
+        integration=False,
+        base_controller="a" * 40,
+    )
+    ((_, demand),) = molt_dev_gates._heavy_gate_batches(
+        [(1, part)], runtime, lambda: 24
+    )
+    assert demand is not None
+    budget = host_capacity.HostBudget(24, 23_686_387_712)
+    grant = host_capacity.admit(budget, demand, ())
+    assert isinstance(grant, host_capacity.Lease)
+    assert (grant.cpus, grant.memory_bytes) == (11, 20_669_530_112)
+    # A lone candidate can receive spare bytes above workers * unit.
+    spare = replace(part, pytest_grant=PytestGrant(11, 21 << 30))
+    ((_, extra),) = molt_dev_gates._heavy_gate_batches(
+        [(1, spare)], runtime, lambda: 24
+    )
+    assert extra is not None and extra.memory_bytes == 21 << 30
+    assert isinstance(
+        host_capacity.admit(budget, demand, (grant,)), host_capacity.Refusal
+    )
 
 
 def test_landing_gate_executor_projects_the_live_host_grant(
@@ -6767,6 +6861,20 @@ def test_landing_gate_executor_projects_the_live_host_grant(
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, gates, run),
         host_lease=host_capacity.Lease(1, 1 << 30, 1 << 30),
+    )
+    # The default 2.5 GiB worker cannot start in a 1 GiB grant.
+    with pytest.raises(
+        DriverError, match="needs 2684354560 bytes for one worker, grant is 1073741824"
+    ):
+        molt_dev_gates.run_selected_gates(gates[:1], runtime, [], host_limit=lambda: 6)
+    assert not calls
+
+    # Keep the same grant and declare a worker that fits it exactly.
+    gates[0] = replace(gates[0], command=(*gates[0].argv, "--molt-worker-memory-gb=1"))
+    runtime = replace(
+        runtime,
+        output_dir=tmp_path / "admitted.d" / "run",
+        receipt_path=tmp_path / "admitted.json",
     )
     molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 6)
     assert len(calls) == 2
@@ -7128,8 +7236,12 @@ def test_integrate_full_push_and_confirm(
 
 @pytest.mark.parametrize("needs_rebase", [False, True])
 def test_integrate_dry_run_mutates_nothing(
-    drv, origin_and_clone, monkeypatch, needs_rebase
-):
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    needs_rebase: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     origin, work = origin_and_clone
     _commit_file(work, "src/molt/d.py", "d = 1\n", "feat: d")
     if needs_rebase:
@@ -7155,6 +7267,24 @@ def test_integrate_dry_run_mutates_nothing(
     assert _git(work, "rev-parse", "origin/main").stdout.strip() == origin_before
     _assert_no_patch_diff_work(commands)
     assert not any(args[0] == "rebase" for args in commands)
+
+    # An unowned modified test runs whole during recovery, even if the
+    # ordinary selection contains no pytest gate.
+    from tools import molt_dev_land_fast, molt_dev_queue
+
+    path = "tests/test_changed.py"
+    _commit_file(work, path, "def test_x(): pass\n", "base witness")
+    base = git.head_sha()
+    _commit_file(work, path, "def test_x(): assert False\n", "change witness")
+    head = git.head_sha()
+    _git(work, "update-ref", molt_dev_queue.LAST_GREEN_REF, head_before)
+    capsys.readouterr()
+    assert molt_dev_land_fast._dry_run(git, work, head=head, base=base) == EXIT_OK
+    assert any(
+        "try-run" in line and "pytest" in line and line.endswith(path)
+        for line in capsys.readouterr().err.splitlines()
+    )
+    assert git.head_sha() == head
 
 
 @pytest.mark.parametrize("has_source", [False, True])
@@ -9992,24 +10122,25 @@ def test_base_replay_refuses_toolchain_drift_before_running(
     assert not counter.exists()
 
 
-@pytest.mark.parametrize("red_main", [False, True])
+@pytest.mark.parametrize("red_main", [False, True, "unchanged"])
 def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
     _postsubmit_starts: list[Path],
-    red_main: bool,
+    red_main: bool | Literal["unchanged"],
 ) -> None:
     """The not-rocket-science rule: main advances to exactly the tested tree."""
     from tools import landing_receipt, molt_dev_queue
 
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
+    required = "absent.py" if red_main == "unchanged" else "a.py"
     _publish_policy(
         work,
         _try_run_policy(
             counter,
-            try_gate=f"echo try >> {shlex.quote(str(counter))} && (test -f a.py || (echo missing && exit 1))",
+            try_gate=f"echo try >> {shlex.quote(str(counter))} && (test -f {required} || (echo missing && exit 1))",
         ),
     )
     lane = work.parent / "lane-fast"
@@ -10046,17 +10177,28 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     if red_main:
         assert receipt["red"]["verdict_commit"] == late
         assert len(receipt["red"]["base_failures"]) == 1
-        assert receipt["red"]["candidate_failures"] == []
-    assert [gate["phase"] for gate in receipt["gates"]] == ["static", "try-run"]
+        red = receipt["red"]
+        if red_main == "unchanged":
+            assert red["change"] == "unchanged"
+            assert red["candidate_failures"] == red["base_failures"]
+        else:
+            assert red["change"] == "reduced"
+            assert red["candidate_failures"] == []
+    # Only passes are reusable. A retained failure belongs solely in red.
+    phases = [gate["phase"] for gate in receipt["gates"]]
+    assert phases == (["static"] if red_main == "unchanged" else ["static", "try-run"])
     assert receipt["deferred_to_postsubmit"] == (
         [f"echo batch >> {shlex.quote(str(counter))}"]
     )
     message = _git(work, "log", "-1", "--format=%B", landed).stdout
     assert message.startswith("Land the fast lane\n\nLanded by molt_dev.py land --fast")
+    if red_main:
+        assert "passed on base" not in message
+        assert f"failures {receipt['red']['change']}" in message
     assert "Deferred to postsubmit: echo batch >>" in message
     assert (
         molt_dev_queue.main_red_verdict(molt_dev_queue.queue_paths(work)) is not None
-    ) is red_main
+    ) is bool(red_main)
     assert message.rstrip().endswith(
         f"Receipt: landing-receipts/{receipt['tree']}.{late}.json"
     )
@@ -10418,7 +10560,7 @@ def test_comparison_cache_requires_the_closed_pass_on_its_own_commit(
     from tools.molt_dev_policy import LandingMode, red_test_gate
 
     node = "tests/test_example.py::test_value"
-    gate = red_test_gate([node])
+    gate = red_test_gate([node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml"))
     runtime = replace(
         _heavy_runtime(gates, tmp_path, [gate], None),
         result_cache=tmp_path / "cache",
@@ -10469,7 +10611,11 @@ def test_exact_base_cache_replays_only_closed_observations(
     from tools.molt_dev_policy import red_test_gate
 
     node = "tests/test_example.py::test_value"
-    (gate,) = landing_verdicts._base_parts(red_test_gate([node]), tmp_path, 1)
+    (gate,) = landing_verdicts._base_parts(
+        red_test_gate([node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")),
+        tmp_path,
+        1,
+    )
     assert gate.collection_command
     from tools import trunk_landing
 
@@ -10550,6 +10696,38 @@ def test_exact_base_cache_replays_only_closed_observations(
     assert not gates._reuse_result(3, gate, None, runtime, [], target)
 
 
+def test_equal_failure_sets_require_the_same_observation_and_passing_statics() -> None:
+    from tools import landing_verdicts as admission, molt_dev_queue as queue
+    from tools.molt_dev_policy import FailureKind, MainFailure
+
+    def compare(gate: SelectedGate, output: str) -> admission.Decision:
+        failure = MainFailure(FailureKind.GATE, "check", gate)
+        key = admission.gate_key(gate)
+        before = admission.FailureId(FailureKind.GATE, key, "cell", "original")
+        after = admission.FailureId(FailureKind.GATE, key, "cell", output)
+        return admission.decide(
+            base="base",
+            verdict=queue.RedVerdict("base", (failure,), (before,)),
+            failed=(gate,),
+            uncovered=(),
+            absent={},
+            observations=(
+                admission.Unit(gate, "cell", frozenset({after}), frozenset()),
+            ),
+        )
+
+    trial = SelectedGate("check", ("lane-tool",))
+    equal = compare(trial, "original")
+    assert equal.outcome is admission.Outcome.LANDED
+    assert equal.red is not None and equal.red["change"] == "unchanged"
+    assert equal.red["candidate_failures"] == equal.red["base_failures"]
+    assert compare(trial, "different").outcome is admission.Outcome.REFUSED
+    assert (
+        compare(SelectedGate("check", ("python",)), "original").outcome
+        is admission.Outcome.REFUSED
+    )
+
+
 def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     tmp_path: Path,
 ) -> None:
@@ -10560,16 +10738,38 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     from tools.molt_dev_policy import LandingMode, main_failures, red_test_gate
 
     one, two = "tests/test_x.py::test_one", "tests/test_x.py::test_two"
-    gate = red_test_gate([one, two])
+    gate = red_test_gate(
+        [one, two], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")
+    )
     failures = main_failures((one, two), (), runs_pytest=lambda g: g.pytest)
 
     def observe(
-        commit: str, first: str, change: str = ""
+        commit: str,
+        first: str,
+        change: str = "",
+        *,
+        replay: bool = False,
+        phases: tuple[str, ...] = (),
     ) -> tuple[admission.Unit, ...]:
         directory = tmp_path / commit
         directory.mkdir()
         report = molt_dev_gates.junit_path(directory, 1)
         _junit_report(report, {one: first, two: "failed"})
+        if first in {"setup", "teardown"} or phases:
+            from molt.pytest_junit import ERROR_PHASE_PROPERTY
+
+            properties = "".join(
+                f"<property name='{ERROR_PHASE_PROPERTY}' value='{phase}'/>"
+                for phase in phases
+            )
+            xml = report.read_text(encoding="utf-8").replace(
+                "</properties></testcase>", f"{properties}</properties></testcase>", 1
+            )
+            if first in {"setup", "teardown"}:
+                xml = xml.replace(
+                    "</testcase>", "<error message='ImportError'/></testcase>", 1
+                )
+            report.write_text(xml, encoding="utf-8")
         if change:
             report.write_text(
                 report.read_text(encoding="utf-8").replace(*change.split("/")),
@@ -10585,6 +10785,7 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
             passed=False,
             returncode=1,
             pytest=True,
+            base_replay=replay,
             mode=LandingMode.POSTSUBMIT if commit == "base" else LandingMode.PRESUBMIT,
         )
         return tuple(admission.recorded_units(directory, commit))
@@ -10607,7 +10808,6 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
             observations=units,
         ).outcome
 
-    assert check((original,)) is admission.Outcome.UNCHANGED
     remaining = (
         replace(
             original,
@@ -10632,6 +10832,7 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     )
     assert decision.outcome is admission.Outcome.LANDED
     assert decision.red is not None
+    assert decision.red["change"] == "reduced"
     after = decision.red["candidate_failures"]
     before = decision.red["base_failures"]
     changes = decision.red["diagnostic_changes"]
@@ -10640,15 +10841,124 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     assert isinstance(changes, list)
     (notice,) = changes
     assert two in notice and "red on both, diagnostic changed" in notice
-    assert (
-        check(observe("still_red", "failed", "boom/other"))
-        is admission.Outcome.UNCHANGED
+    equal = admission.decide(
+        base="base",
+        verdict=verdict,
+        failed=(gate,),
+        uncovered=failures,
+        absent={},
+        observations=observe("still_red", "failed", "boom/other"),
     )
+    assert equal.outcome is admission.Outcome.REFUSED
+    assert notice in equal.detail and one in equal.detail
+    # Reverse the repair. A passing call has now failed on its original cell.
+    from tools.molt_dev import Git
+
+    added = admission._compare_observations(
+        Git(tmp_path), "fixed", "base", {gate: gate}, fixed, (original,), (gate,)
+    )
+    assert added.outcome is admission.Outcome.REFUSED
     assert (
         check(observe("truncated", "passed", "value='2'/value='3'"))
         is admission.Outcome.UNDECIDED
     )
     assert check((replace(fixed[0], cell="another"),)) is admission.Outcome.UNDECIDED
+
+    # A named setup error is an obligation only. Teardown can hide a pass.
+    (setup,) = observe("setup_base", "setup", replay=True, phases=("setup",))
+    assert one not in setup.passed_tests
+    assert {f.subject for f in setup.failures if f.observation is None} == {one}
+    assert not observe("setup_candidate", "setup", phases=("setup",))
+    assert not observe("missing_phase", "setup", replay=True)
+    assert not observe("missing_error", "passed", replay=True, phases=("setup",))
+    for phases in (
+        ("teardown",),
+        ("setup", "teardown"),
+        ("setup", "setup"),
+        ("unknown",),
+    ):
+        assert not observe("_".join(phases), "teardown", replay=True, phases=phases)
+    verdict = queue.RedVerdict("base", failures, tuple(setup.failures))
+    assert check((setup,)) is admission.Outcome.UNDECIDED
+    assert check((original,)) is admission.Outcome.UNDECIDED
+    assert check(remaining) is admission.Outcome.UNDECIDED
+    assert check(remaining, absent={one: ruling}) is admission.Outcome.LANDED
+    assert check(fixed) is admission.Outcome.LANDED
+
+
+def test_cargo_comparison_requires_the_recorded_test_paths(tmp_path: Path) -> None:
+    from tools import landing_verdicts as admission
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import LandingMode
+
+    gate = SelectedGate(("cargo", "test", "--lib"), ("cargo",))
+
+    def suite(name: str, status: str, seconds: str = "0.12") -> str:
+        result = "FAILED" if status == "FAILED" else "ok"
+        return (
+            f"running 1 test\ntest {name} ... {status}\n"
+            f"test result: {result}. {int(status == 'ok')} passed; "
+            f"{int(status == 'FAILED')} failed; {int(status == 'ignored')} ignored; "
+            f"0 measured; 0 filtered out; finished in {seconds}s\n"
+        )
+
+    def observe(commit: str, stdout: str, code: int) -> tuple[admission.Unit, ...]:
+        directory = tmp_path / commit
+        directory.mkdir()
+        (directory / "gate-001.stdout.log").write_text(stdout, encoding="utf-8")
+        admission.record_unit(
+            gate,
+            1,
+            directory,
+            repo=tmp_path,
+            output=directory,
+            commit=commit,
+            passed=code == 0,
+            returncode=code,
+            pytest=False,
+            mode=LandingMode.PRESUBMIT,
+        )
+        return tuple(admission.recorded_units(directory, commit))
+
+    def compare(
+        before: tuple[admission.Unit, ...], after: tuple[admission.Unit, ...]
+    ) -> admission.Outcome:
+        return admission._compare_observations(
+            Git(tmp_path),
+            "base",
+            "candidate",
+            {gate: gate},
+            before,
+            after,
+            (gate,) if any(unit.failures for unit in after) else (),
+        ).outcome
+
+    good = suite("a::stable", "ok")
+    failed = suite("b::broken", "FAILED")
+    fixed = suite("b::broken", "ok")
+    green = observe("green", good + fixed, 0)
+    base = observe("base", good + failed, 101)
+    assert green[0].passed_tests == {"a::stable", "b::broken"}
+    assert compare(green, observe("removed", fixed, 0)) is admission.Outcome.REFUSED
+    assert (
+        compare(green, observe("ignored", suite("a::stable", "ignored") + fixed, 0))
+        is admission.Outcome.REFUSED
+    )
+    assert (
+        compare(
+            base, observe("slower", good + suite("b::broken", "FAILED", "8.91"), 101)
+        )
+        is admission.Outcome.LANDED
+    )
+    assert compare(base, green) is admission.Outcome.LANDED
+    assert compare(base, observe("missing", good, 0)) is admission.Outcome.UNDECIDED
+    assert compare(green, base) is admission.Outcome.REFUSED
+    empty = "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n"
+    assert compare(green, observe("empty", empty, 0)) is admission.Outcome.REFUSED
+    assert not observe("absent", "", 0)
+    assert not observe("partial", good + "running 1 test\n", 0)
+    assert not observe("duplicate", good + good, 0)
+    assert not observe("build", "compilation failed\n", 101)
 
 
 def test_a_differential_timeout_needs_a_pass_on_its_own_cell(tmp_path: Path) -> None:
@@ -10978,7 +11288,10 @@ def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_ba
     marker = tmp_path / "new-red-gate"
     trial = (
         f"echo try >> {shlex.quote(str(counter))} && "
-        f"(test ! -f {shlex.quote(str(marker))} || (echo new-red-gate >&2 && exit 1))"
+        # The marker invalidates the earlier pass. Only the lane contains
+        # a.py, so the replay must catch a new failure on the candidate.
+        f"(test ! -f {shlex.quote(str(marker))} || test ! -f a.py || "
+        "(echo new-red-gate >&2 && exit 1))"
     )
     _publish_policy(work, _try_run_policy(counter, try_gate=trial))
     base = _remote_main(work)
@@ -13635,7 +13948,7 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
     with pytest.raises(trunk_landing.RemoteGateSuperseded):
         trunk_landing.place_when_free(
             tmp_path,
-            FarmPurpose.PRECHECK,
+            FarmPurpose.EXEC,
             [],
             config=config,
             limit=limit,
@@ -13643,6 +13956,16 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
             sleep=sleep,
         )
     assert slept.pop() == 3
+    # A stopped try cannot dispatch. Hard refusals still fail immediately.
+    with pytest.raises(trunk_landing.RemoteGateSuperseded):
+        trunk_landing.place_when_free(
+            tmp_path, FarmPurpose.PRECHECK, [], config=config, limit=limit
+        )
+    outcomes[:] = [trunk_landing.FarmHeld("held")]
+    with pytest.raises(trunk_landing.FarmHeld):
+        trunk_landing.place_when_free(
+            tmp_path, FarmPurpose.PRECHECK, [], config=config, sleep=sleep
+        )
     outcomes[:] = [DriverError("no room")]
     with pytest.raises(DriverError, match="no room"):
         trunk_landing.place_when_free(
@@ -13745,11 +14068,30 @@ profile = "portability"
         trunk_landing.place_run(
             tmp_path, FarmPurpose.PRECHECK, [x86], config=config, replay_host="guest"
         )
-    states["gate"] = replace(tight, busy_slots=(0,))
-    with pytest.raises(trunk_landing.FarmHeld, match="precheck host gate"):
-        trunk_landing.place_run(
-            tmp_path, FarmPurpose.PRECHECK, [x86], config=config, wait_busy=True
-        )
+    # A product that has won a slot but is still preparing its workspace
+    # excludes a precheck before its first batch grant exists (landing 26).
+    states["guest"] = replace(roomy, holders=(FarmPurpose.EXEC,))
+    selected, report = trunk_landing.place_run(
+        tmp_path, FarmPurpose.PRECHECK, [anywhere], config=config
+    )
+    assert selected == "gate"
+    assert report["candidates"]["guest"]["wait_resources"]
+    states["guest"] = roomy
+    # Land38 waited outside the priority queue while products kept arriving.
+    states["gate"] = replace(tight, busy_slots=(0,), holders=(FarmPurpose.EXEC,))
+    selected, report = trunk_landing.place_when_free(
+        tmp_path,
+        FarmPurpose.PRECHECK,
+        [x86],
+        config=config,
+        sleep=lambda _: pytest.fail("precheck must queue on the executor"),
+    )
+    assert selected == "gate"
+    assert report["rank"] == 0
+    assert report["candidates"]["gate"]["wait_target"]
+    assert report["candidates"]["gate"]["wait_resources"]
+    assert not report["candidates"]["gate"]["parallel_comparison"]
+    assert "x86-queue" in report["candidates"]["guest"]["refused"]
 
 
 def test_farm_placement_uses_live_resources_before_stable_ties(
@@ -13804,10 +14146,16 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     states["a"] = replace(room, busy_slots=(0,), queued=1)
     assert pick(cargo) == "b"
     # A freshly loaded candidate host must not lose its replay to an idle peer.
-    with pytest.raises(trunk_landing.FarmHeld, match="replay host a"):
-        trunk_landing.place_run(
-            tmp_path, FarmPurpose.PRECHECK, [cargo], config=config, replay_host="a"
-        )
+    selected, report = trunk_landing.place_when_free(
+        tmp_path,
+        FarmPurpose.PRECHECK,
+        [cargo],
+        config=config,
+        replay_host="a",
+        sleep=lambda _: pytest.fail("same-cell replay must queue on its host"),
+    )
+    assert selected == "a"
+    assert report["candidates"]["a"]["wait_target"]
     with pytest.raises(trunk_landing.DriverError, match="replay host gone"):
         trunk_landing.place_run(
             tmp_path, FarmPurpose.PRECHECK, [cargo], config=config, replay_host="gone"
@@ -13901,7 +14249,7 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
         host,
         replace(room, free_bytes=85_596_336_128, busy_slots=(0,)),
         numbered=True,
-        integration=False,
+        purpose=trunk_landing.FarmPurpose.EXEC,
         floor=floor,
         scratch=scratch,
         memory=0,
@@ -18693,7 +19041,8 @@ def test_a_red_main_runs_its_uncovered_failing_tests_in_the_try_run() -> None:
         for test in ("tests/test_a.py::test_one", "tests/test_c.py::test_three[param]")
     )
     gate = molt_dev_policy.red_test_gate(
-        [failure.name for failure in molt_dev_policy.uncovered_red_failures(red, [])]
+        [failure.name for failure in molt_dev_policy.uncovered_red_failures(red, [])],
+        GateConfig.load(REPO_ROOT / "tools/proof_plan.toml"),
     )
     assert gate.try_run and gate.pytest
     assert molt_dev_policy.uncovered_red_failures(red, [gate]) == ()
@@ -19117,7 +19466,7 @@ toolchains = ["python", "cargo"]
     ]
     gates = policy.red_failure_gates(red, config, upstream_commit="0" * 40)
     assert [gate.command for gate in gates] == [
-        policy.red_test_gate(["tests/plain.py::test_x"]).command,
+        policy.red_test_gate(["tests/plain.py::test_x"], config).command,
         "python -m molt.cli build-pair",
         "python -m pytest -q tests/reader.py",
     ]

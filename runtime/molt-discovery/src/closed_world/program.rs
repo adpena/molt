@@ -11,12 +11,12 @@ use std::sync::{Arc, OnceLock, Weak};
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{
     Declaration, FunctionKind, LoweringImportInventory, ModuleContext, ScanUnit, SourceAllExports,
-    UnitScan, lowering_import_inventory, scan_unit,
+    UnitBody, UnitScan, lowering_import_inventory, scan_unit,
 };
 use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeKind, ScopeTree, Storage};
 use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
 use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInputs};
-use crate::module_names::{InitializerShape, ModuleFunction, initializer_shape};
+use crate::module_names::ModuleFunction;
 use crate::tree::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use crate::{ParseRefusal, PythonString, TargetMinor, canonical, lower, parse_module, symtable};
 
@@ -27,11 +27,11 @@ mod demand;
 mod demand_flow;
 mod schedule;
 mod settled;
-use demand::DemandTransfers;
 pub use demand::{
     DemandDiscovery, DemandError, DemandOwner, MappingOwner, MappingWrite, OpenDemand,
     ReceiverFacts,
 };
+use demand::{DemandTransfers, OpenSolve};
 pub use schedule::{LoweringPlan, LoweringSchedule, LoweringStage};
 pub use settled::{
     CatalogAction, PendingProvider, ProviderSequence, SettledProgram, SettledSource,
@@ -40,7 +40,7 @@ pub use settled::{
 mod owners;
 pub(crate) use owners::owner_transfer_kind;
 pub use owners::{
-    OwnerEvaluationCache, OwnerQuery, OwnerQueryError, OwnerTransferKind, SolveEvent,
+    DemandWork, OwnerEvaluationCache, OwnerQuery, OwnerQueryError, OwnerTransferKind, SolveEvent,
 };
 
 mod publication;
@@ -56,7 +56,6 @@ pub struct ProgramSource {
     target: TargetMinor,
     tree: Tree,
     code_metadata: symtable::CodeMetadata,
-    initializer_shape: OnceLock<InitializerShape>,
     scopes: OnceLock<Arc<ScopeTree>>,
     table: OnceLock<ModuleTable>,
     owners: OnceLock<owners::OwnerIndex>,
@@ -180,7 +179,6 @@ pub struct ProgramSyntax {
     target: TargetMinor,
     tree: Tree,
     symbols: Result<symtable::SymbolTable, symtable::SymtableError>,
-    initializer_shape: OnceLock<InitializerShape>,
 }
 
 /// A source after canonical rewriting, before support selection or lowering.
@@ -204,7 +202,6 @@ impl ProgramSyntax {
             target,
             tree,
             symbols,
-            initializer_shape: OnceLock::new(),
         })
     }
 
@@ -365,12 +362,9 @@ impl ProgramSyntax {
     }
 
     pub fn declarations(&self) -> Result<crate::ModuleNames, &symtable::SymtableError> {
-        self.symbols.as_ref().map(|symbols| {
-            let shape = *self
-                .initializer_shape
-                .get_or_init(|| initializer_shape(&self.tree));
-            crate::module_names::from_symbols(&self.tree, symbols, shape)
-        })
+        self.symbols
+            .as_ref()
+            .map(|symbols| crate::module_names::from_symbols(&self.tree, symbols))
     }
 
     /// The same lexical result used by declarations and the canonical source.
@@ -426,7 +420,6 @@ impl CanonicalProgramSyntax {
 
     fn prune_support(&mut self, roots: &[Box<str>]) -> Result<(), Vec<Box<str>>> {
         crate::support_slice::prune_support_slice(&mut self.0.tree, roots)?;
-        self.0.initializer_shape = OnceLock::new();
         Ok(())
     }
 
@@ -435,14 +428,12 @@ impl CanonicalProgramSyntax {
             target,
             tree,
             symbols,
-            initializer_shape,
         } = self.0;
         match symbols {
             Ok(symbols) => Ok(ProgramSource {
                 target,
                 tree,
                 code_metadata: symbols.into_code_metadata(),
-                initializer_shape,
                 scopes: OnceLock::new(),
                 table: OnceLock::new(),
                 owners: OnceLock::new(),
@@ -471,6 +462,55 @@ impl ProgramSource {
         &self.tree
     }
 
+    fn initializer_policy<'a>(
+        &self,
+        platform: Option<&'a str>,
+        callback: &'a crate::closed_world::premise::CallbackWritable,
+    ) -> UnitPolicy<'a> {
+        use crate::closed_world::transfer::CodeRebinding;
+        use molt_python_identity::Bits;
+        UnitPolicy {
+            callback,
+            canonical_imports: false,
+            noncanonical_imports: &[],
+            callback_member_writes: Bits([u64::MAX; 3]),
+            entry_invalid_members: Bits([u64::MAX; 3]),
+            normal_none_intrinsics: Default::default(),
+            foreign_writes_builtins: true,
+            target_minor: self.target().minor(),
+            target_sys_platform: platform,
+            imported_as: None,
+            native_class_preparation: false,
+            activation_arguments: &[],
+            code_rebinding: CodeRebinding::Possible {
+                opaque_activation_sources: None,
+            },
+        }
+    }
+
+    /// Only unconditional facts may remove code from a published initializer.
+    /// Treat all names as writable across guest calls. An unresolved test
+    /// retains both arms, including when an intrinsic binding was replaced.
+    pub fn initializer_branches(&self, platform: &str) -> BTreeMap<NodeId, bool> {
+        use crate::closed_world::{cfg::Terminator, premise::CallbackWritable};
+        let own = crate::namespace_summary::namespace_summary(self.tree(), None, self.target);
+        let callback = CallbackWritable::ALL
+            .with_initializer_writes(&self.table().names, &own.initializer_writes);
+        let policy = self.initializer_policy(Some(platform), &callback);
+        let mut evaluation = ModuleEvaluation::new(self.tree(), self.table(), &policy);
+        self.table().graphs[ScopeId::MODULE.index()]
+            .cfg()
+            .blocks
+            .iter()
+            .filter_map(|block| {
+                let Terminator::Branch { test, .. } = block.terminator else {
+                    return None;
+                };
+                evaluation.truth(test).map(|truth| (test, truth))
+            })
+            .collect()
+    }
+
     pub fn target(&self) -> TargetMinor {
         self.target
     }
@@ -482,13 +522,6 @@ impl ProgramSource {
 
     pub fn future_annotations(&self) -> bool {
         self.tree.future_annotations()
-    }
-
-    /// Lowering consumes the same lexical admission as the syntax response.
-    pub fn initializer_shape(&self) -> InitializerShape {
-        *self
-            .initializer_shape
-            .get_or_init(|| initializer_shape(&self.tree))
     }
 
     /// The owners of the source's evaluator code objects (annotation and
@@ -720,9 +753,6 @@ impl ProgramSource {
         policy: &UnitPolicy<'_>,
         reads: &PolicyReadLog,
     ) -> LoweringImportInventory {
-        if self.initializer_shape() == InitializerShape::Literal {
-            return LoweringImportInventory::default();
-        }
         let table = self.table();
         let mut evaluation = ModuleEvaluation::observing(self.tree(), table, policy, Some(reads));
         lowering_import_inventory(self.tree(), table, &mut evaluation, context)
@@ -839,9 +869,9 @@ impl SourceAdmission {
 }
 
 /// One unit's scan and the catalog outcome of each import candidate.
-#[derive(Debug, PartialEq, Eq)]
-pub struct UnitDiscovery {
-    scan: Arc<UnitScan>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitDiscovery<S = UnitScan> {
+    scan: Arc<S>,
     admissions: Vec<SourceAdmission>,
     star_children: Vec<(String, SourceAdmission)>,
 }
@@ -855,7 +885,9 @@ impl UnitDiscovery {
     pub(super) fn admission_count(&self) -> usize {
         self.admissions.len()
     }
+}
 
+impl<S: std::ops::Deref<Target = UnitBody>> UnitDiscovery<S> {
     /// The candidates in scan order. An admitted candidate schedules a
     /// source scan. The original sites retain runtime import obligations.
     pub fn candidates(&self) -> impl Iterator<Item = (&str, SourceAdmission)> + '_ {
@@ -873,14 +905,34 @@ impl UnitDiscovery {
 }
 
 /// A captured activation and the exact local definition it invokes.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContextualCallDiscovery {
     pub definition: NodeId,
     pub unit: UnitDiscovery,
 }
 
+/// Only import observations escape a demanded unit. Receiver writes
+/// enter the current solve when the unit is observed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReachedOwner {
+    protocol: bool,
+    candidates: Box<[(Box<str>, SourceAdmission)]>,
+}
+
+impl<S: std::ops::Deref<Target = UnitBody>> UnitDiscovery<S> {
+    fn settle(self) -> ReachedOwner {
+        ReachedOwner {
+            protocol: self.scan.uses_runtime_import_protocol,
+            candidates: self
+                .candidates()
+                .map(|(name, answer)| (name.into(), answer))
+                .collect(),
+        }
+    }
+}
+
 /// A reached module's initializer and the function bodies it can activate.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleDiscovery {
     pub initializer: UnitDiscovery,
     /// The defining nodes belong to this module's canonical tree.
@@ -888,31 +940,35 @@ pub struct ModuleDiscovery {
     /// Captured activations keyed by call node in this module's tree.
     pub contextual_calls: BTreeMap<NodeId, ContextualCallDiscovery>,
     /// Bodies reached by a program demand outside their initializer.
-    pub demanded: BTreeMap<DemandOwner, UnitDiscovery>,
+    pub demanded: BTreeMap<DemandOwner, ReachedOwner>,
     /// An indirect importer can require runtime machinery even if no
     /// module name was statically bound at the call.
     indirect: Option<BTreeMap<String, SourceAdmission>>,
 }
 
 impl ModuleDiscovery {
-    /// Bodies with an execution witness in this settled revision.
-    pub fn reached_units(&self) -> impl Iterator<Item = &UnitDiscovery> {
+    fn local_units(&self) -> impl Iterator<Item = &UnitDiscovery> {
         std::iter::once(&self.initializer)
             .chain(self.owners.values())
             .chain(self.contextual_calls.values().map(|call| &call.unit))
-            .chain(self.demanded.values())
     }
 
     pub fn uses_runtime_import_protocol(&self) -> bool {
         self.indirect.is_some()
             || self
-                .reached_units()
+                .local_units()
                 .any(|unit| unit.scan.uses_runtime_import_protocol)
+            || self.demanded.values().any(|unit| unit.protocol)
     }
 
     pub fn candidates(&self) -> impl Iterator<Item = (&str, SourceAdmission)> + '_ {
-        self.reached_units()
+        self.local_units()
             .flat_map(UnitDiscovery::candidates)
+            .chain(self.demanded.values().flat_map(|unit| {
+                unit.candidates
+                    .iter()
+                    .map(|(name, answer)| (name.as_ref(), *answer))
+            }))
             .chain(
                 self.indirect
                     .iter()
@@ -1165,6 +1221,7 @@ fn discover_with<'source>(
 
 pub type ProgramProviderReads = BTreeMap<ModuleId, BTreeMap<Box<str>, SourceAdmission>>;
 
+#[derive(Clone)]
 struct CatalogRead {
     answer: SourceAdmission,
     reached_by_import: bool,
@@ -1241,6 +1298,17 @@ fn provider_answer(
 /// publication and demand worklist read the same catalog.
 struct ReachedProgram<'catalog, 'source> {
     catalog: CatalogLookup<'catalog, 'source>,
+    scheduled: HashSet<ModuleId>,
+    queue: VecDeque<ModuleId>,
+    discovered: BTreeMap<ModuleId, ModuleDiscovery>,
+    publications: HashMap<ModuleId, Arc<publication::InitializerPublication>>,
+}
+
+/// The reached graph without its catalog. An open demand solve keeps it
+/// between the waves of one provider sequence and reopens it against the
+/// next, wider catalog.
+#[derive(Default)]
+struct ReachedState {
     scheduled: HashSet<ModuleId>,
     queue: VecDeque<ModuleId>,
     discovered: BTreeMap<ModuleId, ModuleDiscovery>,
@@ -1409,17 +1477,40 @@ impl<'modules, 'source, 'policy> ProgramCatalog<'modules, 'source, 'policy> {
 
     fn holds_reads(&self, reads: &CatalogReads) -> bool {
         reads.iter().all(|(&importer, names)| {
-            names.iter().all(|(name, read)| {
-                provider_answer(
-                    &self.names,
-                    &self.leaf_names,
-                    &self.providers,
-                    self.require_provider_read,
-                    importer,
-                    name,
-                ) == read.answer
-            })
+            names
+                .iter()
+                .all(|(name, read)| self.answer(importer, name) == read.answer)
         })
+    }
+
+    /// A wider catalog may answer a pending read. Every other answer must
+    /// hold. `Some(true)` when a pending read now has an answer.
+    fn refines_reads(&self, reads: &CatalogReads) -> Option<bool> {
+        let mut refined = false;
+        for (&importer, names) in reads {
+            for (name, read) in names {
+                let answer = self.answer(importer, name);
+                if answer == read.answer {
+                    continue;
+                }
+                if read.answer != SourceAdmission::RequiresResolver {
+                    return None;
+                }
+                refined = true;
+            }
+        }
+        Some(refined)
+    }
+
+    fn answer(&self, importer: ModuleId, name: &str) -> SourceAdmission {
+        provider_answer(
+            &self.names,
+            &self.leaf_names,
+            &self.providers,
+            self.require_provider_read,
+            importer,
+            name,
+        )
     }
 }
 impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
@@ -1428,24 +1519,81 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
         roots: &[ModuleId],
         reads: Option<&'catalog mut CatalogReads>,
     ) -> Result<Self, ProgramInputError> {
-        let mut scheduled = HashSet::with_capacity(roots.len());
-        let mut queue = VecDeque::new();
-        for &root in roots {
-            if !catalog.modules.contains_key(&root) {
-                return Err(ProgramInputError::UnknownRoot(root));
-            }
-            if scheduled.insert(root) {
-                queue.push_back(root);
-            }
-        }
+        let mut program = Self::reopen(catalog, ReachedState::default(), reads);
+        program.add_roots(&catalog.modules, roots)?;
+        Ok(program)
+    }
 
-        Ok(Self {
+    fn reopen(
+        catalog: &'catalog ProgramCatalog<'_, 'source, '_>,
+        state: ReachedState,
+        reads: Option<&'catalog mut CatalogReads>,
+    ) -> Self {
+        let ReachedState {
+            scheduled,
+            queue,
+            discovered,
+            publications,
+        } = state;
+        Self {
             catalog: catalog.lookup(reads),
             scheduled,
             queue,
-            discovered: BTreeMap::new(),
-            publications: HashMap::new(),
-        })
+            discovered,
+            publications,
+        }
+    }
+
+    fn close(self) -> ReachedState {
+        ReachedState {
+            scheduled: self.scheduled,
+            queue: self.queue,
+            discovered: self.discovered,
+            publications: self.publications,
+        }
+    }
+
+    fn add_roots(
+        &mut self,
+        modules: &CatalogModules<'_, 'source, '_>,
+        roots: &[ModuleId],
+    ) -> Result<(), ProgramInputError> {
+        for &root in roots {
+            if !modules.contains_key(&root) {
+                return Err(ProgramInputError::UnknownRoot(root));
+            }
+            if self.scheduled.insert(root) {
+                self.queue.push_back(root);
+            }
+        }
+        Ok(())
+    }
+
+    /// A refined provider answer changes only admissions: the demand state
+    /// binds providers by reached name. Read every local unit's candidates
+    /// again into an empty read log, as a fresh solve over the same units.
+    fn readmit_local(
+        &mut self,
+        modules: &CatalogModules<'_, 'source, '_>,
+        evaluate: &mut impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
+    ) {
+        let mut discovered = std::mem::take(&mut self.discovered);
+        for (&id, module) in &mut discovered {
+            module.initializer =
+                self.admit(id, Arc::clone(&module.initializer.scan), modules, evaluate);
+            for unit in module.owners.values_mut() {
+                *unit = self.admit(id, Arc::clone(&unit.scan), modules, evaluate);
+            }
+            for call in module.contextual_calls.values_mut() {
+                call.unit = self.admit(id, Arc::clone(&call.unit.scan), modules, evaluate);
+            }
+            if let Some(indirect) = &mut module.indirect {
+                for (name, admission) in indirect.iter_mut() {
+                    *admission = self.admit_import(id, name);
+                }
+            }
+        }
+        self.discovered = discovered;
     }
 
     fn schedule_import(&mut self, importer: ModuleId, name: &str) -> SourceAdmission {
@@ -1497,13 +1645,13 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             .indirect = Some(admitted);
     }
 
-    fn admit(
+    fn admit<S: std::ops::Deref<Target = UnitBody>>(
         &mut self,
         importer: ModuleId,
-        scan: Arc<UnitScan>,
+        scan: Arc<S>,
         modules: &CatalogModules<'_, 'source, '_>,
         evaluate: &mut impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
-    ) -> UnitDiscovery {
+    ) -> UnitDiscovery<S> {
         let admissions = scan
             .imports
             .iter()
@@ -1603,7 +1751,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
 mod tests {
     use super::*;
     use crate::TargetMinor;
-    use crate::closed_world::premise::CallbackWritable;
+    use crate::closed_world::premise::{ANY_CALLBACK_WITHOUT_STORES, CallbackWritable};
     use crate::closed_world::scan::ImportError;
     use crate::closed_world::table::module_table;
     use crate::closed_world::tests::{run_program_fixture_with_callback, tree_of};
@@ -1661,7 +1809,7 @@ mod tests {
     }
 
     fn closed_callback() -> CallbackWritable {
-        CallbackWritable::from_premise(Some(&[]), None, Some(&[]))
+        CallbackWritable::from_premise(Some(&[]), None, Some(&[])).without_initializer_writes()
     }
 
     #[test]
@@ -1684,7 +1832,7 @@ mod tests {
             module_name: Some("app"),
             is_package: false,
         };
-        let mut policy = premise_policy(&CallbackWritable::ALL);
+        let mut policy = premise_policy(&ANY_CALLBACK_WITHOUT_STORES);
         policy.target_minor = 15;
         let log = PolicyReadLog::default();
         let inventory = source.lowering_import_inventory(&context, &policy, &log);
@@ -1749,7 +1897,7 @@ mod tests {
         .unwrap();
         let policy = UnitPolicy {
             target_minor: 15,
-            ..premise_policy(&CallbackWritable::ALL)
+            ..premise_policy(&ANY_CALLBACK_WITHOUT_STORES)
         };
         let context = ModuleContext {
             module_name: Some("pkg.entry"),
@@ -1783,7 +1931,7 @@ mod tests {
             "",
         ]
         .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
-        let policy = premise_policy(&CallbackWritable::ALL);
+        let policy = premise_policy(&ANY_CALLBACK_WITHOUT_STORES);
         let modules = std::array::from_fn::<_, 4, _>(|i| ProgramModule {
             name: names[i],
             source: &sources[i],
@@ -1876,7 +2024,7 @@ mod tests {
     fn pending_provider_revision_cannot_advance_a_completed_lowering_plans_inputs() {
         let sources = ["", "def dormant():\n    import external\n"]
             .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
-        let policy = premise_policy(&CallbackWritable::ALL);
+        let policy = premise_policy(&ANY_CALLBACK_WITHOUT_STORES);
         let modules = sources.each_ref().map(|source| ProgramModule {
             name: "app",
             source,
@@ -1943,6 +2091,7 @@ mod tests {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
+            imported_as: None,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
@@ -2299,10 +2448,31 @@ mod tests {
     #[test]
     fn runtime_dependencies_follow_calls_through_bound_descriptors() {
         use molt_codegen_abi::RuntimeRoot;
-        let callback = closed_callback();
-        let policy = premise_policy(&callback);
-        for (text, expected) in [
+        let closed = closed_callback().with_frame_locals_writer(false);
+        let frame_writer = closed_callback().with_frame_locals_writer(true);
+        let two_names = "for name in ('real', 'imag'): getattr(object(), name)()";
+        for (callback, text, expected) in [
+            (&frame_writer, two_names, true),
+            (&frame_writer, "getattr(object(), 'real')()", false),
+        ]
+        .into_iter()
+        .chain([
             ("print('hello')", false),
+            // Every name of a closed set is selected, and no other.
+            (two_names, false),
+            (
+                "for name in ['real', 'imag']: getattr(object(), name)()",
+                false,
+            ),
+            (
+                "for name in ('real', '__reduce__'): getattr(object(), name)()",
+                true,
+            ),
+            // A changed list may hold any name.
+            (
+                "names = ['real']\nnames.append(input())\nfor name in names: getattr(object(), name)()",
+                true,
+            ),
             ("ref = object().__reduce__", false),
             ("object().__reduce_ex__(2)", true),
             (
@@ -2320,7 +2490,9 @@ ref()",
                 "def f(name): return getattr(object(), name)()\nf(input())",
                 true,
             ),
-        ] {
+        ].map(|(text, expected)| (&closed, text, expected)))
+        {
+            let policy = premise_policy(callback);
             let source =
                 Arc::new(ProgramSource::parse(text, TargetMinor::from_minor(12).unwrap()).unwrap());
             let module = ProgramModule {
@@ -2343,6 +2515,277 @@ ref()",
                     .any(|entry| entry.runtime_roots().contains(&RuntimeRoot::Copyreg)),
                 expected,
                 "{text}"
+            );
+        }
+    }
+
+    fn closed_demands(texts: &[(&str, &str)]) -> DemandDiscovery {
+        demands_with_activation(texts, None)
+    }
+
+    fn demands_with_activation(
+        texts: &[(&str, &str)],
+        opaque: Option<&[SourceKey]>,
+    ) -> DemandDiscovery {
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let sources: Vec<_> = texts
+            .iter()
+            .map(|&(_, text)| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()))
+            .collect();
+        let modules: Vec<_> = texts
+            .iter()
+            .zip(&sources)
+            .map(|(&(name, _), source)| ProgramModule {
+                name,
+                source,
+                context: ModuleContext {
+                    module_name: Some(name),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: opaque,
+            })
+            .collect();
+        ProgramScanCache::default()
+            .discover_demands(&modules, &[ENTRY])
+            .unwrap()
+    }
+
+    #[test]
+    fn decorator_activation_follows_the_function_argument() {
+        let texts = [
+            (
+                "entry",
+                concat!(
+                    "def hold(fn):\n",
+                    "    import applied\n",
+                    "    def later(): return fn()\n",
+                    "    return later\n",
+                    "def invoke(fn):\n",
+                    "    fn()\n",
+                    "    return fn\n",
+                    "@hold\n",
+                    "def unused(): import dormant\n",
+                    "@invoke\n",
+                    "def immediate(): import called\n",
+                ),
+            ),
+            ("applied", ""),
+            ("dormant", ""),
+            ("called", ""),
+        ];
+        let graph = demands_with_activation(&texts, Some(&[]));
+        assert!(graph.modules.contains_key(&ModuleId(1)));
+        assert!(!graph.modules.contains_key(&ModuleId(2)));
+        assert!(graph.modules.contains_key(&ModuleId(3)));
+        assert!(closed_demands(&texts).modules.contains_key(&ModuleId(2)));
+    }
+
+    #[test]
+    fn callback_exposure_joins_the_local_and_selected_module_function() {
+        for (body, extra, enters) in [
+            ("return arg", "", false),
+            ("arg()", "", true),
+            ("return arg", "    if flag: target = unknown()\n", true),
+            ("return arg", "    if flag: backend = unknown()\n", true),
+        ] {
+            let text = format!(
+                "import provider\nbackend = None\ndef install(value):\n    global backend\n    backend = value\ninstall(provider)\ndef run():\n    global backend\n    if backend is not None:\n        target = backend.consume\n    else:\n        def target(arg): return arg\n{extra}    def delayed(): import reached\n    target(delayed)\nrun()\n"
+            );
+            let names = ["entry", "provider", "reached"];
+            let sources = [text, format!("def consume(arg): {body}\n"), String::new()]
+                .map(|code| Arc::new(ProgramSource::parse(&code, TargetMinor::Py312).unwrap()));
+            let callback = CallbackWritable::from_spelled_premise(
+                &sources[0].table().names,
+                Some(&[]),
+                None,
+                Some(&["backend".into()]),
+            )
+            .without_initializer_writes()
+            .with_frame_locals_writer(false);
+            let closed = closed_callback().with_frame_locals_writer(false);
+            let policies = [premise_policy(&callback), premise_policy(&closed)];
+            let modules: Vec<_> = names
+                .iter()
+                .zip(&sources)
+                .enumerate()
+                .map(|(index, (&name, source))| ProgramModule {
+                    name,
+                    source,
+                    context: ModuleContext {
+                        module_name: Some(name),
+                        is_package: false,
+                    },
+                    policy: &policies[usize::from(index != 0)],
+                    opaque_activation_sources: Some(&[]),
+                })
+                .collect();
+            let graph = ProgramScanCache::default()
+                .discover_demands(&modules, &[ENTRY])
+                .unwrap();
+            assert_eq!(
+                graph.modules.contains_key(&ModuleId(2)),
+                enters,
+                "{body}, {extra:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn module_dictionary_stores_do_not_call_unrelated_exports() {
+        for (operation, reads) in [
+            ("provider.__dict__.update(flag=True)", false),
+            ("provider.__dict__['flag'] = True", false),
+            ("provider.__dict__[key]()", true),
+            ("provider.__dict__.pop('run')()", true),
+        ] {
+            let text = format!("import provider\nkey = 'run'\n{operation}\n");
+            let reached = closed_demands(&[
+                ("entry", &text),
+                ("provider", "def run(): import observed\n"),
+                ("observed", ""),
+            ]);
+            assert_eq!(
+                reached.modules.contains_key(&ModuleId(2)),
+                reads,
+                "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn class_construction_distinguishes_base_hooks_from_ordinary_methods() {
+        let reached = closed_demands(&[
+            (
+                "entry",
+                concat!(
+                    "class Base:\n",
+                    "    def __init_subclass__(cls): import hook\n",
+                    "    def unused(self): import dormant\n",
+                    "class Descriptor:\n",
+                    "    def __set_name__(self, owner, name): import installed\n",
+                    "class Child(Base):\n",
+                    "    field = Descriptor()\n",
+                ),
+            ),
+            ("hook", ""),
+            ("dormant", ""),
+            ("installed", ""),
+        ]);
+        assert!(reached.modules.contains_key(&ModuleId(1)));
+        assert!(!reached.modules.contains_key(&ModuleId(2)));
+        assert!(reached.modules.contains_key(&ModuleId(3)));
+    }
+
+    #[test]
+    fn tuple_classinfo_requires_every_instance_check_to_be_plain() {
+        for (info, escapes) in [
+            ("(A, (B,))", false),
+            ("(A, (Custom,))", true),
+            ("(A, *unknown)", true),
+        ] {
+            let text = format!(
+                "class A:\n    pass\nclass B(A):\n    pass\n\
+                 class Meta(type):\n    def __instancecheck__(cls, obj): return obj()\n\
+                 class Custom(metaclass=Meta):\n    pass\n\
+                 def subject(): import observed\n\
+                 def probe(unknown): return isinstance(subject, {info})\n\
+                 probe((Custom,))\n"
+            );
+            let answer = closed_demands(&[("app", &text), ("observed", "")]);
+            assert_eq!(answer.modules.contains_key(&ModuleId(1)), escapes, "{info}");
+        }
+    }
+
+    /// `classmethod(X)` holds `X`. Only a call through the wrapper, a class
+    /// subscription or an opaque holder runs what it holds.
+    #[test]
+    fn a_descriptor_runs_the_class_it_holds_only_when_it_is_called() {
+        let callback = closed_callback();
+        let policy = UnitPolicy {
+            native_class_preparation: true,
+            ..premise_policy(&callback)
+        };
+        let owner = "class Owner:\n    item = classmethod(Held)\n    plain = staticmethod(Held)\n    \
+                     __class_getitem__ = classmethod(Held)\n";
+        let method = "class Owner:\n    def __class_getitem__(cls, item): import observed\n";
+        for (body, usage, runs) in [
+            (owner, "Owner()", false),
+            (owner, "class Sub(Owner):\n    pass\nSub()", false),
+            (owner, "Owner[int]", true),
+            (owner, "class Sub(Owner):\n    pass\nSub[int]", true),
+            (owner, "Owner.item()", true),
+            (owner, "Owner().plain()", true),
+            (owner, "import opaque\nopaque.call(Owner)", true),
+            (method, "Owner()", false),
+            (method, "Owner[int]", true),
+        ] {
+            let text = format!(
+                "class Held:\n    def __new__(cls, *args): import observed\n{body}{usage}\n"
+            );
+            let sources = [text.as_str(), ""].map(|text| {
+                Arc::new(ProgramSource::parse(text, TargetMinor::from_minor(12).unwrap()).unwrap())
+            });
+            let modules = [("app", 0), ("observed", 1)].map(|(name, index)| ProgramModule {
+                name,
+                source: &sources[index],
+                context: ModuleContext {
+                    module_name: Some(name),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            });
+            let answer = ProgramScanCache::default()
+                .discover_demands(&modules, &[ModuleId(0)])
+                .unwrap();
+            assert_eq!(answer.modules.contains_key(&ModuleId(1)), runs, "{usage}");
+        }
+    }
+
+    /// A callback in a class body cannot reach the body's dictionary unless
+    /// code writes a frame's locals or the body hands its namespace out.
+    #[test]
+    fn a_callback_reaches_a_class_namespace_only_through_its_frame() {
+        for (minor, call, writer, runs) in [
+            (15, "hook.run()", false, false),
+            (15, "hook.run()", true, true),
+            (15, "hook.run(locals())", false, true),
+            (15, "hook.run(vars())", false, true),
+            (12, "hook.run()", false, true),
+        ] {
+            let callback = closed_callback().with_frame_locals_writer(writer);
+            let policy = UnitPolicy {
+                native_class_preparation: true,
+                target_minor: minor,
+                ..premise_policy(&callback)
+            };
+            let text = format!(
+                "import hook\nclass Owner:\n    {call}\n    def method(self): import observed\n"
+            );
+            let sources = [text.as_str(), ""].map(|text| {
+                Arc::new(
+                    ProgramSource::parse(text, TargetMinor::from_minor(minor).unwrap()).unwrap(),
+                )
+            });
+            let modules = [("app", 0), ("observed", 1)].map(|(name, index)| ProgramModule {
+                name,
+                source: &sources[index],
+                context: ModuleContext {
+                    module_name: Some(name),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            });
+            let answer = ProgramScanCache::default()
+                .discover_demands(&modules, &[ModuleId(0)])
+                .unwrap();
+            assert_eq!(
+                answer.modules.contains_key(&ModuleId(1)),
+                runs,
+                "{minor} {call} {writer}"
             );
         }
     }
@@ -2436,9 +2879,10 @@ ref()",
         // Only the dormant body reads this slot. An unrestricted writer
         // can also change the reached owner's import lookup.
         let slot = provider.table().names.find("unrelated_slot").unwrap();
-        let unrelated = CallbackWritable::from_premise(Some(&[slot]), None, Some(&[]));
+        let unrelated = CallbackWritable::from_premise(Some(&[slot]), None, Some(&[]))
+            .without_initializer_writes();
         let bounded = premise_policy(&unrelated);
-        let wide = premise_policy(&CallbackWritable::ALL);
+        let wide = premise_policy(&ANY_CALLBACK_WITHOUT_STORES);
         let mut prior = ProviderSequence::default();
         for (text, reuse, reached) in [
             (
@@ -2992,7 +3436,8 @@ ref()",
             .map(|index| LocalSymbol::from_index(u32::try_from(index).unwrap()))
             .collect();
         let whole = closed_callback();
-        let view = CallbackWritable::from_premise(Some(&[]), Some(&names), Some(&[]));
+        let view = CallbackWritable::from_premise(Some(&[]), Some(&names), Some(&[]))
+            .without_initializer_writes();
         assert!(
             names
                 .iter()
@@ -3118,7 +3563,8 @@ ref()",
         let table = revision.table();
         let spec = table.names.find("__spec__").unwrap();
         let whole = closed_callback();
-        let changed = CallbackWritable::from_premise(Some(&[spec]), None, Some(&[]));
+        let changed = CallbackWritable::from_premise(Some(&[spec]), None, Some(&[]))
+            .without_initializer_writes();
         let mut cache = ProgramScanCache::default();
         for (callback, evaluations, runtime) in [
             (&whole, 1, false),
@@ -3156,8 +3602,10 @@ ref()",
         let revision = Arc::new(ProgramSource::parse(source, TargetMinor::Py312).unwrap());
         let table = revision.table();
         let export = table.names.find("__all__").unwrap();
-        let own = CallbackWritable::from_premise(Some(&[]), None, Some(&[export]));
-        let foreign = CallbackWritable::from_premise(Some(&[export]), None, Some(&[export]));
+        let own = CallbackWritable::from_premise(Some(&[]), None, Some(&[export]))
+            .without_initializer_writes();
+        let foreign = CallbackWritable::from_premise(Some(&[export]), None, Some(&[export]))
+            .without_initializer_writes();
         assert_eq!(own.admits(export), foreign.admits(export));
         let known = SourceAllExports::Known([Box::<str>::from("entry")].into());
         let unknown = SourceAllExports::Unknown(ExportUncertainty::ForeignWrite);
@@ -3234,7 +3682,7 @@ ref()",
             ),
             (
                 "target = 'candidate'\ndef activate():\n    callback()\n    __import__(target)\nactivate()\n",
-                CallbackWritable::ALL,
+                CallbackWritable::ALL.clone(),
             ),
         ] {
             let reached = run_program_fixture_with_callback(
@@ -3260,6 +3708,64 @@ ref()",
             assert!(site.request.is_none());
             assert!(site.plan.requires_runtime && site.plan.requires_runtime_execution);
         }
+    }
+
+    #[test]
+    fn a_keyword_writer_selects_only_its_bound_positional_source_unless_packed() {
+        let target = TargetMinor::from_minor(15).unwrap();
+        let sources = [
+            concat!(
+                "from helper import relay\n",
+                "relay(relay, relay)\n",
+                "relay(*input())\n",
+                // Same arity, but only the second keyword double-binds a slot.
+                "relay(relay, right=relay)\n",
+                "relay(relay, left=relay)\n",
+                // Same binding as line 2. Both sites must reach the writer.
+                "relay(None, input())\n",
+            ),
+            "def put(*, dst): dst.value = 1\ndef relay(left, right): put(dst=right)\n",
+        ]
+        .map(|text| Arc::new(ProgramSource::parse(text, target).unwrap()));
+        let callback = closed_callback();
+        let policy = UnitPolicy {
+            target_minor: target.minor(),
+            ..premise_policy(&callback)
+        };
+        let modules = [("app", 0), ("helper", 1)].map(|(name, index)| ProgramModule {
+            name,
+            source: &sources[index],
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: false,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let result = ProgramScanCache::default()
+            .discover_demands(&modules, &[ModuleId(0)])
+            .unwrap();
+        assert!(
+            result
+                .member_write_operands
+                .iter()
+                .any(|((module, site, position), keys)| {
+                    *module == ModuleId(0)
+                        && site.line == 2
+                        && *position == 1
+                        && *keys == BTreeSet::from([Some("value".into())])
+                })
+        );
+        let selected = result
+            .member_write_operands
+            .keys()
+            .filter(|(module, _, _)| *module == ModuleId(0))
+            .map(|(_, site, position)| (site.line, *position))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            selected,
+            BTreeSet::from([(2, 1), (3, 0), (5, 0), (5, 1), (6, 1)])
+        );
     }
 
     #[test]
@@ -3325,7 +3831,7 @@ ref()",
         let target = TargetMinor::from_minor(12).unwrap();
         let dialect = concat!(
             "import importlib\n",
-            "NAMES = ['spark', 'duckdb']\n",
+            "NAMES = ['spark', 'duckdb', 'sqlite']\n",
             "class _Dialect(type):\n",
             "    @classmethod\n",
             "    def _try_load(cls, key):\n",
@@ -3346,8 +3852,9 @@ ref()",
             "    return Expression()\n",
         );
         let texts = [
-            "from dialect import build\nbuild().sql(dialect=' spark ,opts')\n",
+            "from dialect import build\nbuild().sql(dialect=' spark ,opts')\nbuild().sql('sqlite')\n",
             dialect,
+            "",
             "",
             "",
             "",
@@ -3361,6 +3868,7 @@ ref()",
             ("plugins", 2),
             ("plugins.spark", 3),
             ("plugins.duckdb", 4),
+            ("plugins.sqlite", 5),
         ]
         .map(|(name, index)| ProgramModule {
             name,
@@ -3377,6 +3885,7 @@ ref()",
             .unwrap();
         assert!(result.modules.contains_key(&ModuleId(3)));
         assert!(!result.modules.contains_key(&ModuleId(4)));
+        assert!(result.modules.contains_key(&ModuleId(5)));
     }
 
     #[test]
@@ -3569,6 +4078,7 @@ ref()",
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
+            imported_as: None,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,

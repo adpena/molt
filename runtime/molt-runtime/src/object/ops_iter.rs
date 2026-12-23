@@ -26,7 +26,7 @@ use num_traits::{ToPrimitive, Zero};
 
 use super::layout::{iter_pair_slot, iter_set_target_bits};
 use super::ops::{
-    alloc_range_from_bigints, dict_backing_bits, eq_bool_from_bits, list_from_iter_bits,
+    alloc_range_from_bigints, dict_read_backing_bits, eq_bool_from_bits, list_from_iter_bits,
     range_components_bigint, range_components_i64, range_index_for_candidate, range_len_bigint,
     range_len_i128, range_lookup_candidate, range_value_at_index_i64,
 };
@@ -679,17 +679,8 @@ unsafe fn reversed_impl(_py: &PyToken<'_>, seq_bits: u64, builtin_only: bool) ->
                 dec_ref_bits(_py, rev_bits);
                 return iter_bits;
             }
-            if let Some(dict_bits) = match dict_backing_bits(_py, seq_bits) {
-                Ok(storage) => storage,
-                Err(()) => return MoltObject::none().bits(),
-            } {
-                return alloc_hash_iterator(_py, dict_bits, true);
-            }
-            if matches!(
-                type_id,
-                TYPE_ID_DICT_KEYS_VIEW | TYPE_ID_DICT_VALUES_VIEW | TYPE_ID_DICT_ITEMS_VIEW
-            ) {
-                return alloc_hash_iterator(_py, seq_bits, true);
+            if let Some(iterator) = try_hash_iterator(_py, seq_bits, IterDirection::Reverse) {
+                return iterator;
             }
             let native_list = crate::object::list_storage::native_list(seq_bits).is_some();
             if native_list
@@ -917,17 +908,10 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
             unsafe {
                 let type_id = object_type_id(ptr);
                 if builtin_only || crate::object::iterable::builtin_receiver(_py, ptr) {
-                    if let Some(dict_bits) = match dict_backing_bits(_py, iter_bits) {
-                        Ok(storage) => storage,
-                        Err(()) => return MoltObject::none().bits(),
-                    } {
-                        let target_bits = molt_dict_keys_attached_body(_py, dict_bits);
-                        if obj_from_bits(target_bits).is_none() {
-                            return MoltObject::none().bits();
-                        }
-                        let result = alloc_hash_iterator(_py, target_bits, false);
-                        dec_ref_bits(_py, target_bits);
-                        return result;
+                    if let Some(iterator) =
+                        try_hash_iterator(_py, iter_bits, IterDirection::Forward)
+                    {
+                        return iterator;
                     }
                     if type_id == TYPE_ID_GENERATOR {
                         inc_ref_bits(_py, iter_bits);
@@ -977,9 +961,6 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                             }
                             return MoltObject::from_ptr(iter_ptr).bits();
                         }
-                    }
-                    if hash_iterator_target(ptr).is_some() {
-                        return alloc_hash_iterator(_py, iter_bits, false);
                     }
                     if type_id == TYPE_ID_LIST
                         || type_id == TYPE_ID_LIST_INT
@@ -1313,22 +1294,6 @@ enum HashIteratorKind {
 }
 
 impl HashIteratorKind {
-    fn new(type_id: u32, reverse: bool) -> Self {
-        let projection = match type_id {
-            TYPE_ID_DICT | TYPE_ID_DICT_KEYS_VIEW => DictionaryViewKind::Keys,
-            TYPE_ID_DICT_VALUES_VIEW => DictionaryViewKind::Values,
-            TYPE_ID_DICT_ITEMS_VIEW => DictionaryViewKind::Items,
-            TYPE_ID_SET | TYPE_ID_FROZENSET if !reverse => return Self::Set,
-            _ => unreachable!("unsupported hash iterator target and direction"),
-        };
-        if reverse {
-            Self::Reverse(projection)
-        } else {
-            Self::Forward(projection)
-        }
-    }
-
-    #[inline]
     fn is_reverse(self) -> bool {
         matches!(self, Self::Reverse(_))
     }
@@ -1388,26 +1353,73 @@ unsafe fn hash_iterator_kind(py: &PyToken<'_>, ptr: *mut u8) -> Option<HashItera
     }
 }
 
-unsafe fn hash_iterator_target(target: *mut u8) -> Option<*mut u8> {
-    unsafe {
-        match object_type_id(target) {
-            TYPE_ID_DICT | TYPE_ID_SET | TYPE_ID_FROZENSET => Some(target),
-            TYPE_ID_DICT_KEYS_VIEW | TYPE_ID_DICT_VALUES_VIEW | TYPE_ID_DICT_ITEMS_VIEW => {
-                obj_from_bits(dict_view_dict_bits(target)).as_ptr()
-            }
-            _ => None,
+enum IterDirection {
+    Forward,
+    Reverse,
+}
+
+enum HashIteratorTarget {
+    Set(*mut u8),
+    Dictionary(*mut u8, DictionaryViewKind),
+}
+
+impl HashIteratorTarget {
+    // The same projection supplies both the iterator class and the storage it walks.
+    unsafe fn resolve(target: *mut u8) -> Option<Self> {
+        use DictionaryViewKind::{Items, Keys, Values};
+        unsafe {
+            let projection = match object_type_id(target) {
+                id if crate::is_dict_storage_type(id) => {
+                    return Some(Self::Dictionary(target, Keys));
+                }
+                TYPE_ID_SET | TYPE_ID_FROZENSET => return Some(Self::Set(target)),
+                TYPE_ID_DICT_KEYS_VIEW => Keys,
+                TYPE_ID_DICT_VALUES_VIEW => Values,
+                TYPE_ID_DICT_ITEMS_VIEW => Items,
+                _ => return None,
+            };
+            let storage = obj_from_bits(dict_view_dict_bits(target)).as_ptr()?;
+            Some(Self::Dictionary(storage, projection))
+        }
+    }
+
+    fn storage(&self) -> *mut u8 {
+        match self {
+            Self::Dictionary(ptr, _) | Self::Set(ptr) => *ptr,
         }
     }
 }
 
-unsafe fn alloc_hash_iterator(py: &PyToken<'_>, target_bits: u64, reverse: bool) -> u64 {
+unsafe fn try_hash_iterator(py: &PyToken<'_>, bits: u64, direction: IterDirection) -> Option<u64> {
+    unsafe {
+        let target_bits = match dict_read_backing_bits(py, bits) {
+            Ok(storage) => storage.unwrap_or(bits),
+            Err(()) => return Some(MoltObject::none().bits()),
+        };
+        let target = HashIteratorTarget::resolve(obj_from_bits(target_bits).as_ptr()?)?;
+        let kind = match (&target, direction) {
+            (HashIteratorTarget::Set(_), IterDirection::Reverse) => return None,
+            (HashIteratorTarget::Set(_), IterDirection::Forward) => HashIteratorKind::Set,
+            (HashIteratorTarget::Dictionary(_, view), IterDirection::Forward) => {
+                HashIteratorKind::Forward(*view)
+            }
+            (HashIteratorTarget::Dictionary(_, view), IterDirection::Reverse) => {
+                HashIteratorKind::Reverse(*view)
+            }
+        };
+        Some(alloc_hash_iterator(py, target_bits, target.storage(), kind))
+    }
+}
+
+unsafe fn alloc_hash_iterator(
+    py: &PyToken<'_>,
+    target_bits: u64,
+    storage: *mut u8,
+    kind: HashIteratorKind,
+) -> u64 {
     use DictionaryViewKind::{Items, Keys, Values};
     unsafe {
-        let target = obj_from_bits(target_bits)
-            .as_ptr()
-            .expect("live hash iterable");
-        let storage = hash_iterator_target(target).expect("hash iterable storage");
-        let kind = HashIteratorKind::new(object_type_id(target), reverse);
+        let reverse = kind.is_reverse();
         let expected = if kind == HashIteratorKind::Set {
             set_len(storage)
         } else {
@@ -1552,9 +1564,10 @@ unsafe fn hash_iterator_step<'a, 'py>(
         let Some(target) = obj_from_bits(iter_target_bits(ptr)).as_ptr() else {
             return Ok(None);
         };
-        let Some(storage) = hash_iterator_target(target) else {
+        let Some(target) = HashIteratorTarget::resolve(target) else {
             return Ok(None);
         };
+        let storage = target.storage();
         let set = kind == HashIteratorKind::Set;
         let reverse = kind.is_reverse();
         let len = if set {
@@ -1745,7 +1758,8 @@ pub(crate) extern "C" fn hash_iterator_length_hint(__context: u64, bits: u64) ->
             };
             let remaining = if let Some(target) = obj_from_bits(iter_target_bits(ptr))
                 .as_ptr()
-                .and_then(|target| hash_iterator_target(target))
+                .and_then(|target| HashIteratorTarget::resolve(target))
+                .map(|target| target.storage())
             {
                 let len = if kind == HashIteratorKind::Set {
                     set_len(target)

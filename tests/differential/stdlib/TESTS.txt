@@ -11,6 +11,7 @@ tests/differential/stdlib/_io_base_defaults.py
 tests/differential/stdlib/_io_provider_names.py
 tests/differential/stdlib/_opcode_basic.py
 tests/differential/stdlib/_weakref_proxy.py
+tests/differential/stdlib/abc_abstract_value_reads.py
 tests/differential/stdlib/abc_basic.py
 tests/differential/stdlib/abc_subclasshook_return_contract.py
 tests/differential/stdlib/abc_update_abstractmethods_intrinsic.py
@@ -255,6 +256,7 @@ tests/differential/stdlib/contextvars_task_propagation.py
 tests/differential/stdlib/copy_basic.py
 tests/differential/stdlib/copy_class_hook.py
 tests/differential/stdlib/copy_deep_nesting.py
+tests/differential/stdlib/copy_generic_alias.py
 tests/differential/stdlib/copy_protocol.py
 tests/differential/stdlib/copy_version_surface.py
 tests/differential/stdlib/copyreg_basic.py
@@ -1495,6 +1497,7 @@ tests/differential/stdlib/lzma_basic.py
 tests/differential/stdlib/mailbox_basic.py
 tests/differential/stdlib/marshal_basic.py
 tests/differential/stdlib/marshal_edge_cases.py
+tests/differential/stdlib/marshal_frozendict.py
 tests/differential/stdlib/marshal_version_basic.py
 tests/differential/stdlib/marshal_wire_format.py
 tests/differential/stdlib/math_basic_more.py

@@ -2546,6 +2546,8 @@ def observe_farm_service(
 ) -> tuple[bool, dict | None]:
     """Read the Linux cgroup's lifetime and the terminal receipt in one trip."""
     unit = shlex.quote(farm_service(stage))
+    worker_log = shlex.quote(str(PurePosixPath(stage) / "worker.log"))
+    executor_log = shlex.quote(str(PurePosixPath(stage) / "landing/run.log"))
     marker = shlex.quote(transport.remote_path(TERMINAL_RECORD))
     fence, close = "", ""
     if fence_nonce is not None:
@@ -2582,6 +2584,13 @@ while :; do
  waited=$((waited+1))
 done
 printf '%s\\n' "$state"
+# Only the last complete admission line is current. Never stream arbitrary
+# gate output, scan the run log, or reuse a notice from a prior phase.
+log={worker_log}
+if test -e {executor_log}; then log={executor_log}; fi
+if test -r "$log"; then
+    LC_ALL=C tail -c 4096 "$log" 2>/dev/null | tail -n 1 | LC_ALL=C grep -E '^(farm wait: |host-work: .* waits for )' || :
+fi
 """,
         timeout=60 + wait_s,
     )
@@ -2598,6 +2607,8 @@ printf '%s\\n' "$state"
         "refreshing",
         "maintenance",
     }:
+        if body.strip():
+            print(f"trunk-loop: {farm_service(stage)} {body.strip()}", flush=True)
         return True, None
     raise ValueError(f"farm service observation omitted its state: {state!r}")
 
@@ -4086,14 +4097,7 @@ def require_worker_capacity(
                 # A peer may still be publishing its intent, or running an
                 # older controller. Never substitute our own build for it.
                 try:
-                    marker, amount = lock.read_text(encoding="ascii").splitlines()
-                    _, pid, fd = marker.split()
-                    if (
-                        not lock.samefile(f"/proc/{int(pid)}/fd/{int(fd)}")
-                        or int(amount) <= 0
-                    ):
-                        raise ValueError("unbound slot")
-                    peers += int(amount)
+                    peers += _worker_marker(lock)[2]
                 except (OSError, ValueError):
                     peers += host.proof_build_gb * 1024**3 + scratch_budget_bytes(env)
             else:
@@ -4327,6 +4331,21 @@ RUN_LOCK = "trunk-worker.run.lock"
 POSTSUBMIT_RUN_LOCK = "trunk-worker.postsubmit.lock"
 
 
+class WorkerAdmission(NamedTuple):
+    work_dir: Path
+    minimum_memory: int
+    commitment: int
+
+
+def _worker_marker(path: Path) -> tuple[cross_run.FarmPurpose, int, int]:
+    """Only the PID and descriptor that still refer to this lock can name it."""
+    header, amount = path.read_text(encoding="ascii").splitlines()
+    intent, pid, fd = header.split()
+    if not path.samefile(f"/proc/{int(pid)}/fd/{int(fd)}") or int(amount) <= 0:
+        raise ValueError("unbound slot")
+    return authorities().FarmPurpose(intent), int(pid), int(amount)
+
+
 class WorkerSlot(NamedTuple):
     """A service lifetime lock and optionally a numbered build grant."""
 
@@ -4343,6 +4362,7 @@ def _acquire_worker_slot(
     numbered: bool,
     cost_seconds: int = 0,
     retire_idle: Callable[[int], None] = lambda _index: None,
+    admission: WorkerAdmission | None = None,
 ) -> WorkerSlot:
     """Take one of the host's worker locks, waiting for a free one.
 
@@ -4362,7 +4382,12 @@ def _acquire_worker_slot(
         _release_file_lock,
         _try_acquire_file_lock,
     )
-    from molt.host_capacity import _drop_ticket, _first_in_line, _take_ticket
+    from molt.host_capacity import (
+        _drop_ticket,
+        _take_ticket,
+        development_window,
+        preceding_ticket,
+    )
 
     deadline = time.monotonic() + WORKER_SLOT_WAIT_S
     if not numbered:
@@ -4390,21 +4415,79 @@ def _acquire_worker_slot(
         queue,
         purpose.slot_rank,
         arrival_ns=arrival_ns,
-        cost_seconds=min(cost_seconds, int(ORPHANED_RUN_AGE.total_seconds())),
+        # A comparison must not lose its priority to a shorter product
+        # while its other arm holds a slot. Arrival still provides aging.
+        cost_seconds=0
+        if purpose is authorities().FarmPurpose.PRECHECK
+        else min(cost_seconds, int(ORPHANED_RUN_AGE.total_seconds())),
     )
+
+    def claim() -> WorkerSlot | str:
+        # Serialize the check and publication with both competing workers
+        # and the first gate lease. Never retain a slot on a refusal.
+        window = (
+            development_window(
+                admission.work_dir, purpose.work_class, admission.minimum_memory
+            )
+            if admission is not None and not purpose.integration
+            else contextlib.nullcontext()
+        )
+        with window as refusal:
+            if refusal is not None:
+                return refusal
+            free = None
+            blockers = []
+            for index, path in enumerate(locks):
+                probe = _try_acquire_file_lock(path)
+                if probe is not None:
+                    _release_file_lock(probe)
+                    if free is None:
+                        free = index
+                    continue
+                try:
+                    peer, pid, _ = _worker_marker(path)
+                except (OSError, ValueError):
+                    blockers.append(f"{path.name} (unidentified holder)")
+                    if admission is not None and not purpose.integration:
+                        return blockers[-1]
+                else:
+                    blockers.append(f"{path.name} ({peer.value} pid {pid})")
+                    if admission is not None and purpose.work_class.conflicts_with(
+                        peer.work_class
+                    ):
+                        return blockers[-1]
+            if free is None:
+                return ", ".join(blockers)
+            handle = _try_acquire_file_lock(locks[free])
+            if handle is None:
+                return f"{locks[free].name} changed hands"
+            try:
+                if admission is not None:
+                    marker = f"{purpose.value} {os.getpid()} {handle.file.fileno()}\n{admission.commitment}\n"
+                    handle.file.truncate(0)
+                    handle.file.write(marker.encode("ascii"))
+                    handle.file.flush()
+                return WorkerSlot(handle, free)
+            except BaseException:
+                _release_file_lock(handle)
+                raise
+
     try:
+        previous = None
         while True:
-            if _first_in_line(queue, ticket):
-                for index, path in enumerate(locks):
-                    handle = _try_acquire_file_lock(path)
-                    if handle is None:
-                        continue
-                    try:
-                        retire_idle(index)
-                    except BaseException:
-                        _release_file_lock(handle)
-                        raise
-                    return WorkerSlot(handle, index)
+            earlier = preceding_ticket(queue, ticket)
+            result = claim() if earlier is None else f"earlier ticket {earlier.name}"
+            if isinstance(result, WorkerSlot):
+                try:
+                    assert result.index is not None
+                    retire_idle(result.index)
+                except BaseException:
+                    _release_file_lock(result.lock)
+                    raise
+                return result
+            if result != previous:
+                print(f"farm wait: {queue} for {result}", flush=True)
+                previous = result
             if time.monotonic() >= deadline:
                 raise FileLockTimeout(
                     f"no free trunk worker slot among {len(locks)} "
@@ -4634,9 +4717,21 @@ def worker(record_path: Path) -> int:
         # A work estimate is optional. Only the ticket owner assigns the
         # priority of a request with no measured or declared duration.
         cost_seconds = record.get("cost_seconds", 0)
+        worker_admission = None
+        if inherited_slot and demand.shared:
+            from molt.disk_capacity import scratch_budget_bytes
+
+            placement = record.get("placement") or {}
+            projected = placement.get("candidates", {}).get(host.name, {})
+            worker_admission = WorkerAdmission(
+                host_capacity.host_work_dir(Path(record["checkout"]), env),
+                projected.get("minimum_memory", 0),
+                demand.backing_bytes(host) + scratch_budget_bytes(env),
+            )
         slot = _acquire_worker_slot(
             stage.parent,
             worker_slot_locks(host),
+            admission=worker_admission,
             numbered=demand.shared or not inherited_slot,
             cost_seconds=cost_seconds,
             purpose=purpose,
@@ -4662,17 +4757,6 @@ def worker(record_path: Path) -> int:
         atexit.register(release_host_lock)
         if inherited_slot:
             retain_linux_slot(stage, lock)
-            if slot.index is not None:
-                # The next holder may be a controller that does not write
-                # its purpose. Bind this hint to our live descriptor.
-                marker = f"{purpose.value} {os.getpid()} {lock.file.fileno()}\n"
-                from molt.disk_capacity import scratch_budget_bytes
-
-                # Keep the descriptor-bound purpose on the first line.
-                commitment = demand.backing_bytes(host) + scratch_budget_bytes(env)
-                marker += f"{commitment}\n"
-                lock.file.truncate(0)
-                lock.file.write(marker.encode("ascii"))
             write_json(stage / "worker-slot.json", slot.index)
             if slot.index is not None and host.slot_image_bytes is not None:
                 workspace = place_slot_outputs(

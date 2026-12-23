@@ -1046,6 +1046,7 @@ def render_python_builtin_callables_rs(data: dict) -> str:
             "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
             "pub struct PythonBuiltinCallableSpec {\n",
             "    pub python_name: &'static str,\n",
+            "    pub since_minor: i64,\n",
             "    pub python_module: &'static str,\n",
             "    pub runtime: crate::runtime_fn_generated::RuntimeFn,\n",
             "}\n\n",
@@ -1091,6 +1092,7 @@ def render_python_builtin_callables_rs(data: dict) -> str:
             [
                 "    PythonBuiltinCallableSpec {\n",
                 f'        python_name: "{entry["python_name"]}",\n',
+                f"        since_minor: {entry['since_minor']},\n",
                 f"        python_module: {_rust_str_lit(entry['python_module'])},\n",
                 f"        runtime: crate::runtime_fn_generated::RuntimeFn::{runtime},\n",
                 "    },\n",
@@ -1407,6 +1409,7 @@ def render_class_signatures_runtime(signatures: list) -> str:
 
 
 def _python_builtin_global_callables(data: dict) -> list[dict]:
+    from tools.public_objects import load_public_objects
     from molt.builtin_callables import (  # noqa: PLC0415
         BUILTIN_FUNC_SPECS,
         BuiltinBindingPolicy,
@@ -1419,6 +1422,7 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
         if "runtime_name" in entry and "callable_arity" in entry
     }
     entries: list[dict] = []
+    identities = load_public_objects()
     for python_name, spec in BUILTIN_FUNC_SPECS.items():
         if spec.bind_kind is not None and not isinstance(
             spec.bind_kind, BuiltinBindingPolicy
@@ -1448,7 +1452,7 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
             )
         if (
             python_name.startswith("_")
-            and python_name not in {"__import__", "__build_class__"}
+            and python_name not in {"__import__", "__lazy_import__", "__build_class__"}
         ) or python_name.startswith("molt_"):
             raise ValueError(
                 f"private runtime spelling {python_name!r} is not a Python builtin; "
@@ -1485,6 +1489,7 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
                 "runtime_name": spec.runtime,
                 "arity": arity,
                 "posonly_params": list(spec.params),
+                "since_minor": identities[spec.runtime].min_python_minor,
                 "pos_or_kw_params": list(spec.pos_or_kw_params),
                 "kwonly_params": list(spec.kwonly_params),
                 "vararg": spec.vararg,
@@ -1737,6 +1742,7 @@ def render_runtime_callables_rs(data: dict) -> str:
             "    pub(crate) text_signature: Option<&'static str>,\n",
             "    pub(crate) runtime_name: &'static str,\n",
             "    pub(crate) arity: u64,\n",
+            "    pub(crate) since_minor: i64,\n",
             "    pub(crate) posonly_params: &'static [&'static str],\n",
             "    pub(crate) pos_or_kw_params: &'static [&'static str],\n",
             "    pub(crate) kwonly_params: &'static [&'static str],\n",
@@ -1765,6 +1771,7 @@ def render_runtime_callables_rs(data: dict) -> str:
                 f"            text_signature: {_rust_optional_str(entry['text_signature'])},\n",
                 f'            runtime_name: "{entry["runtime_name"]}",\n',
                 f"            arity: {entry['arity']},\n",
+                f"            since_minor: {entry['since_minor']},\n",
                 f"            posonly_params: {_rust_str_slice(entry['posonly_params'])},\n",
                 f"            pos_or_kw_params: {_rust_str_slice(entry['pos_or_kw_params'])},\n",
                 f"            kwonly_params: {_rust_str_slice(entry['kwonly_params'])},\n",

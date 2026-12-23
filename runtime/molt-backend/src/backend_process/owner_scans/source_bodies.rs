@@ -138,8 +138,14 @@ impl OwnerSession {
                     .map(|(site, symbol)| (*site, symbol.as_str()))
                     .collect();
                 let deletes = initializers::own_namespace_deletes(&row.context)?;
-                let input_context =
-                    initializers::lowering_input(&row.context, &code_symbols, imports, &deletes);
+                // No initializer executes in a callable-only publication.
+                let input_context = initializers::lowering_input(
+                    &row.context,
+                    &code_symbols,
+                    imports,
+                    None,
+                    &deletes,
+                );
                 let bodies = lower_callable_bodies(program, &input_context);
                 let record =
                     store_body_record(store, &input.key, program, &bodies).map_err(|error| {

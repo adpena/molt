@@ -488,8 +488,16 @@ class Host:
         return f"{self.user}@{self.hostname}"
 
 
+# How long ssh itself waits for a connection. A caller's own deadline on an
+# ssh command must be longer, or it reports a slow connect as an absent host.
+SSH_CONNECT_TIMEOUT_S = 15
+
+
 def ssh_options(
-    host: Host, *, connect_timeout: int = 15, port_flag: str = "-p"
+    host: Host,
+    *,
+    connect_timeout: int = SSH_CONNECT_TIMEOUT_S,
+    port_flag: str = "-p",
 ) -> list[str]:
     """The one spelling of a host's SSH connection options, for ssh (``-p``)
     and scp (``-P``)."""

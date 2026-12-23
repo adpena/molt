@@ -1828,7 +1828,7 @@ def _scratch_inventory(path: Path, deadline: float) -> _ScratchInventory:
     idleness. Never use a partial walk to authorize its retirement. Payload
     bytes are not read; symlinks are observed but not followed.
     """
-    from molt.memory_guard_paths import STATE_DIRNAME
+    from molt.memory_guard_paths import ACTIVE_DIRNAME, STATE_DIRNAME
 
     newest = path.lstat().st_mtime
     size = 0
@@ -1839,8 +1839,9 @@ def _scratch_inventory(path: Path, deadline: float) -> _ScratchInventory:
         if time.monotonic() >= deadline:
             raise TimeoutError("scratch inventory budget exhausted")
         directory = stack.pop()
-        if directory.name == "active" and directory.parent.name == STATE_DIRNAME:
-            markers.append(directory)
+        if directory.name == STATE_DIRNAME:
+            # A sealed active path is a file, so it never reaches the stack.
+            markers.append(directory / ACTIVE_DIRNAME)
         with os.scandir(directory) as entries:
             for entry in entries:
                 if time.monotonic() >= deadline:

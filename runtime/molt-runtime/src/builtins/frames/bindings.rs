@@ -427,6 +427,23 @@ pub(super) fn inspection_bindings(
     alloc_payload(py, code_bits, count, state, 0)
 }
 
+/// A traceback from a delayed operation owns its frozen location. It
+/// retains no reference to the activation that created the binding.
+pub(super) fn frozen_location_payload(
+    py: &PyToken<'_>,
+    code: u64,
+    location: LocationId,
+) -> Result<u64, ObserveError> {
+    let payload = inspection_bindings(py, code, false)?;
+    let ptr = obj_from_bits(payload)
+        .as_ptr()
+        .expect("allocated frame bindings");
+    unsafe {
+        *word(ptr, FrameBindingField::LocationFrozen) = location.word();
+    }
+    Ok(payload)
+}
+
 /// The payload of the Python frame `index` records above the outermost.
 #[cfg(test)]
 pub(crate) fn frame_bindings_observe(py: &PyToken<'_>, index: usize) -> Result<u64, ObserveError> {

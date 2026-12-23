@@ -5227,8 +5227,7 @@ mod tests {
                     5 => {
                         assert!(crate::object::ops_dict::dict_update_apply(
                             _py,
-                            bits,
-                            crate::object::ops_dict::dict_update_set_in_place,
+                            crate::DictUpdateTarget::Storage(bits),
                             MoltObject::from_ptr(atomic_dict).bits(),
                         ));
                     }

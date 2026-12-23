@@ -141,7 +141,7 @@ flags = [
   ["immortal"],
   ["finalizer_ran"],
   ["interned"],
-  ["frozen_layout_map"],
+  ["frozen_dict_storage"],
   ["contains_refs"],
   ["raw_alloc"],
   ["scoped"],
@@ -181,7 +181,7 @@ reference_flag_bit = 7
 long_digit_bits = 15
 reference_limit = 2147483646
 versions = { BinaryNumbers = 2, SharedReferences = 3, CompactAscii = 4, Slice = 5, FrozenDict = 6 }
-defaults_by_python_minor = { "12" = "CompactAscii", "13" = "CompactAscii", "14" = "Slice", "15" = "Slice" }
+defaults_by_python_minor = { "12" = "CompactAscii", "13" = "CompactAscii", "14" = "Slice", "15" = "FrozenDict" }
 
 [marshal_wire.tags]
 Null = "0"
@@ -315,6 +315,15 @@ doc = "Error policy selected by the public C API boundary, never inferred from\n
 variants = [
   { name = "Propagate", value = 0 },
   { name = "PySysGetObject", value = 1 },
+]
+
+[cpython_hook_enums.DictResolve]
+representation = "u8"
+doc = "Admission for dictionary storage. Only Mutable admits writes. MergeSource requires native iteration."
+variants = [
+  { name = "Mutable", value = 0 },
+  { name = "MergeSource", value = 1 },
+  { name = "ReadOnly", value = 2 },
 ]
 
 [cpython_hook_enums.DictHashSource]
@@ -864,7 +873,7 @@ callbacks = [
   { name = "type_runtime_slots", args = [["type_ptr", "*mut crate::abi_types::PyTypeObject"]], result = "bool", doc = "Exact runtime-owned external static slot storage. No name/flag inference." },
   { name = "alloc_dict", args = [], result = "u64", doc = "Allocate an empty dict. Returns handle bits." },
   { name = "mappingproxy_new", args = [["", "u64"]], result = "OwnedHandleResult", doc = "Construct the canonical runtime mappingproxy; mapping is borrowed." },
-  { name = "dict_resolve", args = [["bits", "u64"], ["merge_source", "u8"]], result = "BorrowedHandleResult", doc = "Resolve borrowed exact backing storage for dicts and managed dict subtypes.\nMissing means not a dict (or, with merge_source=1, overridden __iter__).\nError preserves the original lazy-backing allocation/storage exception." },
+  { name = "dict_resolve", args = [["bits", "u64"], ["mode", "DictResolve"]], result = "BorrowedHandleResult", doc = "Resolve borrowed dictionary storage under the requested access mode.\nMissing means an inadmissible receiver or overridden iteration for MergeSource.\nError preserves the original lazy-backing allocation/storage exception." },
   { name = "dict_mutate", args = [["dict_bits", "u64"], ["key_bits", "u64"], ["val_bits", "u64"], ["delete", "u8"], ["publish", "Option<DictPublishCallback>"], ["context", "*mut std::ffi::c_void"]], result = "std::os::raw::c_int", doc = "Set/delete through the canonical deferred dictionary transaction. The\noptional callback publishes derived native facts after storage commit\nand before displaced key/value ownership can run Python finalizers.\nReturn 0 on success, 1 for absent deletion, or -1 with an exception." },
   { name = "dict_get", args = [["dict_bits", "u64"], ["key_bits", "u64"], ["hash_source", "DictHashSource"], ["hash", "i64"]], result = "BorrowedHandleResult", doc = "Look up a key in admitted backing storage. Compute invokes its hash\nprotocol once; Supplied bypasses hashing and hashability checks. Equality\nfailures retain their original error; an absent key returns Missing." },
   { name = "dict_pop", args = [["dict_bits", "u64"], ["key_bits", "u64"]], result = "OwnedHandleResult", doc = "Remove one key with one lookup; transfer its owned value or Missing." },
@@ -1495,7 +1504,7 @@ retired = [16]
 tags = [
   ["Int", 1, "int"], ["Float", 2, "float"], ["Bool", 3, "bool"],
   ["Str", 5, "str"], ["Bytes", 6, "bytes"], ["ByteArray", 7, "bytearray"],
-  ["List", 8, "list"], ["Tuple", 9, "tuple"], ["Dict", 10, "dict"],
+  ["List", 8, "list"], ["Tuple", 9, "tuple"], ["Dict", 10, "dict"], ["FrozenDict", 20, "frozendict"],
   ["Set", 17, "set"], ["FrozenSet", 18, "frozenset"], ["Range", 11, "range"],
   ["Slice", 12, "slice"], ["MemoryView", 15, "memoryview"],
   ["Object", 100, "object"], ["Type", 101, "type"],
@@ -1736,7 +1745,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "6dd1aeca2c8ba948"
+fingerprint = "39e5319d0bbbc345"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -5776,6 +5785,38 @@ callable_dispatch = "trampoline"
 [[import]]
 name = "importlib_prepare_fromlist"
 type = 4
+
+[[import]]
+name = "importlib_lazy_statement"
+type = 10
+
+[[import]]
+name = "importlib_lazy_import"
+boxed_call = true
+type = 10
+runtime_name = "molt_importlib_lazy_import"
+callable_arity = 5
+callable_dispatch = "trampoline"
+
+[[import]]
+name = "lazy_import_resolve"
+boxed_call = true
+type = 2
+runtime_name = "molt_lazy_import_resolve"
+callable_arity = 1
+callable_dispatch = "trampoline"
+
+[[import]]
+name = "sys_get_lazy_imports_filter"
+type = 0
+
+[[import]]
+name = "sys_set_lazy_imports_filter"
+type = 2
+
+[[import]]
+name = "sys_lazy_modules"
+type = 0
 
 [[import]]
 name = "importlib_import_statement"
@@ -11372,6 +11413,10 @@ path = "crate::object::ops_arith::native_slots::dict_ror_slot"
 name = "dict_setdefault_method"
 
 [[runtime_callable]]
+name = "dict_sizeof_method"
+path = "crate::builtins::containers::dict_sizeof_method"
+
+[[runtime_callable]]
 name = "dict_update_method"
 
 [[runtime_callable]]
@@ -11478,6 +11523,26 @@ name = "float_truediv_slot"
 path = "crate::object::ops_arith::native_slots::float_truediv_slot"
 
 [[runtime_callable]]
+name = "frozendict_copy_method"
+path = "crate::builtins::containers::frozendict_copy_method"
+
+[[runtime_callable]]
+name = "frozendict_fromkeys_method"
+path = "crate::builtins::containers::frozendict_fromkeys_method"
+
+[[runtime_callable]]
+name = "frozendict_getnewargs_method"
+path = "crate::builtins::containers::frozendict_getnewargs_method"
+
+[[runtime_callable]]
+name = "frozendict_hash_slot"
+path = "crate::builtins::containers::frozendict_hash_slot"
+
+[[runtime_callable]]
+name = "frozendict_new"
+path = "crate::builtins::types::native_constructors::frozendict_new"
+
+[[runtime_callable]]
 name = "frozenset_new"
 path = "crate::builtins::types::native_constructors::frozenset_new"
 
@@ -11488,6 +11553,10 @@ path = "crate::builtins::types::native_constructors::function_new"
 [[runtime_callable]]
 name = "generic_alias_instancecheck"
 path = "crate::builtins::types::descriptor_objects::generic_alias_instancecheck"
+
+[[runtime_callable]]
+name = "molt_lazy_import_resolve"
+path = "crate::molt_lazy_import_resolve"
 
 [[runtime_callable]]
 name = "generic_alias_subclasscheck"
@@ -14159,6 +14228,30 @@ path = "crate::builtins::methods::numeric::float_richcompare_lt"
 [[runtime_callable]]
 name = "float_richcompare_ne"
 path = "crate::builtins::methods::numeric::float_richcompare_ne"
+
+[[runtime_callable]]
+name = "frozendict_richcompare_eq"
+path = "crate::builtins::containers::frozendict_richcompare_eq"
+
+[[runtime_callable]]
+name = "frozendict_richcompare_ge"
+path = "crate::builtins::containers::frozendict_richcompare_ge"
+
+[[runtime_callable]]
+name = "frozendict_richcompare_gt"
+path = "crate::builtins::containers::frozendict_richcompare_gt"
+
+[[runtime_callable]]
+name = "frozendict_richcompare_le"
+path = "crate::builtins::containers::frozendict_richcompare_le"
+
+[[runtime_callable]]
+name = "frozendict_richcompare_lt"
+path = "crate::builtins::containers::frozendict_richcompare_lt"
+
+[[runtime_callable]]
+name = "frozendict_richcompare_ne"
+path = "crate::builtins::containers::frozendict_richcompare_ne"
 
 [[runtime_callable]]
 name = "frozenset_richcompare_eq"

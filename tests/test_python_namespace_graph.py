@@ -239,6 +239,30 @@ def test_frame_locals_writes_are_namespace_rows(source: str, rows: int) -> None:
     assert all(write.module is None and write.name is None for write in found)
 
 
+@pytest.mark.parametrize(
+    ("source", "rows"),
+    [
+        # The class of a code object is all that a one-argument type call reads.
+        ("def f(): pass\nCodeType = type(f.__code__)\n", 0),
+        ("def f(g):\n    return type(getattr(g, '__code__'))\n", 0),
+        # Another callee may keep the code object or run it.
+        ("def f(g, type):\n    return type(g.__code__)\n", 1),
+        ("type = sink\ndef f(g):\n    return type(g.__code__)\n", 1),
+        ("def f(g):\n    return type(g.__code__, (), {})\n", 1),
+        # A store rebinds the code, whatever the assigned value is.
+        ("def f(g, code):\n    g.__code__ = code\n", 1),
+        ("def f(g, code):\n    setattr(g, '__code__', code)\n", 1),
+    ],
+)
+def test_reading_the_class_of_a_code_object_rebinds_no_code(
+    source: str, rows: int
+) -> None:
+    from tests.namespace_summary_test_support import rust_namespace_summary
+
+    summary = rust_namespace_summary(source, target_python=(3, 15))
+    assert [write.construct for write in summary.foreign_writes].count("code") == rows
+
+
 def test_name_universe_keeps_module_scope_names_only() -> None:
     from molt.cli.syntax_facts import default_syntax_facts_table
 

@@ -159,3 +159,47 @@ pub unsafe extern "C" fn molt_importlib_import_statement(
         level_bits,
     )
 }
+#[unsafe(export_name = "molt_importlib_lazy_import__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_importlib_lazy_import(
+    __context: u64,
+    name: u64,
+    globals: u64,
+    locals: u64,
+    fromlist: u64,
+    level: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_importlib_lazy_import,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_importlib_lazy_import_attached_body(_py, name, globals, locals, fromlist, level)
+}
+#[unsafe(export_name = "molt_importlib_lazy_statement__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_importlib_lazy_statement(
+    __context: u64,
+    name: u64,
+    globals: u64,
+    locals: u64,
+    fromlist: u64,
+    level: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_importlib_lazy_statement,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_importlib_lazy_statement_attached_body(_py, name, globals, locals, fromlist, level)
+}
+#[unsafe(export_name = "molt_lazy_import_resolve__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_lazy_import_resolve(__context: u64, declaration: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_lazy_import_resolve,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_lazy_import_resolve_attached_body(_py, declaration)
+}
