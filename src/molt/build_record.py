@@ -363,30 +363,34 @@ def after_record(work: Callable[[], None]) -> None:
 
 
 @contextmanager
-def holding_changes() -> Generator[Callable[[], None]]:
-    """Hold `after_record` work for one recording.
+def holding_changes() -> Generator[None]:
+    """Hold `after_record` work for one recording, and run it on exit.
 
-    The record's writer calls the yielded release once the record is written
-    or given up. Leaving the scope releases what remains, so held work always
-    runs, once, in the order it arrived.
+    The held work belongs to this scope. The record's writer leaves the scope
+    once the record is written or given up. Each item then runs once, in the
+    order it arrived. An error in one item does not stop the others: the first
+    error is raised after the last item. An interrupt stops at once.
     """
     global _HELD
+    held: list[Callable[[], None]] = []
     with _HELD_LOCK:
         if _HELD is not None:
             raise RuntimeError("a recording already holds file changes")
-        _HELD = []
-
-    def release() -> None:
-        global _HELD
-        with _HELD_LOCK:
-            held, _HELD = _HELD or (), None
-        for work in held:
-            work()
-
+        _HELD = held
     try:
-        yield release
+        yield
     finally:
-        release()
+        with _HELD_LOCK:
+            _HELD = None
+        first: Exception | None = None
+        for work in held:
+            try:
+                work()
+            except Exception as error:
+                if first is None:
+                    first = error
+        if first is not None:
+            raise first
 
 
 def report_python_startup() -> None:

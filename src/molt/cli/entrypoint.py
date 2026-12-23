@@ -48,9 +48,10 @@ def _build(request: BuildRequest) -> int:
     frontend and backend imports. The lookup happens per call, so a test that
     patches ``build_command.build`` reaches this path.
 
-    The cache budget reads and touches maintenance state the build read, so it
-    runs through ``after_record``: after this build's record, or at once for a
-    build that records nothing.
+    The cache budget's scheduler reads the checkout's controller record and
+    then touches it. Inside a recording that read is an observed input, so the
+    budget runs through ``after_record``: after this build's record is written
+    or given up, or at once for a build that records nothing.
     """
     from molt import build_record
     from molt.cli import build_command
