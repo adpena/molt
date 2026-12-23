@@ -1593,12 +1593,12 @@ This avoids rewalking a Python body or requesting a second lowering pass.
 
 #### Sheet: constants are image data (2026-12-23; for a fresh critic, no code)
 
-This replaces the first form of the sheet (66fc027326), which built each pool at its first read. That was an interim
-design.
+Second form. A critic read 7b39554597 and asked for twelve changes; this text has them.
 
 **End state.** A constant is an object the compiler writes into the object file. Loading it is an address. No code
-builds it, no cell guards it and no slot holds it. This holds for `str`, `bytes`, wide `int`, `float`, `complex` and
-every tuple of constants, in library and user code, on every backend. It is stage B of
+builds it, no cell guards it and no slot holds it. This holds for `str`, `bytes`, wide `int`, `float`, `complex`,
+constant slices, and every tuple and frozenset of constants, in library and user code, on every backend. The canonical
+objects (the empty `str`, the Latin-1 characters, the empty tuple) are among them, one of each for the process. It is stage B of
 [call_anatomy.md 4.9](foundation/call_anatomy.md) (HF-856, first slice of HF-673), and this sheet is its design.
 
 **Refuted if**, with every source wired, a program still runs one instruction to build a constant, or if the image costs
@@ -1615,38 +1615,56 @@ No other program can reuse that function.
 | Bootstrap share of that, callees included | 20.1 M / 13.3 M (weak) |
 
 The last row is weak: callgrind gives some functions of these runs many times the program total, and I did not trace why.
-It also counts start-up work that is not constants.
+Its difference, 6.8 M, is the most the tuple constants of the wide program can cost. The other 10.7 M of the 17.5 M gap
+has no owner yet. **So the first step is to split both starts by phase.** If constants are not among the largest rows, the
+order of this work changes.
 
 **Why it can be data.** The header is 16 bytes: type number, count, flags, size class, auxiliary kind. It holds no
 pointer. The immortal count exists. A `str` keeps its text inline.
 
+**First, one of each per process.** Three facts of today make a shared object wrong, and they change before any image:
+
+1. *Hash secret.* `RuntimeState` owns `hash_secret`, and each isolate draws its own, while a `str` keeps its hash in the
+   object. A shared string would carry one isolate's hash into the dictionaries of another. The secret becomes one per
+   process, drawn once.
+2. *Canonical objects.* Each `RuntimeState` has its own slots for them. They become image objects, and the slots go.
+3. *Wide `int`.* Its digits sit in a Rust `BigInt`, in memory of its own. It gets a layout with the digits inline.
+
 **Design.**
 
 1. **One emitter.** `molt-codegen-abi` turns a constant into bytes plus the list of words that hold addresses. Its
-   layouts are the ones the runtime reads. Cranelift, LLVM and WASM write its result as a data object. No backend knows
-   a layout.
-2. **Symbols by content.** A `str`, `bytes` or number is named by its kind and payload digest, as the literal cell is
-   now. A tuple is named by its source and slot, since the slots above decide its identity.
-3. **Tuples.** A member is an immediate word or the address of another constant with the pointer tag added. The object is
-   immortal and not tracked by the collector: it can reach only constants.
-4. **Names.** Identifier-like strings must be the interned objects. The linker keeps one copy of each symbol. The
-   application object carries an index of them, with offsets from its own address. The intern pool reads that index before it
-   adds a string.
-5. **Hash.** The hash word starts empty and is filled at the first use, since the seed is chosen at run time. So the
-   data is writable.
-6. **Readers.** A Rust body takes the address. The Python front end takes no new line, so
-   `molt_module_constant(slot, index)` stays for its bodies. The registry row then holds the address of the source's
-   pool. That entry goes with the Python front end.
+   layouts are the ones the runtime reads. No backend knows a layout. For each kind, a test compares the emitted bytes with
+   an object the runtime builds; the link checks `HEADER_LAYOUT_FINGERPRINT`.
+2. **The link step writes the region.** A compiled module lists its constants by content and refers to them by symbol. The
+   link step knows every module of the image, so it writes one region: each `str`, `bytes` and number once, each tuple once
+   for its source and slot. No object format has to merge duplicates.
+3. **One relocation form.** An address word needs 16 tag bits, and Mach-O's chained fixups keep 8. So the region does not
+   use the formats' own pointers. It holds offsets from its base, with the tag, and a bitmap of the words to adjust. One
+   loop adds the base at load, on every format. A WASM main module has a fixed base and runs no loop; a side module runs it.
+4. **Names.** Identifier-like strings must be the interned objects. The region carries a sorted index of them, and the
+   intern pool reads it before it adds a string. A dev build links the library as an image of its own: its index comes
+   first, and the application's region does not repeat a name the library has.
+5. **Frozensets.** A table of numbers has a fixed order. A table of strings depends on the secret, so its order is known
+   only at run time: the image holds the members, and the table is ordered at the first use. This is the one kind with
+   work left at run time, and the refuting measurement counts it.
+6. **What may change on an image object.** The hash word, the side-cache and ASCII bits, and the header bit that says a C
+   view exists. Nothing else: the count is immortal, the collector does not track it, and teardown clears none of its bits.
+   Today the shutdown of the intern pool clears `INTERNED` on immortal strings it does not own. That goes.
+7. **Readers.** A Rust body takes the address. The Python front end takes no new line, so
+   `molt_module_constant(slot, index)` stays for its bodies, over a table of addresses in the region. **It ends in the
+   change that deletes the last body the Python front end lowers.**
 
 **Deleted, when every source is wired.** `source_constants` and `emit_tuple_constants`; the `constants` argument of
 `application_entries::build` and its branches; `molt_module_constants_install` and its slots; the literal cells,
-`molt_literal_cell_fill` and the test at every literal load.
+`molt_literal_cell_fill`, the test at every literal load, and `StringLiteralCellReady` with its readers; the canonical
+slots of `RuntimeState`.
 
 **Slices.** Each one is this mechanism with fewer sources wired.
 
-1. The emitter, the name index, and the tuple constants with their members. It empties the bootstrap.
-2. Every `str`, `bytes` and wide `int` literal. It deletes the cells.
-3. Code objects and other start-up data (HF-673).
+1. One secret and one set of canonical objects per process.
+2. The emitter, the region, the name index, and the tuple constants with their members. It empties the bootstrap.
+3. Every `str`, `bytes` and wide `int` literal. It deletes the cells.
+4. Frozensets, code objects and other start-up data (HF-673).
 
 **What must stay true.**
 
@@ -1654,27 +1672,26 @@ pointer. The immortal count exists. A `str` keeps its text inline.
   objects, and stage A already does it for literals.
 - *Collector.* CPython tracks a new tuple and untracks one that holds only atoms at a collection. A differential must
   show what `gc.is_tracked` and `gc.get_objects` print for a constant tuple on 3.15.2.
-- *Teardown.* Nothing frees image data. The pass that releases owners must skip it.
-- *C API.* An extension may read these objects. The view table is keyed by address, so it needs no change that I know of.
+- *Isolates.* A lookup with an image string must work in a second isolate that started with another state.
 
-**Open, and it can change step 3.** On Mach-O a linker writes pointers as chained fixups, which hold only 8 high bits
-beside the target. Our tag needs 16. ELF, COFF and WASM can hold the full word, as far as I know. I have tested none of them.
-
-**The experiment before the code.** One data object with a tuple that points at a string, both tagged, linked on each
-target and read by the runtime. Its second part counts the address words in the 388-module image, and the instructions the
-loader spends on them. *Prediction:* ELF and WASM pass; Mach-O fails with chained fixups and passes without them; the
-loader spends under 0.5 M instructions.
+**The experiment before slice 2.** One region with a tuple that points at a string, on ELF, Mach-O and WASM, read by the
+runtime in two isolates. Then the region of the 388-module program: its address words, the size of the bitmap against the
+format's own relocations, the loop's instructions, the page faults and the wall time of the start. *Prediction:* the loop
+runs under 0.5 M instructions; the region adds fewer than 200 page faults. **It refutes the design if wall time rises.**
 
 **Predictions, weakly held.**
 
-- Slice 1: the bootstrap falls to under 60 operations, whatever the program lists. Hello with 388 modules runs 5 to 9 M
-  fewer instructions.
-- Slice 1 saves 0.5 to 1.5 s of a 45 s second dev build. **It does not get that build under 40 s.** Discovery is the
+- Slice 2: the bootstrap falls to under 60 operations, whatever the program lists. Hello with 388 modules runs 3 to 6 M
+  fewer instructions; 6.8 M is the ceiling.
+- Slice 2 saves 0.5 to 1.5 s of a 45 s second dev build. **It does not get that build under 40 s.** Discovery is the
   row that can.
-- Slice 2: hello with 5 modules runs 1 to 3 M fewer instructions.
+- Slice 3: hello with 5 modules runs 1 to 3 M fewer instructions.
 
 **Rejected.** *Build at the first read* and *build in the initializer*: both keep code that builds a constant at run time,
-and slots to hold it.
+and slots to hold it. *The formats' own relocations*: Mach-O cannot hold the tag, and three forms would replace one.
+
+**Wider, for the same region.** Builtin classes, names, code objects and module tables are start-up data too (GraalVM's
+image heap). The phase split says whether they come before constants.
 
 **Proof.** Differentials against CPython 3.15.2 for identity: a default and a literal that share a tuple; two functions of
 one module; the same tuple in two modules; a module that runs again; two threads; an interned name against
