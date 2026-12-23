@@ -10696,6 +10696,38 @@ def test_exact_base_cache_replays_only_closed_observations(
     assert not gates._reuse_result(3, gate, None, runtime, [], target)
 
 
+def test_equal_failure_sets_require_the_same_observation_and_passing_statics() -> None:
+    from tools import landing_verdicts as admission, molt_dev_queue as queue
+    from tools.molt_dev_policy import FailureKind, MainFailure
+
+    def compare(gate: SelectedGate, output: str) -> admission.Decision:
+        failure = MainFailure(FailureKind.GATE, "check", gate)
+        key = admission.gate_key(gate)
+        before = admission.FailureId(FailureKind.GATE, key, "cell", "original")
+        after = admission.FailureId(FailureKind.GATE, key, "cell", output)
+        return admission.decide(
+            base="base",
+            verdict=queue.RedVerdict("base", (failure,), (before,)),
+            failed=(gate,),
+            uncovered=(),
+            absent={},
+            observations=(
+                admission.Unit(gate, "cell", frozenset({after}), frozenset()),
+            ),
+        )
+
+    trial = SelectedGate("check", ("lane-tool",))
+    equal = compare(trial, "original")
+    assert equal.outcome is admission.Outcome.LANDED
+    assert equal.red is not None and equal.red["change"] == "unchanged"
+    assert equal.red["candidate_failures"] == equal.red["base_failures"]
+    assert compare(trial, "different").outcome is admission.Outcome.REFUSED
+    assert (
+        compare(SelectedGate("check", ("python",)), "original").outcome
+        is admission.Outcome.REFUSED
+    )
+
+
 def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     tmp_path: Path,
 ) -> None:
@@ -10776,7 +10808,6 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
             observations=units,
         ).outcome
 
-    assert check((original,)) is admission.Outcome.LANDED
     remaining = (
         replace(
             original,
@@ -10818,23 +10849,15 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
         absent={},
         observations=observe("still_red", "failed", "boom/other"),
     )
-    assert equal.outcome is admission.Outcome.LANDED
-    assert equal.red is not None
-    assert equal.red["change"] == "unchanged"
-    assert equal.red["candidate_failures"] == equal.red["base_failures"]
-    notices = equal.red["diagnostic_changes"]
-    assert isinstance(notices, list)
-    assert len(notices) == 2 and notice in notices
-    assert any(
-        one in line and "red on both, diagnostic changed" in line for line in notices
-    )
+    assert equal.outcome is admission.Outcome.REFUSED
+    assert notice in equal.detail and one in equal.detail
     # Reverse the repair. A passing call has now failed on its original cell.
     from tools.molt_dev import Git
 
-    lost = admission._compare_observations(
+    added = admission._compare_observations(
         Git(tmp_path), "fixed", "base", {gate: gate}, fixed, (original,), (gate,)
     )
-    assert lost.outcome is admission.Outcome.REFUSED
+    assert added.outcome is admission.Outcome.REFUSED
     assert (
         check(observe("truncated", "passed", "value='2'/value='3'"))
         is admission.Outcome.UNDECIDED

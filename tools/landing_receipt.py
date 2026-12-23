@@ -90,6 +90,24 @@ class FailureChange(StrEnum):
     REDUCED = "reduced"
     UNCHANGED = "unchanged"
 
+    @classmethod
+    def compare(
+        cls, before: set[str], after: set[str], diagnostics: Sequence[str]
+    ) -> FailureChange:
+        if added := after - before:
+            raise ValueError(
+                "candidate adds a failure or changes its observation: "
+                + ", ".join(sorted(added)[:3])
+            )
+        if after != before:
+            return cls.REDUCED
+        if diagnostics:
+            raise ValueError(
+                "unchanged failures require matching diagnostics\n"
+                + "\n".join(diagnostics)
+            )
+        return cls.UNCHANGED
+
 
 def _red_refusal(red: object, expected_base: object) -> str | None:
     """Why a passed-on-red record does not admit, or None.
@@ -111,7 +129,8 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
         return "a passed-on-red receipt lists its failures as text"
     if not base:
         return "a passed-on-red receipt needs a red base"
-    if not _text_list(red.get("diagnostic_changes", [])):
+    diagnostics = red.get("diagnostic_changes", [])
+    if not _text_list(diagnostics):
         return "diagnostic changes must be a list of messages"
     retired = red.get("retired", {})
     if not isinstance(retired, Mapping) or not set(retired) <= set(base) - set(
@@ -131,10 +150,10 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
     before, after = set(base), set(candidate)
     if len(before) != len(base) or len(after) != len(candidate):
         return "failure identities must be unique"
-    new = sorted(after - before)
-    if new:
-        return f"failures the red base lacks: {', '.join(new[:3])}"
-    expected = FailureChange.UNCHANGED if after == before else FailureChange.REDUCED
+    try:
+        expected = FailureChange.compare(before, after, diagnostics)
+    except ValueError as error:
+        return str(error)
     if red.get("change") != expected:
         return "failure change disagrees with the recorded identities"
     return None

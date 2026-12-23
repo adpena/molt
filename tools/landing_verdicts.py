@@ -983,18 +983,14 @@ def decide(
         return Decision(Outcome.UNDECIDED, "an absent test also reported a failure")
     if stop := _incomplete_execution(remaining):
         return stop
-    base_ids = {f.identity() for f in before}
-    candidate_ids = {f.identity() for f in remaining}
-    if candidate_ids - base_ids:
-        return Decision(
-            Outcome.REFUSED, "candidate adds a failure or changes its observation"
-        )
+    base_ids = {f.receipt_key() for f in before}
+    candidate_ids = {f.receipt_key() for f in remaining}
     retired = {
         f.receipt_key(): asdict(ruling)
         for f in before
         if f.kind is FailureKind.TEST and (ruling := absent.get(f.subject)) is not None
     }
-    if any(
+    if candidate_ids <= base_ids and any(
         f.receipt_key() not in retired and not any(unit.covers(f) for unit in units)
         for f in before
     ):
@@ -1008,15 +1004,17 @@ def decide(
         for old in before
         if f.identity() == old.identity()
     )
+    try:
+        change = FailureChange.compare(base_ids, candidate_ids, changes)
+    except ValueError as error:
+        return Decision(Outcome.REFUSED, str(error))
     return Decision(
         Outcome.LANDED,
         red={
             "verdict_commit": base,
-            "change": FailureChange.UNCHANGED
-            if candidate_ids == base_ids
-            else FailureChange.REDUCED,
-            "base_failures": sorted({f.receipt_key() for f in before}),
-            "candidate_failures": sorted({f.receipt_key() for f in remaining}),
+            "change": change,
+            "base_failures": sorted(base_ids),
+            "candidate_failures": sorted(candidate_ids),
             **({"diagnostic_changes": changes} if changes else {}),
             **({"retired": retired} if retired else {}),
         },

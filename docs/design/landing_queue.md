@@ -352,12 +352,16 @@ audit. Its actual run on `5e37e16043` admitted all 44 gates, including
 postsubmit gate. A repair that passes its entire presubmit and fixes
 the recorded failure could be refused by an unrelated deferred gate.
 
-On 2026-12-23 the owner authorized landing on red main with an unchanged
-failure set. A complete comparison must preserve every existing pass or
-prove its retirement, and introduce no failing identity. Equal sets and
-proper subsets both land. The receipt records `red.change` as `unchanged`
-or `reduced` alongside both lists of identities, including an empty
-candidate list for a full repair. Compiler lanes still require fresh review.
+On 2026-12-23 the owner authorized a complete same-cell comparison
+to land on red main when no test gets worse. The receipt records both
+failure identity lists and `red.change` as `unchanged` or `reduced`.
+A full repair has an empty candidate list. Compiler lanes still require
+fresh review. Static failures refuse admission. Incomplete evidence leaves
+the comparison undecided.
+
+The comparator checks recorded passes, including pytest cases and
+differential programs. Passing Cargo gates record no test names, so a
+removed or ignored Rust test is invisible to this check.
 
 While main is
 red or awaiting a verdict since its last green commit, fast landing and
@@ -426,10 +430,12 @@ invalidates the comparison.
 `tools/landing_verdicts.py` pairs commands and execution cells. Each
 claimed repair needs a failure on that base and a pass on that candidate.
 If the base selection is green the candidate must also be green. Otherwise
-the candidate failure identities must be a subset of the base identities, with equality allowed. A pytest call failing on both
-sides of a matched command and cell retains its full node ID. A different
-diagnostic hash is reported as “red on both, diagnostic changed” and does
-not count as a repair. Gate failures still require the original observation.
+every candidate failure must have the same identity on the base. Pytest
+identity includes the full node ID on the matched command and cell.
+When the sets are equal a changed diagnostic refuses admission, since
+the comparison cannot rule out a worse failure. With a proper subset
+record “red on both, diagnostic changed” for a remaining call whose
+diagnostic changed. Gate failures require the original observation.
 A new failure, missing result, skip in place of a pass or unresolved process
 cannot prove a fix. An inconclusive background run supplies no evidence
 for either side.
@@ -471,8 +477,8 @@ same gate on the same cell. A test gate must report a passing case.
 An exit code alone, a cancelled run, an unresolved cleanup or a missing
 replay supplies no such evidence. A candidate memory stop never qualifies.
 
-The pre-push check validates the exact base, both failure lists and their recorded relation in a
-`passed-on-red` receipt. Even a full repair of this selection cannot
+The pre-push check validates the exact base, both failure lists and their
+recorded relation in a `passed-on-red` receipt. Even a full repair of this selection cannot
 advance last green or discharge unrelated obligations. Postsubmit runs
 behind main. Identify and revert a culprit within an hour of a red result.
 
@@ -1754,7 +1760,9 @@ remote ref is `refs/heads/main`, it runs `tools/landing_receipt.py check-push
 - the remote sha is not the zero id (main must already exist);
 - `git rev-parse <local sha>^{tree}` succeeds (an unknown object refuses);
 - `landing-receipts/<tree>.<remote sha>.json` exists, parses, has
-  `status == "passed"`, and lists the local sha in `commits`.
+  an admitting status and lists the local sha in `commits`. The hook checks
+  the comparison for `passed-on-red` and the owner evidence for `forced`.
+  A green run records `passed`.
 
 A refusal exits 1 and prints, for example, `pre-push: refused main update to
 <sha>: no landing receipt for tree <T> on base <B>; land through
@@ -1787,11 +1795,12 @@ and `lane start` provisions it for every later lane.
 ### 5. Invariants
 
 - **I1.** Once the hook is installed, a push from a managed checkout
-  advances `main` only to a commit `L` whose tree has a passing receipt for
+  advances `main` only to a commit `L` whose tree has an admitting receipt for
   the main it replaces, listing `L`. It guards against mistakes; anything that
   can push can also write a receipt or pass `--no-verify`.
-- **I2.** A receipt lists only commands that exited 0 on `T`; a failed,
-  refused or cancelled run writes none.
+- **I2.** Only passed gates enter the reusable list. A red comparison
+  records failures separately. Failed and interrupted receipts cannot
+  authorize a push.
 - **I3.** A crate's lib-test cells come from declared plan commands; Cargo
   defaults appear only as the declared truth unit for a crate no command names.
 - **I4.** A crate named by a declared source that runs 0 tests fails.

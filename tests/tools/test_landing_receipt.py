@@ -148,6 +148,7 @@ def test_red_push_checks_relation_against_both_failure_lists(
     }
     for invalid in (
         {"change": "reduced"},
+        {"diagnostic_changes": ["diagnostic changed"]},
         {"candidate_failures": ["a"]},
         {"candidate_failures": ["a", "c"]},
         {"candidate_failures": ["a", "a"]},
