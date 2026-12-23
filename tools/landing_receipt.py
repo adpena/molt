@@ -86,12 +86,17 @@ ADMITTING: frozenset[ReceiptStatus] = frozenset(
 )
 
 
+class FailureChange(StrEnum):
+    REDUCED = "reduced"
+    UNCHANGED = "unchanged"
+
+
 def _red_refusal(red: object, expected_base: object) -> str | None:
     """Why a passed-on-red record does not admit, or None.
 
     The record names the red verdict's commit, the base's failures and the
     tree's failures, each identified by subject and cell, plus the observation for non-test failures.
-    The tree must remove at least one failure and introduce none. A full
+    The tree may retain any subset of the failures, including all. A full
     repair records an empty remaining set."""
     if not isinstance(red, Mapping):
         return "a passed-on-red receipt must name its red verdict"
@@ -123,17 +128,20 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
             or not _OBJECT_ID.fullmatch(proof["commit"])
         ):
             return "a retirement must cite the ruling, source and deleting commit"
-    if set(candidate) == set(base):
-        return "a repair requires a strict reduction"
-    new = sorted(set(candidate) - set(base))
+    before, after = set(base), set(candidate)
+    if len(before) != len(base) or len(after) != len(candidate):
+        return "failure identities must be unique"
+    new = sorted(after - before)
     if new:
         return f"failures the red base lacks: {', '.join(new[:3])}"
+    expected = FailureChange.UNCHANGED if after == before else FailureChange.REDUCED
+    if red.get("change") != expected:
+        return "failure change disagrees with the recorded identities"
     return None
 
 
 class ApprovalReason(StrEnum):
     BUDGET = "budget"
-    NO_SHRINK = "no-shrink"
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,13 +245,6 @@ def refusal_proof(
         or not str(prior.get("controller", "")).startswith("pinned:")
         or prior.get("comparison_refusal") != reason
         or not prior.get("failures")
-        or (
-            reason is ApprovalReason.NO_SHRINK
-            and (
-                not prior.get("unchanged_failures")
-                or not _text_list(prior["unchanged_failures"])
-            )
-        )
     ):
         raise ValueError(f"missing {reason} refusal on this tree and base")
     return hashlib.sha256(json.dumps(prior, sort_keys=True).encode()).hexdigest()
@@ -596,9 +597,12 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
     gates = list(receipt["gates"])
     static = [gate for gate in gates if gate["phase"] == "static"]
     tried = [gate for gate in gates if gate["phase"] != "static"]
+    action = (
+        "compared" if receipt["status"] == ReceiptStatus.PASSED_ON_RED else "passed"
+    )
     lines = [
         f"Landed by molt_dev.py land --fast: tree {str(receipt['tree'])[:12]} "
-        f"passed on base {str(receipt['base'])[:12]} (tested commit "
+        f"{action} on base {str(receipt['base'])[:12]} (tested commit "
         f"{str(receipt['tested_commit'])[:12]}).",
         f"Static gates: {len(static)} passed.",
     ]
@@ -619,8 +623,9 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
     ):
         candidate = list(red["candidate_failures"])
         lines.append(
-            f"Landed on a red main: verdict {str(red['verdict_commit'])[:12]} "
-            f"names {len(red['base_failures'])} failure(s); this tree fails "
+            f"Landed on a red main with failures {red['change']}. "
+            f"Verdict {str(red['verdict_commit'])[:12]} names "
+            f"{len(red['base_failures'])} failure(s). This tree fails "
             f"{len(candidate)} of them and no other"
             + (f": {'; '.join(candidate)}." if candidate else ".")
         )

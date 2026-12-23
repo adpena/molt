@@ -132,6 +132,38 @@ def test_a_matching_receipt_admits_the_exact_commit(pushed) -> None:
     assert _remote_main(remote) == head
 
 
+def test_red_push_checks_relation_against_both_failure_lists(
+    pushed: tuple[Path, Path, str],
+) -> None:
+    repo, remote, base = pushed
+    head = _out(repo, "rev-parse", "HEAD")
+    path = _receipt(repo, base=base, commit=head)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["status"] = "passed-on-red"
+    red = record["red"] = {
+        "verdict_commit": base,
+        "base_failures": ["a", "b"],
+        "candidate_failures": ["a", "b"],
+        "change": "unchanged",
+    }
+    for invalid in (
+        {"change": "reduced"},
+        {"candidate_failures": ["a"]},
+        {"candidate_failures": ["a", "c"]},
+        {"candidate_failures": ["a", "a"]},
+    ):
+        path.write_text(
+            json.dumps({**record, "red": {**red, **invalid}}), encoding="utf-8"
+        )
+        assert _git(
+            repo, "push", "origin", "HEAD:refs/heads/main", check=False
+        ).returncode
+        assert _remote_main(remote) == base
+    path.write_text(json.dumps(record), encoding="utf-8")
+    _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
+    assert _remote_main(remote) == head
+
+
 def test_a_receipt_for_another_base_is_refused(pushed) -> None:
     repo, remote, base = pushed
     head = _out(repo, "rev-parse", "HEAD")
@@ -357,9 +389,9 @@ def test_postsubmit_only_is_recorded_digested_and_counted_not_listed() -> None:
     assert "Left to postsubmit" not in lr.commit_message("Land a change", none)
 
 
-@pytest.mark.parametrize("reason", list(lr.ApprovalReason))
+@pytest.mark.parametrize("reason", [lr.ApprovalReason.BUDGET, "no-shrink"])
 def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
-    pushed: tuple[Path, Path, str], reason: lr.ApprovalReason
+    pushed: tuple[Path, Path, str], reason: str
 ) -> None:
     from tools.finding_status import LEDGER_PATH
     from tools.landing_verdicts import (
@@ -415,6 +447,11 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
         lr.OwnerApproval.read(repo, base, initial, "HF-123")
     with pytest.raises(ValueError):
         lr.OwnerApproval.read(repo, head, head, "HF-123")
+    if reason == "no-shrink":
+        # A historical grant for equal failures cannot authorize a partial run.
+        with pytest.raises(ValueError, match="no-shrink"):
+            lr.OwnerApproval.read(repo, base, head, "HF-123")
+        return
     grant = lr.OwnerApproval.read(repo, base, head, "HF-123")
     gate = red_test_gate(tests, GateConfig.load(REPO_ROOT / "tools/proof_plan.toml"))
 
@@ -485,7 +522,7 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     )
 
     def proof() -> str:
-        return lr.refusal_proof(common, tree=tree, base=base, reason=reason)
+        return lr.refusal_proof(common, tree=tree, base=base, reason=grant.reason)
 
     for bad in (
         {},
@@ -496,11 +533,6 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
         with pytest.raises(ValueError):
             proof()
     prior_record["comparison_refusal"] = reason
-    if reason is lr.ApprovalReason.NO_SHRINK:
-        lr.write_receipt(common, prior_record)
-        with pytest.raises(ValueError):
-            proof()
-        prior_record["unchanged_failures"] = [control]
     lr.write_receipt(common, prior_record)
     decision.forced["prior_receipt_sha256"] = proof()
     receipt = lr.build_receipt(

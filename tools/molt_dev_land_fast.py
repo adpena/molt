@@ -856,12 +856,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     started_at=started_at,
                     failures=(detail,),
                 )
-                if verdict.unchanged_failures:
-                    record["comparison_refusal"] = (
-                        landing_receipt.ApprovalReason.NO_SHRINK
-                    )
-                    record["unchanged_failures"] = list(verdict.unchanged_failures)
-                elif verdict.exhausted_budget:
+                if verdict.exhausted_budget:
                     record["comparison_refusal"] = landing_receipt.ApprovalReason.BUDGET
                 return landing_receipt.write_receipt(common_dir, record)
 
@@ -924,7 +919,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 )
             if prior_digest and decision.forced:
                 decision.forced["prior_receipt_sha256"] = prior_digest
-            if decision.outcome is Outcome.LANDED or decision.unchanged_failures:
+            if decision.outcome is Outcome.LANDED:
                 try:
                     regressions = _differential_regressions(
                         git, base, precheck, added=programs.added

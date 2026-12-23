@@ -438,7 +438,8 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
     repo = tmp_path / "repo"
     _init_repo(repo)
     base = _commit_file(repo, "value.py", "VALUE = 1\n", "known green")
-    head = _commit_file(repo, "value.py", "VALUE = 2\n", "pushed change")
+    # Distinguish the second write even on a coarse Git stat clock.
+    head = _commit_file(repo, "value.py", "VALUE = 20\n", "pushed change")
     starting_green = None if outcome == "missing-baseline" else base
     if starting_green is not None:
         _git(repo, "update-ref", queue.LAST_GREEN_REF, starting_green)
@@ -10121,24 +10122,25 @@ def test_base_replay_refuses_toolchain_drift_before_running(
     assert not counter.exists()
 
 
-@pytest.mark.parametrize("red_main", [False, True])
+@pytest.mark.parametrize("red_main", [False, True, "unchanged"])
 def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
     _postsubmit_starts: list[Path],
-    red_main: bool,
+    red_main: bool | Literal["unchanged"],
 ) -> None:
     """The not-rocket-science rule: main advances to exactly the tested tree."""
     from tools import landing_receipt, molt_dev_queue
 
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
+    required = "absent.py" if red_main == "unchanged" else "a.py"
     _publish_policy(
         work,
         _try_run_policy(
             counter,
-            try_gate=f"echo try >> {shlex.quote(str(counter))} && (test -f a.py || (echo missing && exit 1))",
+            try_gate=f"echo try >> {shlex.quote(str(counter))} && (test -f {required} || (echo missing && exit 1))",
         ),
     )
     lane = work.parent / "lane-fast"
@@ -10175,17 +10177,28 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     if red_main:
         assert receipt["red"]["verdict_commit"] == late
         assert len(receipt["red"]["base_failures"]) == 1
-        assert receipt["red"]["candidate_failures"] == []
-    assert [gate["phase"] for gate in receipt["gates"]] == ["static", "try-run"]
+        red = receipt["red"]
+        if red_main == "unchanged":
+            assert red["change"] == "unchanged"
+            assert red["candidate_failures"] == red["base_failures"]
+        else:
+            assert red["change"] == "reduced"
+            assert red["candidate_failures"] == []
+    # Only passes are reusable. A retained failure belongs solely in red.
+    phases = [gate["phase"] for gate in receipt["gates"]]
+    assert phases == (["static"] if red_main == "unchanged" else ["static", "try-run"])
     assert receipt["deferred_to_postsubmit"] == (
         [f"echo batch >> {shlex.quote(str(counter))}"]
     )
     message = _git(work, "log", "-1", "--format=%B", landed).stdout
     assert message.startswith("Land the fast lane\n\nLanded by molt_dev.py land --fast")
+    if red_main:
+        assert "passed on base" not in message
+        assert f"failures {receipt['red']['change']}" in message
     assert "Deferred to postsubmit: echo batch >>" in message
     assert (
         molt_dev_queue.main_red_verdict(molt_dev_queue.queue_paths(work)) is not None
-    ) is red_main
+    ) is bool(red_main)
     assert message.rstrip().endswith(
         f"Receipt: landing-receipts/{receipt['tree']}.{late}.json"
     )
@@ -10763,7 +10776,7 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
             observations=units,
         ).outcome
 
-    assert check((original,)) is admission.Outcome.UNCHANGED
+    assert check((original,)) is admission.Outcome.LANDED
     remaining = (
         replace(
             original,
@@ -10788,6 +10801,7 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     )
     assert decision.outcome is admission.Outcome.LANDED
     assert decision.red is not None
+    assert decision.red["change"] == "reduced"
     after = decision.red["candidate_failures"]
     before = decision.red["base_failures"]
     changes = decision.red["diagnostic_changes"]
@@ -10796,10 +10810,31 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     assert isinstance(changes, list)
     (notice,) = changes
     assert two in notice and "red on both, diagnostic changed" in notice
-    assert (
-        check(observe("still_red", "failed", "boom/other"))
-        is admission.Outcome.UNCHANGED
+    equal = admission.decide(
+        base="base",
+        verdict=verdict,
+        failed=(gate,),
+        uncovered=failures,
+        absent={},
+        observations=observe("still_red", "failed", "boom/other"),
     )
+    assert equal.outcome is admission.Outcome.LANDED
+    assert equal.red is not None
+    assert equal.red["change"] == "unchanged"
+    assert equal.red["candidate_failures"] == equal.red["base_failures"]
+    notices = equal.red["diagnostic_changes"]
+    assert isinstance(notices, list)
+    assert len(notices) == 2 and notice in notices
+    assert any(
+        one in line and "red on both, diagnostic changed" in line for line in notices
+    )
+    # Reverse the repair. A passing call has now failed on its original cell.
+    from tools.molt_dev import Git
+
+    lost = admission._compare_observations(
+        Git(tmp_path), "fixed", "base", {gate: gate}, fixed, (original,), (gate,)
+    )
+    assert lost.outcome is admission.Outcome.REFUSED
     assert (
         check(observe("truncated", "passed", "value='2'/value='3'"))
         is admission.Outcome.UNDECIDED
@@ -11155,7 +11190,10 @@ def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_ba
     marker = tmp_path / "new-red-gate"
     trial = (
         f"echo try >> {shlex.quote(str(counter))} && "
-        f"(test ! -f {shlex.quote(str(marker))} || (echo new-red-gate >&2 && exit 1))"
+        # The marker invalidates the earlier pass. Only the lane contains
+        # a.py, so the replay must catch a new failure on the candidate.
+        f"(test ! -f {shlex.quote(str(marker))} || test ! -f a.py || "
+        "(echo new-red-gate >&2 && exit 1))"
     )
     _publish_policy(work, _try_run_policy(counter, try_gate=trial))
     base = _remote_main(work)

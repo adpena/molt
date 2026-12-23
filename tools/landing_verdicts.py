@@ -19,6 +19,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tools.landing_receipt import FailureChange
 from tools.molt_dev_policy import (
     FailureKind,
     LandingMode,
@@ -39,7 +40,6 @@ if TYPE_CHECKING:
 
 class Outcome(StrEnum):
     LANDED = "landed"
-    UNCHANGED = "unchanged"
     REFUSED = "refused"
     UNDECIDED = "undecided"
 
@@ -118,7 +118,6 @@ class Decision:
     detail: str = ""
     red: dict[str, object] | None = None
     forced: dict[str, object] | None = None
-    unchanged_failures: tuple[str, ...] = ()
     exhausted_budget: bool = False
 
 
@@ -922,7 +921,7 @@ def _compare_observations(
                 )
     for message in accepted:
         print(f"Accepted prior pass retirement: {message}")
-    decision = decide(
+    return decide(
         base=base,
         verdict=verdict,
         failed=failed,
@@ -930,17 +929,6 @@ def _compare_observations(
         observations=map(coverage, after),
         absent=absent,
     )
-
-    if (
-        decision.outcome is Outcome.UNCHANGED
-        and not missing
-        and not _incomplete_execution(failures)
-    ):
-        return replace(
-            decision,
-            unchanged_failures=tuple(sorted(f.receipt_key() for f in failures)),
-        )
-    return decision
 
 
 def decide(
@@ -953,7 +941,7 @@ def decide(
     absent: Mapping[str, Retirement | None],
     incomplete: bool = False,
 ) -> Decision:
-    """Apply the strict reduction transition to a completed selection.
+    """Admit a complete selection that preserves passes and adds no failure.
 
     A historical report may require replay but cannot excuse a failure.
     Only a certified retirement can discharge an absent test.
@@ -1020,15 +1008,13 @@ def decide(
         for old in before
         if f.identity() == old.identity()
     )
-    if not candidate_ids < base_ids:
-        return Decision(
-            Outcome.UNCHANGED,
-            "\n".join(["candidate leaves every base failure unresolved", *changes]),
-        )
     return Decision(
         Outcome.LANDED,
         red={
             "verdict_commit": base,
+            "change": FailureChange.UNCHANGED
+            if candidate_ids == base_ids
+            else FailureChange.REDUCED,
             "base_failures": sorted({f.receipt_key() for f in before}),
             "candidate_failures": sorted({f.receipt_key() for f in remaining}),
             **({"diagnostic_changes": changes} if changes else {}),

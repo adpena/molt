@@ -352,7 +352,14 @@ audit. Its actual run on `5e37e16043` admitted all 44 gates, including
 postsubmit gate. A repair that passes its entire presubmit and fixes
 the recorded failure could be refused by an unrelated deferred gate.
 
-On 2026-12-20 the owner chose per-repair A/B admission. While main is
+On 2026-12-23 the owner authorized landing on red main with an unchanged
+failure set. A complete comparison must preserve every existing pass or
+prove its retirement, and introduce no failing identity. Equal sets and
+proper subsets both land. The receipt records `red.change` as `unchanged`
+or `reduced` alongside both lists of identities, including an empty
+candidate list for a full repair. Compiler lanes still require fresh review.
+
+While main is
 red or awaiting a verdict since its last green commit, fast landing and
 the queue select the candidate's affected work once. Static checks must
 pass on the candidate. Run the trials on the candidate and on a detached
@@ -376,11 +383,9 @@ already be on main and remain byte-identical. It contains the literal
 quoted JSON object. Record the owner's verbatim `quote`, ISO `date`, named
 `change`, full pre-approval `source` SHA, `reason` and explicit pytest node IDs in `tests`,
 including the `defect` node ID. An integrator or worker cannot grant this.
-For `budget`, the driver must have stopped the ordinary farm comparison
-at its 5,400-second deadline. For `no-shrink`, the normal
-comparison on this exact tree and base must have completed with unchanged
-failures, no lost passes and no resource stops. The forced receipt cites the
-digest of the failed receipt for the same tree and base in either case. Publish the ruling before that attempt.
+Only `budget` qualifies. The ordinary farm comparison must have reached
+its 5,400-second deadline. The forced receipt cites the digest of that
+failed receipt for this tree and base. Publish the ruling before the attempt.
 The tested commit must be the exact clean merge of that source and this
 base. An ancestor of main has spent its approval, even after a revert.
 
@@ -421,7 +426,7 @@ invalidates the comparison.
 `tools/landing_verdicts.py` pairs commands and execution cells. Each
 claimed repair needs a failure on that base and a pass on that candidate.
 If the base selection is green the candidate must also be green. Otherwise
-the observed failures must strictly shrink. A pytest call failing on both
+the candidate failure identities must be a subset of the base identities, with equality allowed. A pytest call failing on both
 sides of a matched command and cell retains its full node ID. A different
 diagnostic hash is reported as “red on both, diagnostic changed” and does
 not count as a repair. Gate failures still require the original observation.
@@ -466,7 +471,7 @@ same gate on the same cell. A test gate must report a passing case.
 An exit code alone, a cancelled run, an unresolved cleanup or a missing
 replay supplies no such evidence. A candidate memory stop never qualifies.
 
-The pre-push check validates the exact base and strict subset in a
+The pre-push check validates the exact base, both failure lists and their recorded relation in a
 `passed-on-red` receipt. Even a full repair of this selection cannot
 advance last green or discharge unrelated obligations. Postsubmit runs
 behind main. Identify and revert a culprit within an hour of a red result.
