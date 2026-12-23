@@ -2912,9 +2912,10 @@ def recall(
             return []
         try:
             lines = _recall_git(path, "status", "--porcelain")
-        except ValueError as error:
+        except (OSError, subprocess.TimeoutExpired, ValueError) as error:
             # A landing or a retirement can take a worktree away between the
-            # listing and this read. Name it; the other surfaces still answer.
+            # listing and this read, and a stalled one can time out. Name it;
+            # the other surfaces still answer.
             return [f"{path}: unreadable: {error}"]
         return [f"{path}: {line}" for line in lines if match.search(line)]
 
