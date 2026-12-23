@@ -2840,7 +2840,9 @@ def _recall_git(repo_root: Path, *arguments: str) -> list[str]:
         timeout=120,
         check=False,
     )
-    return proc.stdout.splitlines() if proc.returncode in (0, 1) else []
+    if proc.returncode not in (0, 1):
+        raise ValueError(f"git {arguments[0]} failed: {proc.stderr.strip()[:300]}")
+    return proc.stdout.splitlines()
 
 
 def recall(
@@ -2865,7 +2867,18 @@ def recall(
 
     ledger = LEDGER_PATH.as_posix()
     found["ledger"] = _recall_git(repo_root, *grep, "--", ledger)
-    counts = _recall_git(repo_root, *grep, "-c", "--", ".", f":(exclude){ledger}")
+    counts = _recall_git(
+        repo_root,
+        "grep",
+        "-c",
+        "-i",
+        "-I",
+        "-E",
+        pattern,
+        "--",
+        ".",
+        f":(exclude){ledger}",
+    )
     found["tracked"] = sorted(
         counts, key=lambda line: -int(line.rsplit(":", 1)[1] or 0)
     )
