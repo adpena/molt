@@ -20,7 +20,9 @@ enum Destination<'a> {
 impl Emitter<'_> {
     pub(super) fn comprehension(&mut self, id: NodeId) -> Lowered<Operand> {
         let tree = self.tree;
-        let pos = tree.position(id).ok_or(BodyRefusal::Expression)?;
+        let pos = tree
+            .position(id)
+            .ok_or_else(|| BodyRefusal::syntax(tree, id))?;
         let (kind, insert, generators) = match tree.node(id) {
             Node::ListComp { elt, generators } | Node::SetComp { elt, generators } => {
                 let list = matches!(tree.node(id), Node::ListComp { .. });
@@ -29,9 +31,10 @@ impl Emitter<'_> {
                 } else {
                     (OpKind::SetNew, OpKind::SetAdd, OpKind::SetUpdate)
                 };
-                let insert = match tree.node(*elt) {
-                    Node::Starred { value, .. } => Insert::Single(extend, *value),
-                    _ => Insert::Single(add, *elt),
+                let insert = if let Node::Starred { value, .. } = tree.node(*elt) {
+                    Insert::Single(extend, *value)
+                } else {
+                    Insert::Single(add, *elt)
                 };
                 (kind, insert, generators)
             }
@@ -46,7 +49,37 @@ impl Emitter<'_> {
                 };
                 (OpKind::DictNew, insert, generators)
             }
-            _ => unreachable!("materialized comprehension"),
+            Node::Module { .. }
+            | statements!()
+            | Node::BoolOp { .. }
+            | Node::NamedExpr { .. }
+            | Node::BinOp { .. }
+            | Node::UnaryOp { .. }
+            | Node::Lambda { .. }
+            | Node::IfExp { .. }
+            | Node::Dict { .. }
+            | Node::Set { .. }
+            | Node::GeneratorExp { .. }
+            | Node::Await { .. }
+            | Node::Yield { .. }
+            | Node::YieldFrom { .. }
+            | Node::Compare { .. }
+            | Node::Call { .. }
+            | Node::FormattedValue { .. }
+            | Node::Interpolation { .. }
+            | Node::JoinedStr { .. }
+            | Node::TemplateStr { .. }
+            | Node::Constant { .. }
+            | Node::Attribute { .. }
+            | Node::Subscript { .. }
+            | Node::Starred { .. }
+            | Node::Name { .. }
+            | Node::List { .. }
+            | Node::Tuple { .. }
+            | Node::Slice { .. }
+            | auxiliary!()
+            | patterns!()
+            | type_parameters!() => unreachable!("materialized comprehension"),
         };
         let scopes = self.source.lexical_scopes();
         let scope = scopes.scope(scopes.scope_of(id).ok_or(BodyRefusal::DeclarationLayout)?);
@@ -219,7 +252,7 @@ impl Emitter<'_> {
             ..
         } = tree.node(generators[0])
         else {
-            return Err(BodyRefusal::Expression);
+            return Err(BodyRefusal::syntax(tree, generators[0]));
         };
         let entry = self.begin_iteration(*target, &iterator, *is_async, pos)?;
         for &test in ifs {

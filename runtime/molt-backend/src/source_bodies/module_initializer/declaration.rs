@@ -151,7 +151,20 @@ impl Emitter<'_> {
                     defaults.as_slice(),
                 ),
                 None => (&[][..], &[][..], None, &[][..], &[][..], None, &[][..]),
-                _ => return Err(BodyRefusal::DeclarationLayout),
+                Some(
+                    Node::Module { .. }
+                    | statements!()
+                    | expressions!()
+                    | Node::Comprehension { .. }
+                    | Node::ExceptHandler { .. }
+                    | Node::Arg { .. }
+                    | Node::Keyword { .. }
+                    | Node::Alias { .. }
+                    | Node::WithItem { .. }
+                    | Node::MatchCase { .. }
+                    | patterns!()
+                    | type_parameters!(),
+                ) => return Err(BodyRefusal::DeclarationLayout),
             };
         if kwonlyargs.len() != kw_defaults.len() {
             return Err(BodyRefusal::DeclarationLayout);
@@ -197,7 +210,14 @@ impl Emitter<'_> {
             .and_then(|&stmt| tree.statement_docstring(stmt))
             .and_then(|value| match value {
                 Constant::Str(text) => Some(text),
-                _ => None,
+                Constant::Bytes(_)
+                | Constant::Int(_)
+                | Constant::Float(_)
+                | Constant::Complex(..)
+                | Constant::True
+                | Constant::False
+                | Constant::None
+                | Constant::Ellipsis => None,
             });
         // The source-level call solver sees no user argument for a
         // generator expression. Its code object takes the outer iterator.
@@ -312,10 +332,11 @@ impl Emitter<'_> {
             &publication,
             frame.clone(),
             context.declarations,
-        )?;
+        );
+        self.namespace = Some(context);
+        let executable = executable?;
         // Decorators and defaults run in this activation. They can publish
         // their own lambdas and generator expressions before the new binding.
-        self.namespace = Some(context);
         let task = if let Some(slots) = executable.task_locals {
             let variables = layout
                 .variables
@@ -408,24 +429,32 @@ impl Emitter<'_> {
             .namespace
             .take()
             .ok_or(BodyRefusal::DeclarationLayout)?;
-        let (mut function, closure) = self.publish_source_callable(
+        let published = self.publish_source_callable(
             publication,
             line_table,
             [defaults, keyword_defaults],
             captures,
             task.as_ref(),
             context.declarations,
-        )?;
-        context.declarations.functions.push(executable.body);
+        );
         self.namespace = Some(context);
+        let (mut function, closure) = published?;
+        self.namespace
+            .as_mut()
+            .expect("restored namespace")
+            .declarations
+            .functions
+            .push(executable.body);
         if let Node::GeneratorExp { generators, .. } = tree.node(id) {
             // This fresh function cannot be replaced by evaluating the
             // iterable. Construct its task directly with the admitted layout.
             let task = task.ok_or(BodyRefusal::DeclarationLayout)?;
             let Node::Comprehension { iter, is_async, .. } = tree.node(generators[0]) else {
-                return Err(BodyRefusal::Expression);
+                return Err(BodyRefusal::syntax(tree, generators[0]));
             };
-            let pos = tree.position(*iter).ok_or(BodyRefusal::Expression)?;
+            let pos = tree
+                .position(*iter)
+                .ok_or_else(|| BodyRefusal::syntax(tree, *iter))?;
             let iterable = self.captured_expression(*iter)?;
             let mut words = vec![function];
             words.extend(closure);
@@ -787,7 +816,11 @@ impl Emitter<'_> {
                     name,
                     default_value,
                 } => (name, None, *default_value),
-                _ => return Err(BodyRefusal::DeclarationLayout),
+                Node::Module { .. }
+                | statements!()
+                | expressions!()
+                | auxiliary!()
+                | patterns!() => return Err(BodyRefusal::DeclarationLayout),
             };
             let spelling = self.string(name);
             let kind = self.string(node.kind().as_str());
@@ -965,7 +998,6 @@ impl Emitter<'_> {
             input.imports,
         );
         emit.evaluating_type = true;
-        emit.namespace = self.namespace.take();
         emit.reserved_code_symbols = self.reserved_code_symbols;
         for &name in &variables[names.len()..] {
             emit.local_slot(name);
@@ -1003,19 +1035,25 @@ impl Emitter<'_> {
             let arg = emit.load_local(0, name, pos);
             emit.check_annotation_format(arg.name, pos);
         }
-        let result = if let Some(annotation) = annotations {
-            match annotation.items {
-                AnnotationItems::Signature(items) => emit.annotation_mapping(items, pos, &[])?,
-                AnnotationItems::Namespace(layout) => {
-                    emit.namespace_annotation_mapping(layout, pos)?
+        emit.namespace = self.namespace.take();
+        let lowered = (|| {
+            let result = if let Some(annotation) = annotations {
+                match annotation.items {
+                    AnnotationItems::Signature(items) => {
+                        emit.annotation_mapping(items, pos, &[])?
+                    }
+                    AnnotationItems::Namespace(layout) => {
+                        emit.namespace_annotation_mapping(layout, pos)?
+                    }
                 }
-            }
-        } else {
-            emit.expression(expression)?
-        };
-        emit.exit(result, pos)?;
-        emit.append_callable_unwind();
+            } else {
+                emit.expression(expression)?
+            };
+            emit.exit(result, pos)
+        })();
         self.namespace = emit.namespace.take();
+        lowered?;
+        emit.append_callable_unwind();
         self.used_global_slots.append(&mut emit.used_global_slots);
         self.used_module_imports
             .append(&mut emit.used_module_imports);
@@ -1050,7 +1088,7 @@ impl Emitter<'_> {
             .namespace
             .take()
             .ok_or(BodyRefusal::DeclarationLayout)?;
-        let (function, _) = self.publish_source_callable(
+        let published = self.publish_source_callable(
             CallablePublication {
                 entry,
                 symbol: &symbol,
@@ -1068,21 +1106,27 @@ impl Emitter<'_> {
             captures,
             None,
             ctx.declarations,
-        )?;
-        ctx.declarations.functions.push(FunctionIR {
-            name: symbol,
-            module: Some(input.module.to_owned()),
-            source_file: Some(input.filename.to_owned()),
-            return_abi: FunctionReturnAbi::Value,
-            execution_context: ExecutionContextPolicy::Local,
-            frame_locals_exposed: exposed,
-            parameter_custody: custody,
-            param_types: (!params.is_empty()).then(|| vec!["i64".to_owned(); params.len()]),
-            params,
-            ops,
-            ..FunctionIR::default()
-        });
+        );
         self.namespace = Some(ctx);
+        let (function, _) = published?;
+        self.namespace
+            .as_mut()
+            .expect("restored namespace")
+            .declarations
+            .functions
+            .push(FunctionIR {
+                name: symbol,
+                module: Some(input.module.to_owned()),
+                source_file: Some(input.filename.to_owned()),
+                return_abi: FunctionReturnAbi::Value,
+                execution_context: ExecutionContextPolicy::Local,
+                frame_locals_exposed: exposed,
+                parameter_custody: custody,
+                param_types: (!params.is_empty()).then(|| vec!["i64".to_owned(); params.len()]),
+                params,
+                ops,
+                ..FunctionIR::default()
+            });
         Ok(function)
     }
 

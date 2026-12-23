@@ -187,6 +187,7 @@ impl<'t> Emitter<'t> {
                 prepared_iterator.unwrap_or(lexical_start),
             )?;
         }
+        let checkpoint = emit.refusal_count();
         let exit = emit.callable_suite(statements)?;
         if let Node::Lambda { body, .. } = tree.node(plan.owner) {
             let result = emit.expression(*body)?;
@@ -195,6 +196,9 @@ impl<'t> Emitter<'t> {
             let pos = plan.statements.last().and_then(|&id| tree.position(id));
             let none = emit.literal(&Constant::None, pos);
             emit.exit(none, pos)?;
+        }
+        if let Some(site) = emit.failure_since(checkpoint) {
+            return Err(site.cause);
         }
         let frame = emit.stateful.take().expect("stateful lexical frame");
         emit.ops[dispatch].op.value = Some(frame.next_offset);

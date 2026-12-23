@@ -335,12 +335,13 @@ impl ImportDependencies {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleInitializerRefusal {
     pub source: SourceKey,
     /// The refused node's `lineno`, or 0 for a refusal of the module itself.
     pub line: u32,
     pub reason: BodyRefusal,
+    pub remaining: Vec<super::RefusalSite>,
 }
 
 pub fn lower_module_initializer(
@@ -352,6 +353,7 @@ pub fn lower_module_initializer(
         source: tree.source_key(id),
         line: tree.line(id),
         reason,
+        remaining: Vec::new(),
     };
     if input.module.is_empty() || input.symbol.is_empty() || input.filename.is_empty() {
         return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
@@ -368,7 +370,7 @@ pub fn lower_module_initializer(
         return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
     }
     let Node::Module { body } = tree.node(Tree::ROOT) else {
-        return Err(refused(Tree::ROOT, BodyRefusal::Statement));
+        return Err(refused(Tree::ROOT, BodyRefusal::syntax(tree, Tree::ROOT)));
     };
     let layout = source
         .code_name_layout(Tree::ROOT)
@@ -475,7 +477,7 @@ pub fn lower_module_initializer(
     if !layout.deferred_annotations.is_empty() {
         let evaluator = emit
             .namespace_annotation_function(Tree::ROOT, None, &layout)
-            .map_err(|reason| refused(emit.refusal_node.unwrap_or(Tree::ROOT), reason))?;
+            .map_err(|reason| refused(Tree::ROOT, reason))?;
         emit.store_module_attribute(
             &module,
             molt_codegen_abi::NameId::DunderAnnotate.as_str(),
@@ -508,9 +510,19 @@ pub fn lower_module_initializer(
     );
     for &statement in statements {
         emit.statement(statement)
-            .map_err(|reason| refused(emit.refusal_node.unwrap_or(statement), reason))?;
+            .map_err(|reason| refused(statement, reason))?;
     }
 
+    // A single failed site invalidates this frame and every nested publication.
+    // No diagnostic operand may reach the wire or the TIR verifier.
+    if let Some(failures) = emit.take_refusals() {
+        let mut failures = failures.into_iter();
+        let first = failures.next().expect("nonempty refusal set");
+        return Err(ModuleInitializerRefusal {
+            remaining: failures.collect(),
+            ..refused(first.node, first.cause)
+        });
+    }
     emit.check(SOURCE_FAILURE);
     emit.current_line = None;
     let complete = emit.literal(&Constant::True, None);
@@ -1835,6 +1847,24 @@ mod tests {
         assert_eq!(error.reason, BodyRefusal::DeclarationLayout);
         assert_eq!(error.source.kind, molt_discovery::SourceKind::ClassDef);
         assert_eq!(error.source.line, 2);
+
+        // No reserved symbols for either lambda. The other arm must see the
+        // original binding. The joined read depends on the first refusal.
+        let source = ProgramSource::parse(
+            "x = 0\nif flag:\n    x = lambda: 1\nelse:\n    a = x\nb = x\nx = 1\nc = x\nd = lambda: 2\n",
+            TargetMinor::Py315,
+        ).unwrap();
+        let error = script_with(&source, &BTreeMap::new()).err().unwrap();
+        assert_eq!(error.source.line, 3);
+        let line = |id| source.tree().line(id);
+        let sites: Vec<_> = error
+            .remaining
+            .iter()
+            .map(|s| (line(s.node), s.origin.map(line)))
+            .collect();
+        assert!(sites.contains(&(9, None)));
+        assert!(sites.contains(&(6, Some(3))));
+        assert!(!sites.iter().any(|(line, _)| matches!(line, 5 | 8)));
     }
 
     #[test]

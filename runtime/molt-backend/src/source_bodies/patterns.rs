@@ -29,7 +29,7 @@ impl<'t> Emitter<'t> {
                 body,
             } = self.tree.node(case)
             else {
-                return Err(BodyRefusal::Statement);
+                return Err(BodyRefusal::syntax(self.tree, case));
             };
             let next = self.label();
             let before = self.homes.clone();
@@ -120,14 +120,14 @@ impl<'t> Emitter<'t> {
                         let offset = values
                             .iter()
                             .position(|&(candidate, _)| candidate == name)
-                            .ok_or(BodyRefusal::Statement)?;
+                            .ok_or_else(|| BodyRefusal::syntax(self.tree, id))?;
                         let mut store = OpIR::new(OpKind::StoreVar);
                         store.var = Some(slot.clone());
                         store.args = Some(vec![values.swap_remove(offset).1]);
                         self.push(store, pos);
                     }
                     if !values.is_empty() {
-                        return Err(BodyRefusal::Statement);
+                        return Err(BodyRefusal::syntax(self.tree, id));
                     }
                     if !last {
                         self.emit_label(OpKind::Jump, join, pos);
@@ -246,7 +246,11 @@ impl<'t> Emitter<'t> {
                     pos,
                 )?;
             }
-            _ => return Err(BodyRefusal::Statement),
+            Node::Module { .. }
+            | statements!()
+            | expressions!()
+            | auxiliary!()
+            | type_parameters!() => return Err(BodyRefusal::syntax(self.tree, id)),
         }
         Ok(())
     }

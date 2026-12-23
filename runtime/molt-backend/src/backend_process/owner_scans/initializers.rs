@@ -397,13 +397,13 @@ impl OwnerSession {
             let frame_locals_may_be_written =
                 module.frame_locals == wire::ProgramFrameLocals::MayWrite;
             // The lowering's typed result is the only eligibility test: a
-            // refused module reports its first refusal once and keeps its
+            // refused module reports all sites and keeps its
             // transitional lowering.
             let lowered = match reserve_code_symbols(&source, &module.function_prefix) {
-                None => Err(wire::ProgramModuleRefusal {
-                    reason: wire::BodyRefusalKind::DeclarationLayout,
-                    line: 0,
-                }),
+                None => Err(super::source_bodies::module_refusal(
+                    &source,
+                    wire::BodyRefusalKind::DeclarationLayout,
+                )),
                 Some(symbols) => {
                     let code_symbols = symbols
                         .iter()
@@ -416,6 +416,7 @@ impl OwnerSession {
                         wire::ProgramModuleRefusal {
                             reason: refusal_kind(refusal.reason),
                             line: refusal.line,
+                            sites: super::source_bodies::lowering_sites(&source, &refusal),
                         }
                     })
                 }
@@ -424,10 +425,10 @@ impl OwnerSession {
             // after decorators, deletion or rebinding. Keep the binding owner.
             let lowered = lowered.and_then(|initializer| {
                 if module.requires_app_bindings && initializer.has_callable_declarations() {
-                    Err(wire::ProgramModuleRefusal {
-                        reason: wire::BodyRefusalKind::AppCallableBindings,
-                        line: 0,
-                    })
+                    Err(super::source_bodies::module_refusal(
+                        &source,
+                        wire::BodyRefusalKind::AppCallableBindings,
+                    ))
                 } else {
                     Ok(initializer)
                 }
@@ -785,7 +786,11 @@ mod tests {
             [row] if row.bodies.is_empty()
                 && row.refusal == Some(wire::ProgramModuleRefusal {
                     reason: wire::BodyRefusalKind::DeclarationLayout,
-                    line: 0,
+                    line: 0, sites: vec![wire::LoweringSite {
+                        site: wire::SourceKey { line: 0, col: 0, end_line: 0, end_col: 0, kind: molt_discovery::SourceKind::Module.to_string() },
+                        reason: wire::BodyRefusalKind::DeclarationLayout,
+                        origin: None,
+                    }],
                 })
         ));
         assert!(!owners.holds_initializer(&replaced_digest));

@@ -14,27 +14,102 @@ pub(crate) enum SyntaxRefusalKind {
     CodegenSyntax,
 }
 
-/// Why Rust lowering refused a callable body: the first refusal its emitter met (`source_bodies::BodyRefusal`).
+/// A syntax node's CPython class (`type(node).__name__`), in wire spelling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SyntaxNodeKind {
+    Module,
+    FunctionDef,
+    AsyncFunctionDef,
+    ClassDef,
+    Return,
+    Delete,
+    Assign,
+    TypeAlias,
+    AugAssign,
+    AnnAssign,
+    For,
+    AsyncFor,
+    While,
+    If,
+    With,
+    AsyncWith,
+    Match,
+    Raise,
+    Try,
+    TryStar,
+    Assert,
+    Import,
+    ImportFrom,
+    Global,
+    Nonlocal,
+    Expr,
+    Pass,
+    Break,
+    Continue,
+    BoolOp,
+    NamedExpr,
+    BinOp,
+    UnaryOp,
+    Lambda,
+    IfExp,
+    Dict,
+    Set,
+    ListComp,
+    SetComp,
+    DictComp,
+    GeneratorExp,
+    Await,
+    Yield,
+    YieldFrom,
+    Compare,
+    Call,
+    FormattedValue,
+    Interpolation,
+    JoinedStr,
+    TemplateStr,
+    Constant,
+    Attribute,
+    Subscript,
+    Starred,
+    Name,
+    List,
+    Tuple,
+    Slice,
+    Comprehension,
+    ExceptHandler,
+    Arguments,
+    Arg,
+    Keyword,
+    Alias,
+    Withitem,
+    MatchCase,
+    MatchValue,
+    MatchSingleton,
+    MatchSequence,
+    MatchMapping,
+    MatchClass,
+    MatchStar,
+    MatchAs,
+    MatchOr,
+    TypeVar,
+    ParamSpec,
+    TypeVarTuple,
+}
+
+/// Why Rust lowering refused a callable body: the mechanism or syntax at one site (`source_bodies::BodyRefusal`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BodyRefusalKind {
     ExecutionKind,
     DeclarationLayout,
     AppCallableBindings,
-    Statement,
-    Expression,
     NonParameterRead,
     CallBinding,
     ImportDecision,
     Closure,
     AmbiguousOwner,
     ReservedNameWrite,
-}
-
-/// A syntax node's CPython class (`type(node).__name__`), in wire spelling.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SyntaxNodeKind {
     Module,
     FunctionDef,
     AsyncFunctionDef,
@@ -517,12 +592,15 @@ pub(crate) struct ModuleSyntaxFacts {
     pub(crate) from_imports: Option<Vec<SourceFromImport>>,
 }
 
-/// One callable body Rust lowering refused: its owner, the first refusal and the innermost node whose lowering refused.
+/// One refusal under a callable owner.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceBodyRefusal {
     pub(crate) owner: SourceKey,
     pub(crate) cause: BodyRefusalKind,
+    pub(crate) site: Option<SourceKey>,
+    /// Absent for a root, otherwise the root of this derived refusal.
+    pub(crate) origin: Option<SourceKey>,
     /// Absent when no statement or expression refused (an owner-level refusal).
     pub(crate) node: Option<SyntaxNodeKind>,
 }
@@ -876,10 +954,21 @@ pub(crate) struct ProgramInitializerResult {
     pub(crate) refusal: Option<ProgramModuleRefusal>,
 }
 
-/// The lowering's first refusal of a whole module: its kind and the refused node's line, 0 for the module itself (`ModuleInitializerRefusal`).
+/// A root refusal or a derived use with its originating site.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoweringSite {
+    pub(crate) site: SourceKey,
+    pub(crate) reason: BodyRefusalKind,
+    /// Absent for a root.
+    pub(crate) origin: Option<SourceKey>,
+}
+
+/// The first refusal's kind and line, and all sites in traversal order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramModuleRefusal {
+    pub(crate) sites: Vec<LoweringSite>,
     pub(crate) reason: BodyRefusalKind,
     pub(crate) line: u32,
 }

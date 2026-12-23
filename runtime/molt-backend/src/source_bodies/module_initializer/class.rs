@@ -16,6 +16,8 @@ use std::ops::Range;
 
 #[derive(Default)]
 pub(in crate::source_bodies) struct NamespaceDeclarations {
+    pub(in crate::source_bodies) entered: Vec<u64>,
+    pub(in crate::source_bodies) refusals: Vec<crate::source_bodies::RefusalSite>,
     pub(super) functions: Vec<FunctionIR>,
     pub(super) regions: Vec<ClassRegion>,
     pub(super) published: ModuleCallableDeclarations,
@@ -239,7 +241,10 @@ impl<'t> Emitter<'t> {
             } else {
                 self.binding_cell(free, Some(position))
             }
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or_else(|| {
+                self.exception_label = outer_failure;
+                BodyRefusal::DeclarationLayout
+            })?;
             inherited.push((free, cell));
         }
         let enclosing_callable = self.callable_scope.take();
@@ -264,100 +269,105 @@ impl<'t> Emitter<'t> {
             globals: global_names,
             inherited,
         });
-        let module_name = self.load_class_name(
-            module.clone(),
-            molt_codegen_abi::NameId::DunderName.as_str(),
-            Some(position),
-        )?;
-        self.store_source_name(
-            &module,
-            molt_codegen_abi::NameId::DunderModule.as_str(),
-            module_name.name,
-            Some(position),
-        );
-        let qualified_name = self.string(&qualname);
-        self.store_source_name(
-            &module,
-            molt_codegen_abi::NameId::DunderQualname.as_str(),
-            qualified_name,
-            Some(position),
-        );
-        let source_keys = source.target().minor() >= 13;
-        if source_keys {
-            let first_line = self.int(i64::from(first_line));
+        // A refused suite must not leak its lexical owner to the next statement.
+        let suite = (|| -> Lowered<()> {
+            let module_name = self.load_class_name(
+                module.clone(),
+                molt_codegen_abi::NameId::DunderName.as_str(),
+                Some(position),
+            )?;
             self.store_source_name(
                 &module,
-                molt_codegen_abi::NameId::DunderFirstlineno.as_str(),
-                first_line,
+                molt_codegen_abi::NameId::DunderModule.as_str(),
+                module_name.name,
                 Some(position),
             );
-        }
-        if let Some((_, tuple, _)) = generic {
+            let qualified_name = self.string(&qualname);
             self.store_source_name(
                 &module,
-                molt_discovery::catalog_generated::TYPE_PARAMETERS,
-                tuple,
+                molt_codegen_abi::NameId::DunderQualname.as_str(),
+                qualified_name,
                 Some(position),
             );
-        }
-        if layout.setup_annotations {
-            self.setup_annotation_mapping(namespace.clone(), Some(position));
-        }
-        let mut statements = body;
-        if let Some((&first, rest)) = statements.split_first()
-            && let Some(doc) = tree.statement_docstring(first)
-        {
-            let doc_position = self.statement_line(first)?;
-            let doc = self.literal(doc, Some(doc_position));
-            self.store_source_name(
-                &module,
-                molt_codegen_abi::NameId::DunderDoc.as_str(),
-                doc.name,
-                Some(doc_position),
-            );
-            statements = rest;
-        }
-        for &statement in statements {
-            self.statement(statement)?;
-        }
-        if !layout.deferred_annotations.is_empty() {
-            let evaluator = self.namespace_annotation_function(owner, Some(&qualname), &layout)?;
-            self.store_source_name(
-                &module,
-                molt_discovery::symtable::CLASS_ANNOTATE,
-                evaluator,
-                Some(position),
-            );
-        }
-        if source_keys {
-            let names: Vec<_> = static_attributes
-                .iter()
-                .map(|name| self.string(name))
-                .collect();
-            let static_attributes = self.emit_value(OpKind::TupleNew, names, Some(position));
-            self.store_source_name(
-                &module,
-                molt_codegen_abi::NameId::DunderStaticAttributes.as_str(),
-                static_attributes,
-                Some(position),
-            );
-        }
-        if let Some(cell) = namespace_cell {
-            self.store_source_name(
-                &module,
-                molt_codegen_abi::NameId::DunderClassdictcell.as_str(),
-                cell,
-                Some(position),
-            );
-        }
-        if let Some(cell) = class_cell.as_ref() {
-            self.store_source_name(
-                &module,
-                molt_codegen_abi::NameId::DunderClasscell.as_str(),
-                cell.clone(),
-                Some(position),
-            );
-        }
+            let source_keys = source.target().minor() >= 13;
+            if source_keys {
+                let first_line = self.int(i64::from(first_line));
+                self.store_source_name(
+                    &module,
+                    molt_codegen_abi::NameId::DunderFirstlineno.as_str(),
+                    first_line,
+                    Some(position),
+                );
+            }
+            if let Some((_, tuple, _)) = generic {
+                self.store_source_name(
+                    &module,
+                    molt_discovery::catalog_generated::TYPE_PARAMETERS,
+                    tuple,
+                    Some(position),
+                );
+            }
+            if layout.setup_annotations {
+                self.setup_annotation_mapping(namespace.clone(), Some(position));
+            }
+            let mut statements = body;
+            if let Some((&first, rest)) = statements.split_first()
+                && let Some(doc) = tree.statement_docstring(first)
+            {
+                let doc_position = self.statement_line(first)?;
+                let doc = self.literal(doc, Some(doc_position));
+                self.store_source_name(
+                    &module,
+                    molt_codegen_abi::NameId::DunderDoc.as_str(),
+                    doc.name,
+                    Some(doc_position),
+                );
+                statements = rest;
+            }
+            for &statement in statements {
+                self.statement(statement)?;
+            }
+            if !layout.deferred_annotations.is_empty() {
+                let evaluator =
+                    self.namespace_annotation_function(owner, Some(&qualname), &layout)?;
+                self.store_source_name(
+                    &module,
+                    molt_discovery::symtable::CLASS_ANNOTATE,
+                    evaluator,
+                    Some(position),
+                );
+            }
+            if source_keys {
+                let names: Vec<_> = static_attributes
+                    .iter()
+                    .map(|name| self.string(name))
+                    .collect();
+                let static_attributes = self.emit_value(OpKind::TupleNew, names, Some(position));
+                self.store_source_name(
+                    &module,
+                    molt_codegen_abi::NameId::DunderStaticAttributes.as_str(),
+                    static_attributes,
+                    Some(position),
+                );
+            }
+            if let Some(cell) = namespace_cell {
+                self.store_source_name(
+                    &module,
+                    molt_codegen_abi::NameId::DunderClassdictcell.as_str(),
+                    cell,
+                    Some(position),
+                );
+            }
+            if let Some(cell) = class_cell.as_ref() {
+                self.store_source_name(
+                    &module,
+                    molt_codegen_abi::NameId::DunderClasscell.as_str(),
+                    cell.clone(),
+                    Some(position),
+                );
+            }
+            Ok(())
+        })();
         self.class_namespace = enclosing_class;
         self.module = enclosing_module;
         self.callable_scope = enclosing_callable;
@@ -366,6 +376,7 @@ impl<'t> Emitter<'t> {
         let end = self.ops.len();
         self.current_line = Some(position.line);
         self.exception_label = outer_failure;
+        suite?;
         self.exit_class_frame(&code);
         self.class_label(OpKind::Jump, done, false);
         self.class_label(OpKind::Label, cleanup, true);
@@ -469,7 +480,7 @@ impl<'t> Emitter<'t> {
         let class = self
             .class_namespace
             .as_ref()
-            .ok_or(BodyRefusal::Statement)?;
+            .ok_or(BodyRefusal::DeclarationLayout)?;
         if class.globals.contains(name) {
             return self.load_module_global(module, name, pos);
         }

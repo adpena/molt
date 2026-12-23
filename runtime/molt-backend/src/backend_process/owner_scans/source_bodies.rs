@@ -258,25 +258,65 @@ fn body_refusals(program: &ProgramSource, refused: &[RefusedBody]) -> Vec<wire::
         .map(|row| wire::SourceBodyRefusal {
             owner: source_key(row.owner),
             cause: refusal_kind(row.cause),
+            site: row.node.map(|id| source_key(tree.source_key(id))),
+            origin: row.origin.map(|id| source_key(tree.source_key(id))),
             node: row.node.map(|id| node_kind(tree.node(id))),
         })
         .collect()
 }
 
+pub(super) fn module_refusal(
+    program: &ProgramSource,
+    reason: wire::BodyRefusalKind,
+) -> wire::ProgramModuleRefusal {
+    let site = source_key(program.tree().source_key(molt_discovery::Tree::ROOT));
+    wire::ProgramModuleRefusal {
+        reason,
+        line: site.line,
+        sites: vec![wire::LoweringSite {
+            site,
+            reason,
+            origin: None,
+        }],
+    }
+}
+
+pub(super) fn lowering_sites(
+    program: &ProgramSource,
+    refusal: &molt_backend::source_bodies::ModuleInitializerRefusal,
+) -> Vec<wire::LoweringSite> {
+    let key = |id| source_key(program.tree().source_key(id));
+    std::iter::once(wire::LoweringSite {
+        site: source_key(refusal.source),
+        reason: refusal_kind(refusal.reason),
+        origin: None,
+    })
+    .chain(refusal.remaining.iter().map(|site| wire::LoweringSite {
+        site: key(site.node),
+        reason: refusal_kind(site.cause),
+        origin: site.origin.map(key),
+    }))
+    .collect()
+}
+
 pub(super) fn refusal_kind(cause: BodyRefusal) -> wire::BodyRefusalKind {
     use wire::BodyRefusalKind as Kind;
-    match cause {
-        BodyRefusal::ExecutionKind => Kind::ExecutionKind,
-        BodyRefusal::DeclarationLayout => Kind::DeclarationLayout,
-        BodyRefusal::Statement => Kind::Statement,
-        BodyRefusal::Expression => Kind::Expression,
-        BodyRefusal::NonParameterRead => Kind::NonParameterRead,
-        BodyRefusal::CallBinding => Kind::CallBinding,
-        BodyRefusal::ImportDecision => Kind::ImportDecision,
-        BodyRefusal::Closure => Kind::Closure,
-        BodyRefusal::AmbiguousOwner => Kind::AmbiguousOwner,
-        BodyRefusal::ReservedNameWrite => Kind::ReservedNameWrite,
+    macro_rules! project {
+        ($($class:ident = $name:literal $(=> $family:ident $pattern:pat)?,)+) => {
+            match cause {
+                BodyRefusal::ExecutionKind => Kind::ExecutionKind,
+                BodyRefusal::DeclarationLayout => Kind::DeclarationLayout,
+                BodyRefusal::NonParameterRead => Kind::NonParameterRead,
+                BodyRefusal::CallBinding => Kind::CallBinding,
+                BodyRefusal::ImportDecision => Kind::ImportDecision,
+                BodyRefusal::Closure => Kind::Closure,
+                BodyRefusal::AmbiguousOwner => Kind::AmbiguousOwner,
+                BodyRefusal::ReservedNameWrite => Kind::ReservedNameWrite,
+                $($(BodyRefusal::$class(_) => { let _ = stringify!($family); Kind::$class },)?) +
+            }
+        };
     }
+    molt_discovery::source_classes!(project)
 }
 
 /// The typed wire projection of the discovery tree's CPython class.

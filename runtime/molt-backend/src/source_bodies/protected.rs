@@ -178,7 +178,7 @@ impl<'t> Emitter<'t> {
             optional_vars,
         } = *self.tree.node(item)
         else {
-            return Err(BodyRefusal::Statement);
+            return Err(BodyRefusal::syntax(self.tree, item));
         };
         let pos = Some(position);
         let manager = self.captured_expression(context_expr)?;
@@ -656,7 +656,7 @@ impl<'t> Emitter<'t> {
         }
         for &clause in handlers {
             let Node::ExceptHandler { type_, name, body } = self.tree.node(clause) else {
-                return Err(BodyRefusal::Statement);
+                return Err(BodyRefusal::syntax(self.tree, clause));
             };
             let at = self.tree.position(clause).unwrap_or(position);
             if let Some(kind) = type_ {
@@ -739,7 +739,7 @@ impl<'t> Emitter<'t> {
                 body,
             } = self.tree.node(clause)
             else {
-                return Err(BodyRefusal::Statement);
+                return Err(BodyRefusal::syntax(self.tree, clause));
             };
             let at = self.tree.position(clause).unwrap_or(position);
             let here = Some(at);

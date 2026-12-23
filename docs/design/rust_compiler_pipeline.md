@@ -538,7 +538,7 @@ never the share attributable to a language.
 | Command and entry | 20,517 | 7,521 | 0.73 / 1.08 | 26.06 / 40.53 | 4. Rust ready launcher delegates misses to Python build resolution |
 | Discovery and graph | 10,980 | 49,235 | 42.71 / 94.81 | 4.58 / 17.14 | 1. Reuse the admitted declarations, retire the diagnostic callback and Python graph projections |
 | Module analysis | 27,713 | 192 | 0.04 / 0.02 | 0.05 / 0.14 | 2. Transfer namespace and closure readers with remaining Python body owners |
-| Lowering and integration | 46,947 | 11,611 | 8.20 / 2.54 | 16.38 / 8.22 | 2. The cold build missed all 109 lowering requests. Move complete modules into addressed bodies |
+| Lowering and integration | 46,947 | 11,611 | 8.20 / 2.54 | 16.38 / 8.22 | 2. The cold build missed all 109 Python worker lowering-cache requests. Move complete modules into addressed bodies |
 | Backend preparation | 7,111 | 3,447 | 1.10 / 0.95 | 5.88 / 20.32 | 3. Registry, code slots and cell proofs live in the driver |
 | Cache and dispatch | 9,902 | 13,597 | 0.20 / <0.01 | 0.40 / <0.01 | 4. The driver still transports and identifies compiled artifacts |
 | Held compilation | 0 | 186,848 | 46.37 / 0 | 38.88 / 0 | 3. Rust needs sealed bodies before global assembly for independent codegen |
@@ -554,7 +554,7 @@ The unassigned shares were 0.45 / 0.40% and 5.09 / 10.22% respectively.
 Both pairs matched the CPython oracle. The diagnostic ready build enters
 the compiler and differs from an ordinary launcher hit. SQLGlot discovery
 alone took 251.507 / 235.382 seconds, with zero assessment rounds and
-0 / 109 lowering hits out of 109 requests. Measure provider demand,
+0 / 109 Python worker cache hits out of 109 requests. Measure provider demand,
 binding closure and graph publication separately before changing reuse.
 
 The Rust corpus entry takes one filesystem policy and ordered entry selectors
@@ -567,6 +567,47 @@ molt-linux, TirOp occupied 216 bytes. The initial fragment lift missed callee
 resolution and measured only 18/181 and 2/26 modules. Exclude these samples
 from allocation and layout decisions. Count the live operand and result
 buffers, boxes and their nested storage, excluding shared interners and churn.
+
+The cache denominator excludes timings tagged `rust_module_initializer`
+(`build_diagnostics.py::_frontend_lowering_cache_stats`). At the inventory
+base, `publish_module_initializers` also filtered declarations by shape.
+Since `db255dc740` the publication result decides ownership for eligible
+sources. The driver still requires registry and body-source rows and
+excludes support views, native owners and scripts requiring spawn handling.
+The corpus entry attempts planned modules directly. Compare ownership by
+module and admitted inputs before attributing a cache miss to a refusal.
+
+#### Refusal census
+
+The admitted source tree and target drive one lowering traversal. The
+discovery grammar names the rejected syntax. Exhaustive Rust matches
+distinguish syntax from binding, layout and execution failures. Recover
+at statement and expression boundaries. A refused operand carries its
+origin through local homes, namespace bindings and branch joins. Visit
+remaining children once. Use lexical regions to separate the enclosing
+expressions from work that needs a refused activation. Discard the
+activation before publication, including speculative operations. The
+wire projects the same sites for both callable and module bodies.
+
+Source lowering reports every refused site in traversal order. The first
+unsupported operation on an independent edge is a `ROOT`. An operation
+depending on it is `DERIVED` and carries the root's source key. A failed
+activation cannot publish its operations. Both ordinary compilation and
+`--corpus` use that rule. The latter writes a summary to stderr after
+the per-program JSON lines. Each group counts distinct source sites,
+module revisions (module name and source digest) and selectors. The
+greedy order covers the most previously uncovered selectors with a root
+of that kind, breaking ties by first occurrence. It measures reach.
+A selector can need several fixes before it compiles. Report unavailable
+inputs, admission errors and compiler failures separately.
+
+Compare matched selectors, target, filesystem policy and compiler profile.
+Check accepted closures independently of refused ones. The lowering
+timer excludes discovery and serialization. A dropped independent sibling,
+a second root for a dependent read, a leaked operand, or admission of a
+previously refused body invalidates the measurement.
+
+#### Corpus measurements
 
 Keep the optimization and frontend stops separate. Source activation depends
 on its literal argument lattice. Separating contextual arguments from the

@@ -16,23 +16,98 @@ type SyntaxRefusalKind = Literal[
     "codegen_syntax",
 ]
 
-# Why Rust lowering refused a callable body: the first refusal its emitter met (`source_bodies::BodyRefusal`).
+# A syntax node's CPython class (`type(node).__name__`), in wire spelling.
+type SyntaxNodeKind = Literal[
+    "module",
+    "function_def",
+    "async_function_def",
+    "class_def",
+    "return",
+    "delete",
+    "assign",
+    "type_alias",
+    "aug_assign",
+    "ann_assign",
+    "for",
+    "async_for",
+    "while",
+    "if",
+    "with",
+    "async_with",
+    "match",
+    "raise",
+    "try",
+    "try_star",
+    "assert",
+    "import",
+    "import_from",
+    "global",
+    "nonlocal",
+    "expr",
+    "pass",
+    "break",
+    "continue",
+    "bool_op",
+    "named_expr",
+    "bin_op",
+    "unary_op",
+    "lambda",
+    "if_exp",
+    "dict",
+    "set",
+    "list_comp",
+    "set_comp",
+    "dict_comp",
+    "generator_exp",
+    "await",
+    "yield",
+    "yield_from",
+    "compare",
+    "call",
+    "formatted_value",
+    "interpolation",
+    "joined_str",
+    "template_str",
+    "constant",
+    "attribute",
+    "subscript",
+    "starred",
+    "name",
+    "list",
+    "tuple",
+    "slice",
+    "comprehension",
+    "except_handler",
+    "arguments",
+    "arg",
+    "keyword",
+    "alias",
+    "withitem",
+    "match_case",
+    "match_value",
+    "match_singleton",
+    "match_sequence",
+    "match_mapping",
+    "match_class",
+    "match_star",
+    "match_as",
+    "match_or",
+    "type_var",
+    "param_spec",
+    "type_var_tuple",
+]
+
+# Why Rust lowering refused a callable body: the mechanism or syntax at one site (`source_bodies::BodyRefusal`).
 type BodyRefusalKind = Literal[
     "execution_kind",
     "declaration_layout",
     "app_callable_bindings",
-    "statement",
-    "expression",
     "non_parameter_read",
     "call_binding",
     "import_decision",
     "closure",
     "ambiguous_owner",
     "reserved_name_write",
-]
-
-# A syntax node's CPython class (`type(node).__name__`), in wire spelling.
-type SyntaxNodeKind = Literal[
     "module",
     "function_def",
     "async_function_def",
@@ -470,10 +545,13 @@ class ModuleSyntaxFacts(
 class SourceBodyRefusal(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """One callable body Rust lowering refused: its owner, the first refusal and the innermost node whose lowering refused."""
+    """One refusal under a callable owner."""
 
     owner: SourceKey
     cause: BodyRefusalKind
+    site: SourceKey | None
+    # Absent for a root, otherwise the root of this derived refusal.
+    origin: SourceKey | None
     # Absent when no statement or expression refused (an owner-level refusal).
     node: SyntaxNodeKind | None
 
@@ -854,11 +932,23 @@ class ProgramInitializerResult(
     refusal: ProgramModuleRefusal | None
 
 
+class LoweringSite(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A root refusal or a derived use with its originating site."""
+
+    site: SourceKey
+    reason: BodyRefusalKind
+    # Absent for a root.
+    origin: SourceKey | None
+
+
 class ProgramModuleRefusal(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """The lowering's first refusal of a whole module: its kind and the refused node's line, 0 for the module itself (`ModuleInitializerRefusal`)."""
+    """The first refusal's kind and line, and all sites in traversal order."""
 
+    sites: tuple[LoweringSite, ...]
     reason: BodyRefusalKind
     line: int
 

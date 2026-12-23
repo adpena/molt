@@ -60,16 +60,18 @@ impl<'t> Emitter<'t> {
 
     pub(in crate::source_bodies) fn namespace_annotation(
         &mut self,
+        target: NodeId,
         name: &'t str,
         annotation: NodeId,
         value: Option<NodeId>,
         position: Position,
     ) -> Lowered<()> {
         let pos = Some(position);
-        let module = self.module.clone().ok_or(BodyRefusal::Statement)?;
+        let module = self.module.clone().ok_or(BodyRefusal::DeclarationLayout)?;
         if let Some(value) = value {
             let value = self.expression(value)?;
             self.store_source_name(&module, name, value.name, pos);
+            self.bind_poison(target, value.poison);
         }
         let result = match self.source.lexical_scopes().annotation_execution {
             AnnotationExecution::Stringized => {

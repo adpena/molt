@@ -93,12 +93,13 @@ impl Emitter<'_> {
     ) -> Lowered<()> {
         let tree = self.tree;
         let pos = Some(position);
-        let mode = ImportMode::of(tree.node(statement)).ok_or(BodyRefusal::Statement)?;
+        let mode = ImportMode::of(tree.node(statement))
+            .ok_or_else(|| BodyRefusal::syntax(tree, statement))?;
         match tree.node(statement) {
             Node::Import { names, .. } => {
                 for &alias in names {
                     let Node::Alias { name, asname } = tree.node(alias) else {
-                        return Err(BodyRefusal::Statement);
+                        return Err(BodyRefusal::syntax(tree, alias));
                     };
                     let mut value = self.import_value(mode, alias, name, &[], 0, pos)?;
                     if asname.is_some() {
@@ -132,7 +133,7 @@ impl Emitter<'_> {
                     // bindings so later reads observe replacement and deletion.
                     for &alias in names {
                         let Node::Alias { name, .. } = tree.node(alias) else {
-                            return Err(BodyRefusal::Statement);
+                            return Err(BodyRefusal::syntax(tree, alias));
                         };
                         if name.as_ref() == "*" {
                             return Err(BodyRefusal::ImportDecision);
@@ -145,7 +146,7 @@ impl Emitter<'_> {
                 let mut fromlist = Vec::with_capacity(names.len());
                 for &alias in names {
                     let Node::Alias { name, .. } = tree.node(alias) else {
-                        return Err(BodyRefusal::Statement);
+                        return Err(BodyRefusal::syntax(tree, alias));
                     };
                     if name.as_ref() == "*"
                         && (self.module.is_none() || self.class_namespace.is_some())
@@ -177,7 +178,33 @@ impl Emitter<'_> {
                     }
                 }
             }
-            _ => return Err(BodyRefusal::Statement),
+            Node::Module { .. }
+            | Node::FunctionDef { .. }
+            | Node::ClassDef { .. }
+            | Node::Return { .. }
+            | Node::Delete { .. }
+            | Node::Assign { .. }
+            | Node::TypeAlias { .. }
+            | Node::AugAssign { .. }
+            | Node::AnnAssign { .. }
+            | Node::For { .. }
+            | Node::While { .. }
+            | Node::If { .. }
+            | Node::With { .. }
+            | Node::Match { .. }
+            | Node::Raise { .. }
+            | Node::Try { .. }
+            | Node::Assert { .. }
+            | Node::Global { .. }
+            | Node::Nonlocal { .. }
+            | Node::Expr { .. }
+            | Node::Pass
+            | Node::Break
+            | Node::Continue
+            | expressions!()
+            | auxiliary!()
+            | patterns!()
+            | type_parameters!() => return Err(BodyRefusal::syntax(tree, statement)),
         }
         Ok(())
     }
