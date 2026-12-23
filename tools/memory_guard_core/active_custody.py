@@ -59,7 +59,11 @@ from molt.file_publication import (
     staged_file_destination_key,
     staging_destination_key,
 )
-from molt.memory_guard_paths import retired_guard_marker_pid_dir
+from molt.memory_guard_paths import (
+    KEYED_ACTIVE_DIRNAME,
+    retired_guard_marker_dir,
+    retired_guard_marker_pid_dir,
+)
 from molt.toolchain_identity import (
     StableRegularFileIdentity,
     capture_stable_regular_file,
@@ -680,7 +684,7 @@ def _read_listed_marker(path: Path, active_dir: Path) -> MarkerRecord | None:
     record = read_marker_record(path)
     if record.error is None:
         return record
-    if path.parent != active_dir:
+    if path.parent.parent == retired_guard_marker_dir(active_dir):
         # Old archive writers put the entire nested census in the receipt.
         # A family scan needs only a publisher to exclude a different birth.
         # Spend at most one extra marker of decode space on this cold path,
@@ -715,17 +719,57 @@ def _read_listed_marker(path: Path, active_dir: Path) -> MarkerRecord | None:
     return record
 
 
-def iter_marker_records(active_dir: Path) -> Generator[MarkerRecord]:
-    """Stream full payloads in directory order; consumers own stable ordering.
+def _active_buckets(
+    active: Path, pids: Collection[str] | None = None
+) -> Generator[Path]:
+    """Use exactly the layout admitted by the state root, never union two inventories."""
+    keyed = active.with_name(KEYED_ACTIVE_DIRNAME)
+    try:
+        metadata = active.lstat()
+    except FileNotFoundError:
+        metadata = None
+    if metadata is None or stat.S_ISDIR(metadata.st_mode):
+        if _direct_directory(keyed, role="keyed marker"):
+            raise ActiveCustodyError(f"unsealed keyed guard layout: {keyed}")
+        yield active
+        return
+    try:
+        _, data = capture_stable_regular_file(
+            active, label="guard layout seal", max_bytes=1
+        )
+    except (OSError, ValueError) as exc:
+        raise ActiveCustodyError(f"invalid guard layout seal: {active}: {exc}") from exc
+    if data:
+        raise ActiveCustodyError(f"nonempty guard layout seal: {active}")
+    if not _direct_directory(keyed, role="keyed marker"):
+        return
+    if pids is not None:
+        for pid in sorted(pids):
+            if not pid.isdecimal():
+                raise ValueError(f"guard pid is not decimal: {pid!r}")
+            yield keyed / pid
+        return
+    with os.scandir(keyed) as entries:
+        for entry in entries:
+            if entry.name.isdecimal():
+                yield keyed / entry.name
+            elif entry.name.startswith(
+                ("guard-", ".guard-", ".molt-guard-launch-", ".molt-write-")
+            ):
+                raise ActiveCustodyError(
+                    f"misplaced guard publication: {keyed / entry.name}"
+                )
 
-    Neither a path inventory nor parsed payloads are retained. Enumeration and
-    record reads occur during iterator consumption and can fail there.
-    """
-    with closing(_iter_marker_paths(active_dir, role="active marker")) as paths:
-        for path in paths:
-            if (record := _read_listed_marker(path, active_dir)) is not None:
-                yield record
-                del record  # Release the full payload before capturing the next one.
+
+def iter_marker_records(active_dir: Path) -> Generator[MarkerRecord]:
+    """Stream full payloads. Readers own ordering and see enumeration errors."""
+    with closing(_active_buckets(active_dir)) as buckets:
+        for bucket in buckets:
+            with closing(_iter_marker_paths(bucket, role="active marker")) as paths:
+                for path in paths:
+                    if (record := _read_listed_marker(path, active_dir)) is not None:
+                        yield record
+                        del record
 
 
 def guard_marker_records(
@@ -733,7 +777,7 @@ def guard_marker_records(
 ) -> tuple[MarkerRecord, ...]:
     """Read these guard pids' generations in active and retired custody.
 
-    One pair of directory listings serves the whole captured process family.
+    A sealed root lists only the captured PID buckets, active before retired.
     Match the pid namespace before reading files. Malformed records remain
     protective for global artifact custody. Run closure may exclude them only
     when a validated publisher birth proves a different lifetime; an unknown
@@ -746,7 +790,7 @@ def guard_marker_records(
     # Active custody is bounded by live guards; history is keyed by pid, so
     # each captured pid lists only its own directory.
     for directory, role in (
-        (active_dir, "active marker"),
+        *((bucket, "active marker") for bucket in _active_buckets(active_dir, names)),
         *(
             (retired_guard_marker_pid_dir(active_dir, name), "retired marker")
             for name in sorted(names)
