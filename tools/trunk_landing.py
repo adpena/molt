@@ -634,12 +634,19 @@ def place_run(
             f"farm: no reachable eligible execution host: {json.dumps(report, sort_keys=True)}"
         )
     _, selected = min(scores)
-    if (replay_host is not None or wait_busy) and any(
-        facts[selected][key]
+    waits = [
+        key
         for key in ("wait_resources", "wait_target", "wait_integration")
-    ):
+        if facts[selected][key]
+    ]
+    if (replay_host is not None or wait_busy) and waits:
         role = "base replay" if replay_host is not None else "precheck"
-        raise FarmHeld(f"{role} host {selected} is busy")
+        reasons = [f"{role} host {selected} is busy ({', '.join(waits)})"]
+        for name, fact in facts.items():
+            reason = fact.get(GateVerdict.REFUSED) or fact.get(GateVerdict.UNREACHED)
+            if reason:
+                reasons.append(f"{name}: {reason}")
+        raise FarmHeld("; ".join(reasons))
     report["selected"] = selected
     print(f"farm placement: {json.dumps(report, sort_keys=True)}", flush=True)
     return selected, report

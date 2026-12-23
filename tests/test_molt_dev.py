@@ -13851,7 +13851,10 @@ profile = "portability"
             tmp_path, FarmPurpose.PRECHECK, [x86], config=config, replay_host="guest"
         )
     states["gate"] = replace(tight, busy_slots=(0,))
-    with pytest.raises(trunk_landing.FarmHeld, match="precheck host gate"):
+    with pytest.raises(
+        trunk_landing.FarmHeld,
+        match="precheck host gate.*wait_target.*guest: .*x86-queue",
+    ):
         trunk_landing.place_run(
             tmp_path, FarmPurpose.PRECHECK, [x86], config=config, wait_busy=True
         )
