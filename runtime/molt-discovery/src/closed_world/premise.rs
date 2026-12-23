@@ -79,6 +79,11 @@ enum CallbackWrites {
     },
 }
 
+/// Any callback write, in a module whose initializer makes no mapping store.
+#[cfg(test)]
+pub(crate) static ANY_CALLBACK: std::sync::LazyLock<CallbackWritable> =
+    std::sync::LazyLock::new(|| CallbackWritable::ALL.without_initializer_writes());
+
 impl CallbackWritable {
     pub const ALL: Self = Self {
         writes: CallbackWrites::All,

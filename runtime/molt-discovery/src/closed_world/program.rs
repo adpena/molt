@@ -1751,7 +1751,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
 mod tests {
     use super::*;
     use crate::TargetMinor;
-    use crate::closed_world::premise::CallbackWritable;
+    use crate::closed_world::premise::{ANY_CALLBACK, CallbackWritable};
     use crate::closed_world::scan::ImportError;
     use crate::closed_world::table::module_table;
     use crate::closed_world::tests::{run_program_fixture_with_callback, tree_of};
@@ -1832,7 +1832,7 @@ mod tests {
             module_name: Some("app"),
             is_package: false,
         };
-        let mut policy = premise_policy(&CallbackWritable::ALL);
+        let mut policy = premise_policy(&ANY_CALLBACK);
         policy.target_minor = 15;
         let log = PolicyReadLog::default();
         let inventory = source.lowering_import_inventory(&context, &policy, &log);
@@ -1897,7 +1897,7 @@ mod tests {
         .unwrap();
         let policy = UnitPolicy {
             target_minor: 15,
-            ..premise_policy(&CallbackWritable::ALL)
+            ..premise_policy(&ANY_CALLBACK)
         };
         let context = ModuleContext {
             module_name: Some("pkg.entry"),
@@ -1931,7 +1931,7 @@ mod tests {
             "",
         ]
         .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
-        let policy = premise_policy(&CallbackWritable::ALL);
+        let policy = premise_policy(&ANY_CALLBACK);
         let modules = std::array::from_fn::<_, 4, _>(|i| ProgramModule {
             name: names[i],
             source: &sources[i],
@@ -2024,7 +2024,7 @@ mod tests {
     fn pending_provider_revision_cannot_advance_a_completed_lowering_plans_inputs() {
         let sources = ["", "def dormant():\n    import external\n"]
             .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
-        let policy = premise_policy(&CallbackWritable::ALL);
+        let policy = premise_policy(&ANY_CALLBACK);
         let modules = sources.each_ref().map(|source| ProgramModule {
             name: "app",
             source,
@@ -2882,7 +2882,7 @@ ref()",
         let unrelated = CallbackWritable::from_premise(Some(&[slot]), None, Some(&[]))
             .without_initializer_writes();
         let bounded = premise_policy(&unrelated);
-        let wide = premise_policy(&CallbackWritable::ALL);
+        let wide = premise_policy(&ANY_CALLBACK);
         let mut prior = ProviderSequence::default();
         for (text, reuse, reached) in [
             (
@@ -3648,7 +3648,7 @@ ref()",
             ],
             &[ENTRY],
             &[],
-            &CallbackWritable::ALL,
+            &ANY_CALLBACK,
         )
         .unwrap();
         assert_eq!(
@@ -3682,7 +3682,7 @@ ref()",
             ),
             (
                 "target = 'candidate'\ndef activate():\n    callback()\n    __import__(target)\nactivate()\n",
-                CallbackWritable::ALL,
+                ANY_CALLBACK.clone(),
             ),
         ] {
             let reached = run_program_fixture_with_callback(
@@ -4019,7 +4019,7 @@ ref()",
                 &[("entry", source), ("stale", "")],
                 &[ENTRY],
                 &[],
-                &CallbackWritable::ALL,
+                &ANY_CALLBACK,
             )
             .unwrap();
             let module = &reached[&ENTRY];
@@ -4037,7 +4037,7 @@ ref()",
                 &[("entry", source), ("stale", "")],
                 &[ENTRY],
                 &[],
-                &CallbackWritable::ALL,
+                &ANY_CALLBACK,
             )
             .unwrap();
             let module = &reached[&ENTRY];
