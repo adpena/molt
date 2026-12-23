@@ -3532,8 +3532,9 @@ def tir_corpus(
     socket_parent = unix_socket_parent(
         Path(tempfile.gettempdir()), "tir-" + "x" * 8 + "/judge"
     )
+    socket_directory = tempfile.TemporaryDirectory(prefix="tir-", dir=socket_parent)
     with (
-        tempfile.TemporaryDirectory(prefix="tir-", dir=socket_parent) as root,
+        socket_directory as root,
         socket.socket(socket.AF_UNIX) as listener,
         concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool,
     ):
@@ -3572,6 +3573,9 @@ def tir_corpus(
                     break
                 except TimeoutError:
                     continue
+            # The judge connects once, so the path ends here. A run that is
+            # killed later leaves nothing outside its slot.
+            socket_directory.cleanup()
             with channel, channel.makefile("rb") as replies:
                 row = 0
 
