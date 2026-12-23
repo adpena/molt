@@ -2,7 +2,8 @@
 //! show every call the same objects. "The same" is identity, contents and
 //! what the home slots hold, on every path the choices take. A return shows
 //! its object as a call does. No operation, edge or return may read a value
-//! whose lifetime ended, or a view of a home slot written since.
+//! whose lifetime ended, or a view of a home slot after a write to the slot, a
+//! call, which may write it through a frame proxy, or the frame's exit.
 
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use std::cell::RefCell;
@@ -56,6 +57,15 @@ impl Heap<'_> {
             return Err(format!("{value:?} is read after its lifetime ended"));
         }
         Ok(owner)
+    }
+
+    /// The views of the slots that `which` names end.
+    fn end_views(&self, which: impl Fn(Option<usize>) -> bool) {
+        let views = self.views.borrow();
+        let ending = views.iter().filter(|(_, slot)| which(**slot));
+        self.ended
+            .borrow_mut()
+            .extend(ending.map(|(&view, _)| view));
     }
 
     /// `value` is bound anew.
@@ -131,11 +141,10 @@ impl ExecutionHost for Heap<'_> {
         let source = op.copy_value_source().map(|source| self.owner(source));
         let slot = home_write(op);
         if let Some(slot) = slot {
-            let views = self.views.borrow();
-            let of_slot = views.iter().filter(|(_, viewed)| **viewed == slot);
-            self.ended
-                .borrow_mut()
-                .extend(of_slot.map(|(&view, _)| view));
+            self.end_views(|viewed| viewed == slot);
+        }
+        if op.opcode == OpCode::Call || is_frame_exit(op) {
+            self.end_views(|_| true);
         }
         for &result in &op.results {
             self.bind(result);
@@ -154,10 +163,18 @@ impl ExecutionHost for Heap<'_> {
     }
 
     fn transfer(&self, passed: &[ValueId], bound: &[TirValue]) -> Result<(), String> {
+        // A parameter that receives a view is one.
+        let mut lent = Vec::new();
         for &value in passed {
-            self.read(value)?;
+            let owner = self.read(value)?;
+            lent.push(self.views.borrow().get(&owner).copied());
         }
         bound.iter().for_each(|param| self.bind(param.id));
+        for (param, slot) in bound.iter().zip(lent) {
+            if let Some(slot) = slot {
+                self.views.borrow_mut().insert(param.id, slot);
+            }
+        }
         Ok(())
     }
 
@@ -203,6 +220,9 @@ impl ExecutionHost for Heap<'_> {
                 _ => Effect::One(args[0].clone()),
             });
         }
+        if is_frame_exit(op) {
+            return Ok(Effect::Done);
+        }
         if op.fresh_container().is_some() {
             return Ok(Effect::One(self.allocate(false, args)));
         }
@@ -242,6 +262,10 @@ impl ExecutionHost for Heap<'_> {
 fn home_write(op: &TirOp) -> Option<Option<usize>> {
     (op.opcode == OpCode::Copy && op.origin == Some(OpKind::FrameHomeStore))
         .then(|| crate::tir::passes::frame_location_placement::home_slot(op))
+}
+
+fn is_frame_exit(op: &TirOp) -> bool {
+    op.opcode == OpCode::Copy && op.origin == Some(OpKind::TraceExit)
 }
 
 /// What each call and the return of `func` see when its choices go as
@@ -425,12 +449,13 @@ impl Writer {
     }
 
     /// A call the pass knows nothing of: the first operand is the callable.
-    fn call(&mut self, args: Vec<ValueId>) {
+    fn call(&mut self, args: Vec<ValueId>) -> ValueId {
         let value = self.value(TirType::DynBox);
         let operands = std::iter::once(self.callable).chain(args).collect();
         let mut call = op(OpCode::Call, operands, vec![value]);
         call.origin = Some(OpKind::CallFunc);
         self.ops.push(call);
+        value
     }
 
     /// End the open block and open `next`.
@@ -476,7 +501,9 @@ impl Writer {
         self.leave(none, onward);
     }
 
+    /// The frame's exit, then the return.
     fn leave(&mut self, value: ValueId, next: BlockId) {
+        self.ops.push(copy(OpKind::TraceExit, vec![], vec![]));
         self.end(
             Terminator::Return {
                 values: vec![value],
@@ -545,14 +572,37 @@ fn the_judge_refuses_a_wrong_rewrite() {
         LateEdge,
         LateReturn,
         LateView,
+        LateViewParameter,
+        ViewAcrossCall,
+        ViewAfterExit,
     }
     let body = |fault: Fault| {
         let mut writer = Writer::new();
         let item = writer.item(7);
         let mut read = item;
-        if fault == Fault::LateView {
-            read = writer.home_view(item, 1);
-            writer.ops.push(home_store(item, 1));
+        match fault {
+            Fault::LateView | Fault::ViewAcrossCall | Fault::ViewAfterExit => {
+                read = writer.home_view(item, 1);
+            }
+            Fault::LateViewParameter => {
+                let view = writer.home_view(item, 1);
+                let next = writer.func.fresh_block();
+                writer.go(next, vec![view], next);
+                read = writer.parameter();
+            }
+            _ => {}
+        }
+        match fault {
+            Fault::LateView | Fault::LateViewParameter => {
+                writer.ops.push(home_store(item, 1));
+            }
+            Fault::ViewAcrossCall => {
+                writer.call(vec![]);
+            }
+            Fault::ViewAfterExit => {
+                writer.ops.push(copy(OpKind::TraceExit, vec![], vec![]));
+            }
+            _ => {}
         }
         if fault == Fault::LateOperand {
             writer.end_lifetime(item);
@@ -585,8 +635,16 @@ fn the_judge_refuses_a_wrong_rewrite() {
         Fault::LateEdge,
         Fault::LateReturn,
         Fault::LateView,
+        Fault::LateViewParameter,
+        Fault::ViewAcrossCall,
+        Fault::ViewAfterExit,
     ] {
         let (wrong, _) = body(fault);
+        let error = calls(&wrong, &choices.chosen, 0).err();
+        assert_eq!(
+            error.is_some_and(|error| error.contains("read after its lifetime ended")),
+            fault != Fault::Twice
+        );
         assert!(difference(&right, &wrong, &choices).is_some());
     }
 }
@@ -787,18 +845,33 @@ impl Generator {
                 }
             }
             11 => {
-                let item = self.number();
+                // An object the slot alone holds: a number needs no owner.
+                let item = self.writer.call(vec![]);
                 let slot = 1 + self.pick(2) as i64;
-                let view = self.writer.home_view(item, slot);
+                let mut view = self.writer.home_view(item, slot);
+                if self.pick(2) == 0 {
+                    let next = self.writer.func.fresh_block();
+                    self.writer.go(next, vec![view], next);
+                    view = self.writer.parameter();
+                }
                 let value = self.writer.tuple(vec![view]);
                 let instance = false;
                 names.push(Name { value, instance });
             }
             12 => {
+                // The object has no use, or one on its own line or on another:
+                // the pass has nothing to defer only on its own.
                 let known = self.name(names).filter(|_| self.pick(4) == 0);
+                let use_ = self.pick(3);
                 self.writer.unreached(|writer| {
                     let item = writer.item(7);
                     let object = writer.tuple(vec![item]);
+                    if use_ == 0 {
+                        return;
+                    }
+                    if use_ == 1 {
+                        writer.leave_early();
+                    }
                     let args = std::iter::once(object).chain(known.map(|name| name.value));
                     writer.call(args.collect());
                 });
