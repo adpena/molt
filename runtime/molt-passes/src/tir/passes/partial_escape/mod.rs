@@ -94,10 +94,19 @@ enum Field {
     /// The allocation's immortal missing word: never stored.
     Missing,
     Value(ValueId),
+    /// The parameter that this block gives the field of the object that this
+    /// name names: the paths into the block hold different values.
+    Merged(BlockId, ValueId),
+    /// The paths disagree and no parameter can say how: one never stored the
+    /// field, or the block is an exception handler, which takes none.
+    Unknown,
 }
 
 /// Field values by offset.
 type Fields = BTreeMap<i64, Field>;
+
+/// The parameter of each merged field: by block, object name and offset.
+type Replacement = HashMap<(BlockId, ValueId, i64), ValueId>;
 
 /// Whether the web's home slot holds the materialized object, on the paths
 /// that materialized it.
@@ -170,11 +179,11 @@ type Publications = BTreeMap<ValueId, Publication>;
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Names {
     publications: Publications,
-    /// The pairs, the lower first, that may name one object. An edge into a
-    /// web parameter makes them; an allocation makes an object no other name
-    /// has. States share the set until one changes it: a state is copied at
-    /// each check and edge, and few of them change the names.
-    same: Rc<BTreeSet<(ValueId, ValueId)>>,
+    /// For each name, the others that may name its object: a symmetric
+    /// relation. An edge into a web parameter makes it; an allocation makes
+    /// an object no other name has. States share it until one changes it: a
+    /// state is copied at each check and edge, and few of them change names.
+    same: Rc<BTreeMap<ValueId, BTreeSet<ValueId>>>,
     /// The names whose object may have been built or stored into under
     /// another name while the pass still held it as fields: what the pass
     /// knows of them is out of date (invariant 1). A `Real` name reads the
@@ -183,14 +192,23 @@ struct Names {
 }
 
 impl Names {
-    fn may_be_same(&self, a: ValueId, b: ValueId) -> bool {
-        a == b || self.same.contains(&(a.min(b), a.max(b)))
+    /// The other names of `name`'s object.
+    fn others(&self, name: ValueId) -> impl Iterator<Item = ValueId> + '_ {
+        self.same.get(&name).into_iter().flatten().copied()
     }
 
     /// `name` stops naming what it named.
     fn forget(&mut self, name: ValueId) {
-        if self.same.iter().any(|&(a, b)| a == name || b == name) {
-            Rc::make_mut(&mut self.same).retain(|&(a, b)| a != name && b != name);
+        if self.same.contains_key(&name) {
+            let same = Rc::make_mut(&mut self.same);
+            for other in same.remove(&name).into_iter().flatten() {
+                if let Some(names) = same.get_mut(&other) {
+                    names.remove(&name);
+                    if names.is_empty() {
+                        same.remove(&other);
+                    }
+                }
+            }
         }
         self.outdated.remove(&name);
         self.publications.remove(&name);
@@ -210,12 +228,8 @@ impl Names {
 
     /// The object `name` names is built or stored into.
     fn change(&mut self, name: ValueId) {
-        for &(a, b) in self.same.iter() {
-            let other = match name {
-                name if a == name => b,
-                name if b == name => a,
-                _ => continue,
-            };
+        let same = Rc::clone(&self.same);
+        for &other in same.get(&name).into_iter().flatten() {
             if !matches!(self.publications.get(&other), Some(Publication::Real(_))) {
                 self.outdated.insert(other);
             }
@@ -245,9 +259,7 @@ impl Names {
         for &(param, _) in passed {
             self.forget(param);
         }
-        let mut others: Vec<(ValueId, ValueId)> =
-            self.publications.keys().map(|&name| (name, name)).collect();
-        for &(param, input) in passed {
+        for (at, &(param, input)) in passed.iter().enumerate() {
             let publication = input.and_then(|input| from.publications.get(&input));
             let publication = publication.copied().unwrap_or(Publication::Virtual);
             self.publications.insert(param, publication);
@@ -257,13 +269,33 @@ impl Names {
             if from.outdated.contains(&input) {
                 self.outdated.insert(param);
             }
-            for &(other, source) in &others {
-                if from.may_be_same(input, source) {
-                    let pair = (param.min(other), param.max(other));
-                    Rc::make_mut(&mut self.same).insert(pair);
-                }
+            // The names of the object that live on, and the parameters this
+            // edge gave one of them.
+            let named = |name: ValueId| {
+                name == input
+                    || from
+                        .same
+                        .get(&input)
+                        .is_some_and(|names| names.contains(&name))
+            };
+            let kept = from
+                .others(input)
+                .chain([input])
+                .filter(|name| self.publications.contains_key(name))
+                .filter(|name| passed.iter().all(|(param, _)| param != name));
+            let bound = passed[..at]
+                .iter()
+                .filter(|(_, input)| input.is_some_and(named))
+                .map(|&(param, _)| param);
+            let names: BTreeSet<ValueId> = kept.chain(bound).collect();
+            if names.is_empty() {
+                continue;
             }
-            others.push((param, input));
+            let same = Rc::make_mut(&mut self.same);
+            for &name in &names {
+                same.entry(name).or_default().insert(param);
+            }
+            same.entry(param).or_default().extend(names);
         }
     }
 
@@ -283,9 +315,18 @@ impl Names {
                     false
                 }
             });
-        if !Rc::ptr_eq(&self.same, &other.same) && !other.same.is_subset(&self.same) {
-            Rc::make_mut(&mut self.same).extend(other.same.iter().copied());
-            changed = true;
+        if !Rc::ptr_eq(&self.same, &other.same) {
+            for (name, names) in other.same.iter() {
+                if !self
+                    .same
+                    .get(name)
+                    .is_some_and(|known| names.is_subset(known))
+                {
+                    let known = Rc::make_mut(&mut self.same).entry(*name).or_default();
+                    known.extend(names.iter().copied());
+                    changed = true;
+                }
+            }
         }
         for &name in &other.outdated {
             changed |= self.outdated.insert(name);
@@ -339,13 +380,13 @@ struct Plan {
     span: Option<(u32, u32)>,
     /// Web block parameters: block -> parameter indices.
     params: BTreeMap<BlockId, Vec<usize>>,
-    /// Field offsets each web parameter carries.
-    param_fields: BTreeMap<ValueId, Vec<i64>>,
+    /// The field parameters each block takes: by object name, the offsets.
+    merged: BTreeMap<BlockId, BTreeMap<ValueId, Vec<i64>>>,
     uses: BTreeMap<(BlockId, usize), Use>,
     /// The field values at each load or materialization, by site.
     fields_at: BTreeMap<(BlockId, usize), Fields>,
-    /// The fields each edge passes into a web parameter: (pred, edge index,
-    /// param value) -> fields, or `None` when the edge passes `None`.
+    /// The fields each edge passes for a name its target merges: (pred, edge
+    /// index, name) -> fields, or `None` when the edge passes `None`.
     edge_fields: BTreeMap<(BlockId, usize, ValueId), Option<Fields>>,
     /// The object root each edge passes into a web parameter, or `None`.
     edge_roots: BTreeMap<(BlockId, usize, ValueId), Option<ValueId>>,
@@ -358,6 +399,30 @@ struct Plan {
     /// Web parameters some edge passes `None`: each carries a presence flag.
     maybe_none: BTreeSet<ValueId>,
     publication: PublicationPlan,
+}
+
+impl Plan {
+    /// The values the virtual object holds: its fields, and an instance's
+    /// class, each by the name `object_of` resolves it to (invariant 2).
+    fn held_values(&self) -> HashSet<ValueId> {
+        let fields = self
+            .fields_at
+            .values()
+            .chain(self.edge_fields.values().flatten())
+            .flat_map(BTreeMap::values)
+            .filter_map(|field| match field {
+                Field::Value(value) => Some(*value),
+                Field::Missing | Field::Merged(..) | Field::Unknown => None,
+            });
+        let class = match &self.kind {
+            Kind::Instance { class, .. } => Some(*class),
+            Kind::Constructor { .. } => None,
+        };
+        fields
+            .chain(class)
+            .map(|value| super::value_identity::resolve_copy(&self.object_of, value))
+            .collect()
+    }
 }
 
 /// Why the pass leaves an allocation on the heap: the fact it lacks.
@@ -375,13 +440,13 @@ pub enum EscapeRefusal {
     LoadOutsideLayout,
     EagerHomeStore,
     StoreObjectUnknown,
-    /// The paths to a merge left different values in this field.
+    /// The object is read where one path stored this field and another did
+    /// not, or where a handler joins paths with different values.
     PathsDisagree {
         field: i64,
     },
     LoadWordUnheld,
     EdgeFieldsUnknown,
-    EdgeFieldNeverStored,
     NothingToDefer,
     ClassDoesNotDominate,
     GuardInLoopBoundary,
@@ -426,7 +491,6 @@ impl std::fmt::Display for EscapeRefusal {
             }
             Self::LoadWordUnheld => "a load of a word the object may not hold",
             Self::EdgeFieldsUnknown => "an edge passes an object whose fields are not known",
-            Self::EdgeFieldNeverStored => "an edge passes a field the object never stored",
             Self::NothingToDefer => {
                 "every path from the allocation reaches its materializations and reads no field"
             }
@@ -582,6 +646,8 @@ struct BodyFacts {
     has_handlers: bool,
     /// The blocks a path from the entry reaches.
     executable: HashSet<BlockId>,
+    /// The blocks an exception enters.
+    handlers: HashSet<BlockId>,
     labels: HashMap<i64, BlockId>,
     /// Each value's object, through copies and home-store views.
     object_of: HashMap<ValueId, ValueId>,
@@ -612,7 +678,9 @@ impl BodyFacts {
         let mut inputs: HashMap<ValueId, Vec<(BlockId, usize, ValueId)>> = HashMap::default();
         let mut sites_of: HashMap<ValueId, Vec<(BlockId, usize)>> = HashMap::default();
         let mut incoming: HashMap<BlockId, usize> = HashMap::default();
-        let handlers = crate::tir::type_refine::handler_entry_blocks(func);
+        let handlers: HashSet<BlockId> = crate::tir::type_refine::handler_entry_blocks(func)
+            .into_iter()
+            .collect();
         for (bid, block) in func.block_entries() {
             for (index, arg) in block.args.iter().enumerate() {
                 param_site.insert(arg.id, (bid, index));
@@ -683,6 +751,7 @@ impl BodyFacts {
                 .into_iter()
                 .collect(),
             labels: crate::tir::dominators::exception_label_to_block(func),
+            handlers,
             nones,
             param_site,
             inputs,
@@ -969,67 +1038,85 @@ fn plan(
                 .collect()
         }
     };
-    let mut exits: HashMap<BlockId, HashMap<ValueId, Fields>> = HashMap::default();
+    // The object each edge passes into a web parameter, or `None`.
+    let mut edge_roots: BTreeMap<(BlockId, usize, ValueId), Option<ValueId>> = BTreeMap::new();
+    for &param in web.iter().filter(|&&param| param != root) {
+        for &(pred, edge, input) in &inputs[&param] {
+            let passed = (!nones.contains(&input)).then_some(input);
+            edge_roots.insert((pred, edge, param), passed);
+        }
+    }
+    let mut arcs: HashMap<BlockId, Vec<(BlockId, usize)>> = HashMap::default();
+    for &bid in &order {
+        let mut edge = 0;
+        func.block(bid).terminator.for_each_edge(|target, _| {
+            arcs.entry(target).or_default().push((bid, edge));
+            edge += 1;
+        });
+    }
+    type State = HashMap<ValueId, Fields>;
+    let mut exits: HashMap<BlockId, State> = HashMap::default();
     // By the operation that may leave for the handler.
-    let mut handler_states: HashMap<BlockId, BTreeMap<(BlockId, usize), HashMap<ValueId, Fields>>> =
+    let mut handler_states: HashMap<BlockId, BTreeMap<(BlockId, usize), State>> =
         HashMap::default();
     let mut fields_at: BTreeMap<(BlockId, usize), Fields> = BTreeMap::new();
-    let mut param_fields: BTreeMap<ValueId, Vec<i64>> = BTreeMap::new();
-    let mut param_values: HashMap<ValueId, Fields> = HashMap::default();
-    // A web parameter carries each field every non-None edge passes.
-    for &param in web.iter().filter(|&&param| param != root) {
-        param_fields.insert(param, offsets.iter().copied().collect());
-        // Placeholders: the rewrite makes one fresh value per field.
-        let fields = offsets.iter().map(|&offset| (offset, Field::Value(param)));
-        param_values.insert(param, fields.collect());
-    }
-    // The field on which the paths to a merge disagreed about an object.
-    let mut disagreed: HashMap<ValueId, i64> = HashMap::default();
+    // The fields some sweep gave a parameter: they keep it, so a field's
+    // state only goes up (a value, a parameter, unknown) and the sweeps end.
+    let mut widened: HashSet<(BlockId, ValueId, i64)> = HashSet::default();
     // Sweeps run until no exit changes, so a loop's header sees what its
-    // latches store; one more records every site. An exit only loses roots
-    // (the paths disagree on them), so the sweeps end.
-    let mut edge_fields: BTreeMap<(BlockId, usize, ValueId), Option<Fields>> = BTreeMap::new();
+    // latches store; one more records every site.
     let mut settled = false;
     loop {
         let mut changed = false;
         for &bid in &order {
             let block = func.block(bid);
-            // Entry state: what every executed predecessor agrees on.
-            let mut state: Option<HashMap<ValueId, Fields>> = None;
-            let incoming = preds.get(&bid).map(Vec::as_slice).unwrap_or(&[]);
-            let mut sources: Vec<&HashMap<ValueId, Fields>> =
-                incoming.iter().filter_map(|pred| exits.get(pred)).collect();
+            let mut state = State::default();
+            let mut sources: Vec<&State> = arcs
+                .get(&bid)
+                .into_iter()
+                .flatten()
+                .filter_map(|(pred, _)| exits.get(pred))
+                .collect();
             if let Some(handled) = handler_states.get(&bid) {
                 sources.extend(handled.values());
             }
-            for source in sources {
-                state = Some(match state {
-                    None => source.clone(),
-                    Some(mut current) => {
-                        current.retain(|root, fields| {
-                            let other = source.get(root);
-                            if let Some(field) = other.and_then(|other| {
-                                offsets
-                                    .iter()
-                                    .find(|&offset| other.get(offset) != fields.get(offset))
-                            }) {
-                                disagreed.insert(*root, *field);
-                            }
-                            other == Some(fields)
-                        });
-                        current
+            let takes_params = bid != func.entry_block && !facts.handlers.contains(&bid);
+            // An object is known where every executed path into the block
+            // knows it; each field is what those paths agree on.
+            if let [first, others @ ..] = &sources[..] {
+                for &name in first.keys() {
+                    if others.iter().all(|source| source.contains_key(&name)) {
+                        let inputs = sources.iter().map(|source| &source[&name]).collect();
+                        let merge = Merge {
+                            block: bid,
+                            name,
+                            takes_params,
+                            always: false,
+                        };
+                        state.insert(name, merge.fields(&offsets, inputs, &mut widened));
                     }
-                });
-            }
-            let mut state = state.unwrap_or_default();
-            let unknown_at = |root: ValueId, refusal| match disagreed.get(&root) {
-                Some(&field) => EscapeRefusal::PathsDisagree { field },
-                None => refusal,
-            };
-            for arg in &block.args {
-                if web.contains(&arg.id) && arg.id != root {
-                    state.insert(arg.id, param_values[&arg.id].clone());
                 }
+            }
+            // A web parameter takes one parameter per field.
+            for param in block.args.iter().map(|arg| arg.id) {
+                if !web.contains(&param) || param == root {
+                    continue;
+                }
+                let inputs = arcs
+                    .get(&bid)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&(pred, edge)| {
+                        exits.get(&pred)?.get(&edge_roots[&(pred, edge, param)]?)
+                    })
+                    .collect();
+                let merge = Merge {
+                    block: bid,
+                    name: param,
+                    takes_params,
+                    always: true,
+                };
+                state.insert(param, merge.fields(&offsets, inputs, &mut widened));
             }
             for (index, op) in block.ops.iter().enumerate() {
                 if let Some(handler) = crate::tir::dominators::exception_transfer_target(op, labels)
@@ -1044,78 +1131,42 @@ fn plan(
                     }
                     Some(Use::Store) => {
                         let (target, offset) = op.plain_typed_slot_store().expect("store");
-                        let Some(fields) = state.get_mut(&object(target)) else {
-                            if settled {
-                                return Err(unknown_at(
-                                    object(target),
-                                    EscapeRefusal::StoreObjectUnknown,
-                                ));
+                        match state.get_mut(&object(target)) {
+                            Some(fields) => {
+                                fields.insert(offset, Field::Value(op.operands[1]));
                             }
-                            continue;
-                        };
-                        fields.insert(offset, Field::Value(op.operands[1]));
-                    }
-                    Some(Use::Escape) => {
-                        if settled {
-                            let root = escape_root[&(bid, index)];
-                            let fields = state.get(&root).cloned().ok_or_else(|| {
-                                unknown_at(root, EscapeRefusal::EscapeObjectUnknown)
-                            })?;
-                            fields_at.insert((bid, index), fields);
+                            None if settled => return Err(EscapeRefusal::StoreObjectUnknown),
+                            None => {}
                         }
                     }
-                    Some(Use::Load | Use::Materialize) => {
-                        let root = object(op.operands[0]);
-                        let fields = state.get(&root).cloned();
-                        if settled {
-                            let fields = fields.ok_or_else(|| {
-                                unknown_at(root, EscapeRefusal::ReaderObjectUnknown)
-                            })?;
-                            if let Some((_, offset)) = op.plain_typed_slot_load()
-                                && !matches!(fields.get(&offset), Some(Field::Value(_)))
-                            {
-                                return Err(EscapeRefusal::LoadWordUnheld);
-                            }
-                            fields_at.insert((bid, index), fields);
-                        }
+                    Some(Use::Escape) if settled => {
+                        let fields = state.get(&escape_root[&(bid, index)]).cloned();
+                        let fields = fields.ok_or(EscapeRefusal::EscapeObjectUnknown)?;
+                        fields_at.insert((bid, index), fields);
                     }
-                    Some(Use::Copy) | None => {}
-                }
-            }
-            if settled {
-                let end = (bid, block.ops.len());
-                if let Some(root) = escape_root.get(&end) {
-                    let fields = state
-                        .get(root)
-                        .cloned()
-                        .ok_or_else(|| unknown_at(*root, EscapeRefusal::EscapeObjectUnknown))?;
-                    fields_at.insert(end, fields);
-                }
-                let mut edge = 0;
-                let mut unknown = None;
-                block.terminator.for_each_edge(|target, args| {
-                    for (param, &arg) in func.block(target).args.iter().zip(args) {
-                        if !web.contains(&param.id) {
-                            continue;
-                        }
-                        let passed = if nones.contains(&object(arg)) {
-                            None
-                        } else {
-                            match state.get(&object(arg)) {
-                                Some(fields) => Some(fields.clone()),
-                                None => {
-                                    unknown = Some(object(arg));
-                                    None
+                    Some(Use::Load | Use::Materialize) if settled => {
+                        let fields = state.get(&object(op.operands[0])).cloned();
+                        let fields = fields.ok_or(EscapeRefusal::ReaderObjectUnknown)?;
+                        if let Some((_, offset)) = op.plain_typed_slot_load() {
+                            match fields.get(&offset) {
+                                Some(Field::Value(_) | Field::Merged(..)) => {}
+                                Some(Field::Unknown) => {
+                                    return Err(EscapeRefusal::PathsDisagree { field: offset });
+                                }
+                                Some(Field::Missing) | None => {
+                                    return Err(EscapeRefusal::LoadWordUnheld);
                                 }
                             }
-                        };
-                        edge_fields.insert((bid, edge, param.id), passed);
+                        }
+                        fields_at.insert((bid, index), fields);
                     }
-                    edge += 1;
-                });
-                if let Some(root) = unknown {
-                    return Err(unknown_at(root, EscapeRefusal::EdgeFieldsUnknown));
+                    Some(Use::Escape | Use::Load | Use::Materialize | Use::Copy) | None => {}
                 }
+            }
+            let end = (bid, block.ops.len());
+            if settled && let Some(root) = escape_root.get(&end) {
+                let fields = state.get(root).cloned();
+                fields_at.insert(end, fields.ok_or(EscapeRefusal::EscapeObjectUnknown)?);
             }
             if exits.get(&bid) != Some(&state) {
                 changed = true;
@@ -1127,14 +1178,41 @@ fn plan(
         }
         settled = !changed;
     }
-    // A field one non-None edge leaves missing cannot ride in a parameter.
-    for (&(_, _, param), passed) in &edge_fields {
-        if let Some(fields) = passed
-            && param_fields[&param]
-                .iter()
-                .any(|offset| fields.get(offset) == Some(&Field::Missing))
-        {
-            return Err(EscapeRefusal::EdgeFieldNeverStored);
+    // The parameters the settled state reads, and what each edge passes them.
+    let mut merged: BTreeMap<BlockId, BTreeMap<ValueId, Vec<i64>>> = BTreeMap::new();
+    for field in exits
+        .values()
+        .chain(handler_states.values().flat_map(BTreeMap::values))
+        .flat_map(HashMap::values)
+        .chain(fields_at.values())
+        .flatten()
+    {
+        if let (&offset, &Field::Merged(block, name)) = field {
+            let taken = merged.entry(block).or_default().entry(name).or_default();
+            if let Err(at) = taken.binary_search(&offset) {
+                taken.insert(at, offset);
+            }
+        }
+    }
+    let mut edge_fields: BTreeMap<(BlockId, usize, ValueId), Option<Fields>> = BTreeMap::new();
+    for (&target, names) in &merged {
+        for &(pred, edge) in &arcs[&target] {
+            for &name in names.keys() {
+                let passed = match edge_roots.get(&(pred, edge, name)) {
+                    Some(input) => *input,
+                    None => Some(name),
+                };
+                let passed = match passed {
+                    Some(input) => Some(
+                        exits[&pred]
+                            .get(&input)
+                            .cloned()
+                            .ok_or(EscapeRefusal::EdgeFieldsUnknown)?,
+                    ),
+                    None => None,
+                };
+                edge_fields.insert((pred, edge, name), passed);
+            }
         }
     }
     // An instance's class must be available at every materialization (a
@@ -1166,13 +1244,6 @@ fn plan(
         let (bid, index) = param_site[&param];
         params.entry(bid).or_default().push(index);
     }
-    let mut edge_roots: BTreeMap<(BlockId, usize, ValueId), Option<ValueId>> = BTreeMap::new();
-    for &param in web.iter().filter(|&&param| param != root) {
-        for &(pred, edge, input) in &inputs[&param] {
-            let passed = (!nones.contains(&input)).then_some(input);
-            edge_roots.insert((pred, edge, param), passed);
-        }
-    }
     let publication = publications(
         func,
         labels,
@@ -1182,6 +1253,17 @@ fn plan(
         root,
         &edge_roots,
     )?;
+    // A materialization reads every field, unless the object is built there
+    // already.
+    for (site, before) in &publication.at {
+        if !matches!(before, Publication::Real(_))
+            && let Some((&field, _)) = fields_at[site]
+                .iter()
+                .find(|(_, field)| **field == Field::Unknown)
+        {
+            return Err(EscapeRefusal::PathsDisagree { field });
+        }
+    }
     // A guarded site splits its block (`apply`, step 5): the block's later
     // operations move to the join, so a block holds at most one split, and
     // the split sits outside the structured-loop metadata. After the site
@@ -1210,7 +1292,7 @@ fn plan(
         kind,
         span: allocation_op.source_span,
         params,
-        param_fields,
+        merged,
         uses,
         fields_at,
         edge_fields,
@@ -1221,6 +1303,49 @@ fn plan(
         maybe_none,
         publication,
     })
+}
+
+/// A block's view of one object, from the paths into it.
+struct Merge {
+    block: BlockId,
+    name: ValueId,
+    /// Whether the block can take a parameter for a field.
+    takes_params: bool,
+    /// Whether every field takes one: the name itself is a parameter, and an
+    /// edge may pass `None` for it.
+    always: bool,
+}
+
+impl Merge {
+    fn fields(
+        &self,
+        offsets: &BTreeSet<i64>,
+        inputs: Vec<&Fields>,
+        widened: &mut HashSet<(BlockId, ValueId, i64)>,
+    ) -> Fields {
+        let mut field = |offset: i64| {
+            let unstored = |field: &Field| matches!(field, Field::Missing | Field::Unknown);
+            let mut values = inputs.iter().map(|fields| fields[&offset]);
+            let first = values.next();
+            let agree = values.all(|value| Some(value) == first);
+            if agree && first.as_ref().is_some_and(unstored) {
+                return first.expect("a field");
+            }
+            let key = (self.block, self.name, offset);
+            if agree && !self.always && !widened.contains(&key) {
+                return first.expect("a name every path knows has fields");
+            }
+            if !self.takes_params || inputs.iter().any(|fields| unstored(&fields[&offset])) {
+                return Field::Unknown;
+            }
+            widened.insert(key);
+            Field::Merged(self.block, self.name)
+        };
+        offsets
+            .iter()
+            .map(|&offset| (offset, field(offset)))
+            .collect()
+    }
 }
 
 /// Each object's publication along the CFG (module docs): the state before
@@ -1252,6 +1377,12 @@ fn publications(
     // One walk of a block: the state before each site, and the states each
     // successor receives.
     type Walk = (Vec<((BlockId, usize), Publication)>, Vec<(BlockId, Names)>);
+    // A frame proxy may write a home wherever Python code runs, a finalizer
+    // that the home write itself releases included: no slot is known then.
+    let written = match func.frame_locals_exposed() {
+        true => Slot::Stale,
+        false => Slot::Holds,
+    };
     // The slots the web writes.
     let slots: BTreeSet<Option<usize>> = uses
         .iter()
@@ -1294,7 +1425,7 @@ fn publications(
                             *publication = publication.clobbered();
                         }
                     }
-                    state.publish(key, Publication::Real(Slot::Holds));
+                    state.publish(key, Publication::Real(written));
                 }
                 Some(Use::Escape) => {
                     let key = escape_root[&(bid, index)];
@@ -1470,43 +1601,80 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     let (absent, absent_op) = flag(func, false);
     let (present, present_op) = flag(func, true);
 
-    // 1. Each web parameter becomes one parameter per carried field, and a
-    // presence flag when some edge passes it `None`.
-    let mut replacement: HashMap<ValueId, HashMap<i64, ValueId>> = HashMap::default();
-    for (&param, offsets) in &plan.param_fields {
-        let mut types: BTreeMap<i64, TirType> = BTreeMap::new();
-        for passed in plan
-            .edge_fields
-            .iter()
-            .filter(|((_, _, p), _)| *p == param)
-            .filter_map(|(_, passed)| passed.as_ref())
-        {
+    // 1. Each merged field becomes a block parameter, and a web parameter
+    // some edge passes `None` a presence flag.
+    let mut replacement: Replacement = HashMap::default();
+    for (&block, names) in &plan.merged {
+        for (&name, offsets) in names {
             for &offset in offsets {
-                if let Some(Field::Value(value)) = passed.get(&offset) {
-                    let ty = func
-                        .value_types
-                        .get(value)
-                        .cloned()
-                        .unwrap_or(TirType::DynBox);
-                    types
-                        .entry(offset)
-                        .and_modify(|known| {
-                            if *known != ty {
-                                *known = TirType::DynBox;
-                            }
-                        })
-                        .or_insert(ty);
-                }
+                replacement.insert((block, name, offset), func.fresh_value());
             }
         }
-        let mut fresh = HashMap::default();
-        for &offset in offsets {
-            let value = func.fresh_value();
-            let ty = types.get(&offset).cloned().unwrap_or(TirType::DynBox);
-            func.value_types.insert(value, ty);
-            fresh.insert(offset, value);
+    }
+    let resolve = |fields: &Fields, replacement: &Replacement| {
+        fields
+            .iter()
+            .map(|(&offset, &field)| {
+                let field = match field {
+                    Field::Merged(block, name) => Field::Value(replacement[&(block, name, offset)]),
+                    Field::Value(_) | Field::Missing | Field::Unknown => field,
+                };
+                (offset, field)
+            })
+            .collect::<Fields>()
+    };
+    let passed_value = |passed: &Fields, offset: i64| match resolve(passed, &replacement)[&offset] {
+        Field::Value(value) => value,
+        field => unreachable!("an edge passes {field:?} for a merged field"),
+    };
+    // A merged field has the one type of the values its edges pass, else a
+    // boxed one. Parameters that feed each other settle from their inputs.
+    let mut inputs: Vec<(ValueId, ValueId)> = Vec::new();
+    for (&(pred, edge, name), passed) in &plan.edge_fields {
+        let mut at = 0;
+        func.block(pred).terminator.for_each_edge(|target, _| {
+            if let (true, Some(passed)) = (at == edge, passed) {
+                for &offset in &plan.merged[&target][&name] {
+                    let param = replacement[&(target, name, offset)];
+                    inputs.push((param, passed_value(passed, offset)));
+                }
+            }
+            at += 1;
+        });
+    }
+    let params: HashSet<ValueId> = replacement.values().copied().collect();
+    let mut types: HashMap<ValueId, TirType> = HashMap::default();
+    loop {
+        let mut changed = false;
+        for &(param, input) in &inputs {
+            let input = if params.contains(&input) {
+                types.get(&input).cloned()
+            } else {
+                let ty = func.value_types.get(&input).cloned();
+                Some(ty.unwrap_or(TirType::DynBox))
+            };
+            let Some(ty) = input else {
+                continue;
+            };
+            match types.get_mut(&param) {
+                None => {
+                    types.insert(param, ty);
+                    changed = true;
+                }
+                Some(known) if *known != ty && *known != TirType::DynBox => {
+                    *known = TirType::DynBox;
+                    changed = true;
+                }
+                Some(_) => {}
+            }
         }
-        replacement.insert(param, fresh);
+        if !changed {
+            break;
+        }
+    }
+    for &param in &params {
+        let ty = types.remove(&param).unwrap_or(TirType::DynBox);
+        func.value_types.insert(param, ty);
     }
     let presence_of: HashMap<ValueId, ValueId> = plan
         .maybe_none
@@ -1517,20 +1685,24 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             (param, value)
         })
         .collect();
-    let resolve = |fields: &Fields, replacement: &HashMap<ValueId, HashMap<i64, ValueId>>| {
-        fields
-            .iter()
-            .map(|(&offset, &field)| {
-                let field = match field {
-                    Field::Value(value) => match replacement.get(&value) {
-                        Some(fresh) => Field::Value(fresh[&offset]),
-                        None => Field::Value(value),
-                    },
-                    Field::Missing => Field::Missing,
-                };
-                (offset, field)
-            })
-            .collect::<Fields>()
+    // The names a block takes parameters for, with the offsets of each: the
+    // edges and the block's own list follow this one order.
+    let taken: BTreeMap<BlockId, Vec<(ValueId, &[i64])>> = {
+        let mut taken: BTreeMap<BlockId, Vec<(ValueId, &[i64])>> = BTreeMap::new();
+        for (&block, names) in &plan.merged {
+            let names = names.iter().map(|(&name, offsets)| (name, &offsets[..]));
+            taken.entry(block).or_default().extend(names);
+        }
+        for (&block, indices) in &plan.params {
+            let names = taken.entry(block).or_default();
+            for &index in indices {
+                let param = func.block(block).args[index].id;
+                if names.iter().all(|&(name, _)| name != param) {
+                    names.push((param, &[]));
+                }
+            }
+        }
+        taken
     };
     // Rewrite each edge into a web parameter: drop the object argument and
     // pass the field values (zeros on a `None` edge), then its presence.
@@ -1541,39 +1713,34 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
         let mut edge = 0;
         let terminator = func.block(*bid).terminator.clone();
         terminator.for_each_edge(|target, _| {
-            if let Some(indices) = plan.params.get(&target) {
+            if let Some(names) = taken.get(&target) {
                 let mut extra = Vec::new();
-                for &index in indices {
-                    let param = func.block(target).args[index].id;
-                    let passed = plan
-                        .edge_fields
-                        .get(&(*bid, edge, param))
-                        .cloned()
-                        .flatten();
-                    for &offset in &plan.param_fields[&param] {
-                        let fresh = replacement[&param][&offset];
-                        match passed.as_ref().map(|fields| resolve(fields, &replacement)) {
-                            Some(fields) => match fields.get(&offset) {
-                                Some(Field::Value(value)) => extra.push(*value),
-                                _ => unreachable!("planned edges carry stored fields"),
-                            },
+                for &(name, offsets) in names {
+                    // An edge that no path runs passes what a `None` edge does.
+                    let passed = plan.edge_fields.get(&(*bid, edge, name));
+                    let passed = passed.and_then(Option::as_ref);
+                    for &offset in offsets {
+                        extra.push(match passed {
+                            Some(fields) => passed_value(fields, offset),
                             None => {
                                 let zero = func.fresh_value();
-                                let ty = func.value_types[&fresh].clone();
+                                let param = replacement[&(target, name, offset)];
+                                let ty = func.value_types[&param].clone();
                                 func.value_types.insert(zero, ty.clone());
                                 appended.push(zero_for(&ty, zero));
-                                extra.push(zero);
+                                zero
                             }
-                        }
+                        });
                     }
-                    if plan.maybe_none.contains(&param) {
-                        extra.push(match plan.edge_roots[&(*bid, edge, param)] {
+                    if plan.maybe_none.contains(&name) {
+                        extra.push(match plan.edge_roots[&(*bid, edge, name)] {
                             None => absent,
                             Some(input) => presence_of.get(&input).copied().unwrap_or(present),
                         });
                     }
                 }
-                edits.push((edge, indices.clone(), extra));
+                let indices = plan.params.get(&target).cloned().unwrap_or_default();
+                edits.push((edge, indices, extra));
             }
             edge += 1;
         });
@@ -1601,10 +1768,11 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     // Edges name the original web parameters after the block arguments
     // have expanded into separate field values.
     let mut web_parameters: HashMap<BlockId, Vec<ValueId>> = HashMap::default();
-    for (&bid, indices) in &plan.params {
+    for (&bid, names) in &taken {
+        let indices = plan.params.get(&bid).map_or(&[][..], Vec::as_slice);
         let (block, value_types) = func
             .get_block_mut_with_value_types(bid)
-            .expect("web parameter block");
+            .expect("a block that takes a field");
         let removed: Vec<ValueId> = indices.iter().map(|&index| block.args[index].id).collect();
         let mut index = 0;
         block.args.retain(|_| {
@@ -1612,13 +1780,13 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             index += 1;
             keep
         });
-        for &param in &removed {
-            for &offset in &plan.param_fields[&param] {
-                let value = replacement[&param][&offset];
+        for &(name, offsets) in names {
+            for &offset in offsets {
+                let value = replacement[&(bid, name, offset)];
                 let ty = value_types[&value].clone();
                 block.args.push(TirValue { id: value, ty });
             }
-            if let Some(&flag) = presence_of.get(&param) {
+            if let Some(&flag) = presence_of.get(&name) {
                 block.args.push(TirValue {
                     id: flag,
                     ty: TirType::Bool,
@@ -1678,19 +1846,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             edge += 1;
         });
     }
-    // The values the virtual object holds, under any name (invariant 2).
-    let held_values: HashSet<ValueId> = plan
-        .fields_at
-        .values()
-        .chain(plan.edge_fields.values().flatten())
-        .flat_map(BTreeMap::values)
-        .filter_map(|field| match field {
-            Field::Value(value) => {
-                Some(super::value_identity::resolve_copy(&plan.object_of, *value))
-            }
-            Field::Missing => None,
-        })
-        .collect();
+    let held_values = plan.held_values();
     let held = |value: ValueId| {
         held_values.contains(&super::value_identity::resolve_copy(&plan.object_of, value))
     };
@@ -2057,6 +2213,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
         carried
             .values()
             .chain(presence_of.values())
+            .chain(&params)
             .copied()
             .collect(),
     );
@@ -2071,8 +2228,8 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
 fn fields_for(
     plan: &Plan,
     site: (BlockId, usize),
-    replacement: &HashMap<ValueId, HashMap<i64, ValueId>>,
-    resolve: &dyn Fn(&Fields, &HashMap<ValueId, HashMap<i64, ValueId>>) -> Fields,
+    replacement: &Replacement,
+    resolve: &dyn Fn(&Fields, &Replacement) -> Fields,
 ) -> Fields {
     resolve(&plan.fields_at[&site], replacement)
 }
@@ -2240,12 +2397,7 @@ fn prune_publication_params(func: &mut TirFunction, candidates: HashSet<ValueId>
 
 /// The object root a write names: the allocation or a web parameter.
 fn object_root(plan: &Plan, write: &TirOp) -> ValueId {
-    let operand = write.operands[0];
-    if plan.param_fields.contains_key(&operand) {
-        operand
-    } else {
-        plan.object_of.get(&operand).copied().unwrap_or(operand)
-    }
+    super::value_identity::resolve_copy(&plan.object_of, write.operands[0])
 }
 
 /// Emit the allocation and its fields, in layout order; returns the
@@ -2279,8 +2431,10 @@ fn materialize(
             allocation.source_span = plan.span;
             ops.push(allocation);
             for (&offset, &field) in fields {
-                let Field::Value(value) = field else {
-                    continue;
+                let value = match field {
+                    Field::Value(value) => value,
+                    Field::Missing => continue,
+                    field => unreachable!("a materialization reads {field:?}"),
                 };
                 let mut store = TirOp::new(OpCode::StoreAttr, vec![object, value], vec![])
                     .with_field_offset(offset);
@@ -2305,7 +2459,7 @@ fn materialize(
                 .values()
                 .map(|field| match field {
                     Field::Value(value) => *value,
-                    Field::Missing => unreachable!("a constructor's fields are its operands"),
+                    field => unreachable!("a constructor's field is {field:?}"),
                 })
                 .collect();
             construct.results = vec![object];
