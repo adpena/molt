@@ -88,22 +88,38 @@ impl Heap<'_> {
     }
 
     fn show(&mut self, word: &Word) -> String {
+        self.show_inside(word, &mut Vec::new())
+    }
+
+    /// `around` holds the objects whose fields are being shown: one may hold
+    /// itself.
+    fn show_inside(&mut self, word: &Word, around: &mut Vec<usize>) -> String {
         match word {
             Word::Constant(value) => format!("{value:?}"),
             Word::Object(at) => {
                 let next = self.seen.len();
                 let number = *self.seen.entry(*at).or_insert(next);
+                if around.contains(at) {
+                    return format!("#{number}");
+                }
+                around.push(*at);
                 let fields = self.objects[*at].fields.clone();
-                let fields: Vec<String> = fields.values().map(|word| self.show(word)).collect();
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|(offset, word)| format!("{offset}: {}", self.show_inside(word, around)))
+                    .collect();
+                around.pop();
                 format!("#{number}({})", fields.join(", "))
             }
         }
     }
 
-    fn write_into(&mut self, word: &Word, value: i64) {
-        if let Word::Object(at) = word {
+    fn write_into(&mut self, word: &Word, value: i64, written: &mut HashSet<usize>) {
+        if let Word::Object(at) = word
+            && written.insert(*at)
+        {
             for held in self.objects[*at].fields.clone().values() {
-                self.write_into(held, value);
+                self.write_into(held, value, written);
             }
             if self.objects[*at].instance {
                 let written = Word::Constant(ConstVal::Int(value));
@@ -120,7 +136,7 @@ impl Heap<'_> {
             .push(format!("{} | {}", args_seen.join(", "), homes.join(", ")));
         let value = 1000 + self.calls.len() as i64;
         for word in args {
-            self.write_into(word, value);
+            self.write_into(word, value, &mut HashSet::default());
         }
         Word::Constant(ConstVal::Int(value))
     }
@@ -139,8 +155,8 @@ impl ExecutionHost for Heap<'_> {
             }
         }
         let source = op.copy_value_source().map(|source| self.owner(source));
-        let slot = home_write(op);
-        if let Some(slot) = slot {
+        let home = home_of(op);
+        if let Some((OpKind::FrameHomeStore | OpKind::FrameHomeClear, slot)) = home {
             self.end_views(|viewed| viewed == slot);
         }
         if op.opcode == OpCode::Call || is_frame_exit(op) {
@@ -148,7 +164,7 @@ impl ExecutionHost for Heap<'_> {
         }
         for &result in &op.results {
             self.bind(result);
-            if let Some(slot) = slot {
+            if let Some((_, slot)) = home {
                 self.views.borrow_mut().insert(result, slot);
             }
             if let Some(source) = source {
@@ -213,8 +229,15 @@ impl ExecutionHost for Heap<'_> {
             let word = self.objects[at].fields.get(&offset);
             return Ok(Effect::One(word.ok_or("a load of a missing word")?.clone()));
         }
-        if let Some(slot) = home_write(op) {
-            self.homes.insert(slot, args[0].clone());
+        let home = home_of(op);
+        if let Some((OpKind::FrameHomeLoad, slot)) = home {
+            let word = self.homes.get(&slot).cloned();
+            return Ok(Effect::One(word.unwrap_or(Word::Constant(ConstVal::None))));
+        }
+        if let Some((_, slot)) = home {
+            let word = args.first().cloned();
+            self.homes
+                .insert(slot, word.unwrap_or(Word::Constant(ConstVal::None)));
             return Ok(match op.results[..] {
                 [] => Effect::Done,
                 _ => Effect::One(args[0].clone()),
@@ -258,10 +281,17 @@ impl ExecutionHost for Heap<'_> {
     }
 }
 
-/// The slot a home store writes.
-fn home_write(op: &TirOp) -> Option<Option<usize>> {
-    (op.opcode == OpCode::Copy && op.origin == Some(OpKind::FrameHomeStore))
-        .then(|| crate::tir::passes::frame_location_placement::home_slot(op))
+/// The kind and the slot of an operation on a home.
+fn home_of(op: &TirOp) -> Option<(OpKind, Option<usize>)> {
+    let kind = op.origin.filter(|_| op.opcode == OpCode::Copy)?;
+    matches!(
+        kind,
+        OpKind::FrameHomeStore | OpKind::FrameHomeLoad | OpKind::FrameHomeClear
+    )
+    .then(|| {
+        let slot = crate::tir::passes::frame_location_placement::home_slot(op);
+        (kind, slot)
+    })
 }
 
 fn is_frame_exit(op: &TirOp) -> bool {
@@ -394,19 +424,50 @@ impl Writer {
         value
     }
 
-    fn tuple(&mut self, items: Vec<ValueId>) -> ValueId {
+    fn container(&mut self, kind: OpKind, items: Vec<ValueId>) -> ValueId {
         let value = self.value(TirType::DynBox);
-        let mut tuple = copy(OpKind::TupleNew, items, vec![value]);
-        tuple.mark_proof(ProofKind::ReleaseUnobservable);
-        self.ops.push(tuple);
+        let mut container = copy(kind, items, vec![value]);
+        container.mark_proof(ProofKind::ReleaseUnobservable);
+        self.ops.push(container);
+        value
+    }
+
+    fn tuple(&mut self, items: Vec<ValueId>) -> ValueId {
+        self.container(OpKind::TupleNew, items)
+    }
+
+    /// Another name of `value`, with a reference of its own.
+    fn alias(&mut self, value: ValueId) -> ValueId {
+        let result = self.value(TirType::DynBox);
+        let alias = crate::tir::passes::ownership_lattice_min::owned_alias(value, result, None);
+        self.ops.push(alias);
+        result
+    }
+
+    fn is(&mut self, left: ValueId, right: ValueId) -> ValueId {
+        let result = self.value(TirType::Bool);
+        self.ops
+            .push(op(OpCode::Is, vec![left, right], vec![result]));
+        result
+    }
+
+    fn home(&mut self, kind: OpKind, slot: i64, results: Vec<ValueId>) {
+        let mut home = copy(kind, vec![], results);
+        home.payload = molt_ir::tir::ops::OpPayload::FrameHome(slot);
+        self.ops.push(home);
+    }
+
+    /// An instance whose fields are not stored yet.
+    fn allocation(&mut self) -> ValueId {
+        let value = self.value(TirType::DynBox);
+        let allocation = quiet_allocation(self.func.names_mut(), self.class, value);
+        self.ops.push(allocation);
         value
     }
 
     /// An instance of two fields.
     fn instance(&mut self, items: [ValueId; 2]) -> ValueId {
-        let value = self.value(TirType::DynBox);
-        let allocation = quiet_allocation(self.func.names_mut(), self.class, value);
-        self.ops.push(allocation);
+        let value = self.allocation();
         for (item, offset) in items.into_iter().zip([0, 8]) {
             self.ops.push(field_store(value, item, offset));
         }
@@ -515,15 +576,34 @@ impl Writer {
     /// A check that may leave for a handler of its own, which `handle` writes
     /// from the values that the check passes.
     fn check(&mut self, passed: Vec<ValueId>, handle: impl FnOnce(&mut Self, Vec<ValueId>)) {
+        let handler = self.handler();
+        let count = passed.len();
+        self.check_for(handler, passed);
+        self.handle(handler, count, handle);
+    }
+
+    fn handler(&mut self) -> BlockId {
         let handler = self.func.fresh_block();
         let label = 100 + i64::from(handler.0);
         self.func.label_id_map.insert(handler.0, label);
+        handler
+    }
+
+    fn check_for(&mut self, handler: BlockId, passed: Vec<ValueId>) {
         self.choices.count += 1;
-        let count = passed.len();
         let check = op(OpCode::CheckException, passed, vec![])
-            .with_exception_label(label)
+            .with_exception_label(self.func.label_id_map[&handler.0])
             .with_exception_edge_kind(ExceptionEdgeKind::Origin);
         self.ops.push(check);
+    }
+
+    /// Write `handler`, which receives `count` values.
+    fn handle(
+        &mut self,
+        handler: BlockId,
+        count: usize,
+        handle: impl FnOnce(&mut Self, Vec<ValueId>),
+    ) {
         let open = (
             std::mem::replace(&mut self.at, handler),
             std::mem::take(&mut self.args),
@@ -547,15 +627,20 @@ impl Writer {
         (self.func, self.choices)
     }
 
-    /// Run the pass and compare what every call sees; whether it rewrote.
-    fn judge(self, title: &str) -> bool {
+    /// Run the pass and compare what every call sees; whether it rewrote,
+    /// and the allocations it left with their reasons.
+    fn judge(self, title: &str) -> (bool, Vec<(ValueId, EscapeRefusal)>) {
         let (before, choices) = self.finish();
         let mut after = before.clone();
-        run_recording(&mut after);
+        let (_, declined) = run_recording(&mut after);
         if let Some(difference) = difference(&before, &after, &choices) {
             panic!("{title}, {difference}\n{before:#?}\n{after:#?}");
         }
-        after != before
+        let declined = declined.into_iter().map(|DeclinedSite { site, refusal }| {
+            let object = after.block(site.0).ops[site.1].results[0];
+            (object, refusal)
+        });
+        (after != before, declined.collect())
     }
 }
 
@@ -673,7 +758,7 @@ fn a_built_object_is_read_under_its_own_name() {
     let name = merge_with_none(&mut writer, object);
     writer.call(vec![name]);
     writer.call(vec![object]);
-    assert!(writer.judge("a built object"));
+    assert!(writer.judge("a built object").0);
 }
 
 /// `b` ends its lifetime once the tuple holds it: the tuple still does.
@@ -685,7 +770,7 @@ fn an_object_built_late_holds_a_value_whose_lifetime_ended() {
     writer.end_lifetime(item);
     writer.leave_early();
     writer.call(vec![object]);
-    assert!(writer.judge("a field whose lifetime ended"));
+    assert!(writer.judge("a field whose lifetime ended").0);
 }
 
 /// A name a generated statement can use.
@@ -712,6 +797,14 @@ struct Generator {
 }
 
 impl Generator {
+    fn new(seed: u64) -> Self {
+        Self {
+            writer: Writer::new(),
+            state: seed << 32,
+            loops: Vec::new(),
+        }
+    }
+
     fn pick(&mut self, below: usize) -> usize {
         self.state = self.state.wrapping_add(1);
         (mix(self.state) % below as u64) as usize
@@ -765,7 +858,7 @@ impl Generator {
     }
 
     fn statement(&mut self, depth: usize, names: &mut Vec<Name>) {
-        match self.pick(if depth == 0 { 13 } else { 16 }) {
+        match self.pick(if depth == 0 { 20 } else { 25 }) {
             0 | 1 => {
                 let value = match self.name(names) {
                     Some(name) if self.pick(3) == 0 => self.writer.tuple(vec![name.value]),
@@ -876,7 +969,64 @@ impl Generator {
                     writer.call(args.collect());
                 });
             }
-            13 | 14 => {
+            13 => {
+                if let (Some(into), Some(held)) = (self.instance(names), self.name(names)) {
+                    self.writer.store(into.value, held.value);
+                }
+            }
+            14 => {
+                if let (Some(left), Some(right)) = (self.name(names), self.name(names)) {
+                    let same = self.writer.is(left.value, right.value);
+                    self.writer.call(vec![same]);
+                }
+            }
+            15 => {
+                if let Some(name) = self.name(names) {
+                    let value = self.writer.alias(name.value);
+                    names.push(Name { value, ..name });
+                }
+            }
+            16 => {
+                // Two checks with one handler, and a change between them.
+                let Some(known) = self.name(names) else {
+                    return;
+                };
+                let handler = self.writer.handler();
+                self.writer.check_for(handler, vec![]);
+                match self.instance(names) {
+                    Some(name) if self.pick(2) == 0 => {
+                        let item = self.number();
+                        self.writer.store(name.value, item);
+                    }
+                    _ => self.writer.call(vec![known.value]),
+                }
+                self.writer.check_for(handler, vec![]);
+                self.writer
+                    .handle(handler, 0, |writer, _| writer.call(vec![known.value]));
+            }
+            17 => {
+                let slot = 1 + self.pick(2) as i64;
+                let view = self.writer.value(TirType::DynBox);
+                self.writer.home(OpKind::FrameHomeLoad, slot, vec![view]);
+                if self.pick(2) == 0 {
+                    self.writer.call(vec![view]);
+                } else {
+                    let value = self.writer.tuple(vec![view]);
+                    let instance = false;
+                    names.push(Name { value, instance });
+                }
+            }
+            18 => {
+                let slot = 1 + self.pick(2) as i64;
+                self.writer.home(OpKind::FrameHomeClear, slot, vec![]);
+            }
+            19 => {
+                let [key, item] = [self.number(), self.number()];
+                let value = self.writer.container(OpKind::DictNew, vec![key, item]);
+                let instance = false;
+                names.push(Name { value, instance });
+            }
+            20 | 21 | 22 => {
                 let other = self.writer.branch();
                 let join = self.writer.func.fresh_block();
                 let count = 1 + self.pick(2);
@@ -922,22 +1072,64 @@ impl Generator {
     }
 }
 
-/// Bodies of tuples, instances, merges, loops, stores, home writes and views,
-/// checks, returns, ended lifetimes and blocks that no path reaches.
+/// Bodies of tuples, dicts, instances, aliases, merges, loops, stores of
+/// numbers and objects, home writes, loads, clears and views, checks with
+/// their own and with shared handlers, returns, identity tests, ended
+/// lifetimes and blocks that no path reaches.
 #[test]
 fn generated_bodies_show_every_call_the_same_objects() {
     let mut rewritten = 0;
     for seed in 0..300 {
-        let mut generator = Generator {
-            writer: Writer::new(),
-            state: seed << 32,
-            loops: Vec::new(),
-        };
+        let mut generator = Generator::new(seed);
         let mut names = Vec::new();
         for _ in 0..3 {
             generator.statements(2, &mut names);
         }
-        rewritten += usize::from(generator.writer.judge(&format!("seed {seed}")));
+        rewritten += usize::from(generator.writer.judge(&format!("seed {seed}")).0);
     }
     assert!(rewritten > 30, "the pass rewrote {rewritten} bodies");
+}
+
+/// Each body has one object with a refusal known from how it is made: one
+/// path stores some of its fields, another does not, and a call reads it
+/// after the paths meet. The reason names the first of those fields. The
+/// statements around it are of any kind.
+#[test]
+fn a_generated_refusal_names_the_field_that_one_path_did_not_store() {
+    for seed in 0..40 {
+        let mut generator = Generator::new(1000 + seed);
+        let mut names = Vec::new();
+        generator.statements(1, &mut names);
+        let mut once: Vec<i64> = vec![0, 8];
+        match generator.pick(3) {
+            0 => once.retain(|&offset| offset == 0),
+            1 => once.retain(|&offset| offset == 8),
+            _ => {}
+        }
+        let item = generator.number();
+        let object = generator.writer.allocation();
+        for offset in [0, 8] {
+            if !once.contains(&offset) {
+                generator.writer.ops.push(field_store(object, item, offset));
+            }
+        }
+        generator.statements(1, &mut names);
+        let other = generator.writer.branch();
+        for &offset in &once {
+            generator.writer.ops.push(field_store(object, item, offset));
+        }
+        let join = generator.writer.func.fresh_block();
+        generator.writer.go(join, vec![], other);
+        generator.writer.go(join, vec![], join);
+        generator.statements(1, &mut names);
+        generator.writer.call(vec![object]);
+        let (_, declined) = generator.writer.judge(&format!("refusal {seed}"));
+        let reason = declined.iter().find(|(declined, _)| *declined == object);
+        let field = once[0];
+        assert_eq!(
+            reason.map(|(_, refusal)| *refusal),
+            Some(EscapeRefusal::PathsDisagree { field }),
+            "refusal {seed}"
+        );
+    }
 }
