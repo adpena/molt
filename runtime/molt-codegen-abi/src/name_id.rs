@@ -47,13 +47,19 @@ impl NameId {
 /// Public class slots installed as a unit by the runtime. Both the initializer
 /// and the provider's export proof consume the same target-relative rows.
 macro_rules! runtime_class_exports {
-    ($($owner:ident::$slot:ident),* $(,)?) => {
+    (
+        $($owner:ident::$slot:ident,)*
+        @since($major:literal, $minor:literal) { $( $added_owner:ident::$added:ident, )+ }
+    ) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub enum RuntimeClassExport { $($slot,)* LazyImport }
+        pub enum RuntimeClassExport { $($slot,)* $($added,)+ }
         impl RuntimeClassExport {
             pub fn entries(at_least: impl FnOnce(i64, i64) -> bool) -> impl Iterator<Item = (NameId, Self)> {
                 [$(($owner::$slot, Self::$slot),)*].into_iter().chain(
-                    at_least(3, 15).then_some((NameId::LazyImportType, Self::LazyImport))
+                    at_least($major, $minor)
+                        .then_some([$(($added_owner::$added, Self::$added),)+])
+                        .into_iter()
+                        .flatten()
                 )
             }
         }
@@ -88,6 +94,10 @@ runtime_class_exports! {
     NameId::TracebackType,
     NameId::UnionType,
     NameId::WrapperDescriptorType,
+    @since(3, 15) {
+        NameId::FrameLocalsProxyType,
+        NameId::LazyImportType,
+    }
 }
 
 impl RuntimeClassExport {

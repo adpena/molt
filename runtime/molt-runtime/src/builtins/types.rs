@@ -700,10 +700,11 @@ pub(crate) fn publish_runtime_types(_py: &PyToken<'_>, dict_ptr: *mut u8) -> boo
             RuntimeClassExport::TracebackType => builtins.traceback,
             RuntimeClassExport::UnionType => builtins.union_type,
             RuntimeClassExport::WrapperDescriptorType => wrapper_descriptor_bits,
-            RuntimeClassExport::LazyImport => builtins.lazy_import,
+            RuntimeClassExport::FrameLocalsProxyType => frame_locals_proxy_class(_py),
+            RuntimeClassExport::LazyImportType => builtins.lazy_import,
         };
         let key = name.bits(_py);
-        if key == 0 || !unsafe { dict_set_in_place(_py, dict_ptr, key, value) } {
+        if value == 0 || key == 0 || !unsafe { dict_set_in_place(_py, dict_ptr, key, value) } {
             return false;
         }
     }

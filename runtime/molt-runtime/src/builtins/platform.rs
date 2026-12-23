@@ -2056,20 +2056,45 @@ pub(crate) fn public_module_is_initializing(
     initialization_probe_result(py, policy, result)
 }
 
-thread_local! {
-    // Only the spec transaction may add its exact module to the runtime cache.
-    // A direct Loader.exec_module call owns neither sys.modules nor cache
-    // publication, even if the caller supplied a valid physical C module.
-    static IMPORTLIB_SPEC_EXEC_TARGET: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+/// A fresh registered spec has already published the module to sys.modules.
+/// Its compiled body may seed that exact namespace once. Reload, direct
+/// execution and a nested publication cannot refill deleted attributes.
+#[derive(Clone, Copy)]
+enum SpecTarget {
+    Fresh(u64),
+    Executing(u64),
 }
 
-struct ImportlibSpecExecTargetGuard(Option<u64>);
+impl SpecTarget {
+    fn bits(self) -> u64 {
+        match self {
+            Self::Fresh(bits) | Self::Executing(bits) => bits,
+        }
+    }
+}
+
+thread_local! {
+    static IMPORTLIB_SPEC_EXEC_TARGET: std::cell::Cell<Option<SpecTarget>> = const { std::cell::Cell::new(None) };
+}
+
+struct ImportlibSpecExecTargetGuard(Option<SpecTarget>);
 
 impl ImportlibSpecExecTargetGuard {
-    fn enter(module_bits: u64) -> Self {
-        let previous = IMPORTLIB_SPEC_EXEC_TARGET.with(|target| target.replace(Some(module_bits)));
-        Self(previous)
+    fn enter(target: SpecTarget) -> Self {
+        Self(IMPORTLIB_SPEC_EXEC_TARGET.with(|current| current.replace(Some(target))))
     }
+}
+
+pub(super) fn take_native_publication(module_bits: u64) -> bool {
+    IMPORTLIB_SPEC_EXEC_TARGET.with(|target| {
+        if let Some(SpecTarget::Fresh(bits)) =
+            target.get().filter(|state| state.bits() == module_bits)
+        {
+            target.set(Some(SpecTarget::Executing(bits)));
+            return true;
+        }
+        false
+    })
 }
 
 impl Drop for ImportlibSpecExecTargetGuard {
@@ -2080,7 +2105,8 @@ impl Drop for ImportlibSpecExecTargetGuard {
 
 #[cfg(any(test, all(feature = "cext_loader", not(target_arch = "wasm32"))))]
 fn importlib_spec_exec_owns(module_bits: u64) -> bool {
-    IMPORTLIB_SPEC_EXEC_TARGET.with(|target| target.get() == Some(module_bits))
+    IMPORTLIB_SPEC_EXEC_TARGET
+        .with(|target| target.get().map(SpecTarget::bits) == Some(module_bits))
 }
 
 fn importlib_spec_execution_failure(py: &PyToken<'_>, dictionary: *mut u8, spec: u64) {
@@ -2363,7 +2389,12 @@ fn importlib_spec_execution_transaction(
                 );
                 drop(loader);
                 let out = {
-                    let _target = ImportlibSpecExecTargetGuard::enter(module.bits());
+                    let _target =
+                        ImportlibSpecExecTargetGuard::enter(if ordinary_owner.is_some() {
+                            SpecTarget::Fresh(module.bits())
+                        } else {
+                            SpecTarget::Executing(module.bits())
+                        });
                     unsafe { call_callable1(py, executor.bits(), module.bits()) }
                 };
                 molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, out));
