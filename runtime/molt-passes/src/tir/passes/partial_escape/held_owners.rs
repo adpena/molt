@@ -15,7 +15,16 @@ use crate::tir::passes::ownership_lattice_min::{OwnershipRootFacts, Replacements
 use crate::tir::values::ValueId;
 use molt_ir::deterministic_hash::HashSet;
 
-use super::{EscapeRefusal, Kind, Plan, Use};
+use super::{BodyFacts, EscapeRefusal, Kind, Plan, Use};
+
+/// The operands of a use that the object takes a reference to.
+fn stored_operands(plan: &Plan, use_: &Use) -> std::ops::Range<usize> {
+    match (use_, &plan.kind) {
+        (Use::Store, _) => 1..2,
+        (Use::Allocation, Kind::Constructor { template }) => 0..template.operands.len(),
+        _ => 0..0,
+    }
+}
 
 pub(super) struct HeldOwners {
     /// Facts of the body before the pass changes it. The values the pass
@@ -39,29 +48,57 @@ impl HeldOwners {
     }
 
     /// Give each borrowed value that `plan`'s object holds a copy of its own,
-    /// at the operation that stored it. Whether it placed any: the operations
-    /// moved then, so the plan is stale.
-    pub(super) fn take(
+    /// at the operation that stored it, and plan again: the operations moved.
+    /// A refusal leaves the body as it was, so an object that stays on the
+    /// heap pays for no owner.
+    pub(super) fn hold(
         &mut self,
         func: &mut TirFunction,
-        plan: &Plan,
-    ) -> Result<bool, EscapeRefusal> {
+        plan: Plan,
+    ) -> Result<Plan, EscapeRefusal> {
         // A materialization reads the class where the class's definition, not
-        // the allocation, dominates it: no place to take an owner.
+        // the allocation, dominates it: no place to take an owner. A class
+        // that owns its reference keeps it (`Plan::held_values`).
         if let Kind::Instance { class, .. } = &plan.kind
             && self.may_end(*class)
         {
             return Err(EscapeRefusal::ClassBorrowEnds);
         }
-        let mut placed = false;
+        let borrows = plan.uses.iter().any(|(&(block, index), use_)| {
+            let op = func.block(block).ops.get(index);
+            let stored = op.map_or(&[][..], |op| &op.operands[stored_operands(&plan, use_)]);
+            stored.iter().any(|&value| self.may_end(value))
+        });
+        if !borrows {
+            return Ok(plan);
+        }
+        let before = func.clone();
+        let copies = self.place(func, &plan);
+        let facts = BodyFacts::of(func);
+        let site = func.block_entries().find_map(|(block, body)| {
+            let made = |op: &TirOp| op.results.contains(&plan.root);
+            Some((block, body.ops.iter().position(made)?))
+        });
+        match super::plan(func, &facts, site.expect("the planned allocation")) {
+            Ok(plan) => {
+                for &copy in &copies {
+                    self.replacements.record_held(copy);
+                }
+                self.held.extend(copies);
+                Ok(plan)
+            }
+            Err(refusal) => {
+                func.restore(before);
+                Err(refusal)
+            }
+        }
+    }
+
+    fn place(&self, func: &mut TirFunction, plan: &Plan) -> Vec<ValueId> {
+        let mut placed = Vec::new();
         for (&(block, index), use_) in plan.uses.iter().rev() {
-            let fields = match (use_, &plan.kind) {
-                (Use::Store, _) => 1..2,
-                (Use::Allocation, Kind::Constructor { template }) => 0..template.operands.len(),
-                _ => continue,
-            };
             let mut copies: Vec<TirOp> = Vec::new();
-            for field in fields {
+            for field in stored_operands(plan, use_) {
                 let store = &func.block(block).ops[index];
                 let (value, span) = (store.operands[field], store.source_span);
                 if !self.may_end(value) {
@@ -75,18 +112,16 @@ impl HeldOwners {
                     }
                     let copy = TirOp::new(OpCode::Copy, vec![value], vec![held]);
                     copies.push(copy.with_span(span));
-                    self.held.insert(held);
-                    self.replacements.record_held(held);
                     held
                 });
                 let block = func.get_block_mut(block).expect("a planned block");
                 block.ops[index].operands[field] = held;
             }
-            placed |= !copies.is_empty();
+            placed.extend(copies.iter().map(|copy| copy.results[0]));
             let block = func.get_block_mut(block).expect("a planned block");
             block.ops.splice(index..index, copies);
         }
-        Ok(placed)
+        placed
     }
 
     fn may_end(&self, value: ValueId) -> bool {

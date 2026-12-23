@@ -54,8 +54,9 @@
 //!    pass. The field values are exact builtin scalars or quiet instances, so
 //!    their release time is unobservable (fact 1). A lifetime boundary of a
 //!    field value would end that reference while the virtual object still
-//!    holds the value, so it goes too. A field value that borrows
-//!    another owner's reference gets one where the object took its own
+//!    holds the value, so it goes too, and so does one of an instance's class:
+//!    a materialization reads the class. A field value that borrows another
+//!    owner's reference gets one where the object took its own
 //!    (`held_owners`).
 //! 3. Frame state: a reader sees the object a write materializes from the
 //!    field values the eager object held at that point, or `None` where the
@@ -577,10 +578,9 @@ pub fn run_recording(func: &mut TirFunction) -> (PassStats, Vec<DeclinedSite>) {
     let mut stats = PassStats::default();
     let mut refused: BTreeMap<(BlockId, usize), EscapeRefusal> = BTreeMap::new();
     let mut owners: Option<HeldOwners> = None;
-    // The objects still to try. A round takes one out, or gives a value it
-    // holds an owner, which happens once for each: the rounds end. This pass's
-    // own materializations never enter: each sits where an escape or a write
-    // needs it.
+    // The objects still to try. A round takes one out, so the rounds end. This
+    // pass's own materializations never enter: each sits where an escape or a
+    // write needs it.
     let mut open: Option<HashSet<ValueId>> = None;
     loop {
         let facts = BodyFacts::of(func);
@@ -595,15 +595,10 @@ pub fn run_recording(func: &mut TirFunction) -> (PassStats, Vec<DeclinedSite>) {
             }
             let planned = plan(func, &facts, site).and_then(|plan| {
                 let owners = owners.get_or_insert_with(|| HeldOwners::new(func));
-                Ok((owners.take(func, &plan)?, plan))
+                owners.hold(func, plan)
             });
             match planned {
-                // The copies moved the plan's operations.
-                Ok((true, _)) => {
-                    rewrote = true;
-                    break;
-                }
-                Ok((false, plan)) => {
+                Ok(plan) => {
                     apply(func, plan, &mut stats);
                     assert!(
                         !allocates(func, root),

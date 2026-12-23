@@ -11,6 +11,8 @@ use std::cell::RefCell;
 use super::*;
 use crate::tir::function::TirModule;
 use crate::tir::op_kinds_generated::SccpConstantSeedRule;
+use crate::tir::passes::alias_analysis::build_alias_union_find;
+use crate::tir::passes::ownership_lattice_min::expired_binding_view_read;
 use crate::tir::passes::value_identity::forwarded_python_value_source;
 use crate::tir::semantics::reference::{Effect, ExecutionHost, execute_with};
 use crate::tir::semantics::{ConstVal, literal};
@@ -31,6 +33,8 @@ struct Object {
 /// A heap of tuples and instances. A call sees its arguments and the home
 /// slots, and writes into every instance it can reach.
 struct Heap<'a> {
+    /// A call may rebind the homes, through a proxy of the frame.
+    exposed: bool,
     objects: Vec<Object>,
     homes: BTreeMap<Option<usize>, Word>,
     /// The booleans that take the next choice.
@@ -137,6 +141,12 @@ impl Heap<'_> {
         let value = 1000 + self.calls.len() as i64;
         for word in args {
             self.write_into(word, value, &mut HashSet::default());
+        }
+        if self.exposed && value % 2 == 0 {
+            let rebound = Word::Constant(ConstVal::Int(value));
+            self.homes
+                .values_mut()
+                .for_each(|word| *word = rebound.clone());
         }
         Word::Constant(ConstVal::Int(value))
     }
@@ -307,6 +317,7 @@ fn calls(
 ) -> Result<Vec<String>, String> {
     let module = TirModule::with_own_table("m", vec![func.clone()]);
     let mut heap = Heap {
+        exposed: func.frame_locals_exposed(),
         objects: Vec::new(),
         homes: BTreeMap::new(),
         chosen,
@@ -458,16 +469,16 @@ impl Writer {
     }
 
     /// An instance whose fields are not stored yet.
-    fn allocation(&mut self) -> ValueId {
+    fn allocation(&mut self, class: ValueId) -> ValueId {
         let value = self.value(TirType::DynBox);
-        let allocation = quiet_allocation(self.func.names_mut(), self.class, value);
+        let allocation = quiet_allocation(self.func.names_mut(), class, value);
         self.ops.push(allocation);
         value
     }
 
     /// An instance of two fields.
-    fn instance(&mut self, items: [ValueId; 2]) -> ValueId {
-        let value = self.allocation();
+    fn instance(&mut self, class: ValueId, items: [ValueId; 2]) -> ValueId {
+        let value = self.allocation(class);
         for (item, offset) in items.into_iter().zip([0, 8]) {
             self.ops.push(field_store(value, item, offset));
         }
@@ -629,7 +640,9 @@ impl Writer {
     }
 
     /// Run the pass and compare what every call sees; whether it rewrote,
-    /// and the allocations it left with their reasons.
+    /// and the allocations it left with their reasons. No view is read after
+    /// drop insertion says it ended, and an object that stays on the heap
+    /// pays for no owner that the pass made.
     fn judge(self, title: &str) -> (bool, Vec<(ValueId, EscapeRefusal)>) {
         let (before, choices) = self.finish();
         let mut after = before.clone();
@@ -641,7 +654,34 @@ impl Writer {
             let object = after.block(site.0).ops[site.1].results[0];
             (object, refusal)
         });
-        (after != before, declined.collect())
+        let declined: Vec<(ValueId, EscapeRefusal)> = declined.collect();
+        let late = expired_binding_view_read(&after, &build_alias_union_find(&after));
+        assert!(
+            late.is_none(),
+            "{title}, a late view\n{before:#?}\n{after:#?}"
+        );
+        let results = |func: &TirFunction, of: fn(&TirOp) -> bool| -> HashSet<ValueId> {
+            let ops = func.blocks().flat_map(|block| &block.ops);
+            ops.filter(|op| of(op))
+                .flat_map(|op| op.results.clone())
+                .collect()
+        };
+        let known = results(&before, |_| true);
+        let mut owners = results(&after, |op| forwarded_python_value_source(op).is_some());
+        owners.retain(|owner| !known.contains(owner));
+        for op in after.blocks().flat_map(|block| &block.ops) {
+            let object = match op.plain_typed_slot_store() {
+                Some((object, _)) => object,
+                None if op.fresh_container().is_some() => op.results[0],
+                None => continue,
+            };
+            let kept = declined.iter().any(|(declined, _)| *declined == object);
+            assert!(
+                !(kept && op.operands.iter().any(|value| owners.contains(value))),
+                "{title}, {object:?} stays and pays for an owner\n{before:#?}\n{after:#?}"
+            );
+        }
+        (after != before, declined)
     }
 }
 
@@ -732,6 +772,15 @@ fn the_judge_refuses_a_wrong_rewrite() {
             fault != Fault::Twice
         );
         assert!(difference(&right, &wrong, &choices).is_some());
+        // Drop insertion's check sees the same late reads, apart from a call,
+        // which it does not take for a write.
+        let late = expired_binding_view_read(&wrong, &build_alias_union_find(&wrong));
+        let seen = [
+            Fault::LateView,
+            Fault::LateViewParameter,
+            Fault::ViewAfterExit,
+        ];
+        assert_eq!(late.is_some(), seen.contains(&fault));
     }
 }
 
@@ -799,8 +848,10 @@ struct Generator {
 
 impl Generator {
     fn new(seed: u64) -> Self {
+        let mut writer = Writer::new();
+        writer.func.set_frame_locals_exposed(seed % 3 == 0);
         Self {
-            writer: Writer::new(),
+            writer,
             state: seed << 32,
             loops: Vec::new(),
         }
@@ -814,6 +865,22 @@ impl Generator {
     fn number(&mut self) -> ValueId {
         let number = self.pick(100) as i64;
         self.writer.item(number)
+    }
+
+    /// A view of an object that a slot alone holds: a number needs no owner.
+    fn view(&mut self) -> ValueId {
+        let item = self.writer.call(vec![]);
+        let slot = 1 + self.pick(2) as i64;
+        self.writer.home_view(item, slot)
+    }
+
+    /// What a store puts into a field: a number, or at times a view.
+    fn stored(&mut self) -> ValueId {
+        if self.pick(3) == 0 {
+            self.view()
+        } else {
+            self.number()
+        }
     }
 
     fn name(&mut self, names: &[Name]) -> Option<Name> {
@@ -875,12 +942,26 @@ impl Generator {
             }
             2 => {
                 let item = self.number();
-                let held = match self.name(names) {
+                let mut held = match self.name(names) {
                     Some(name) if self.pick(3) == 0 => name.value,
                     _ => self.number(),
                 };
-                let value = self.writer.instance([item, held]);
+                // A class of its own, which may end, or one that is a view.
+                let (mut class, mut owned) = (self.writer.class, None);
+                match self.pick(5) {
+                    0 => held = self.view(),
+                    1 => class = self.view(),
+                    2 => {
+                        class = self.writer.none();
+                        owned = Some(class);
+                    }
+                    _ => {}
+                }
+                let value = self.writer.instance(class, [item, held]);
                 self.maybe_end(item);
+                if let Some(class) = owned {
+                    self.maybe_end(class);
+                }
                 let instance = true;
                 names.push(Name { value, instance });
             }
@@ -900,7 +981,7 @@ impl Generator {
             }
             6 => {
                 if let Some(name) = self.instance(names) {
-                    let item = self.number();
+                    let item = self.stored();
                     self.writer.store(name.value, item);
                 }
             }
@@ -939,10 +1020,7 @@ impl Generator {
                 }
             }
             11 => {
-                // An object the slot alone holds: a number needs no owner.
-                let item = self.writer.call(vec![]);
-                let slot = 1 + self.pick(2) as i64;
-                let mut view = self.writer.home_view(item, slot);
+                let mut view = self.view();
                 if self.pick(2) == 0 {
                     let next = self.writer.func.fresh_block();
                     self.writer.go(next, vec![view], next);
@@ -992,18 +1070,20 @@ impl Generator {
                 let Some(known) = self.name(names) else {
                     return;
                 };
+                let target = self.instance(names).filter(|_| self.pick(2) == 0);
+                let item = self.stored();
+                if let Some(name) = target.filter(|_| self.pick(2) == 0) {
+                    self.writer.store(name.value, item);
+                }
                 let handler = self.writer.handler();
                 self.writer.check_for(handler, vec![]);
-                match self.instance(names) {
-                    Some(name) if self.pick(2) == 0 => {
-                        let item = self.number();
-                        self.writer.store(name.value, item);
-                    }
-                    _ => self.writer.call(vec![known.value]),
+                match target {
+                    Some(name) => self.writer.store(name.value, item),
+                    None => _ = self.writer.call(vec![known.value]),
                 }
                 self.writer.check_for(handler, vec![]);
                 self.writer
-                    .handle(handler, 0, |writer, _| writer.call(vec![known.value]));
+                    .handle(handler, 0, |writer, _| _ = writer.call(vec![known.value]));
             }
             17 => {
                 let slot = 1 + self.pick(2) as i64;
@@ -1108,7 +1188,7 @@ fn a_generated_refusal_names_the_field_that_one_path_did_not_store() {
             _ => {}
         }
         let item = generator.number();
-        let object = generator.writer.allocation();
+        let object = generator.writer.allocation(generator.writer.class);
         for offset in [0, 8] {
             if !once.contains(&offset) {
                 generator.writer.ops.push(field_store(object, item, offset));
@@ -1132,5 +1212,30 @@ fn a_generated_refusal_names_the_field_that_one_path_did_not_store() {
             Some(EscapeRefusal::PathsDisagree { field }),
             "refusal {seed}"
         );
+    }
+}
+
+/// Both arms store one view into the object, and a path after them has no use
+/// of it: the pass removes the object, and each arm pays for one owner.
+#[test]
+fn a_generated_object_leaves_the_heap_when_two_arms_store_one_view() {
+    for seed in 0..40 {
+        let mut generator = Generator::new(2000 + seed);
+        generator.statements(0, &mut Vec::new());
+        let writer = &mut generator.writer;
+        let object = writer.allocation(writer.class);
+        let view = generator.view();
+        let writer = &mut generator.writer;
+        let other = writer.branch();
+        let join = writer.func.fresh_block();
+        for next in [other, join] {
+            writer.store(object, view);
+            writer.go(join, vec![], next);
+        }
+        writer.leave_early();
+        writer.call(vec![object]);
+        let (_, declined) = generator.writer.judge(&format!("arms {seed}"));
+        let kept = declined.iter().find(|(declined, _)| *declined == object);
+        assert_eq!(kept, None, "arms {seed}");
     }
 }
