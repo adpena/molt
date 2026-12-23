@@ -370,6 +370,10 @@ pub enum EscapeRefusal {
     LoadOutsideLayout,
     EagerHomeStore,
     StoreObjectUnknown,
+    /// The paths to a merge left different values in this field.
+    PathsDisagree {
+        field: i64,
+    },
     LoadWordUnheld,
     EdgeFieldsUnknown,
     EdgeFieldNeverStored,
@@ -406,6 +410,9 @@ impl std::fmt::Display for EscapeRefusal {
             Self::LoadOutsideLayout => "a load outside the layout",
             Self::EagerHomeStore => "an eager home store keeps a view of the object",
             Self::StoreObjectUnknown => "a store's object is not known here",
+            Self::PathsDisagree { field } => {
+                return write!(f, "paths disagree on the field at {field}");
+            }
             Self::LoadWordUnheld => "a load of a word the object may not hold",
             Self::EdgeFieldsUnknown => "an edge passes an object whose fields are not known",
             Self::EdgeFieldNeverStored => "an edge passes a field the object never stored",
@@ -930,6 +937,8 @@ fn plan(
         let fields = offsets.iter().map(|&offset| (offset, Field::Value(param)));
         param_values.insert(param, fields.collect());
     }
+    // The field on which the paths to a merge disagreed about an object.
+    let mut disagreed: HashMap<ValueId, i64> = HashMap::default();
     // Sweeps run until no exit changes, so a loop's header sees what its
     // latches store; one more records every site. An exit only loses roots
     // (the paths disagree on them), so the sweeps end.
@@ -951,12 +960,26 @@ fn plan(
                 state = Some(match state {
                     None => source.clone(),
                     Some(mut current) => {
-                        current.retain(|root, fields| source.get(root) == Some(fields));
+                        current.retain(|root, fields| {
+                            let other = source.get(root);
+                            if let Some(field) = other.and_then(|other| {
+                                offsets
+                                    .iter()
+                                    .find(|&offset| other.get(offset) != fields.get(offset))
+                            }) {
+                                disagreed.insert(*root, *field);
+                            }
+                            other == Some(fields)
+                        });
                         current
                     }
                 });
             }
             let mut state = state.unwrap_or_default();
+            let unknown_at = |root: ValueId, refusal| match disagreed.get(&root) {
+                Some(&field) => EscapeRefusal::PathsDisagree { field },
+                None => refusal,
+            };
             for arg in &block.args {
                 if web.contains(&arg.id) && arg.id != root {
                     state.insert(arg.id, param_values[&arg.id].clone());
@@ -977,7 +1000,10 @@ fn plan(
                         let (target, offset) = op.plain_typed_slot_store().expect("store");
                         let Some(fields) = state.get_mut(&object(target)) else {
                             if settled {
-                                return Err(EscapeRefusal::StoreObjectUnknown);
+                                return Err(unknown_at(
+                                    object(target),
+                                    EscapeRefusal::StoreObjectUnknown,
+                                ));
                             }
                             continue;
                         };
@@ -985,17 +1011,20 @@ fn plan(
                     }
                     Some(Use::Escape) => {
                         if settled {
-                            let fields = state
-                                .get(&escape_root[&(bid, index)])
-                                .cloned()
-                                .ok_or(EscapeRefusal::EscapeObjectUnknown)?;
+                            let root = escape_root[&(bid, index)];
+                            let fields = state.get(&root).cloned().ok_or_else(|| {
+                                unknown_at(root, EscapeRefusal::EscapeObjectUnknown)
+                            })?;
                             fields_at.insert((bid, index), fields);
                         }
                     }
                     Some(Use::Load | Use::Materialize) => {
-                        let fields = state.get(&object(op.operands[0])).cloned();
+                        let root = object(op.operands[0]);
+                        let fields = state.get(&root).cloned();
                         if settled {
-                            let fields = fields.ok_or(EscapeRefusal::ReaderObjectUnknown)?;
+                            let fields = fields.ok_or_else(|| {
+                                unknown_at(root, EscapeRefusal::ReaderObjectUnknown)
+                            })?;
                             if let Some((_, offset)) = op.plain_typed_slot_load()
                                 && !matches!(fields.get(&offset), Some(Field::Value(_)))
                             {
@@ -1013,11 +1042,11 @@ fn plan(
                     let fields = state
                         .get(root)
                         .cloned()
-                        .ok_or(EscapeRefusal::EscapeObjectUnknown)?;
+                        .ok_or_else(|| unknown_at(*root, EscapeRefusal::EscapeObjectUnknown))?;
                     fields_at.insert(end, fields);
                 }
                 let mut edge = 0;
-                let mut unknown = false;
+                let mut unknown = None;
                 block.terminator.for_each_edge(|target, args| {
                     for (param, &arg) in func.block(target).args.iter().zip(args) {
                         if !web.contains(&param.id) {
@@ -1029,7 +1058,7 @@ fn plan(
                             match state.get(&object(arg)) {
                                 Some(fields) => Some(fields.clone()),
                                 None => {
-                                    unknown = true;
+                                    unknown = Some(object(arg));
                                     None
                                 }
                             }
@@ -1038,8 +1067,8 @@ fn plan(
                     }
                     edge += 1;
                 });
-                if unknown {
-                    return Err(EscapeRefusal::EdgeFieldsUnknown);
+                if let Some(root) = unknown {
+                    return Err(unknown_at(root, EscapeRefusal::EdgeFieldsUnknown));
                 }
             }
             if exits.get(&bid) != Some(&state) {

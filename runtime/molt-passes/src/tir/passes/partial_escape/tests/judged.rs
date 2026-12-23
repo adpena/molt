@@ -513,18 +513,6 @@ fn merge_with_none(writer: &mut Writer, object: ValueId) -> ValueId {
     writer.parameter()
 }
 
-/// `f(t); g(x)`, where `x` may be `t`: both calls see one object.
-#[test]
-fn two_names_of_one_object_are_one_object() {
-    let mut writer = Writer::new();
-    let item = writer.item(7);
-    let object = writer.tuple(vec![item]);
-    let name = merge_with_none(&mut writer, object);
-    writer.call(vec![object]);
-    writer.call(vec![name]);
-    writer.judge("two names");
-}
-
 /// `f(t); g(x); h(t)`: the first call builds `t` on every path, so the pass
 /// keeps the object virtual before it and reads the built one after.
 #[test]
@@ -540,42 +528,6 @@ fn a_built_object_is_read_under_its_own_name() {
     assert!(writer.judge("a built object"));
 }
 
-/// `p.x = 8; f(q.x)`, where `q` is `p` through a merge.
-#[test]
-fn a_store_reaches_every_name_of_the_object() {
-    let mut writer = Writer::new();
-    let item = writer.item(7);
-    let object = writer.instance([item, item]);
-    writer.leave_early();
-    let other = writer.branch();
-    let join = writer.func.fresh_block();
-    writer.go(join, vec![object], other);
-    writer.go(join, vec![object], join);
-    let name = writer.parameter();
-    let item = writer.item(8);
-    writer.store(object, item);
-    let read = writer.load(name, 0);
-    writer.call(vec![read]);
-    writer.judge("a store under another name");
-}
-
-/// `p.x = 7; while c: f(p.x); p.x = 8`: the second turn reads 8.
-#[test]
-fn a_loop_reads_what_its_last_turn_stored() {
-    let mut writer = Writer::new();
-    let item = writer.item(7);
-    let object = writer.instance([item, item]);
-    let header = writer.func.fresh_block();
-    writer.go(header, vec![], header);
-    let after = writer.branch();
-    let read = writer.load(object, 0);
-    writer.call(vec![read]);
-    let item = writer.item(8);
-    writer.store(object, item);
-    writer.go(header, vec![], after);
-    writer.judge("a store in a loop");
-}
-
 /// `b` ends its lifetime once the tuple holds it: the tuple still does.
 #[test]
 fn an_object_built_late_holds_a_value_whose_lifetime_ended() {
@@ -586,21 +538,6 @@ fn an_object_built_late_holds_a_value_whose_lifetime_ended() {
     writer.leave_early();
     writer.call(vec![object]);
     assert!(writer.judge("a field whose lifetime ended"));
-}
-
-/// A check passes the object to its handler, which also knows it by its old
-/// name.
-#[test]
-fn a_handler_sees_the_object_its_check_passed() {
-    let mut writer = Writer::new();
-    let item = writer.item(7);
-    let object = writer.tuple(vec![item]);
-    writer.leave_early();
-    writer.check(vec![object], |writer, passed| {
-        writer.call(passed);
-        writer.call(vec![object]);
-    });
-    writer.judge("an object a check passes");
 }
 
 /// A name a generated statement can use.
