@@ -1809,7 +1809,11 @@ fn guarded_import_reopens_when_a_binding_or_provider_changes() {
             .unwrap();
         answer = run(&mut session, &mut resolver, Some(&answer));
         assert!(!answer.redirects.spec_writers.is_empty());
-        assert_eq!(answer.redirects.redirects("provider"), expected, "{value}");
+        // No writer changes sys.modules. A non-boolean initialization
+        // flag can run a truth hook, so the handler must be reachable even
+        // with the same provider. Exercise the incremental result itself.
+        assert!(!answer.redirects.redirects("provider"), "{value}");
+        assert_eq!(reaches(&answer), expected, "{value}");
     }
     environment.profile().unwrap().finish().unwrap();
     assert!(fs::read_to_string(profile).unwrap().lines().any(|line| {

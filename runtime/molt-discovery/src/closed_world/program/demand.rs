@@ -1818,13 +1818,13 @@ impl SourceDemands {
                         Use::Demand(d) if d.phase == DemandPhase::ClassValues => continue,
                         // An instance of a class that a metaclass call made.
                         Use::Demand(d) if d.phase == DemandPhase::Create => {
-                            self.expose_class(&members, key, DemandPhase::OpaqueArgument);
+                            self.expose_class(members, key, DemandPhase::OpaqueArgument);
                             d.source
                         }
                         // A class that a call of its metaclass made.
                         Use::Demand(d) if d.phase == DemandPhase::SubclassCheck => {
                             self.flow.produce(Value::CheckedClass, origin);
-                            self.test_made_class(&members, key, NameId::DunderSubclasscheck);
+                            self.test_made_class(members, key, NameId::DunderSubclasscheck);
                             continue;
                         }
                         Use::Demand(d)
